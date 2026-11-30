@@ -46,8 +46,9 @@ final class AppStore {
             refreshPairing()
         }
     }
-    /// The address the current client was built with.
+    /// The normalized address and the token the current client was built with.
     private var appliedServerURL = ""
+    private var appliedToken: String?
     private(set) var isPaired = false
     var pairingNote: String?
     var isPairing = false
@@ -97,19 +98,25 @@ final class AppStore {
     }
 
     private func rebuildAPI() {
-        appliedServerURL = serverURL
+        appliedServerURL = HTTPJuneAPI.normalizedAddress(serverURL)
+        appliedToken = useSampleData ? nil : currentToken
         if useSampleData {
             api = MockJuneAPI()
         } else {
-            api = try? HTTPJuneAPI(serverAddress: serverURL, token: currentToken)
+            api = try? HTTPJuneAPI(serverAddress: serverURL, token: appliedToken)
         }
     }
 
+    /// True when the address in the field is the server the client talks to, however it's spelled.
+    private var isActiveServer: Bool { HTTPJuneAPI.normalizedAddress(serverURL) == appliedServerURL }
+
     /// Applies an edited server address. Settings calls this on submit and whenever it closes,
     /// including a swipe down, so the screen never shows one server while talking to another.
+    /// Also rebuilds when the active server's token changed (a Pair or Forget while editing).
     func applyServerAddress() {
         refreshPairing()
-        guard serverURL != appliedServerURL else { return }
+        let tokenChanged = !useSampleData && currentToken != appliedToken
+        guard !isActiveServer || tokenChanged else { return }
         pairingNote = nil
         rebuildAPI()
         if !useSampleData { reload() }
@@ -138,7 +145,7 @@ final class AppStore {
         refreshPairing()
         pairingNote = nil
         // Rebuild only if this is the server in use; an edited address takes effect when Settings closes.
-        if serverURL == appliedServerURL {
+        if isActiveServer {
             rebuildAPI()
             if !useSampleData { reload() }
         }
