@@ -1,0 +1,32 @@
+# Copy to config/june.local.toml and fill in. The local file is never committed.
+
+[server]
+# Where the June API listens (on the home server)
+host = "0.0.0.0"
+port = 8787
+data_dir = "data"          # wiki, archive, indexes
+
+[machines.gpu]
+# OpenAI-compatible endpoint of the model server on the GPU box (LM Studio or Ollama)
+base_url = "http://GPU-BOX-TAILSCALE-NAME:1234/v1"
+main_model = "gpt-oss-120b"
+fast_model = "qwen3-30b-a3b"
+
+[machines.mac]
+# Mac that reads Messages, Notes and Mail for the import
+ssh_host = "MAC-TAILSCALE-NAME"
+
+[claude]
+# Optional cloud agent. Put the key in the macOS Keychain or an env var, not here.
+api_key_env = "ANTHROPIC_API_KEY"
+default_model = "claude-opus-5-5"
+hard_model = "claude-fable-5-2"
+
+[privacy]
+# Sources June may read. Work accounts stay off.
+mail = true
+calendar = true
+messages = true
+notes = true
+photos_metadata = true
+work_accounts = false
