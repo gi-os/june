@@ -1,0 +1,388 @@
+import Foundation
+
+// Types from docs/api.md (v0.1). Keys are snake_case on the wire; the decoder
+// converts them, so properties are plain camelCase.
+
+// MARK: Shared
+
+enum Pebble: String, Codable, Sendable, CaseIterable {
+    case clay, ochre, sage, mist, lilac
+}
+
+struct SourceRef: Codable, Hashable, Sendable {
+    enum Kind: String, Codable, Sendable { case mail, chat, calendar, note, photo, message, file, task }
+    var kind: Kind
+    var id: String
+    var title: String
+    var at: Date?
+}
+
+struct MemoryRef: Codable, Hashable, Sendable {
+    var pageId: String
+    var title: String
+    var date: String
+}
+
+struct Action: Codable, Hashable, Identifiable, Sendable {
+    enum Kind: String, Codable, Sendable { case open, draft, run, link }
+    var id: String
+    var label: String
+    var kind: Kind
+    var target: String
+}
+
+// MARK: Pairing and status
+
+struct PairRequest: Codable, Sendable {
+    var code: String
+    var deviceName: String
+}
+
+struct PairResponse: Codable, Sendable {
+    var token: String
+}
+
+enum Place: String, Codable, Sendable { case local, cloud }
+
+struct ServerStatus: Codable, Sendable {
+    struct Machine: Codable, Hashable, Sendable {
+        enum Role: String, Codable, Sendable { case gpu, server, mac }
+        var role: Role
+        var online: Bool
+        var detail: String
+    }
+    struct Model: Codable, Hashable, Sendable {
+        var id: String
+        var `where`: Place
+        var ready: Bool
+    }
+    var version: String
+    var machines: [Machine]
+    var models: [Model]
+}
+
+// MARK: Today
+
+struct Card: Codable, Hashable, Identifiable, Sendable {
+    enum Kind: String, Codable, Sendable {
+        case homeLab = "home_lab", promise, overnight, reminder, people, travel, money, other
+    }
+    var id: String
+    var kind: Kind
+    var tag: String
+    var pebble: Pebble
+    var title: String
+    var body: String?
+    var actions: [Action]
+    var sources: [SourceRef]
+    var createdAt: Date
+}
+
+struct TodayResponse: Codable, Sendable {
+    var date: String
+    var greeting: String
+    var summary: String
+    var cards: [Card]
+}
+
+enum Rating: String, Codable, Sendable { case up, down }
+
+struct FeedbackRequest: Codable, Sendable {
+    enum TargetType: String, Codable, Sendable { case card, message }
+    var targetType: TargetType
+    var targetId: String
+    var rating: Rating?
+
+    // The contract wants an explicit `"rating": null` to clear a rating.
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(targetType, forKey: .targetType)
+        try c.encode(targetId, forKey: .targetId)
+        try c.encode(rating, forKey: .rating)
+    }
+}
+
+// MARK: Days
+
+struct DaySummary: Codable, Hashable, Sendable {
+    var date: String
+    var entryCount: Int
+    var mood: Pebble?
+}
+
+struct DayPage: Codable, Hashable, Sendable {
+    enum Moon: String, Codable, Sendable { case new, waxing, full, waning }
+    struct Entry: Codable, Hashable, Identifiable, Sendable {
+        var time: String
+        var text: String
+        var source: SourceRef?
+        var ink: Pebble
+        var id: String { time + text }
+    }
+    struct Next: Codable, Hashable, Identifiable, Sendable {
+        var time: String?
+        var text: String
+        var id: String { (time ?? "") + text }
+    }
+    struct Mood: Codable, Hashable, Sendable {
+        var label: String
+        var pebble: Pebble
+    }
+    var date: String
+    var weekday: String
+    var moon: Moon
+    var entries: [Entry]
+    var next: [Next]
+    var mood: Mood?
+    var note: String
+}
+
+// MARK: Chat
+
+struct Message: Codable, Hashable, Identifiable, Sendable {
+    enum Role: String, Codable, Sendable { case you, june }
+    struct Tool: Codable, Hashable, Sendable { var summary: String }
+    struct Skill: Codable, Hashable, Sendable {
+        enum Event: String, Codable, Sendable { case new, used }
+        var name: String
+        var event: Event
+    }
+    var id: String
+    var role: Role
+    var text: String
+    var createdAt: Date
+    var memory: [MemoryRef]
+    var tools: [Tool]
+    var skills: [Skill]
+    var model: String?
+}
+
+extension Message {
+    // Lists and `model` may be missing in streamed or minimal payloads.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        role = try c.decode(Role.self, forKey: .role)
+        text = try c.decode(String.self, forKey: .text)
+        createdAt = try c.decode(Date.self, forKey: .createdAt)
+        memory = try c.decodeIfPresent([MemoryRef].self, forKey: .memory) ?? []
+        tools = try c.decodeIfPresent([Tool].self, forKey: .tools) ?? []
+        skills = try c.decodeIfPresent([Skill].self, forKey: .skills) ?? []
+        model = try c.decodeIfPresent(String.self, forKey: .model)
+    }
+}
+
+struct SendMessageRequest: Codable, Sendable {
+    enum Agent: String, Codable, Sendable { case local, claude }
+    var text: String
+    var agent: Agent?
+}
+
+/// Events on the `POST /chat/messages` stream.
+enum ChatEvent: Sendable {
+    case delta(String)
+    case memory(MemoryRef)
+    case tool(String)
+    case skill(name: String, event: Message.Skill.Event)
+    case done(Message)
+    case error(code: String, message: String)
+}
+
+// MARK: Wiki
+
+struct WikiPageSummary: Codable, Hashable, Identifiable, Sendable {
+    var id: String
+    var title: String
+    var summary: String
+    var updatedAt: Date
+    var linkCount: Int
+}
+
+struct WikiPage: Codable, Hashable, Identifiable, Sendable {
+    struct Fact: Codable, Hashable, Identifiable, Sendable {
+        enum SetBy: String, Codable, Sendable { case june, you }
+        var id: String
+        var date: String
+        var text: String
+        var source: SourceRef?
+        var setBy: SetBy
+    }
+    struct HistoryItem: Codable, Hashable, Sendable {
+        var date: String
+        var text: String
+        var replacedBy: String?
+    }
+    struct Link: Codable, Hashable, Identifiable, Sendable {
+        var id: String
+        var title: String
+    }
+    var id: String
+    var title: String
+    var summary: String
+    var facts: [Fact]
+    var history: [HistoryItem]
+    var links: [Link]
+    var updatedAt: Date
+}
+
+struct WikiPatch: Codable, Sendable {
+    struct NewFact: Codable, Sendable {
+        var text: String
+        var date: String?
+    }
+    var summary: String?
+    var addFacts: [NewFact]?
+    var removeFactIds: [String]?
+}
+
+// MARK: Map
+
+struct MapResponse: Codable, Sendable {
+    var boards: [Board]
+}
+
+struct Board: Codable, Hashable, Identifiable, Sendable {
+    struct Item: Codable, Hashable, Identifiable, Sendable {
+        enum Status: String, Codable, Sendable { case ok, warn }
+        var pageId: String
+        var title: String
+        var subtitle: String
+        var status: Status?
+        var x: Double
+        var y: Double
+        var id: String { pageId }
+    }
+    struct Link: Codable, Hashable, Sendable {
+        var from: String
+        var to: String
+    }
+    struct Note: Codable, Hashable, Sendable {
+        var text: String
+        var x: Double
+        var y: Double
+    }
+    var id: String
+    var title: String
+    var pebble: Pebble
+    var count: Int
+    var items: [Item]
+    var links: [Link]
+    var notes: [Note]
+}
+
+// MARK: Learned
+
+struct Night: Codable, Hashable, Identifiable, Sendable {
+    struct Change: Codable, Hashable, Identifiable, Sendable {
+        enum Kind: String, Codable, Sendable { case habit, style, skill, model, wiki }
+        var id: String
+        var kind: Kind
+        var text: String
+        var undoLabel: String   // "Undo" | "Remove" | "Roll back"
+    }
+    struct Score: Codable, Hashable, Sendable {
+        var before: Int
+        var after: Int
+        var questions: Int
+    }
+    var date: String
+    var pebble: Pebble
+    var note: String
+    var changes: [Change]
+    var score: Score?
+    var id: String { date }
+}
+
+// MARK: Desk
+
+struct Agent: Codable, Hashable, Identifiable, Sendable {
+    var id: String
+    var name: String
+    var model: String
+    var `where`: Place
+    var ready: Bool
+}
+
+struct DeskTask: Codable, Hashable, Identifiable, Sendable {
+    enum Status: String, Codable, Sendable {
+        case working, needsYou = "needs_you", done, failed
+    }
+    var id: String
+    var title: String
+    var agentId: String
+    var status: Status
+    var updatedAt: Date
+}
+
+struct CreateTaskRequest: Codable, Sendable {
+    var title: String
+    var agentId: String
+    var prompt: String
+}
+
+struct ApprovalRequest: Codable, Sendable {
+    enum Decision: String, Codable, Sendable { case approve, deny }
+    var decision: Decision
+}
+
+/// Events on the `GET /tasks/{id}/events` stream.
+enum TaskEvent: Sendable {
+    case step(String)
+    case message(Message)
+    case approval(id: String, title: String, command: String, explain: String)
+    case change(label: String, before: String, after: String)
+    case status(DeskTask.Status)
+}
+
+// MARK: Errors
+
+struct APIErrorBody: Codable, Sendable {
+    struct Detail: Codable, Sendable {
+        var code: String
+        var message: String
+    }
+    var error: Detail
+}
+
+enum JuneAPIError: Error, LocalizedError, Sendable {
+    case notConfigured
+    case notPaired
+    case server(status: Int, code: String, message: String)
+    case badResponse
+
+    var errorDescription: String? {
+        switch self {
+        case .notConfigured: "Add a server address in Settings."
+        case .notPaired: "Pair this phone in Settings."
+        case .server(_, _, let message): message
+        case .badResponse: "Could not read the response."
+        }
+    }
+}
+
+// MARK: Coding
+
+enum JuneCoding {
+    static func makeDecoder() -> JSONDecoder {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        decoder.dateDecodingStrategy = .custom { decoder in
+            let raw = try decoder.singleValueContainer().decode(String.self)
+            let plain = ISO8601DateFormatter()
+            if let date = plain.date(from: raw) { return date }
+            let fractional = ISO8601DateFormatter()
+            fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            if let date = fractional.date(from: raw) { return date }
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath,
+                                                    debugDescription: "Bad date: \(raw)"))
+        }
+        return decoder
+    }
+
+    static func makeEncoder() -> JSONEncoder {
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        encoder.dateEncodingStrategy = .iso8601
+        return encoder
+    }
+}

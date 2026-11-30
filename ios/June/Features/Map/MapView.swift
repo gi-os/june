@@ -1,0 +1,279 @@
+import SwiftUI
+
+/// The map is laid out on a 390 x 650 reference canvas (the mockup below its header)
+/// and scaled to the screen width. Item x/y from the API are 0 to 1 inside a board region.
+struct MapView: View {
+    @Environment(AppStore.self) private var store
+    @State private var query = ""
+    @State private var checklist: [ChecklistEntry] = ChecklistEntry.sample
+
+    private struct Slot {
+        var label: CGPoint
+        var stack: [CGPoint] = []   // two mini cards
+        var chip: CGPoint = .zero
+    }
+
+    // Reference positions (mockup coordinates, minus the 90 pt header).
+    private static let originY: CGFloat = 90
+    private static let slots: [Slot] = [
+        Slot(label: CGPoint(x: 20, y: 180)),
+        Slot(label: CGPoint(x: 258, y: 110), stack: [CGPoint(x: 292, y: 152), CGPoint(x: 280, y: 160)], chip: CGPoint(x: 284, y: 206)),
+        Slot(label: CGPoint(x: 22, y: 650), stack: [CGPoint(x: 34, y: 694), CGPoint(x: 50, y: 700)], chip: CGPoint(x: 116, y: 710)),
+        Slot(label: CGPoint(x: 266, y: 650), stack: [CGPoint(x: 270, y: 694), CGPoint(x: 286, y: 702)], chip: CGPoint(x: 284, y: 752))
+    ]
+    private static let region = CGRect(x: 22, y: 228, width: 336, height: 170)
+    private static let cardWidths: [CGFloat] = [128, 150, 128]
+    private static let cardHeight: CGFloat = 60
+
+    private func slot(_ index: Int) -> Slot {
+        if index < Self.slots.count { return Self.slots[index] }
+        let n = index - Self.slots.count
+        let x = 22 + CGFloat(n % 2) * 244, y = 800 + CGFloat(n / 2) * 130
+        return Slot(label: CGPoint(x: x, y: y), stack: [CGPoint(x: x + 12, y: y + 44), CGPoint(x: x + 28, y: y + 50)],
+                    chip: CGPoint(x: x + 90, y: y + 60))
+    }
+
+    private var canvasHeight: CGFloat {
+        let extra = max(0, store.boards.count - Self.slots.count)
+        return 730 + CGFloat((extra + 1) / 2) * 130
+    }
+
+    var body: some View {
+        ZStack {
+            PaintingBackground(name: "Footbridge", focus: UnitPoint(x: 0.46, y: 0.5))
+            Color.paper.opacity(0.35).ignoresSafeArea().allowsHitTesting(false)
+            LinearGradient(colors: [Color.paper.opacity(0.94), Color.paper.opacity(0.6), .clear],
+                           startPoint: .top, endPoint: .bottom)
+                .frame(height: 150)
+                .frame(maxHeight: .infinity, alignment: .top)
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+
+            VStack(spacing: 0) {
+                header
+                ScrollView {
+                    canvas
+                }
+                .scrollIndicators(.hidden)
+            }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(spacing: 0) {
+                AskBar(placeholder: "Find anything", text: $query, trailingSymbol: "magnifyingglass",
+                       trailingLabel: "Search", showsMic: false,
+                       shadow: Color(hex: 0x141910, opacity: 0.22))
+                    .padding(.horizontal, 16)
+                Color.clear.frame(height: JuneLayout.tabBarReserve)
+            }
+        }
+    }
+
+    private var header: some View {
+        HStack(alignment: .top, spacing: 10) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Map").serif(36, relativeTo: .largeTitle).accessibilityAddTraits(.isHeader)
+                Text("Everything · \(store.boards.count) boards · \(store.boards.reduce(0) { $0 + $1.count }) items")
+                    .font(.footnote).foregroundStyle(Color.ink3)
+            }
+            Spacer()
+            RoundIconButton(systemName: "arrow.up.left.and.arrow.down.right", label: "Show everything") { query = "" }
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, 6)
+    }
+
+    // MARK: Canvas
+
+    private var canvas: some View {
+        GeometryReader { geo in
+            let s = geo.size.width / 390
+            ZStack(alignment: .topLeading) {
+                inkLines(scale: s)
+                ForEach(Array(store.boards.enumerated()), id: \.element.id) { index, board in
+                    boardView(board, index: index, scale: s)
+                }
+                if !store.boards.isEmpty { featured(scale: s) }
+            }
+            .frame(width: geo.size.width, height: canvasHeight * s, alignment: .topLeading)
+        }
+        .aspectRatio(390 / canvasHeight, contentMode: .fit)
+    }
+
+    private func place<V: View>(_ x: CGFloat, _ y: CGFloat, scale s: CGFloat, @ViewBuilder _ view: () -> V) -> some View {
+        view().offset(x: x * s, y: (y - Self.originY) * s)
+    }
+
+    private func itemOrigin(_ item: Board.Item, index: Int) -> CGPoint {
+        let w = Self.cardWidths[index % Self.cardWidths.count]
+        return CGPoint(x: Self.region.minX + item.x * (Self.region.width - w),
+                       y: Self.region.minY + item.y * (Self.region.height - Self.cardHeight))
+    }
+
+    private func matches(_ text: String...) -> Bool {
+        let q = query.trimmingCharacters(in: .whitespaces)
+        return q.isEmpty || text.contains { $0.localizedCaseInsensitiveContains(q) }
+    }
+
+    @ViewBuilder
+    private func boardView(_ board: Board, index: Int, scale s: CGFloat) -> some View {
+        let slot = slot(index)
+        let color = board.pebble.inkColor
+        let dim = !matches(board.title) && !board.items.contains { matches($0.title, $0.subtitle) }
+
+        Group {
+            place(slot.label.x, slot.label.y, scale: s) {
+                HStack(spacing: 8) {
+                    Text(board.title)
+                        .font(.hand(index == 0 ? 30 : 26, relativeTo: .title))
+                        .foregroundStyle(color)
+                        .padding(.horizontal, 12)
+                        .background(Color.card.opacity(0.9), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    if !board.items.isEmpty {
+                        Button("Open board") {}
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(color)
+                            .padding(.horizontal, 10)
+                            .frame(minHeight: 44)
+                            .background(Color.card, in: Capsule())
+                            .overlay(Capsule().stroke(Color(hex: 0xD2DCCB), lineWidth: 1))
+                    }
+                }
+            }
+
+            if board.items.isEmpty {
+                ForEach(Array(slot.stack.enumerated()), id: \.offset) { i, p in
+                    place(p.x, p.y, scale: s) {
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(Color.card)
+                            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(Color.line, lineWidth: 1))
+                            .frame(width: 52 + (index >= 2 ? 4 : 0), height: 38 + (index >= 2 ? 2 : 0))
+                            .rotationEffect(.degrees(i == 0 ? (index == 2 ? -5 : 5) : (index == 2 ? 3 : -4)))
+                            .shadow(color: Color(hex: 0x14190F, opacity: 0.18), radius: 5, y: 4)
+                    }
+                }
+                place(slot.chip.x, slot.chip.y, scale: s) {
+                    Text("\(board.count) \(countNoun(board))")
+                        .font(.caption).foregroundStyle(Color.ink3)
+                        .padding(.horizontal, 8).padding(.vertical, 2)
+                        .background(Color.card.opacity(0.9), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+            } else {
+                ForEach(Array(board.items.enumerated()), id: \.element.id) { i, item in
+                    let p = itemOrigin(item, index: i)
+                    place(p.x, p.y, scale: s) { itemCard(item, width: Self.cardWidths[i % Self.cardWidths.count], first: i == 0) }
+                }
+                ForEach(Array(board.notes.enumerated()), id: \.offset) { _, note in
+                    place(Self.region.minX + note.x * Self.region.width,
+                          Self.region.minY + note.y * Self.region.height, scale: s) {
+                        Text(note.text)
+                            .font(.hand(24, relativeTo: .title3))
+                            .foregroundStyle(Color(hex: 0x8A3F24))
+                            .padding(.horizontal, 10)
+                            .background(Color.card.opacity(0.9), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .rotationEffect(.degrees(-3))
+                    }
+                }
+            }
+        }
+        .opacity(dim ? 0.35 : 1)
+    }
+
+    private func countNoun(_ board: Board) -> String {
+        switch board.title {
+        case "promises": "open"
+        case "travel": "bookings"
+        case "ideas": "notes"
+        default: "items"
+        }
+    }
+
+    private func itemCard(_ item: Board.Item, width: CGFloat, first: Bool) -> some View {
+        let warn = item.status == .warn
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                if first { PebbleView(pebble: .clay, width: 18, height: 16, dropShadow: false) }
+                Text(item.title).font(.subheadline.weight(.semibold)).foregroundStyle(Color.ink)
+            }
+            Text(item.subtitle).font(.caption).foregroundStyle(warn ? Color(hex: 0x8A3F24) : Color.ink2)
+        }
+        .frame(width: width - 24, alignment: .leading)
+        .padding(.horizontal, 12).padding(.vertical, 10)
+        .background(Color.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
+            .stroke(warn ? Color(hex: 0xEBC9B8) : Color.line, lineWidth: 1))
+        .shadow(color: Color(hex: 0x14190F, opacity: 0.2), radius: 8, y: 6)
+        .opacity(matches(item.title, item.subtitle) ? 1 : 0.35)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(item.title), \(item.subtitle)\(warn ? ", needs attention" : "")")
+    }
+
+    private func inkLines(scale s: CGFloat) -> some View {
+        var segments: [(CGPoint, CGPoint)] = []
+        for board in store.boards where !board.items.isEmpty {
+            func center(_ id: String) -> CGPoint? {
+                guard let i = board.items.firstIndex(where: { $0.pageId == id }) else { return nil }
+                let o = itemOrigin(board.items[i], index: i)
+                return CGPoint(x: o.x + Self.cardWidths[i % Self.cardWidths.count] / 2, y: o.y + Self.cardHeight / 2)
+            }
+            for link in board.links {
+                if let a = center(link.from), let b = center(link.to) { segments.append((a, b)) }
+            }
+        }
+        return Path { p in
+            for (a, b) in segments {
+                let start = CGPoint(x: a.x * s, y: (a.y - Self.originY) * s)
+                let end = CGPoint(x: b.x * s, y: (b.y - Self.originY) * s)
+                p.move(to: start)
+                p.addCurve(to: end, control1: CGPoint(x: start.x + (end.x - start.x) * 0.5, y: start.y),
+                           control2: CGPoint(x: end.x - (end.x - start.x) * 0.5, y: end.y))
+            }
+        }
+        .stroke(Color.ink.opacity(0.8), style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
+        .accessibilityHidden(true)
+    }
+
+    // MARK: Featured checklist
+
+    private func featured(scale s: CGFloat) -> some View {
+        place(50, 412, scale: s) {
+            PaperCard {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Z13 setup").serif(22, relativeTo: .title2)
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach($checklist) { $entry in
+                            Button {
+                                entry.done.toggle()
+                            } label: {
+                                HStack(spacing: 10) {
+                                    Image(systemName: entry.done ? "checkmark.square.fill" : "square")
+                                        .font(.system(size: 18))
+                                        .foregroundStyle(entry.done ? Color.clay : Color.ink2)
+                                    Text(entry.title).font(.subheadline).foregroundStyle(Color.ink)
+                                    Spacer(minLength: 0)
+                                }
+                                .frame(minHeight: 36)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityAddTraits(entry.done ? [.isSelected] : [])
+                        }
+                    }
+                }
+                .padding(.horizontal, 16).padding(.vertical, 14)
+            }
+            .frame(width: 290 * s)
+        }
+    }
+}
+
+struct ChecklistEntry: Identifiable {
+    let id = UUID()
+    var title: String
+    var done: Bool
+
+    static let sample = [
+        ChecklistEntry(title: "Install LM Studio", done: true),
+        ChecklistEntry(title: "Give the GPU 96 GB", done: true),
+        ChecklistEntry(title: "Turn on SSH", done: false)
+    ]
+}
