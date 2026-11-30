@@ -40,12 +40,11 @@ struct TodayView: View {
         .fullScreenCover(isPresented: $showCall) { CallView() }
     }
 
+    /// Moves to Chat only once the store has taken the question; otherwise the text stays here.
     private func sendAsk() {
-        let text = ask
-        guard !text.trimmingCharacters(in: .whitespaces).isEmpty else { return }
+        guard store.submit(ask) else { return }
         ask = ""
         store.tab = .chat
-        Task { await store.send(text) }
     }
 
     private var header: some View {

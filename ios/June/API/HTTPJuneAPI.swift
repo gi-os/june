@@ -7,15 +7,41 @@ struct HTTPJuneAPI: JuneAPI {
     private let session: URLSession
 
     init(serverAddress: String, token: String?, session: URLSession = .shared) throws {
-        var text = serverAddress.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { throw JuneAPIError.notConfigured }
-        if !text.contains("://") { text = "http://" + text }
-        while text.hasSuffix("/") { text.removeLast() }
-        if !text.hasSuffix("/v1") { text += "/v1" }
-        guard let url = URL(string: text) else { throw JuneAPIError.notConfigured }
+        let text = Self.normalizedAddress(serverAddress)
+        guard !text.isEmpty, let root = URL(string: text), let host = root.host(), !host.isEmpty else {
+            throw JuneAPIError.notConfigured
+        }
+        // Plain http only inside Tailscale or the home network, where traffic doesn't cross the internet.
+        if root.scheme == "http", !Self.allowsPlainHTTP(host: host) { throw JuneAPIError.insecureAddress }
+        guard let url = URL(string: text + "/v1") else { throw JuneAPIError.notConfigured }
         self.baseURL = url
         self.token = token
         self.session = session
+    }
+
+    /// One spelling per server: trimmed, lowercased, scheme added (http if none), no trailing slash or /v1.
+    static func normalizedAddress(_ address: String) -> String {
+        var text = address.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !text.isEmpty else { return "" }
+        if !text.contains("://") { text = "http://" + text }
+        while text.hasSuffix("/") { text.removeLast() }
+        if text.hasSuffix("/v1") { text.removeLast(3) }
+        while text.hasSuffix("/") { text.removeLast() }
+        return text
+    }
+
+    /// Tailscale names and addresses, .local names, single-label names and private IPv4 ranges.
+    /// Matches the cleartext exceptions in Info.plist (NSAllowsLocalNetworking plus ts.net).
+    static func allowsPlainHTTP(host: String) -> Bool {
+        let h = host.lowercased()
+        if h == "localhost" || !h.contains(".") || h.hasSuffix(".ts.net") || h.hasSuffix(".local") { return true }
+        let parts = h.split(separator: ".").compactMap { Int($0) }
+        guard parts.count == 4 else { return false }
+        switch (parts[0], parts[1]) {
+        case (10, _), (127, _), (192, 168), (172, 16...31): return true
+        case (100, 64...127): return true   // Tailscale addresses
+        default: return false
+        }
     }
 
     // MARK: Plumbing

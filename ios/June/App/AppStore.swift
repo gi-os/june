@@ -38,10 +38,13 @@ final class AppStore {
     var useSampleData: Bool {
         didSet { defaults.set(useSampleData, forKey: Keys.sample); rebuildAPI(); reload() }
     }
+    /// Saved as you type; takes effect through `applyServerAddress()`.
     var serverURL: String {
         didSet { defaults.set(serverURL, forKey: Keys.server) }
     }
-    private(set) var isPaired: Bool
+    /// The address the current client was built with.
+    private var appliedServerURL = ""
+    private(set) var isPaired = false
     var pairingNote: String?
     var isPairing = false
 
@@ -50,6 +53,8 @@ final class AppStore {
     var ratings: [String: Rating] = [:]
     var dayPages: [String: DayPage] = [:]
     var messages: [Message] = []
+    /// Your messages that didn't get a reply. Chat shows "Not sent" and Try again under them.
+    var failedMessageIDs: Set<String> = []
     var isSending = false
     var agent: SendMessageRequest.Agent = .local
     var boards: [Board] = []
@@ -63,31 +68,47 @@ final class AppStore {
     private enum Keys {
         static let sample = "useSampleData"
         static let server = "serverURL"
-        static let token = "deviceToken"
+        static let legacyToken = "deviceToken"
+        /// Tokens are stored per server, so a token is only ever sent to the server that issued it.
+        static func token(for address: String) -> String {
+            "deviceToken|" + HTTPJuneAPI.normalizedAddress(address)
+        }
     }
 
     init() {
         let d = UserDefaults.standard
         useSampleData = d.object(forKey: Keys.sample) as? Bool ?? true
         serverURL = d.string(forKey: Keys.server) ?? ""
-        isPaired = Keychain.get(Keys.token) != nil
+        Keychain.remove(Keys.legacyToken)   // single-slot token from the first builds
+        refreshPairing()
         rebuildAPI()
     }
 
     // MARK: Connection
 
+    private var currentToken: String? { Keychain.get(Keys.token(for: serverURL)) }
+
+    private func refreshPairing() {
+        isPaired = currentToken != nil
+    }
+
     private func rebuildAPI() {
+        appliedServerURL = serverURL
         if useSampleData {
             api = MockJuneAPI()
         } else {
-            api = try? HTTPJuneAPI(serverAddress: serverURL, token: Keychain.get(Keys.token))
+            api = try? HTTPJuneAPI(serverAddress: serverURL, token: currentToken)
         }
     }
 
-    /// Call after changing the server address.
-    func serverAddressChanged() {
+    /// Applies an edited server address. Settings calls this on submit and whenever it closes,
+    /// including a swipe down, so the screen never shows one server while talking to another.
+    func applyServerAddress() {
+        refreshPairing()
+        guard serverURL != appliedServerURL else { return }
+        pairingNote = nil
         rebuildAPI()
-        reload()
+        if !useSampleData { reload() }
     }
 
     func pair(code: String) async {
@@ -99,7 +120,7 @@ final class AppStore {
         do {
             let unpaired = try HTTPJuneAPI(serverAddress: serverURL, token: nil)
             let token = try await unpaired.pair(code: trimmed, deviceName: "iPhone")
-            Keychain.set(token, for: Keys.token)
+            Keychain.set(token, for: Keys.token(for: serverURL))
             isPaired = true
             pairingNote = "Paired."
             if useSampleData { useSampleData = false } else { rebuildAPI(); reload() }
@@ -109,7 +130,7 @@ final class AppStore {
     }
 
     func forgetPairing() {
-        Keychain.remove(Keys.token)
+        Keychain.remove(Keys.token(for: serverURL))
         isPaired = false
         pairingNote = nil
         rebuildAPI()
@@ -125,12 +146,14 @@ final class AppStore {
     }
 
     func loadAll() async {
+        // Clear first, so data from the previous source (sample data or another server) never lingers.
+        today = nil; messages = []; boards = []; nights = []; dayPages = [:]
+        failedMessageIDs = []
         guard let api else {
             errorMessage = JuneAPIError.notConfigured.localizedDescription
             return
         }
         errorMessage = nil
-        today = nil; messages = []; boards = []; nights = []; dayPages = [:]
         do { today = try await api.today() } catch { fail(error) }
         do { messages = try await api.chatMessages(before: nil, limit: 50) } catch { fail(error) }
         do { boards = try await api.map().boards } catch { fail(error) }
@@ -177,12 +200,35 @@ final class AppStore {
 
     // MARK: Chat
 
-    func send(_ text: String) async {
+    /// Starts sending if it can. Returns false, and the caller keeps the user's text, when a reply is
+    /// still coming or there's no connection.
+    @discardableResult
+    func submit(_ text: String) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !isSending, let api else { return }
+        guard !trimmed.isEmpty, !isSending else { return false }
+        guard let api else {
+            errorMessage = JuneAPIError.notConfigured.localizedDescription
+            return false
+        }
         isSending = true
+        Task { await send(trimmed, api: api) }
+        return true
+    }
+
+    /// Sends a failed message again.
+    func retry(_ id: String) {
+        guard !isSending, api != nil, let i = messages.firstIndex(where: { $0.id == id }) else { return }
+        let text = messages[i].text
+        messages.remove(at: i)
+        failedMessageIDs.remove(id)
+        submit(text)
+    }
+
+    private func send(_ trimmed: String, api: any JuneAPI) async {
         defer { isSending = false }
-        messages.append(Message(id: "local_\(UUID().uuidString)", role: .you, text: trimmed, createdAt: .now,
+        let mine = "local_\(UUID().uuidString)"
+        var failed = false
+        messages.append(Message(id: mine, role: .you, text: trimmed, createdAt: .now,
                                 memory: [], tools: [], skills: [], model: nil))
         let pending = "pending_\(UUID().uuidString)"
         messages.append(Message(id: pending, role: .june, text: "", createdAt: .now,
@@ -204,14 +250,22 @@ final class AppStore {
                     if let i = messages.firstIndex(where: { $0.id == pending }) { messages[i] = final }
                 case .error(_, let message):
                     errorMessage = message
+                    failed = true
                 }
             }
         } catch {
+            if !(error is CancellationError) { failed = true }
             fail(error)
         }
         if let i = messages.firstIndex(where: { $0.id == pending }) {
-            if messages[i].text.isEmpty { messages.remove(at: i) } else { messages[i].id = "local_\(UUID().uuidString)" }
+            if messages[i].text.isEmpty {
+                messages.remove(at: i)
+                failed = true
+            } else {
+                messages[i].id = "local_\(UUID().uuidString)"
+            }
         }
+        if failed { failedMessageIDs.insert(mine) }
     }
 
     // MARK: Learned

@@ -16,13 +16,17 @@ struct SettingsView: View {
                     Text("Shows made-up data so you can look around without a server.")
                 }
 
-                Section("Server") {
-                    TextField("Server address", text: $store.serverURL, prompt: Text("http://server-address:8787"))
+                Section {
+                    TextField("Server address", text: $store.serverURL, prompt: Text("http://june.your-tailnet.ts.net:8787"))
                         .keyboardType(.URL)
                         .textContentType(.URL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
-                        .onSubmit { store.serverAddressChanged() }
+                        .onSubmit { store.applyServerAddress() }
+                } header: {
+                    Text("Server")
+                } footer: {
+                    Text("Plain http works only over Tailscale or your home network. Each server needs its own pairing.")
                 }
 
                 Section {
@@ -55,10 +59,12 @@ struct SettingsView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { if !store.useSampleData { store.serverAddressChanged() }; dismiss() }
+                    Button("Done") { dismiss() }
                 }
             }
         }
+        // Runs for Done and for a swipe down alike.
+        .onDisappear { store.applyServerAddress() }
         .presentationDetents([.medium, .large])
     }
 }

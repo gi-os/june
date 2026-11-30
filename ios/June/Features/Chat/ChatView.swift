@@ -85,7 +85,10 @@ struct ChatView: View {
                         if index == 0 || DayKey.key(items[index - 1].createdAt) != DayKey.key(message.createdAt) {
                             DayDivider(label: dayLabel(message.createdAt))
                         }
-                        MessageView(message: message).id(message.id)
+                        MessageView(message: message,
+                                    failed: store.failedMessageIDs.contains(message.id),
+                                    onRetry: { store.retry(message.id) })
+                            .id(message.id)
                     }
                     Color.clear.frame(height: 1).id("bottom")
                 }
@@ -187,11 +190,9 @@ struct ChatView: View {
         .shadow(color: Color(hex: 0x3C2814, opacity: 0.08), radius: 11, y: 8)
     }
 
+    /// Clears the draft only once the store has taken it, so a refused send keeps your text.
     private func sendDraft() {
-        let text = draft
-        guard !text.trimmingCharacters(in: .whitespaces).isEmpty else { return }
-        draft = ""
-        Task { await store.send(text) }
+        if store.submit(draft) { draft = "" }
     }
 }
 
@@ -199,20 +200,35 @@ struct ChatView: View {
 
 private struct MessageView: View {
     let message: Message
+    var failed = false
+    var onRetry: () -> Void = {}
 
     var body: some View {
         switch message.role {
         case .you:
-            Text(message.text)
-                .font(.subheadline)
-                .foregroundStyle(Color.ink)
-                .padding(.horizontal, 14).padding(.vertical, 10)
-                .background(Color.chip, in: UnevenRoundedRectangle(topLeadingRadius: 18, bottomLeadingRadius: 18,
-                                                                  bottomTrailingRadius: 6, topTrailingRadius: 18,
-                                                                  style: .continuous))
-                .frame(maxWidth: .infinity, alignment: .trailing)
-                .padding(.leading, 60)
-                .accessibilityLabel("You: \(message.text)")
+            VStack(alignment: .trailing, spacing: 4) {
+                Text(message.text)
+                    .font(.subheadline)
+                    .foregroundStyle(Color.ink)
+                    .padding(.horizontal, 14).padding(.vertical, 10)
+                    .background(Color.chip, in: UnevenRoundedRectangle(topLeadingRadius: 18, bottomLeadingRadius: 18,
+                                                                      bottomTrailingRadius: 6, topTrailingRadius: 18,
+                                                                      style: .continuous))
+                    .accessibilityLabel(failed ? "You, not sent: \(message.text)" : "You: \(message.text)")
+                if failed {
+                    HStack(spacing: 6) {
+                        Image(systemName: "exclamationmark.circle").accessibilityHidden(true)
+                        Text("Not sent")
+                        Button("Try again", action: onRetry)
+                            .fontWeight(.semibold)
+                            .frame(minHeight: 44)
+                    }
+                    .font(.caption)
+                    .foregroundStyle(Color(hex: 0x8A3F24))
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            .padding(.leading, 60)
         case .june:
             VStack(alignment: .leading, spacing: 8) {
                 Text(message.text.isEmpty ? "…" : message.text)
