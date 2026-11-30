@@ -1,0 +1,34 @@
+"""The server against docs/api.md itself: version and list of endpoints."""
+
+import contract
+from june_server import CONTRACT_VERSION
+
+
+def served(app) -> set[tuple[str, str]]:
+    return {
+        (method.upper(), contract.normal_path(path.removeprefix("/v1")))
+        for path, operations in app.openapi()["paths"].items()
+        if path.startswith("/v1/")
+        for method in operations
+    }
+
+
+def test_server_and_tests_follow_the_documented_version():
+    # If this fails, docs/api.md moved on: update the server, then
+    # tests/contract.py, then the two version constants.
+    assert contract.documented_version() == contract.VERSION
+    assert CONTRACT_VERSION == contract.VERSION
+
+
+def test_every_documented_endpoint_is_served(anon):
+    documented = contract.documented_endpoints()
+    assert len(documented) >= 20, "could not read the endpoint tables in docs/api.md"
+    assert documented - served(anon.app) == set()
+
+
+def test_nothing_undocumented_is_served(anon):
+    assert served(anon.app) - contract.documented_endpoints() == set()
+
+
+def test_the_documented_socket_is_the_call():
+    assert contract.documented_sockets() == {"/call"}
