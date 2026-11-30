@@ -19,15 +19,23 @@ struct HTTPJuneAPI: JuneAPI {
         self.session = session
     }
 
-    /// One spelling per server: trimmed, lowercased, scheme added (http if none), no trailing slash or /v1.
+    /// One spelling per server: trimmed, scheme added (http if none), scheme and host lowercased,
+    /// no trailing slash or /v1. The path keeps its case, since servers and proxies treat it as case-sensitive.
     static func normalizedAddress(_ address: String) -> String {
-        var text = address.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        var text = address.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return "" }
         if !text.contains("://") { text = "http://" + text }
-        while text.hasSuffix("/") { text.removeLast() }
-        if text.hasSuffix("/v1") { text.removeLast(3) }
-        while text.hasSuffix("/") { text.removeLast() }
-        return text
+        guard var comps = URLComponents(string: text) else { return text }
+        comps.scheme = comps.scheme?.lowercased()
+        comps.host = comps.host?.lowercased()
+        var path = comps.path
+        while path.hasSuffix("/") { path.removeLast() }
+        if path.lowercased().hasSuffix("/v1") { path.removeLast(3) }
+        while path.hasSuffix("/") { path.removeLast() }
+        comps.path = path
+        comps.query = nil
+        comps.fragment = nil
+        return comps.string ?? text
     }
 
     /// Tailscale names and addresses, .local names, single-label names and private IPv4 ranges.

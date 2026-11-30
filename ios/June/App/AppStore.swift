@@ -38,9 +38,13 @@ final class AppStore {
     var useSampleData: Bool {
         didSet { defaults.set(useSampleData, forKey: Keys.sample); rebuildAPI(); reload() }
     }
-    /// Saved as you type; takes effect through `applyServerAddress()`.
+    /// Saved as you type; takes effect through `applyServerAddress()`. Pairing status follows the
+    /// address in the field, so Pair and Forget always act on the server you see.
     var serverURL: String {
-        didSet { defaults.set(serverURL, forKey: Keys.server) }
+        didSet {
+            defaults.set(serverURL, forKey: Keys.server)
+            refreshPairing()
+        }
     }
     /// The address the current client was built with.
     private var appliedServerURL = ""
@@ -131,9 +135,13 @@ final class AppStore {
 
     func forgetPairing() {
         Keychain.remove(Keys.token(for: serverURL))
-        isPaired = false
+        refreshPairing()
         pairingNote = nil
-        rebuildAPI()
+        // Rebuild only if this is the server in use; an edited address takes effect when Settings closes.
+        if serverURL == appliedServerURL {
+            rebuildAPI()
+            if !useSampleData { reload() }
+        }
     }
 
     // MARK: Loading
