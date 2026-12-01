@@ -193,7 +193,9 @@ def fitting_skills(skills: Iterable, text: str, limit: int = 2) -> list:
     """The skills a message is for, best first, so their steps go straight into the prompt.
 
     A skill fits when every word of its name is in the message ("gpu check" fits
-    gpu-check), or when two or more meaningful words of its description are.
+    gpu-check), when a short command's words are all in its name or description
+    ("standup" fits standup-summary), or when three meaningful words of its
+    description are in the message.
     """
     words = set(meaningful_words(text)) | set(_WORD.findall(text.lower()))
     asked = meaningful_words(text)
@@ -209,7 +211,7 @@ def fitting_skills(skills: Iterable, text: str, limit: int = 2) -> list:
             scored.append((50, skill))
             continue
         shared = len(said & set(asked))
-        if shared >= 2:
+        if shared >= 3:
             scored.append((shared, skill))
     return [skill for _, skill in sorted(scored, key=lambda pair: -pair[0])[:limit]]
 
@@ -339,7 +341,10 @@ class LocalModel:
             "stream": False,
             "max_tokens": max_tokens,
             "temperature": 0.7,
-            "reasoning_effort": "low",
+            # Medium, not low: at low effort gpt-oss skipped the memory lookup and
+            # guessed facts about the home machines (1 in 3 tries); at medium it
+            # looked them up or said it didn't know (3 in 3), for a few seconds more.
+            "reasoning_effort": "medium",
         }
         if tools:
             body["tools"] = tools
