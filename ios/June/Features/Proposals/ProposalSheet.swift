@@ -257,7 +257,13 @@ struct ProposalSheet: View {
         message = nil
         let context = LAContext()
         var error: NSError?
-        if context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) {
+        #if DEBUG
+        // UI tests can't type the simulator's passcode: `-JuneSkipDeviceAuth YES` skips the system check.
+        let skip = UserDefaults.standard.bool(forKey: "JuneSkipDeviceAuth")
+        #else
+        let skip = false
+        #endif
+        if !skip, context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) {
             do {
                 let ok = try await context.evaluatePolicy(.deviceOwnerAuthentication,
                                                           localizedReason: "Approve \(p.title)")

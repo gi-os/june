@@ -11,7 +11,8 @@ final class JuneUITests: XCTestCase {
     @MainActor
     private func launch(_ arguments: [String]) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = ["-useSampleData", "YES"] + arguments
+        // Debug builds only: skip the system passcode prompt, which a UI test can't answer.
+        app.launchArguments = ["-useSampleData", "YES", "-JuneSkipDeviceAuth", "YES"] + arguments
         app.launch()
         return app
     }
@@ -70,17 +71,50 @@ final class JuneUITests: XCTestCase {
 
         // A proposal with a cost asks once more, showing the amount.
         let confirm = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Confirm'")).firstMatch
-        if !confirm.waitForExistence(timeout: 5) { print("UITREE-START\n\(app.debugDescription)\nUITREE-END") }
-        XCTAssertTrue(confirm.exists, "No confirm step for a cost")
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5), "No confirm step for a cost")
         confirm.tap()
 
-        // Once decided, the Approve and Deny buttons go away and no error shows.
+        // Once the decision is sent, the confirm step goes away and no error shows.
         let gone = NSPredicate(format: "exists == false")
-        expectation(for: gone, evaluatedWith: app.buttons["Approve"])
-        expectation(for: gone, evaluatedWith: app.buttons["Deny"])
+        expectation(for: gone, evaluatedWith: confirm)
         waitForExpectations(timeout: 15)
+        XCTAssertFalse(app.buttons["Approve"].exists, "Still waiting for a decision")
         XCTAssertFalse(app.staticTexts["Could not send that."].exists)
         XCTAssertFalse(app.staticTexts["Could not confirm it's you."].exists)
+    }
+
+    /// Against a real server, only when one is given: `TEST_RUNNER_JUNE_SERVER=http://127.0.0.1:8787`
+    /// and `TEST_RUNNER_JUNE_PAIR_CODE=123456` in front of `xcodebuild test` (Debug builds pair at launch).
+    /// Approves `prop_latte` with its revision and waits for the outcome to come back over the stream.
+    @MainActor
+    func testApproveAgainstAServer() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let server = env["JUNE_SERVER"], let code = env["JUNE_PAIR_CODE"] else {
+            throw XCTSkip("No server given")
+        }
+        let app = XCUIApplication()
+        app.launchArguments = ["-JuneServer", server, "-JunePairCode", code, "-JuneSkipDeviceAuth", "YES",
+                               "-JuneTab", "today", "-JuneProposal", "prop_latte"]
+        app.launch()
+
+        let approve = app.buttons["Approve"]
+        XCTAssertTrue(approve.waitForExistence(timeout: 20), "The proposal didn't open (is prop_latte still waiting?)")
+        approve.tap()
+        let confirm = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Confirm'")).firstMatch
+        XCTAssertTrue(confirm.waitForExistence(timeout: 10), "No confirm step for a cost")
+        confirm.tap()
+
+        // The server records the decision at once; the outcome arrives later as a stream event.
+        let gone = NSPredicate(format: "exists == false")
+        expectation(for: gone, evaluatedWith: confirm)
+        waitForExpectations(timeout: 15)
+        XCTAssertFalse(app.buttons["Approve"].exists, "Still waiting for a decision")
+        XCTAssertFalse(app.staticTexts["This changed. Check it again."].exists, "The server saw a different revision")
+        let working = app.staticTexts["Working on it"]
+        let finished = NSPredicate(format: "exists == false")
+        expectation(for: finished, evaluatedWith: working)
+        waitForExpectations(timeout: 30)
+        noErrors(app)
     }
 
     @MainActor
