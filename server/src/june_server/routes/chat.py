@@ -67,16 +67,19 @@ async def send(body: ChatBody, state: State = Depends(get_state)) -> StreamingRe
                 else:
                     yield item
         if where == "local" and state.brain is not None:
-            # The local model. state.think checks the reply for bot habits and has
-            # it rewritten once before any of it is sent.
+            # The local model, with its tools. Memory, tools and skills are sent as they
+            # happen; the reply is checked for bot habits before any of it is sent.
+            reply = None
             try:
-                reply = await state.think(body.text)
+                async for kind, value in state.think(body.text):
+                    if kind == "done":
+                        reply = value
+                    else:
+                        yield sse.event(kind, dump(value))
             except ModelError as problem:
                 log.warning("Chat: %s", problem)
                 yield sse.event("error", {"code": "unavailable", "message": "Could not reach the model on the GPU box."})
                 return
-            for ref in reply.memory:
-                yield sse.event("memory", dump(ref))
             for piece in re.findall(r"\S+\s*", reply.text):
                 yield sse.event("delta", {"text": piece})
             state.keep(reply)

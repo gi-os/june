@@ -49,6 +49,77 @@ RECALL_PAGES = 4
 FACTS_PER_PAGE = 6
 
 
+MOST_TOOL_ROUNDS = 6
+
+TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "search_memory",
+            "description": "Look something up in your wiki memory: people, places, projects, what happened when.",
+            "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "remember",
+            "description": "Save a fact they told you, on the wiki page it's about. For one-off facts, not how-tos.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "about": {"type": "string", "description": "The page: a person, place, project or device, by name"},
+                    "kind": {"type": "string", "enum": ["person", "place", "project", "device"]},
+                    "fact": {"type": "string", "description": "The fact, as one short sentence"},
+                },
+                "required": ["about", "fact"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "read_skill",
+            "description": "Open one of your skills to follow its steps.",
+            "parameters": {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "save_skill",
+            "description": "Write a new skill, or replace one that was wrong, so you do this better next time.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "description": "lowercase-with-dashes, like weekly-review"},
+                    "description": {
+                        "type": "string",
+                        "description": "One line saying when to use it, with the words they'd say, like: When they say gpu check",
+                    },
+                    "instructions": {"type": "string", "description": "The steps, in plain markdown"},
+                },
+                "required": ["name", "description", "instructions"],
+            },
+        },
+    },
+]
+
+
+_INVISIBLE = re.compile("[\u200b\u200c\u200d\u2060\ufeff]")
+
+
+def tidy(text: str) -> str:
+    """The reply without invisible characters the model sometimes leaves in."""
+    return _INVISIBLE.sub("", text).strip()
+
+
+def looks_broken(text: str) -> bool:
+    """A reply that's mostly dots, symbols or nothing: the model tripped, ask again."""
+    letters = sum(ch.isalnum() for ch in text)
+    return letters < 2 or letters / max(len(text.replace(" ", "")), 1) < 0.5
+
+
 class ModelError(Exception):
     """The model server did not answer, or answered with an error."""
 
@@ -85,7 +156,7 @@ def recall(wiki, text: str, limit: int = RECALL_PAGES) -> list[Page]:
     return pages
 
 
-def _describe(page: Page, words: list[str] = ()) -> str:
+def describe(page: Page, words: list[str] = ()) -> str:
     """A page for the prompt: its summary, then the facts that share words with the message, then the newest."""
     lines = [f"### {page.title}"]
     if page.summary:
@@ -105,22 +176,79 @@ def _describe(page: Page, words: list[str] = ()) -> str:
 # --- prompt --------------------------------------------------------------------------
 
 
-def system_prompt(soul: str, today: dt.date, pages: Iterable[Page], name: str = "", message: str = "") -> str:
+SKILL_GUIDE = """## Your skills
+
+Skills are how you get better at things. Each one is a short set of steps you wrote yourself.
+
+{listing}
+
+- When a message matches a skill, open it with read_skill and follow it.
+- When you've just worked out how to do something that will come up again (a multi-step task, how they like a thing done, a fix to a skill that was wrong), save it with save_skill. Say so in a few words in your reply.
+- When they say "learn this", "remember how to" or "/learn", turn what you just did or were told into a skill.
+- One-off facts aren't skills: save those with remember.
+- Never put a password, key or code in a skill."""
+
+
+def fitting_skills(skills: Iterable, text: str, limit: int = 2) -> list:
+    """The skills a message is for, best first, so their steps go straight into the prompt.
+
+    A skill fits when every word of its name is in the message ("gpu check" fits
+    gpu-check), when a short command's words are all in its name or description
+    ("standup" fits standup-summary), or when three meaningful words of its
+    description are in the message.
+    """
+    words = set(meaningful_words(text)) | set(_WORD.findall(text.lower()))
+    asked = meaningful_words(text)
+    scored = []
+    for skill in skills:
+        name_words = [w for w in skill.name.split("-") if w]
+        said = set(meaningful_words(skill.description))
+        if name_words and all(w in words for w in name_words):
+            scored.append((100 + len(name_words), skill))
+            continue
+        # A short command ("standup") fits when every word of it is in the skill's name or description.
+        if asked and len(asked) <= 3 and all(w in name_words or w in said for w in asked):
+            scored.append((50, skill))
+            continue
+        shared = len(said & set(asked))
+        if shared >= 3:
+            scored.append((shared, skill))
+    return [skill for _, skill in sorted(scored, key=lambda pair: -pair[0])[:limit]]
+
+
+def system_prompt(
+    soul: str,
+    today: dt.date,
+    pages: Iterable[Page],
+    name: str = "",
+    message: str = "",
+    skills: Iterable | None = None,
+) -> str:
     parts = [soul.strip()] if soul.strip() else []
     who = (
         f"You're texting with {name.strip()}."
         if name.strip()
         else "You don't know their name yet. Don't make one up; leave it out."
     )
-    parts.append(f"## Right now\n\nToday is {today:%A, %B} {today.day}, {today.year}. {who}")
+    honest = (
+        "Facts about their life, people, devices and plans come only from your notes below, your memory tools "
+        "or this conversation. If you don't have it, say so in a few words (\"don't have that one\"). Never fill a gap with a guess."
+    )
+    parts.append(f"## Right now\n\nToday is {today:%A, %B} {today.day}, {today.year}. {who}\n\n{honest}")
     words = meaningful_words(message)
-    described = [_describe(page, words) for page in pages]
+    described = [describe(page, words) for page in pages]
     if described:
         parts.append(
             "## What you remember\n\n"
             "Notes from your wiki that may bear on this message, newest facts first. "
             "Use what helps and ignore the rest. Don't mention the wiki or these notes.\n\n" + "\n\n".join(described)
         )
+    if skills is not None:
+        skills = list(skills)
+        for skill in fitting_skills(skills, message):
+            parts.append(f"## This message is for your skill {skill.name}\n\nFollow it:\n\n{skill.instructions}")
+        listing = "\n".join(f"- {skill.name}: {skill.description}" for skill in skills) or "You have none yet."
+        parts.append(SKILL_GUIDE.format(listing=listing))
     return "\n\n".join(parts)
 
 
@@ -203,14 +331,57 @@ class LocalModel:
         finally:
             stop.set()
 
+    async def call(
+        self, messages: list[dict], tools: list[dict] | None = None, *, choice: str = "auto", max_tokens: int = 1500
+    ) -> dict:
+        """One turn, not streamed: the model's message, which may ask for tools."""
+        body = {
+            "model": self.model,
+            "messages": messages,
+            "stream": False,
+            "max_tokens": max_tokens,
+            "temperature": 0.7,
+            # Medium, not low: at low effort gpt-oss skipped the memory lookup and
+            # guessed facts about the home machines (1 in 3 tries); at medium it
+            # looked them up or said it didn't know (3 in 3), for a few seconds more.
+            "reasoning_effort": "medium",
+        }
+        if tools:
+            body["tools"] = tools
+            body["tool_choice"] = choice
+        request = urllib.request.Request(
+            self.base_url + "/chat/completions",
+            data=json.dumps(body).encode(),
+            headers={"Content-Type": "application/json"},
+        )
+
+        def send() -> dict:
+            try:
+                with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                    return json.load(response)["choices"][0]["message"]
+            except urllib.error.HTTPError as problem:
+                detail = problem.read().decode("utf-8", "replace")[:200]
+                raise ModelError(f"the model server said {problem.code}: {detail}") from None
+            except (urllib.error.URLError, OSError, TimeoutError) as problem:
+                raise ModelError(f"could not reach the model server: {problem}") from None
+            except (ValueError, KeyError, IndexError) as problem:
+                raise ModelError(f"the model server sent something unreadable: {problem}") from None
+
+        return await asyncio.to_thread(send)
+
     async def complete(self, messages: list[dict], **options) -> str:
         return "".join([piece async for piece in self.stream(messages, **options)]).strip()
 
     async def rewrite(self, messages: list[dict], draft: str, hits: list[Hit]) -> str:
-        """The same reply, once more, without the bot habits that were found in it."""
+        """The same reply, once more, without the bot habits that were found in it.
+
+        The tool rounds are left out: the rewrite only needs the conversation and the
+        draft, and a local model can trip over tool messages it isn't offered tools for.
+        """
+        plain = [m for m in messages if m.get("role") != "tool" and not m.get("tool_calls")]
         again = [
-            *messages,
+            *plain,
             {"role": "assistant", "content": draft},
             {"role": "user", "content": explain(hits) + " Send only the new text, nothing before or after it."},
         ]
-        return await self.complete(again)
+        return ((await self.call(again)).get("content") or "").strip() or draft

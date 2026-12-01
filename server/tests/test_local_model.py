@@ -19,7 +19,12 @@ from test_chat import send
 
 @pytest.fixture
 def fake_model():
-    """An LM Studio stand-in: answers each chat request with the next reply, streamed, after some reasoning."""
+    """An LM Studio stand-in: answers each chat request with the next reply.
+
+    A reply is text, or a dict like ``{"tool_calls": [...]}`` for a turn that asks
+    for tools. Streamed requests get server-sent events after some reasoning; the
+    others get one JSON message, the way LM Studio answers them.
+    """
     calls: list[dict] = []
     replies: list[str] = []
 
@@ -27,7 +32,17 @@ def fake_model():
         def do_POST(self):  # noqa: N802 (the name http.server wants)
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             calls.append(body)
-            text = replies.pop(0) if replies else "ok"
+            reply = replies.pop(0) if replies else "ok"
+            if not body.get("stream"):
+                message = {"role": "assistant", "content": reply} if isinstance(reply, str) else {"role": "assistant", "content": "", **reply}
+                payload = json.dumps({"choices": [{"message": message}]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+                return
+            text = reply if isinstance(reply, str) else reply.get("content", "")
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
@@ -80,7 +95,8 @@ def test_the_reply_comes_from_the_model(model_chat, fake_model):
 def test_the_prompt_is_soul_today_and_the_conversation(model_chat, fake_model):
     send(model_chat, text="what's for dinner", agent="local")
     request = fake_model.calls[-1]
-    assert request["model"] == "test-model" and request["stream"] is True
+    assert request["model"] == "test-model" and request["stream"] is False
+    assert {tool["function"]["name"] for tool in request["tools"]} == {"search_memory", "remember", "read_skill", "save_skill"}
     system, *turns = request["messages"]
     assert system["role"] == "system"
     assert "I'm June" in system["content"]  # SOUL.md
