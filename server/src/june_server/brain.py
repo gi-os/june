@@ -106,6 +106,20 @@ TOOLS = [
 ]
 
 
+_INVISIBLE = re.compile("[\u200b\u200c\u200d\u2060\ufeff]")
+
+
+def tidy(text: str) -> str:
+    """The reply without invisible characters the model sometimes leaves in."""
+    return _INVISIBLE.sub("", text).strip()
+
+
+def looks_broken(text: str) -> bool:
+    """A reply that's mostly dots, symbols or nothing: the model tripped, ask again."""
+    letters = sum(ch.isalnum() for ch in text)
+    return letters < 2 or letters / max(len(text.replace(" ", "")), 1) < 0.5
+
+
 class ModelError(Exception):
     """The model server did not answer, or answered with an error."""
 
@@ -182,13 +196,19 @@ def fitting_skills(skills: Iterable, text: str, limit: int = 2) -> list:
     gpu-check), or when two or more meaningful words of its description are.
     """
     words = set(meaningful_words(text)) | set(_WORD.findall(text.lower()))
+    asked = meaningful_words(text)
     scored = []
     for skill in skills:
         name_words = [w for w in skill.name.split("-") if w]
+        said = set(meaningful_words(skill.description))
         if name_words and all(w in words for w in name_words):
             scored.append((100 + len(name_words), skill))
             continue
-        shared = len(set(meaningful_words(skill.description)) & set(meaningful_words(text)))
+        # A short command ("standup") fits when every word of it is in the skill's name or description.
+        if asked and len(asked) <= 3 and all(w in name_words or w in said for w in asked):
+            scored.append((50, skill))
+            continue
+        shared = len(said & set(asked))
         if shared >= 2:
             scored.append((shared, skill))
     return [skill for _, skill in sorted(scored, key=lambda pair: -pair[0])[:limit]]
@@ -208,7 +228,11 @@ def system_prompt(
         if name.strip()
         else "You don't know their name yet. Don't make one up; leave it out."
     )
-    parts.append(f"## Right now\n\nToday is {today:%A, %B} {today.day}, {today.year}. {who}")
+    honest = (
+        "Facts about their life, people, devices and plans come only from your notes below, your memory tools "
+        "or this conversation. If you don't have it, say so in a few words (\"don't have that one\"). Never fill a gap with a guess."
+    )
+    parts.append(f"## Right now\n\nToday is {today:%A, %B} {today.day}, {today.year}. {who}\n\n{honest}")
     words = meaningful_words(message)
     described = [describe(page, words) for page in pages]
     if described:

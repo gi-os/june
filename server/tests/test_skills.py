@@ -193,3 +193,32 @@ def test_skill_changes_outlast_a_restart(model_chat, fake_model, settings):
         assert again.app.state.june.skills.get("weekly-review") is None
     finally:
         again.__exit__(None, None, None)
+
+
+def test_a_garbled_reply_is_asked_for_again(model_chat, fake_model):
+    fake_model.replies += ["done: - \u200b    \u2026 ?  ? ... \u2026", "standup is saved"]
+    events = send(model_chat, text="learn this", agent="local")
+    assert events[-1][1]["text"] == "standup is saved"
+    assert fake_model.calls[-1]["tool_choice"] == "none"
+
+
+def test_a_one_word_command_finds_its_skill(model_chat, fake_model):
+    model_chat.app.state.june.skills.save(
+        name="standup-summary", description="When they ask for a standup", instructions="Three lines from the reminders."
+    )
+    fake_model.replies.append("done: tunnel. doing: skills. next: PRs")
+    events = send(model_chat, text="standup", agent="local")
+    assert [data for name, data in events if name == "skill"] == [{"name": "standup-summary", "event": "used"}]
+
+
+def test_a_skill_shows_once_even_when_read_again(model_chat, fake_model):
+    model_chat.app.state.june.skills.save(name="gpu-check", description="When they say gpu check", instructions="Look it up.")
+    fake_model.replies += [call("read_skill", name="gpu-check"), "two models"]
+    events = send(model_chat, text="gpu check", agent="local")
+    assert len([1 for name, _ in events if name == "skill"]) == 1
+    assert events[-1][1]["skills"] == [{"name": "gpu-check", "event": "used"}]
+
+
+def test_the_prompt_forbids_guessing(model_chat, fake_model):
+    send(model_chat, text="hey", agent="local")
+    assert "Never fill a gap with a guess." in fake_model.calls[-1]["messages"][0]["content"]

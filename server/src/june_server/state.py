@@ -50,9 +50,11 @@ from .brain import (
     conversation,
     describe,
     fitting_skills,
+    looks_broken,
     meaningful_words,
     recall,
     system_prompt,
+    tidy,
 )
 from .importer import Importer
 from .memory.pagefile import Source as PageSource
@@ -238,13 +240,22 @@ class State:
         history = self.messages
         if history and history[-1].role == "you" and history[-1].text == text:
             history = history[:-1]  # the message being answered goes last, once
+        known = self.skills.all()
+        fitting = fitting_skills(known, text)
         pages = recall(self.memory, text) if text.strip() else []
+        for skill in fitting:
+            # A skill's steps say what to look at ("from my reminders"): bring those pages too.
+            pages += [page for page in recall(self.memory, skill.instructions, 2) if page.id not in {p.id for p in pages}]
         memory = [MemoryRef(page_id=page.id, title=page.title, date=page.updated.date()) for page in pages]
         for ref in memory:
             yield "memory", ref
-        known = self.skills.all()
-        for skill in fitting_skills(known, text):
-            yield "skill", SkillChip(name=skill.name, event="used")
+        shown: set[str] = set()
+        skills: list[SkillChip] = []
+        for skill in fitting:
+            shown.add(skill.name)
+            chip = SkillChip(name=skill.name, event="used")
+            skills.append(chip)
+            yield "skill", chip
         soul = self.voice.system_prompt()
         prompt = [
             {
@@ -254,13 +265,14 @@ class State:
             *conversation(history, text),
         ]
         tools: list[ToolLine] = []
-        skills: list[SkillChip] = []
         draft = ""
         for _ in range(MOST_TOOL_ROUNDS):
             answer = await self.brain.call(prompt, TOOLS)
             calls = answer.get("tool_calls") or []
             if not calls:
-                draft = (answer.get("content") or "").strip()
+                draft = tidy(answer.get("content") or "")
+                if looks_broken(draft):
+                    draft = tidy((await self.brain.call(prompt, TOOLS, choice="none")).get("content") or "")
                 break
             prompt.append({"role": "assistant", "content": answer.get("content") or "", "tool_calls": calls})
             for call in calls:
@@ -269,13 +281,16 @@ class State:
                 if line:
                     tools.append(line)
                     yield "tool", line
-                if chip:
+                if chip and (chip.event == "new" or chip.name not in shown):
+                    shown.add(chip.name)
                     skills.append(chip)
                     yield "skill", chip
         if not draft:
             # Out of rounds, or a turn with nothing to say: one last answer without tools.
             last = await self.brain.call(prompt, TOOLS, choice="none")
-            draft = (last.get("content") or "").strip() or "hm, lost that one. say it again?"
+            draft = tidy(last.get("content") or "")
+        if looks_broken(draft):
+            draft = "hm, that came out garbled. say it again?"
 
         async def rewrite(words: str, hits) -> str:
             return await self.brain.rewrite(prompt, words, hits)
