@@ -1,14 +1,17 @@
 # June API contract
 
-**Version 0.1** · the only shared surface between `ios/` and `server/`. Change it only in its own pull request labeled `contract`, and bump the version.
+**Version 0.2** · the only shared surface between `ios/` and `server/`. Change it only in its own pull request labeled `contract`, and bump the version. Changes are listed at the end.
 
 ## Basics
 
 - Base URL: `http://<home-server>:8787/v1`, reached over Tailscale.
-- Auth: `Authorization: Bearer <device token>`. The app gets the token once, when you pair the phone (`POST /v1/pair`), and keeps it in the Keychain.
-- JSON, `snake_case` keys, ids are strings, times are ISO 8601 with offset.
-- Errors: HTTP status plus `{"error": {"code": "not_found", "message": "Page not found"}}`.
-- Streams use Server-Sent Events (`text/event-stream`). Each event has an `event:` name and a JSON `data:` line.
+- Auth: `Authorization: Bearer <device token>` on every route except `POST /pair`. The app gets the token once, when you pair the phone, and keeps it in the Keychain.
+- JSON, `snake_case` keys, ids are strings.
+- Times are ISO 8601 with a numeric offset and no fractional seconds: `2026-11-30T07:45:00-05:00`. Readers accept fractional seconds too.
+- Optional fields (marked `?`) are left out when empty, never sent as `null`. The one exception is `rating` in `POST /feedback`, where `null` clears a rating.
+- Status codes: `200` for any response with a body (including `POST /tasks`), `204` where this document says so.
+- Errors: HTTP status plus `{"error": {"code": "not_found", "message": "Page not found"}}`. Codes: `unauthorized` 401, `invalid_code` 401 (wrong pairing code), `not_found` 404, `method_not_allowed` 405, `conflict` 409, `invalid_request` 422.
+- Streams use Server-Sent Events (`text/event-stream`). Each event has an `event:` name and a one-line JSON `data:` line. Lines starting with `:` are keep-alive comments (about every 15 s) and are ignored.
 
 ## Shared types
 
@@ -19,12 +22,24 @@ Action      { "id": "act_…", "label": "Show me", "kind": "open|draft|run|link"
 Pebble      "clay|ochre|sage|mist|lilac"
 ```
 
+What an action's `target` means, by `kind`:
+
+| `kind` | `target` | The app |
+|---|---|---|
+| `open` | A wiki page id (`pg_…`) | Opens that page |
+| `link` | A URL. `june://<screen>` for a screen in the app, else `https://…` | `june://today`, `june://days`, `june://chat`, `june://map`, `june://learned` switch screens. `june://days/2026-11-30` opens a day, `june://map/<board id>` a board. Other URLs open in the browser |
+| `draft` | A draft id | Shows the draft for you to edit and send (drafts get their own endpoint in a later version; until then the card's `body` is the draft) |
+| `run` | A task id | Opens that task in Desk |
+
 ## Pairing and status
 
 | Method | Path | Body / query | Returns |
 |---|---|---|---|
-| POST | `/pair` | `{ "code": "123456", "device_name": "iPhone" }` (code shown by the server) | `{ "token": "…" }` |
+| POST | `/pair` | `{ "code": "123456", "device_name": "iPhone" }` (code shown by the server; no auth) | `{ "token": "…" }` |
+| DELETE | `/pair` | (auth: the token to revoke) | `204`. The token stops working at once. The app calls this from "Forget this phone" before deleting its own copy |
 | GET | `/status` | | `{ "version", "machines": [ { "role": "gpu|server|mac", "online": true, "detail": "…" } ], "models": [ { "id", "where": "local|cloud", "ready": true } ] }` |
+
+`version` is the server's own version, not this contract's. After 5 wrong pairing codes the server stops accepting that code and shows a new one; with a fixed code set for development, it stops accepting pairing until it restarts.
 
 ## Today
 
@@ -54,6 +69,8 @@ DayPage { "date", "weekday", "moon": "new|waxing|full|waning",
           "note": "June's line for the day" }
 ```
 
+`weekday` is the English day name, for example `Monday`.
+
 ## Chat (one long conversation)
 
 | Method | Path | Body / query | Returns |
@@ -68,6 +85,10 @@ Message { "id", "role": "you|june", "text", "created_at",
 ```
 
 Stream events: `delta {"text"}` · `memory {MemoryRef}` · `tool {"summary"}` · `skill {"name","event"}` · `done {Message}` · `error {"code","message"}`.
+
+- `done` carries June's finished reply. Your own message isn't in the stream; it appears, with its id, in `GET /chat/messages`.
+- `model` is an empty string on your own messages.
+- `agent` takes `local` or `claude` (see Desk for every agent id).
 
 ## Wiki (memory)
 
@@ -84,7 +105,7 @@ Page { "id", "title", "summary",
        "links": [ { "id", "title" } ], "updated_at" }
 ```
 
-Your edits are marked `set_by: "you"` and June never overwrites them.
+Your edits are marked `set_by: "you"` and June never overwrites them. In `history`, `replaced_by` is the id of the fact that replaced the old text.
 
 ## Map
 
@@ -100,7 +121,7 @@ Board { "id", "title", "pebble": Pebble, "count",
         "notes": [ { "text": "needs Ethernet!", "x", "y" } ] }
 ```
 
-`x` and `y` are 0 to 1 within the board, so the app can scale.
+`x` and `y` are 0 to 1 within the board, so the app can scale. `/map` returns each board with its items, the same as `/map/boards/{id}`. How a board appears inside another board isn't defined yet.
 
 ## Learned (overnight)
 
@@ -131,9 +152,24 @@ Task { "id", "title", "agent_id", "status": "working|needs_you|done|failed", "up
 
 Task events: `step {"summary"}` · `message {Message}` · `approval {"id","title","command","explain"}` · `change {"label","before","after"}` · `status {"status"}`.
 
+- The stream replays the task's events from the start, then stays open until the status is `done` or `failed`.
+- Agent ids: `local`, `local_fast`, `claude`, `claude_hard`.
+
 ## Call (phase 3, shape may change)
 
-`GET /call` upgrades to a WebSocket.
+`GET /call` upgrades to a WebSocket. Send the same `Authorization` header with the handshake; without a known token the server refuses before the upgrade.
 
 - Up: binary frames of 16 kHz mono PCM16; JSON `{"type":"mute","on":true}`.
 - Down: binary audio frames; JSON `{"type":"state","state":"listening|thinking|speaking"}`, `{"type":"caption","who":"you|june","text","final":false}`, `{"type":"card","card":Card}`.
+
+## Changes
+
+### 0.2
+
+- **New:** `DELETE /pair` revokes the calling device's token. "Forget this phone" uses it.
+- **Defined:** what an action's `target` means for each `kind`. `open` is a wiki page id; screens in the app are `link` actions with `june://` URLs.
+- **Written down (no behavior change):** the conventions both sides already follow: optional fields left out, time format, status and error codes, keep-alive comments, `weekday`, `replaced_by`, `model` on your own messages, the chat `done` event, agent ids, `/map` items, task event replay, WebSocket auth, `status.version`, and the wrong-code limit for pairing.
+
+### 0.1
+
+- First version.
