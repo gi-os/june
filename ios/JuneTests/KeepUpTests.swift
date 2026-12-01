@@ -22,3 +22,33 @@ struct KeepUpTests {
         #expect(SetupStore.keepUpEvery == 3600)
     }
 }
+
+/// Place names: how a spot is keyed and how a name is put together.
+@MainActor
+struct PlaceNameTests {
+
+    @Test func spotsAreAboutAHundredMetres() {
+        #expect(PlaceNames.cell(lat: 40.71234, lon: -74.00612) == "40.712,-74.006")
+    }
+
+    @Test func aNameWithItsCity() {
+        #expect(PlaceNames.compose(name: "Corner Cafe", city: "Brooklyn") == "Corner Cafe, Brooklyn")
+        #expect(PlaceNames.compose(name: "Brooklyn", city: "Brooklyn") == "Brooklyn")
+        #expect(PlaceNames.compose(name: nil, city: "Brooklyn") == "Brooklyn")
+        #expect(PlaceNames.compose(name: " ", city: nil) == nil)
+    }
+
+    @Test func knownNamesAreUsedWithoutLookingUp() async {
+        let defaults = UserDefaults(suiteName: "PlaceNameTests")!
+        defaults.set(["40.712,-74.006": "Corner Cafe, Brooklyn", "1.000,1.000": ""], forKey: "JunePlaceNames")
+        let names = PlaceNames(defaults: defaults)
+        #expect(names.known(lat: 40.712, lon: -74.006) == "Corner Cafe, Brooklyn")
+        #expect(names.known(lat: 1, lon: 1) == nil)   // looked up before: no name
+    }
+
+    @Test func historyGoesBackThreeYearsInNinetyDaySteps() {
+        #expect(PhoneReaders.historyYears == 3 && PhoneReaders.historyStepDays == 90)
+        #expect(PhoneReaders.hasHistory(.calendar) && PhoneReaders.hasHistory(.photos))
+        #expect(!PhoneReaders.hasHistory(.contacts) && !PhoneReaders.hasHistory(.location))
+    }
+}

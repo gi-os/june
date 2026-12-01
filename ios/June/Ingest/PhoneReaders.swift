@@ -29,15 +29,35 @@ enum PhoneReaders {
         Calendar.current.date(byAdding: .day, value: -days, to: .now) ?? .now.addingTimeInterval(-90 * 86_400)
     }
 
-    /// Reads one source. `health` has no reader yet.
+    /// Reads one source. `health` has no reader yet. Photos and visits get place names (see PlaceNames).
     static func read(_ source: IngestSource) async throws -> [IngestItem] {
         switch source {
-        case .calendar: try await CalendarReader.read()
-        case .reminders: try await RemindersReader.read()
-        case .contacts: try await ContactsReader.read()
-        case .photos: try await PhotosReader.read()
-        case .location: try await LocationReader.read()
+        case .calendar: return try await CalendarReader.read()
+        case .reminders: return try await RemindersReader.read()
+        case .contacts: return try await ContactsReader.read()
+        case .photos:
+            await PlaceNames.shared.startRun()
+            return await PlaceNames.shared.label(try await PhotosReader.read())
+        case .location:
+            await PlaceNames.shared.startRun()
+            return await PlaceNames.shared.label(try await LocationReader.read())
         case .health: throw PhoneReadError.unavailable("Health is coming later.")
+        }
+    }
+
+    /// How far back the history goes, and how much of it one sync reads.
+    static let historyYears = 3
+    static let historyStepDays = 90
+
+    /// Sources with a history to read further back, a stretch at a time.
+    static func hasHistory(_ source: IngestSource) -> Bool { source == .calendar || source == .photos }
+
+    /// One stretch of older history: the items between `from` and `to`.
+    static func readHistory(_ source: IngestSource, from: Date, to: Date) async throws -> [IngestItem] {
+        switch source {
+        case .calendar: return try await CalendarReader.read(from: from, to: to)
+        case .photos: return await PlaceNames.shared.label(try await PhotosReader.read(from: from, to: to))
+        default: return []
         }
     }
 
@@ -64,12 +84,17 @@ enum PhoneReaders {
 // MARK: Calendar
 
 enum CalendarReader {
+    /// The last 90 days and the next 60.
     static func read() async throws -> [IngestItem] {
+        let end = Calendar.current.date(byAdding: .day, value: 60, to: .now) ?? .now
+        return try await read(from: PhoneReaders.since(), to: end)
+    }
+
+    static func read(from start: Date, to end: Date) async throws -> [IngestItem] {
         let store = EKEventStore()
         let granted = (try? await store.requestFullAccessToEvents()) ?? false
         guard granted else { throw PhoneReadError.denied("Calendar") }
-        let end = Calendar.current.date(byAdding: .day, value: 60, to: .now) ?? .now
-        let predicate = store.predicateForEvents(withStart: PhoneReaders.since(), end: end, calendars: nil)
+        let predicate = store.predicateForEvents(withStart: start, end: end, calendars: nil)
         return store.events(matching: predicate).map { event in
             var data: [String: JSONValue] = [
                 "all_day": .bool(event.isAllDay),
@@ -151,10 +176,14 @@ enum ContactsReader {
 enum PhotosReader {
     /// Date and place only, no image bytes. The last 90 days, newest first, capped so a first run stays quick.
     static func read(limit: Int = 5000) async throws -> [IngestItem] {
+        try await read(from: PhoneReaders.since(), to: .now.addingTimeInterval(3600), limit: limit)
+    }
+
+    static func read(from start: Date, to end: Date, limit: Int = 5000) async throws -> [IngestItem] {
         let status = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
         guard status == .authorized || status == .limited else { throw PhoneReadError.denied("Photos") }
         let options = PHFetchOptions()
-        options.predicate = NSPredicate(format: "creationDate >= %@", PhoneReaders.since() as NSDate)
+        options.predicate = NSPredicate(format: "creationDate >= %@ AND creationDate < %@", start as NSDate, end as NSDate)
         options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
         options.fetchLimit = limit
         let assets = PHAsset.fetchAssets(with: .image, options: options)

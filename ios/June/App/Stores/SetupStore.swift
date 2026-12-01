@@ -160,13 +160,32 @@ final class SetupStore {
             busy.insert(source.id)
             defer { busy.remove(source.id) }
             guard let items = try? await PhoneReaders.read(kind) else { continue }
-            var ok = true
-            for start in stride(from: 0, to: items.count, by: 500) {
-                let batch = Array(items[start..<min(start + 500, items.count)])
-                guard (try? await client().ingest(source: kind, items: batch)) != nil else { ok = false; break }
+            var ok = await send(kind, items)
+            // Then one more stretch of older history, until it reaches back three years.
+            if ok, PhoneReaders.hasHistory(kind) {
+                let historyKey = "JuneHistoryBefore." + source.id
+                let calendar = Calendar.current
+                let before = defaults.object(forKey: historyKey) as? Date ?? PhoneReaders.since()
+                let oldest = calendar.date(byAdding: .year, value: -PhoneReaders.historyYears, to: now) ?? before
+                if before > oldest {
+                    let from = max(calendar.date(byAdding: .day, value: -PhoneReaders.historyStepDays, to: before) ?? oldest, oldest)
+                    if let older = try? await PhoneReaders.readHistory(kind, from: from, to: before) {
+                        ok = await send(kind, older)
+                        if ok { defaults.set(from, forKey: historyKey) }
+                    }
+                }
             }
             if ok { defaults.set(now, forKey: key) }
         }
+    }
+
+    /// Sends items in batches of 500. False if a batch didn't go through.
+    private func send(_ kind: IngestSource, _ items: [IngestItem]) async -> Bool {
+        for start in stride(from: 0, to: items.count, by: 500) {
+            let batch = Array(items[start..<min(start + 500, items.count)])
+            guard (try? await client().ingest(source: kind, items: batch)) != nil else { return false }
+        }
+        return true
     }
 
     /// Drops a question without answering it.
