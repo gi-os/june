@@ -10,8 +10,8 @@ struct TodayView: View {
     var body: some View {
         ZStack {
             PaintingBackground(name: "Sunrise", focus: UnitPoint(x: 0.44, y: 0.5))
-            LinearGradient(stops: [.init(color: Color(hex: 0x121620, opacity: 0.66), location: 0),
-                                   .init(color: Color(hex: 0x121620, opacity: 0.6), location: 0.72),
+            LinearGradient(stops: [.init(color: Color(hex: 0x121620, opacity: 0.78), location: 0),
+                                   .init(color: Color(hex: 0x121620, opacity: 0.72), location: 0.72),
                                    .init(color: .clear, location: 1)],
                            startPoint: .top, endPoint: .bottom)
                 .frame(height: 420)
@@ -86,6 +86,9 @@ struct TodayView: View {
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(Color.cream)
                     .shadow(color: Color(hex: 0x0A0E16, opacity: 0.5), radius: 3, y: 1)
+                    .padding(.horizontal, 8).padding(.vertical, 3)
+                    .background(Color(hex: 0x121620, opacity: 0.5), in: Capsule())
+                    .padding(.leading, -8)
             } else if let error = store.errorMessage {
                 Text(error).font(.subheadline.weight(.medium)).foregroundStyle(Color.cream)
             }

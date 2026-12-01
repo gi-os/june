@@ -180,6 +180,7 @@ private struct DaySheet: View {
                             .serif(17, italic: true, relativeTo: .callout)
                             .foregroundStyle(Color.ink3)
                             .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color.gridPaper)
                             .padding(.top, 10)
                             .overlay(alignment: .top) {
                                 Line().stroke(Color(hex: 0xD6CABB), style: StrokeStyle(lineWidth: 1, dash: [4, 3])).frame(height: 1)

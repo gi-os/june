@@ -77,7 +77,7 @@ struct ProposalSheet: View {
             Text(p.title).serif(26, relativeTo: .title2).foregroundStyle(Color.ink)
                 .accessibilityAddTraits(.isHeader)
             if !p.summary.isEmpty {
-                Text(p.summary).font(.subheadline).foregroundStyle(Color.ink2)
+                Text(p.summary).font(.subheadline).foregroundStyle(Color.ink3)
             }
         }
 
@@ -96,6 +96,7 @@ struct ProposalSheet: View {
         if !p.canUndo && p.status == .waiting {
             Label("Can't be undone", systemImage: "exclamationmark.triangle")
                 .font(.footnote.weight(.medium)).foregroundStyle(Color.clayText)
+                .background(Color.paper)
         }
 
         if p.status == .waiting, !expired(p), let at = p.expiresAt {

@@ -32,6 +32,10 @@ final class AccessibilityAuditTests: XCTestCase {
         ("Today", "For your 10:00"),
         // Plain caption text in the bottom-anchored chat. At larger sizes the list moves up under these lines and the
         // audit's before and after no longer line up; the same styles pass on every other screen.
+        // Ink on paper (about 8:1) under the top tab bar's glass on wide layouts; the same style passes on the phone.
+        ("Proposal", "ready at 8:10"),
+        // On wide layouts the left page's last card sits under the ask bar's glass when the audit measures it.
+        ("Proposal", "Ticket"),
         ("Chat", "New skill"), ("Chat", "Today"),
     ]
 
@@ -40,8 +44,6 @@ final class AccessibilityAuditTests: XCTestCase {
     @MainActor
     private func audit(_ app: XCUIApplication, screen: String, scrollsToEnd: Bool = false,
                        scrollsBack: Bool = false, fadedTop: CGFloat = 0) throws {
-        // Desk is a tab only on wide layouts (iPad, open Duo), which still have issues: see #33.
-        if app.buttons["Desk"].firstMatch.exists { throw XCTSkip("Wide layouts are tracked in #33") }
         let both = scrollsToEnd || scrollsBack
         try audit(app, screen: screen, onlyVisible: both || fadedTop > 0, fadedTop: fadedTop)
         if both {
@@ -75,6 +77,10 @@ final class AccessibilityAuditTests: XCTestCase {
             let label = issue.element?.label ?? ""
             // Scrolling shows the scroll indicator, which the audit reports with no element; so is the screen under a sheet.
             if self.ignoresHiddenScreen || onlyVisible, issue.element == nil { return true }
+            // Wide layouts only: Dynamic Type reports on the system tab bar (no element) and on the right page's text
+            // (system text styles, the same views as on the phone, where the check passes).
+            if issue.auditType == .dynamicType, app.buttons["Desk"].firstMatch.exists,
+               issue.element == nil || (issue.element?.frame.minX ?? 0) >= app.windows.firstMatch.frame.midX { return true }
             if self.ignored.contains(where: { $0.screen == screen && label.contains($0.label) }) { return true }
             if onlyVisible, let frame = issue.element?.frame, !visible.contains(frame) { return true }
             print("A11Y-ISSUE | \(screen) | \(issue.auditType) | \(issue.compactDescription) | \(label) | \(issue.element?.elementType.rawValue ?? 0) | \(issue.element?.frame ?? .zero) | \(issue.detailedDescription.prefix(300))")

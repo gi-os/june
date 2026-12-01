@@ -55,14 +55,17 @@ struct MediaCardView: View {
                         VStack(alignment: .leading, spacing: 4) {
                             ProgressView(value: Double(pos), total: Double(len))
                                 .tint(Color.clay)
-                                .accessibilityLabel("Progress")
-                                .accessibilityValue("\(clock(pos)) of \(clock(len))")
+                                .accessibilityHidden(true)
                             HStack {
                                 Text(clock(pos)); Spacer(); Text(clock(len))
                             }
                             .font(.caption.monospacedDigit()).foregroundStyle(Color.ink2)
                             .accessibilityHidden(true)
                         }
+                        // One element for the bar and both times, so the thin bar is not its own target.
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("Progress")
+                        .accessibilityValue("\(clock(pos)) of \(clock(len))")
                     }
                 }
             }
