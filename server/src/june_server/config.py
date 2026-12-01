@@ -1,0 +1,121 @@
+"""Settings, read from a TOML file.
+
+Real values (hostnames, addresses, key names) live in ``config/june.local.toml``,
+which is never committed. With no config file the server still starts, using the
+same generic defaults as ``config/june.example.toml``, so it runs on any laptop.
+"""
+
+from __future__ import annotations
+
+import os
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+
+CONFIG_ENV = "JUNE_CONFIG"
+LOCAL_CONFIG = Path("config") / "june.local.toml"
+
+
+@dataclass(frozen=True)
+class ServerSettings:
+    # Loopback unless a config file says otherwise: a laptop running the
+    # skeleton should not listen on the whole network by accident.
+    host: str = "127.0.0.1"
+    port: int = 8787
+    data_dir: Path = Path("data")
+
+
+@dataclass(frozen=True)
+class GpuSettings:
+    base_url: str = ""
+    main_model: str = "gpt-oss-120b"
+    fast_model: str = "qwen3-30b-a3b"
+
+
+@dataclass(frozen=True)
+class MacSettings:
+    ssh_host: str = ""
+
+
+@dataclass(frozen=True)
+class ClaudeSettings:
+    # The key itself is never in config or code, only the name of the
+    # environment variable that holds it.
+    api_key_env: str = "ANTHROPIC_API_KEY"
+    default_model: str = "claude-opus-5-5"
+    hard_model: str = "claude-fable-5-2"
+
+
+@dataclass(frozen=True)
+class PrivacySettings:
+    mail: bool = True
+    calendar: bool = True
+    messages: bool = True
+    notes: bool = True
+    photos_metadata: bool = True
+    work_accounts: bool = False
+
+
+@dataclass(frozen=True)
+class Settings:
+    server: ServerSettings = field(default_factory=ServerSettings)
+    gpu: GpuSettings = field(default_factory=GpuSettings)
+    mac: MacSettings = field(default_factory=MacSettings)
+    claude: ClaudeSettings = field(default_factory=ClaudeSettings)
+    privacy: PrivacySettings = field(default_factory=PrivacySettings)
+
+    # Not from the file: set by the command line, the environment or tests.
+    pair_code: str | None = None  # fixed pairing code; None means a random one
+    sample_delay: float = 0.35  # seconds between sample stream events
+    source: Path | None = None  # the config file that was loaded, if any
+
+
+def find_config(start: Path | None = None) -> Path | None:
+    """Return the config file to load, or None to run on defaults.
+
+    Order: ``$JUNE_CONFIG``, then ``config/june.local.toml`` in the current
+    directory or any parent (so it is found from the repo root and from
+    ``server/``).
+    """
+    env = os.environ.get(CONFIG_ENV)
+    if env:
+        return Path(env).expanduser()
+    here = (start or Path.cwd()).resolve()
+    for folder in (here, *here.parents):
+        candidate = folder / LOCAL_CONFIG
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _section(cls, table: dict, **converters):
+    """Build a settings dataclass from a TOML table, ignoring unknown keys."""
+    known = {name for name in cls.__dataclass_fields__}
+    values = {key: value for key, value in table.items() if key in known}
+    for key, convert in converters.items():
+        if key in values:
+            values[key] = convert(values[key])
+    return cls(**values)
+
+
+def load_settings(path: Path | None = None) -> Settings:
+    """Load settings from ``path``, or from the file ``find_config`` picks."""
+    path = path or find_config()
+    if path is None:
+        return Settings()
+    with path.open("rb") as handle:
+        raw = tomllib.load(handle)
+    machines = raw.get("machines", {})
+    return Settings(
+        server=_section(
+            ServerSettings,
+            raw.get("server", {}),
+            data_dir=lambda value: Path(value).expanduser(),
+            port=int,
+        ),
+        gpu=_section(GpuSettings, machines.get("gpu", {})),
+        mac=_section(MacSettings, machines.get("mac", {})),
+        claude=_section(ClaudeSettings, raw.get("claude", {})),
+        privacy=_section(PrivacySettings, raw.get("privacy", {})),
+        source=path,
+    )

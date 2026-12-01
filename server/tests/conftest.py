@@ -1,0 +1,35 @@
+from __future__ import annotations
+
+import pytest
+from fastapi.testclient import TestClient
+
+from june_server.app import create_app
+from june_server.config import ServerSettings, Settings
+
+PAIR_CODE = "123456"
+
+
+@pytest.fixture
+def settings(tmp_path) -> Settings:
+    """Defaults, a throwaway data folder, a fixed code and no waiting."""
+    return Settings(
+        server=ServerSettings(data_dir=tmp_path / "data"),
+        pair_code=PAIR_CODE,
+        sample_delay=0,
+    )
+
+
+@pytest.fixture
+def anon(settings):
+    """A client that has not paired."""
+    with TestClient(create_app(settings)) as client:
+        yield client
+
+
+@pytest.fixture
+def client(anon):
+    """A paired client: every request carries its device token."""
+    paired = anon.post("/v1/pair", json={"code": PAIR_CODE, "device_name": "Test phone"})
+    assert paired.status_code == 200, paired.text
+    anon.headers["Authorization"] = f"Bearer {paired.json()['token']}"
+    return anon
