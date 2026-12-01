@@ -1,6 +1,6 @@
 import Foundation
 
-// Types from docs/api.md (v0.2). Keys are snake_case on the wire; the decoder
+// Types from docs/api.md (v0.3). Keys are snake_case on the wire; the decoder
 // converts them, so properties are plain camelCase.
 
 // MARK: Shared
@@ -25,13 +25,14 @@ enum Pebble: String, LenientEnum, Sendable, CaseIterable {
 
 struct SourceRef: Codable, Hashable, Sendable {
     enum Kind: String, LenientEnum, Sendable {
-        case mail, chat, calendar, note, photo, message, file, task, other
+        case mail, chat, calendar, note, photo, message, file, task, web, meeting, other
         static var fallback: Kind { .other }
     }
     var kind: Kind
     var id: String
     var title: String
     var at: Date?
+    var url: String?
 }
 
 struct MemoryRef: Codable, Hashable, Sendable {
@@ -42,7 +43,7 @@ struct MemoryRef: Codable, Hashable, Sendable {
 
 struct Action: Codable, Hashable, Identifiable, Sendable {
     enum Kind: String, LenientEnum, Sendable {
-        case open, draft, run, link, unknown
+        case open, draft, run, link, approve, server, unknown
         static var fallback: Kind { .unknown }
     }
     var id: String
@@ -115,6 +116,10 @@ struct Card: Codable, Hashable, Identifiable, Sendable {
     var sources: [SourceRef]
     var createdAt: Date
     var image: ImageRef?
+    /// A richer drawing of the card (`docs/api.md`, Live cards). Nil for a plain card.
+    var view: CardView?
+    /// The proposal this card asks you to approve.
+    var proposalId: String?
 }
 
 struct TodayResponse: Codable, Sendable {
@@ -205,6 +210,10 @@ struct Message: Codable, Hashable, Identifiable, Sendable {
     var skills: [Skill]
     var model: String?
     var images: [ImageRef]?
+    /// Where June's reply ran, and what it used.
+    var `where`: Place?
+    var sources: [SourceRef]?
+    var proposals: [Proposal]?
 }
 
 extension Card {
@@ -225,11 +234,17 @@ extension Message {
         skills = try c.decodeIfPresent([Skill].self, forKey: .skills) ?? []
         model = try c.decodeIfPresent(String.self, forKey: .model)
         images = try c.decodeIfPresent([ImageRef].self, forKey: .images)
+        `where` = try c.decodeIfPresent(Place.self, forKey: .where)
+        sources = try c.decodeIfPresent([SourceRef].self, forKey: .sources)
+        proposals = try c.decodeIfPresent([Proposal].self, forKey: .proposals)
     }
 }
 
 struct SendMessageRequest: Codable, Sendable {
-    enum Agent: String, Codable, Sendable { case local, claude }
+    enum Agent: String, LenientEnum, Sendable {
+        case auto, local, claude
+        static var fallback: Agent { .auto }
+    }
     var text: String
     var agent: Agent?
     var images: [String]?
@@ -241,6 +256,8 @@ enum ChatEvent: Sendable {
     case memory(MemoryRef)
     case tool(String)
     case skill(name: String, event: Message.Skill.Event)
+    case proposal(Proposal)
+    case consent(Consent)
     case done(Message)
     case error(code: String, message: String)
 }
@@ -352,6 +369,13 @@ struct Night: Codable, Hashable, Identifiable, Sendable {
         var text: String
         var undoLabel: String   // "Undo" | "Remove" | "Roll back"
     }
+    /// What the night learned from: counts of your edits, ratings, chats and approvals.
+    struct Signals: Codable, Hashable, Sendable {
+        var edits: Int?
+        var ratings: Int?
+        var chats: Int?
+        var approvals: Int?
+    }
     struct Score: Codable, Hashable, Sendable {
         var before: Int
         var after: Int
@@ -362,6 +386,7 @@ struct Night: Codable, Hashable, Identifiable, Sendable {
     var note: String
     var changes: [Change]
     var score: Score?
+    var signals: Signals?
     var id: String { date }
 }
 

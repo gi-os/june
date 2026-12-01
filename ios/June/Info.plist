@@ -35,10 +35,22 @@
 			</dict>
 		</dict>
 	</dict>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>June reads your calendar to fill in your days and prepare for meetings.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>June uses the camera when you show it something.</string>
+	<key>NSContactsUsageDescription</key>
+	<string>June reads your contacts to know who people are.</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>June asks for Face ID before approving anything that costs money.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>June notes the places you go to fill in your days.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>June listens during calls.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>June reads when and where your photos were taken to fill in your days.</string>
+	<key>NSRemindersFullAccessUsageDescription</key>
+	<string>June reads your reminders to keep track of what you promised.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

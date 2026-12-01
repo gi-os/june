@@ -43,4 +43,43 @@ protocol JuneAPI: Sendable {
     func createTask(_ request: CreateTaskRequest) async throws -> DeskTask
     func taskEvents(id: String) -> AsyncThrowingStream<TaskEvent, Error>
     func decideApproval(taskId: String, approvalId: String, decision: ApprovalRequest.Decision) async throws
+
+    // Setup (v0.3)
+    func setup() async throws -> Setup
+    func connectSource(id: String) async throws -> ConnectResponse
+    func disconnectSource(id: String, forget: Bool) async throws
+    /// Returns how many items the server accepted.
+    func ingest(source: IngestSource, items: [IngestItem]) async throws -> Int
+    func setupQuestions() async throws -> [Question]
+    func answerQuestion(id: String, answer: String) async throws
+    func profile() async throws -> [ProfileItem]
+    func decideProfile(id: String, decision: ProfileDecisionRequest.Decision, text: String?) async throws -> ProfileItem
+
+    // Actions (v0.3)
+    func proposals(status: Proposal.Status?) async throws -> [Proposal]
+    func proposal(id: String) async throws -> Proposal
+    func decideProposal(id: String, decision: ProposalDecisionRequest.Decision, edits: [Proposal.Detail]?) async throws -> Proposal
+
+    // Live cards (v0.3)
+    func todayStream() -> AsyncThrowingStream<TodayEvent, Error>
+    func cardAction(cardId: String, actionId: String) async throws -> Card
+
+    // Drafts (v0.3)
+    func draft(id: String) async throws -> Draft
+    func patchDraft(id: String, patch: DraftPatch) async throws -> Draft
+    func sendDraft(id: String) async throws -> Proposal
+
+    // Privacy and model choice (v0.3)
+    func privacy() async throws -> Privacy
+    func patchPrivacy(_ patch: PrivacyPatch) async throws -> Privacy
+    func answerConsent(id: String, allow: Bool, remember: Bool) async throws
+
+    // Meetings (v0.3)
+    func meetings(date: String?) async throws -> [Meeting]
+    func meeting(id: String) async throws -> Meeting
+    /// Sends the recording file as a raw `audio/mp4` body.
+    func uploadRecording(meetingId: String, fileURL: URL) async throws
+
+    // Money (v0.3, read-only)
+    func money() async throws -> MoneyResponse
 }

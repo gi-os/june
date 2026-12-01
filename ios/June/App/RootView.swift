@@ -3,6 +3,12 @@ import SwiftUI
 struct RootView: View {
     @Environment(AppStore.self) private var store
 
+    /// Presents setup when the server wants it and the person hasn't closed it.
+    private var setupBinding: Binding<Bool> {
+        Binding(get: { store.needsSetup && !store.setupDismissed },
+                set: { if !$0 { store.setupDismissed = true } })
+    }
+
     var body: some View {
         ZStack(alignment: .bottom) {
             Group {
@@ -24,6 +30,17 @@ struct RootView: View {
         .background(Color.paper.ignoresSafeArea())
         .sheet(isPresented: Bindable(store).showSettings) {
             SettingsView()
+        }
+        .sheet(isPresented: setupBinding) {
+            SetupView()
+        }
+        .sheet(isPresented: Binding(get: { store.proposalRoute != nil },
+                                    set: { if !$0 { store.proposalRoute = nil } })) {
+            if let id = store.proposalRoute { ProposalSheet(proposalID: id) }
+        }
+        .sheet(isPresented: Binding(get: { store.pendingConsent != nil },
+                                    set: { if !$0, store.pendingConsent != nil { store.answerConsent(allow: false, remember: false) } })) {
+            if let consent = store.pendingConsent { ConsentSheet(consent: consent) }
         }
         .sheet(item: Bindable(store).wikiRoute) { route in
             WikiPageView(pageID: route.id)

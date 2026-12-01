@@ -156,7 +156,7 @@ struct ChatView: View {
     }
 
     private var modelChip: some View {
-        let local = store.agent == .local
+        let local = store.agent != .claude
         let name = store.activeAgent?.name ?? (local ? "Local" : "Cloud")
         let place = local ? "local" : "cloud"
         return Menu {

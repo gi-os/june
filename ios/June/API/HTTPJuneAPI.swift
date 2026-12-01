@@ -216,7 +216,7 @@ struct HTTPJuneAPI: JuneAPI {
             let task = Task {
                 do {
                     let req = try makeRequest("POST", "chat/messages",
-                                              body: SendMessageRequest(text: text, agent: agent,
+                                              body: SendMessageRequest(text: text, agent: agent ?? .auto,
                                                                        images: images.isEmpty ? nil : images), sse: true)
                     let decoder = JuneCoding.makeDecoder()
                     for try await (name, data) in events(req) {
@@ -243,6 +243,8 @@ struct HTTPJuneAPI: JuneAPI {
         case "memory": return (try? decoder.decode(MemoryRef.self, from: data)).map { .memory($0) }
         case "tool": return (try? decoder.decode(Summary.self, from: data)).map { .tool($0.summary) }
         case "skill": return (try? decoder.decode(Skill.self, from: data)).map { .skill(name: $0.name, event: $0.event) }
+        case "proposal": return (try? decoder.decode(Proposal.self, from: data)).map { .proposal($0) }
+        case "consent": return (try? decoder.decode(Consent.self, from: data)).map { .consent($0) }
         case "done": return (try? decoder.decode(Message.self, from: data)).map { .done($0) }
         case "error": return (try? decoder.decode(Failure.self, from: data)).map { .error(code: $0.code, message: $0.message) }
         default: return nil
@@ -305,5 +307,140 @@ struct HTTPJuneAPI: JuneAPI {
 
     func decideApproval(taskId: String, approvalId: String, decision: ApprovalRequest.Decision) async throws {
         try await sendEmpty(makeRequest("POST", "tasks/\(taskId)/approvals/\(approvalId)", body: ApprovalRequest(decision: decision)))
+    }
+
+    // MARK: Setup
+
+    func setup() async throws -> Setup {
+        try await send(Setup.self, makeRequest("GET", "setup"))
+    }
+
+    func connectSource(id: String) async throws -> ConnectResponse {
+        struct Empty: Codable, Sendable {}
+        return try await send(ConnectResponse.self, makeRequest("POST", "sources/\(id)/connect", body: Empty()))
+    }
+
+    func disconnectSource(id: String, forget: Bool) async throws {
+        try await sendEmpty(makeRequest("DELETE", "sources/\(id)",
+                                        query: forget ? [.init(name: "forget", value: "true")] : []))
+    }
+
+    func ingest(source: IngestSource, items: [IngestItem]) async throws -> Int {
+        try await send(IngestResponse.self, makeRequest("POST", "ingest", body: IngestRequest(source: source, items: items))).accepted
+    }
+
+    func setupQuestions() async throws -> [Question] {
+        try await send([Question].self, makeRequest("GET", "setup/questions"))
+    }
+
+    func answerQuestion(id: String, answer: String) async throws {
+        try await sendEmpty(makeRequest("POST", "setup/questions/\(id)", body: AnswerRequest(answer: answer)))
+    }
+
+    func profile() async throws -> [ProfileItem] {
+        try await send([ProfileItem].self, makeRequest("GET", "setup/profile"))
+    }
+
+    func decideProfile(id: String, decision: ProfileDecisionRequest.Decision, text: String?) async throws -> ProfileItem {
+        try await send(ProfileItem.self, makeRequest("POST", "setup/profile/\(id)",
+                                                     body: ProfileDecisionRequest(decision: decision, text: text)))
+    }
+
+    // MARK: Actions
+
+    func proposals(status: Proposal.Status?) async throws -> [Proposal] {
+        try await send([Proposal].self, makeRequest("GET", "proposals", query: [.init(name: "status", value: status?.rawValue)]))
+    }
+
+    func proposal(id: String) async throws -> Proposal {
+        try await send(Proposal.self, makeRequest("GET", "proposals/\(id)"))
+    }
+
+    func decideProposal(id: String, decision: ProposalDecisionRequest.Decision, edits: [Proposal.Detail]?) async throws -> Proposal {
+        try await send(Proposal.self, makeRequest("POST", "proposals/\(id)",
+                                                  body: ProposalDecisionRequest(decision: decision, edits: edits)))
+    }
+
+    // MARK: Live cards
+
+    func todayStream() -> AsyncThrowingStream<TodayEvent, Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    let req = try makeRequest("GET", "today/stream", sse: true)
+                    let decoder = JuneCoding.makeDecoder()
+                    struct Removed: Decodable { var id: String }
+                    for try await (name, data) in events(req) {
+                        switch name {
+                        case "card":
+                            if let card = try? decoder.decode(Card.self, from: data) { continuation.yield(.card(card)) }
+                        case "remove":
+                            if let gone = try? decoder.decode(Removed.self, from: data) { continuation.yield(.remove(gone.id)) }
+                        default: break
+                        }
+                    }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    func cardAction(cardId: String, actionId: String) async throws -> Card {
+        try await send(Card.self, makeRequest("POST", "cards/\(cardId)/actions/\(actionId)"))
+    }
+
+    // MARK: Drafts
+
+    func draft(id: String) async throws -> Draft {
+        try await send(Draft.self, makeRequest("GET", "drafts/\(id)"))
+    }
+
+    func patchDraft(id: String, patch: DraftPatch) async throws -> Draft {
+        try await send(Draft.self, makeRequest("PATCH", "drafts/\(id)", body: patch))
+    }
+
+    func sendDraft(id: String) async throws -> Proposal {
+        try await send(Proposal.self, makeRequest("POST", "drafts/\(id)/send"))
+    }
+
+    // MARK: Privacy
+
+    func privacy() async throws -> Privacy {
+        try await send(Privacy.self, makeRequest("GET", "settings/privacy"))
+    }
+
+    func patchPrivacy(_ patch: PrivacyPatch) async throws -> Privacy {
+        try await send(Privacy.self, makeRequest("PATCH", "settings/privacy", body: patch))
+    }
+
+    func answerConsent(id: String, allow: Bool, remember: Bool) async throws {
+        try await sendEmpty(makeRequest("POST", "consents/\(id)", body: ConsentAnswer(allow: allow, remember: remember)))
+    }
+
+    // MARK: Meetings
+
+    func meetings(date: String?) async throws -> [Meeting] {
+        try await send([Meeting].self, makeRequest("GET", "meetings", query: [.init(name: "date", value: date)]))
+    }
+
+    func meeting(id: String) async throws -> Meeting {
+        try await send(Meeting.self, makeRequest("GET", "meetings/\(id)"))
+    }
+
+    func uploadRecording(meetingId: String, fileURL: URL) async throws {
+        var req = try makeRequest("POST", "meetings/\(meetingId)/recording")
+        req.setValue("audio/mp4", forHTTPHeaderField: "Content-Type")
+        req.timeoutInterval = Self.streamTimeout
+        let (data, response) = try await session.upload(for: req, fromFile: fileURL)
+        try check(response, data: data)   // 202
+    }
+
+    // MARK: Money
+
+    func money() async throws -> MoneyResponse {
+        try await send(MoneyResponse.self, makeRequest("GET", "money"))
     }
 }

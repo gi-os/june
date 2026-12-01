@@ -76,7 +76,7 @@ final class AppStore {
     /// Your messages that didn't get a reply. Chat shows "Not sent" and Try again under them.
     var failedMessageIDs: Set<String> = []
     var isSending = false
-    var agent: SendMessageRequest.Agent = .local
+    var agent: SendMessageRequest.Agent = .auto
     /// From `GET /agents`. The Chat chip and the Call screen take their labels from the one in use.
     var agents: [Agent] = []
     /// The board the Map draws in full. Nil means the first board.
@@ -86,12 +86,26 @@ final class AppStore {
     var undone: Set<String> = []
     var undoing: Set<String> = []
     var errorMessage: String?
+    /// From `GET /setup`; nil until loaded or when the server has no setup yet.
+    var setup: Setup?
+    /// Set when the person closes the setup sheet, so it doesn't come back until the next load.
+    var setupDismissed = false
+    /// A cloud question waiting for your answer, from the chat stream.
+    var pendingConsent: Consent?
+    /// A proposal an `approve` action points at; screens show it when it is set.
+    var proposalRoute: String?
+
+    /// True on a real server that hasn't been connected to any source yet (never in sample mode).
+    var needsSetup: Bool { !useSampleData && setup?.stage == .connect }
 
     /// Photos picked for a message that aren't uploaded yet, by placeholder id.
     private var unsentPhotos: [String: Data] = [:]
     private let imageCache = NSCache<NSString, UIImage>()
 
-    private var api: (any JuneAPI)?
+    /// The client in use (sample data or the paired server). The area stores read it for each call.
+    private(set) var api: (any JuneAPI)?
+    /// Bumps whenever `api` is rebuilt, so the area stores know to forget what they hold.
+    private(set) var apiVersion = 0
     private let defaults = UserDefaults.standard
     private enum Keys {
         static let sample = "useSampleData"
@@ -130,7 +144,7 @@ final class AppStore {
 
     /// The agent a message goes to: the first one running where `agent` says (local or cloud).
     var activeAgent: Agent? {
-        let place: Place = agent == .local ? .local : .cloud
+        let place: Place = agent == .claude ? .cloud : .local
         return agents.first { $0.where == place }
     }
 
@@ -141,6 +155,7 @@ final class AppStore {
     }
 
     private func rebuildAPI() {
+        apiVersion += 1
         appliedServerURL = HTTPJuneAPI.normalizedAddress(serverURL)
         imageCache.removeAllObjects()
         appliedToken = useSampleData ? nil : currentToken
@@ -225,7 +240,7 @@ final class AppStore {
 
     func loadAll() async {
         // Clear first, so data from the previous source (sample data or another server) never lingers.
-        today = nil; messages = []; boards = []; nights = []; dayPages = [:]; agents = []; openBoardID = nil
+        today = nil; setup = nil; setupDismissed = false; pendingConsent = nil; messages = []; boards = []; nights = []; dayPages = [:]; agents = []; openBoardID = nil
         failedMessageIDs = []
         unsentPhotos = [:]
         guard let api else {
@@ -234,6 +249,7 @@ final class AppStore {
         }
         errorMessage = nil
         do { today = try await api.today() } catch { fail(error) }
+        setup = try? await api.setup()   // older servers have no /setup; that is fine
         do { messages = try await api.chatMessages(before: nil, limit: 50) } catch { fail(error) }
         do { boards = try await api.map().boards } catch { fail(error) }
         do { nights = try await api.nights(limit: 7) } catch { fail(error) }
@@ -285,6 +301,10 @@ final class AppStore {
             draftRoute = DraftRoute(id: action.id, text: card?.body ?? "")
         case .run:
             showDeskNotice = true
+        case .approve:
+            proposalRoute = action.target
+        case .server:
+            break   // LiveCardsStore.perform(_:on:) runs these
         case .unknown:
             break
         }
@@ -441,6 +461,8 @@ final class AppStore {
                 case .memory(let ref): update { $0.memory.append(ref) }
                 case .tool(let summary): update { $0.tools.append(.init(summary: summary)) }
                 case .skill(let name, let kind): update { $0.skills.append(.init(name: name, event: kind)) }
+                case .proposal(let proposal): update { $0.proposals = ($0.proposals ?? []) + [proposal] }
+                case .consent(let consent): pendingConsent = consent
                 case .done(let final):
                     if let i = messages.firstIndex(where: { $0.id == pending }) { messages[i] = final }
                 case .error(_, let message):
@@ -461,6 +483,16 @@ final class AppStore {
             }
         }
         if failed { failedMessageIDs.insert(mine) }
+    }
+
+    /// Answers the cloud question from the chat stream; the stream carries on with the answer.
+    func answerConsent(allow: Bool, remember: Bool = false) {
+        guard let consent = pendingConsent, let api else { return }
+        pendingConsent = nil
+        Task {
+            do { try await api.answerConsent(id: consent.id, allow: allow, remember: remember) }
+            catch { fail(error) }
+        }
     }
 
     // MARK: Learned

@@ -102,7 +102,7 @@ private final class MockWikiStore: @unchecked Sendable {
 struct MockJuneAPI: JuneAPI {
     static let todayKey = "2026-11-30"
 
-    private static func at(_ key: String, _ hour: Int, _ minute: Int = 0) -> Date {
+    static func at(_ key: String, _ hour: Int, _ minute: Int = 0) -> Date {
         var c = DayKey.calendar.dateComponents([.year, .month, .day], from: DayKey.date(key) ?? .now)
         c.hour = hour
         c.minute = minute
@@ -164,27 +164,11 @@ struct MockJuneAPI: JuneAPI {
 
     func today() async throws -> TodayResponse {
         await pause()
-        let created = Self.at(Self.todayKey, 7, 45)
         return TodayResponse(
             date: Self.todayKey,
             greeting: "Good morning.",
-            summary: "three things worth your time",
-            cards: [
-                Card(id: "card_1", kind: .homeLab, tag: "Home lab", pebble: .sage,
-                     title: "The Mac mini dropped off Wi-Fi six times overnight.", body: nil,
-                     actions: [Action(id: "act_1", label: "Show me", kind: .open, target: "pg_mac_mini")],
-                     sources: [], createdAt: created),
-                Card(id: "card_2", kind: .promise, tag: "Promise", pebble: .clay,
-                     title: "You said you'd reply to the invoice email by Friday.",
-                     body: "Hi, thanks for the invoice. I'll pay it by Friday. Could you confirm the account number is unchanged? Best, Sam",
-                     actions: [Action(id: "act_2", label: "Draft reply", kind: .draft, target: "draft_1")],
-                     sources: [], createdAt: created,
-                     image: Self.sampleRef("img_sample_bridge", alt: "Postcard of a footbridge")),
-                Card(id: "card_3", kind: .overnight, tag: "Overnight", pebble: .lilac,
-                     title: "Training finished. Your test score went from 71 to 76.", body: nil,
-                     actions: [Action(id: "act_3", label: "See what changed", kind: .link, target: "june://learned")],
-                     sources: [], createdAt: created)
-            ])
+            summary: "a few things worth your time",
+            cards: MockState.shared.allCards())
     }
 
     func feedback(targetType: FeedbackRequest.TargetType, targetId: String, rating: Rating?) async throws {
@@ -263,22 +247,56 @@ struct MockJuneAPI: JuneAPI {
     func sendMessage(text: String, agent: SendMessageRequest.Agent?, images: [String]) -> AsyncThrowingStream<ChatEvent, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
-                let reply: String
+                let lower = text.lowercased()
+                let searching = lower.contains("search the web")
+                let ordering = lower.contains("latte")
+                var reply: String
+                var cloud = agent == .claude
+                var sources: [SourceRef]?
+                let web = SourceRef(kind: .web, id: "src_web_1", title: "Home lab networking guide", at: nil,
+                                    url: "https://example.com/home-lab-networking")
                 if !images.isEmpty { reply = "Got the photo. I'll keep it with your notes." }
                 else if text.hasPrefix("/remember") { reply = "Saved. I'll keep that in mind." }
                 else if text.hasPrefix("/brief") { reply = "Three things today: the Mac mini Wi-Fi, an invoice reply, and last night's training." }
                 else if text.hasPrefix("/map") { reply = "Opening your map. Home lab has one warning." }
-                else { reply = "Got it. I'll look into that and tell you what I find." }
+                else if ordering { reply = "I can order that. Check the details and approve it." }
+                else if searching { reply = "Ethernet is the steadier choice for the Mac mini. Wi-Fi drops are common on that shelf." }
+                else { reply = "Got it. I'll look into that and tell you what I find."; sources = [web] }
                 try? await Task.sleep(nanoseconds: 350_000_000)
+                if searching && agent != .local {
+                    let consent = Consent(id: "consent_\(UUID().uuidString.prefix(8))", agent: "Claude",
+                                          reason: "Searching the web sends your question to Claude.",
+                                          shares: ["Your question"])
+                    continuation.yield(.consent(consent))
+                    // Wait for the answer; no answer within 2 minutes means no, as on the real server.
+                    var answer: Bool?
+                    for _ in 0..<1200 where answer == nil && !Task.isCancelled {
+                        try? await Task.sleep(nanoseconds: 100_000_000)
+                        answer = MockState.shared.consentAnswer(consent.id)
+                    }
+                    MockState.shared.clearConsent(consent.id)
+                    cloud = answer == true
+                    if cloud { sources = [web] }
+                    else { reply = "I kept this on the home server, so I can't search the web. Ethernet is usually the steadier choice." }
+                }
                 continuation.yield(.tool("read your notes"))
                 for (i, word) in reply.split(separator: " ").enumerated() {
                     if Task.isCancelled { break }
                     continuation.yield(.delta(i == 0 ? String(word) : " " + word))
                     try? await Task.sleep(nanoseconds: 60_000_000)
                 }
-                continuation.yield(.done(Message(id: "msg_\(UUID().uuidString.prefix(8))", role: .june, text: reply,
-                                                 createdAt: .now, memory: [], tools: [.init(summary: "read your notes")],
-                                                 skills: [], model: agent == .claude ? "Claude" : "local-model")))
+                var proposals: [Proposal]?
+                if ordering, let latte = MockState.shared.proposal("prop_latte") {
+                    continuation.yield(.proposal(latte))
+                    proposals = [latte]
+                }
+                var message = Message(id: "msg_\(UUID().uuidString.prefix(8))", role: .june, text: reply,
+                                      createdAt: .now, memory: [], tools: [.init(summary: "read your notes")],
+                                      skills: [], model: cloud ? "Claude" : "local-model")
+                message.where = cloud ? .cloud : .local
+                message.sources = sources
+                message.proposals = proposals
+                continuation.yield(.done(message))
                 continuation.finish()
             }
             continuation.onTermination = { _ in task.cancel() }
@@ -377,7 +395,8 @@ struct MockJuneAPI: JuneAPI {
                     .init(id: "chg_d4", kind: .model, text: "Trained on the GPU box. Test score 71 to 76.", undoLabel: "Roll back")],
                   score: .init(before: 71, after: 76, questions: 42)),
             Night(date: Self.todayKey, pebble: .mist, note: "Tonight I'll train on today's chats and check the new score.",
-                  changes: [], score: nil)
+                  changes: [], score: nil,
+                  signals: .init(edits: 12, ratings: 5, chats: 40, approvals: 3))
         ]
     }
 
