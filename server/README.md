@@ -69,6 +69,7 @@ The tests check every response against the contract with their own description o
 | `src/june_server/privacy.py` | Privacy settings, and the choice between local and cloud |
 | `src/june_server/meetings.py` | Meetings and recordings |
 | `src/june_server/memory/` | The wiki: page files, the git store, the search index |
+| `src/june_server/voice.py` | June's voice: loads `SOUL.md`, checks what goes out for bot habits |
 | `src/june_server/devices.py` | Pairing and device tokens |
 | `src/june_server/probe.py` | Looks at the home machines for `/status` and `check` |
 | `src/june_server/uploads.py` | Uploaded images and their thumbnails |
@@ -87,6 +88,18 @@ The tests check every response against the contract with their own description o
 - A new task runs a scripted agent: three steps, then an approval. Approve or deny and it finishes. The sample tasks cover all four statuses.
 - `/call` accepts audio and ignores it. After every three seconds of sound it plays one scripted turn. Send it an image and June "looks" at it and shows it back on a card.
 - Today has nine cards: three plain ones and one for each kind of view. Between them they carry one action of every kind, each pointing at something that exists.
+
+### June's voice
+
+`SOUL.md` at the top of the repository says who June is and how June sounds. The server ([`voice.py`](src/june_server/voice.py)):
+
+- **Loads it** to be the system prompt for every model, and reads it again when the file changes. It looks in the folder it starts in and the folders above, or at `[server] soul_file` in the config, or `$JUNE_SOUL`. No model is connected yet, so nothing uses the prompt today.
+- **Checks what goes out** against the "Never like a bot" section: assistant filler, brochure words, stock shapes, em dashes, bold headers, emoji bullets, more than one emoji. The lists are in that one file.
+- **Has a failing line rewritten once**, naming what was wrong. If the rewrite still fails it is sent anyway and logged. The canned replies have no model to rewrite them, so today a hit is only counted and logged.
+
+Chat replies, card titles and bodies, and the sample drafts go through the check. The sample chat replies are written in June's voice: lowercase, short, names spelled as they are, no full stop at the end. A test crawls everything the server sends and fails if any of it sounds like a bot.
+
+What the check cannot see (restating your question, a last line that only sums up, lowercase with names kept) is left to the prompt.
 
 ### Nothing real happens
 

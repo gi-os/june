@@ -44,6 +44,7 @@ from .models import (
     SourceRef,
     Status,
     ToolLine,
+    VoiceCount,
 )
 
 
@@ -314,7 +315,7 @@ def chat_history(settings: Settings) -> list[Message]:
         Message(
             id="msg_0002",
             role="june",
-            text="Not yet. It's at 71% and should be done around two in the morning. I'll tell you in the brief.",
+            text="not yet. it's at 71%, should be done around two. i'll put it in the brief",
             created_at=clock.at(yesterday, "21:02"),
             memory=[_ref("pg_gpu_box", "GPU box", 1)],
             tools=[ToolLine(summary="Checked the model server")],
@@ -334,7 +335,7 @@ def chat_history(settings: Settings) -> list[Message]:
         Message(
             id="msg_0004",
             role="june",
-            text="You said you'd send the cabin photos. Want me to draft the message?",
+            text="the cabin photos. draft's ready when you are",
             created_at=clock.at(day, "00:20"),
             memory=[_ref("pg_sam", "Sam", 3), _ref("pg_cabin", "The cabin", 9)],
             tools=[ToolLine(summary="Searched messages from the last 7 days")],
@@ -356,7 +357,7 @@ def chat_history(settings: Settings) -> list[Message]:
         Message(
             id="msg_0006",
             role="june",
-            text="The one on the far right, next to the power socket.",
+            text="far right, next to the power socket",
             created_at=clock.at(day, "00:24"),
             memory=[_ref("pg_mac_mini", "Mac mini", 6)],
             tools=[ToolLine(summary="Looked at your photo")],
@@ -367,26 +368,27 @@ def chat_history(settings: Settings) -> list[Message]:
     ]
 
 
-# Canned replies for POST /chat/messages, used in turn:
+# Canned replies for POST /chat/messages, used in turn. Chat is where June's
+# voice lives (SOUL.md): lowercase, short, names spelled as they are, no full
+# stop at the end. Cards and the day page are written in normal case.
 # (text, memory refs, tool lines, skills, June's own images)
 REPLIES = [
     (
-        "I checked the wiki. The Mac mini still needs Ethernet, and the longer cable arrives Thursday.",
+        "checked the wiki. the Mac mini still needs ethernet, and the longer cable lands thursday",
         [("pg_mac_mini", "Mac mini", 6)],
         ["Searched the wiki for “Mac mini”"],
         [],
         [],
     ),
     (
-        "Here's the short version: the cabin is booked, Sam is waiting on the photos, "
-        "and nothing else is due this week.",
+        "short version: the cabin's booked, Sam's waiting on the photos, nothing else is due this week",
         [("pg_cabin", "The cabin", 9), ("pg_sam", "Sam", 3)],
         ["Read 3 wiki pages"],
         [("Weekly summary", "new")],
         ["img_sample_lake"],
     ),
     (
-        "Done. I added that to today's page and I'll bring it up tomorrow morning.",
+        "done. it's on today's page, and i'll bring it up tomorrow morning",
         [],
         ["Added an entry to today's page"],
         [("Day page", "used")],
@@ -641,6 +643,18 @@ _NIGHT_NOTES = [
 _PEBBLES = ("lilac", "mist", "sage", "ochre", "clay")
 
 
+def _voice_count(rng: random.Random) -> VoiceCount:
+    flagged = rng.randint(0, 4)
+    tested = rng.random() < 0.6  # some nights had a test set to check, some did not
+    return VoiceCount(
+        checked=rng.randint(60, 140),
+        flagged=flagged,
+        rewritten=flagged,
+        test_flagged=rng.randint(0, 2) if tested else None,
+        test_questions=20 if tested else None,
+    )
+
+
 def nights(count: int = 10) -> list[Night]:
     """The last ``count`` nights, oldest first."""
     result = []
@@ -677,6 +691,8 @@ def nights(count: int = 10) -> list[Night]:
                     if counted
                     else None
                 ),
+                # How often June sounded like a bot that day, and on the test set.
+                voice=_voice_count(rng) if counted else None,
             )
         )
     return result

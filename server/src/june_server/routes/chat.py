@@ -64,6 +64,10 @@ async def send(body: ChatBody, state: State = Depends(get_state)) -> StreamingRe
                 else:
                     yield item
         reply = state.draft_reply(where, body.text)
+        # Nothing that sounds like a bot goes out unchecked. With a real model
+        # behind this, a line that fails is rewritten once; a canned reply has
+        # nothing to rewrite it, so a hit is only counted and logged.
+        reply.text = await state.voice.say(reply.text)
         for tool in reply.tools:
             yield sse.event("tool", dump(tool))
             await asyncio.sleep(pause)

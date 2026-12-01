@@ -150,7 +150,7 @@ class TaskStore:
         done.emit("status", {"status": "working"}, when)
         done.emit("step", {"summary": "Grouped 212 photos by place and day"}, when)
         done.emit("change", {"label": "Albums", "before": "3", "after": "7"}, when)
-        done.emit("message", _message(done, "Sorted. Four new albums, nothing deleted.", ["Read photo dates and places"], when), when)
+        done.emit("message", _message(done, "sorted. four new albums, nothing deleted", ["Read photo dates and places"], when), when)
         done.emit("status", {"status": "done"}, when)
 
         waiting = self._new("Free up space on the home server", "local", model)
@@ -165,7 +165,7 @@ class TaskStore:
         when = clock.at(yesterday, "18:05")
         failed.emit("status", {"status": "working"}, when)
         failed.emit("step", {"summary": "Asked the map service for the area"}, when)
-        failed.emit("message", _message(failed, "The map service timed out three times. I stopped.", [], when), when)
+        failed.emit("message", _message(failed, "the map service timed out three times, so i stopped", [], when), when)
         failed.emit("status", {"status": "failed"}, when)
 
         working = self._new("Summarize this week's reading notes", "local", model)
@@ -209,10 +209,10 @@ class TaskStore:
             run.emit("step", {"summary": "Ran the command"})
             await asyncio.sleep(pause)
             run.emit("change", {"label": "Disk used on the home server", "before": "81%", "after": "74%"})
-            text = "Done. The home server has 6 GB more room."
+            text = "done. the home server has 6 GB more room"
         else:
             run.emit("step", {"summary": "Skipped the command"})
-            text = "Okay, I left everything as it was."
+            text = "left everything as it was"
         await asyncio.sleep(pause)
         run.emit("message", _message(run, text, ["Checked free space again"]))
         run.emit("status", {"status": "done"})

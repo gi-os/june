@@ -29,6 +29,8 @@ services:
     volumes:
       - ./config:/srv/june/config:ro
       - ./data:/srv/june/data
+      # June's personality. Point the left side at SOUL.md in the repository.
+      - ../../SOUL.md:/srv/june/SOUL.md:ro
     environment:
       # Passed through from the shell or from a .env file next to this one.
       # Leave it unset to keep the cloud agent off. Never write the key here.
