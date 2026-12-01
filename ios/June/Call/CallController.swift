@@ -133,10 +133,12 @@ final class CallController {
             notice = why
         case .text(let text, let final):
             guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+            // A late finish of words already sent isn't new speech: no new caption, no interrupt.
+            let isNew = turns.heard(text, final: final, at: Self.now())
+            guard isNew else { return }
             if captionDone { captionDone = false; youCaption = ""; juneCaption = "" }
             // You started talking over June: stop her now and tell the server.
             if callState == .speaking || audio.isSpeaking { interrupt() }
-            turns.heard(text, final: final, at: Self.now())
             youCaption = turns.caption
         }
     }

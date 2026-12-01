@@ -135,3 +135,36 @@ struct SentenceSplitterTests {
         #expect(s.flush() == [])
     }
 }
+
+
+/// Words sent early (after the wait for unfinished text) aren't sent again when they're finished.
+struct TurnTakerLateFinishTests {
+
+    @Test func aLateFinishOfTheSameWordsIsNotANewTurn() {
+        var turns = TurnTaker()
+        let first = turns.heard("what's on my", final: false, at: 0)
+        let early = turns.tick(at: 2.6)                            // used early, unfinished
+        let finished = turns.heard("What's on my", final: true, at: 3)   // the same words, finished
+        let after = turns.tick(at: 4)
+        #expect(first && early == "what's on my")
+        #expect(!finished && after == nil && !turns.hasSpeech)
+    }
+
+    @Test func onlyTheNewWordsMakeTheNextTurn() {
+        var turns = TurnTaker()
+        turns.heard("what's on my", final: false, at: 0)
+        _ = turns.tick(at: 2.6)
+        let isNew = turns.heard("What's on my calendar today?", final: true, at: 3)
+        let next = turns.tick(at: 3.7)
+        #expect(isNew && next == "calendar today?")
+    }
+
+    @Test func somethingElseEntirelyIsANewTurn() {
+        var turns = TurnTaker()
+        turns.heard("hang on", final: false, at: 0)
+        _ = turns.tick(at: 2.6)
+        let isNew = turns.heard("never mind", final: true, at: 3)
+        let next = turns.tick(at: 3.7)
+        #expect(isNew && next == "never mind")
+    }
+}

@@ -5,7 +5,8 @@ import Foundation
 /// Final recognition results pile up in `gathered`. Once nothing new has been heard for `quiet`
 /// seconds and no unfinished (volatile) text is pending, `tick` hands back everything gathered.
 /// If the recognizer keeps unfinished text for `maxWait` seconds without finishing it, that text is
-/// used as is, so a turn never hangs.
+/// used as is, so a turn never hangs. When the recognizer later finishes those same words, they're
+/// not sent again: only words beyond what was already used make a new turn.
 struct TurnTaker: Equatable {
     var quiet: TimeInterval = 0.6
     var maxWait: TimeInterval = 2.5
@@ -13,29 +14,54 @@ struct TurnTaker: Equatable {
     private(set) var gathered = ""
     private(set) var volatile = ""
     private var lastHeard: TimeInterval = 0
+    /// Unfinished words already used for a turn, waiting for the recognizer's final version of them.
+    private var usedEarly: [String] = []
 
     /// Everything heard in this turn so far, for the live caption.
     var caption: String { [gathered, volatile].filter { !$0.isEmpty }.joined(separator: " ") }
     var hasSpeech: Bool { !caption.isEmpty }
 
-    /// A recognition result. Empty text is ignored.
-    mutating func heard(_ text: String, final: Bool, at now: TimeInterval) {
-        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    /// A recognition result. Empty text is ignored. Returns true when it's new speech, false when it
+    /// only finishes words already used for a turn (so it isn't you talking over June).
+    @discardableResult
+    mutating func heard(_ text: String, final: Bool, at now: TimeInterval) -> Bool {
+        var text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !usedEarly.isEmpty {
+            let words = text.split(whereSeparator: \.isWhitespace).map(String.init)
+            let said = words.map(Self.plain), early = usedEarly.map(Self.plain)
+            if said.starts(with: early) {
+                text = words.dropFirst(early.count).joined(separator: " ")   // only what's new
+            } else if early.starts(with: said) {
+                text = ""   // still the same words, finished or not
+            }
+            if final { usedEarly = [] }
+            guard !text.isEmpty else {
+                if final { volatile = "" }
+                return false
+            }
+        }
         if final {
             volatile = ""
-            guard !text.isEmpty else { return }
+            guard !text.isEmpty else { return false }
             gathered = gathered.isEmpty ? text : gathered + " " + text
         } else {
             volatile = text
-            guard !text.isEmpty else { return }
+            guard !text.isEmpty else { return false }
         }
         lastHeard = now
+        return true
+    }
+
+    /// A word without case or punctuation, to compare recognitions of the same speech.
+    private static func plain(_ word: String) -> String {
+        word.lowercased().filter { $0.isLetter || $0.isNumber }
     }
 
     /// Returns the text to send as one `say` when the turn is over.
     mutating func tick(at now: TimeInterval) -> String? {
         let idle = now - lastHeard
         if !volatile.isEmpty, idle >= maxWait {
+            usedEarly = volatile.split(whereSeparator: \.isWhitespace).map(String.init)
             gathered = gathered.isEmpty ? volatile : gathered + " " + volatile
             volatile = ""
         }
@@ -48,6 +74,7 @@ struct TurnTaker: Equatable {
     mutating func reset() {
         gathered = ""
         volatile = ""
+        usedEarly = []
     }
 }
 
