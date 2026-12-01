@@ -90,6 +90,10 @@ struct RootView: View {
             if let server = d.string(forKey: "JuneServer"), let code = d.string(forKey: "JunePairCode") {
                 await store.debugPair(server: server, code: code)
             }
+            // `-JunePairLink <june://pair?…>`: open a pairing link without the system's "Open in June?" prompt.
+            if let link = d.string(forKey: "JunePairLink"), let url = URL(string: link) {
+                store.open(url)
+            }
             #endif
             // `-JuneWiki <id>`: wait for the window before presenting, or the sheet opens collapsed.
             if let id = store.launchWikiID {

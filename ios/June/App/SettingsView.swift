@@ -10,6 +10,38 @@ struct SettingsView: View {
         @Bindable var store = store
         NavigationStack {
             Form {
+                if let link = store.pairingLink {
+                    Section {
+                        LabeledContent("Server", value: link.serverName)
+                        Button {
+                            Task { await store.pair(with: link) }
+                        } label: {
+                            HStack {
+                                Text("Pair")
+                                if store.isPairing { Spacer(); ProgressView() }
+                            }
+                        }
+                        .disabled(store.isPairing)
+                        .accessibilityIdentifier("pairFromLink")
+                        Button("Cancel", role: .cancel) {
+                            store.pairingLink = nil
+                            store.pairingNote = nil
+                        }
+                        .disabled(store.isPairing)
+                    } header: {
+                        Text("Pair with this server?")
+                    } footer: {
+                        Text(store.pairingNote ?? "June will use this server from now on.")
+                    }
+                } else if let message = store.pairingLinkMessage {
+                    Section {
+                        Text(message)
+                        Button("OK") { store.pairingLinkMessage = nil }
+                    } header: {
+                        Text("Pairing link")
+                    }
+                }
+
                 Section {
                     NavigationLink("Sources") { SourcesScreen() }
                         .frame(minHeight: 44)
@@ -70,6 +102,13 @@ struct SettingsView: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .onSubmit { store.applyServerAddress() }
+                        // A pasted pairing link fills in the address and the code. Only a paste (more than one
+                        // character at once), so typing an address never stops halfway at "…#code=1".
+                        .onChange(of: store.serverURL) { old, text in
+                            guard text.count - old.count > 1, let link = PairingLink(text: text) else { return }
+                            store.serverURL = link.server
+                            code = link.code
+                        }
                 } header: {
                     Text("Server")
                 } footer: {
@@ -95,7 +134,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Pairing")
                 } footer: {
-                    if let note = store.pairingNote {
+                    if let note = store.pairingNote, store.pairingLink == nil {
                         Text(note)
                     } else {
                         Text(store.isPaired ? "This phone is paired." : "Enter the code your server shows.")
@@ -112,7 +151,12 @@ struct SettingsView: View {
         }
         .task { await privacy.load() }
         // Runs for Done and for a swipe down alike.
-        .onDisappear { store.applyServerAddress() }
+        .onDisappear {
+            store.applyServerAddress()
+            // A link you closed without pairing is dropped; open it again to pair.
+            store.pairingLink = nil
+            store.pairingLinkMessage = nil
+        }
         .presentationDetents([.medium, .large])
     }
 }

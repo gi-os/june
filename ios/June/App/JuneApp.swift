@@ -38,6 +38,8 @@ struct JuneApp: App {
                 .environment(money)
                 .environment(desk)
                 .task { store.reload() }
+                // june://pair links from the server.
+                .onOpenURL { store.open($0) }
                 // A new connection (sample data on or off, another server): forget what the stores hold.
                 .onChange(of: store.apiVersion) {
                     store.resetForNewConnection()

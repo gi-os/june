@@ -41,6 +41,8 @@ It builds a signed Release build, installs it and opens it. The first time, the 
 
 June opens with sample data. To use your own server, open Settings in the app, enter the server's address (its Tailscale name, or its address on home Wi-Fi) and the pairing code the server prints when it starts.
 
+If the server prints a pairing link, open it on the iPhone instead (or paste it into the server field in Settings) and tap Pair. Behind `tailscale serve` the link is an https Tailscale address, so nothing needs typing.
+
 ## Docs
 
 - [docs/PLAN.md](docs/PLAN.md): phases, owners, checks

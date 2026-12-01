@@ -257,6 +257,37 @@ final class AppStore {
         }
     }
 
+    /// A pairing link waiting for the person to confirm it in Settings. Nothing changes until they do.
+    var pairingLink: PairingLink?
+    /// What happened to the last link (paired, or it could not be read). Settings shows it at the top.
+    var pairingLinkMessage: String?
+
+    /// Handles a link opened in the app. A pairing link opens Settings, which asks before pairing.
+    func open(_ url: URL) {
+        guard url.scheme?.lowercased() == "june" else { return }
+        pairingNote = nil
+        if let link = PairingLink(url: url) {
+            pairingLink = link
+            pairingLinkMessage = nil
+        } else {
+            pairingLink = nil
+            pairingLinkMessage = "Could not read this pairing link."
+        }
+        setupDismissed = true   // Setup would cover Settings; it comes back with the next load if it's still needed.
+        showSettings = true
+    }
+
+    /// Switches to the link's server and pairs with its code. Called once the person confirms.
+    func pair(with link: PairingLink) async {
+        serverURL = link.server
+        applyServerAddress()
+        await pair(code: link.code)
+        if isPaired {
+            pairingLink = nil
+            pairingLinkMessage = "Paired with \(link.serverName)."
+        }
+    }
+
     func forgetPairing() {
         // Best effort: tell the server to drop this token, whatever happens, then forget it here.
         if !useSampleData, let token = currentToken, let client = try? HTTPJuneAPI(serverAddress: serverURL, token: token) {
