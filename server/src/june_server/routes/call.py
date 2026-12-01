@@ -1,61 +1,145 @@
-"""Call (phase 3, shape may change): a scripted voice turn over a WebSocket.
+"""Call (contract 0.4): text over a WebSocket. Speech stays on the phone.
 
-Up: binary frames of 16 kHz mono PCM16, ``{"type":"mute","on":true}``, and
-``{"type":"image","id":"img_…"}`` for a photo taken during the call.
-Down: binary audio, plus ``state``, ``caption`` and ``card`` JSON messages.
+Up: ``say`` (what you said, as the phone's speech recognition finished it),
+``interrupt`` (you started talking over June) and ``image``.
+Down: ``state``, ``words`` (June's answer in pieces, as written), ``said`` (the
+answer complete, or stopped), ``card`` and ``error``.
 
-The skeleton does not listen to the audio. It counts it, and after every few
-seconds of sound it plays one invented turn, so the app can show each state.
+Each ``say`` starts an answer. An ``interrupt``, or a new ``say``, stops the
+one in flight; ``said`` then carries what had been sent. On a real server the
+fast local model answers; with sample data a canned reply does, so the app can
+be tried without a model.
 """
 
 import asyncio
+import contextlib
 import json
+import re
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
-from ..errors import ApiError
-
 from .. import clock, sample
+from ..brain import ModelError
 from ..deps import bearer_token, token_is_known
-from ..models import Card, ImageRef, dump
+from ..errors import ApiError
+from ..models import Card, dump
+from ..voice import chat_tidy
 
 router = APIRouter()
 
-BYTES_PER_SECOND = 16_000 * 2  # 16 kHz, 16-bit, mono
-TURN_AFTER_BYTES = 3 * BYTES_PER_SECOND
-SILENCE = bytes(BYTES_PER_SECOND // 5)  # 0.2 s of quiet PCM16
+SAMPLE_ANSWER = "it still needs ethernet. the longer cable lands thursday"
 
 
-async def _turn(socket: WebSocket, pause: float) -> None:
-    async def say(message: dict) -> None:
-        await socket.send_text(json.dumps(message, ensure_ascii=False))
-        await asyncio.sleep(pause)
+@router.websocket("/call")
+async def call(socket: WebSocket) -> None:
+    if not token_is_known(socket, bearer_token(socket.headers.get("authorization"))):
+        # Refused before the upgrade, so the client sees a failed handshake.
+        await socket.close(code=1008, reason="Missing or unknown device token")
+        return
+    await socket.accept()
+    state = socket.app.state.june
+    pause = socket.app.state.settings.sample_delay
+    current: dict[str, asyncio.Task | None] = {"answer": None}
+    turns = 0
+    told_to_update = False
 
-    await say({"type": "caption", "who": "you", "text": "What's on the", "final": False})
-    await say({"type": "caption", "who": "you", "text": "What's on the Mac mini page?", "final": True})
-    await say({"type": "state", "state": "thinking"})
-    await say({"type": "state", "state": "speaking"})
-    await say({"type": "caption", "who": "june", "text": "It still needs", "final": False})
-    await socket.send_bytes(SILENCE)
-    await say(
-        {
-            "type": "caption",
-            "who": "june",
-            "text": "It still needs Ethernet. The longer cable arrives Thursday.",
-            "final": True,
-        }
-    )
-    await say({"type": "card", "card": dump(sample.cards()[2])})
-    await say({"type": "state", "state": "listening"})
+    async def send(message: dict) -> None:
+        with contextlib.suppress(RuntimeError, WebSocketDisconnect):
+            await socket.send_text(json.dumps(message, ensure_ascii=False))
+
+    async def answer(turn: str, text: str) -> None:
+        spoken: list[str] = []
+        await send({"type": "state", "state": "thinking"})
+        try:
+            if state.real:
+                if state.brain is None:
+                    await send({"type": "error", "code": "unavailable", "message": "June has no model set up yet."})
+                    return
+                pieces = state.call_words(text)
+            else:
+                pieces = _sample_words(pause)
+            async for piece in pieces:
+                if not spoken:
+                    await send({"type": "state", "state": "speaking"})
+                spoken.append(piece)
+                await send({"type": "words", "turn": turn, "text": piece})
+            said = chat_tidy("".join(spoken))
+            await send({"type": "said", "turn": turn, "text": said, "interrupted": False})
+            if state.real:
+                state.keep_call_answer(said)
+        except asyncio.CancelledError:
+            said = "".join(spoken).strip()
+            await send({"type": "said", "turn": turn, "text": said, "interrupted": True})
+            if state.real and said:
+                state.keep_call_answer(said + "…")
+            raise
+        except ModelError:
+            said = "".join(spoken).strip()
+            if said:
+                await send({"type": "said", "turn": turn, "text": said, "interrupted": True})
+                if state.real:
+                    state.keep_call_answer(said + "…")  # what the phone already spoke stays in the history
+            await send({"type": "error", "code": "unavailable", "message": "Could not reach the model on the GPU box."})
+        finally:
+            await send({"type": "state", "state": "listening"})
+
+    async def stop() -> None:
+        running = current["answer"]
+        current["answer"] = None
+        if running is not None and not running.done():
+            running.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await running
+
+    try:
+        await send({"type": "state", "state": "listening"})
+        while True:
+            message = await socket.receive()
+            if message["type"] == "websocket.disconnect":
+                return
+            if message.get("text") is None:
+                # No audio in 0.4: speech stays on the phone. An older app still sends it; say so once.
+                if message.get("bytes") is not None and not told_to_update:
+                    told_to_update = True
+                    await send({"type": "error", "code": "invalid_request", "message": "Update June to talk on calls."})
+                continue
+            try:
+                control = json.loads(message["text"])
+            except ValueError:
+                continue
+            if not isinstance(control, dict):
+                continue
+            kind = control.get("type")
+            if kind == "say":
+                text = str(control.get("text") or "").strip()
+                if not text:
+                    continue
+                turns += 1
+                await stop()  # a new say stops the answer in flight
+                if state.real:
+                    state.add_your_message(text)  # kept at once, whatever happens to the answer
+                current["answer"] = asyncio.create_task(answer(str(control.get("id") or f"t{turns}"), text))
+            elif kind == "interrupt":
+                await stop()
+            elif kind == "image":
+                await _image(send, socket, str(control.get("id")), state.real)
+    except WebSocketDisconnect:
+        return
+    finally:
+        await stop()
 
 
-async def _image_turn(socket: WebSocket, pause: float, image: ImageRef) -> None:
-    """June talks about a photo and shows it back on a card."""
+async def _sample_words(pause: float):
+    for piece in re.findall(r"\S+\s*", SAMPLE_ANSWER):
+        await asyncio.sleep(pause / 5)
+        yield piece
 
-    async def say(message: dict) -> None:
-        await socket.send_text(json.dumps(message, ensure_ascii=False))
-        await asyncio.sleep(pause)
 
+async def _image(send, socket: WebSocket, image_id: str, real: bool) -> None:
+    try:
+        image = socket.app.state.uploads.get(image_id)
+    except ApiError:
+        return  # an id the server doesn't know: nothing to say
     card = Card(
         id=f"card_call_{image.id}",
         kind="other",
@@ -67,48 +151,10 @@ async def _image_turn(socket: WebSocket, pause: float, image: ImageRef) -> None:
         sources=[],
         created_at=clock.now(),
     )
-    await say({"type": "state", "state": "thinking"})
-    await say({"type": "state", "state": "speaking"})
-    await socket.send_bytes(SILENCE)
-    await say({"type": "caption", "who": "june", "text": "Got it. I can see the photo.", "final": True})
-    await say({"type": "card", "card": dump(card)})
-    await say({"type": "state", "state": "listening"})
-
-
-@router.websocket("/call")
-async def call(socket: WebSocket) -> None:
-    if not token_is_known(socket, bearer_token(socket.headers.get("authorization"))):
-        # Refused before the upgrade, so the client sees a failed handshake.
-        await socket.close(code=1008, reason="Missing or unknown device token")
-        return
-    await socket.accept()
-    pause = socket.app.state.settings.sample_delay
-    muted = False
-    heard = 0
-    try:
-        await socket.send_text(json.dumps({"type": "state", "state": "listening"}))
-        while True:
-            message = await socket.receive()
-            if message["type"] == "websocket.disconnect":
-                return
-            if message.get("bytes") is not None:
-                if not muted:
-                    heard += len(message["bytes"])
-            elif message.get("text") is not None:
-                try:
-                    control = json.loads(message["text"])
-                except ValueError:
-                    continue
-                if isinstance(control, dict) and control.get("type") == "mute":
-                    muted = bool(control.get("on"))
-                elif isinstance(control, dict) and control.get("type") == "image":
-                    try:
-                        image = socket.app.state.uploads.get(str(control.get("id")))
-                    except ApiError:
-                        continue  # an id the server does not know: nothing to say
-                    await _image_turn(socket, pause, image)
-            if heard >= TURN_AFTER_BYTES:
-                heard = 0
-                await _turn(socket, pause)
-    except WebSocketDisconnect:
-        return
+    # The models at home don't look at photos yet; it's kept and shown back.
+    text = "got it, it's on a card. i can't look at photos on a call yet" if real else "got it. i can see the photo"
+    await send({"type": "state", "state": "thinking"})
+    await send({"type": "state", "state": "speaking"})
+    await send({"type": "said", "turn": f"img_{image.id}", "text": text, "interrupted": False})
+    await send({"type": "card", "card": dump(card)})
+    await send({"type": "state", "state": "listening"})

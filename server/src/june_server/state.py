@@ -512,6 +512,66 @@ class State:
             proposal,
         )
 
+    # --- calls (contract 0.4): the fast model, talking ---
+
+    CALL_GUIDE = (
+        "## This is a voice call\n\nYou're talking out loud. Talk like a person on a call: short and natural, "
+        "one to three sentences unless they ask for more. No lists, no markdown, no emoji, no links. "
+        "Say numbers and names the way you'd say them.\n\n"
+        "You can't run anything or look anything up during a call. Never make up numbers, readings or how "
+        "something is doing. If it isn't in your notes or this conversation, say so, or say you'll check after the call."
+    )
+
+    @property
+    def fast_brain(self) -> LocalModel | None:
+        gpu = self.settings.gpu
+        if not gpu.base_url:
+            return None
+        if getattr(self, "_fast", None) is None:
+            # No thinking pass on a call: with LM Studio, reasoning_effort "none" is what turns Qwen's
+            # thinking off ("/no_think" and enable_thinking are ignored). First words in about 0.2 s.
+            self._fast = LocalModel(gpu.base_url, gpu.fast_model or gpu.main_model, effort="none")
+        return self._fast
+
+    async def call_words(self, text: str):
+        """June's spoken answer, in pieces as the fast model writes them. Your turn is already in the chat
+        history (the call keeps it the moment it arrives), so it's left out of the history sent here."""
+        history = list(self.messages)
+        if history and history[-1].role == "you" and history[-1].text == text:
+            history = history[:-1]
+        pages = recall(self.memory, text)
+        # The instructions stay the same from turn to turn, so the model server can reuse what it already read
+        # (prompt caching); what changes each turn, the notes, goes with the question.
+        system = system_prompt(self.voice.system_prompt(), clock.today(), [], self.settings.you.name)
+        notes = "\n\n".join(describe(page, meaningful_words(text)) for page in pages)
+        asked = f"(Your notes that may bear on this:\n{notes})\n\n{text}" if notes else text
+        messages = [
+            {"role": "system", "content": system + "\n\n" + self.CALL_GUIDE},
+            *conversation(history[-10:], text)[:-1],
+            {"role": "user", "content": asked},
+        ]
+        async for kind, value in self.fast_brain.turn(messages, max_tokens=400):
+            if kind == "text":
+                yield value
+
+    def keep_call_answer(self, text: str) -> None:
+        """What June said on a call, kept in the chat history next to your turn."""
+        if not text:
+            return
+        self.keep(
+            Message(
+                id=self._next_message_id(),
+                role="june",
+                text=text,
+                created_at=clock.now(),
+                where="local",
+                memory=[],
+                tools=[],
+                skills=[],
+                model=self.fast_brain.model if self.fast_brain else "",
+            )
+        )
+
     # --- Desk: real agents ---
 
     def agents(self) -> list[Agent]:

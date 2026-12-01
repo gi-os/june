@@ -4,6 +4,7 @@ import dataclasses
 import json
 import re
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 
@@ -55,8 +56,12 @@ def fake_model():
                 chunks.append({"tool_calls": [{"index": index, "id": call["id"], "type": "function", "function": {"name": call["function"]["name"], "arguments": ""}}]})
                 chunks.append({"tool_calls": [{"index": index, "function": {"arguments": arguments[:half]}}]})
                 chunks.append({"tool_calls": [{"index": index, "function": {"arguments": arguments[half:]}}]})
+            slow = 0 if isinstance(reply, str) else reply.get("slow", 0)  # seconds between pieces
             for delta in chunks:
                 self.wfile.write(f"data: {json.dumps({'choices': [{'delta': delta}]})}\n\n".encode())
+                if slow:
+                    self.wfile.flush()
+                    time.sleep(slow)
             self.wfile.write(b"data: [DONE]\n\n")
 
         def log_message(self, *args):
