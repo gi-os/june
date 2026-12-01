@@ -5,8 +5,14 @@ struct HTTPJuneAPI: JuneAPI {
     let baseURL: URL          // already includes /v1
     let token: String?
     private let session: URLSession
+    /// Called when the server answers `unauthorized` to a request that carried this token.
+    let onUnauthorized: (@Sendable () -> Void)?
 
-    init(serverAddress: String, token: String?, session: URLSession = .shared) throws {
+    /// Chat and task streams can stay silent a long time while a local model loads or thinks.
+    static let streamTimeout: TimeInterval = 300
+
+    init(serverAddress: String, token: String?, session: URLSession = .shared,
+         onUnauthorized: (@Sendable () -> Void)? = nil) throws {
         let text = Self.normalizedAddress(serverAddress)
         guard !text.isEmpty, let root = URL(string: text), let host = root.host(), !host.isEmpty else {
             throw JuneAPIError.notConfigured
@@ -17,6 +23,7 @@ struct HTTPJuneAPI: JuneAPI {
         self.baseURL = url
         self.token = token
         self.session = session
+        self.onUnauthorized = onUnauthorized
     }
 
     /// One spelling per server: trimmed, scheme added (http if none), scheme and host lowercased,
@@ -69,7 +76,10 @@ struct HTTPJuneAPI: JuneAPI {
             guard let token else { throw JuneAPIError.notPaired }
             req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
-        if sse { req.setValue("text/event-stream", forHTTPHeaderField: "Accept") }
+        if sse {
+            req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+            req.timeoutInterval = Self.streamTimeout
+        }
         if let body {
             req.httpBody = try JuneCoding.makeEncoder().encode(body)
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -77,14 +87,22 @@ struct HTTPJuneAPI: JuneAPI {
         return req
     }
 
+    /// The error for a non-2xx answer: the server's `{"error": {...}}` when it sent one.
+    /// An `unauthorized` answer to a request with a token also tells the app to drop that token.
+    private func failure(status: Int, data: Data) -> JuneAPIError {
+        let error: JuneAPIError
+        if let body = try? JuneCoding.makeDecoder().decode(APIErrorBody.self, from: data) {
+            error = .server(status: status, code: body.error.code, message: body.error.message)
+        } else {
+            error = .server(status: status, code: "http_\(status)", message: "Request failed")
+        }
+        if token != nil, status == 401, error.isUnauthorized { onUnauthorized?() }
+        return error
+    }
+
     private func check(_ response: URLResponse, data: Data) throws {
         guard let http = response as? HTTPURLResponse else { throw JuneAPIError.badResponse }
-        guard (200..<300).contains(http.statusCode) else {
-            if let body = try? JuneCoding.makeDecoder().decode(APIErrorBody.self, from: data) {
-                throw JuneAPIError.server(status: http.statusCode, code: body.error.code, message: body.error.message)
-            }
-            throw JuneAPIError.server(status: http.statusCode, code: "http_\(http.statusCode)", message: "Request failed")
-        }
+        guard (200..<300).contains(http.statusCode) else { throw failure(status: http.statusCode, data: data) }
     }
 
     private func send<T: Decodable>(_ type: T.Type, _ req: URLRequest) async throws -> T {
@@ -102,12 +120,17 @@ struct HTTPJuneAPI: JuneAPI {
     /// emitted when their `data:` line arrives, tagged with the last `event:` name.
     private func events(_ req: URLRequest) -> AsyncThrowingStream<(name: String, data: Data), Error> {
         let session = self.session
-        return AsyncThrowingStream { continuation in
+        return AsyncThrowingStream { [self] continuation in
             let task = Task {
                 do {
                     let (bytes, response) = try await session.bytes(for: req)
                     if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-                        throw JuneAPIError.server(status: http.statusCode, code: "http_\(http.statusCode)", message: "Request failed")
+                        var body = Data()
+                        for try await byte in bytes {
+                            body.append(byte)
+                            if body.count >= 16_384 { break }
+                        }
+                        throw failure(status: http.statusCode, data: body)
                     }
                     var name = "message"
                     for try await line in bytes.lines {

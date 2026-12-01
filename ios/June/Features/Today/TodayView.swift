@@ -141,7 +141,7 @@ struct TodayCardView: View {
                 .padding(.top, 6)
 
                 HStack(spacing: 4) {
-                    if let action = card.actions.first {
+                    if let action = card.usableActions.first {
                         Button(action.label) { store.perform(action, card: card) }
                             .buttonStyle(PillButtonStyle())
                     }

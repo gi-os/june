@@ -110,6 +110,11 @@ struct CallView: View {
         }
     }
 
+    private var privacyText: String {
+        guard store.agent == .claude else { return "Private · at home" }
+        return "Cloud · \(store.activeAgent?.name ?? "agent")"
+    }
+
     private var topBar: some View {
         HStack(spacing: 10) {
             Text("june").serif(26, relativeTo: .title2)
@@ -126,7 +131,7 @@ struct CallView: View {
                 .accessibilityLabel("Call time")
             }
             Spacer()
-            Label("Private · on the Z13", systemImage: "lock")
+            Label(privacyText, systemImage: store.agent == .claude ? "cloud" : "lock")
                 .font(.caption.weight(.medium))
                 .padding(.horizontal, 10)
                 .frame(minHeight: 28)
@@ -204,7 +209,7 @@ struct CallView: View {
     }
 
     private func liveCard(_ card: Card) -> some View {
-        let action = card.actions.first
+        let action = card.usableActions.first
         return Button {
             if let action { store.perform(action, card: card) }
         } label: {

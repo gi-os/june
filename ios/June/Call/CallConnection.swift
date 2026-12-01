@@ -3,8 +3,9 @@ import Foundation
 // The call socket from docs/api.md ("Call"). Foundation only, so it can be
 // tested from a Mac command-line harness without audio.
 
-enum CallState: String, Codable, Sendable {
+enum CallState: String, LenientEnum, Sendable {
     case listening, thinking, speaking
+    static var fallback: CallState { .listening }
 }
 
 /// Messages from the server.
@@ -14,7 +15,10 @@ enum CallDown: Sendable, Equatable {
     case card(Card)
     case audio(Data)
 
-    enum Who: String, Codable, Sendable { case you, june }
+    enum Who: String, LenientEnum, Sendable {
+        case you, june
+        static var fallback: Who { .june }
+    }
 }
 
 /// Messages to the server.
@@ -68,7 +72,7 @@ enum CallError: Error, LocalizedError, Sendable {
 
     var errorDescription: String? {
         switch self {
-        case .refused: "The server refused the call. Pair this phone again in Settings."
+        case .refused: "Pair this phone in Settings."
         case .closed(let why): why.isEmpty ? "The call ended." : why
         }
     }
@@ -77,13 +81,15 @@ enum CallError: Error, LocalizedError, Sendable {
 /// One call over `GET /v1/call` (a WebSocket). Sends the device token with the handshake.
 final class CallConnection: @unchecked Sendable {
     private let task: URLSessionWebSocketTask
+    private let onUnauthorized: (@Sendable () -> Void)?
     private let lock = NSLock()
     private var hungUp = false
     /// True once `close()` was called, so ending the call isn't reported as an error.
     private var closedByUs: Bool { lock.withLock { hungUp } }
 
     /// `apiBase` is the API root including `/v1`, as `HTTPJuneAPI.baseURL` holds it.
-    init(apiBase: URL, token: String, session: URLSession = .shared) {
+    init(apiBase: URL, token: String, session: URLSession = .shared, onUnauthorized: (@Sendable () -> Void)? = nil) {
+        self.onUnauthorized = onUnauthorized
         var parts = URLComponents(url: apiBase.appendingPathComponent("call"), resolvingAgainstBaseURL: false)!
         parts.scheme = parts.scheme == "https" ? "wss" : "ws"
         var request = URLRequest(url: parts.url!)
@@ -115,6 +121,7 @@ final class CallConnection: @unchecked Sendable {
                     // (or closes with 1008 policy violation, depending on the stack).
                     let status = (task.response as? HTTPURLResponse)?.statusCode
                     if task.closeCode == .policyViolation || status == 401 || status == 403 {
+                        self.onUnauthorized?()
                         continuation.finish(throwing: CallError.refused)
                     } else if let reason = task.closeReason, !reason.isEmpty {
                         continuation.finish(throwing: CallError.closed(String(decoding: reason, as: UTF8.self)))
@@ -146,6 +153,6 @@ extension HTTPJuneAPI {
     /// A new call to this server, or nil when the phone isn't paired.
     func makeCall() -> CallConnection? {
         guard let token else { return nil }
-        return CallConnection(apiBase: baseURL, token: token)
+        return CallConnection(apiBase: baseURL, token: token, onUnauthorized: onUnauthorized)
     }
 }

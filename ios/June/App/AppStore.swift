@@ -77,6 +77,10 @@ final class AppStore {
     var failedMessageIDs: Set<String> = []
     var isSending = false
     var agent: SendMessageRequest.Agent = .local
+    /// From `GET /agents`. The Chat chip and the Call screen take their labels from the one in use.
+    var agents: [Agent] = []
+    /// The board the Map draws in full. Nil means the first board.
+    var openBoardID: String?
     var boards: [Board] = []
     var nights: [Night] = []
     var undone: Set<String> = []
@@ -124,6 +128,12 @@ final class AppStore {
     }
     #endif
 
+    /// The agent a message goes to: the first one running where `agent` says (local or cloud).
+    var activeAgent: Agent? {
+        let place: Place = agent == .local ? .local : .cloud
+        return agents.first { $0.where == place }
+    }
+
     private var currentToken: String? { Keychain.get(Keys.token(for: serverURL)) }
 
     private func refreshPairing() {
@@ -137,7 +147,10 @@ final class AppStore {
         if useSampleData {
             api = MockJuneAPI()
         } else {
-            api = try? HTTPJuneAPI(serverAddress: serverURL, token: appliedToken)
+            let address = serverURL, token = appliedToken
+            api = try? HTTPJuneAPI(serverAddress: address, token: token) { [weak self] in
+                Task { @MainActor in self?.handleUnauthorized(server: address, token: token) }
+            }
         }
     }
 
@@ -154,6 +167,18 @@ final class AppStore {
         pairingNote = nil
         rebuildAPI()
         if !useSampleData { reload() }
+    }
+
+    /// The server refused this phone's token (revoked, or its data was reset): forget it.
+    private func handleUnauthorized(server: String, token: String?) {
+        let key = Keys.token(for: server)
+        guard !useSampleData, let token, Keychain.get(key) == token else { return }
+        Keychain.remove(key)
+        refreshPairing()
+        if HTTPJuneAPI.normalizedAddress(server) == appliedServerURL {
+            rebuildAPI()
+            errorMessage = "Pair this phone in Settings."
+        }
     }
 
     func pair(code: String) async {
@@ -200,7 +225,7 @@ final class AppStore {
 
     func loadAll() async {
         // Clear first, so data from the previous source (sample data or another server) never lingers.
-        today = nil; messages = []; boards = []; nights = []; dayPages = [:]
+        today = nil; messages = []; boards = []; nights = []; dayPages = [:]; agents = []; openBoardID = nil
         failedMessageIDs = []
         unsentPhotos = [:]
         guard let api else {
@@ -212,6 +237,7 @@ final class AppStore {
         do { messages = try await api.chatMessages(before: nil, limit: 50) } catch { fail(error) }
         do { boards = try await api.map().boards } catch { fail(error) }
         do { nights = try await api.nights(limit: 7) } catch { fail(error) }
+        do { agents = try await api.agents() } catch { fail(error) }
         await loadDay(todayKey)
     }
 
@@ -259,6 +285,8 @@ final class AppStore {
             draftRoute = DraftRoute(id: action.id, text: card?.body ?? "")
         case .run:
             showDeskNotice = true
+        case .unknown:
+            break
         }
     }
 
@@ -278,6 +306,7 @@ final class AppStore {
             self.tab = tab
             let rest = url.pathComponents.filter { $0 != "/" }.first
             if tab == .days, let day = rest, DayKey.date(day) != nil { selectedDay = day }
+            if tab == .map, let board = rest { openBoardID = board }
         case "http", "https":
             UIApplication.shared.open(url)
         default:
