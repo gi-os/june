@@ -297,8 +297,8 @@ final class AppStore {
         case .link:
             openLink(action.target)
         case .draft:
-            // Drafts get their own endpoint later; until then the card's body is the draft.
-            draftRoute = DraftRoute(id: action.id, text: card?.body ?? "")
+            // The sheet loads the draft from the server (target is the draft id); the card's body is the fallback.
+            draftRoute = DraftRoute(id: action.target, text: card?.body ?? "")
         case .run:
             showDeskNotice = true
         case .approve:

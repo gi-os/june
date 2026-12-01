@@ -1,7 +1,259 @@
 import SwiftUI
+import LocalAuthentication
 
-/// Approve or deny a proposal. Placeholder until the actions screens land.
+/// Approve or deny a proposal. With a cost, it confirms the total and asks for Face ID first.
 struct ProposalSheet: View {
     let proposalID: String
-    var body: some View { Text("Proposal") }
+
+    @Environment(ActionsStore.self) private var actions
+    @Environment(\.dismiss) private var dismiss
+    @State private var loadFailed = false
+    @State private var values: [Int: String] = [:]
+    @State private var confirming = false
+    @State private var working = false
+    @State private var message: String?
+
+    private var proposal: Proposal? { actions.proposal(proposalID) }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    if let proposal {
+                        content(proposal)
+                    } else if loadFailed {
+                        VStack(spacing: 12) {
+                            Text(actions.errorMessage ?? "Could not load this.")
+                                .font(.subheadline).foregroundStyle(Color.ink2)
+                            Button("Try again") { Task { await load() } }
+                                .buttonStyle(PillButtonStyle(height: 44))
+                        }
+                        .frame(maxWidth: .infinity).padding(.top, 40)
+                    } else {
+                        ProgressView().frame(maxWidth: .infinity).padding(.top, 40)
+                    }
+                }
+                .padding(20)
+            }
+            .background(Color.paper.ignoresSafeArea())
+            .navigationTitle("Needs your OK")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() }.frame(minHeight: 44) }
+            }
+            .task { await load() }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+    }
+
+    private func load() async {
+        loadFailed = false
+        if await actions.load(proposal: proposalID) == nil { loadFailed = true }
+    }
+
+    // MARK: Content
+
+    private func expired(_ p: Proposal) -> Bool {
+        p.status == .expired || (p.status == .waiting && (p.expiresAt.map { $0 < .now } ?? false))
+    }
+
+    @ViewBuilder
+    private func content(_ p: Proposal) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(p.title).serif(26, relativeTo: .title2).foregroundStyle(Color.ink)
+                .accessibilityAddTraits(.isHeader)
+            if !p.summary.isEmpty {
+                Text(p.summary).font(.subheadline).foregroundStyle(Color.ink2)
+            }
+        }
+
+        if let image = p.image {
+            JuneImage(ref: image, size: .thumb)
+                .frame(height: 140)
+                .frame(maxWidth: .infinity)
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .accessibilityLabel(image.alt ?? "Photo")
+        }
+
+        if !p.details.isEmpty { detailsCard(p) }
+
+        if p.cost != nil || p.paysFrom != nil { costCard(p) }
+
+        if !p.canUndo && p.status == .waiting {
+            Label("Can't be undone", systemImage: "exclamationmark.triangle")
+                .font(.footnote.weight(.medium)).foregroundStyle(Color.clayText)
+        }
+
+        if p.status == .waiting, !expired(p), let at = p.expiresAt {
+            Text("Expires \(at.formatted(.relative(presentation: .named)))")
+                .font(.footnote).foregroundStyle(Color.ink2)
+        }
+
+        statusAndButtons(p)
+
+        if let message { Text(message).font(.footnote).foregroundStyle(Color.clayText) }
+    }
+
+    private func editable(_ p: Proposal) -> Bool {
+        p.status == .waiting && !expired(p) && !confirming && [.order, .booking, .calendar, .reminder].contains(p.kind)
+    }
+
+    private func detailsCard(_ p: Proposal) -> some View {
+        PaperCard(radius: 16) {
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(p.details.enumerated()), id: \.offset) { i, detail in
+                    if i > 0 { Divider() }
+                    HStack(alignment: .firstTextBaseline, spacing: 12) {
+                        Text(detail.label).font(.subheadline).foregroundStyle(Color.ink2)
+                        Spacer(minLength: 8)
+                        if editable(p) {
+                            TextField(detail.label, text: binding(i, detail.value))
+                                .multilineTextAlignment(.trailing)
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(Color.ink)
+                                .submitLabel(.done)
+                                .accessibilityLabel(detail.label)
+                        } else {
+                            Text(values[i] ?? detail.value).font(.subheadline.weight(.medium))
+                                .foregroundStyle(Color.ink).multilineTextAlignment(.trailing)
+                        }
+                    }
+                    .padding(.vertical, 10)
+                    .frame(minHeight: 44)
+                }
+            }
+            .padding(.horizontal, 14)
+        }
+    }
+
+    private func binding(_ i: Int, _ original: String) -> Binding<String> {
+        Binding(get: { values[i] ?? original }, set: { values[i] = $0 })
+    }
+
+    private func costCard(_ p: Proposal) -> some View {
+        PaperCard(radius: 16) {
+            VStack(alignment: .leading, spacing: 6) {
+                if let cost = p.cost {
+                    HStack {
+                        Text("Total").font(.subheadline).foregroundStyle(Color.ink2)
+                        Spacer()
+                        Text(cost.formatted).serif(22, relativeTo: .title3).foregroundStyle(Color.ink)
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+                if let from = p.paysFrom {
+                    HStack {
+                        Text("Pays from").font(.subheadline).foregroundStyle(Color.ink2)
+                        Spacer()
+                        Text(from).font(.subheadline.weight(.medium)).foregroundStyle(Color.ink)
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+            }
+            .padding(14)
+        }
+    }
+
+    // MARK: Status and buttons
+
+    @ViewBuilder
+    private func statusAndButtons(_ p: Proposal) -> some View {
+        if expired(p) {
+            statusLine("clock.badge.xmark", "This expired.", tint: .ink2)
+        } else {
+            switch p.status {
+            case .waiting:
+                if working {
+                    HStack(spacing: 10) { ProgressView(); Text("Working on it").font(.subheadline) }
+                        .foregroundStyle(Color.ink2)
+                } else if confirming, let cost = p.cost {
+                    confirmButtons(p, cost: cost)
+                } else {
+                    VStack(spacing: 10) {
+                        Button { startApprove(p) } label: {
+                            Text("Approve").frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(PillButtonStyle(fill: .ink, foreground: .cream, height: 48))
+                        Button { Task { await decide(p, .deny) } } label: {
+                            Text("Deny").frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(PillButtonStyle(height: 48))
+                    }
+                }
+            case .approved:
+                HStack(spacing: 10) { ProgressView(); Text("Working on it").font(.subheadline) }
+                    .foregroundStyle(Color.ink2)
+            case .done:
+                statusLine("checkmark.circle.fill", p.result ?? "Done", tint: .sageText)
+            case .failed:
+                statusLine("xmark.octagon.fill", p.result ?? "Could not finish this.", tint: .clayText)
+            case .denied:
+                statusLine("hand.raised.fill", "You said no.", tint: .ink2)
+            case .expired:
+                statusLine("clock.badge.xmark", "This expired.", tint: .ink2)
+            }
+        }
+    }
+
+    private func statusLine(_ symbol: String, _ text: String, tint: Color) -> some View {
+        Label(text, systemImage: symbol)
+            .font(.headline).foregroundStyle(tint)
+            .accessibilityElement(children: .combine)
+    }
+
+    private func confirmButtons(_ p: Proposal, cost: Money) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Approve \(cost.formatted)\(p.paysFrom.map { " from \($0)" } ?? "")?")
+                .font(.headline).foregroundStyle(Color.ink)
+            Button { Task { await authenticateAndApprove(p) } } label: {
+                Text("Confirm \(cost.formatted)").frame(maxWidth: .infinity)
+            }
+            .buttonStyle(PillButtonStyle(fill: .ink, foreground: .cream, height: 48))
+            Button { confirming = false } label: { Text("Back").frame(maxWidth: .infinity) }
+                .buttonStyle(PillButtonStyle(height: 48))
+        }
+    }
+
+    // MARK: Actions
+
+    private func startApprove(_ p: Proposal) {
+        message = nil
+        if p.cost != nil { confirming = true } else { Task { await decide(p, .approve) } }
+    }
+
+    private func authenticateAndApprove(_ p: Proposal) async {
+        message = nil
+        let context = LAContext()
+        var error: NSError?
+        if context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) {
+            do {
+                let ok = try await context.evaluatePolicy(.deviceOwnerAuthentication,
+                                                          localizedReason: "Approve \(p.title)")
+                guard ok else { return }
+            } catch {
+                message = "Could not confirm it's you."
+                return
+            }
+        }
+        // No passcode or biometrics on this device: the confirm step above is the check.
+        await decide(p, .approve)
+    }
+
+    private func decide(_ p: Proposal, _ decision: ProposalDecisionRequest.Decision) async {
+        let edits: [Proposal.Detail]? = decision == .approve ? changedDetails(p) : nil
+        working = true
+        defer { working = false; confirming = false }
+        if await actions.decide(p, decision, edits: edits) == nil {
+            message = actions.errorMessage ?? "Could not send that."
+        }
+    }
+
+    private func changedDetails(_ p: Proposal) -> [Proposal.Detail]? {
+        let changed = p.details.enumerated().compactMap { i, d -> Proposal.Detail? in
+            guard let v = values[i], v != d.value else { return nil }
+            return Proposal.Detail(label: d.label, value: v)
+        }
+        return changed.isEmpty ? nil : changed
+    }
 }

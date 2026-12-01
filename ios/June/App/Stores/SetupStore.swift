@@ -12,11 +12,19 @@ final class SetupStore {
     /// Source ids with a connect or disconnect in flight.
     private(set) var busy: Set<String> = []
     var errorMessage: String?
+    /// One short line per source after a connect ("Sent 1,240 items", "Calendar access is off. …").
+    private(set) var notes: [String: String] = [:]
+    /// Sources whose phone permission was refused, so the screen can offer Settings.
+    private(set) var denied: Set<String> = []
 
+    /// `-JuneSetup YES` opens the setup sheet at launch, even with sample data.
+    var forceShow: Bool { UserDefaults.standard.bool(forKey: "JuneSetup") }
+
+    @ObservationIgnored private let webAuth = WebAuth()
     @ObservationIgnored private unowned let app: AppStore
     init(app: AppStore) { self.app = app }
 
-    func reset() { setup = nil; questions = []; profile = []; busy = []; errorMessage = nil }
+    func reset() { setup = nil; questions = []; profile = []; busy = []; notes = [:]; denied = []; errorMessage = nil }
 
     private func client() throws -> any JuneAPI {
         guard let api = app.api else { throw JuneAPIError.notConfigured }
@@ -72,6 +80,62 @@ final class SetupStore {
     func ingest(_ source: IngestSource, items: [IngestItem]) async -> Int? {
         do { return try await client().ingest(source: source, items: items) } catch { fail(error); return nil }
     }
+
+    /// Connects a source and does what the server asks: sign in on the web, read the phone, or point to the Mac.
+    func connectAndRun(_ source: Source) async {
+        notes[source.id] = nil
+        denied.remove(source.id)
+        guard let response = await connect(source) else { return }
+        switch response.next {
+        case .done:
+            break
+        case .openUrl:
+            if let text = response.url, let url = URL(string: text) {
+                busy.insert(source.id)
+                await webAuth.signIn(url: url)
+                busy.remove(source.id)
+                await loadSetup()
+            }
+        case .onPhone:
+            await runPhone(source)
+        case .onMac:
+            notes[source.id] = "On the Mac, give June Full Disk Access."
+        }
+    }
+
+    /// Asks for the permission, reads the phone and sends the items in batches of 500.
+    func runPhone(_ source: Source) async {
+        guard let kind = IngestSource(rawValue: source.id), PhoneReaders.canRead(source.id) else {
+            notes[source.id] = "Coming later."
+            return
+        }
+        busy.insert(source.id)
+        defer { busy.remove(source.id) }
+        do {
+            var kinds = [kind]
+            if kind == .calendar { kinds.append(.reminders) }
+            var sent = 0
+            for k in kinds {
+                let items = try await PhoneReaders.read(k)
+                for start in stride(from: 0, to: items.count, by: 500) {
+                    let batch = Array(items[start..<min(start + 500, items.count)])
+                    guard let taken = await ingest(k, items: batch) else { return }
+                    sent += taken
+                    notes[source.id] = "Sent \(sent.formatted(.number.locale(Locale(identifier: "en_US")))) items"
+                }
+            }
+            if sent == 0 { notes[source.id] = "Nothing to send yet." }
+            await loadSetup()
+        } catch let error as PhoneReadError {
+            notes[source.id] = error.localizedDescription
+            if error.isDenied { denied.insert(source.id) }
+        } catch {
+            fail(error)
+        }
+    }
+
+    /// Drops a question without answering it.
+    func skip(_ question: Question) { questions.removeAll { $0.id == question.id } }
 
     func answer(_ question: Question, with text: String) async {
         do {

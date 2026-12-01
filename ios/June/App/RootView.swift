@@ -2,10 +2,11 @@ import SwiftUI
 
 struct RootView: View {
     @Environment(AppStore.self) private var store
+    @Environment(SetupStore.self) private var setupStore
 
-    /// Presents setup when the server wants it and the person hasn't closed it.
+    /// Presents setup when the server wants it (or `-JuneSetup YES`) and the person hasn't closed it.
     private var setupBinding: Binding<Bool> {
-        Binding(get: { store.needsSetup && !store.setupDismissed },
+        Binding(get: { (store.needsSetup || setupStore.forceShow) && !store.setupDismissed },
                 set: { if !$0 { store.setupDismissed = true } })
     }
 
@@ -46,7 +47,7 @@ struct RootView: View {
             WikiPageView(pageID: route.id)
         }
         .sheet(item: Bindable(store).draftRoute) { route in
-            DraftSheet(text: route.text)
+            DraftSheet(draftID: route.id, fallbackText: route.text)
         }
         .alert("Tasks open in Desk on iPad and Mac.", isPresented: Bindable(store).showDeskNotice) {
             Button("OK", role: .cancel) {}

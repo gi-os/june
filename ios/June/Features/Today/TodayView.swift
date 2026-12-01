@@ -2,8 +2,10 @@ import SwiftUI
 
 struct TodayView: View {
     @Environment(AppStore.self) private var store
+    @Environment(LiveCardsStore.self) private var live
     @State private var ask = ""
     @State private var showCall = false
+    @State private var showMoney = UserDefaults.standard.bool(forKey: "JuneMoney")
 
     var body: some View {
         ZStack {
@@ -38,6 +40,16 @@ struct TodayView: View {
             }
         }
         .fullScreenCover(isPresented: $showCall) { CallView() }
+        .sheet(isPresented: $showMoney) { MoneyView() }
+        .onAppear { live.start() }
+        .onDisappear { live.stop() }
+        .task {
+            // Launch arguments for screenshots: `-JuneProposal <id>`.
+            if let id = UserDefaults.standard.string(forKey: "JuneProposal") {
+                try? await Task.sleep(for: .milliseconds(800))
+                store.proposalRoute = id
+            }
+        }
     }
 
     /// Moves to Chat only once the store has taken the question; otherwise the text stays here.
@@ -68,13 +80,13 @@ struct TodayView: View {
 
     private var greeting: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(store.today?.greeting ?? "Good morning.")
+            Text(live.greeting.isEmpty ? (store.today?.greeting ?? "Good morning.") : live.greeting)
                 .serif(46, relativeTo: .largeTitle)
                 .foregroundStyle(Color.cream)
                 .shadow(color: Color(hex: 0x0A0E16, opacity: 0.35), radius: 6, y: 1)
                 .accessibilityAddTraits(.isHeader)
             if let today = store.today {
-                Text("\(DayKey.long(today.date)) · \(today.summary)")
+                Text("\(DayKey.long(live.date.isEmpty ? today.date : live.date)) · \(live.summary.isEmpty ? today.summary : live.summary)")
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(Color.cream)
                     .shadow(color: Color(hex: 0x0A0E16, opacity: 0.5), radius: 3, y: 1)
@@ -86,20 +98,29 @@ struct TodayView: View {
     }
 
     private var cards: some View {
-        VStack(spacing: 12) {
-            ForEach(Array((store.today?.cards ?? []).enumerated()), id: \.element.id) { index, card in
-                TodayCardView(card: card)
+        let list = live.cards.isEmpty ? (store.today?.cards ?? []) : live.cards
+        return VStack(spacing: 12) {
+            ForEach(Array(list.enumerated()), id: \.element.id) { index, card in
+                TodayCardView(card: card, openMoney: { showMoney = true })
                     .padding(.trailing, [14.0, 0, 6][index % 3])
                     .padding(.leading, [0.0, 14, 0][index % 3])
+                    .transition(.opacity)
             }
         }
+        .animation(.easeInOut(duration: 0.35), value: list.map(\.id))
     }
 }
 
 struct TodayCardView: View {
     @Environment(AppStore.self) private var store
+    @Environment(LiveCardsStore.self) private var live
     let card: Card
+    var openMoney: () -> Void = {}
     @State private var viewing: ImageRef?
+
+    private func run(_ action: Action) {
+        if action.kind == .server { Task { await live.perform(action, on: card) } } else { store.perform(action, card: card) }
+    }
 
     var body: some View {
         let rating = store.rating(for: card.id)
@@ -111,6 +132,14 @@ struct TodayCardView: View {
                 }
                 .foregroundStyle(card.pebble.tagText)
                 .accessibilityElement(children: .combine)
+                .overlay(alignment: .trailing) {
+                    if card.proposalId != nil {
+                        Text("Needs your OK").font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 8).padding(.vertical, 3)
+                            .background(Color.ochre.opacity(0.3), in: Capsule())
+                            .foregroundStyle(Color.ochreText)
+                    }
+                }
 
                 HStack(alignment: .top, spacing: 12) {
                     VStack(alignment: .leading, spacing: 0) {
@@ -140,10 +169,20 @@ struct TodayCardView: View {
                 }
                 .padding(.top, 6)
 
-                HStack(spacing: 4) {
-                    if let action = card.usableActions.first {
-                        Button(action.label) { store.perform(action, card: card) }
-                            .buttonStyle(PillButtonStyle())
+                if let view = card.view {
+                    CardViewContent(card: card, view: view, busy: live.busy.contains(card.id), run: run, openMoney: openMoney)
+                        .padding(.top, 10)
+                }
+
+                HStack(alignment: .top, spacing: 4) {
+                    FlowLayout(spacing: 8) {
+                        ForEach(buttonActions) { action in
+                            Button(action.label) { run(action) }
+                                .buttonStyle(PillButtonStyle(fill: action.kind == .approve ? .ink : .paper,
+                                                             foreground: action.kind == .approve ? .cream : .ink,
+                                                             height: 44))
+                                .disabled(live.busy.contains(card.id))
+                        }
                     }
                     Spacer(minLength: 0)
                     ratingButton(.up, current: rating)
@@ -154,6 +193,12 @@ struct TodayCardView: View {
             .padding(EdgeInsets(top: 14, leading: 16, bottom: 10, trailing: 14))
         }
         .imageViewer($viewing)
+    }
+
+    /// Media controls draw inside the media view; every other usable action is a button here.
+    private var buttonActions: [Action] {
+        if case .media = card.view { return card.usableActions.filter { $0.kind != .server } }
+        return card.usableActions
     }
 
     private func ratingButton(_ value: Rating, current: Rating?) -> some View {

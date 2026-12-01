@@ -1,4 +1,4 @@
-import Foundation
+import SwiftUI
 import Observation
 
 /// The Today cards. While Today is visible, `start()` keeps them live through `/today/stream`;
@@ -86,9 +86,11 @@ final class LiveCardsStore {
     private func apply(_ event: TodayEvent) {
         switch event {
         case .card(let card):
-            if let i = cards.firstIndex(where: { $0.id == card.id }) { cards[i] = card } else { cards.insert(card, at: 0) }
+            withAnimation(.easeInOut(duration: 0.35)) {
+                if let i = cards.firstIndex(where: { $0.id == card.id }) { cards[i] = card } else { cards.insert(card, at: 0) }
+            }
         case .remove(let id):
-            cards.removeAll { $0.id == id }
+            withAnimation(.easeInOut(duration: 0.35)) { cards.removeAll { $0.id == id } }
         }
     }
 

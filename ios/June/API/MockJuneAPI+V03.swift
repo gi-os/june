@@ -152,10 +152,11 @@ final class MockState: @unchecked Sendable {
         [Proposal(id: "prop_latte", kind: .order, title: "Order a latte", summary: "From Corner Cafe, ready at 8:10",
                   details: [.init(label: "Item", value: "Latte, medium"), .init(label: "Pickup", value: "8:10")],
                   cost: Money(amount: "6.75", currency: "USD"), paysFrom: "Card ending 4242", canUndo: false,
-                  expiresAt: at(8, 0)),
+                  // Relative to now, so the sample never shows as already expired.
+                  expiresAt: Date.now.addingTimeInterval(45 * 60)),
          Proposal(id: "prop_table", kind: .booking, title: "Book a table for two", summary: "Fig & Olive, Friday at 7:30 pm",
                   details: [.init(label: "People", value: "2"), .init(label: "Time", value: "Fri 7:30 pm")],
-                  canUndo: true, expiresAt: at(18, 0)),
+                  canUndo: true, expiresAt: Date.now.addingTimeInterval(8 * 3600)),
          Proposal(id: "prop_email", kind: .email, title: "Send the invoice reply", summary: "To billing@example.com",
                   details: [.init(label: "To", value: "billing@example.com"), .init(label: "Subject", value: "Re: Invoice 1042")],
                   canUndo: false)]
