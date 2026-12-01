@@ -120,7 +120,9 @@ struct TodayCardView: View {
                             .fixedSize(horizontal: false, vertical: true)
 
                         if let body = card.body {
+                            // A preview: the full text (a draft, for example) opens from the card's action.
                             Text(body).font(.subheadline).foregroundStyle(Color.ink2).padding(.top, 4)
+                                .lineLimit(2)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -140,7 +142,7 @@ struct TodayCardView: View {
 
                 HStack(spacing: 4) {
                     if let action = card.actions.first {
-                        Button(action.label) { store.perform(action) }
+                        Button(action.label) { store.perform(action, card: card) }
                             .buttonStyle(PillButtonStyle())
                     }
                     Spacer(minLength: 0)

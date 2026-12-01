@@ -263,6 +263,7 @@ struct ChatView: View {
 // MARK: Message row
 
 private struct MessageView: View {
+    @Environment(AppStore.self) private var store
     let message: Message
     var failed = false
     var onRetry: () -> Void = {}
@@ -308,8 +309,14 @@ private struct MessageView: View {
                     .accessibilityLabel("June: \(message.text)")
                 imageGrid(alignment: .leading)
                 ForEach(message.memory, id: \.self) { ref in
-                    Chip(symbol: "clock", text: "From \(DayKey.short(ref.date)) · \(ref.title)",
-                         fill: .chip, foreground: .ink3)
+                    Button { store.openPage(ref.pageId) } label: {
+                        Chip(symbol: "clock", text: "From \(DayKey.short(ref.date)) · \(ref.title)",
+                             fill: .chip, foreground: .ink3)
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("Opens the page")
                     if ref.pageId == "pg_z13_setup" { ChecklistProgressCard() }
                 }
                 if !message.tools.isEmpty {
