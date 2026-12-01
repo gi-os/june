@@ -33,6 +33,16 @@ Options:
 | `--host`, `--port` | | Where to listen. Default: from config, else `127.0.0.1:8787`. Use `--host 0.0.0.0` to reach it from a phone, on Tailscale or a home network you trust: it is plain http. |
 | `--pair-code 123456` | `JUNE_PAIR_CODE` | A fixed pairing code, for development only. Without it the code is random, works once, and a new one is printed after each pairing. |
 
+## On the home machines
+
+[docs/deploy.md](docs/deploy.md) has the steps: a container for the always-on home server (`Dockerfile`, `deploy/compose.example.yaml`), and
+
+```bash
+uv run june-server check
+```
+
+which reads the config, looks at each machine, and says what to fix. With a config file in place `GET /v1/status` reports the real machines: whether the model server on the GPU box answers and which of the configured models it has, whether the Mac answers, and whether the cloud agent has a key. Without a config file it shows sample machines.
+
 ## Test it
 
 ```bash
@@ -58,14 +68,18 @@ The tests check every response against the contract with their own description o
 | `src/june_server/onboarding.py` | Setup: sources, items from the phone, questions, profile review |
 | `src/june_server/privacy.py` | Privacy settings, and the choice between local and cloud |
 | `src/june_server/meetings.py` | Meetings and recordings |
+| `src/june_server/memory/` | The wiki: page files, the git store, the search index |
 | `src/june_server/devices.py` | Pairing and device tokens |
+| `src/june_server/probe.py` | Looks at the home machines for `/status` and `check` |
 | `src/june_server/uploads.py` | Uploaded images and their thumbnails |
 | `docs/memory.md` | Design of the wiki memory (phase 1) |
 
 ## What the skeleton does
 
-- State lives in memory and starts from the sample data on every launch. Editing a wiki page, undoing a change, sending a chat message or answering an approval works until the server stops.
-- Two things are written to disk, both under `<data_dir>` (`data/` is gitignored):
+- Most state lives in memory and starts from the sample data on every launch. Undoing a change, sending a chat message or answering an approval works until the server stops.
+- **The wiki is real.** Its pages are markdown files in a git repository under `<data_dir>/sample/wiki/`, with a search index beside them, filled with the sample pages the first time it is used. An edit from the app is a commit signed "You", and it is still there after a restart. Search is full text: every word must be on the page, the last word may be unfinished, case and accents do not matter. The design is in [docs/memory.md](docs/memory.md). It needs the `git` command.
+- Three things are written to disk, all under `<data_dir>` (`data/` is gitignored):
+  - `sample/`: the wiki and its index, as above.
   - `devices.json`: one hash per paired device, so a phone stays paired across restarts.
   - `uploads/`: each uploaded image as it arrived, a small note with its size and type, and its thumbnail once someone asks for it.
 - The sample pictures are painted in code the first time one is fetched. No photo files are in the repository.

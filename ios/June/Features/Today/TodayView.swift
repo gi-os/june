@@ -99,6 +99,7 @@ struct TodayView: View {
 struct TodayCardView: View {
     @Environment(AppStore.self) private var store
     let card: Card
+    @State private var viewing: ImageRef?
 
     var body: some View {
         let rating = store.rating(for: card.id)
@@ -111,19 +112,37 @@ struct TodayCardView: View {
                 .foregroundStyle(card.pebble.tagText)
                 .accessibilityElement(children: .combine)
 
-                Text(card.title)
-                    .serif(21, relativeTo: .title3)
-                    .foregroundStyle(Color.ink)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, 6)
+                HStack(alignment: .top, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(card.title)
+                            .serif(21, relativeTo: .title3)
+                            .foregroundStyle(Color.ink)
+                            .fixedSize(horizontal: false, vertical: true)
 
-                if let body = card.body {
-                    Text(body).font(.subheadline).foregroundStyle(Color.ink2).padding(.top, 4)
+                        if let body = card.body {
+                            // A preview: the full text (a draft, for example) opens from the card's action.
+                            Text(body).font(.subheadline).foregroundStyle(Color.ink2).padding(.top, 4)
+                                .lineLimit(2)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    if let image = card.image {
+                        Button { viewing = image } label: {
+                            JuneImage(ref: image, size: .thumb)
+                                .frame(width: 72, height: 72)
+                                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Color.line, lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(image.alt ?? "Photo")
+                        .accessibilityHint("Opens the photo")
+                    }
                 }
+                .padding(.top, 6)
 
                 HStack(spacing: 4) {
                     if let action = card.actions.first {
-                        Button(action.label) { store.perform(action) }
+                        Button(action.label) { store.perform(action, card: card) }
                             .buttonStyle(PillButtonStyle())
                     }
                     Spacer(minLength: 0)
@@ -134,6 +153,7 @@ struct TodayCardView: View {
             }
             .padding(EdgeInsets(top: 14, leading: 16, bottom: 10, trailing: 14))
         }
+        .imageViewer($viewing)
     }
 
     private func ratingButton(_ value: Rating, current: Rating?) -> some View {

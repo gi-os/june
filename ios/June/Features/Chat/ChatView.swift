@@ -7,6 +7,9 @@ struct ChatView: View {
     @State private var showCall = UserDefaults.standard.bool(forKey: "JuneCall")
     @State private var searching = false
     @State private var query = ""
+    @State private var photos: [PendingPhoto] = []
+    @State private var sources = PhotoSources()
+    @State private var viewing: ImageRef?
     @FocusState private var composerFocused: Bool
 
     private var visible: [Message] {
@@ -36,12 +39,17 @@ struct ChatView: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 10) {
                 slashRow
+                if !photos.isEmpty { photoRow }
                 composer
                 Color.clear.frame(height: JuneLayout.tabBarReserve - 12)
             }
             .padding(.horizontal, 16)
         }
         .fullScreenCover(isPresented: $showCall) { CallView() }
+        .photoSources($sources, maxCount: max(1, 4 - photos.count)) { added in
+            photos = Array((photos + added.map(PendingPhoto.init)).prefix(4))
+        }
+        .imageViewer($viewing)
     }
 
     // MARK: Header
@@ -87,7 +95,8 @@ struct ChatView: View {
                         }
                         MessageView(message: message,
                                     failed: store.failedMessageIDs.contains(message.id),
-                                    onRetry: { store.retry(message.id) })
+                                    onRetry: { store.retry(message.id) },
+                                    onOpenImage: { viewing = $0 })
                             .id(message.id)
                     }
                     Color.clear.frame(height: 1).id("bottom")
@@ -167,8 +176,60 @@ struct ChatView: View {
         .accessibilityLabel("Model: \(local ? "Z13, local" : "Claude, cloud"). Change model")
     }
 
+    private var photoRow: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 8) {
+                ForEach(photos) { photo in
+                    ZStack(alignment: .topTrailing) {
+                        Group {
+                            if let preview = photo.preview {
+                                Image(uiImage: preview).resizable().scaledToFill()
+                            } else {
+                                Color.chip
+                            }
+                        }
+                        .frame(width: 64, height: 64)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.line, lineWidth: 1))
+                        .accessibilityLabel("Photo to send")
+                        Button {
+                            photos.removeAll { $0.id == photo.id }
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(Color.cream)
+                                .frame(width: 22, height: 22)
+                                .background(Color.ink.opacity(0.8), in: Circle())
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .offset(x: 11, y: -11)
+                        .accessibilityLabel("Remove photo")
+                    }
+                    .padding(.top, 8).padding(.trailing, 8)
+                }
+            }
+        }
+        .scrollIndicators(.hidden)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var photoMenu: some View {
+        Menu {
+            Button { sources.takePhoto() } label: { Label("Take photo", systemImage: "camera") }
+            Button { sources.choosePhotos() } label: { Label("Choose photos", systemImage: "photo.on.rectangle") }
+        } label: {
+            Image(systemName: "photo").font(.system(size: 16)).foregroundStyle(Color.ink2)
+                .frame(width: 44, height: 44)
+        }
+        .disabled(photos.count >= 4)
+        .accessibilityLabel("Add photo")
+    }
+
     private var composer: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 2) {
+            photoMenu
             TextField("Message June", text: $draft)
                 .font(.subheadline)
                 .focused($composerFocused)
@@ -183,7 +244,7 @@ struct ChatView: View {
             PebbleButton(systemName: "arrow.up", label: "Send", action: sendDraft)
                 .disabled(store.isSending)
         }
-        .padding(.leading, 18).padding(.trailing, 4)
+        .padding(.leading, 4).padding(.trailing, 4)
         .frame(minHeight: 52)
         .background(Color.card, in: Capsule())
         .overlay(Capsule().stroke(Color.line, lineWidth: 1))
@@ -192,29 +253,39 @@ struct ChatView: View {
 
     /// Clears the draft only once the store has taken it, so a refused send keeps your text.
     private func sendDraft() {
-        if store.submit(draft) { draft = "" }
+        if store.submit(draft, photos: photos.map(\.data)) {
+            draft = ""
+            photos = []
+        }
     }
 }
 
 // MARK: Message row
 
 private struct MessageView: View {
+    @Environment(AppStore.self) private var store
     let message: Message
     var failed = false
     var onRetry: () -> Void = {}
+    var onOpenImage: (ImageRef) -> Void = { _ in }
 
     var body: some View {
         switch message.role {
         case .you:
             VStack(alignment: .trailing, spacing: 4) {
-                Text(message.text)
-                    .font(.subheadline)
-                    .foregroundStyle(Color.ink)
-                    .padding(.horizontal, 14).padding(.vertical, 10)
-                    .background(Color.chip, in: UnevenRoundedRectangle(topLeadingRadius: 18, bottomLeadingRadius: 18,
-                                                                      bottomTrailingRadius: 6, topTrailingRadius: 18,
-                                                                      style: .continuous))
-                    .accessibilityLabel(failed ? "You, not sent: \(message.text)" : "You: \(message.text)")
+                imageGrid(alignment: .trailing)
+                if !message.text.isEmpty {
+                    Text(message.text)
+                        .font(.subheadline)
+                        .foregroundStyle(Color.ink)
+                        .padding(.horizontal, 14).padding(.vertical, 10)
+                        .background(Color.chip, in: UnevenRoundedRectangle(topLeadingRadius: 18, bottomLeadingRadius: 18,
+                                                                          bottomTrailingRadius: 6, topTrailingRadius: 18,
+                                                                          style: .continuous))
+                        .accessibilityLabel(failed ? "You, not sent: \(message.text)" : "You: \(message.text)")
+                } else if failed {
+                    Text("Photo not sent").font(.caption).foregroundStyle(Color.ink2)
+                }
                 if failed {
                     HStack(spacing: 6) {
                         Image(systemName: "exclamationmark.circle").accessibilityHidden(true)
@@ -236,9 +307,16 @@ private struct MessageView: View {
                     .foregroundStyle(Color.ink)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityLabel("June: \(message.text)")
+                imageGrid(alignment: .leading)
                 ForEach(message.memory, id: \.self) { ref in
-                    Chip(symbol: "clock", text: "From \(DayKey.short(ref.date)) · \(ref.title)",
-                         fill: .chip, foreground: .ink3)
+                    Button { store.openPage(ref.pageId) } label: {
+                        Chip(symbol: "clock", text: "From \(DayKey.short(ref.date)) · \(ref.title)",
+                             fill: .chip, foreground: .ink3)
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("Opens the page")
                     if ref.pageId == "pg_z13_setup" { ChecklistProgressCard() }
                 }
                 if !message.tools.isEmpty {
@@ -252,6 +330,69 @@ private struct MessageView: View {
                          fill: Color(hex: 0xEDE6F3), foreground: Color.lilacText)
                 }
             }
+        }
+    }
+}
+
+extension MessageView {
+    /// Photos on a message: large for one, a small grid for more. Tap opens the viewer.
+    @ViewBuilder fileprivate func imageGrid(alignment: HorizontalAlignment) -> some View {
+        if let images = message.images, !images.isEmpty {
+            let single = images.count == 1
+            let side: CGFloat = single ? 200 : 110
+            FlowRow(spacing: 6, alignment: alignment == .trailing ? .trailing : .leading) {
+                ForEach(images) { image in
+                    Button { onOpenImage(image) } label: {
+                        JuneImage(ref: image, size: single ? .full : .thumb)
+                            .frame(width: single ? side : side, height: single ? side * 0.75 : side)
+                            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.line, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(image.alt ?? "Photo")
+                    .accessibilityHint("Opens the photo")
+                }
+            }
+        }
+    }
+}
+
+/// Wraps its children onto new lines, aligned to one side.
+private struct FlowRow: Layout {
+    var spacing: CGFloat = 6
+    var alignment: HorizontalAlignment = .leading
+
+    private func rows(_ subviews: Subviews, width: CGFloat) -> [[Int]] {
+        var out: [[Int]] = [[]]
+        var x: CGFloat = 0
+        for (i, v) in subviews.enumerated() {
+            let w = v.sizeThatFits(.unspecified).width
+            if x > 0, x + w > width { out.append([]); x = 0 }
+            out[out.count - 1].append(i)
+            x += w + spacing
+        }
+        return out
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width ?? .infinity
+        let r = rows(subviews, width: width)
+        let heights = r.map { $0.map { subviews[$0].sizeThatFits(.unspecified).height }.max() ?? 0 }
+        let widest = r.map { row in row.reduce(CGFloat(0)) { $0 + subviews[$1].sizeThatFits(.unspecified).width } + spacing * CGFloat(max(0, row.count - 1)) }.max() ?? 0
+        return CGSize(width: min(width, widest), height: heights.reduce(0, +) + spacing * CGFloat(max(0, r.count - 1)))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var y = bounds.minY
+        for row in rows(subviews, width: bounds.width) {
+            let sizes = row.map { subviews[$0].sizeThatFits(.unspecified) }
+            let total = sizes.reduce(0) { $0 + $1.width } + spacing * CGFloat(max(0, row.count - 1))
+            var x = alignment == .trailing ? bounds.maxX - total : bounds.minX
+            for (n, i) in row.enumerated() {
+                subviews[i].place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(sizes[n]))
+                x += sizes[n].width + spacing
+            }
+            y += (sizes.map(\.height).max() ?? 0) + spacing
         }
     }
 }

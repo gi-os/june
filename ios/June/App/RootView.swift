@@ -25,6 +25,29 @@ struct RootView: View {
         .sheet(isPresented: Bindable(store).showSettings) {
             SettingsView()
         }
+        .sheet(item: Bindable(store).wikiRoute) { route in
+            WikiPageView(pageID: route.id)
+        }
+        .sheet(item: Bindable(store).draftRoute) { route in
+            DraftSheet(text: route.text)
+        }
+        .alert("Tasks open in Desk on iPad and Mac.", isPresented: Bindable(store).showDeskNotice) {
+            Button("OK", role: .cancel) {}
+        }
+        .task {
+            #if DEBUG
+            // `-JuneServer <address> -JunePairCode <code>`: switch to a test server and pair at launch.
+            let d = UserDefaults.standard
+            if let server = d.string(forKey: "JuneServer"), let code = d.string(forKey: "JunePairCode") {
+                await store.debugPair(server: server, code: code)
+            }
+            #endif
+            // `-JuneWiki <id>`: wait for the window before presenting, or the sheet opens collapsed.
+            if let id = store.launchWikiID {
+                try? await Task.sleep(for: .milliseconds(800))
+                store.openPage(id)
+            }
+        }
         .preferredColorScheme(.light)
     }
 }

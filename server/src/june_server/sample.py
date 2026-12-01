@@ -397,6 +397,18 @@ REPLIES = [
 
 # --- Wiki -------------------------------------------------------------------
 
+# What kind of thing each sample page is about: the folder its file goes in.
+PAGE_KINDS = {
+    "pg_mac_mini": "device",
+    "pg_gpu_box": "device",
+    "pg_home_server": "device",
+    "pg_june": "project",
+    "pg_sam": "person",
+    "pg_robin": "person",
+    "pg_cabin": "place",
+    "pg_reading": "project",
+}
+
 
 def pages() -> list[Page]:
     def fact(number, days, text, set_by="june", source=None, image=None):

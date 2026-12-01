@@ -1,0 +1,35 @@
+# June on the always-on home server.
+#
+# On that machine, in a folder of its own:
+#   config/june.local.toml   your real values (copy config/june.example.toml)
+#   data/                    June's data; back this folder up
+#   compose.yaml             a copy of this file
+#
+# Then:  docker compose up -d --build
+#        docker compose logs june      (the pairing code is printed here)
+#        docker compose exec june june-server check
+
+services:
+  june:
+    build: ../            # the server/ folder of the repository; adjust to where it is
+    image: june-server
+    restart: unless-stopped
+    # The server runs as user id 1000 and must be able to write ./data.
+    # If that folder belongs to someone else, run as its owner instead:
+    #   user: "1026:100"
+    ports:
+      # Reachable by everything that can reach this machine. To listen on
+      # Tailscale only, put this machine's Tailscale address in front:
+      #   - "TAILSCALE-ADDRESS:8787:8787"
+      - "8787:8787"
+    # With published ports the server cannot tell where a request came from,
+    # and refuses to approve anything that costs money. To allow that, delete
+    # the `ports:` lines above and use the host's network instead:
+    # network_mode: host
+    volumes:
+      - ./config:/srv/june/config:ro
+      - ./data:/srv/june/data
+    environment:
+      # Passed through from the shell or from a .env file next to this one.
+      # Leave it unset to keep the cloud agent off. Never write the key here.
+      - ANTHROPIC_API_KEY

@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import UIKit
 
 enum JuneTab: String, CaseIterable, Identifiable {
     case today, days, chat, map, learned
@@ -26,6 +27,9 @@ enum JuneTab: String, CaseIterable, Identifiable {
     }
 }
 
+struct WikiRoute: Identifiable, Hashable { let id: String }
+struct DraftRoute: Identifiable, Hashable { let id: String; var text: String }
+
 @MainActor
 @Observable
 final class AppStore {
@@ -33,6 +37,17 @@ final class AppStore {
     /// Start tab. `-JuneTab chat` as a launch argument opens another tab (for screenshots and UI tests).
     var tab: JuneTab = JuneTab(rawValue: UserDefaults.standard.string(forKey: "JuneTab") ?? "") ?? .today
     var showSettings = false
+    /// The wiki page showing in a sheet. `-JuneWiki pg_mac_mini` opens one on launch.
+    var wikiRoute: WikiRoute?
+    /// Page to open shortly after launch (RootView opens it once the window is up).
+    let launchWikiID = UserDefaults.standard.string(forKey: "JuneWiki")
+    /// A draft showing in a sheet.
+    var draftRoute: DraftRoute?
+    var showDeskNotice = false
+    /// The day Days shows; nil means today.
+    var selectedDay: String?
+    /// `-JuneSearch mac` opens the Map with these results showing. The Map takes it once.
+    var launchSearch: String? = UserDefaults.standard.string(forKey: "JuneSearch")
 
     // Settings (persisted)
     var useSampleData: Bool {
@@ -68,6 +83,10 @@ final class AppStore {
     var undoing: Set<String> = []
     var errorMessage: String?
 
+    /// Photos picked for a message that aren't uploaded yet, by placeholder id.
+    private var unsentPhotos: [String: Data] = [:]
+    private let imageCache = NSCache<NSString, UIImage>()
+
     private var api: (any JuneAPI)?
     private let defaults = UserDefaults.standard
     private enum Keys {
@@ -84,12 +103,26 @@ final class AppStore {
         let d = UserDefaults.standard
         useSampleData = d.object(forKey: Keys.sample) as? Bool ?? true
         serverURL = d.string(forKey: Keys.server) ?? ""
+        if launchSearch != nil { tab = .map }
         Keychain.remove(Keys.legacyToken)   // single-slot token from the first builds
         refreshPairing()
         rebuildAPI()
     }
 
     // MARK: Connection
+
+    #if DEBUG
+    /// Test helper for launch arguments: use `server` and pair with `code` unless already paired.
+    func debugPair(server: String, code: String) async {
+        serverURL = server
+        applyServerAddress()
+        if !isPaired {
+            await pair(code: code)   // also switches sample data off
+        } else if useSampleData {
+            useSampleData = false
+        }
+    }
+    #endif
 
     private var currentToken: String? { Keychain.get(Keys.token(for: serverURL)) }
 
@@ -99,6 +132,7 @@ final class AppStore {
 
     private func rebuildAPI() {
         appliedServerURL = HTTPJuneAPI.normalizedAddress(serverURL)
+        imageCache.removeAllObjects()
         appliedToken = useSampleData ? nil : currentToken
         if useSampleData {
             api = MockJuneAPI()
@@ -141,6 +175,10 @@ final class AppStore {
     }
 
     func forgetPairing() {
+        // Best effort: tell the server to drop this token, whatever happens, then forget it here.
+        if !useSampleData, let token = currentToken, let client = try? HTTPJuneAPI(serverAddress: serverURL, token: token) {
+            Task { try? await client.revokeDevice() }
+        }
         Keychain.remove(Keys.token(for: serverURL))
         refreshPairing()
         pairingNote = nil
@@ -164,6 +202,7 @@ final class AppStore {
         // Clear first, so data from the previous source (sample data or another server) never lingers.
         today = nil; messages = []; boards = []; nights = []; dayPages = [:]
         failedMessageIDs = []
+        unsentPhotos = [:]
         guard let api else {
             errorMessage = JuneAPIError.notConfigured.localizedDescription
             return
@@ -206,45 +245,157 @@ final class AppStore {
         }
     }
 
-    /// Card actions: open targets switch tabs; the rest are stubs for now.
-    func perform(_ action: Action) {
-        if action.kind == .open, let tab = JuneTab(rawValue: action.target) {
-            self.tab = tab
+    /// Card actions, by kind (docs/api.md, "What an action's target means").
+    /// `card` supplies the body that a `draft` action shows.
+    func perform(_ action: Action, card: Card? = nil) {
+        switch action.kind {
+        case .open:
+            // v0.1 servers used `open` with a screen name; treat those as screens.
+            if let screen = JuneTab(rawValue: action.target) { tab = screen } else { openPage(action.target) }
+        case .link:
+            openLink(action.target)
+        case .draft:
+            // Drafts get their own endpoint later; until then the card's body is the draft.
+            draftRoute = DraftRoute(id: action.id, text: card?.body ?? "")
+        case .run:
+            showDeskNotice = true
         }
+    }
+
+    /// The real server connection for live calls. Nil in sample mode or when no server is set.
+    var callAPI: HTTPJuneAPI? {
+        guard !useSampleData else { return nil }
+        return api as? HTTPJuneAPI
+    }
+
+    func openPage(_ id: String) { wikiRoute = WikiRoute(id: id) }
+
+    private func openLink(_ target: String) {
+        guard let url = URL(string: target), let scheme = url.scheme?.lowercased() else { return }
+        switch scheme {
+        case "june":
+            guard let screen = url.host(), let tab = JuneTab(rawValue: screen.lowercased()) else { return }
+            self.tab = tab
+            let rest = url.pathComponents.filter { $0 != "/" }.first
+            if tab == .days, let day = rest, DayKey.date(day) != nil { selectedDay = day }
+        case "http", "https":
+            UIApplication.shared.open(url)
+        default:
+            break
+        }
+    }
+
+    // MARK: Wiki
+
+    func wikiPage(id: String) async throws -> WikiPage {
+        guard let api else { throw JuneAPIError.notConfigured }
+        return try await api.wikiPage(id: id)
+    }
+
+    func searchWiki(_ query: String) async throws -> [WikiPageSummary] {
+        guard let api else { throw JuneAPIError.notConfigured }
+        return try await api.wikiPages(query: query, limit: 20)
+    }
+
+    func patchWiki(id: String, _ patch: WikiPatch) async throws -> WikiPage {
+        guard let api else { throw JuneAPIError.notConfigured }
+        return try await api.patchWikiPage(id: id, patch: patch)
+    }
+
+    // MARK: Images
+
+    private func cacheKey(_ id: String, _ size: ImageSize) -> NSString { "\(id)|\(size.rawValue)" as NSString }
+
+    /// Loads an image through the API, with an in-memory cache keyed by id and size.
+    func image(for ref: ImageRef, size: ImageSize) async -> UIImage? {
+        let key = cacheKey(ref.id, size)
+        if let hit = imageCache.object(forKey: key) { return hit }
+        if let data = unsentPhotos[ref.id], let local = UIImage(data: data) {
+            imageCache.setObject(local, forKey: key)
+            return local
+        }
+        guard let api else { return nil }
+        do {
+            let data = try await api.imageData(id: ref.id, size: size)
+            guard let loaded = UIImage(data: data) else { return nil }
+            imageCache.setObject(loaded, forKey: key)
+            return loaded
+        } catch {
+            return nil
+        }
+    }
+
+    /// Uploads a JPEG and remembers it, so the picture shows right away.
+    func uploadPhoto(_ data: Data) async throws -> ImageRef {
+        guard let api else { throw JuneAPIError.notConfigured }
+        let ref = try await api.uploadImage(data, contentType: "image/jpeg")
+        if let local = UIImage(data: data) {
+            imageCache.setObject(local, forKey: cacheKey(ref.id, .thumb))
+            imageCache.setObject(local, forKey: cacheKey(ref.id, .full))
+        }
+        return ref
     }
 
     // MARK: Chat
 
-    /// Starts sending if it can. Returns false, and the caller keeps the user's text, when a reply is
-    /// still coming or there's no connection.
+    /// Starts sending if it can. Returns false, and the caller keeps the user's text and photos, when a
+    /// reply is still coming or there's no connection. Text may be empty when there are photos.
     @discardableResult
-    func submit(_ text: String) -> Bool {
+    func submit(_ text: String, photos: [Data] = []) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !isSending else { return false }
+        guard !trimmed.isEmpty || !photos.isEmpty, !isSending else { return false }
         guard let api else {
             errorMessage = JuneAPIError.notConfigured.localizedDescription
             return false
         }
+        let refs = photos.map { data -> ImageRef in
+            let size = UIImage(data: data)?.size ?? CGSize(width: 1, height: 1)
+            let id = "local_img_\(UUID().uuidString)"
+            unsentPhotos[id] = data
+            return ImageRef(id: id, width: Int(size.width), height: Int(size.height), alt: nil)
+        }
+        return start(trimmed, images: refs, api: api)
+    }
+
+    private func start(_ text: String, images: [ImageRef], api: any JuneAPI) -> Bool {
         isSending = true
-        Task { await send(trimmed, api: api) }
+        Task { await send(text, images: images, api: api) }
         return true
     }
 
-    /// Sends a failed message again.
+    /// Sends a failed message again, with its text and photos.
     func retry(_ id: String) {
-        guard !isSending, api != nil, let i = messages.firstIndex(where: { $0.id == id }) else { return }
+        guard !isSending, let api, let i = messages.firstIndex(where: { $0.id == id }) else { return }
         let text = messages[i].text
+        let images = messages[i].images ?? []
         messages.remove(at: i)
         failedMessageIDs.remove(id)
-        submit(text)
+        _ = start(text, images: images, api: api)
     }
 
-    private func send(_ trimmed: String, api: any JuneAPI) async {
+    private func send(_ trimmed: String, images: [ImageRef], api: any JuneAPI) async {
         defer { isSending = false }
         let mine = "local_\(UUID().uuidString)"
         var failed = false
         messages.append(Message(id: mine, role: .you, text: trimmed, createdAt: .now,
-                                memory: [], tools: [], skills: [], model: nil))
+                                memory: [], tools: [], skills: [], model: nil,
+                                images: images.isEmpty ? nil : images))
+
+        // Upload photos first, then send the message with their ids.
+        var uploaded = images
+        for (n, ref) in images.enumerated() {
+            guard let data = unsentPhotos[ref.id] else { continue }
+            do {
+                let real = try await uploadPhoto(data)
+                uploaded[n] = real
+                unsentPhotos[ref.id] = nil
+                if let i = messages.firstIndex(where: { $0.id == mine }) { messages[i].images = uploaded }
+            } catch {
+                fail(error)
+                failedMessageIDs.insert(mine)
+                return
+            }
+        }
         let pending = "pending_\(UUID().uuidString)"
         messages.append(Message(id: pending, role: .june, text: "", createdAt: .now,
                                 memory: [], tools: [], skills: [], model: nil))
@@ -255,7 +406,7 @@ final class AppStore {
         }
 
         do {
-            for try await event in api.sendMessage(text: trimmed, agent: agent) {
+            for try await event in api.sendMessage(text: trimmed, agent: agent, images: uploaded.map(\.id)) {
                 switch event {
                 case .delta(let piece): update { $0.text += piece }
                 case .memory(let ref): update { $0.memory.append(ref) }
