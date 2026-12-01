@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from decimal import Decimal, InvalidOperation
 
 from . import clock
@@ -41,13 +41,22 @@ class Proposals:
         self._on_change = on_change
         self._items: dict[str, Proposal] = {}
         self._outcomes: dict[str, str] = {}
+        # Proposals that do something real: the action runs on approval and says (ok, result).
+        self._actions: dict[str, Callable[[], Awaitable[tuple[bool, str]]]] = {}
         self._each: dict[str, Decimal] = {}  # the price of one, where a quantity can change
         self._approved: list[tuple[dt.date, Decimal]] = []
         self._jobs: set[asyncio.Task] = set()
 
-    def add(self, proposal: Proposal, outcome: str = "Done") -> Proposal:
+    def add(
+        self,
+        proposal: Proposal,
+        outcome: str = "Done",
+        action: Callable[[], Awaitable[tuple[bool, str]]] | None = None,
+    ) -> Proposal:
         self._items[proposal.id] = proposal
         self._outcomes[proposal.id] = outcome
+        if action is not None:
+            self._actions[proposal.id] = action
         quantity = next((detail for detail in proposal.details if detail.id == "quantity"), None)
         if proposal.cost and quantity and quantity.value.isdigit() and int(quantity.value) > 0:
             self._each[proposal.id] = Decimal(proposal.cost.amount) / int(quantity.value)
@@ -145,7 +154,17 @@ class Proposals:
         return proposal
 
     async def _do(self, proposal: Proposal) -> None:
-        # Where a real connector will go. For now: wait, then say it is done.
+        action = self._actions.get(proposal.id)
+        if action is not None:
+            try:
+                ok, result = await action()
+            except Exception as problem:  # the card says what went wrong instead of hanging
+                ok, result = False, f"Couldn't do it: {problem}"
+            proposal.status = "done" if ok else "failed"
+            proposal.result = result
+            self._changed(proposal)
+            return
+        # The sample proposals: wait, then say it is done.
         await asyncio.sleep(self._delay * 4)
         proposal.status = "done"
         proposal.result = self._outcomes.get(proposal.id, "Done")

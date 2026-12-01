@@ -79,6 +79,25 @@ TOOLS = [
     {
         "type": "function",
         "function": {
+            "name": "run_command",
+            "description": (
+                "Run a shell command on the home server, a Mac, in your workspace folder. Read-only basics "
+                "(df, du, uptime, ps, ls, cat, ping -c 3) run at once. Anything else asks them first with a card "
+                "in this chat and runs only when they approve, so say what it'll do."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "command": {"type": "string"},
+                    "why": {"type": "string", "description": "One line for the approval card: what it does and why"},
+                },
+                "required": ["command", "why"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "read_skill",
             "description": "Open one of your skills to follow its steps.",
             "parameters": {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]},
