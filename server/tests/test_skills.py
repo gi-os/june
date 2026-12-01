@@ -141,7 +141,7 @@ def test_a_model_that_never_stops_calling_tools_still_answers(model_chat, fake_m
     fake_model.replies += [call("search_memory", query="x")] * 6 + ["fine, here's what i've got"]
     events = send(model_chat, text="dig", agent="local")
     assert events[-1][1]["text"] == "fine, here's what i've got"
-    assert "tools" not in fake_model.calls[-1]  # the last turn is offered no tools
+    assert fake_model.calls[-1]["tool_choice"] == "none"  # the last turn may not call tools
 
 
 def test_odd_tool_calls_are_answered_not_crashed(model_chat, fake_model):
@@ -152,3 +152,44 @@ def test_odd_tool_calls_are_answered_not_crashed(model_chat, fake_model):
     messages = fake_model.calls[-1]["messages"]
     assert messages[-3]["content"] == "Those arguments weren't JSON. Try again."
     assert messages[-1]["content"] == "There's no tool called launch_rockets."
+
+
+def test_a_skill_that_fits_the_message_is_read_up_front(model_chat, fake_model):
+    model_chat.app.state.june.skills.save(
+        name="gpu-check", description="When they say gpu check", instructions="Say which models the GPU box has loaded."
+    )
+    fake_model.replies.append("gpt-oss and qwen")
+    events = send(model_chat, text="gpu check", agent="local")
+    assert ("skill", {"name": "gpu-check", "event": "used"}) in events
+    system = fake_model.calls[-1]["messages"][0]["content"]
+    assert "## This message is for your skill gpu-check" in system
+    assert "Say which models the GPU box has loaded." in system
+    send(model_chat, text="what's for dinner", agent="local")
+    assert "## This message is for your skill" not in fake_model.calls[-1]["messages"][0]["content"]
+
+
+def test_a_rewrite_leaves_the_tool_rounds_out(model_chat, fake_model):
+    fake_model.replies += [call("search_memory", query="cable"), "Certainly! It lands Thursday.", "lands thursday"]
+    events = send(model_chat, text="when's the cable coming", agent="local")
+    assert events[-1][1]["text"] == "lands thursday"
+    rewrite = fake_model.calls[-1]
+    assert rewrite["stream"] is False
+    assert not [m for m in rewrite["messages"] if m["role"] == "tool" or m.get("tool_calls")]
+    assert rewrite["messages"][-1]["content"].startswith("This sounds like a bot")
+
+
+def test_skill_changes_outlast_a_restart(model_chat, fake_model, settings):
+    import dataclasses
+
+    from test_local_model import _paired
+
+    fake_model.replies += [call("save_skill", **WEEKLY), "saved"]
+    send(model_chat, text="learn this", agent="local")
+    again = _paired(dataclasses.replace(settings), fake_model.url)  # the server restarts on the same data
+    try:
+        nights = again.get("/v1/learned/nights").json()
+        change = next(c for n in nights for c in n["changes"] if c["id"].startswith("chg_skill_"))
+        assert again.post(f"/v1/learned/changes/{change['id']}/undo").status_code == 204
+        assert again.app.state.june.skills.get("weekly-review") is None
+    finally:
+        again.__exit__(None, None, None)

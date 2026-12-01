@@ -43,7 +43,17 @@ from .proposals import Drafts, Proposals
 from .tasks import TaskStore
 from .today import TodayCards
 from .voice import Voice, find_soul
-from .brain import MOST_TOOL_ROUNDS, TOOLS, LocalModel, conversation, describe, meaningful_words, recall, system_prompt
+from .brain import (
+    MOST_TOOL_ROUNDS,
+    TOOLS,
+    LocalModel,
+    conversation,
+    describe,
+    fitting_skills,
+    meaningful_words,
+    recall,
+    system_prompt,
+)
 from .importer import Importer
 from .memory.pagefile import Source as PageSource
 from .skills import SkillError, SkillStore
@@ -69,6 +79,7 @@ class State:
         self.boards: dict[str, Board] = {board.id: board for board in sample.boards()}
         self.nights: list[Night] = sample.nights()
         self.undone: set[str] = set()
+        self._load_skill_changes()
         self.ratings: dict[tuple[str, str], str] = {}
         self.tasks = TaskStore(settings.sample_delay)
         self.tasks.seed(settings.gpu.main_model)
@@ -231,11 +242,14 @@ class State:
         memory = [MemoryRef(page_id=page.id, title=page.title, date=page.updated.date()) for page in pages]
         for ref in memory:
             yield "memory", ref
+        known = self.skills.all()
+        for skill in fitting_skills(known, text):
+            yield "skill", SkillChip(name=skill.name, event="used")
         soul = self.voice.system_prompt()
         prompt = [
             {
                 "role": "system",
-                "content": system_prompt(soul, clock.today(), pages, self.settings.you.name, text, skills=self.skills.all()),
+                "content": system_prompt(soul, clock.today(), pages, self.settings.you.name, text, skills=known),
             },
             *conversation(history, text),
         ]
@@ -260,7 +274,8 @@ class State:
                     yield "skill", chip
         if not draft:
             # Out of rounds, or a turn with nothing to say: one last answer without tools.
-            draft = (await self.brain.call(prompt)).get("content", "").strip() or "hm, lost that one. say it again?"
+            last = await self.brain.call(prompt, TOOLS, choice="none")
+            draft = (last.get("content") or "").strip() or "hm, lost that one. say it again?"
 
         async def rewrite(words: str, hits) -> str:
             return await self.brain.rewrite(prompt, words, hits)
@@ -342,15 +357,45 @@ class State:
 
     def _learned_skill(self, skill, new: bool, commit: str) -> None:
         """A new or changed skill shows in Learned, where it can be removed or put back."""
-        today = clock.today()
-        night = next((night for night in self.nights if night.date == today), None)
+        record = {
+            "id": f"chg_skill_{len(self._skill_changes) + 1}",
+            "date": clock.today().isoformat(),
+            "name": skill.name,
+            "new": new,
+            "commit": commit,
+            "text": f"New skill: {skill.description}" if new else f"Changed skill {skill.name}: {skill.description}",
+        }
+        self._show_skill_change(record)
+        path = self.settings.server.data_dir / "skills" / ".changes.json"
+        try:
+            saved = json.loads(path.read_text())
+        except (OSError, ValueError):
+            saved = []
+        saved.append(record)
+        path.write_text(json.dumps(saved, indent=1))
+
+    def _show_skill_change(self, record: dict) -> None:
+        day = dt.date.fromisoformat(record["date"])
+        night = next((night for night in self.nights if night.date == day), None)
         if night is None:
-            night = Night(date=today, pebble="sage", note="Picked up some new skills today.", changes=[])
+            night = Night(date=day, pebble="sage", note="Picked up some new skills.", changes=[])
             self.nights.append(night)
-        change_id = f"chg_skill_{len(self._skill_changes) + 1}"
-        text = f"New skill: {skill.description}" if new else f"Changed skill {skill.name}: {skill.description}"
-        night.changes.append(Change(id=change_id, kind="skill", text=text, undo_label="Remove" if new else "Undo"))
-        self._skill_changes[change_id] = (skill.name, new, commit)
+            self.nights.sort(key=lambda night: night.date)
+        undo = "Remove" if record["new"] else "Undo"
+        night.changes.append(Change(id=record["id"], kind="skill", text=record["text"], undo_label=undo))
+        self._skill_changes[record["id"]] = (record["name"], record["new"], record["commit"])
+
+    def _load_skill_changes(self) -> None:
+        """Skill changes from before a restart, so they can still be undone from Learned."""
+        path = self.settings.server.data_dir / "skills" / ".changes.json"
+        try:
+            saved = json.loads(path.read_text())
+        except (OSError, ValueError):
+            return
+        for record in saved:
+            self._show_skill_change(record)
+            if record.get("undone"):
+                self.undone.add(record["id"])
 
     def keep(self, message: Message) -> None:
         self.messages.append(message)
@@ -431,4 +476,13 @@ class State:
             name, new, commit = self._skill_changes[change_id]
             # A new skill is put away; a changed one goes back to how it was.
             self.skills.archive(name) if new else self.skills.put_back(name, commit)
+            path = self.settings.server.data_dir / "skills" / ".changes.json"
+            try:
+                saved = json.loads(path.read_text())
+                for record in saved:
+                    if record["id"] == change_id:
+                        record["undone"] = True
+                path.write_text(json.dumps(saved, indent=1))
+            except (OSError, ValueError):
+                pass
         self.undone.add(change_id)

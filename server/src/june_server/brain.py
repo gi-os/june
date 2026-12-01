@@ -93,7 +93,10 @@ TOOLS = [
                 "type": "object",
                 "properties": {
                     "name": {"type": "string", "description": "lowercase-with-dashes, like weekly-review"},
-                    "description": {"type": "string", "description": "One line: when to use it"},
+                    "description": {
+                        "type": "string",
+                        "description": "One line saying when to use it, with the words they'd say, like: When they say gpu check",
+                    },
                     "instructions": {"type": "string", "description": "The steps, in plain markdown"},
                 },
                 "required": ["name", "description", "instructions"],
@@ -172,6 +175,25 @@ Skills are how you get better at things. Each one is a short set of steps you wr
 - Never put a password, key or code in a skill."""
 
 
+def fitting_skills(skills: Iterable, text: str, limit: int = 2) -> list:
+    """The skills a message is for, best first, so their steps go straight into the prompt.
+
+    A skill fits when every word of its name is in the message ("gpu check" fits
+    gpu-check), or when two or more meaningful words of its description are.
+    """
+    words = set(meaningful_words(text)) | set(_WORD.findall(text.lower()))
+    scored = []
+    for skill in skills:
+        name_words = [w for w in skill.name.split("-") if w]
+        if name_words and all(w in words for w in name_words):
+            scored.append((100 + len(name_words), skill))
+            continue
+        shared = len(set(meaningful_words(skill.description)) & set(meaningful_words(text)))
+        if shared >= 2:
+            scored.append((shared, skill))
+    return [skill for _, skill in sorted(scored, key=lambda pair: -pair[0])[:limit]]
+
+
 def system_prompt(
     soul: str,
     today: dt.date,
@@ -197,6 +219,8 @@ def system_prompt(
         )
     if skills is not None:
         skills = list(skills)
+        for skill in fitting_skills(skills, message):
+            parts.append(f"## This message is for your skill {skill.name}\n\nFollow it:\n\n{skill.instructions}")
         listing = "\n".join(f"- {skill.name}: {skill.description}" for skill in skills) or "You have none yet."
         parts.append(SKILL_GUIDE.format(listing=listing))
     return "\n\n".join(parts)
@@ -281,7 +305,9 @@ class LocalModel:
         finally:
             stop.set()
 
-    async def call(self, messages: list[dict], tools: list[dict] | None = None, *, max_tokens: int = 1500) -> dict:
+    async def call(
+        self, messages: list[dict], tools: list[dict] | None = None, *, choice: str = "auto", max_tokens: int = 1500
+    ) -> dict:
         """One turn, not streamed: the model's message, which may ask for tools."""
         body = {
             "model": self.model,
@@ -293,7 +319,7 @@ class LocalModel:
         }
         if tools:
             body["tools"] = tools
-            body["tool_choice"] = "auto"
+            body["tool_choice"] = choice
         request = urllib.request.Request(
             self.base_url + "/chat/completions",
             data=json.dumps(body).encode(),
@@ -318,10 +344,15 @@ class LocalModel:
         return "".join([piece async for piece in self.stream(messages, **options)]).strip()
 
     async def rewrite(self, messages: list[dict], draft: str, hits: list[Hit]) -> str:
-        """The same reply, once more, without the bot habits that were found in it."""
+        """The same reply, once more, without the bot habits that were found in it.
+
+        The tool rounds are left out: the rewrite only needs the conversation and the
+        draft, and a local model can trip over tool messages it isn't offered tools for.
+        """
+        plain = [m for m in messages if m.get("role") != "tool" and not m.get("tool_calls")]
         again = [
-            *messages,
+            *plain,
             {"role": "assistant", "content": draft},
             {"role": "user", "content": explain(hits) + " Send only the new text, nothing before or after it."},
         ]
-        return await self.complete(again)
+        return ((await self.call(again)).get("content") or "").strip() or draft
