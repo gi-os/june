@@ -103,3 +103,17 @@ def test_a_real_call_without_a_model_says_so(real):
         socket.send_json({"type": "say", "id": "t1", "text": "hello"})
         got = until_said(socket)
     assert {"type": "error", "code": "unavailable", "message": "June has no model set up yet."} in got
+
+
+
+def test_a_call_keeps_the_instructions_the_same_each_turn(real_call, fake_model):
+    fake_model.replies += ["one", "two"]
+    with real_call.websocket_connect("/v1/call") as socket:
+        socket.receive_json()
+        socket.send_json({"type": "say", "id": "t1", "text": "first thing"})
+        until_said(socket)
+        socket.send_json({"type": "say", "id": "t2", "text": "second thing"})
+        until_said(socket)
+    first, second = fake_model.calls[-2]["messages"], fake_model.calls[-1]["messages"]
+    assert first[0] == second[0]  # same instructions: the model server can reuse them
+    assert "Never make up numbers" in first[0]["content"]
