@@ -23,6 +23,24 @@ Nothing leaves home unless you pick a cloud agent for a task.
 
 Everything talks over Tailscale. Real hostnames, addresses and keys live in `config/june.local.toml`, which is never committed. See `config/june.example.toml`.
 
+## Install the app on your iPhone
+
+Once, on the Mac:
+
+1. Open Xcode, go to Settings > Accounts, and add your Apple ID. A free one works; the app then lasts 7 days per install.
+2. Install XcodeGen if it isn't there: `brew install xcodegen`.
+3. Plug the iPhone in by cable, unlock it and tap Trust. On the iPhone, turn on Settings > Privacy & Security > Developer Mode (it restarts).
+
+Then, each time:
+
+```bash
+ios/install.sh
+```
+
+It builds a signed Release build, installs it and opens it. The first time, the iPhone may ask you to trust the developer: Settings > General > VPN & Device Management.
+
+June opens with sample data. To use your own server, open Settings in the app, enter the server's address (its Tailscale name, or its address on home Wi-Fi) and the pairing code the server prints when it starts.
+
 ## Docs
 
 - [docs/PLAN.md](docs/PLAN.md): phases, owners, checks
