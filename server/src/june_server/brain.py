@@ -337,6 +337,7 @@ class LocalModel:
         done = object()
 
         def read() -> None:
+            finished = False  # [DONE] or a finish_reason: anything else is a reply cut short
             try:
                 with urllib.request.urlopen(request, timeout=self.timeout) as response:
                     for raw in response:
@@ -347,12 +348,17 @@ class LocalModel:
                             continue
                         data = line[5:].strip()
                         if data == "[DONE]":
+                            finished = True
                             break
                         try:
-                            delta = json.loads(data)["choices"][0].get("delta") or {}
+                            choice = json.loads(data)["choices"][0]
                         except (ValueError, KeyError, IndexError):
                             continue
-                        loop.call_soon_threadsafe(queue.put_nowait, delta)
+                        if choice.get("finish_reason"):
+                            finished = True
+                        loop.call_soon_threadsafe(queue.put_nowait, choice.get("delta") or {})
+                if not finished and not stop.is_set():
+                    loop.call_soon_threadsafe(queue.put_nowait, ModelError("the model stopped in the middle of its answer"))
             except urllib.error.HTTPError as problem:
                 detail = problem.read().decode("utf-8", "replace")[:200]
                 loop.call_soon_threadsafe(queue.put_nowait, ModelError(f"the model server said {problem.code}: {detail}"))

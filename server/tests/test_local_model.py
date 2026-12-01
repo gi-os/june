@@ -176,3 +176,33 @@ def test_a_dash_and_a_last_full_stop_are_tidied_without_a_rewrite(model_chat, fa
     events = send(model_chat, text="cable?", agent="local")
     assert events[-1][1]["text"] == "cable lands thursday, longer one this time"
     assert len(fake_model.calls) == 1  # no second call for a rewrite
+
+
+
+def test_a_reply_cut_off_mid_stream_is_an_error(settings):
+    """A model server that closes the stream without [DONE] or a finish reason: not a finished reply."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class Cut(BaseHTTPRequestHandler):
+        def do_POST(self):  # noqa: N802
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            self.wfile.write(b'data: {"choices":[{"delta":{"content":"half a sen"}}]}\n\n')
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Cut)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    client = _paired(settings, f"http://127.0.0.1:{server.server_port}/v1")
+    try:
+        events = send(client, text="hello", agent="local")
+        assert [name for name, _ in events] == ["delta", "error"]
+        assert "hello" in [m["text"] for m in client.get("/v1/chat/messages").json()]
+        assert "half a sen" not in [m["text"] for m in client.get("/v1/chat/messages").json()]
+    finally:
+        client.__exit__(None, None, None)
+        server.shutdown()

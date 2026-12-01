@@ -74,6 +74,7 @@ _ASKS_FOR_BOOKING = re.compile(r"\b(book|reserve)\b", re.IGNORECASE)
 
 
 MOST_TASK_ROUNDS = 30  # a Desk task can take many more steps than a chat reply
+MOST_COMMAND = 2000  # longer than this can't be shown in full for approval
 
 
 class State:
@@ -471,6 +472,9 @@ class State:
         chat, or, in a Desk task, an approval that pauses the task (``approver``)."""
         if not command:
             return "Say which command.", None, None, None
+        if len(command) > MOST_COMMAND:
+            # An approval shows the whole command, so it has to be short enough to read.
+            return f"That command is too long to ask about ({len(command)} characters). Split it, or write a script with write_file and run that.", None, None, None
         if self.commands.folder(folder) is None:
             return "That folder leaves the workspace.", None, None, None
         if self.commands.is_safe(command):
@@ -488,7 +492,7 @@ class State:
             kind="other",
             title="Run a command on the home server",
             summary=why[:200] or "June wants to run this",
-            details=[ProposalDetail(id="command", label="Command", value=command[:500], editable=False)]
+            details=[ProposalDetail(id="command", label="Command", value=command, editable=False)]
             + ([ProposalDetail(id="folder", label="In", value=folder, editable=False)] if folder else []),
             revision=1,
             can_undo=False,
@@ -553,7 +557,7 @@ class State:
             return await run.ask({
                 "id": f"apr_{run.task.id.removeprefix('task_')}_{approvals}",
                 "title": (why or "Run a command")[:120],
-                "command": command[:500],
+                "command": command,  # the whole command: what's approved is exactly what runs
                 "explain": f"Runs on the home server, in June's workspace{where}. It only runs if you approve.",
             })
 
@@ -569,18 +573,21 @@ class State:
                 for call in calls:
                     name = (call.get("function") or {}).get("name", "")
                     before = None
+                    path = ""
                     if name == "write_file":
                         try:
-                            path = json.loads((call.get("function") or {}).get("arguments") or "{}").get("path", "")
-                            before = read_file(self.commands.workspace, str(path))
+                            arguments = json.loads((call.get("function") or {}).get("arguments") or "{}")
                         except ValueError:
-                            path = ""
+                            arguments = None
+                        if isinstance(arguments, dict):
+                            path = str(arguments.get("path", ""))
+                            before = read_file(self.commands.workspace, path)
                     result, line, _, _ = await self._use_tool(call, asked, approver)
                     messages.append({"role": "tool", "tool_call_id": call.get("id", ""), "content": result})
                     if line:
                         tools.append(line)
                         run.emit("step", {"summary": line.summary})
-                    if name == "write_file" and result.startswith("Wrote"):
+                    if name == "write_file" and path and result.startswith("Wrote"):
                         was = "new" if before is None or before.startswith("No file") else f"{len(before.splitlines())} lines"
                         now_text = read_file(self.commands.workspace, str(path))
                         run.emit("change", {"label": str(path)[:80], "before": was, "after": f"{len(now_text.splitlines())} lines"})

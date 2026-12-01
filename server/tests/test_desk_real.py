@@ -118,3 +118,38 @@ def test_tasks_outlast_a_restart(real_settings, fake_model, frozen):
         assert "stopped when june restarted" in last["text"]
     finally:
         again.__exit__(None, None, None)
+
+
+def test_an_approval_shows_the_whole_command(real_with_model, fake_model):
+    long_command = "echo " + "x" * 900 + " > made.txt"
+    fake_model.replies += [call("run_command", command=long_command, why="Long one"), "asked"]
+    task = new_task(real_with_model, "long")
+    until(lambda: status(real_with_model, task["id"]) == "needs_you")
+    approval = next(data for name, data in events(real_with_model, task["id"]) if name == "approval")
+    assert approval["command"] == long_command  # exactly what would run
+
+
+def test_a_command_too_long_to_read_isnt_asked_about(real_with_model, fake_model):
+    fake_model.replies += [call("run_command", command="echo " + "x" * 3000, why="Huge"), "ok"]
+    task = new_task(real_with_model, "huge")
+    until(lambda: status(real_with_model, task["id"]) == "done")
+    assert "approval" not in [name for name, _ in events(real_with_model, task["id"])]
+    told = [m["content"] for m in fake_model.calls[-1]["messages"] if m["role"] == "tool"]
+    assert told[0].startswith("That command is too long to ask about")
+
+
+def test_a_malformed_file_call_doesnt_end_the_task(real_with_model, fake_model):
+    broken = {"tool_calls": [{"id": "c1", "type": "function", "function": {"name": "write_file", "arguments": "[1, 2]"}}]}
+    fake_model.replies += [broken, "tried again later"]
+    task = new_task(real_with_model, "write")
+    until(lambda: status(real_with_model, task["id"]) == "done")
+
+
+def test_a_full_disk_doesnt_leave_a_task_hanging(real_with_model, fake_model, monkeypatch):
+    def full(self, run):
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(type(real_with_model.app.state.june.tasks), "_save", full)
+    fake_model.replies.append("done anyway")
+    task = new_task(real_with_model, "quick")
+    until(lambda: status(real_with_model, task["id"]) == "done")

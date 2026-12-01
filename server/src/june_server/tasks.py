@@ -14,10 +14,13 @@ import json
 from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
 
+import logging
+
 from . import clock
 from .errors import ApiError, not_found
 from .models import Message, Task, ToolLine, dump
 
+log = logging.getLogger("june.desk")
 TERMINAL = {"done", "failed"}
 KEEP_ALIVE_SECONDS = 15.0
 POLL_SECONDS = 1.0  # how often a quiet stream checks whether the server is stopping
@@ -43,7 +46,10 @@ class TaskRun:
         if name == "approval":
             self.approvals[data["id"]] = None
         if self.on_change:
-            self.on_change(self)
+            try:
+                self.on_change(self)
+            except OSError as problem:  # a full disk mustn't leave the task and its followers hanging
+                log.warning("Couldn't save %s: %s", self.task.id, problem)
         tick, self.tick = self.tick, asyncio.Event()
         tick.set()
 
