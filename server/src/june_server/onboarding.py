@@ -8,7 +8,10 @@ items are invented.
 
 from __future__ import annotations
 
+import json
 import time
+
+from pydantic import ValidationError
 
 from . import sample_life
 from .config import Settings
@@ -20,6 +23,7 @@ from .models import (
     Phase,
     ProfileItem,
     Progress,
+    Refused,
     Question,
     Setup,
     Source,
@@ -31,6 +35,13 @@ CONFIG_SWITCH = {"mail": "mail", "calendar": "calendar", "messages": "messages",
 
 # What kind of SourceRef a source leaves on the things learned from it.
 LEAVES = {"mail": "mail", "messages": "message", "notes": "note", "photos": "photo", "calendar": "calendar"}
+
+
+MOST_ITEM_BYTES = 64_000
+
+
+class _Refuse(Exception):
+    """One item of a batch is not kept; the argument is the reason."""
 
 
 class Onboarding:
@@ -46,6 +57,7 @@ class Onboarding:
         self._items: dict[str, dict[str, IngestItem]] = {}
         self._connecting_since: dict[str, float] = {}
         self._reading_until = 0.0
+        self._forgetting: tuple[str, float] | None = None  # (source name, until)
         self._questions = sample_life.questions()
         self.answers: dict[str, str] = {}
         self._profile = {item.id: item for item in sample_life.profile()}
@@ -94,26 +106,49 @@ class Onboarding:
         self._turn_off(source, "Turned off in the server's config" if source_id in self._blocked else None)
         self._connecting_since.pop(source_id, None)
         if forget:
+            # Here there is little to forget, so it is quick. The real thing
+            # takes the facts out of the wiki and its history, which takes time;
+            # GET /setup shows it as a phase while it runs.
+            self._forgetting = (source.name, time.monotonic() + self._delay * 8)
             self._items.pop(source_id, None)
             leaves = LEAVES.get(source_id)
             for item in list(self._profile.values()):
                 if item.source is not None and item.source.kind == leaves:
                     del self._profile[item.id]
 
-    def ingest(self, body: IngestBody) -> int:
+    def ingest(self, body: IngestBody) -> tuple[int, list[Refused]]:
+        """Keep a batch of items from the phone. Returns how many were kept, and
+        which were refused and why. One bad item does not sink the batch."""
         source = self._source(body.source)
         if source.status not in ("connecting", "on"):
             raise ApiError(409, "conflict", f"Connect {source.name} before sending its items")
-        for item in body.items:
-            if item.image_id:
-                self._uploads.refs([item.image_id], "items.image_id")
         kept = self._items.setdefault(body.source, {})
-        for item in body.items:
-            kept[item.id] = item  # the same id again replaces the item
+        accepted, refused = 0, []
+        for raw in body.items:
+            item_id = raw.get("id") if isinstance(raw.get("id"), str) else ""
+            try:
+                if len(json.dumps(raw)) > MOST_ITEM_BYTES:
+                    raise _Refuse("too_big")
+                try:
+                    item = IngestItem.model_validate(raw)
+                except ValidationError:
+                    raise _Refuse("invalid") from None
+                if item.deleted:
+                    kept.pop(item.id, None)  # gone on the phone, gone here
+                else:
+                    if item.image_id:
+                        try:
+                            self._uploads.get(item.image_id)
+                        except ApiError:
+                            raise _Refuse("unknown_image") from None
+                    kept[item.id] = item  # the same id again replaces the item
+                accepted += 1
+            except _Refuse as why:
+                refused.append(Refused(id=item_id, reason=why.args[0]))
         source.items = len(kept)
         if source.status != "on":
             self._turn_on(source)
-        return len(body.items)
+        return accepted, refused
 
     def setup(self) -> Setup:
         self._settle()
@@ -129,10 +164,13 @@ class Onboarding:
             states = ("done", "running", "waiting")
         labels = (("recent", "Last 90 days"), ("history", "Older history"), ("ongoing", "Keeping up"))
         read = sum(source.items or 0 for source in on)
+        phases = [Phase(id=phase, label=label, status=status) for (phase, label), status in zip(labels, states)]
+        if self._forgetting and time.monotonic() < self._forgetting[1]:
+            phases.append(Phase(id="forgetting", label=f"Forgetting {self._forgetting[0]}", status="running"))
         return Setup(
             stage=stage,
             sources=sources,
-            phases=[Phase(id=phase, label=label, status=status) for (phase, label), status in zip(labels, states)],
+            phases=phases,
             progress=Progress(
                 items_read=read,
                 items_total=52000 if on else None,

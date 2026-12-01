@@ -1,17 +1,31 @@
 """Actions: proposals you approve or deny, and drafts."""
 
+import dataclasses
 import datetime as dt
 
+from fastapi.testclient import TestClient
+
 import contract
+from conftest import PAIR_CODE
 from helpers import fails, ok, until
+from june_server.app import create_app
+from june_server.config import ActionSettings
 
 
 def proposal(client, proposal_id):
     return ok(client.get(f"/v1/proposals/{proposal_id}"), contract.PROPOSAL)
 
 
-def decide(client, proposal_id, decision, **more):
-    return client.post(f"/v1/proposals/{proposal_id}", json={"decision": decision, **more})
+def decide(client, proposal_id, decision, revision=None):
+    """Answer a proposal, naming the revision on screen (the current one unless told otherwise)."""
+    if revision is None:
+        revision = client.get(f"/v1/proposals/{proposal_id}").json().get("revision", 1)
+    return client.post(f"/v1/proposals/{proposal_id}", json={"decision": decision, "revision": revision})
+
+
+def edit(client, proposal_id, **changes):
+    edits = [{"detail_id": detail, "value": value} for detail, value in changes.items()]
+    return client.patch(f"/v1/proposals/{proposal_id}", json={"edits": edits})
 
 
 def test_proposals_wait_for_you(client):
@@ -22,6 +36,8 @@ def test_proposals_wait_for_you(client):
     for field in ("cost", "pays_from", "expires_at", "image"):
         assert {field in entry for entry in waiting} == {True, False}
     assert {entry["can_undo"] for entry in waiting} == {True, False}
+    assert {detail["editable"] for entry in waiting for detail in entry["details"]} == {True, False}
+    assert {entry["revision"] for entry in waiting} == {1}
 
     assert ok(client.get("/v1/proposals", params={"status": "waiting"}), [contract.PROPOSAL]) == waiting
     assert client.get("/v1/proposals", params={"status": "done"}).json() == []
@@ -56,18 +72,89 @@ def test_an_expired_proposal_cannot_be_approved(client):
     assert proposal(client, "prop_latte")["status"] == "expired"
 
 
-def test_edits_change_details_before_the_answer(client):
-    edited = ok(decide(client, "prop_table", "approve", edits=[{"label": "Time", "value": "20:00"}]), contract.PROPOSAL)
-    assert {"label": "Time", "value": "20:00"} in edited["details"]
-    assert edited["status"] == "approved"
+def test_an_edit_leaves_the_proposal_waiting_with_a_new_revision(client):
+    before = proposal(client, "prop_table")
+    edited = ok(edit(client, "prop_table", time="20:00", people="3"), contract.PROPOSAL)
+    assert (edited["status"], edited["revision"]) == ("waiting", before["revision"] + 1)
+    assert {detail["id"]: detail["value"] for detail in edited["details"]} == {"people": "3", "time": "20:00", "name": "Sam"}
+    # Saying the same thing again is not a change.
+    assert ok(edit(client, "prop_table", time="20:00"), contract.PROPOSAL)["revision"] == edited["revision"]
+
+
+def test_changing_the_quantity_changes_the_cost(client):
+    assert proposal(client, "prop_latte")["cost"] == {"amount": "6.75", "currency": "USD"}
+    two = ok(edit(client, "prop_latte", quantity="2"), contract.PROPOSAL)
+    assert (two["cost"]["amount"], two["revision"], two["status"]) == ("13.50", 2, "waiting")
+
+
+def test_the_decision_names_what_you_saw(client):
+    # You look at one latte for 6.75; meanwhile it becomes two. Approving the
+    # old revision must not buy two.
+    seen = proposal(client, "prop_latte")
+    edit(client, "prop_latte", quantity="2")
+    fails(decide(client, "prop_latte", "approve", revision=seen["revision"]), 409, "conflict")
+    assert proposal(client, "prop_latte")["status"] == "waiting"
+    # Having seen the new cost, you can.
+    assert ok(decide(client, "prop_latte", "approve"), contract.PROPOSAL)["cost"]["amount"] == "13.50"
+    fails(client.post("/v1/proposals/prop_table", json={"decision": "approve"}), 422, "invalid_request")  # no revision
+
+
+def test_edits_that_are_refused_change_nothing(client):
+    before = proposal(client, "prop_latte")
+    fails(edit(client, "prop_latte", colour="red"), 422, "invalid_request")  # no such detail
+    fails(edit(client, "prop_latte", item="Flat white"), 422, "invalid_request")  # not editable
+    fails(edit(client, "prop_latte", pickup="Now", quantity="lots"), 422, "invalid_request")  # one bad edit sinks both
+    fails(edit(client, "prop_latte", quantity="0"), 422, "invalid_request")
+    fails(client.patch("/v1/proposals/prop_latte", json={"edits": []}), 422, "invalid_request")
+    fails(edit(client, "prop_nope", time="20:00"), 404, "not_found")
+    assert proposal(client, "prop_latte") == before
+    # And once it is decided, it cannot be edited at all.
+    decide(client, "prop_table", "deny")
+    fails(edit(client, "prop_table", time="20:00"), 409, "conflict")
 
 
 def test_a_bad_answer_changes_nothing(client):
     before = proposal(client, "prop_table")
-    fails(decide(client, "prop_table", "approve", edits=[{"label": "Colour", "value": "red"}]), 422, "invalid_request")
-    fails(decide(client, "prop_table", "later"), 422, "invalid_request")
-    fails(decide(client, "prop_nope", "approve"), 404, "not_found")
+    fails(client.post("/v1/proposals/prop_table", json={"decision": "later", "revision": 1}), 422, "invalid_request")
+    fails(decide(client, "prop_nope", "approve", revision=1), 404, "not_found")
     assert proposal(client, "prop_table") == before
+
+
+def away(settings, address, **changes):
+    """A paired client that reaches the server from somewhere else."""
+    client = TestClient(create_app(dataclasses.replace(settings, **changes)), client=(address, 50000))
+    token = client.post("/v1/pair", json={"code": PAIR_CODE, "device_name": "iPhone"}).json()["token"]
+    client.headers["Authorization"] = f"Bearer {token}"
+    return client
+
+
+def test_a_cost_is_only_approved_over_a_private_link(settings):
+    # Plain http from another machine on the home network: anyone there could
+    # have read the token. Good enough for most things, not for spending.
+    with away(settings, "203.0.113.7") as client:
+        body = fails(decide(client, "prop_latte", "approve"), 403, "forbidden")
+        assert "Tailscale or https" in body["error"]["message"]
+        assert proposal(client, "prop_latte")["status"] == "waiting"
+        # Denying it, or approving something free, is fine from anywhere.
+        assert ok(decide(client, "prop_table", "approve"), contract.PROPOSAL)["status"] == "approved"
+        assert ok(decide(client, "prop_latte", "deny"), contract.PROPOSAL)["status"] == "denied"
+    with away(settings, "100.64.0.1") as over_tailscale:
+        assert ok(decide(over_tailscale, "prop_latte", "approve"), contract.PROPOSAL)["status"] == "approved"
+    with TestClient(create_app(settings), base_url="https://testserver", client=("203.0.113.7", 50000)) as over_https:
+        token = over_https.post("/v1/pair", json={"code": PAIR_CODE, "device_name": "iPhone"}).json()["token"]
+        answer = over_https.post("/v1/proposals/prop_latte", json={"decision": "approve", "revision": 1}, headers={"Authorization": f"Bearer {token}"})
+        assert ok(answer, contract.PROPOSAL)["status"] == "approved"
+
+
+def test_a_daily_spending_cap(settings):
+    with away(settings, "127.0.0.1", actions=ActionSettings(daily_spending_cap="10.00")) as client:
+        assert ok(decide(client, "prop_latte", "approve"), contract.PROPOSAL)["status"] == "approved"  # 6.75 of 10.00
+        client.post("/v1/chat/messages", json={"text": "Please order another latte"})
+        second = client.get("/v1/proposals", params={"status": "waiting"}).json()[-1]
+        assert second["cost"]["amount"] == "6.75"
+        body = fails(decide(client, second["id"], "approve"), 403, "forbidden")
+        assert "spending cap of 10.00" in body["error"]["message"]
+        assert proposal(client, second["id"])["status"] == "waiting"
 
 
 def test_drafts_can_be_read_and_edited(client):
@@ -87,7 +174,7 @@ def test_drafts_can_be_read_and_edited(client):
 def test_sending_a_draft_only_proposes_it(client):
     sending = ok(client.post("/v1/drafts/drf_cabin_photos/send"), contract.PROPOSAL)
     assert (sending["kind"], sending["status"], sending["can_undo"]) == ("message", "waiting", False)
-    assert {"label": "To", "value": "Sam"} in sending["details"]
+    assert {"id": "to", "label": "To", "value": "Sam", "editable": False} in sending["details"]
     # Asking again gives the same proposal, not a second send.
     assert client.post("/v1/drafts/drf_cabin_photos/send").json() == sending
 

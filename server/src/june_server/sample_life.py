@@ -100,7 +100,7 @@ def balance_series(days: int = 30, end: str = "1840.25") -> list[BalancePoint]:
     balance = Decimal(end)
     points = []
     for back in range(days):
-        points.append(BalancePoint(date=today - dt.timedelta(days=back), balance=f"{balance:.2f}"))
+        points.append(BalancePoint(date=today - dt.timedelta(days=back), balance=money(balance)))
         balance -= Decimal(rng.randint(-90, 40))
     return points[::-1]
 
@@ -132,10 +132,12 @@ def proposals() -> list[tuple[Proposal, str]]:
                 title="Order a latte",
                 summary="From the Corner Café, ready in ten minutes",
                 details=[
-                    ProposalDetail(label="Item", value="Latte, oat milk"),
-                    ProposalDetail(label="Quantity", value="1"),
-                    ProposalDetail(label="Pickup", value="In 10 minutes"),
+                    ProposalDetail(id="item", label="Item", value="Latte, oat milk", editable=False),
+                    # Changing the quantity changes the cost, and the revision.
+                    ProposalDetail(id="quantity", label="Quantity", value="1", editable=True),
+                    ProposalDetail(id="pickup", label="Pickup", value="In 10 minutes", editable=True),
                 ],
+                revision=1,
                 cost=money("6.75"),
                 pays_from="Card ending 4242",
                 can_undo=False,
@@ -151,10 +153,11 @@ def proposals() -> list[tuple[Proposal, str]]:
                 title="Book a table for two",
                 summary="The Green Table, tonight at 19:30",
                 details=[
-                    ProposalDetail(label="People", value="2"),
-                    ProposalDetail(label="Time", value="19:30"),
-                    ProposalDetail(label="Name", value="Sam"),
+                    ProposalDetail(id="people", label="People", value="2", editable=True),
+                    ProposalDetail(id="time", label="Time", value="19:30", editable=True),
+                    ProposalDetail(id="name", label="Name", value="Sam", editable=False),
                 ],
+                revision=1,
                 can_undo=True,
                 image=IMAGES["img_sample_bakery"],
                 status="waiting",
@@ -168,9 +171,10 @@ def proposals() -> list[tuple[Proposal, str]]:
                 title="Send your reply to the landlord",
                 summary="About the heating check on Thursday",
                 details=[
-                    ProposalDetail(label="To", value="The landlord"),
-                    ProposalDetail(label="Subject", value="Re: Heating check"),
+                    ProposalDetail(id="to", label="To", value="The landlord", editable=False),
+                    ProposalDetail(id="subject", label="Subject", value="Re: Heating check", editable=False),
                 ],
+                revision=1,
                 can_undo=False,
                 status="waiting",
             ),
@@ -218,7 +222,9 @@ ORDER_STEPS = ["Ordered", "Making", "Ready"]
 
 def media_view(track: int, playing: bool, position: int = 0) -> MediaView:
     title, artist, length = TRACKS[track % len(TRACKS)]
-    return MediaView(title=title, artist=artist, playing=playing, position_s=position, length_s=length)
+    return MediaView(
+        title=title, artist=artist, playing=playing, position_s=position, position_at=clock.now(), length_s=length
+    )
 
 
 def place_view(index: int) -> PlaceView:
@@ -287,7 +293,7 @@ def live_cards() -> list[Card]:
             view=TicketView(
                 event="Train to the lake",
                 when=clock.at(tomorrow, "08:15"),
-                where="Platform 4",
+                location="Platform 4",
                 seat="12A",
                 code="JUNE-SAMPLE-TICKET-0001",
                 code_kind="qr",
@@ -390,13 +396,13 @@ def questions() -> list[Question]:
 def profile() -> list[ProfileItem]:
     day = clock.today()
 
-    def item(number, kind, text, source=None, status="new"):
-        return ProfileItem(id=f"prf_{number:03d}", kind=kind, text=text, source=source, status=status)
+    def item(number, kind, text, source=None, status="new", page=None):
+        return ProfileItem(id=f"prf_{number:03d}", kind=kind, text=text, source=source, status=status, page_id=page)
 
     return [
         item(1, "routine", "You run by the river on weekday evenings", _src("photo", "river_runs", "12 workouts", clock.at(day - dt.timedelta(days=2), "18:45"))),
-        item(2, "person", "Sam is a close friend; you talk most weeks", _src("message", "sam_thread", "Messages with Sam", clock.at(day - dt.timedelta(days=3), "19:42"))),
-        item(3, "place", "You rent a cabin by the lake a few times a year", _src("mail", "cabin_booking", "Booking confirmed", clock.at(day - dt.timedelta(days=9), "11:05"))),
+        item(2, "person", "Sam is a close friend; you talk most weeks", _src("message", "sam_thread", "Messages with Sam", clock.at(day - dt.timedelta(days=3), "19:42")), page="pg_sam"),
+        item(3, "place", "You rent a cabin by the lake a few times a year", _src("mail", "cabin_booking", "Booking confirmed", clock.at(day - dt.timedelta(days=9), "11:05")), page="pg_cabin"),
         item(4, "preference", "You like short answers"),
         item(5, "project", "You are setting up a home lab", _src("note", "home_lab_notes", "Home lab notes", clock.at(day - dt.timedelta(days=6), "10:40")), status="confirmed"),
         item(6, "other", "You read at night"),
@@ -432,7 +438,7 @@ def meetings(day: dt.date) -> list[Meeting]:
                 title=title,
                 starts_at=starts,
                 ends_at=ends,
-                where=place,
+                location=place,
                 people=[Person(name=name, page_id=page_id) for name, page_id in people],
                 prep=None if over else meeting_prep(title, starts),
                 notes=meeting_notes(title) if recorded else None,

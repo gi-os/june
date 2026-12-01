@@ -37,7 +37,7 @@ async def send(body: ChatBody, state: State = Depends(get_state)) -> StreamingRe
 
     async def may_use_cloud() -> AsyncIterator[str | bool]:
         """Ask, then wait for the answer. Yields stream lines, then yes or no."""
-        consent_id, answer = state.privacy.ask()
+        consent_id, answer = state.privacy.ask(route.shares)
         asked = {"id": consent_id, "agent": "claude", "reason": route.reason, "shares": route.shares}
         yield sse.event("consent", asked)
         waited = 0

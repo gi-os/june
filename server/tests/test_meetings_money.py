@@ -24,7 +24,7 @@ def test_meetings_over_two_months(client):
     meetings = [meeting for _, found in days(client) for meeting in found]
     assert len(meetings) > 30
     assert len({meeting["id"] for meeting in meetings}) == len(meetings)
-    for field in ("where", "prep", "notes"):
+    for field in ("location", "prep", "notes"):
         assert {field in meeting for meeting in meetings} == {True, False}
     people = [person for meeting in meetings for person in meeting["people"]]
     assert {"page_id" in person for person in people} == {True, False}
@@ -86,6 +86,9 @@ def test_money_is_a_read_only_overview(client):
     assert {"category" in entry for entry in recent} == {True, False}
     # Negative is money out, and amounts are exact decimal strings.
     assert {Decimal(entry["amount"]["amount"]) < 0 for entry in recent} == {True, False}
+    assert len(recent) == 12
+    # The series is a total, in the accounts' currency.
+    assert {point["balance"]["currency"] for point in money["series"]} == {account["balance"]["currency"] for account in accounts.values()}
 
     # Nothing can be changed here.
     for method in (client.post, client.patch, client.delete):

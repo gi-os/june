@@ -83,7 +83,7 @@ def clock(value, path):
     assert isinstance(value, str) and _CLOCK.match(value), f"{path}: expected HH:MM, got {value!r}"
 
 
-ERROR_CODES = ("unauthorized", "invalid_code", "not_found", "method_not_allowed", "conflict", "invalid_request")
+ERROR_CODES = ("unauthorized", "invalid_code", "forbidden", "not_found", "method_not_allowed", "conflict", "invalid_request")
 
 
 def code(value, path):
@@ -200,14 +200,15 @@ TRANSACTION = {
     "account_id": ident,
     "category": Opt(text),
 }
-BALANCE_POINT = {"date": date, "balance": decimal}
+BALANCE_POINT = {"date": date, "balance": MONEY}
 
 PROPOSAL = {
     "id": prefixed("prop_"),
     "kind": OneOf("order", "booking", "purchase", "email", "message", "calendar", "reminder", "payment", "other"),
     "title": text,
     "summary": text,
-    "details": [{"label": text, "value": text}],
+    "details": [{"id": ident, "label": text, "value": text, "editable": boolean}],
+    "revision": size,
     "cost": Opt(MONEY),
     "pays_from": Opt(text),
     "can_undo": boolean,
@@ -225,13 +226,14 @@ _VIEWS = {
         "image": Opt(IMAGE_REF),
         "playing": boolean,
         "position_s": integer,
+        "position_at": iso_time,
         "length_s": integer,
     },
     "ticket": {
         "type": text,
         "event": text,
         "when": iso_time,
-        "where": text,
+        "location": text,
         "seat": Opt(text),
         "code": text,
         "code_kind": OneOf("qr", "barcode"),
@@ -282,7 +284,7 @@ CARD = {
     "created_at": iso_time,
 }
 TODAY = {"date": date, "greeting": text, "summary": text, "cards": [CARD]}
-TODAY_EVENTS = {"card": CARD, "remove": {"id": ident}}
+TODAY_EVENTS = {"card": CARD, "remove": {"id": ident}, "proposal": PROPOSAL}
 
 # --- days -------------------------------------------------------------------
 
@@ -421,17 +423,20 @@ SOURCE = {
 SETUP = {
     "stage": OneOf("connect", "reading", "review", "done"),
     "sources": [SOURCE],
-    "phases": [{"id": OneOf("recent", "history", "ongoing"), "label": text, "status": OneOf("waiting", "running", "done")}],
+    "phases": [
+        {"id": OneOf("recent", "history", "ongoing", "forgetting"), "label": text, "status": OneOf("waiting", "running", "done")}
+    ],
     "progress": {"items_read": integer, "items_total": Opt(integer), "pages_made": integer, "eta_minutes": Opt(integer)},
 }
 CONNECT = {"next": OneOf("done", "open_url", "on_phone", "on_mac"), "url": Opt(https)}
-INGEST = {"accepted": integer}
+INGEST = {"accepted": integer, "refused": Opt([{"id": text, "reason": OneOf("invalid", "too_big", "unknown_image")}])}
 QUESTION = {"id": ident, "text": text, "choices": Opt([text])}
 PROFILE_ITEM = {
     "id": ident,
     "text": text,
     "kind": OneOf("person", "place", "routine", "preference", "project", "other"),
     "source": Opt(SOURCE_REF),
+    "page_id": Opt(prefixed("pg_")),
     "status": OneOf("new", "confirmed", "fixed", "hidden"),
 }
 
@@ -445,13 +450,17 @@ DRAFT = {
     "text": text,
     "updated_at": iso_time,
 }
-PRIVACY = {"cloud": OneOf("never", "ask", "allowed"), "never_send": [text]}
+PRIVACY = {
+    "cloud": OneOf("never", "ask", "allowed"),
+    "never_send": [text],
+    "remembered": [{"id": prefixed("cns_"), "agent": ident, "shares": [text], "at": iso_time}],
+}
 MEETING = {
     "id": ident,
     "title": text,
     "starts_at": iso_time,
     "ends_at": iso_time,
-    "where": Opt(text),
+    "location": Opt(text),
     "people": [{"name": text, "page_id": Opt(prefixed("pg_"))}],
     "prep": Opt({"summary": text, "docs": [{"title": text, "source": SOURCE_REF}], "open_items": [text]}),
     "notes": Opt({"summary": text, "decisions": [text], "action_items": [text]}),

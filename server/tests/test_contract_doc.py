@@ -22,7 +22,7 @@ def test_server_and_tests_follow_the_documented_version():
 
 def test_every_documented_endpoint_is_served(anon):
     documented = contract.documented_endpoints()
-    assert len(documented) >= 46, "could not read the endpoint tables in docs/api.md"
+    assert len(documented) >= 48, "could not read the endpoint tables in docs/api.md"
     assert documented - served(anon.app) == set()
 
 

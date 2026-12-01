@@ -90,14 +90,56 @@ def test_forgetting_a_source_drops_what_was_learned_from_it(client):
     fails(client.post("/v1/sources/fax/connect", json={}), 404, "not_found")
 
 
-def test_ingest_rules(client):
+def test_a_bad_request_is_refused_whole(client):
     fails(client.post("/v1/ingest", json={"source": "health", "items": [item(1)]}), 409, "conflict")  # not connected
     client.post("/v1/sources/photos/connect", json={})
     fails(client.post("/v1/ingest", json={"source": "photos", "items": [item(n) for n in range(501)]}), 422, "invalid_request")
     fails(client.post("/v1/ingest", json={"source": "mail", "items": []}), 422, "invalid_request")  # not a phone source
-    fails(client.post("/v1/ingest", json={"source": "photos", "items": [{"id": "x", "kind": "photo"}]}), 422, "invalid_request")
-    fails(client.post("/v1/ingest", json={"source": "photos", "items": [item(1, image_id="img_nope")]}), 422, "invalid_request")
+    fails(client.post("/v1/ingest", json={"source": "photos", "items": "everything"}), 422, "invalid_request")
     assert "items" not in source(client, "photos")
+
+
+def test_one_bad_item_does_not_sink_the_batch(client):
+    client.post("/v1/sources/photos/connect", json={})
+    sent = [
+        item(1),
+        {"id": "photo-2", "kind": "selfie"},  # not a kind
+        item(3, image_id="img_nope"),
+        item(4, text="x" * 70_000),
+        {"kind": "photo"},  # no id at all
+        {"id": "contact-1", "kind": "contact", "title": "Sam"},  # a contact has no time: fine
+    ]
+    result = ok(client.post("/v1/ingest", json={"source": "photos", "items": sent}), contract.INGEST)
+    assert result == {
+        "accepted": 2,
+        "refused": [
+            {"id": "photo-2", "reason": "invalid"},
+            {"id": "photo-3", "reason": "unknown_image"},
+            {"id": "photo-4", "reason": "too_big"},
+            {"id": "", "reason": "invalid"},
+        ],
+    }
+    assert source(client, "photos")["items"] == 2
+
+
+def test_an_item_deleted_on_the_phone_is_dropped(client):
+    client.post("/v1/sources/photos/connect", json={})
+    client.post("/v1/ingest", json={"source": "photos", "items": [item(1), item(2)]})
+    gone = {"source": "photos", "items": [{"id": "photo-1", "kind": "photo", "deleted": True}]}
+    assert ok(client.post("/v1/ingest", json=gone), contract.INGEST) == {"accepted": 1}  # nothing refused: no `refused`
+    assert source(client, "photos")["items"] == 1
+
+
+def test_forgetting_shows_as_a_phase_while_it_runs(settings):
+    slow = dataclasses.replace(settings, sample_delay=30)
+    with paired(create_app(slow)) as client:
+        assert "forgetting" not in [phase["id"] for phase in client.get("/v1/setup").json()["phases"]]
+        empty(client.delete("/v1/sources/mail", params={"forget": "true"}))
+        setup = ok(client.get("/v1/setup"), contract.SETUP)
+        assert source(client, "mail")["status"] == "off"  # off at once; the forgetting follows
+        assert setup["phases"][-1] == {"id": "forgetting", "label": "Forgetting Mail", "status": "running"}
+        empty(client.delete("/v1/sources/calendar"))  # without forget: no such phase is added
+        assert [phase["id"] for phase in client.get("/v1/setup").json()["phases"]].count("forgetting") == 1
 
 
 def test_the_stage_follows_what_is_connected(settings):
@@ -138,6 +180,11 @@ def test_profile_review(client):
     items = ok(client.get("/v1/setup/profile"), [contract.PROFILE_ITEM])
     assert {entry["status"] for entry in items} == {"new", "confirmed"}
     assert {"source" in entry for entry in items} == {True, False}
+    # Some items came from a wiki page, and those pages exist.
+    assert {"page_id" in entry for entry in items} == {True, False}
+    for entry in items:
+        if "page_id" in entry:
+            ok(client.get(f"/v1/wiki/pages/{entry['page_id']}"), contract.PAGE)
     new = [entry for entry in items if entry["status"] == "new"]
 
     confirmed = ok(client.post(f"/v1/setup/profile/{new[0]['id']}", json={"decision": "confirm"}), contract.PROFILE_ITEM)

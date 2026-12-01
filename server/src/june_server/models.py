@@ -105,7 +105,7 @@ class Transaction(Model):
 
 class BalancePoint(Model):
     date: dt.date
-    balance: str  # a decimal string, in the currency of the balance beside it
+    balance: Money
 
 
 # --- Proposals: things June does only after you approve ----------------------
@@ -115,8 +115,10 @@ ProposalStatus = Literal["waiting", "approved", "denied", "done", "failed", "exp
 
 
 class ProposalDetail(Model):
+    id: str
     label: str
     value: str
+    editable: bool  # only these can be changed with PATCH before you decide
 
 
 class Proposal(Model):
@@ -125,6 +127,7 @@ class Proposal(Model):
     title: str
     summary: str
     details: list[ProposalDetail]
+    revision: int  # goes up by one with every change; your decision names the one you saw
     cost: Money | None = None
     pays_from: str | None = None
     can_undo: bool
@@ -143,7 +146,8 @@ class MediaView(Model):
     artist: str
     image: ImageRef | None = None
     playing: bool
-    position_s: int
+    position_s: int  # where the track was at `position_at`
+    position_at: IsoTime
     length_s: int
 
 
@@ -151,7 +155,7 @@ class TicketView(Model):
     type: Literal["ticket"] = "ticket"
     event: str
     when: IsoTime
-    where: str
+    location: str
     seat: str | None = None
     code: str
     code_kind: Literal["qr", "barcode"]
@@ -519,7 +523,7 @@ class Source(Model):
 
 
 class Phase(Model):
-    id: Literal["recent", "history", "ongoing"]
+    id: Literal["recent", "history", "ongoing", "forgetting"]
     label: str
     status: Literal["waiting", "running", "done"]
 
@@ -546,7 +550,8 @@ class ConnectResult(Model):
 class IngestItem(Body):
     id: str = Field(min_length=1)  # stable on the phone; sending it again updates it
     kind: Literal["event", "contact", "photo", "workout", "visit", "reminder"]
-    at: dt.datetime
+    at: dt.datetime | None = None  # when it happened; a contact has no time
+    deleted: bool | None = None  # true: it was deleted on the phone
     title: str | None = None
     text: str | None = None
     place: str | None = None
@@ -557,11 +562,18 @@ class IngestItem(Body):
 
 class IngestBody(Body):
     source: PhoneSource
-    items: list[IngestItem] = Field(max_length=500)
+    # Each item is checked on its own, so one bad item does not sink the batch.
+    items: list[dict] = Field(max_length=500)
+
+
+class Refused(Model):
+    id: str
+    reason: Literal["invalid", "too_big", "unknown_image"]
 
 
 class IngestResult(Model):
     accepted: int
+    refused: list[Refused] | None = None
 
 
 class Question(Model):
@@ -579,6 +591,7 @@ class ProfileItem(Model):
     text: str
     kind: Literal["person", "place", "routine", "preference", "project", "other"]
     source: SourceRef | None = None
+    page_id: str | None = None  # the wiki page it came from
     status: Literal["new", "confirmed", "fixed", "hidden"]
 
 
@@ -591,13 +604,17 @@ class ProfileDecision(Body):
 
 
 class ProposalEdit(Body):
-    label: str
+    detail_id: str
     value: str
+
+
+class ProposalEdits(Body):
+    edits: list[ProposalEdit] = Field(min_length=1)
 
 
 class ProposalDecision(Body):
     decision: Literal["approve", "deny"]
-    edits: list[ProposalEdit] | None = None
+    revision: int  # the revision you were looking at
 
 
 class Draft(Model):
@@ -620,9 +637,19 @@ class DraftPatch(Body):
 CloudUse = Literal["never", "ask", "allowed"]
 
 
+class Remembered(Model):
+    """A "don't ask again" you gave. Take it back with DELETE /consents/{id}."""
+
+    id: str
+    agent: str
+    shares: list[str]
+    at: IsoTime
+
+
 class Privacy(Model):
     cloud: CloudUse
     never_send: list[str]
+    remembered: list[Remembered]
 
 
 class PrivacyPatch(Body):
@@ -665,7 +692,7 @@ class Meeting(Model):
     title: str
     starts_at: IsoTime
     ends_at: IsoTime
-    where: str | None = None  # a place, not local or cloud
+    location: str | None = None
     people: list[Person]
     prep: Prep | None = None
     notes: Notes | None = None

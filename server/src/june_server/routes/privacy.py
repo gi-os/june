@@ -22,3 +22,9 @@ def change_privacy(patch: PrivacyPatch, state: State = Depends(get_state)) -> Pr
 @router.post("/consents/{consent_id}", status_code=204, response_class=Response)
 async def consent(consent_id: str, body: ConsentBody, state: State = Depends(get_state)) -> None:
     state.privacy.answer(consent_id, body.allow, body.remember)
+
+
+@router.delete("/consents/{consent_id}", status_code=204, response_class=Response)
+def take_back(consent_id: str, state: State = Depends(get_state)) -> None:
+    """Take back a remembered "don't ask again"."""
+    state.privacy.forget_remembered(consent_id)

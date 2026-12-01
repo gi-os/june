@@ -97,33 +97,23 @@ What you can do with the samples: approve the latte and watch its card move thro
 
 ## Choices the contract leaves to the server
 
-Contract v0.3 is still in review (pull request 14). Where it is silent, or where the review asked for a change, the server does the following; rows marked **(review)** follow what the server-side review proposed and will move with the contract.
-
 | Topic | What the server does |
 |---|---|
-| Leaving `agent` out of a chat message **(review)** | Means `local`, as before `auto` existed. Only `"agent": "auto"` lets the server choose. |
-| Privacy defaults **(review)** | `cloud` is `ask`. `never_send` is `messages`, `health`, `money`, `location`. |
-| `never_send` categories **(review)** | The nine source ids and `money`. Anything else is `422`. |
-| Answering a proposal **(review)** | Once. The same answer again returns the proposal and runs nothing; a different one, or any answer after it expired, is `409 conflict`. |
-| When `POST /proposals/{id}` returns | At once, with status `approved`. `done` follows; read it with `GET /proposals/{id}` or see the card change on `/today/stream`. |
-| `edits` | Matched to a detail by its `label`. An unknown label is `422` and nothing changes. |
-| `/today/stream` **(review)** | Sends every current card on connect, then changes. It never ends by itself. |
-| No to a consent question, or two minutes of silence **(review)** | June answers with the local model. |
-| `remember` on a consent **(review)** | Stops the asking for the cloud agent until the `cloud` setting changes. |
-| `"agent": "claude"` while `cloud` is `never` | `409 conflict`, and the message is not stored. |
-| A draft that is edited after `send` **(review)** | The waiting proposal to send it expires. `send` twice without an edit returns the same proposal. |
-| Connecting a source the config turned off | `409 conflict`. Its `detail` says why it is off. |
-| `POST /ingest` for a source that is not connected | `409 conflict`. |
-| `DELETE /sources/{id}?forget=true` | Immediate here, because nothing was really learned. The real one will take time. |
-| `ticket.when`, `order.eta` | Times in the usual format. |
-| `Transaction.amount` | Negative is money out. |
-| New id prefixes | `prop_`, `drf_`, `mtg_`, `acct_`, `txn_`, `cns_`, `prf_`. |
+| "Over Tailscale or https", for approving a cost | Allowed when the request used `https`, came from this machine, or came from an address in the ranges Tailscale gives out. Anything else is `403 forbidden`. Denying, and approving something free, work from anywhere. |
+| The same, inside a container | A container with a published port sees every request as coming from its gateway, so it would refuse every cost. Run it on the host's network (`network_mode: host`) to let it see who is asking. |
+| The spending cap | `[actions] daily_spending_cap` in the config: the most that approvals may add up to in one day, as a decimal string. Empty or absent means no cap. |
+| `revision` in `POST /proposals/{id}` | Required, for approve and deny alike. Without it: `422`. |
+| An edit that changes nothing | Returns the proposal with the same `revision`. |
+| What can be edited in the samples | Quantity and pickup on the latte; people and time on the table. Changing the quantity (1 to 20) changes the cost. |
+| An ingest item that is `too_big` | More than 64,000 bytes as JSON. |
+| `DELETE /sources/{id}?forget=true` | Immediate here, because nothing was really learned. The `forgetting` phase is shown for a moment so the app has something to draw. |
+| `remember` on a consent | One entry per yes, kept until you delete it or change `cloud`. A remembered no is not kept. |
 | While pairing is paused or off | `401` with `invalid_code`, and a message that says why. |
 | A bad upload or recording (wrong type, empty, too big) | `422` with `invalid_request`. |
 | What an uploaded image is | Decided from the bytes, not from the `Content-Type` header. |
 | `width` and `height` | As the image is shown: a photo stored sideways with a "turn me" note is measured upright. |
 | Thumbnails | JPEG, or PNG when the original is PNG. Never bigger than the original. |
-| An image id that does not exist, in a request body | `422` with `invalid_request`. In the call, an unknown image is ignored. |
+| An image id that does not exist, in a request body | `422` with `invalid_request`. In the call, an unknown image is ignored; in an ingest batch, that one item is refused. |
 | Stream payloads | ASCII only: other characters are `\uXXXX` escapes, so no line separator can split an event. |
 | `today.summary` | A short phrase without a capital or a full stop; the app shows it after the date. |
 | A status outside the contract's list | The error code is `error`. Nothing sends one today. |

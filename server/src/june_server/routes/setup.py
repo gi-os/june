@@ -35,7 +35,8 @@ def disconnect(source_id: str, forget: bool = False, state: State = Depends(get_
 
 @router.post("/ingest", response_model=IngestResult, **OUT)
 def ingest(body: IngestBody, state: State = Depends(get_state)) -> IngestResult:
-    return IngestResult(accepted=state.onboarding.ingest(body))
+    accepted, refused = state.onboarding.ingest(body)
+    return IngestResult(accepted=accepted, refused=refused or None)
 
 
 @router.get("/setup/questions", response_model=list[Question], **OUT)

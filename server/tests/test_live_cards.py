@@ -12,6 +12,10 @@ def press(client, card_id, action_id):
     return client.post(f"/v1/cards/{card_id}/actions/{action_id}")
 
 
+def decide(client, proposal_id, decision):
+    return client.post(f"/v1/proposals/{proposal_id}", json={"decision": decision, "revision": 1})
+
+
 def test_today_shows_every_kind_of_view(client):
     today = cards(client)
     views = {card["view"]["type"] for card in today.values() if "view" in card}
@@ -59,25 +63,30 @@ def test_a_choice_can_lead_to_something_you_approve(client):
     assert asked["proposal_id"] == "prop_table"
     assert [(action["kind"], action["target"]) for action in asked["actions"]] == [("approve", "prop_table")]
 
-    client.post("/v1/proposals/prop_table", json={"decision": "approve"})
+    decide(client, "prop_table", "approve")
     booked = until(lambda: not cards(client)["card_dinner"]["actions"] and cards(client)["card_dinner"])
     assert booked["body"] == "Table booked, confirmation GT-0042"
 
 
 def test_an_approved_order_moves_through_its_steps_on_the_stream(client):
-    steps = []
+    steps, outcomes = [], []
     with client.stream("GET", "/v1/today/stream") as response:
         events = live(response, contract.TODAY_EVENTS)
         for _ in cards(client):
             next(events)  # the cards as they are now
-        client.post("/v1/proposals/prop_latte", json={"decision": "approve"})
+        decide(client, "prop_latte", "approve")
         for name, data in events:
+            if name == "proposal":
+                # How the app learns the outcome: approved at once, done a moment later.
+                assert data["id"] == "prop_latte"
+                outcomes.append(data["status"])
+                continue
             assert (name, data["id"]) == ("card", "card_latte")
             steps.append(data["view"]["step"])
             if data["view"]["step"] == len(data["view"]["steps"]) - 1:
                 assert data["title"] == "Your latte is ready" and "eta" not in data["view"]
                 break
-    assert steps == [0, 1, 2]
+    assert steps == [0, 1, 2] and outcomes == ["approved", "done"]
     assert cards(client)["card_latte"]["actions"] == []
 
 
@@ -86,7 +95,9 @@ def test_a_denied_proposal_takes_its_card_away(client):
         events = live(response, contract.TODAY_EVENTS)
         for _ in cards(client):
             next(events)
-        client.post("/v1/proposals/prop_latte", json={"decision": "deny"})
+        decide(client, "prop_latte", "deny")
+        name, data = next(events)
+        assert (name, data["id"], data["status"]) == ("proposal", "prop_latte", "denied")
         assert next(events) == ("remove", {"id": "card_latte"})
     assert "card_latte" not in cards(client)
 
@@ -97,6 +108,27 @@ def test_only_server_actions_are_done_by_the_server(client):
     fails(press(client, "card_now_playing", "act_nope"), 404, "not_found")
     fails(press(client, "card_nope", "act_next"), 404, "not_found")
     assert cards(client) == before
+
+
+def test_the_stream_tells_about_proposals_that_have_no_card(client):
+    with client.stream("GET", "/v1/today/stream") as response:
+        events = live(response, contract.TODAY_EVENTS)
+        for _ in cards(client):
+            next(events)
+        decide(client, "prop_landlord_email", "approve")
+        seen = [next(events), next(events)]
+    assert [(name, data["id"], data["status"]) for name, data in seen] == [
+        ("proposal", "prop_landlord_email", "approved"),
+        ("proposal", "prop_landlord_email", "done"),
+    ]
+    assert seen[1][1]["result"] == "Email sent"
+
+
+def test_a_paused_track_says_where_it_stopped(client):
+    playing = cards(client)["card_now_playing"]["view"]
+    paused = ok(press(client, "card_now_playing", "act_play_pause"), contract.CARD)["view"]
+    assert paused["playing"] is False and paused["position_s"] >= playing["position_s"]
+    assert paused["position_at"] >= playing["position_at"]
 
 
 def test_live_cards_take_thumbs_too(client):

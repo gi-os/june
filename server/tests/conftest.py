@@ -22,7 +22,8 @@ def settings(tmp_path) -> Settings:
 @pytest.fixture
 def anon(settings):
     """A client that has not paired."""
-    with TestClient(create_app(settings)) as client:
+    # The client says it is on this machine, as the simulator on a Mac would be.
+    with TestClient(create_app(settings), client=("127.0.0.1", 50000)) as client:
         yield client
 
 

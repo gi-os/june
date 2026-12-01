@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator
 
-from . import sample_life
+from . import clock, sample_life
 from .errors import ApiError, not_found
 from .models import Action, Card, Proposal, dump
 
@@ -98,6 +98,10 @@ class TodayCards:
             raise ApiError(422, "invalid_request", f"A `{action.kind}` action is not done by the server")
         changed = card.model_copy(deep=True)
         if action_id == "act_play_pause":
+            # The bar stood somewhere when the button was pressed: say where, and when.
+            moved = (clock.now() - changed.view.position_at).total_seconds() if changed.view.playing else 0
+            changed.view.position_s = min(changed.view.length_s, changed.view.position_s + int(moved))
+            changed.view.position_at = clock.now()
             changed.view.playing = not changed.view.playing
             changed.actions[0].label = "Pause" if changed.view.playing else "Play"
         elif action_id == "act_next":
@@ -117,6 +121,8 @@ class TodayCards:
     # --- what a decided proposal does to its card ---
 
     def proposal_changed(self, proposal: Proposal) -> None:
+        # Every proposal's changes go out on the stream, with or without a card.
+        self._tell(("proposal", dump(proposal)))
         card = next((card for card in self.cards.values() if card.proposal_id == proposal.id), None)
         if card is None:
             return

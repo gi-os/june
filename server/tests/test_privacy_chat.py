@@ -30,12 +30,12 @@ def names(events):
 
 def test_privacy_starts_careful(client):
     privacy = ok(client.get("/v1/settings/privacy"), contract.PRIVACY)
-    assert privacy == {"cloud": "ask", "never_send": ["messages", "health", "money", "location"]}
+    assert privacy == {"cloud": "ask", "never_send": ["messages", "health", "money", "location"], "remembered": []}
 
 
 def test_changing_privacy(client):
     changed = ok(client.patch("/v1/settings/privacy", json={"cloud": "allowed"}), contract.PRIVACY)
-    assert changed["cloud"] == "allowed" and len(changed["never_send"]) == 4
+    assert changed["cloud"] == "allowed" and len(changed["never_send"]) == 4 and changed["remembered"] == []
     changed = ok(client.patch("/v1/settings/privacy", json={"never_send": ["money", "mail"]}), contract.PRIVACY)
     assert (changed["cloud"], sorted(changed["never_send"])) == ("allowed", ["mail", "money"])
     assert client.get("/v1/settings/privacy").json() == changed
@@ -89,13 +89,39 @@ def test_no_answer_in_time_means_no(settings):
         fails(client.post(f"/v1/consents/{events[0][1]['id']}", json={"allow": True}), 404, "not_found")
 
 
-def test_remember_stops_the_asking(client):
-    chat(client, answer={"allow": True, "remember": True}, text=WEB, agent="auto")
+def test_remember_stops_the_asking_until_you_take_it_back(client):
+    asked = chat(client, answer={"allow": True, "remember": True}, text=WEB, agent="auto")[0][1]
     events = chat(client, text=WEB, agent="auto")
     assert "consent" not in names(events) and events[-1][1]["where"] == "cloud"
-    # Until the rule changes.
+
+    # It is listed, so it can be found and taken back.
+    remembered = ok(client.get("/v1/settings/privacy"), contract.PRIVACY)["remembered"]
+    assert [(entry["id"], entry["agent"], entry["shares"]) for entry in remembered] == [(asked["id"], "claude", ["Your message"])]
+    # PATCH cannot write the list.
+    patched = client.patch("/v1/settings/privacy", json={"remembered": []}).json()
+    assert patched["remembered"] == remembered
+
+    assert client.delete(f"/v1/consents/{asked['id']}").status_code == 204
+    assert client.get("/v1/settings/privacy").json()["remembered"] == []
+    assert names(chat(client, answer={"allow": False}, text=WEB, agent="auto"))[0] == "consent"
+    fails(client.delete(f"/v1/consents/{asked['id']}"), 404, "not_found")
+
+
+def test_a_remembered_yes_ends_when_the_rule_changes_and_never_beats_never_send(client):
+    chat(client, answer={"allow": True, "remember": True}, text=WEB, agent="auto")
+    # What you marked never-send stays home even with a remembered yes.
+    assert chat(client, text="Search the web for why my bank balance dropped", agent="auto")[-1][1]["where"] == "local"
     client.patch("/v1/settings/privacy", json={"cloud": "never"})
+    assert client.get("/v1/settings/privacy").json()["remembered"] == []
     assert chat(client, text=WEB, agent="auto")[-1][1]["where"] == "local"
+    client.patch("/v1/settings/privacy", json={"cloud": "ask"})
+    assert names(chat(client, answer={"allow": False}, text=WEB, agent="auto"))[0] == "consent"
+
+
+def test_saying_yes_without_remember_is_not_listed(client):
+    chat(client, answer={"allow": True}, text=WEB, agent="auto")
+    chat(client, answer={"allow": False, "remember": True}, text=WEB, agent="auto")  # a remembered no is not a thing
+    assert client.get("/v1/settings/privacy").json()["remembered"] == []
 
 
 def test_allowed_and_never(client):
@@ -148,7 +174,8 @@ def test_june_can_propose_something_in_chat(client):
     assert events[-1][1]["proposals"] == proposals
     # It is a real proposal: it can be found and answered like any other.
     assert ok(client.get(f"/v1/proposals/{proposals[0]['id']}"), contract.PROPOSAL) == proposals[0]
-    assert client.post(f"/v1/proposals/{proposals[0]['id']}", json={"decision": "deny"}).json()["status"] == "denied"
+    answer = {"decision": "deny", "revision": proposals[0]["revision"]}
+    assert client.post(f"/v1/proposals/{proposals[0]['id']}", json=answer).json()["status"] == "denied"
 
     booking = chat(client, text="Can you book a table for tonight?")[-1][1]["proposals"]
     assert booking[0]["kind"] == "booking" and booking[0]["id"] != proposals[0]["id"]

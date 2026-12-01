@@ -3,6 +3,15 @@
 A proposal is anything that spends money, sends something as you, books
 something, or cannot be undone. The server never does it before you approve.
 
+What keeps an approval honest:
+
+- a proposal is decided once, and an approval runs once;
+- details are changed with a separate edit, which leaves the proposal waiting
+  and gives it a new ``revision`` (and, where it matters, a new cost);
+- your decision names the revision you were looking at. If the proposal has
+  changed since, the decision is refused, so the cost you confirmed is the
+  cost that is charged.
+
 In this skeleton "doing it" is pretend: after an approval the proposal waits a
 moment and then says it is done. Nothing is ordered, booked, sent or paid.
 """
@@ -10,13 +19,20 @@ moment and then says it is done. Nothing is ordered, booked, sent or paid.
 from __future__ import annotations
 
 import asyncio
+import datetime as dt
 from collections.abc import Callable
+from decimal import Decimal, InvalidOperation
 
 from . import clock
 from .errors import ApiError, not_found
-from .models import Draft, DraftPatch, Proposal, ProposalDetail, ProposalEdit
+from .models import Draft, DraftPatch, Money, Proposal, ProposalDetail, ProposalEdit
 
 DECIDED_AS = {"approve": ("approved", "done", "failed"), "deny": ("denied",)}
+MOST_OF_ONE_THING = 20
+
+
+def invalid(message: str) -> ApiError:
+    return ApiError(422, "invalid_request", message)
 
 
 class Proposals:
@@ -25,11 +41,16 @@ class Proposals:
         self._on_change = on_change
         self._items: dict[str, Proposal] = {}
         self._outcomes: dict[str, str] = {}
+        self._each: dict[str, Decimal] = {}  # the price of one, where a quantity can change
+        self._approved: list[tuple[dt.date, Decimal]] = []
         self._jobs: set[asyncio.Task] = set()
 
     def add(self, proposal: Proposal, outcome: str = "Done") -> Proposal:
         self._items[proposal.id] = proposal
         self._outcomes[proposal.id] = outcome
+        quantity = next((detail for detail in proposal.details if detail.id == "quantity"), None)
+        if proposal.cost and quantity and quantity.value.isdigit() and int(quantity.value) > 0:
+            self._each[proposal.id] = Decimal(proposal.cost.amount) / int(quantity.value)
         return proposal
 
     def _changed(self, proposal: Proposal) -> None:
@@ -56,28 +77,67 @@ class Proposals:
             proposal.status = "expired"
             self._changed(proposal)
 
-    def decide(self, proposal_id: str, decision: str, edits: list[ProposalEdit] | None) -> Proposal:
+    def spent_today(self) -> Decimal:
+        """What today's approvals add up to."""
+        today = clock.today()
+        return sum((amount for day, amount in self._approved if day == today), Decimal(0))
+
+    # --- changing a detail before you decide ---
+
+    def edit(self, proposal_id: str, edits: list[ProposalEdit]) -> Proposal:
+        """Change details. The proposal stays waiting, with a new revision."""
+        proposal = self.get(proposal_id)
+        if proposal.status != "waiting":
+            raise ApiError(409, "conflict", f"This proposal is already {proposal.status}")
+        details = {detail.id: detail for detail in proposal.details}
+        # Check every edit before making any, so a bad one changes nothing.
+        for edit in edits:
+            detail = details.get(edit.detail_id)
+            if detail is None:
+                raise invalid(f"edits: this proposal has no detail {edit.detail_id}")
+            if not detail.editable:
+                raise invalid(f"edits: {detail.label} cannot be changed")
+            if not edit.value.strip():
+                raise invalid(f"edits: {detail.label} cannot be empty")
+            if edit.detail_id == "quantity" and proposal_id in self._each:
+                if not edit.value.isdigit() or not 0 < int(edit.value) <= MOST_OF_ONE_THING:
+                    raise invalid(f"edits: Quantity is a whole number from 1 to {MOST_OF_ONE_THING}")
+        before = [(detail.id, detail.value) for detail in proposal.details]
+        for edit in edits:
+            details[edit.detail_id].value = edit.value.strip()
+        if [(detail.id, detail.value) for detail in proposal.details] != before:
+            if proposal_id in self._each:
+                total = self._each[proposal_id] * int(details["quantity"].value)
+                proposal.cost = Money(amount=f"{total:.2f}", currency=proposal.cost.currency)
+            proposal.revision += 1
+            self._changed(proposal)
+        return proposal
+
+    # --- deciding ---
+
+    def decide(self, proposal_id: str, decision: str, revision: int) -> Proposal:
         """Record your answer. It is taken once; an approval then runs once.
 
-        The answer comes back at once, with status ``approved``; ``done`` (or
-        ``failed``) follows when the thing has been done.
+        The answer comes back at once, with status ``approved`` or ``denied``.
+        ``done`` (or ``failed``) follows when the thing has been done.
         """
         proposal = self.get(proposal_id)
         if proposal.status != "waiting":
-            if proposal.status in DECIDED_AS[decision] and not edits:
+            if proposal.status in DECIDED_AS[decision]:
                 return proposal  # the same answer again changes nothing and runs nothing
             raise ApiError(409, "conflict", f"This proposal is already {proposal.status}")
-        details = {detail.label: detail for detail in proposal.details}
-        for edit in edits or []:
-            if edit.label not in details:
-                raise ApiError(422, "invalid_request", f"edits: this proposal has no detail called {edit.label}")
-        for edit in edits or []:
-            details[edit.label].value = edit.value
+        if revision != proposal.revision:
+            raise ApiError(409, "conflict", "This proposal has changed since you saw it. Look at it again.")
         if decision == "deny":
             proposal.status = "denied"
             self._changed(proposal)
             return proposal
         proposal.status = "approved"
+        if proposal.cost:
+            try:
+                self._approved.append((clock.today(), Decimal(proposal.cost.amount)))
+            except InvalidOperation:  # pragma: no cover - costs are written by the server
+                pass
         self._changed(proposal)
         job = asyncio.create_task(self._do(proposal))
         self._jobs.add(job)
@@ -134,16 +194,17 @@ class Drafts:
         """Sending as you always needs approval, so this only proposes it."""
         draft = self.get(draft_id)
         if not draft.text.strip():
-            raise ApiError(422, "invalid_request", "The draft is empty")
+            raise invalid("The draft is empty")
         waiting = self._sending.get(draft_id)
         if waiting and self._proposals.get(waiting).status == "waiting":
             return self._proposals.get(waiting)
         self._count += 1
         to = ", ".join(draft.to or [])
         kind = draft.kind if draft.kind in ("email", "message") else "other"
-        details = [ProposalDetail(label="To", value=to)] if to else []
+        # To change who it goes to or what it says, edit the draft, not the proposal.
+        details = [ProposalDetail(id="to", label="To", value=to, editable=False)] if to else []
         if draft.subject:
-            details.append(ProposalDetail(label="Subject", value=draft.subject))
+            details.append(ProposalDetail(id="subject", label="Subject", value=draft.subject, editable=False))
         proposal = self._proposals.add(
             Proposal(
                 id=f"prop_send_{self._count:04d}",
@@ -151,6 +212,7 @@ class Drafts:
                 title=f"Send your {draft.kind} to {to}" if to else f"Send your {draft.kind}",
                 summary=draft.text if len(draft.text) <= 120 else draft.text[:117] + "...",
                 details=details,
+                revision=1,
                 can_undo=False,
                 status="waiting",
             ),
