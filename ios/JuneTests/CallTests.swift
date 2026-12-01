@@ -168,13 +168,13 @@ struct TurnTakerLateFinishTests {
         #expect(isNew && next == "never mind")
     }
 
-    @Test func aRewordedRecognitionIsNotSentAgain() {
+    @Test func aCorrectionAfterAnEarlySendGoesThrough() {
         var turns = TurnTaker()
-        turns.heard("what's on my", final: false, at: 0)
+        turns.heard("turn on the lights", final: false, at: 0)
         _ = turns.tick(at: 2.6)
-        let reworded = turns.heard("what is on my", final: false, at: 3)
-        let after = turns.tick(at: 6)
-        #expect(!reworded && after == nil)
+        let isNew = turns.heard("turn off the lights", final: true, at: 3)
+        let next = turns.tick(at: 3.7)
+        #expect(isNew && next == "turn off the lights")
     }
 
     @Test func aSentenceSentEarlyTwiceIsMatchedWhole() {

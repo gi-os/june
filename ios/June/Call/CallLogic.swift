@@ -33,12 +33,9 @@ struct TurnTaker: Equatable {
                 text = words.dropFirst(early.count).joined(separator: " ")   // only what's new
             } else if early.starts(with: said) {
                 text = ""   // still the same words, finished or not
-            } else if Self.overlap(early, said) >= 0.5 {
-                // The recognizer reworded what it already heard ("what's on my" → "what is on my"):
-                // everything up to the last word already sent stands for it; what follows is new.
-                let cut = early.last.flatMap { said.lastIndex(of: $0) }.map { $0 + 1 } ?? min(early.count, words.count)
-                text = words.dropFirst(cut).joined(separator: " ")
             }
+            // Anything else counts as new speech. A reworded sentence may then be sent twice, but a
+            // correction ("turn off the lights" after "turn on the lights") is never thrown away.
             if final { usedEarly = [] }
             guard !text.isEmpty else {
                 if final { volatile = "" }
@@ -55,13 +52,6 @@ struct TurnTaker: Equatable {
         }
         lastHeard = now
         return true
-    }
-
-    /// How many of the words already sent are in a new recognition, as a share of them.
-    private static func overlap(_ early: [String], _ said: [String]) -> Double {
-        guard !early.isEmpty else { return 0 }
-        let heard = Set(said)
-        return Double(early.filter { heard.contains($0) }.count) / Double(early.count)
     }
 
     /// A word without case or punctuation, to compare recognitions of the same speech.
