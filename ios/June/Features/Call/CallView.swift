@@ -181,6 +181,7 @@ struct CallView: View {
         case .failed(let why): return why
         case .live:
             if live.muted { return "MUTED" }
+            if let notice = live.notice { return notice }
             switch live.callState {
             case .listening: return "LISTENING"
             case .thinking: return "THINKING"

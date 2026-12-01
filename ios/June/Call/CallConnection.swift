@@ -1,31 +1,30 @@
 import Foundation
 
 // The call socket from docs/api.md ("Call"). Foundation only, so it can be
-// tested from a Mac command-line harness without audio.
+// tested without audio.
 
 enum CallState: String, LenientEnum, Sendable {
     case listening, thinking, speaking
     static var fallback: CallState { .listening }
 }
 
-/// Messages from the server.
+/// Messages from the server (contract 0.4: text only).
 enum CallDown: Sendable, Equatable {
     case state(CallState)
-    case caption(who: Who, text: String, final: Bool)
+    /// June's answer in pieces, as it is written.
+    case words(turn: String, text: String)
+    /// The final text June said. `interrupted` when an `interrupt` stopped it.
+    case said(turn: String, text: String, interrupted: Bool)
     case card(Card)
-    case audio(Data)
-
-    enum Who: String, LenientEnum, Sendable {
-        case you, june
-        static var fallback: Who { .june }
-    }
+    case error(code: String, message: String)
 }
 
 /// Messages to the server.
 enum CallUp: Sendable, Equatable {
-    /// 16 kHz mono PCM16, little-endian.
-    case audio(Data)
-    case mute(Bool)
+    /// Something you said, once the phone has finished recognizing it.
+    case say(id: String, text: String)
+    /// You started talking while June was answering.
+    case interrupt
     /// An image already uploaded with `POST /uploads`.
     case image(id: String)
 }
@@ -39,31 +38,40 @@ enum CallCodec {
         switch head.type {
         case "state":
             return (try? decoder.decode(StateMessage.self, from: data)).map { .state($0.state) }
-        case "caption":
-            return (try? decoder.decode(CaptionMessage.self, from: data)).map { .caption(who: $0.who, text: $0.text, final: $0.final) }
+        case "words":
+            return (try? decoder.decode(WordsMessage.self, from: data)).map { .words(turn: $0.turn, text: $0.text) }
+        case "said":
+            return (try? decoder.decode(SaidMessage.self, from: data)).map {
+                .said(turn: $0.turn, text: $0.text, interrupted: $0.interrupted ?? false)
+            }
         case "card":
             return (try? decoder.decode(CardMessage.self, from: data)).map { .card($0.card) }
+        case "error":
+            return (try? decoder.decode(ErrorMessage.self, from: data)).map {
+                .error(code: $0.code ?? "error", message: $0.message ?? "")
+            }
         default:
             return nil
         }
     }
 
     static func encode(_ up: CallUp) -> URLSessionWebSocketTask.Message {
+        let object: [String: Any]
         switch up {
-        case .audio(let data):
-            return .data(data)
-        case .mute(let on):
-            return .string(#"{"type":"mute","on":\#(on)}"#)
-        case .image(let id):
-            let body = (try? JSONSerialization.data(withJSONObject: ["type": "image", "id": id])) ?? Data()
-            return .string(String(decoding: body, as: UTF8.self))
+        case .say(let id, let text): object = ["type": "say", "id": id, "text": text]
+        case .interrupt: object = ["type": "interrupt"]
+        case .image(let id): object = ["type": "image", "id": id]
         }
+        let body = (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])) ?? Data()
+        return .string(String(decoding: body, as: UTF8.self))
     }
 
     private struct Head: Decodable { let type: String }
     private struct StateMessage: Decodable { let state: CallState }
-    private struct CaptionMessage: Decodable { let who: CallDown.Who; let text: String; let final: Bool }
+    private struct WordsMessage: Decodable { let turn: String; let text: String }
+    private struct SaidMessage: Decodable { let turn: String; let text: String; let interrupted: Bool? }
     private struct CardMessage: Decodable { let card: Card }
+    private struct ErrorMessage: Decodable { let code: String?; let message: String? }
 }
 
 enum CallError: Error, LocalizedError, Sendable {
@@ -108,8 +116,8 @@ final class CallConnection: @unchecked Sendable {
                         switch try await task.receive() {
                         case .string(let text):
                             if let message = CallCodec.decode(text) { continuation.yield(message) }
-                        case .data(let data):
-                            continuation.yield(.audio(data))
+                        case .data:
+                            break   // 0.4 has no binary frames
                         @unknown default:
                             break
                         }

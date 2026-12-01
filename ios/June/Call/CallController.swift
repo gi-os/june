@@ -1,7 +1,8 @@
 import Foundation
 import Observation
 
-/// Runs one live call: the socket, the microphone and the speaker, and the state the Call screen shows.
+/// Runs one live call: the socket, on-device listening and speaking, and the state the Call screen shows.
+/// Speech stays on the phone. Only text goes over the socket (contract 0.4).
 @MainActor @Observable
 final class CallController {
     enum Phase: Equatable {
@@ -16,16 +17,27 @@ final class CallController {
     private(set) var card: Card?
     private(set) var muted = false
     private(set) var elapsed = 0
+    /// A problem that doesn't end the call, such as the server having no model.
+    private(set) var notice: String?
 
     @ObservationIgnored private let audio = CallAudio()
+    @ObservationIgnored private let listener = CallListener()
     @ObservationIgnored private var connection: CallConnection?
     @ObservationIgnored private var reader: Task<Void, Never>?
-    @ObservationIgnored private var sender: Task<Void, Never>?
+    @ObservationIgnored private var turnWatcher: Task<Void, Never>?
     @ObservationIgnored private var ticker: Task<Void, Never>?
-    @ObservationIgnored private var outgoing: AsyncStream<Data>.Continuation?
     @ObservationIgnored private var started = false
-    /// Debug builds only: `-JuneFakeMic YES` sends silence instead of recording, and plays nothing.
-    @ObservationIgnored private var fakeMic: Task<Void, Never>?
+
+    @ObservationIgnored private var turns = TurnTaker()
+    @ObservationIgnored private var splitter = SentenceSplitter()
+    @ObservationIgnored private var sayCount = 0
+    /// The turn June is answering, and one we cut off (late `words` for it are dropped).
+    @ObservationIgnored private var currentTurn: String?
+    @ObservationIgnored private var droppedTurn: String?
+    /// After a `say`, the next thing you say starts a fresh caption.
+    @ObservationIgnored private var captionDone = false
+
+    /// Debug builds only: `-JuneFakeMic YES` skips the microphone and recognition, and plays nothing.
     private static var usesFakeMic: Bool {
         #if DEBUG
         UserDefaults.standard.bool(forKey: "JuneFakeMic")
@@ -33,7 +45,6 @@ final class CallController {
         false
         #endif
     }
-    @ObservationIgnored private var youFinal = false
 
     var isActive: Bool { phase == .connecting || phase == .live }
 
@@ -54,40 +65,30 @@ final class CallController {
         }
         self.connection = connection
 
-        let (stream, continuation) = AsyncStream<Data>.makeStream(bufferingPolicy: .bufferingNewest(50))
-        outgoing = continuation
-        if Self.usesFakeMic {
-            fakeMic = Task {
-                let silence = Data(count: 960)   // 30 ms of 16 kHz mono PCM16
-                while !Task.isCancelled {
-                    continuation.yield(silence)
-                    try? await Task.sleep(for: .milliseconds(30))
+        if !Self.usesFakeMic {
+            do {
+                let listener = self.listener
+                try await listener.start { [weak self] event in
+                    Task { @MainActor in self?.handle(event) }
                 }
+                audio.onBuffer = { listener.feed($0) }
+                try audio.start()
+            } catch {
+                audio.onBuffer = nil
+                listener.stop()
+                self.connection = nil
+                connection.close()
+                phase = .failed(error.userMessage)
+                return
             }
-        } else {
-            audio.onChunk = { continuation.yield($0) }
-        }
-        do {
-            if !Self.usesFakeMic { try audio.start() }
-        } catch {
-            audio.onChunk = nil
-            continuation.finish()
-            outgoing = nil
-            connection.close()
-            self.connection = nil
-            phase = .failed(error.userMessage)
-            return
+            // The screen may have closed while the speech model was getting ready.
+            guard phase == .connecting else { teardown(); return }
         }
 
-        sender = Task { [weak self] in
-            for await chunk in stream {
-                if Task.isCancelled { break }
-                do {
-                    try await connection.send(.audio(chunk))
-                    await MainActor.run { self?.markLive() }
-                } catch {
-                    break
-                }
+        turnWatcher = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(100))
+                self?.checkTurn()
             }
         }
         reader = Task { [weak self] in
@@ -101,15 +102,15 @@ final class CallController {
                 self?.finish(error)
             }
         }
+        markLive()
     }
 
+    /// Pauses listening on this phone. Nothing is sent to the server.
     func toggleMute() {
         guard isActive else { return }
         muted.toggle()
         audio.muted = muted
-        guard let connection else { return }
-        let on = muted
-        Task { try? await connection.send(.mute(on)) }
+        if muted { turns.reset() }
     }
 
     func sendImage(id: String) {
@@ -123,6 +124,47 @@ final class CallController {
         teardown()
     }
 
+    // MARK: Listening
+
+    private func handle(_ event: CallListener.Event) {
+        guard isActive, !muted else { return }
+        switch event {
+        case .failed(let why):
+            notice = why
+        case .text(let text, let final):
+            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+            if captionDone { captionDone = false; youCaption = ""; juneCaption = "" }
+            // You started talking over June: stop her now and tell the server.
+            if callState == .speaking || audio.isSpeaking { interrupt() }
+            turns.heard(text, final: final, at: Self.now())
+            youCaption = turns.caption
+        }
+    }
+
+    private func checkTurn() {
+        guard isActive, let text = turns.tick(at: Self.now()) else { return }
+        sayCount += 1
+        let id = "t\(sayCount)"
+        currentTurn = id
+        captionDone = true
+        youCaption = text
+        callState = .thinking
+        notice = nil
+        guard let connection else { return }
+        Task { try? await connection.send(.say(id: id, text: text)) }
+    }
+
+    private func interrupt() {
+        droppedTurn = currentTurn
+        callState = .listening
+        splitter.reset()
+        audio.stopSpeaking()
+        guard let connection else { return }
+        Task { try? await connection.send(.interrupt) }
+    }
+
+    private static func now() -> TimeInterval { ProcessInfo.processInfo.systemUptime }
+
     // MARK: Messages
 
     private func apply(_ message: CallDown) {
@@ -130,20 +172,36 @@ final class CallController {
         switch message {
         case .state(let state):
             callState = state
-        case .caption(let who, let text, let final):
-            switch who {
-            case .you:
-                // A new turn starts after a final line.
-                if youFinal { youCaption = ""; juneCaption = "" }
-                youCaption = text; youFinal = final
-            case .june:
-                juneCaption = text
+            if state != .listening { notice = nil }
+        case .words(let turn, let text):
+            guard turn != droppedTurn else { return }
+            if turn != currentTurn {
+                currentTurn = turn
+                splitter.reset()
+                juneCaption = ""
             }
+            juneCaption += text
+            speak(splitter.add(text))
+        case .said(let turn, let text, let interrupted):
+            if interrupted {
+                splitter.reset()
+                audio.stopSpeaking()
+                droppedTurn = turn
+            } else if turn != droppedTurn {
+                // Speak whatever is still buffered; the sentences already spoken are not repeated.
+                speak(splitter.flush())
+            }
+            juneCaption = text
         case .card(let card):
             self.card = card
-        case .audio(let data):
-            if !Self.usesFakeMic { audio.play(data) }
+        case .error(_, let message):
+            notice = message.isEmpty ? "Something went wrong." : message
         }
+    }
+
+    private func speak(_ sentences: [String]) {
+        guard !Self.usesFakeMic else { return }
+        for sentence in sentences { audio.speak(sentence) }
     }
 
     private func markLive() {
@@ -170,17 +228,15 @@ final class CallController {
     }
 
     private func teardown() {
-        audio.onChunk = nil
+        audio.onBuffer = nil
         audio.stop()
-        outgoing?.finish()
-        outgoing = nil
+        listener.stop()
         connection?.close()
         connection = nil
         reader?.cancel(); reader = nil
-        sender?.cancel(); sender = nil
+        turnWatcher?.cancel(); turnWatcher = nil
         ticker?.cancel(); ticker = nil
-        fakeMic?.cancel(); fakeMic = nil
     }
 
-    deinit { audio.onChunk = nil; audio.stop() }
+    deinit { audio.onBuffer = nil; audio.stop(); listener.stop() }
 }
