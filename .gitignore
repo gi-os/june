@@ -23,3 +23,6 @@ xcuserdata/
 
 # OS
 .DS_Store
+
+# Personal agent rules (Devin)
+AGENTS.local.md
