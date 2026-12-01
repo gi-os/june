@@ -1,10 +1,10 @@
 # June API contract
 
-**Version 0.3.1** · the only shared surface between `ios/` and `server/`. Change it only in its own pull request labeled `contract`, and bump the version. Changes are listed at the end.
+**Version 0.3.2** · the only shared surface between `ios/` and `server/`. Change it only in its own pull request labeled `contract`, and bump the version. Changes are listed at the end.
 
 ## Basics
 
-- Base URL: `http://<home-server>:8787/v1`, reached over Tailscale.
+- Base URL: `http://<home-server>:8787/v1`, reached over Tailscale. Behind `tailscale serve` it is `https://<home-server>.<tailnet>.ts.net/v1`, with a path in front if June is served under one.
 - Auth: `Authorization: Bearer <device token>` on every route except `POST /pair`. The app gets the token once, when you pair the phone, and keeps it in the Keychain.
 - JSON, `snake_case` keys, ids are strings. Id prefixes: `src_` source refs, `img_` images, `pg_` wiki pages, `act_` actions, `prop_` proposals, `drf_` drafts, `mtg_` meetings, `acct_` accounts, `txn_` transactions, `cns_` consents, `prf_` profile items.
 - Times are ISO 8601 with a numeric offset and no fractional seconds: `2026-11-30T07:45:00-05:00`. Readers accept fractional seconds too. Dates (a day, no time) are `YYYY-MM-DD`. Every field below named `at`, `when`, `eta`, `*_at` or `starts_at`/`ends_at` is a time; `date` is a date.
@@ -45,6 +45,16 @@ What an action's `target` means, by `kind`:
 | GET | `/status` | | `{ "version", "machines": [ { "role": "gpu|server|mac", "online": true, "detail": "…" } ], "models": [ { "id", "where": "local|cloud", "ready": true } ] }` |
 
 `version` is the server's own version, not this contract's. After 5 wrong pairing codes the server stops accepting that code and shows a new one; with a fixed code set for development, it stops accepting pairing until it restarts.
+
+### Pairing link (new in 0.3.2)
+
+One link carries the server's address and the pairing code, so you open it on the phone instead of typing both.
+
+- **App link:** `june://pair?server=<base>&code=<code>`. `<base>` is the address the app should use, without `/v1`, percent-encoded: `https://june.your-tailnet.ts.net`, or with the path June is served under, such as `https://home.your-tailnet.ts.net/june`.
+- **Web link:** `<base>/pair#code=<code>`. The server answers `GET <base>/pair` (no `/v1`, no auth) with a small page that opens the app link, built from the page's own address. The code is after `#`, so it never reaches the server or its logs. The page also shows the code, for typing it in by hand.
+- The server prints the web link when it knows its https address (for example behind `tailscale serve`), and the app link otherwise, and prints it again whenever the code changes. It may also print it as a QR code for the iPhone's camera.
+- The app always asks before it pairs from a link, and names the server, since a link can come from anywhere. It turns down a plain `http` address outside Tailscale and the home network, the same as in Settings. Pasting either link into Settings' server field fills in the address and the code.
+- Nothing changes in the API: pairing is still `POST /pair`, with the same code rules.
 
 ## Images
 
@@ -373,6 +383,10 @@ Transaction { "id", "name", "amount": Money, "date", "account_id", "category"? }
 - Down: binary audio frames; JSON `{"type":"state","state":"listening|thinking|speaking"}`, `{"type":"caption","who":"you|june","text","final":false}`, `{"type":"card","card":Card}`.
 
 ## Changes
+
+### 0.3.2
+
+- **New:** the pairing link, a `june://pair` app link and a `<base>/pair` web page that hand the phone the server's address and the pairing code in one step. The API itself doesn't change.
 
 ### 0.3.1
 
