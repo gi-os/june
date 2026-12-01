@@ -5,6 +5,9 @@
 host = "0.0.0.0"
 port = 8787
 data_dir = "data"          # wiki, archive, indexes
+# The https address the phone uses, without /v1, e.g. from `tailscale serve`.
+# Set it and the server prints a pairing link to open on the phone.
+# public_url = "https://<home-server>.<tailnet>.ts.net"
 
 [machines.gpu]
 # OpenAI-compatible endpoint of the model server on the GPU box (LM Studio or Ollama)

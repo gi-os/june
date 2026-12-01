@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-from . import CONTRACT_VERSION, __version__, errors, routes
+from . import CONTRACT_VERSION, __version__, errors, pair_page, routes
 from .config import Settings, load_settings
 from .devices import Devices
 from .probe import Probes
@@ -41,6 +41,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"ok": True}
 
     errors.install(app)
+    app.include_router(pair_page.router)
     app.include_router(routes.open_router)
     app.include_router(routes.router)
     app.include_router(routes.socket_router)

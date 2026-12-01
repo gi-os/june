@@ -16,6 +16,7 @@ from . import CONTRACT_VERSION, __version__
 from .app import create_app
 from .config import load_settings
 from .devices import DevicesFileError
+from .pair_page import pairing_link
 from .probe import Probes
 from .voice import find_soul
 
@@ -76,6 +77,13 @@ def check(argv: list[str]) -> None:
     soul = find_soul(settings.server.soul_file)
     found = soul is not None and soul.is_file()
     line("SOUL.md", found, str(soul) if found else "not found: June has no personality to give the models")
+
+    public = settings.server.public_url
+    if not public:
+        line("Public URL", None, "not set, so no pairing link ([server] public_url)")
+    else:
+        https = public.startswith("https://")
+        line("Public URL", https, public if https else f"{public} is not https, and the app only takes https outside the home network")
 
     probes = Probes(settings)
     if not settings.gpu.base_url:
@@ -139,6 +147,19 @@ def main(argv: list[str] | None = None) -> None:
     print(f"Config: {settings.source or 'none found, using built-in defaults'}")
     print(f"API: http://{host}:{port}/v1    Docs: http://{host}:{port}/docs")
     print(f"Pairing code: {app.state.devices.code}")
+
+    def link(code: str) -> str | None:
+        return pairing_link(code, settings.server.public_url, host, port)
+
+    if first := link(app.state.devices.code):
+        print(f"Pairing link: {first}")
+        print("      Open it on the iPhone to pair June. It works once; a new one is printed after.")
+        if first.startswith("http://"):
+            print("Note: the app only takes plain http over Tailscale or the home network.")
+        pairing_log = logging.getLogger("june.pairing")
+        app.state.devices.on_new_code = lambda code: pairing_log.info("New pairing link: %s", link(code))
+    else:
+        print("Pairing link: none. Set [server] public_url to the address the phone uses to get one.")
     if host not in LOOPBACK:
         print("Note: other machines can reach this server, over plain http. Device tokens are")
         print("      only safe on Tailscale or a home network you trust.")

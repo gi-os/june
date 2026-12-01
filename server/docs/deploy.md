@@ -63,11 +63,35 @@ ok  Main model   gpt-oss-120b is there
 
 ## 4. Pair the phone
 
-In the app's Settings, enter the home server's Tailscale name with port 8787, then the pairing code from the log. The code works once; the log shows a new one afterwards.
+The easy way is a pairing link: the server prints one next to the code, and opening it on the iPhone pairs June after you tap Pair. For that the server needs an https address the phone can open, which `tailscale serve` gives it with a real certificate.
+
+On the home server:
+
+```bash
+tailscale serve --bg 8787
+```
+
+```bash
+tailscale serve status
+```
+
+The status shows the address, `https://<home-server>.<tailnet>.ts.net`. The first time, Tailscale may ask you to turn on HTTPS certificates for the tailnet. Put that address in `config/june.local.toml`:
+
+```toml
+[server]
+public_url = "https://<home-server>.<tailnet>.ts.net"
+```
+
+Restart June. The log now shows a line like `Pairing link: https://<home-server>.<tailnet>.ts.net/pair#code=123456`. Send it to the phone (AirDrop, Notes, a message to yourself) and open it there, or open June, go to Settings and paste it into the server field. The link works once; after each pairing the log prints a new one. The code is after `#`, so the browser never sends it to the server.
+
+Without `public_url` the server prints a `june://pair` link when it listens on a specific address, and nothing when it listens on `0.0.0.0`. You can always pair by hand: in Settings, enter the server's address (the https one, or the Tailscale name with port 8787), then the code from the log.
+
+`tailscale serve` here serves June at the root of the address. Serving it under a path (`--set-path`) is not tested yet: Tailscale's documentation doesn't say whether the path reaches June. `tailscale serve reset` turns it all off.
 
 ## Good to know
 
 - **It is plain http.** That is fine over Tailscale, which encrypts. Don't open port 8787 to the internet. To make the server listen on Tailscale only, put the home server's Tailscale address in front of the port in `compose.yaml`.
+- **Behind `tailscale serve`, requests come from the machine itself.** Only devices on your tailnet can reach that address, so the cost check below lets them through, as it would over Tailscale directly. That only works with `network_mode: host`: with a published port the container sees Docker's gateway instead.
 - **Approving a cost needs the server to see who is asking.** The server only approves a proposal that costs money when the request came over Tailscale, over https, or from the machine itself. A container with a published port sees every request as coming from its own gateway, so it refuses them all. To approve costs, run the container on the host's network: in `compose.yaml`, replace the `ports:` lines with `network_mode: host`. Nothing real is charged yet, so this only matters for trying the samples.
 - **June's personality is a file.** The server reads `SOUL.md` and gives it to the models. The compose example mounts it from the repository into the container; `june-server check` says whether it was found.
 - **`data/` must be writable by the container.** It runs as user id 1000. If the folder belongs to another user, as it often does on a home server, set `user:` in `compose.yaml` to that folder's owner. `june-server check` tells you when the folder cannot be written.
