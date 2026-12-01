@@ -14,9 +14,11 @@ from __future__ import annotations
 
 import datetime as dt
 import hashlib
+import json
 import math
 
 from . import clock
+from .voice import check
 from .models import (
     Action,
     Board,
@@ -80,6 +82,7 @@ def _source(kind: str, source: str, item: dict, moment: dt.datetime | None) -> S
 class Life:
     def __init__(self, state) -> None:
         self.state = state
+        self._writing: set[dt.date] = set()  # days whose line the model is writing now
 
     # --- what June has ---
 
@@ -293,9 +296,20 @@ class Life:
                 entries.append(
                     DayEntry(time=_hhmm(moment), text=f"Done: {(item.get('title') or '').strip()}", source=_source("task", "reminders", item, moment), ink="clay")
                 )
-        photos = [m for m, _ in self._dated("photos") if m.date() == day]
-        if photos:
-            entries.append(DayEntry(time=_hhmm(photos[0]), text=f"Took {len(photos)} photo{'s' if len(photos) != 1 else ''}", ink="lilac"))
+        by_place: dict[str, list[dt.datetime]] = {}
+        for moment, item in self._dated("photos"):
+            if moment.date() == day:
+                by_place.setdefault((item.get("place") or "").strip(), []).append(moment)
+        for place, moments in sorted(by_place.items(), key=lambda pair: pair[1][0]):
+            n = len(moments)
+            where = f" at {place}" if place else ""
+            entries.append(DayEntry(time=_hhmm(moments[0]), text=f"Took {n} photo{'s' if n != 1 else ''}{where}", ink="lilac"))
+        seen_places = set()
+        for moment, item in self._dated("location"):
+            place = (item.get("place") or "").strip()
+            if moment.date() == day and place and place not in seen_places:
+                seen_places.add(place)
+                entries.append(DayEntry(time=_hhmm(moment), text=f"At {place}", ink="ochre"))
         chats = [m for m in self.state.messages if m.role == "you" and m.created_at.astimezone(clock.now().tzinfo).date() == day]
         if chats:
             first = chats[0].created_at.astimezone(clock.now().tzinfo)
@@ -319,6 +333,7 @@ class Life:
         if entries or upcoming:
             busy = len([e for e in entries if e.ink == "sage"]) + len(upcoming)
             note = "A quiet one." if busy <= 1 else "A full day." if busy >= 5 else "A few things on."
+            note = self.written_note(day, entries) or note
         else:
             note = "Nothing here yet."
         return DayPage(
@@ -381,3 +396,66 @@ class Life:
                 Board(id=f"bd_{kind}", title=title, pebble=pebbles[kind], count=len(mine), items=items, links=[], notes=[])
             )
         return boards
+
+
+    # --- June's line for a day ---
+
+    def _note_path(self, day: dt.date):
+        return self.state.settings.server.data_dir / "days" / f"{day.isoformat()}.json"
+
+    @staticmethod
+    def _entries_key(entries: list[DayEntry]) -> str:
+        return _id(*(f"{e.time} {e.text}" for e in entries))
+
+    def written_note(self, day: dt.date, entries: list[DayEntry]) -> str | None:
+        """June's own line for the day, if it has written one for these entries."""
+        try:
+            saved = json.loads(self._note_path(day).read_text())
+        except (OSError, ValueError):
+            return None
+        return saved.get("note") if saved.get("entries") == self._entries_key(entries) else None
+
+    def needs_note(self, day: dt.date) -> bool:
+        page_entries = self._entries(day)
+        return (
+            day not in self._writing
+            and bool(page_entries)
+            and self.state.brain is not None
+            and self.written_note(day, page_entries) is None
+        )
+
+    async def write_note(self, day: dt.date) -> str | None:
+        """Ask the model for the day's line, check it, and keep it. None if it couldn't be had."""
+        entries = self._entries(day)
+        if not entries or self.state.brain is None or day in self._writing:
+            return None
+        self._writing.add(day)
+        try:
+            return await self._write_note(day, entries)
+        finally:
+            self._writing.discard(day)
+
+    async def _write_note(self, day: dt.date, entries: list[DayEntry]) -> str | None:
+        listing = "\n".join(f"- {e.time} {e.text}" for e in entries)
+        prompt = [
+            {"role": "system", "content": self.state.voice.system_prompt()},
+            {
+                "role": "user",
+                "content": (
+                    f"Write your line for the day page of {clock.weekday(day)}, {day:%B} {day.day}. "
+                    "It's written, not texted: normal case, one sentence under 14 words, no list, no emoji, "
+                    "no names of the days or dates. Use only these entries:\n" + listing
+                ),
+            },
+        ]
+        try:
+            answer = await self.state.brain.call(prompt)
+        except Exception:  # the model is optional here: the plain line stays
+            return None
+        note = " ".join((answer.get("content") or "").split()).strip('"')
+        if not note or len(note) > 140 or check(note):
+            return None
+        path = self._note_path(day)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"entries": self._entries_key(entries), "note": note}))
+        return note

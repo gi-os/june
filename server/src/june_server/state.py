@@ -539,6 +539,13 @@ class State:
             if record.get("undone"):
                 self.undone.add(record["id"])
 
+    def later(self, work) -> None:
+        """Run a coroutine in the background, keeping hold of it until it's done."""
+        jobs = self.__dict__.setdefault("_later", set())
+        task = asyncio.get_running_loop().create_task(work)
+        jobs.add(task)
+        task.add_done_callback(jobs.discard)
+
     def keep(self, message: Message) -> None:
         self.messages.append(message)
         self._log_message(message)

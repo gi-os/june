@@ -37,9 +37,9 @@ Phase 0 check passed on 2026-12-01: the iPhone, paired with the home server, sho
 - [x] Day pages from your events, reminders, photos, chats and what June noted
 - [x] Map boards from your own wiki
 - [x] Chat history and card ratings kept across restarts (ratings feed the check)
-- [ ] Photos and visits with place names
-- [ ] The full learning period (2 to 3 years back)
-- [ ] June's own line for each day, written by the model
+- [x] Photos and visits with place names (looked up on the phone, one fact per place and day)
+- [x] The full learning period: calendar and photos read back three years, 90 days per sync
+- [x] June's own line for each day, written by the model in the background
 - [ ] The check: half the cards rated useful over a week
 
 ## Tomorrow (owner, at home)

@@ -43,5 +43,11 @@ def days(
 
 
 @router.get("/days/{date}", response_model=DayPage, **OUT)
-def day(date: dt.date, state: State = Depends(get_state)) -> DayPage:
-    return state.life.day_page(date) if state.real else sample.day_page(date)
+async def day(date: dt.date, state: State = Depends(get_state)) -> DayPage:
+    if not state.real:
+        return sample.day_page(date)
+    page = state.life.day_page(date)
+    # June writes its own line for the day in the background; the next look shows it.
+    if state.life.needs_note(date):
+        state.later(state.life.write_note(date))
+    return page

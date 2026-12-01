@@ -13,8 +13,10 @@ Every fact has its source, and each item remembers the facts it made, so
 sending an item again replaces them and deleting it on the phone removes
 them. Facts and summaries you wrote yourself are never touched.
 
-Photos and visits arrive as coordinates without a place name, so they wait
-until places have names. Workouts wait for their own pages.
+- photos and visits with a place name (the phone looks them up) become one
+  fact per place and day on that place's page: "Took 12 photos", "Visited".
+
+Photos and visits without a name wait for one. Workouts wait for their own pages.
 """
 
 from __future__ import annotations
@@ -27,6 +29,7 @@ import re
 import threading
 from pathlib import Path
 
+from . import clock
 from .memory.pagefile import Source
 from .memory.store import NoSuchFact, NoSuchPage, OwnersWord, WikiError
 from .memory.wiki import WikiMemory
@@ -45,7 +48,23 @@ def _source_id(source: str, item_id: str) -> str:
 
 
 def _day(item: IngestItem) -> dt.date | None:
-    return item.at.date() if item.at else None
+    return item.at.astimezone(clock.now().tzinfo).date() if item.at else None
+
+
+PLACED = ("photos", "location")
+
+
+def _local(raw) -> dt.datetime | None:
+    """An item's time from the JSON it's kept as, in the server's timezone."""
+    if not raw:
+        return None
+    try:
+        moment = dt.datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=dt.timezone.utc)
+    return moment.astimezone(clock.now().tzinfo)
 
 
 class Importer:
@@ -98,22 +117,62 @@ class Importer:
                     self._forget(source, item.id)
                     if not item.deleted:
                         self._bring_in(source, item)
+                if source in PLACED:
+                    self._places(source, kept)
             self._save(self._made_path, self._made)
             if store.head() != before:
                 self.wiki.index.rebuild(store.pages(), store.head())
             return len(store.changed_since(before)) if store.head() != before else 0
 
+    def _places(self, source: str, kept: dict[str, dict]) -> None:
+        """One fact per place and day, for the photos or visits there. Only groups whose count changed are rewritten."""
+        counts: dict[str, tuple[str, dt.date, int]] = {}
+        for item in kept.values():
+            place = (item.get("place") or "").strip()
+            moment = _local(item.get("at"))
+            if not place or moment is None:
+                continue
+            key = f"{source}@{place}@{moment.date()}"
+            _, _, n = counts.get(key, (place, moment.date(), 0))
+            counts[key] = (place, moment.date(), n + 1)
+        known = self._made.setdefault("_counts", {})  # group key -> count it was written with
+        for key in [k for k in known if k.startswith(f"{source}@") and k not in counts]:
+            self._forget_group(key)
+            known.pop(key, None)
+        for key, (place, day, n) in counts.items():
+            if known.get(key) == n:
+                continue
+            self._forget_group(key)
+            page = self._page("place", place[:80])
+            if source == "photos":
+                text, kind, title = f"Took {n} photo{'s' if n != 1 else ''}", "photo", f"Photos at {place}"
+            else:
+                text, kind, title = "Visited", "note", f"Location at {place}"
+            fact = self.wiki.store.add_fact(page.id, text, date=day, source=Source(kind=kind, id=_source_id(source, key), title=title[:80]))
+            self._made[f"group:{key}"] = [[page.id, fact.id]]
+            known[key] = n
+
+    def _forget_group(self, key: str) -> None:
+        for page_id, fact_id in self._made.pop(f"group:{key}", []):
+            try:
+                self.wiki.store.remove_fact(page_id, fact_id)
+            except (NoSuchPage, NoSuchFact, OwnersWord):
+                continue
+
     def forget(self, source: str) -> int:
         """Remove everything a source brought in: its items and the facts they made. Returns how many items."""
         with self._lock:
             kept = self.items(source)
-            if not kept and not any(key.startswith(f"{source}:") for key in self._made):
+            if not kept and not any(key.startswith((f"{source}:", f"group:{source}@")) for key in self._made):
                 return 0
             store = self.wiki.store
             before = store.head()
             with store.batch(f"Forget {source}", sources=[source]):
                 for key in [key for key in self._made if key.startswith(f"{source}:")]:
                     self._forget(source, key.split(":", 1)[1])
+                for key in [k for k in self._made.get("_counts", {}) if k.startswith(f"{source}@")]:
+                    self._forget_group(key)
+                    self._made["_counts"].pop(key, None)
             (self.folder / f"{source}.json").unlink(missing_ok=True)
             self._save(self._made_path, self._made)
             if store.head() != before:
