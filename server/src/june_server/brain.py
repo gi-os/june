@@ -324,17 +324,8 @@ class LocalModel:
         self.model = model
         self.timeout = timeout
 
-    async def stream(self, messages: list[dict], *, max_tokens: int = 1200) -> AsyncIterator[str]:
-        """The reply's text as the model writes it. Reasoning, if the model shows it, is left out."""
-        body = {
-            "model": self.model,
-            "messages": messages,
-            "stream": True,
-            "max_tokens": max_tokens,
-            "temperature": 0.7,
-            # gpt-oss thinks before it answers; for a text, a little is enough.
-            "reasoning_effort": "low",
-        }
+    async def _chunks(self, body: dict) -> AsyncIterator[dict]:
+        """The streamed answer, one choice delta at a time (read in a thread, handed over as it comes)."""
         request = urllib.request.Request(
             self.base_url + "/chat/completions",
             data=json.dumps(body).encode(),
@@ -346,6 +337,7 @@ class LocalModel:
         done = object()
 
         def read() -> None:
+            finished = False  # [DONE] or a finish_reason: anything else is a reply cut short
             try:
                 with urllib.request.urlopen(request, timeout=self.timeout) as response:
                     for raw in response:
@@ -356,14 +348,17 @@ class LocalModel:
                             continue
                         data = line[5:].strip()
                         if data == "[DONE]":
+                            finished = True
                             break
                         try:
                             choice = json.loads(data)["choices"][0]
                         except (ValueError, KeyError, IndexError):
                             continue
-                        piece = (choice.get("delta") or {}).get("content")
-                        if piece:
-                            loop.call_soon_threadsafe(queue.put_nowait, piece)
+                        if choice.get("finish_reason"):
+                            finished = True
+                        loop.call_soon_threadsafe(queue.put_nowait, choice.get("delta") or {})
+                if not finished and not stop.is_set():
+                    loop.call_soon_threadsafe(queue.put_nowait, ModelError("the model stopped in the middle of its answer"))
             except urllib.error.HTTPError as problem:
                 detail = problem.read().decode("utf-8", "replace")[:200]
                 loop.call_soon_threadsafe(queue.put_nowait, ModelError(f"the model server said {problem.code}: {detail}"))
@@ -384,14 +379,11 @@ class LocalModel:
         finally:
             stop.set()
 
-    async def call(
-        self, messages: list[dict], tools: list[dict] | None = None, *, choice: str = "auto", max_tokens: int = 1500
-    ) -> dict:
-        """One turn, not streamed: the model's message, which may ask for tools."""
+    def _body(self, messages: list[dict], tools: list[dict] | None, choice: str, max_tokens: int, stream: bool) -> dict:
         body = {
             "model": self.model,
             "messages": messages,
-            "stream": False,
+            "stream": stream,
             "max_tokens": max_tokens,
             "temperature": 0.7,
             # Medium, not low: at low effort gpt-oss skipped the memory lookup and
@@ -402,6 +394,42 @@ class LocalModel:
         if tools:
             body["tools"] = tools
             body["tool_choice"] = choice
+        return body
+
+    async def stream(self, messages: list[dict], *, max_tokens: int = 1200) -> AsyncIterator[str]:
+        """The reply's text as the model writes it. Reasoning, if the model shows it, is left out."""
+        async for delta in self._chunks(self._body(messages, None, "auto", max_tokens, True)):
+            if delta.get("content"):
+                yield delta["content"]
+
+    async def turn(
+        self, messages: list[dict], tools: list[dict] | None = None, *, choice: str = "auto", max_tokens: int = 1500
+    ) -> AsyncIterator[tuple[str, object]]:
+        """One turn, streamed: ``("text", piece)`` as the model writes, then ``("message", {...})``
+        with the whole text and any tool calls, pieced together from the stream."""
+        text: list[str] = []
+        calls: dict[int, dict] = {}
+        async for delta in self._chunks(self._body(messages, tools, choice, max_tokens, True)):
+            if delta.get("content"):
+                text.append(delta["content"])
+                yield "text", delta["content"]
+            for part in delta.get("tool_calls") or []:
+                call = calls.setdefault(part.get("index", 0), {"id": "", "type": "function", "function": {"name": "", "arguments": ""}})
+                if part.get("id"):
+                    call["id"] = part["id"]
+                function = part.get("function") or {}
+                call["function"]["name"] += function.get("name") or ""
+                call["function"]["arguments"] += function.get("arguments") or ""
+        message = {"role": "assistant", "content": "".join(text)}
+        if calls:
+            message["tool_calls"] = [calls[i] for i in sorted(calls)]
+        yield "message", message
+
+    async def call(
+        self, messages: list[dict], tools: list[dict] | None = None, *, choice: str = "auto", max_tokens: int = 1500
+    ) -> dict:
+        """One turn, not streamed: the model's message, which may ask for tools."""
+        body = self._body(messages, tools, choice, max_tokens, False)
         request = urllib.request.Request(
             self.base_url + "/chat/completions",
             data=json.dumps(body).encode(),

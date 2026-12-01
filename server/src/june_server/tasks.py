@@ -10,12 +10,17 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
-from collections.abc import AsyncIterator
+import json
+from collections.abc import AsyncIterator, Awaitable, Callable
+from pathlib import Path
+
+import logging
 
 from . import clock
 from .errors import ApiError, not_found
 from .models import Message, Task, ToolLine, dump
 
+log = logging.getLogger("june.desk")
 TERMINAL = {"done", "failed"}
 KEEP_ALIVE_SECONDS = 15.0
 POLL_SECONDS = 1.0  # how often a quiet stream checks whether the server is stopping
@@ -29,6 +34,8 @@ class TaskRun:
         self.model = model
         self.events: list[Event] = []
         self.approvals: dict[str, str | None] = {}  # id -> decision, None while waiting
+        self.waiting: dict[str, asyncio.Future] = {}  # a real agent waiting on an approval
+        self.on_change: Callable[[TaskRun], None] | None = None  # saves the run on a real server
         self.tick = asyncio.Event()
 
     def emit(self, name: str, data: dict, when: dt.datetime | None = None) -> None:
@@ -38,8 +45,26 @@ class TaskRun:
             self.task.status = data["status"]
         if name == "approval":
             self.approvals[data["id"]] = None
+        if self.on_change:
+            try:
+                self.on_change(self)
+            except OSError as problem:  # a full disk mustn't leave the task and its followers hanging
+                log.warning("Couldn't save %s: %s", self.task.id, problem)
         tick, self.tick = self.tick, asyncio.Event()
         tick.set()
+
+    async def ask(self, approval: dict) -> str:
+        """Pause for your decision on an approval: needs_you until it comes, then working again."""
+        future = asyncio.get_running_loop().create_future()
+        self.waiting[approval["id"]] = future
+        self.emit("approval", approval)
+        self.emit("status", {"status": "needs_you"})
+        try:
+            decision = await future
+        finally:
+            self.waiting.pop(approval["id"], None)
+        self.emit("status", {"status": "working"})
+        return decision
 
 
 def _approval(run: TaskRun) -> dict:
@@ -76,13 +101,44 @@ FIRST_STEPS = [
 
 
 class TaskStore:
-    def __init__(self, delay: float) -> None:
+    def __init__(self, delay: float, folder: Path | None = None) -> None:
         self._delay = delay
         self._runs: dict[str, TaskRun] = {}
         self._jobs: set[asyncio.Task] = set()
         self._count = 0
         self._to_start: list[TaskRun] = []
         self.closing = False  # set when the server is asked to stop
+        # On a real server tasks are kept in `folder`, one file each, and come back after a restart.
+        self._folder = folder
+        if folder is not None:
+            self._load()
+
+    # --- kept on disk (real server) ---
+
+    def _save(self, run: TaskRun) -> None:
+        if self._folder is None:
+            return
+        self._folder.mkdir(parents=True, exist_ok=True)
+        path = self._folder / f"{run.task.id}.json"
+        scratch = path.with_suffix(".tmp")
+        scratch.write_text(json.dumps({"task": dump(run.task), "model": run.model, "events": run.events}))
+        scratch.replace(path)
+
+    def _load(self) -> None:
+        for path in sorted(self._folder.glob("task_*.json")) if self._folder.is_dir() else []:
+            try:
+                saved = json.loads(path.read_text())
+                run = TaskRun(Task.model_validate(saved["task"]), saved.get("model", ""))
+                run.events = [tuple(event) for event in saved.get("events", [])]
+            except (OSError, ValueError, KeyError):
+                continue
+            self._runs[run.task.id] = run
+            self._count = max(self._count, int(run.task.id.removeprefix("task_")))
+            run.on_change = self._save
+            if run.task.status not in TERMINAL:
+                # Whatever it was doing stopped with the server; say so rather than hang.
+                run.emit("message", _message(run, "this stopped when june restarted. start it again if you still need it", []))
+                run.emit("status", {"status": "failed"})
 
     # --- reading ---
 
@@ -132,6 +188,24 @@ class TaskStore:
         run = TaskRun(task, model)
         self._runs[task.id] = run
         return run
+
+    def create_real(self, title: str, agent_id: str, model: str, work: Callable[[TaskRun], Awaitable[None]]) -> Task:
+        """A new task for a real agent: ``work`` runs it, emitting its events."""
+        run = self._new(title, agent_id, model)
+        run.on_change = self._save
+        run.emit("status", {"status": "working"})
+
+        async def guarded() -> None:
+            try:
+                await work(run)
+            except asyncio.CancelledError:
+                raise
+            except Exception as problem:  # a task never hangs at "working"
+                run.emit("message", _message(run, f"couldn't finish this: {problem}", []))
+                run.emit("status", {"status": "failed"})
+
+        self._spawn(guarded())
+        return run.task
 
     def create(self, title: str, agent_id: str, model: str) -> Task:
         """A new task. The scripted agent starts on it right away."""
@@ -227,4 +301,9 @@ class TaskStore:
         if earlier is not None:
             raise ApiError(409, "conflict", "This approval was already answered")
         run.approvals[approval_id] = decision
+        waiting = run.waiting.get(approval_id)
+        if waiting is not None:
+            if not waiting.done():
+                waiting.set_result(decision)  # a real agent picks it up from here
+            return
         self._spawn(self._finish(run, decision))

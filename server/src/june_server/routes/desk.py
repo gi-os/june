@@ -5,9 +5,8 @@ from collections.abc import AsyncIterator
 from fastapi import APIRouter, Depends, Response
 from fastapi.responses import StreamingResponse
 
-from .. import sample, sse
-from ..config import Settings
-from ..deps import OUT, SSE, get_settings, get_state
+from .. import sse
+from ..deps import OUT, SSE, get_state
 from ..errors import ApiError
 from ..models import Agent, DecisionBody, Task, TaskBody
 from ..state import State
@@ -16,8 +15,8 @@ router = APIRouter(tags=["Desk"])
 
 
 @router.get("/agents", response_model=list[Agent], **OUT)
-def agents(settings: Settings = Depends(get_settings)) -> list[Agent]:
-    return sample.agents(settings)
+def agents(state: State = Depends(get_state)) -> list[Agent]:
+    return state.agents()
 
 
 @router.get("/tasks", response_model=list[Task], **OUT)
@@ -27,12 +26,14 @@ def tasks(state: State = Depends(get_state)) -> list[Task]:
 
 @router.post("/tasks", response_model=Task, **OUT)
 async def create_task(body: TaskBody, state: State = Depends(get_state)) -> Task:
-    agent = next((agent for agent in sample.agents(state.settings) if agent.id == body.agent_id), None)
+    agent = next((agent for agent in state.agents() if agent.id == body.agent_id), None)
     if agent is None:
         raise ApiError(422, "invalid_request", "agent_id: no such agent")
     if not agent.ready:
         raise ApiError(409, "conflict", f"{agent.name} is not ready")
-    state.uploads.refs(body.images, "images")  # the scripted agent ignores them, but they must exist
+    state.uploads.refs(body.images, "images")  # the agents don't look at them yet, but they must exist
+    if state.real:
+        return state.start_task(body.title, agent, body.prompt)
     return state.tasks.create(body.title, agent.id, agent.model)
 
 

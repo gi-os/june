@@ -63,3 +63,10 @@ Phase 0 check passed on 2026-12-01: the iPhone, paired with the home server, sho
 ## Memory test set
 
 Kept outside the repo (it's built from personal data), in `data/evals/`. 30–50 questions with known answers, run after every memory or model change. Track: right answers, invented memories, outdated facts.
+
+## Phase 3 status
+
+- [x] Chat streams as the model writes
+- [x] Desk: real tasks with June's tool loop, approvals that pause the task, kept across restarts
+- [ ] Call mode: speech in and out (needs speech models at home, or speech on the phone)
+- [ ] The check: first word within 0.5 s; interruptions work

@@ -116,6 +116,12 @@ Skills ([`skills.py`](src/june_server/skills.py)) are folders with a `SKILL.md` 
 
 **Its own code**: `read_file`, `write_file` and `list_files` work inside the workspace, `run_command` takes a `folder` in it, and local git (`status`, `diff`, `log`, a new branch, `add`, `commit`) runs without asking, as June (`June <june>`). Cloning, pulling, pushing and opening a pull request always ask. The bundled skill [`change-my-code`](src/june_server/bundled_skills/change-my-code/SKILL.md) walks it through a change: a copy of the repository in the workspace, a branch, the change, the tests, the public-repo check, a pull request. The owner merges, and the home server picks it up within ten minutes. Pushing needs GitHub access on the home server (`gh auth login` with a token for this repository only).
 
+### Desk (phase 3)
+
+On a real server, a Desk task runs June's tool loop with room for 30 rounds. Each tool use is a `step`, a file June writes is a `change`, and the outcome is a `message`, then `done` (or `failed`, with a message, if the model can't be reached). A command that needs your OK pauses the task (`approval`, status `needs_you`) until you decide. The agents are `local` and `local_fast` (the GPU box's main and fast models); the Claude agents say not ready until the cloud agent is built. Tasks are kept in `data/tasks/`; one still running when June restarts is marked failed.
+
+Chat replies stream as the model writes them; the checked reply (voice fixes, a rewrite if needed) comes in `done`, and the app swaps it in.
+
 ### June's voice
 
 `SOUL.md` at the top of the repository says who June is and how June sounds. The server ([`voice.py`](src/june_server/voice.py)):

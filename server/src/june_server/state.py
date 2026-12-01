@@ -37,6 +37,9 @@ from .models import (
     Change,
     iso,
     ProposalDetail,
+    Agent,
+    Task,
+    dump,
 )
 from .meetings import Meetings
 from .onboarding import Onboarding
@@ -47,6 +50,7 @@ from .today import TodayCards
 from .voice import Voice, chat_tidy, find_soul
 from .brain import (
     MOST_TOOL_ROUNDS,
+    ModelError,
     TOOLS,
     LocalModel,
     conversation,
@@ -67,6 +71,10 @@ from .uploads import Uploads
 
 _ASKS_FOR_ORDER = re.compile(r"\b(order|buy)\b", re.IGNORECASE)
 _ASKS_FOR_BOOKING = re.compile(r"\b(book|reserve)\b", re.IGNORECASE)
+
+
+MOST_TASK_ROUNDS = 30  # a Desk task can take many more steps than a chat reply
+MOST_COMMAND = 2000  # longer than this can't be shown in full for approval
 
 
 class State:
@@ -93,7 +101,7 @@ class State:
         self.undone: set[str] = set()
         self._load_skill_changes()
         self.ratings: dict[tuple[str, str], str] = self._load_ratings() if self.real else {}
-        self.tasks = TaskStore(settings.sample_delay)
+        self.tasks = TaskStore(settings.sample_delay, folder=settings.server.data_dir / "tasks" if self.real else None)
         if not self.real:
             self.tasks.seed(settings.gpu.main_model)
 
@@ -339,7 +347,14 @@ class State:
         proposals: list[Proposal] = []
         draft = ""
         for _ in range(MOST_TOOL_ROUNDS):
-            answer = await self.brain.call(prompt, TOOLS)
+            # Streamed: the reply reaches the phone as it's written. The checked version
+            # replaces it in `done` if the voice check changes anything.
+            answer: dict = {}
+            async for kind, value in self.brain.turn(prompt, TOOLS):
+                if kind == "text":
+                    yield "delta", value
+                else:
+                    answer = value
             calls = answer.get("tool_calls") or []
             if not calls:
                 draft = tidy(answer.get("content") or "")
@@ -384,7 +399,9 @@ class State:
             model=self.brain.model,
         )
 
-    async def _use_tool(self, call: dict, asked: str) -> tuple[str, ToolLine | None, SkillChip | None, Proposal | None]:
+    async def _use_tool(
+        self, call: dict, asked: str, approver=None
+    ) -> tuple[str, ToolLine | None, SkillChip | None, Proposal | None]:
         """Run one tool the model asked for. Returns what to tell the model, and what to show."""
         function = call.get("function") or {}
         name = function.get("name", "")
@@ -428,7 +445,10 @@ class State:
                 )
             if name == "run_command":
                 return await self._run_command(
-                    str(args.get("command", "")).strip(), str(args.get("why", "")).strip(), str(args.get("folder", "")).strip()
+                    str(args.get("command", "")).strip(),
+                    str(args.get("why", "")).strip(),
+                    str(args.get("folder", "")).strip(),
+                    approver,
                 )
             if name == "read_file":
                 path = str(args.get("path", "")).strip()
@@ -445,8 +465,11 @@ class State:
             return f"Not saved: {problem}", None, None, None
         return f"There's no tool called {name}.", None, None, None
 
-    async def _run_command(self, command: str, why: str, folder: str = "") -> tuple[str, ToolLine | None, None, Proposal | None]:
-        """A read-only basic (or local git) runs now; anything else waits for your approval on a card."""
+    async def _run_command(
+        self, command: str, why: str, folder: str = "", approver=None
+    ) -> tuple[str, ToolLine | None, None, Proposal | None]:
+        """A read-only basic (or local git) runs now; anything else waits for your approval: a card in
+        chat, or, in a Desk task, an approval that pauses the task (``approver``)."""
         if not command:
             return "Say which command.", None, None, None
         if self.commands.folder(folder) is None:
@@ -454,13 +477,22 @@ class State:
         if self.commands.is_safe(command):
             code, output = await asyncio.to_thread(self.commands.run, command, shell=False, folder=folder)
             return f"exit {code}\n{output or '(no output)'}", ToolLine(summary=f"ran {command[:60]}"), None, None
+        if len(command) > MOST_COMMAND:
+            # An approval shows the whole command, so it has to be short enough to read.
+            return f"That command is too long to ask about ({len(command)} characters). Split it, or write a script with write_file and run that.", None, None, None
+        if approver is not None:
+            decision = await approver(command, why, folder)
+            if decision != "approve":
+                return "They said no. Don't run it; tell them what you'd do instead, or stop.", ToolLine(summary=f"skipped {command[:60]}"), None, None
+            code, output = await asyncio.to_thread(self.commands.run, command, shell=True, folder=folder)
+            return f"exit {code}\n{output or '(no output)'}", ToolLine(summary=f"ran {command[:60]}"), None, None
         self._command_count += 1
         proposal = Proposal(
             id=f"prop_cmd_{self._command_count}",
             kind="other",
             title="Run a command on the home server",
             summary=why[:200] or "June wants to run this",
-            details=[ProposalDetail(id="command", label="Command", value=command[:500], editable=False)]
+            details=[ProposalDetail(id="command", label="Command", value=command, editable=False)]
             + ([ProposalDetail(id="folder", label="In", value=folder, editable=False)] if folder else []),
             revision=1,
             can_undo=False,
@@ -478,6 +510,116 @@ class State:
             ToolLine(summary=f"asked to run {command[:60]}"),
             None,
             proposal,
+        )
+
+    # --- Desk: real agents ---
+
+    def agents(self) -> list[Agent]:
+        """The agents June can hand a task to. The cloud ones aren't built yet."""
+        if not self.real:
+            return sample.agents(self.settings)
+        gpu, claude = self.settings.gpu, self.settings.claude
+        local = bool(gpu.base_url)
+        return [
+            Agent(id="local", name="June", model=gpu.main_model, where="local", ready=local),
+            Agent(id="local_fast", name="June (fast)", model=gpu.fast_model, where="local", ready=local and bool(gpu.fast_model)),
+            Agent(id="claude", name="Claude", model=claude.default_model, where="cloud", ready=False),
+            Agent(id="claude_hard", name="Claude (hard tasks)", model=claude.hard_model, where="cloud", ready=False),
+        ]
+
+    def start_task(self, title: str, agent: Agent, prompt: str) -> Task:
+        brain = self.brain if agent.id == "local" else LocalModel(self.settings.gpu.base_url, agent.model)
+
+        async def work(run) -> None:
+            await self._work_on(run, brain, title, prompt)
+
+        return self.tasks.create_real(title, agent.id, agent.model, work)
+
+    async def _work_on(self, run, brain: LocalModel, title: str, prompt: str) -> None:
+        """A Desk task: June's tool loop with room for many steps, pausing for approvals."""
+        asked = f"{title}\n\n{prompt}".strip()
+        pages = recall(self.memory, asked)
+        known = self.skills.all()
+        system = system_prompt(self.voice.system_prompt(), clock.today(), pages, self.settings.you.name, asked, skills=known)
+        system += (
+            "\n\n## This is a Desk task\n\nWork through it step by step with your tools, as many steps as it takes. "
+            "Commands that need their OK pause the task until they decide. When you're done, say how it came out "
+            "in a few lines: what you did, what changed, anything you couldn't do. Never call it done before it is."
+        )
+        messages = [{"role": "system", "content": system}, {"role": "user", "content": asked}]
+        tools: list[ToolLine] = []
+        approvals = 0
+
+        async def approver(command: str, why: str, folder: str) -> str:
+            nonlocal approvals
+            approvals += 1
+            where = f" in {folder}" if folder else ""
+            return await run.ask({
+                "id": f"apr_{run.task.id.removeprefix('task_')}_{approvals}",
+                "title": (why or "Run a command")[:120],
+                "command": command,  # the whole command: what's approved is exactly what runs
+                "explain": f"Runs on the home server, in June's workspace{where}. It only runs if you approve.",
+            })
+
+        draft = ""
+        try:
+            for _ in range(MOST_TASK_ROUNDS):
+                answer = await brain.call(messages, TOOLS)
+                calls = answer.get("tool_calls") or []
+                if not calls:
+                    draft = tidy(answer.get("content") or "")
+                    break
+                messages.append({"role": "assistant", "content": answer.get("content") or "", "tool_calls": calls})
+                for call in calls:
+                    name = (call.get("function") or {}).get("name", "")
+                    before = None
+                    path = ""
+                    if name == "write_file":
+                        try:
+                            arguments = json.loads((call.get("function") or {}).get("arguments") or "{}")
+                        except ValueError:
+                            arguments = None
+                        if isinstance(arguments, dict):
+                            path = str(arguments.get("path", ""))
+                            before = read_file(self.commands.workspace, path)
+                    result, line, _, _ = await self._use_tool(call, asked, approver)
+                    messages.append({"role": "tool", "tool_call_id": call.get("id", ""), "content": result})
+                    if line:
+                        tools.append(line)
+                        run.emit("step", {"summary": line.summary})
+                    if name == "write_file" and path and result.startswith("Wrote"):
+                        was = "new" if before is None or before.startswith("No file") else f"{len(before.splitlines())} lines"
+                        now_text = read_file(self.commands.workspace, str(path))
+                        run.emit("change", {"label": str(path)[:80], "before": was, "after": f"{len(now_text.splitlines())} lines"})
+            if not draft:
+                last = await brain.call(messages, TOOLS, choice="none")
+                draft = tidy(last.get("content") or "")
+        except ModelError:
+            run.emit("message", dump(self._task_message(run, "couldn't reach the model on the GPU box, so this stopped", tools)))
+            run.emit("status", {"status": "failed"})
+            return
+        if looks_broken(draft):
+            draft = "that came out garbled. look at the steps above, or start it again"
+
+        async def rewrite(words: str, hits) -> str:
+            return await brain.rewrite(messages, words, hits)
+
+        said = chat_tidy(await self.voice.say(chat_tidy(draft), rewrite))
+        run.emit("message", dump(self._task_message(run, said, tools)))
+        run.emit("status", {"status": "done"})
+
+    def _task_message(self, run, text: str, tools: list[ToolLine]) -> Message:
+        number = sum(1 for name, _ in run.events if name == "message") + 1
+        return Message(
+            id=f"msg_{run.task.id}_{number}",
+            role="june",
+            text=text,
+            created_at=clock.now(),
+            where="local",
+            memory=[],
+            tools=tools,
+            skills=[],
+            model=run.model,
         )
 
     def remember(self, about: str, kind: str, fact: str, said: str) -> None:

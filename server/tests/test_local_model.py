@@ -48,6 +48,13 @@ def fake_model():
             self.end_headers()
             chunks = [{"reasoning_content": "they want a status. keep it short."}]
             chunks += [{"content": piece} for piece in re.findall(r"\S+\s*", text)]
+            # Tool calls stream the way LM Studio sends them: the name, then the arguments in pieces.
+            for index, call in enumerate([] if isinstance(reply, str) else reply.get("tool_calls", [])):
+                arguments = call["function"]["arguments"]
+                half = len(arguments) // 2
+                chunks.append({"tool_calls": [{"index": index, "id": call["id"], "type": "function", "function": {"name": call["function"]["name"], "arguments": ""}}]})
+                chunks.append({"tool_calls": [{"index": index, "function": {"arguments": arguments[:half]}}]})
+                chunks.append({"tool_calls": [{"index": index, "function": {"arguments": arguments[half:]}}]})
             for delta in chunks:
                 self.wfile.write(f"data: {json.dumps({'choices': [{'delta': delta}]})}\n\n".encode())
             self.wfile.write(b"data: [DONE]\n\n")
@@ -95,7 +102,7 @@ def test_the_reply_comes_from_the_model(model_chat, fake_model):
 def test_the_prompt_is_soul_today_and_the_conversation(model_chat, fake_model):
     send(model_chat, text="what's for dinner", agent="local")
     request = fake_model.calls[-1]
-    assert request["model"] == "test-model" and request["stream"] is False
+    assert request["model"] == "test-model" and request["stream"] is True  # streamed, as written
     assert {tool["function"]["name"] for tool in request["tools"]} == {"search_memory", "remember", "run_command", "read_file", "write_file", "list_files", "read_skill", "save_skill"}
     system, *turns = request["messages"]
     assert system["role"] == "system"
@@ -141,8 +148,9 @@ def test_a_bot_reply_is_rewritten_once(model_chat, fake_model):
     # The draft is tidied first (the last full stop goes), then rewritten for "Certainly".
     assert asked_again[-2] == {"role": "assistant", "content": "Certainly! The longer cable arrives Thursday"}
     assert asked_again[-1]["content"].startswith("This sounds like a bot")
-    # Nothing of the first draft was streamed.
-    assert "Certainly" not in "".join(data.get("text", "") for name, data in events if name == "delta")
+    # The draft streamed as it was written; the rewrite comes in `done`, and the app swaps it in.
+    assert "".join(data["text"] for name, data in events if name == "delta") == "Certainly! The longer cable arrives Thursday."
+    assert events[-1][0] == "done"
 
 
 def test_no_model_server_is_an_error_event(settings):
@@ -168,3 +176,33 @@ def test_a_dash_and_a_last_full_stop_are_tidied_without_a_rewrite(model_chat, fa
     events = send(model_chat, text="cable?", agent="local")
     assert events[-1][1]["text"] == "cable lands thursday, longer one this time"
     assert len(fake_model.calls) == 1  # no second call for a rewrite
+
+
+
+def test_a_reply_cut_off_mid_stream_is_an_error(settings):
+    """A model server that closes the stream without [DONE] or a finish reason: not a finished reply."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class Cut(BaseHTTPRequestHandler):
+        def do_POST(self):  # noqa: N802
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            self.wfile.write(b'data: {"choices":[{"delta":{"content":"half a sen"}}]}\n\n')
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Cut)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    client = _paired(settings, f"http://127.0.0.1:{server.server_port}/v1")
+    try:
+        events = send(client, text="hello", agent="local")
+        assert [name for name, _ in events] == ["delta", "error"]
+        assert "hello" in [m["text"] for m in client.get("/v1/chat/messages").json()]
+        assert "half a sen" not in [m["text"] for m in client.get("/v1/chat/messages").json()]
+    finally:
+        client.__exit__(None, None, None)
+        server.shutdown()

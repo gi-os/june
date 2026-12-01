@@ -74,16 +74,16 @@ async def send(body: ChatBody, state: State = Depends(get_state)) -> StreamingRe
                 async for kind, value in state.think(body.text):
                     if kind == "done":
                         reply = value
+                    elif kind == "delta":
+                        yield sse.event("delta", {"text": value})
                     else:
                         yield sse.event(kind, dump(value))
             except ModelError as problem:
                 log.warning("Chat: %s", problem)
                 yield sse.event("error", {"code": "unavailable", "message": "Could not reach the model on the GPU box."})
                 return
-            for piece in re.findall(r"\S+\s*", reply.text):
-                yield sse.event("delta", {"text": piece})
             state.keep(reply)
-            yield sse.event("done", dump(reply))
+            yield sse.event("done", dump(reply))  # the checked reply; the app swaps it in
             return
         if state.real:
             # A real server never answers with sample replies.
