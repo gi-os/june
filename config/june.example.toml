@@ -9,6 +9,10 @@ data_dir = "data"          # wiki, archive, indexes
 # Set it and the server prints a pairing link to open on the phone.
 # public_url = "https://<home-server>.<tailnet>.ts.net"
 
+[you]
+# What June calls you in chat. Left out, June doesn't guess.
+# name = "YOUR NAME"
+
 [machines.gpu]
 # OpenAI-compatible endpoint of the model server on the GPU box (LM Studio or Ollama)
 base_url = "http://GPU-BOX-TAILSCALE-NAME:1234/v1"

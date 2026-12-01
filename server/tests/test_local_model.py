@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from conftest import PAIR_CODE
 from june_server.app import create_app
 from june_server.brain import recall
-from june_server.config import GpuSettings
+from june_server.config import GpuSettings, YouSettings
 from test_chat import send
 
 
@@ -85,10 +85,20 @@ def test_the_prompt_is_soul_today_and_the_conversation(model_chat, fake_model):
     assert system["role"] == "system"
     assert "I'm June" in system["content"]  # SOUL.md
     assert "Today is" in system["content"]
+    assert "Don't make one up" in system["content"]  # no [you] name in the test config
     assert turns[-1] == {"role": "user", "content": "what's for dinner"}
     # The conversation so far comes before it, each message once.
     assert {turn["role"] for turn in turns[:-1]} == {"user", "assistant"}
     assert [t["content"] for t in turns].count("what's for dinner") == 1
+
+
+def test_the_prompt_uses_your_name(settings, fake_model):
+    client = _paired(dataclasses.replace(settings, you=YouSettings(name="Sam")), fake_model.url)
+    try:
+        send(client, text="hey", agent="local")
+    finally:
+        client.__exit__(None, None, None)
+    assert "You're texting with Sam." in fake_model.calls[-1]["messages"][0]["content"]
 
 
 def test_memory_comes_from_the_wiki(model_chat, fake_model):

@@ -209,7 +209,7 @@ class State:
             history = history[:-1]  # the message being answered goes last, once
         pages = recall(self.wiki, text) if text.strip() else []
         prompt = [
-            {"role": "system", "content": system_prompt(self.voice.system_prompt(), clock.today(), pages)},
+            {"role": "system", "content": system_prompt(self.voice.system_prompt(), clock.today(), pages, self.settings.you.name)},
             *conversation(history, text),
         ]
         draft = await self.brain.complete(prompt)

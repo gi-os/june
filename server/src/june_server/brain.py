@@ -92,9 +92,14 @@ def _describe(page: Page) -> str:
 # --- prompt --------------------------------------------------------------------------
 
 
-def system_prompt(soul: str, today: dt.date, pages: Iterable[Page]) -> str:
+def system_prompt(soul: str, today: dt.date, pages: Iterable[Page], name: str = "") -> str:
     parts = [soul.strip()] if soul.strip() else []
-    parts.append(f"## Right now\n\nToday is {today:%A, %B} {today.day}, {today.year}. You're texting in June's chat.")
+    who = (
+        f"You're texting with {name.strip()}."
+        if name.strip()
+        else "You don't know their name yet. Don't make one up; leave it out."
+    )
+    parts.append(f"## Right now\n\nToday is {today:%A, %B} {today.day}, {today.year}. {who}")
     described = [_describe(page) for page in pages]
     if described:
         parts.append(

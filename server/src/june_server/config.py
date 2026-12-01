@@ -33,6 +33,12 @@ class ServerSettings:
 
 
 @dataclass(frozen=True)
+class YouSettings:
+    # What June calls you. Empty means June doesn't know yet and won't guess.
+    name: str = ""
+
+
+@dataclass(frozen=True)
 class GpuSettings:
     base_url: str = ""
     main_model: str = "gpt-oss-120b"
@@ -73,6 +79,7 @@ class ActionSettings:
 @dataclass(frozen=True)
 class Settings:
     server: ServerSettings = field(default_factory=ServerSettings)
+    you: YouSettings = field(default_factory=YouSettings)
     gpu: GpuSettings = field(default_factory=GpuSettings)
     mac: MacSettings = field(default_factory=MacSettings)
     claude: ClaudeSettings = field(default_factory=ClaudeSettings)
@@ -129,6 +136,7 @@ def load_settings(path: Path | None = None) -> Settings:
             data_dir=lambda value: Path(value).expanduser(),
             port=int,
         ),
+        you=_section(YouSettings, raw.get("you", {})),
         gpu=_section(GpuSettings, machines.get("gpu", {})),
         mac=_section(MacSettings, machines.get("mac", {})),
         claude=_section(ClaudeSettings, raw.get("claude", {})),
