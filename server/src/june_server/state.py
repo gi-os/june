@@ -59,7 +59,7 @@ from .brain import (
     tidy,
 )
 from .commands import Commands, list_files, read_file, write_file
-from .importer import Importer
+from .importer import Importer, clean, clean_fact
 from .life import Life
 from .memory.pagefile import Source as PageSource
 from .skills import SkillError, SkillStore
@@ -483,7 +483,10 @@ class State:
     def remember(self, about: str, kind: str, fact: str, said: str) -> None:
         """A fact from chat, on its page in your own wiki."""
         store = self.mine.store
-        page = store.find(about) or store.create(kind, about[:80])
+        about, fact = clean(about, 80), clean_fact(fact)
+        if not about or not fact:
+            return
+        page = store.find(about) or store.create(kind, about)
         source = PageSource(kind="chat", id="src_" + hashlib.sha256(f"chat:{said}:{fact}".encode()).hexdigest()[:16], title=said[:80] or fact[:80])
         self.mine.index.remember_source(source.id, source.kind, source.title, iso(clock.now()))
         store.add_fact(page.id, fact, source=source)
@@ -542,7 +545,7 @@ class State:
     def later(self, work) -> None:
         """Run a coroutine in the background, keeping hold of it until it's done."""
         jobs = self.__dict__.setdefault("_later", set())
-        task = asyncio.get_running_loop().create_task(work)
+        task = work if isinstance(work, asyncio.Task) else asyncio.get_running_loop().create_task(work)
         jobs.add(task)
         task.add_done_callback(jobs.discard)
 

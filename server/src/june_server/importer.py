@@ -31,6 +31,7 @@ from pathlib import Path
 
 from . import clock
 from .memory.pagefile import Source
+from .memory.pagefile import PageFormatError
 from .memory.store import NoSuchFact, NoSuchPage, OwnersWord, WikiError
 from .memory.wiki import WikiMemory
 from .models import IngestItem, iso
@@ -41,6 +42,22 @@ CALENDAR_PAGE = "Calendar"
 REMINDERS_PAGE = "Reminders"
 # Calendar invitees can be addresses or rooms; only names become people.
 _LOOKS_LIKE_A_NAME = re.compile(r"^[^\W\d_][\w .'-]{0,60}$")
+
+
+def clean(text: str | None, most: int = 200) -> str:
+    """Text the wiki will take: one line, no square brackets, no space at either end."""
+    text = " ".join(str(text or "").replace("[", "(").replace("]", ")").split())
+    return text[:most].strip()
+
+
+# Endings the wiki reads as a fact's own labels (who set it, its id). After clean() these
+# are the only ones left; a fact that happens to end like one gets a full stop.
+_LOOKS_LIKE_A_LABEL = re.compile(r" \(you\)$| \^fact_[A-Za-z0-9_]+$")
+
+
+def clean_fact(text: str | None, most: int = 300) -> str:
+    text = clean(text, most)
+    return text + "." if _LOOKS_LIKE_A_LABEL.search(" " + text) else text
 
 
 def _source_id(source: str, item_id: str) -> str:
@@ -103,6 +120,7 @@ class Importer:
             return 0
         with self._lock:
             kept = self.items(source)
+            before_update = dict(kept)  # to put an item back if its new version is refused
             for item in items:
                 if item.deleted:
                     kept.pop(item.id, None)
@@ -116,19 +134,37 @@ class Importer:
                 for item in items:
                     self._forget(source, item.id)
                     if not item.deleted:
-                        self._bring_in(source, item)
+                        try:
+                            self._bring_in(source, item)
+                        except (PageFormatError, WikiError) as problem:
+                            # One odd item doesn't hold up the rest. If an older version of it was
+                            # in the wiki, that version goes back, so nothing is lost.
+                            log.warning("Skipped %s item %s: %s", source, item.id, problem)
+                            self._put_back(source, item.id, before_update.get(item.id), kept)
                 if source in PLACED:
                     self._places(source, kept)
+            self._save(self.folder / f"{source}.json", kept)
             self._save(self._made_path, self._made)
             if store.head() != before:
                 self.wiki.index.rebuild(store.pages(), store.head())
             return len(store.changed_since(before)) if store.head() != before else 0
 
+    def _put_back(self, source: str, item_id: str, previous: dict | None, kept: dict) -> None:
+        """The version of an item the wiki had before a refused update."""
+        self._forget(source, item_id)
+        if previous is None:
+            return
+        kept[item_id] = previous
+        try:
+            self._bring_in(source, IngestItem.model_validate(previous))
+        except (PageFormatError, WikiError, ValueError) as problem:
+            log.warning("Couldn't put back %s item %s: %s", source, item_id, problem)
+
     def _places(self, source: str, kept: dict[str, dict]) -> None:
         """One fact per place and day, for the photos or visits there. Only groups whose count changed are rewritten."""
         counts: dict[str, tuple[str, dt.date, int]] = {}
         for item in kept.values():
-            place = (item.get("place") or "").strip()
+            place = clean(item.get("place"), 80)
             moment = _local(item.get("at"))
             if not place or moment is None:
                 continue
@@ -143,7 +179,11 @@ class Importer:
             if known.get(key) == n:
                 continue
             self._forget_group(key)
-            page = self._page("place", place[:80])
+            try:
+                page = self._page("place", place)
+            except (PageFormatError, WikiError) as problem:
+                log.warning("Skipped photos or visits at %r: %s", place, problem)
+                continue
             if source == "photos":
                 text, kind, title = f"Took {n} photo{'s' if n != 1 else ''}", "photo", f"Photos at {place}"
             else:
@@ -189,6 +229,9 @@ class Importer:
 
     def _page(self, kind: str, title: str, summary: str = ""):
         store = self.wiki.store
+        title, summary = clean(title, 80), clean(summary, 300).lstrip("#").strip()
+        if not title:
+            raise PageFormatError("no name to make a page from")
         page = store.find(title)
         if page is None:
             page = store.create(kind, title, summary=summary)
@@ -197,12 +240,13 @@ class Importer:
     def _fact(self, key: str, page_id: str, text: str, day: dt.date | None, source: Source, at) -> None:
         if at:
             self.wiki.index.remember_source(source.id, source.kind, source.title, iso(at))
-        fact = self.wiki.store.add_fact(page_id, text, date=day, source=source)
+        source = Source(kind=source.kind, id=source.id, title=clean(source.title, 80) or source.kind.title())
+        fact = self.wiki.store.add_fact(page_id, clean_fact(text), date=day, source=source)
         self._made.setdefault(key, []).append([page_id, fact.id])
 
     def _bring_in(self, source: str, item: IngestItem) -> None:
         key = f"{source}:{item.id}"
-        title = (item.title or "").strip()
+        title = clean(item.title, 120)
         if item.kind == "contact":
             if title:
                 self._contact(title, item)
@@ -219,7 +263,7 @@ class Importer:
             bits.append(f"Birthday {birthday}.")
         if company := data.get("organization") or data.get("company"):
             bits.append(f"Works at {company}.")
-        summary = " ".join(bits) or "In your contacts."
+        summary = clean(" ".join(bits), 300) or "In your contacts."
         page = self._page("person", name, summary)
         # June keeps the summary it wrote up to date; one you wrote stays as it is.
         if page.summary != summary and page.summary_by != "you":
@@ -230,17 +274,17 @@ class Importer:
             return
         source = Source(kind="calendar", id=_source_id("calendar", item.id), title=title)
         day = _day(item)
-        people = [p.strip() for p in item.people or [] if _LOOKS_LIKE_A_NAME.match(p.strip())]
-        where = (item.place or "").strip()
+        people = [clean(p, 80) for p in item.people or [] if _LOOKS_LIKE_A_NAME.match(clean(p, 80))]
+        where = clean((item.place or "").splitlines()[0] if item.place else "", 80)
         homes = []
         for name in people:
             homes.append(self._page("person", name).id)
         if where:
-            homes.append(self._page("place", where.split("\n")[0][:80]).id)
+            homes.append(self._page("place", where).id)
         if not homes:
             homes.append(self._page("project", CALENDAR_PAGE, "Events from your calendar.").id)
         with_whom = f" with {', '.join(people)}" if people else ""
-        at_where = f" at {where.splitlines()[0]}" if where else ""
+        at_where = f" at {where}" if where else ""
         for page_id in dict.fromkeys(homes):
             self._fact(key, page_id, f"{title}{with_whom}{at_where}", day, source, item.at)
 

@@ -1,5 +1,6 @@
 """Days: the day page."""
 
+import asyncio
 import datetime as dt
 
 from fastapi import APIRouter, Depends, Query
@@ -13,6 +14,7 @@ from ..state import State
 router = APIRouter(tags=["Days"])
 
 MAX_RANGE_DAYS = 366
+NOTE_WAIT_SECONDS = 8.0
 
 
 @router.get("/days", response_model=list[DaySummary], **OUT)
@@ -46,8 +48,12 @@ def days(
 async def day(date: dt.date, state: State = Depends(get_state)) -> DayPage:
     if not state.real:
         return sample.day_page(date)
-    page = state.life.day_page(date)
-    # June writes its own line for the day in the background; the next look shows it.
+    # June writes its own line for the day. The first look waits a little for it (the app keeps
+    # what it got); if the model takes longer it's written in the background for the next look.
     if state.life.needs_note(date):
-        state.later(state.life.write_note(date))
-    return page
+        task = asyncio.get_running_loop().create_task(state.life.write_note(date))
+        try:
+            await asyncio.wait_for(asyncio.shield(task), timeout=NOTE_WAIT_SECONDS)
+        except TimeoutError:
+            state.later(task)
+    return state.life.day_page(date)
