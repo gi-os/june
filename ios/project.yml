@@ -1,0 +1,50 @@
+name: June
+options:
+  bundleIdPrefix: io.github.gi-os
+  deploymentTarget:
+    iOS: "26.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    DEVELOPMENT_TEAM: ""
+    CODE_SIGN_STYLE: Automatic
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  June:
+    type: application
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: June
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.gi-os.june
+        PRODUCT_NAME: June
+        TARGETED_DEVICE_FAMILY: "1"
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        ASSETCATALOG_COMPILER_APPICON_NAME: ""
+        ENABLE_PREVIEWS: YES
+    info:
+      path: June/Info.plist
+      properties:
+        CFBundleDisplayName: June
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        # Plain http only for the home network and Tailscale (WireGuard-encrypted); https everywhere else.
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+          NSExceptionDomains:
+            ts.net:
+              NSIncludesSubdomains: true
+              NSExceptionAllowsInsecureHTTPLoads: true
+schemes:
+  June:
+    build:
+      targets:
+        June: all
+    run:
+      config: Debug

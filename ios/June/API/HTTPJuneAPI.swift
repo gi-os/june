@@ -1,0 +1,265 @@
+import Foundation
+
+/// Talks to the real server: URLSession, bearer token, snake_case JSON.
+struct HTTPJuneAPI: JuneAPI {
+    let baseURL: URL          // already includes /v1
+    let token: String?
+    private let session: URLSession
+
+    init(serverAddress: String, token: String?, session: URLSession = .shared) throws {
+        let text = Self.normalizedAddress(serverAddress)
+        guard !text.isEmpty, let root = URL(string: text), let host = root.host(), !host.isEmpty else {
+            throw JuneAPIError.notConfigured
+        }
+        // Plain http only inside Tailscale or the home network, where traffic doesn't cross the internet.
+        if root.scheme == "http", !Self.allowsPlainHTTP(host: host) { throw JuneAPIError.insecureAddress }
+        guard let url = URL(string: text + "/v1") else { throw JuneAPIError.notConfigured }
+        self.baseURL = url
+        self.token = token
+        self.session = session
+    }
+
+    /// One spelling per server: trimmed, scheme added (http if none), scheme and host lowercased,
+    /// no trailing slash or /v1. The path keeps its case, since servers and proxies treat it as case-sensitive.
+    static func normalizedAddress(_ address: String) -> String {
+        var text = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return "" }
+        if !text.contains("://") { text = "http://" + text }
+        guard var comps = URLComponents(string: text) else { return text }
+        comps.scheme = comps.scheme?.lowercased()
+        comps.host = comps.host?.lowercased()
+        var path = comps.path
+        while path.hasSuffix("/") { path.removeLast() }
+        if path.lowercased().hasSuffix("/v1") { path.removeLast(3) }
+        while path.hasSuffix("/") { path.removeLast() }
+        comps.path = path
+        comps.query = nil
+        comps.fragment = nil
+        return comps.string ?? text
+    }
+
+    /// Tailscale names and addresses, .local names, single-label names and private IPv4 ranges.
+    /// Matches the cleartext exceptions in Info.plist (NSAllowsLocalNetworking plus ts.net).
+    static func allowsPlainHTTP(host: String) -> Bool {
+        let h = host.lowercased()
+        if h == "localhost" || !h.contains(".") || h.hasSuffix(".ts.net") || h.hasSuffix(".local") { return true }
+        let parts = h.split(separator: ".").compactMap { Int($0) }
+        guard parts.count == 4 else { return false }
+        switch (parts[0], parts[1]) {
+        case (10, _), (127, _), (192, 168), (172, 16...31): return true
+        case (100, 64...127): return true   // Tailscale addresses
+        default: return false
+        }
+    }
+
+    // MARK: Plumbing
+
+    private func makeRequest(_ method: String, _ path: String, query: [URLQueryItem] = [],
+                             body: (any Encodable & Sendable)? = nil, authorized: Bool = true,
+                             sse: Bool = false) throws -> URLRequest {
+        guard var comps = URLComponents(url: baseURL.appendingPathComponent(path), resolvingAgainstBaseURL: false) else {
+            throw JuneAPIError.badResponse
+        }
+        let items = query.filter { $0.value != nil }
+        if !items.isEmpty { comps.queryItems = items }
+        guard let url = comps.url else { throw JuneAPIError.badResponse }
+        var req = URLRequest(url: url)
+        req.httpMethod = method
+        if authorized {
+            guard let token else { throw JuneAPIError.notPaired }
+            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+        if sse { req.setValue("text/event-stream", forHTTPHeaderField: "Accept") }
+        if let body {
+            req.httpBody = try JuneCoding.makeEncoder().encode(body)
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
+        return req
+    }
+
+    private func check(_ response: URLResponse, data: Data) throws {
+        guard let http = response as? HTTPURLResponse else { throw JuneAPIError.badResponse }
+        guard (200..<300).contains(http.statusCode) else {
+            if let body = try? JuneCoding.makeDecoder().decode(APIErrorBody.self, from: data) {
+                throw JuneAPIError.server(status: http.statusCode, code: body.error.code, message: body.error.message)
+            }
+            throw JuneAPIError.server(status: http.statusCode, code: "http_\(http.statusCode)", message: "Request failed")
+        }
+    }
+
+    private func send<T: Decodable>(_ type: T.Type, _ req: URLRequest) async throws -> T {
+        let (data, response) = try await session.data(for: req)
+        try check(response, data: data)
+        return try JuneCoding.makeDecoder().decode(T.self, from: data)
+    }
+
+    private func sendEmpty(_ req: URLRequest) async throws {
+        let (data, response) = try await session.data(for: req)
+        try check(response, data: data)
+    }
+
+    /// Simple SSE reader. `AsyncBytes.lines` drops blank lines, so events are
+    /// emitted when their `data:` line arrives, tagged with the last `event:` name.
+    private func events(_ req: URLRequest) -> AsyncThrowingStream<(name: String, data: Data), Error> {
+        let session = self.session
+        return AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    let (bytes, response) = try await session.bytes(for: req)
+                    if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+                        throw JuneAPIError.server(status: http.statusCode, code: "http_\(http.statusCode)", message: "Request failed")
+                    }
+                    var name = "message"
+                    for try await line in bytes.lines {
+                        if line.hasPrefix("event:") {
+                            name = line.dropFirst(6).trimmingCharacters(in: .whitespaces)
+                        } else if line.hasPrefix("data:") {
+                            let payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
+                            continuation.yield((name, Data(payload.utf8)))
+                            name = "message"
+                        }
+                    }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    // MARK: Pairing and status
+
+    func pair(code: String, deviceName: String) async throws -> String {
+        let req = try makeRequest("POST", "pair", body: PairRequest(code: code, deviceName: deviceName), authorized: false)
+        return try await send(PairResponse.self, req).token
+    }
+
+    func status() async throws -> ServerStatus {
+        try await send(ServerStatus.self, makeRequest("GET", "status"))
+    }
+
+    // MARK: Today
+
+    func today() async throws -> TodayResponse {
+        try await send(TodayResponse.self, makeRequest("GET", "today"))
+    }
+
+    func feedback(targetType: FeedbackRequest.TargetType, targetId: String, rating: Rating?) async throws {
+        try await sendEmpty(makeRequest("POST", "feedback",
+                                        body: FeedbackRequest(targetType: targetType, targetId: targetId, rating: rating)))
+    }
+
+    // MARK: Days
+
+    func day(_ date: String) async throws -> DayPage {
+        try await send(DayPage.self, makeRequest("GET", "days/\(date)"))
+    }
+
+    func days(from: String, to: String) async throws -> [DaySummary] {
+        try await send([DaySummary].self, makeRequest("GET", "days",
+            query: [.init(name: "from", value: from), .init(name: "to", value: to)]))
+    }
+
+    // MARK: Chat
+
+    func chatMessages(before: String?, limit: Int) async throws -> [Message] {
+        try await send([Message].self, makeRequest("GET", "chat/messages",
+            query: [.init(name: "before", value: before), .init(name: "limit", value: String(limit))]))
+    }
+
+    func sendMessage(text: String, agent: SendMessageRequest.Agent?) -> AsyncThrowingStream<ChatEvent, Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    let req = try makeRequest("POST", "chat/messages",
+                                              body: SendMessageRequest(text: text, agent: agent), sse: true)
+                    let decoder = JuneCoding.makeDecoder()
+                    for try await (name, data) in events(req) {
+                        if let event = Self.chatEvent(name: name, data: data, decoder: decoder) {
+                            continuation.yield(event)
+                        }
+                    }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    private static func chatEvent(name: String, data: Data, decoder: JSONDecoder) -> ChatEvent? {
+        struct Text: Decodable { var text: String }
+        struct Summary: Decodable { var summary: String }
+        struct Skill: Decodable { var name: String; var event: Message.Skill.Event }
+        struct Failure: Decodable { var code: String; var message: String }
+        switch name {
+        case "delta": return (try? decoder.decode(Text.self, from: data)).map { .delta($0.text) }
+        case "memory": return (try? decoder.decode(MemoryRef.self, from: data)).map { .memory($0) }
+        case "tool": return (try? decoder.decode(Summary.self, from: data)).map { .tool($0.summary) }
+        case "skill": return (try? decoder.decode(Skill.self, from: data)).map { .skill(name: $0.name, event: $0.event) }
+        case "done": return (try? decoder.decode(Message.self, from: data)).map { .done($0) }
+        case "error": return (try? decoder.decode(Failure.self, from: data)).map { .error(code: $0.code, message: $0.message) }
+        default: return nil
+        }
+    }
+
+    // MARK: Wiki
+
+    func wikiPages(query: String?, limit: Int) async throws -> [WikiPageSummary] {
+        try await send([WikiPageSummary].self, makeRequest("GET", "wiki/pages",
+            query: [.init(name: "query", value: query), .init(name: "limit", value: String(limit))]))
+    }
+
+    func wikiPage(id: String) async throws -> WikiPage {
+        try await send(WikiPage.self, makeRequest("GET", "wiki/pages/\(id)"))
+    }
+
+    func patchWikiPage(id: String, patch: WikiPatch) async throws -> WikiPage {
+        try await send(WikiPage.self, makeRequest("PATCH", "wiki/pages/\(id)", body: patch))
+    }
+
+    // MARK: Map
+
+    func map() async throws -> MapResponse {
+        try await send(MapResponse.self, makeRequest("GET", "map"))
+    }
+
+    func board(id: String) async throws -> Board {
+        try await send(Board.self, makeRequest("GET", "map/boards/\(id)"))
+    }
+
+    // MARK: Learned
+
+    func nights(limit: Int) async throws -> [Night] {
+        try await send([Night].self, makeRequest("GET", "learned/nights", query: [.init(name: "limit", value: String(limit))]))
+    }
+
+    func undoChange(id: String) async throws {
+        try await sendEmpty(makeRequest("POST", "learned/changes/\(id)/undo"))
+    }
+
+    // MARK: Desk
+
+    func agents() async throws -> [Agent] {
+        try await send([Agent].self, makeRequest("GET", "agents"))
+    }
+
+    func tasks() async throws -> [DeskTask] {
+        try await send([DeskTask].self, makeRequest("GET", "tasks"))
+    }
+
+    func createTask(_ request: CreateTaskRequest) async throws -> DeskTask {
+        try await send(DeskTask.self, makeRequest("POST", "tasks", body: request))
+    }
+
+    func taskEvents(id: String) -> AsyncThrowingStream<TaskEvent, Error> {
+        // Stub: the Desk UI is not part of the first shell. Stream parsing is the same as chat.
+        AsyncThrowingStream { $0.finish() }
+    }
+
+    func decideApproval(taskId: String, approvalId: String, decision: ApprovalRequest.Decision) async throws {
+        try await sendEmpty(makeRequest("POST", "tasks/\(taskId)/approvals/\(approvalId)", body: ApprovalRequest(decision: decision)))
+    }
+}

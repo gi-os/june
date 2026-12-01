@@ -1,0 +1,159 @@
+import SwiftUI
+
+struct LearnedView: View {
+    @Environment(AppStore.self) private var store
+    @State private var selectedID: String?
+
+    private var nights: [Night] { store.nights }
+
+    private var selected: Night? {
+        if let selectedID, let n = nights.first(where: { $0.id == selectedID }) { return n }
+        return nights.last(where: { !$0.changes.isEmpty }) ?? nights.last
+    }
+
+    var body: some View {
+        ZStack {
+            PaintingBackground(name: "SettingSun", focus: UnitPoint(x: 0.62, y: 0.5))
+            Color.paper.opacity(0.1).ignoresSafeArea().allowsHitTesting(false)
+            LinearGradient(colors: [Color.paper.opacity(0.96), Color.paper.opacity(0.88), .clear],
+                           startPoint: .top, endPoint: .bottom)
+                .frame(height: 170)
+                .frame(maxHeight: .infinity, alignment: .top)
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    header
+                    nightsRow.padding(.top, 14)
+                    if let night = selected { details(night).padding(.top, 10) }
+                }
+                .padding(.top, 6)
+            }
+            .scrollIndicators(.hidden)
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) { Color.clear.frame(height: JuneLayout.tabBarReserve) }
+    }
+
+    private static let words = ["No", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine"]
+
+    private var header: some View {
+        let count = selected?.changes.count ?? 0
+        return VStack(alignment: .leading, spacing: 6) {
+            Text("While you slept").serif(36, relativeTo: .largeTitle).accessibilityAddTraits(.isHeader)
+            Text(count == 0 ? "No changes yet" : "\(Self.words[min(count, 9)]) \(count == 1 ? "change" : "changes") · all can be undone")
+                .font(.footnote).foregroundStyle(Color.ink3)
+        }
+        .padding(.horizontal, 20)
+    }
+
+    private func label(_ night: Night) -> String {
+        night.date == store.todayKey && night.changes.isEmpty ? "Tonight" : DayKey.short(night.date)
+    }
+
+    private var nightsRow: some View {
+        HStack(alignment: .bottom, spacing: 0) {
+            ForEach(nights) { night in
+                let on = night.id == selected?.id
+                Button {
+                    withAnimation(.snappy(duration: 0.25)) { selectedID = night.id }
+                } label: {
+                    VStack(spacing: 8) {
+                        PebbleView(pebble: night.pebble, width: on ? 62 : 42, height: on ? 54 : 36)
+                        Text(label(night))
+                            .font(.caption.weight(on ? .semibold : .medium))
+                            .foregroundStyle(Color.ink)
+                            .padding(.horizontal, 8).padding(.vertical, 2)
+                            .background(Color.card.opacity(0.9), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 104, alignment: .bottom)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Night of \(label(night))")
+                .accessibilityAddTraits(on ? [.isSelected] : [])
+            }
+        }
+        .padding(.horizontal, 12)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Nights")
+    }
+
+    private func details(_ night: Night) -> some View {
+        VStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(night.note).serif(20, italic: true, relativeTo: .title3)
+                    .foregroundStyle(Color.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let score = night.score {
+                    Text("Test score \(score.before) to \(score.after) · \(score.questions) questions")
+                        .font(.caption).foregroundStyle(Color.ink2)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 16).padding(.vertical, 14)
+            .background(Color.card.opacity(0.94), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(Color.line, lineWidth: 1))
+            .shadow(color: Color(hex: 0x14141E, opacity: 0.18), radius: 13, y: 10)
+
+            ForEach(night.changes) { change in
+                ChangeCard(change: change)
+            }
+
+            Label("All of this stays on your devices", systemImage: "lock")
+                .font(.caption)
+                .foregroundStyle(Color.ink3)
+                .padding(.horizontal, 10).padding(.vertical, 4)
+                .background(Color.card.opacity(0.9), in: Capsule())
+                .frame(maxWidth: .infinity)
+                .padding(.top, 2)
+        }
+        .padding(.horizontal, 16)
+    }
+}
+
+private struct ChangeCard: View {
+    @Environment(AppStore.self) private var store
+    let change: Night.Change
+
+    private var tag: (text: String, color: Color) {
+        switch change.kind {
+        case .habit: ("Habit", .ochreText)
+        case .style: ("Style", .clayText)
+        case .skill: ("New skill", .lilacText)
+        case .model: ("Model", .sageText)
+        case .wiki: ("Wiki", Color(hex: 0x3F5A75))
+        }
+    }
+
+    var body: some View {
+        let isUndone = store.undone.contains(change.id)
+        let busy = store.undoing.contains(change.id)
+        VStack(alignment: .leading, spacing: 2) {
+            Text(tag.text).font(.caption.weight(.semibold)).foregroundStyle(tag.color)
+            HStack(spacing: 10) {
+                Text(change.text).font(.subheadline)
+                    .foregroundStyle(isUndone ? Color.ink2 : Color.ink)
+                    .strikethrough(isUndone)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if isUndone {
+                    Text("Undone").font(.footnote.weight(.medium)).foregroundStyle(Color.ink2)
+                        .frame(minHeight: 44)
+                } else {
+                    Button {
+                        Task { await store.undo(change) }
+                    } label: {
+                        Text(change.undoLabel).font(.footnote.weight(.medium))
+                    }
+                    .buttonStyle(PillButtonStyle(height: 44))
+                    .disabled(busy)
+                    .opacity(busy ? 0.5 : 1)
+                }
+            }
+        }
+        .padding(.horizontal, 14).padding(.vertical, 10)
+        .background(Color.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Color.line, lineWidth: 1))
+        .shadow(color: Color(hex: 0x14141E, opacity: 0.14), radius: 9, y: 6)
+    }
+}
