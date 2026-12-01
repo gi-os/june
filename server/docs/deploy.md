@@ -39,6 +39,26 @@ docker compose logs june
 
 The log shows the pairing code.
 
+### On a Mac without Docker
+
+A Mac that stays on can run June directly. It needs `uv` and `git` (Homebrew has both) and Tailscale.
+
+```bash
+git clone https://github.com/gi-os/june.git ~/code/june
+```
+
+```bash
+cd ~/code/june/server && uv sync
+```
+
+Write `~/code/june/config/june.local.toml` with `host = "127.0.0.1"` (only `tailscale serve` needs to reach it), `port = 8787`, a `data_dir` outside the repository, and `public_url` from step 4. Then copy [`deploy/launchd.example.plist`](../deploy/launchd.example.plist) to `~/Library/LaunchAgents/io.github.gi-os.june-server.plist`, put your user name in it, and load it:
+
+```bash
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.github.gi-os.june-server.plist
+```
+
+It starts at login and again if it stops. The log, with the pairing code and link, is `~/Library/Logs/june-server.log`. To update, `git pull`, run `uv sync` again, then `launchctl kickstart -k gui/$(id -u)/io.github.gi-os.june-server`. Turn off sleep in Energy settings so June stays reachable.
+
 ## 3. Check it
 
 ```bash
