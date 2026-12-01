@@ -5,6 +5,7 @@ import SwiftUI
 struct MapView: View {
     @Environment(AppStore.self) private var store
     @State private var query = ""
+    @State private var searchRoute: SearchRoute?
     @State private var checklist: [ChecklistEntry] = ChecklistEntry.sample
 
     private struct Slot {
@@ -57,15 +58,30 @@ struct MapView: View {
                 .scrollIndicators(.hidden)
             }
         }
+        .sheet(item: $searchRoute) { WikiSearchView(query: $0.query) }
+        .onAppear {
+            if let q = store.launchSearch {
+                store.launchSearch = nil
+                query = q
+                searchRoute = SearchRoute(query: q)
+            }
+        }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {
                 AskBar(placeholder: "Find anything", text: $query, trailingSymbol: "magnifyingglass",
                        trailingLabel: "Search", showsMic: false,
-                       shadow: Color(hex: 0x141910, opacity: 0.22))
+                       shadow: Color(hex: 0x141910, opacity: 0.22),
+                       onSubmit: search)
                     .padding(.horizontal, 16)
                 Color.clear.frame(height: JuneLayout.tabBarReserve)
             }
         }
+    }
+
+    private func search() {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return }
+        searchRoute = SearchRoute(query: q)
     }
 
     private var header: some View {
@@ -160,7 +176,13 @@ struct MapView: View {
             } else {
                 ForEach(Array(board.items.enumerated()), id: \.element.id) { i, item in
                     let p = itemOrigin(item, index: i)
-                    place(p.x, p.y, scale: s) { itemCard(item, width: Self.cardWidths[i % Self.cardWidths.count], first: i == 0) }
+                    place(p.x, p.y, scale: s) {
+                        Button { store.openPage(item.pageId) } label: {
+                            itemCard(item, width: Self.cardWidths[i % Self.cardWidths.count], first: i == 0)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityHint("Opens the page")
+                    }
                 }
                 ForEach(Array(board.notes.enumerated()), id: \.offset) { _, note in
                     place(Self.region.minX + note.x * Self.region.width,

@@ -135,6 +135,10 @@ struct HTTPJuneAPI: JuneAPI {
         return try await send(PairResponse.self, req).token
     }
 
+    func revokeDevice() async throws {
+        try await sendEmpty(makeRequest("DELETE", "pair"))   // 204
+    }
+
     func status() async throws -> ServerStatus {
         try await send(ServerStatus.self, makeRequest("GET", "status"))
     }

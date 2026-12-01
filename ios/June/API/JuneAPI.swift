@@ -5,6 +5,8 @@ protocol JuneAPI: Sendable {
     // Pairing and status
     func pair(code: String, deviceName: String) async throws -> String
     func status() async throws -> ServerStatus
+    /// `DELETE /pair`: the server forgets this phone's token.
+    func revokeDevice() async throws
 
     // Images
     func uploadImage(_ data: Data, contentType: String) async throws -> ImageRef

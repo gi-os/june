@@ -2,9 +2,8 @@ import SwiftUI
 
 struct DaysView: View {
     @Environment(AppStore.self) private var store
-    @State private var selected: String?
 
-    private var key: String { selected ?? store.todayKey }
+    private var key: String { store.selectedDay ?? store.todayKey }
     private var week: [String] { (0..<7).map { DayKey.shift(store.todayKey, days: $0 - 6) } }
 
     var body: some View {
@@ -72,7 +71,7 @@ struct DaysView: View {
             ForEach(week, id: \.self) { day in
                 let on = day == key
                 Button {
-                    selected = day
+                    store.selectedDay = day
                 } label: {
                     VStack(spacing: 2) {
                         Text(DayKey.weekdayShort(day)).font(.caption2)

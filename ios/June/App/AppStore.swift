@@ -27,6 +27,9 @@ enum JuneTab: String, CaseIterable, Identifiable {
     }
 }
 
+struct WikiRoute: Identifiable, Hashable { let id: String }
+struct DraftRoute: Identifiable, Hashable { let id: String; var text: String }
+
 @MainActor
 @Observable
 final class AppStore {
@@ -34,6 +37,17 @@ final class AppStore {
     /// Start tab. `-JuneTab chat` as a launch argument opens another tab (for screenshots and UI tests).
     var tab: JuneTab = JuneTab(rawValue: UserDefaults.standard.string(forKey: "JuneTab") ?? "") ?? .today
     var showSettings = false
+    /// The wiki page showing in a sheet. `-JuneWiki pg_mac_mini` opens one on launch.
+    var wikiRoute: WikiRoute?
+    /// Page to open shortly after launch (RootView opens it once the window is up).
+    let launchWikiID = UserDefaults.standard.string(forKey: "JuneWiki")
+    /// A draft showing in a sheet.
+    var draftRoute: DraftRoute?
+    var showDeskNotice = false
+    /// The day Days shows; nil means today.
+    var selectedDay: String?
+    /// `-JuneSearch mac` opens the Map with these results showing. The Map takes it once.
+    var launchSearch: String? = UserDefaults.standard.string(forKey: "JuneSearch")
 
     // Settings (persisted)
     var useSampleData: Bool {
@@ -89,6 +103,7 @@ final class AppStore {
         let d = UserDefaults.standard
         useSampleData = d.object(forKey: Keys.sample) as? Bool ?? true
         serverURL = d.string(forKey: Keys.server) ?? ""
+        if launchSearch != nil { tab = .map }
         Keychain.remove(Keys.legacyToken)   // single-slot token from the first builds
         refreshPairing()
         rebuildAPI()
@@ -147,6 +162,10 @@ final class AppStore {
     }
 
     func forgetPairing() {
+        // Best effort: tell the server to drop this token, whatever happens, then forget it here.
+        if !useSampleData, let token = currentToken, let client = try? HTTPJuneAPI(serverAddress: serverURL, token: token) {
+            Task { try? await client.revokeDevice() }
+        }
         Keychain.remove(Keys.token(for: serverURL))
         refreshPairing()
         pairingNote = nil
@@ -213,11 +232,55 @@ final class AppStore {
         }
     }
 
-    /// Card actions: open targets switch tabs; the rest are stubs for now.
-    func perform(_ action: Action) {
-        if action.kind == .open, let tab = JuneTab(rawValue: action.target) {
-            self.tab = tab
+    /// Card actions, by kind (docs/api.md, "What an action's target means").
+    /// `card` supplies the body that a `draft` action shows.
+    func perform(_ action: Action, card: Card? = nil) {
+        switch action.kind {
+        case .open:
+            // v0.1 servers used `open` with a screen name; treat those as screens.
+            if let screen = JuneTab(rawValue: action.target) { tab = screen } else { openPage(action.target) }
+        case .link:
+            openLink(action.target)
+        case .draft:
+            // Drafts get their own endpoint later; until then the card's body is the draft.
+            draftRoute = DraftRoute(id: action.id, text: card?.body ?? "")
+        case .run:
+            showDeskNotice = true
         }
+    }
+
+    func openPage(_ id: String) { wikiRoute = WikiRoute(id: id) }
+
+    private func openLink(_ target: String) {
+        guard let url = URL(string: target), let scheme = url.scheme?.lowercased() else { return }
+        switch scheme {
+        case "june":
+            guard let screen = url.host(), let tab = JuneTab(rawValue: screen.lowercased()) else { return }
+            self.tab = tab
+            let rest = url.pathComponents.filter { $0 != "/" }.first
+            if tab == .days, let day = rest, DayKey.date(day) != nil { selectedDay = day }
+        case "http", "https":
+            UIApplication.shared.open(url)
+        default:
+            break
+        }
+    }
+
+    // MARK: Wiki
+
+    func wikiPage(id: String) async throws -> WikiPage {
+        guard let api else { throw JuneAPIError.notConfigured }
+        return try await api.wikiPage(id: id)
+    }
+
+    func searchWiki(_ query: String) async throws -> [WikiPageSummary] {
+        guard let api else { throw JuneAPIError.notConfigured }
+        return try await api.wikiPages(query: query, limit: 20)
+    }
+
+    func patchWiki(id: String, _ patch: WikiPatch) async throws -> WikiPage {
+        guard let api else { throw JuneAPIError.notConfigured }
+        return try await api.patchWikiPage(id: id, patch: patch)
     }
 
     // MARK: Images

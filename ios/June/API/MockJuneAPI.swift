@@ -10,6 +10,94 @@ private final class MockImageStore: @unchecked Sendable {
     func get(_ id: String) -> Data? { lock.lock(); defer { lock.unlock() }; return items[id] }
 }
 
+/// Keeps sample wiki pages in memory, so edits show until the app restarts.
+private final class MockWikiStore: @unchecked Sendable {
+    static let shared = MockWikiStore()
+    private let lock = NSLock()
+    private var pages: [String: WikiPage] = MockWikiStore.seed()
+
+    func all() -> [WikiPage] { lock.lock(); defer { lock.unlock() }; return pages.values.sorted { $0.title < $1.title } }
+    func get(_ id: String) -> WikiPage? { lock.lock(); defer { lock.unlock() }; return pages[id] }
+    func update(_ id: String, _ change: (inout WikiPage) -> Void) -> WikiPage? {
+        lock.lock(); defer { lock.unlock() }
+        guard var page = pages[id] else { return nil }
+        change(&page)
+        pages[id] = page
+        return page
+    }
+
+    private static func at(_ key: String, _ hour: Int, _ minute: Int = 0) -> Date {
+        var c = DayKey.calendar.dateComponents([.year, .month, .day], from: DayKey.date(key) ?? .now)
+        c.hour = hour
+        c.minute = minute
+        return DayKey.calendar.date(from: c) ?? .now
+    }
+
+    private static func seed() -> [String: WikiPage] {
+        func src(_ kind: SourceRef.Kind, _ title: String) -> SourceRef {
+            SourceRef(kind: kind, id: "src_\(kind.rawValue)_\(title)", title: title, at: nil)
+        }
+        let lilies = MockJuneAPI.sampleRef("img_sample_lilies", alt: "Water lilies on a pond")
+        let sunrise = MockJuneAPI.sampleRef("img_sample_sunrise", alt: "Morning light on the shelf")
+        let bridge = MockJuneAPI.sampleRef("img_sample_bridge", alt: "A footbridge over water")
+        let sunset = MockJuneAPI.sampleRef("img_sample_sunset", alt: "The sun setting over the water")
+
+        let macMini = WikiPage(
+            id: "pg_mac_mini", title: "Mac mini",
+            summary: "Sits on the shelf by the router. It dropped off Wi-Fi six times overnight, so Ethernet is the likely fix.",
+            facts: [
+                .init(id: "f_mm1", date: "2026-11-30", text: "Dropped off Wi-Fi six times overnight.", source: src(.note, "Router log"), setBy: .june),
+                .init(id: "f_mm2", date: "2026-11-27", text: "Moved to the shelf by the router.", source: src(.photo, "Phone"), setBy: .you, image: sunrise),
+                .init(id: "f_mm3", date: "2026-11-24", text: "Runs the voice model for calls.", source: src(.chat, "Chats"), setBy: .june),
+                .init(id: "f_mm4", date: "2026-11-20", text: "Bought a short Ethernet cable.", source: src(.mail, "Order receipt"), setBy: .june)
+            ],
+            history: [.init(date: "2026-11-20", text: "Sits on the desk, connected over Wi-Fi.", replacedBy: "f_mm2")],
+            links: [.init(id: "pg_z13", title: "Z13"), .init(id: "pg_home_server", title: "Home server")],
+            updatedAt: at("2026-11-30", 7, 40), images: [sunrise, lilies])
+
+        let z13 = WikiPage(
+            id: "pg_z13", title: "Z13",
+            summary: "The laptop that runs the model. 128 GB of memory, with 96 GB given to the GPU.",
+            facts: [
+                .init(id: "f_z1", date: "2026-11-24", text: "LM Studio is installed.", source: src(.chat, "Chats"), setBy: .june),
+                .init(id: "f_z2", date: "2026-11-24", text: "SSH is still off.", source: src(.note, "Z13 notes"), setBy: .june),
+                .init(id: "f_z3", date: "2026-11-23", text: "Gave the GPU 96 GB of memory.", source: nil, setBy: .you),
+                .init(id: "f_z4", date: "2026-11-22", text: "Arrived with a cracked charger cable.", source: src(.photo, "Phone"), setBy: .june, image: bridge)
+            ],
+            history: [.init(date: "2026-11-22", text: "Waiting for delivery.", replacedBy: "f_z4")],
+            links: [.init(id: "pg_z13_setup", title: "Z13 notes"), .init(id: "pg_mac_mini", title: "Mac mini")],
+            updatedAt: at("2026-11-24", 9, 5), images: [bridge])
+
+        let server = WikiPage(
+            id: "pg_home_server", title: "Home server",
+            summary: "Always on. Runs June and keeps your notes, photos and chats at home.",
+            facts: [
+                .init(id: "f_s1", date: "2026-11-29", text: "Up for 12 days without a restart.", source: src(.note, "Status"), setBy: .june),
+                .init(id: "f_s2", date: "2026-11-25", text: "Nightly backup runs at 3 am.", source: nil, setBy: .you),
+                .init(id: "f_s3", date: "2026-11-18", text: "Moved next to the router.", source: src(.photo, "Phone"), setBy: .june, image: sunset),
+                .init(id: "f_s4", date: "2026-11-10", text: "Set up to start June on boot.", source: src(.chat, "Chats"), setBy: .june)
+            ],
+            history: [.init(date: "2026-11-10", text: "Started June by hand after each restart.", replacedBy: "f_s4")],
+            links: [.init(id: "pg_z13", title: "Z13"), .init(id: "pg_mac_mini", title: "Mac mini")],
+            updatedAt: at("2026-11-29", 22, 0), images: [sunset, sunrise])
+
+        let setup = WikiPage(
+            id: "pg_z13_setup", title: "Z13 notes",
+            summary: "Steps to get the Z13 ready. Install the model app, share memory with the GPU, then turn on SSH.",
+            facts: [
+                .init(id: "f_n1", date: "2026-11-24", text: "SSH was off and its address had changed.", source: src(.chat, "Chats"), setBy: .june),
+                .init(id: "f_n2", date: "2026-11-24", text: "Next step: reserve its address on the router.", source: nil, setBy: .you),
+                .init(id: "f_n3", date: "2026-11-23", text: "LM Studio installed and tested.", source: src(.note, "Setup list"), setBy: .june),
+                .init(id: "f_n4", date: "2026-11-23", text: "Screenshot of the memory setting.", source: src(.photo, "Phone"), setBy: .june, image: lilies)
+            ],
+            history: [.init(date: "2026-11-23", text: "SSH on, address 1 of 2.", replacedBy: "f_n1")],
+            links: [.init(id: "pg_z13", title: "Z13"), .init(id: "pg_home_server", title: "Home server")],
+            updatedAt: at("2026-11-24", 9, 5), images: [lilies])
+
+        return Dictionary(uniqueKeysWithValues: [macMini, z13, server, setup].map { ($0.id, $0) })
+    }
+}
+
 /// Invented sample data matching the design mockups. Nothing here is real.
 struct MockJuneAPI: JuneAPI {
     static let todayKey = "2026-11-30"
@@ -31,6 +119,8 @@ struct MockJuneAPI: JuneAPI {
         await pause(300)
         return "sample-token"
     }
+
+    func revokeDevice() async throws {}
 
     func status() async throws -> ServerStatus {
         ServerStatus(version: "0.1.0",
@@ -82,16 +172,17 @@ struct MockJuneAPI: JuneAPI {
             cards: [
                 Card(id: "card_1", kind: .homeLab, tag: "Home lab", pebble: .sage,
                      title: "The Mac mini dropped off Wi-Fi six times overnight.", body: nil,
-                     actions: [Action(id: "act_1", label: "Show me", kind: .open, target: "map")],
+                     actions: [Action(id: "act_1", label: "Show me", kind: .open, target: "pg_mac_mini")],
                      sources: [], createdAt: created),
                 Card(id: "card_2", kind: .promise, tag: "Promise", pebble: .clay,
-                     title: "You said you'd reply to the invoice email by Friday.", body: nil,
-                     actions: [Action(id: "act_2", label: "Draft reply", kind: .draft, target: "mail")],
+                     title: "You said you'd reply to the invoice email by Friday.",
+                     body: "Hi, thanks for the invoice. I'll pay it by Friday. Could you confirm the account number is unchanged? Best, Sam",
+                     actions: [Action(id: "act_2", label: "Draft reply", kind: .draft, target: "draft_1")],
                      sources: [], createdAt: created,
                      image: Self.sampleRef("img_sample_bridge", alt: "Postcard of a footbridge")),
                 Card(id: "card_3", kind: .overnight, tag: "Overnight", pebble: .lilac,
                      title: "Training finished. Your test score went from 71 to 76.", body: nil,
-                     actions: [Action(id: "act_3", label: "See what changed", kind: .open, target: "learned")],
+                     actions: [Action(id: "act_3", label: "See what changed", kind: .link, target: "june://learned")],
                      sources: [], createdAt: created)
             ])
     }
@@ -197,18 +288,49 @@ struct MockJuneAPI: JuneAPI {
     // MARK: Wiki
 
     func wikiPages(query: String?, limit: Int) async throws -> [WikiPageSummary] {
-        [WikiPageSummary(id: "pg_z13_setup", title: "Z13 notes", summary: "Runs the model. SSH is still off.",
-                         updatedAt: Self.at("2026-11-24", 9, 5), linkCount: 2)]
+        await pause()
+        let q = (query ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return MockWikiStore.shared.all()
+            .filter { q.isEmpty || $0.title.localizedCaseInsensitiveContains(q) || $0.summary.localizedCaseInsensitiveContains(q) }
+            .prefix(limit)
+            .map { WikiPageSummary(id: $0.id, title: $0.title, summary: $0.summary,
+                                   updatedAt: $0.updatedAt, linkCount: $0.links.count) }
     }
 
     func wikiPage(id: String) async throws -> WikiPage {
-        WikiPage(id: id, title: "Z13 notes", summary: "Runs the model. SSH is still off.",
-                 facts: [.init(id: "f_1", date: "2026-11-24", text: "LM Studio is installed.", source: nil, setBy: .june)],
-                 history: [], links: [.init(id: "pg_mac_mini", title: "Mac mini")], updatedAt: Self.at("2026-11-24", 9, 5))
+        await pause()
+        guard let page = MockWikiStore.shared.get(id) else { throw Self.pageNotFound }
+        return page
     }
 
+    private static let pageNotFound = JuneAPIError.server(status: 404, code: "not_found", message: "Page not found")
+
     func patchWikiPage(id: String, patch: WikiPatch) async throws -> WikiPage {
-        try await wikiPage(id: id)
+        await pause(200)
+        let page = MockWikiStore.shared.update(id) { page in
+            if let summary = patch.summary { page.summary = summary }
+            if let remove = patch.removeFactIds { page.facts.removeAll { remove.contains($0.id) } }
+            for new in patch.addFacts ?? [] {
+                let image = new.imageId.map { Self.sampleRef($0, alt: nil) }
+                page.facts.insert(.init(id: "f_\(UUID().uuidString.prefix(8).lowercased())",
+                                        date: new.date ?? Self.todayKey, text: new.text,
+                                        source: nil, setBy: .you, image: image), at: 0)
+            }
+            if let remove = patch.removeImageIds {
+                page.images = (page.images ?? []).filter { !remove.contains($0.id) }
+            }
+            if let add = patch.addImageIds {
+                // Uploaded photos keep their size in the sample store; known ones come from the assets.
+                var images = page.images ?? []
+                for id in add where !images.contains(where: { $0.id == id }) {
+                    images.append(Self.sampleRef(id, alt: nil))
+                }
+                page.images = images
+            }
+            page.updatedAt = .now
+        }
+        guard let page else { throw Self.pageNotFound }
+        return page
     }
 
     // MARK: Map
@@ -220,10 +342,10 @@ struct MockJuneAPI: JuneAPI {
             items: [
                 .init(pageId: "pg_z13", title: "Z13", subtitle: "Runs the model · 128 GB", status: .ok, x: 0, y: 0),
                 .init(pageId: "pg_mac_mini", title: "Mac mini", subtitle: "Wi-Fi drops overnight", status: .warn, x: 1, y: 0.42),
-                .init(pageId: "pg_server", title: "Home server", subtitle: "Always on · runs June", status: .ok, x: 0.09, y: 0.95,
+                .init(pageId: "pg_home_server", title: "Home server", subtitle: "Always on · runs June", status: .ok, x: 0.09, y: 0.95,
                       image: Self.sampleRef("img_sample_sunrise", alt: "Morning light on the shelf"))
             ],
-            links: [.init(from: "pg_z13", to: "pg_mac_mini"), .init(from: "pg_server", to: "pg_z13")],
+            links: [.init(from: "pg_z13", to: "pg_mac_mini"), .init(from: "pg_home_server", to: "pg_z13")],
             notes: [.init(text: "needs Ethernet!", x: 0.48, y: 0.72)])
         func empty(_ id: String, _ title: String, _ pebble: Pebble, _ count: Int) -> Board {
             Board(id: id, title: title, pebble: pebble, count: count, items: [], links: [], notes: [])
