@@ -323,7 +323,7 @@ class LocalModel:
         self.base_url = base_url.rstrip("/")
         self.model = model
         self.timeout = timeout
-        self.effort = effort  # calls use "low": the first word matters more than a long think
+        self.effort = effort  # calls use "none": the first word matters more than a think
 
     async def _chunks(self, body: dict) -> AsyncIterator[dict]:
         """The streamed answer, one choice delta at a time (read in a thread, handed over as it comes)."""

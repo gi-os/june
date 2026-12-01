@@ -60,10 +60,10 @@ def test_a_real_call_uses_the_fast_model_and_streams(real_call, fake_model):
     assert "".join(m["text"] for m in got if m["type"] == "words") == "it's at 71 percent, done around two."
     assert next(m for m in got if m["type"] == "said")["text"] == "it's at 71 percent, done around two"  # tidied
     request = fake_model.calls[-1]
-    assert (request["model"], request["stream"], request["reasoning_effort"]) == ("fast-model", True, "low")
+    assert (request["model"], request["stream"], request["reasoning_effort"]) == ("fast-model", True, "none")
     assert "tools" not in request  # no tool rounds on a call: the first word matters
     assert "## This is a voice call" in request["messages"][0]["content"]
-    assert request["messages"][-1]["content"] == "is training done\n/no_think"
+    assert request["messages"][-1] == {"role": "user", "content": "is training done"}
     history = [(m["role"], m["text"]) for m in real_call.get("/v1/chat/messages").json()]
     assert history[-2:] == [("you", "is training done"), ("june", "it's at 71 percent, done around two")]
 

@@ -526,7 +526,9 @@ class State:
         if not gpu.base_url:
             return None
         if getattr(self, "_fast", None) is None:
-            self._fast = LocalModel(gpu.base_url, gpu.fast_model or gpu.main_model, effort="low")
+            # No thinking pass on a call: with LM Studio, reasoning_effort "none" is what turns Qwen's
+            # thinking off ("/no_think" and enable_thinking are ignored). First words in about 0.2 s.
+            self._fast = LocalModel(gpu.base_url, gpu.fast_model or gpu.main_model, effort="none")
         return self._fast
 
     async def call_words(self, text: str):
@@ -539,7 +541,6 @@ class State:
             {"role": "system", "content": system + "\n\n" + self.CALL_GUIDE},
             *conversation(history[-10:], text),
         ]
-        messages[-1] = {"role": "user", "content": text + "\n/no_think"}  # Qwen answers without a thinking pass
         async for kind, value in self.fast_brain.turn(messages, max_tokens=400):
             if kind == "text":
                 yield value
