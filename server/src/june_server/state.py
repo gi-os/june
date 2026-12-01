@@ -42,7 +42,7 @@ from .privacy import PrivacyStore
 from .proposals import Drafts, Proposals
 from .tasks import TaskStore
 from .today import TodayCards
-from .voice import Voice, find_soul
+from .voice import Voice, chat_tidy, find_soul
 from .brain import (
     MOST_TOOL_ROUNDS,
     TOOLS,
@@ -295,7 +295,7 @@ class State:
         async def rewrite(words: str, hits) -> str:
             return await self.brain.rewrite(prompt, words, hits)
 
-        said = await self.voice.say(draft, rewrite)
+        said = chat_tidy(await self.voice.say(chat_tidy(draft), rewrite))
         yield "done", Message(
             id=self._next_message_id(),
             role="june",
