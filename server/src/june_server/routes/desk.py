@@ -59,3 +59,4 @@ async def decide(
     state: State = Depends(get_state),
 ) -> None:
     state.tasks.decide(task_id, approval_id, body.decision)
+    state.signals["approvals"] += 1

@@ -39,10 +39,10 @@ from .models import (
     Page,
     PageLink,
     Score,
+    Signals,
     SkillChip,
     SourceRef,
     Status,
-    Today,
     ToolLine,
 )
 
@@ -194,15 +194,8 @@ def cards() -> list[Card]:
     ]
 
 
-def today() -> Today:
-    moment = clock.now()
-    return Today(
-        date=moment.date(),
-        greeting=greeting(moment),
-        # A short phrase: the app shows it after the date ("Monday, Nov 30 · ...").
-        summary="a quiet night, three things for you",
-        cards=cards(),
-    )
+# A short phrase: the app shows it after the date ("Monday, Nov 30 · ...").
+SUMMARY = "a quiet night, a few things for you"
 
 
 # --- Days -------------------------------------------------------------------
@@ -347,6 +340,7 @@ def chat_history(settings: Settings) -> list[Message]:
             tools=[ToolLine(summary="Searched messages from the last 7 days")],
             skills=[SkillChip(name="Follow up on promises", event="used")],
             model=model,
+            where="local",
         ),
         Message(
             id="msg_0005",
@@ -368,6 +362,7 @@ def chat_history(settings: Settings) -> list[Message]:
             tools=[ToolLine(summary="Looked at your photo")],
             skills=[],
             model=model,
+            where="local",
         ),
     ]
 
@@ -401,6 +396,18 @@ REPLIES = [
 
 
 # --- Wiki -------------------------------------------------------------------
+
+# What kind of thing each sample page is about: the folder its file goes in.
+PAGE_KINDS = {
+    "pg_mac_mini": "device",
+    "pg_gpu_box": "device",
+    "pg_home_server": "device",
+    "pg_june": "project",
+    "pg_sam": "person",
+    "pg_robin": "person",
+    "pg_cabin": "place",
+    "pg_reading": "project",
+}
 
 
 def pages() -> list[Page]:
@@ -645,6 +652,10 @@ def nights(count: int = 10) -> list[Night]:
             # The morning card says "I merged two pages": it has to be here.
             picked = [_MERGE, *picked[:2]]
         before = rng.randint(64, 74)
+        # The oldest night shows a night with no score and no counts, the
+        # newest one with both, whatever the dice say for the rest.
+        scored = back == 1 or (back != count and rng.random() < 0.75)
+        counted = back == 1 or (back != count and rng.random() < 0.7)
         result.append(
             Night(
                 date=day,
@@ -654,9 +665,16 @@ def nights(count: int = 10) -> list[Night]:
                     Change(id=f"chg_{day:%Y%m%d}_{index}", kind=kind, text=text, undo_label=label)
                     for index, (kind, text, label) in enumerate(picked, start=1)
                 ],
-                score=(
-                    Score(before=before, after=before + rng.randint(0, 5), questions=42)
-                    if rng.random() < 0.75
+                score=Score(before=before, after=before + rng.randint(0, 5), questions=42) if scored else None,
+                # What you taught June that day: edits, thumbs, chats, approvals.
+                signals=(
+                    Signals(
+                        edits=rng.randint(0, 14),
+                        ratings=rng.randint(0, 6),
+                        chats=rng.randint(3, 40),
+                        approvals=rng.randint(0, 4),
+                    )
+                    if counted
                     else None
                 ),
             )

@@ -14,6 +14,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 # where it happens; anything outside this list is reported as `error`.
 STATUS_CODES = {
     401: "unauthorized",
+    403: "forbidden",
     404: "not_found",
     405: "method_not_allowed",
     409: "conflict",

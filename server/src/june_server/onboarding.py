@@ -1,0 +1,210 @@
+"""Setup: the sources June reads, items sent from the phone, the first-run
+questions, and the review of what June learned about you.
+
+In this skeleton nothing is read for real. Connecting a source changes its
+status, items from the phone are kept in memory and counted, and the profile
+items are invented.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+
+from pydantic import ValidationError
+
+from . import sample_life
+from .config import Settings
+from .errors import ApiError, not_found
+from .models import (
+    ConnectResult,
+    IngestBody,
+    IngestItem,
+    Phase,
+    ProfileItem,
+    Progress,
+    Refused,
+    Question,
+    Setup,
+    Source,
+)
+from .uploads import Uploads
+
+# The server's config can turn a source off for good: source id -> its switch.
+CONFIG_SWITCH = {"mail": "mail", "calendar": "calendar", "messages": "messages", "notes": "notes", "photos": "photos_metadata"}
+
+# What kind of SourceRef a source leaves on the things learned from it.
+LEAVES = {"mail": "mail", "messages": "message", "notes": "note", "photos": "photo", "calendar": "calendar"}
+
+
+MOST_ITEM_BYTES = 64_000
+
+
+class _Refuse(Exception):
+    """One item of a batch is not kept; the argument is the reason."""
+
+
+class Onboarding:
+    def __init__(self, settings: Settings, uploads: Uploads) -> None:
+        self._delay = settings.sample_delay
+        self._uploads = uploads
+        self._sources = sample_life.sources()
+        self._blocked = {
+            source_id for source_id, switch in CONFIG_SWITCH.items() if not getattr(settings.privacy, switch)
+        }
+        for source_id in self._blocked:
+            self._turn_off(self._sources[source_id], "Turned off in the server's config")
+        self._items: dict[str, dict[str, IngestItem]] = {}
+        self._connecting_since: dict[str, float] = {}
+        self._reading_until = 0.0
+        self._forgetting: tuple[str, float] | None = None  # (source name, until)
+        self._questions = sample_life.questions()
+        self.answers: dict[str, str] = {}
+        self._profile = {item.id: item for item in sample_life.profile()}
+
+    # --- sources ---
+
+    def _source(self, source_id: str) -> Source:
+        source = self._sources.get(source_id)
+        if source is None:
+            raise not_found("Source")
+        return source
+
+    @staticmethod
+    def _turn_off(source: Source, detail: str | None = None) -> None:
+        source.status, source.detail, source.items = "off", detail, None
+
+    def _turn_on(self, source: Source) -> None:
+        source.status = "on"
+        self._connecting_since.pop(source.id, None)
+        self._reading_until = time.monotonic() + self._delay * 12
+
+    def _settle(self) -> None:
+        """Sources read by the server or the Mac finish connecting after a moment."""
+        for source_id, since in list(self._connecting_since.items()):
+            source = self._sources[source_id]
+            if source.where != "phone" and time.monotonic() - since >= self._delay * 8:
+                source.items = source.items or 0
+                self._turn_on(source)
+
+    def connect(self, source_id: str) -> ConnectResult:
+        source = self._source(source_id)
+        if source_id in self._blocked:
+            raise ApiError(409, "conflict", f"{source.name} is turned off in the server's config")
+        self._settle()
+        if source.status == "on":
+            return ConnectResult(next="done")
+        source.status, source.detail = "connecting", None
+        self._connecting_since.setdefault(source_id, time.monotonic())
+        if source.where == "server":
+            # A real server sends its own sign-in page. This one is a stand-in.
+            return ConnectResult(next="open_url", url=f"https://example.com/june/connect/{source_id}")
+        return ConnectResult(next="on_phone" if source.where == "phone" else "on_mac")
+
+    def disconnect(self, source_id: str, forget: bool) -> None:
+        source = self._source(source_id)
+        self._turn_off(source, "Turned off in the server's config" if source_id in self._blocked else None)
+        self._connecting_since.pop(source_id, None)
+        if forget:
+            # Here there is little to forget, so it is quick. The real thing
+            # takes the facts out of the wiki and its history, which takes time;
+            # GET /setup shows it as a phase while it runs.
+            self._forgetting = (source.name, time.monotonic() + self._delay * 8)
+            self._items.pop(source_id, None)
+            leaves = LEAVES.get(source_id)
+            for item in list(self._profile.values()):
+                if item.source is not None and item.source.kind == leaves:
+                    del self._profile[item.id]
+
+    def ingest(self, body: IngestBody) -> tuple[int, list[Refused]]:
+        """Keep a batch of items from the phone. Returns how many were kept, and
+        which were refused and why. One bad item does not sink the batch."""
+        source = self._source(body.source)
+        if source.status not in ("connecting", "on"):
+            raise ApiError(409, "conflict", f"Connect {source.name} before sending its items")
+        kept = self._items.setdefault(body.source, {})
+        accepted, refused = 0, []
+        for raw in body.items:
+            item_id = raw.get("id") if isinstance(raw.get("id"), str) else ""
+            try:
+                if len(json.dumps(raw)) > MOST_ITEM_BYTES:
+                    raise _Refuse("too_big")
+                try:
+                    item = IngestItem.model_validate(raw)
+                except ValidationError:
+                    raise _Refuse("invalid") from None
+                if item.deleted:
+                    kept.pop(item.id, None)  # gone on the phone, gone here
+                else:
+                    if item.image_id:
+                        try:
+                            self._uploads.get(item.image_id)
+                        except ApiError:
+                            raise _Refuse("unknown_image") from None
+                    kept[item.id] = item  # the same id again replaces the item
+                accepted += 1
+            except _Refuse as why:
+                refused.append(Refused(id=item_id, reason=why.args[0]))
+        source.items = len(kept)
+        if source.status != "on":
+            self._turn_on(source)
+        return accepted, refused
+
+    def setup(self) -> Setup:
+        self._settle()
+        sources = list(self._sources.values())
+        on = [source for source in sources if source.status == "on"]
+        reading = bool(on) and time.monotonic() < self._reading_until
+        if not on:
+            stage, states = "connect", ("waiting", "waiting", "waiting")
+        elif reading:
+            stage, states = "reading", ("running", "waiting", "waiting")
+        else:
+            stage = "review" if any(item.status == "new" for item in self._profile.values()) else "done"
+            states = ("done", "running", "waiting")
+        labels = (("recent", "Last 90 days"), ("history", "Older history"), ("ongoing", "Keeping up"))
+        read = sum(source.items or 0 for source in on)
+        phases = [Phase(id=phase, label=label, status=status) for (phase, label), status in zip(labels, states)]
+        if self._forgetting and time.monotonic() < self._forgetting[1]:
+            phases.append(Phase(id="forgetting", label=f"Forgetting {self._forgetting[0]}", status="running"))
+        return Setup(
+            stage=stage,
+            sources=sources,
+            phases=phases,
+            progress=Progress(
+                items_read=read,
+                items_total=52000 if on else None,
+                pages_made=212 if on else 0,
+                eta_minutes=95 if on else None,
+            ),
+        )
+
+    # --- first-run questions ---
+
+    def open_questions(self) -> list[Question]:
+        return [question for question in self._questions if question.id not in self.answers]
+
+    def answer(self, question_id: str, answer: str) -> None:
+        question = next((question for question in self._questions if question.id == question_id), None)
+        if question is None:
+            raise not_found("Question")
+        if question.choices and answer not in question.choices:
+            raise ApiError(422, "invalid_request", "answer: pick one of the choices")
+        self.answers[question_id] = answer
+
+    # --- what June learned about you ---
+
+    def profile(self) -> list[ProfileItem]:
+        return list(self._profile.values())
+
+    def review(self, item_id: str, decision: str, text: str | None) -> ProfileItem:
+        item = self._profile.get(item_id)
+        if item is None:
+            raise not_found("Profile item")
+        if decision == "fix":
+            if not (text or "").strip():
+                raise ApiError(422, "invalid_request", "text: say what it should be")
+            item.text, item.status = text.strip(), "fixed"
+        else:
+            item.status = "confirmed" if decision == "confirm" else "hidden"
+        return item

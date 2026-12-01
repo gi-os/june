@@ -57,16 +57,25 @@ class PrivacySettings:
 
 
 @dataclass(frozen=True)
+class ActionSettings:
+    # The most that approvals may spend in one day, as a decimal string in
+    # the currency of the costs. Empty means no cap.
+    daily_spending_cap: str = ""
+
+
+@dataclass(frozen=True)
 class Settings:
     server: ServerSettings = field(default_factory=ServerSettings)
     gpu: GpuSettings = field(default_factory=GpuSettings)
     mac: MacSettings = field(default_factory=MacSettings)
     claude: ClaudeSettings = field(default_factory=ClaudeSettings)
     privacy: PrivacySettings = field(default_factory=PrivacySettings)
+    actions: ActionSettings = field(default_factory=ActionSettings)
 
     # Not from the file: set by the command line, the environment or tests.
     pair_code: str | None = None  # fixed pairing code; None means a random one
     sample_delay: float = 0.35  # seconds between sample stream events
+    consent_seconds: float = 120.0  # how long a "may I use the cloud?" waits for you
     source: Path | None = None  # the config file that was loaded, if any
 
 
@@ -117,5 +126,6 @@ def load_settings(path: Path | None = None) -> Settings:
         mac=_section(MacSettings, machines.get("mac", {})),
         claude=_section(ClaudeSettings, raw.get("claude", {})),
         privacy=_section(PrivacySettings, raw.get("privacy", {})),
+        actions=_section(ActionSettings, raw.get("actions", {}), daily_spending_cap=str),
         source=path,
     )

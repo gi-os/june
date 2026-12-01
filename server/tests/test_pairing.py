@@ -29,6 +29,16 @@ PROTECTED = [
     "/v1/agents",
     "/v1/tasks",
     "/v1/tasks/task_0001/events",
+    "/v1/today/stream",
+    "/v1/setup",
+    "/v1/setup/questions",
+    "/v1/setup/profile",
+    "/v1/proposals",
+    "/v1/proposals/prop_latte",
+    "/v1/drafts/drf_cabin_photos",
+    "/v1/settings/privacy",
+    "/v1/meetings",
+    "/v1/money",
 ]
 
 

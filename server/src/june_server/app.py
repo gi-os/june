@@ -9,6 +9,7 @@ from fastapi import FastAPI
 from . import CONTRACT_VERSION, __version__, errors, routes
 from .config import Settings, load_settings
 from .devices import Devices
+from .probe import Probes
 from .state import State
 from .uploads import Uploads
 
@@ -18,9 +19,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        app.state.june.tasks.start()
+        app.state.june.start()
         yield
-        await app.state.june.tasks.stop()
+        await app.state.june.stop()
 
     app = FastAPI(
         title="June",
@@ -30,8 +31,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.state.settings = settings
     app.state.devices = Devices(settings.server.data_dir, settings.pair_code)
+    app.state.probes = Probes(settings)
     app.state.uploads = Uploads(settings.server.data_dir)
     app.state.june = State(settings, app.state.uploads)
+
+    @app.get("/healthz", include_in_schema=False)
+    def healthz() -> dict:
+        """For the container's health check: the server is up. Says nothing else."""
+        return {"ok": True}
 
     errors.install(app)
     app.include_router(routes.open_router)

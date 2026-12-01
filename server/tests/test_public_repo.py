@@ -13,7 +13,9 @@ SKIP_FOLDERS = {".venv", "__pycache__", ".pytest_cache", "data", ".git"}
 SKIP_FILES = {"uv.lock", "june.local.toml", Path(__file__).name}
 TEXT = {".py", ".md", ".toml", ".txt", ".json", ".yml", ".yaml", ".cfg", ".ini", ""}
 
-ALLOWED_ADDRESSES = {"127.0.0.1", "0.0.0.0"}
+# This machine, "every address", the start of the range Tailscale gives out
+# (used as an example of one), and an address reserved for documentation.
+ALLOWED_ADDRESSES = {"127.0.0.1", "0.0.0.0", "100.64.0.0", "100.64.0.1", "203.0.113.7"}
 
 PATTERNS = {
     "IP address": re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])"),

@@ -14,7 +14,7 @@ WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", 
 def test_today(client):
     body = ok(client.get("/v1/today"), contract.TODAY)
     assert body["date"] == TODAY.isoformat()
-    assert len(body["cards"]) == 3
+    assert len(body["cards"]) == 9
     # The sample shows a card with a body and one without.
     assert any("body" in card for card in body["cards"])
     assert any("body" not in card for card in body["cards"])
@@ -23,12 +23,20 @@ def test_today(client):
 
 def test_card_actions_show_every_kind_and_lead_somewhere(client):
     cards = client.get("/v1/today").json()["cards"]
-    actions = {action["kind"]: action["target"] for card in cards for action in card["actions"]}
-    assert set(actions) == {"open", "draft", "run", "link"}
-    # `open` is a wiki page that exists, `run` a task that exists.
-    ok(client.get(f"/v1/wiki/pages/{actions['open']}"), contract.PAGE)
-    assert actions["run"] in {task["id"] for task in client.get("/v1/tasks").json()}
-    assert actions["link"] == "june://learned"
+    actions = {}
+    for card in cards:
+        for action in card["actions"]:
+            actions.setdefault(action["kind"], []).append(action["target"])
+    assert set(actions) == {"open", "draft", "run", "link", "approve", "server"}
+    # Every target leads to something that exists.
+    for page_id in actions["open"]:
+        ok(client.get(f"/v1/wiki/pages/{page_id}"), contract.PAGE)
+    assert set(actions["run"]) <= {task["id"] for task in client.get("/v1/tasks").json()}
+    for proposal_id in actions["approve"]:
+        ok(client.get(f"/v1/proposals/{proposal_id}"), contract.PROPOSAL)
+    for draft_id in actions["draft"]:
+        ok(client.get(f"/v1/drafts/{draft_id}"), contract.DRAFT)
+    assert "june://learned" in actions["link"]
     # Until drafts have an endpoint, the card's body is the draft.
     assert all("body" in card for card in cards if any(a["kind"] == "draft" for a in card["actions"]))
 

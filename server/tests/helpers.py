@@ -25,3 +25,35 @@ def empty(response):
     """Assert a 204 with no body."""
     assert response.status_code == 204, response.text
     assert response.content == b""
+
+
+def until(ready, seconds: float = 3.0):
+    """Wait for something the server does in the background. Returns what `ready` returns."""
+    import time
+
+    deadline = time.monotonic() + seconds
+    while True:
+        result = ready()
+        if result or time.monotonic() > deadline:
+            assert result, "the server did not get there in time"
+            return result
+        time.sleep(0.02)
+
+
+def live(response, specs):
+    """Events from an open stream, one at a time, each checked against `specs`."""
+    assert response.status_code == 200, response.read()
+    assert response.headers["content-type"].startswith("text/event-stream")
+    lines = []
+    for line in response.iter_lines():
+        assert line.isascii()
+        if line:
+            lines.append(line)
+            continue
+        event = contract.parse_event(lines)
+        lines = []
+        if event:
+            name, data = event
+            assert name in specs, f"unknown event {name!r}"
+            contract.check(data, specs[name], f"$<{name}>")
+            yield event

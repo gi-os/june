@@ -30,3 +30,8 @@ messages = true
 notes = true
 photos_metadata = true
 work_accounts = false
+
+[actions]
+# The most that approved proposals may spend in one day, as a decimal string
+# in the currency of the costs. Leave empty for no cap.
+daily_spending_cap = ""

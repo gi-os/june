@@ -1,4 +1,4 @@
-"""The shapes in docs/api.md v0.2, as Pydantic models.
+"""The shapes in docs/api.md v0.3, as Pydantic models.
 
 Rules that hold for every response:
 
@@ -26,8 +26,8 @@ def iso(moment: dt.datetime) -> str:
 IsoTime = Annotated[dt.datetime, PlainSerializer(iso, return_type=str)]
 
 Pebble = Literal["clay", "ochre", "sage", "mist", "lilac"]
-SourceKind = Literal["mail", "chat", "calendar", "note", "photo", "message", "file", "task"]
-ActionKind = Literal["open", "draft", "run", "link"]
+SourceKind = Literal["mail", "chat", "calendar", "note", "photo", "message", "file", "task", "web", "meeting"]
+ActionKind = Literal["open", "draft", "run", "link", "approve", "server"]
 CardKind = Literal[
     "home_lab", "promise", "overnight", "reminder", "people", "travel", "money", "other"
 ]
@@ -41,7 +41,7 @@ UndoLabel = Literal["Undo", "Remove", "Roll back"]
 Where = Literal["local", "cloud"]
 MachineRole = Literal["gpu", "server", "mac"]
 TaskStatus = Literal["working", "needs_you", "done", "failed"]
-ChatAgent = Literal["local", "claude"]
+ChatAgent = Literal["auto", "local", "claude"]
 Rating = Literal["up", "down"]
 
 
@@ -66,6 +66,7 @@ class SourceRef(Model):
     id: str
     title: str
     at: IsoTime
+    url: str | None = None  # web sources carry one
 
 
 class ImageRef(Model):
@@ -86,6 +87,127 @@ class Action(Model):
     label: str
     kind: ActionKind
     target: str
+
+
+class Money(Model):
+    amount: str  # a decimal string such as "6.75", never a float
+    currency: str
+
+
+class Transaction(Model):
+    id: str
+    name: str
+    amount: Money  # negative is money out
+    date: dt.date
+    account_id: str
+    category: str | None = None
+
+
+class BalancePoint(Model):
+    date: dt.date
+    balance: Money
+
+
+# --- Proposals: things June does only after you approve ----------------------
+
+ProposalKind = Literal["order", "booking", "purchase", "email", "message", "calendar", "reminder", "payment", "other"]
+ProposalStatus = Literal["waiting", "approved", "denied", "done", "failed", "expired"]
+
+
+class ProposalDetail(Model):
+    id: str
+    label: str
+    value: str
+    editable: bool  # only these can be changed with PATCH before you decide
+
+
+class Proposal(Model):
+    id: str
+    kind: ProposalKind
+    title: str
+    summary: str
+    details: list[ProposalDetail]
+    revision: int  # goes up by one with every change; your decision names the one you saw
+    cost: Money | None = None
+    pays_from: str | None = None
+    can_undo: bool
+    expires_at: IsoTime | None = None
+    image: ImageRef | None = None
+    status: ProposalStatus
+    result: str | None = None
+
+
+# --- Card views: what a live card shows beyond text ---------------------------
+
+
+class MediaView(Model):
+    type: Literal["media"] = "media"
+    title: str
+    artist: str
+    image: ImageRef | None = None
+    playing: bool
+    position_s: int  # where the track was at `position_at`
+    position_at: IsoTime
+    length_s: int
+
+
+class TicketView(Model):
+    type: Literal["ticket"] = "ticket"
+    event: str
+    when: IsoTime
+    location: str
+    seat: str | None = None
+    code: str
+    code_kind: Literal["qr", "barcode"]
+
+
+class OrderView(Model):
+    type: Literal["order"] = "order"
+    merchant: str
+    items: list[str]
+    steps: list[str]
+    step: int  # index into steps
+    eta: IsoTime | None = None
+
+
+class MoneyView(Model):
+    type: Literal["money"] = "money"
+    account: str
+    balance: Money
+    series: list[BalancePoint]
+    recent: list[Transaction]
+
+
+class DocFile(Model):
+    title: str
+    kind: Literal["doc", "sheet", "slides", "pdf", "image", "other"]
+    source: SourceRef
+
+
+class DocsView(Model):
+    type: Literal["docs"] = "docs"
+    files: list[DocFile]
+
+
+class PlaceView(Model):
+    type: Literal["place"] = "place"
+    name: str
+    address: str
+    rating: float | None = None
+    price: str | None = None
+    image: ImageRef | None = None
+    url: str | None = None
+
+
+class PhotosView(Model):
+    type: Literal["photos"] = "photos"
+    images: list[ImageRef]
+
+
+CardView = Annotated[
+    MediaView | TicketView | OrderView | MoneyView | DocsView | PlaceView | PhotosView,
+    Field(discriminator="type"),
+]
 
 
 # --- Pairing and status -----------------------------------------------------
@@ -130,6 +252,8 @@ class Card(Model):
     body: str | None = None
     actions: list[Action]
     image: ImageRef | None = None
+    view: CardView | None = None
+    proposal_id: str | None = None
     sources: list[SourceRef]
     created_at: IsoTime
 
@@ -201,6 +325,9 @@ class Message(Model):
     role: Role
     text: str
     created_at: IsoTime
+    where: Where | None = None  # where June's answer ran
+    sources: list[SourceRef] | None = None
+    proposals: list[Proposal] | None = None
     images: list[ImageRef] | None = None
     memory: list[MemoryRef]
     tools: list[ToolLine]
@@ -332,10 +459,20 @@ class Score(Model):
     questions: int
 
 
+class Signals(Model):
+    """How much you taught June that day, by kind."""
+
+    edits: int
+    ratings: int
+    chats: int
+    approvals: int
+
+
 class Night(Model):
     date: dt.date
     pebble: Pebble
     note: str
+    signals: Signals | None = None
     changes: list[Change]
     score: Score | None = None
 
@@ -368,6 +505,215 @@ class TaskBody(Body):
 
 class DecisionBody(Body):
     decision: Literal["approve", "deny"]
+
+
+# --- Setup ------------------------------------------------------------------
+
+SourceId = Literal["mail", "calendar", "contacts", "photos", "health", "location", "reminders", "messages", "notes"]
+PhoneSource = Literal["calendar", "contacts", "photos", "health", "location", "reminders"]
+
+
+class Source(Model):
+    id: str
+    name: str
+    where: Literal["server", "phone", "mac"]
+    status: Literal["off", "connecting", "on", "error"]
+    detail: str | None = None
+    items: int | None = None
+
+
+class Phase(Model):
+    id: Literal["recent", "history", "ongoing", "forgetting"]
+    label: str
+    status: Literal["waiting", "running", "done"]
+
+
+class Progress(Model):
+    items_read: int
+    items_total: int | None = None
+    pages_made: int
+    eta_minutes: int | None = None
+
+
+class Setup(Model):
+    stage: Literal["connect", "reading", "review", "done"]
+    sources: list[Source]
+    phases: list[Phase]
+    progress: Progress
+
+
+class ConnectResult(Model):
+    next: Literal["done", "open_url", "on_phone", "on_mac"]
+    url: str | None = None
+
+
+class IngestItem(Body):
+    id: str = Field(min_length=1)  # stable on the phone; sending it again updates it
+    kind: Literal["event", "contact", "photo", "workout", "visit", "reminder"]
+    at: dt.datetime | None = None  # when it happened; a contact has no time
+    deleted: bool | None = None  # true: it was deleted on the phone
+    title: str | None = None
+    text: str | None = None
+    place: str | None = None
+    people: list[str] | None = None
+    image_id: str | None = None
+    data: dict | None = None
+
+
+class IngestBody(Body):
+    source: PhoneSource
+    # Each item is checked on its own, so one bad item does not sink the batch.
+    items: list[dict] = Field(max_length=500)
+
+
+class Refused(Model):
+    id: str
+    reason: Literal["invalid", "too_big", "unknown_image"]
+
+
+class IngestResult(Model):
+    accepted: int
+    refused: list[Refused] | None = None
+
+
+class Question(Model):
+    id: str
+    text: str
+    choices: list[str] | None = None
+
+
+class AnswerBody(Body):
+    answer: str = Field(min_length=1)
+
+
+class ProfileItem(Model):
+    id: str
+    text: str
+    kind: Literal["person", "place", "routine", "preference", "project", "other"]
+    source: SourceRef | None = None
+    page_id: str | None = None  # the wiki page it came from
+    status: Literal["new", "confirmed", "fixed", "hidden"]
+
+
+class ProfileDecision(Body):
+    decision: Literal["confirm", "hide", "fix"]
+    text: str | None = None
+
+
+# --- Proposals and drafts (requests) ------------------------------------------
+
+
+class ProposalEdit(Body):
+    detail_id: str
+    value: str
+
+
+class ProposalEdits(Body):
+    edits: list[ProposalEdit] = Field(min_length=1)
+
+
+class ProposalDecision(Body):
+    decision: Literal["approve", "deny"]
+    revision: int  # the revision you were looking at
+
+
+class Draft(Model):
+    id: str
+    kind: Literal["email", "message", "post", "note"]
+    to: list[str] | None = None
+    subject: str | None = None
+    text: str
+    updated_at: IsoTime
+
+
+class DraftPatch(Body):
+    text: str | None = None
+    subject: str | None = None
+    to: list[str] | None = None
+
+
+# --- Privacy ----------------------------------------------------------------
+
+CloudUse = Literal["never", "ask", "allowed"]
+
+
+class Remembered(Model):
+    """A "don't ask again" you gave. Take it back with DELETE /consents/{id}."""
+
+    id: str
+    agent: str
+    shares: list[str]
+    at: IsoTime
+
+
+class Privacy(Model):
+    cloud: CloudUse
+    never_send: list[str]
+    remembered: list[Remembered]
+
+
+class PrivacyPatch(Body):
+    cloud: CloudUse | None = None
+    never_send: list[str] | None = None
+
+
+class ConsentBody(Body):
+    allow: bool
+    remember: bool = False
+
+
+# --- Meetings ---------------------------------------------------------------
+
+
+class Person(Model):
+    name: str
+    page_id: str | None = None
+
+
+class MeetingDoc(Model):
+    title: str
+    source: SourceRef
+
+
+class Prep(Model):
+    summary: str
+    docs: list[MeetingDoc]
+    open_items: list[str]
+
+
+class Notes(Model):
+    summary: str
+    decisions: list[str]
+    action_items: list[str]
+
+
+class Meeting(Model):
+    id: str
+    title: str
+    starts_at: IsoTime
+    ends_at: IsoTime
+    location: str | None = None
+    people: list[Person]
+    prep: Prep | None = None
+    notes: Notes | None = None
+    recording: Literal["none", "processing", "done"]
+
+
+# --- Money (read-only) --------------------------------------------------------
+
+
+class Account(Model):
+    id: str
+    name: str
+    kind: Literal["checking", "savings", "card", "other"]
+    balance: Money
+    as_of: IsoTime
+
+
+class MoneyOverview(Model):
+    accounts: list[Account]
+    series: list[BalancePoint]
+    recent: list[Transaction]
 
 
 def dump(model: BaseModel) -> dict:

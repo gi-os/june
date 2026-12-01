@@ -2,7 +2,7 @@
 
 June's backend: the API the app talks to, and later the wiki memory, the data import and the nightly jobs.
 
-Right now it is a skeleton. Every endpoint in [docs/api.md](../docs/api.md) v0.2 answers with invented sample data, so the app can show every screen before the home machines are on.
+Right now it is a skeleton. Every endpoint in [docs/api.md](../docs/api.md) v0.3 answers with invented sample data, so the app can show every screen before the home machines are on.
 
 ## Run it
 
@@ -33,6 +33,16 @@ Options:
 | `--host`, `--port` | | Where to listen. Default: from config, else `127.0.0.1:8787`. Use `--host 0.0.0.0` to reach it from a phone, on Tailscale or a home network you trust: it is plain http. |
 | `--pair-code 123456` | `JUNE_PAIR_CODE` | A fixed pairing code, for development only. Without it the code is random, works once, and a new one is printed after each pairing. |
 
+## On the home machines
+
+[docs/deploy.md](docs/deploy.md) has the steps: a container for the always-on home server (`Dockerfile`, `deploy/compose.example.yaml`), and
+
+```bash
+uv run june-server check
+```
+
+which reads the config, looks at each machine, and says what to fix. With a config file in place `GET /v1/status` reports the real machines: whether the model server on the GPU box answers and which of the configured models it has, whether the Mac answers, and whether the cloud agent has a key. Without a config file it shows sample machines.
+
 ## Test it
 
 ```bash
@@ -51,23 +61,45 @@ The tests check every response against the contract with their own description o
 | `src/june_server/config.py` | Reads `config/june.local.toml` |
 | `src/june_server/models.py` | The contract's shapes as Pydantic models |
 | `src/june_server/routes/` | One module per section of the contract |
-| `src/june_server/sample.py` | The invented sample data |
+| `src/june_server/sample.py`, `sample_life.py` | The invented sample data |
 | `src/june_server/state.py`, `tasks.py` | What the skeleton keeps in memory |
+| `src/june_server/today.py` | Today's cards, live, and the stream of their changes |
+| `src/june_server/proposals.py` | Proposals (things June does only after you approve) and drafts |
+| `src/june_server/onboarding.py` | Setup: sources, items from the phone, questions, profile review |
+| `src/june_server/privacy.py` | Privacy settings, and the choice between local and cloud |
+| `src/june_server/meetings.py` | Meetings and recordings |
+| `src/june_server/memory/` | The wiki: page files, the git store, the search index |
 | `src/june_server/devices.py` | Pairing and device tokens |
+| `src/june_server/probe.py` | Looks at the home machines for `/status` and `check` |
 | `src/june_server/uploads.py` | Uploaded images and their thumbnails |
 | `docs/memory.md` | Design of the wiki memory (phase 1) |
 
 ## What the skeleton does
 
-- State lives in memory and starts from the sample data on every launch. Editing a wiki page, undoing a change, sending a chat message or answering an approval works until the server stops.
-- Two things are written to disk, both under `<data_dir>` (`data/` is gitignored):
+- Most state lives in memory and starts from the sample data on every launch. Undoing a change, sending a chat message or answering an approval works until the server stops.
+- **The wiki is real.** Its pages are markdown files in a git repository under `<data_dir>/sample/wiki/`, with a search index beside them, filled with the sample pages the first time it is used. An edit from the app is a commit signed "You", and it is still there after a restart. Search is full text: every word must be on the page, the last word may be unfinished, case and accents do not matter. The design is in [docs/memory.md](docs/memory.md). It needs the `git` command.
+- Three things are written to disk, all under `<data_dir>` (`data/` is gitignored):
+  - `sample/`: the wiki and its index, as above.
   - `devices.json`: one hash per paired device, so a phone stays paired across restarts.
   - `uploads/`: each uploaded image as it arrived, a small note with its size and type, and its thumbnail once someone asks for it.
 - The sample pictures are painted in code the first time one is fetched. No photo files are in the repository.
 - Chat replies are three canned answers, streamed a few words at a time. One of them comes with a picture.
 - A new task runs a scripted agent: three steps, then an approval. Approve or deny and it finishes. The sample tasks cover all four statuses.
 - `/call` accepts audio and ignores it. After every three seconds of sound it plays one scripted turn. Send it an image and June "looks" at it and shows it back on a card.
-- Today's three cards carry one action of each kind (`open`, `draft`, `run`, `link`), each pointing at something that exists.
+- Today has nine cards: three plain ones and one for each kind of view. Between them they carry one action of every kind, each pointing at something that exists.
+
+### Nothing real happens
+
+Contract v0.3 added things that act in the world. In this skeleton all of it is pretend:
+
+- **Approving a proposal** orders, books, sends and pays nothing. The proposal waits a moment and says it is done.
+- **Sources** are not read. Connecting one changes its status; items sent from the phone are kept in memory and counted.
+- **Money** is invented accounts and transactions. No bank is connected.
+- **A recording** is counted and thrown away. No audio is stored or transcribed; a moment later the meeting shows invented notes.
+- **"The cloud"** is never called. A cloud answer is the same canned reply with a different label and a sample web source.
+- **Deciding local or cloud** is a few words in the message: asking to search the web "needs the cloud", and words like bank or health "touch" a never-send category.
+
+What you can do with the samples: approve the latte and watch its card move through Ordered, Making, Ready on `/today/stream`; press Pause and Next on the music card; say "Sounds good" to dinner and approve the booking; ask June in chat to order or book something; ask it with `"agent": "auto"` to search the web and answer the consent question.
 
 ## Pairing
 
@@ -81,12 +113,21 @@ The tests check every response against the contract with their own description o
 
 | Topic | What the server does |
 |---|---|
+| "Over Tailscale or https", for approving a cost | Allowed when the request used `https`, came from this machine, or came from an address in the ranges Tailscale gives out. Anything else is `403 forbidden`. Denying, and approving something free, work from anywhere. |
+| The same, inside a container | A container with a published port sees every request as coming from its gateway, so it would refuse every cost. Run it on the host's network (`network_mode: host`) to let it see who is asking. |
+| The spending cap | `[actions] daily_spending_cap` in the config: the most that approvals may add up to in one day, as a decimal string. Empty or absent means no cap. |
+| `revision` in `POST /proposals/{id}` | Required, for approve and deny alike. Without it: `422`. |
+| An edit that changes nothing | Returns the proposal with the same `revision`. |
+| What can be edited in the samples | Quantity and pickup on the latte; people and time on the table. Changing the quantity (1 to 20) changes the cost. |
+| An ingest item that is `too_big` | More than 64,000 bytes as JSON. |
+| `DELETE /sources/{id}?forget=true` | Immediate here, because nothing was really learned. The `forgetting` phase is shown for a moment so the app has something to draw. |
+| `remember` on a consent | One entry per yes, kept until you delete it or change `cloud`. A remembered no is not kept. |
 | While pairing is paused or off | `401` with `invalid_code`, and a message that says why. |
-| A bad upload (wrong type, not an image, empty, over 15 MB, too many pixels) | `422` with `invalid_request`. |
+| A bad upload or recording (wrong type, empty, too big) | `422` with `invalid_request`. |
 | What an uploaded image is | Decided from the bytes, not from the `Content-Type` header. |
 | `width` and `height` | As the image is shown: a photo stored sideways with a "turn me" note is measured upright. |
 | Thumbnails | JPEG, or PNG when the original is PNG. Never bigger than the original. |
-| An image id that does not exist, in a request body | `422` with `invalid_request`. In the call, an unknown image is ignored. |
+| An image id that does not exist, in a request body | `422` with `invalid_request`. In the call, an unknown image is ignored; in an ingest batch, that one item is refused. |
 | Stream payloads | ASCII only: other characters are `\uXXXX` escapes, so no line separator can split an event. |
 | `today.summary` | A short phrase without a capital or a full stop; the app shows it after the date. |
 | A status outside the contract's list | The error code is `error`. Nothing sends one today. |
