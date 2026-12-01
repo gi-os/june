@@ -95,12 +95,15 @@ class WikiStore:
             "GIT_COMMITTER_NAME": "June",
             "GIT_COMMITTER_EMAIL": "june",
         }
-        return subprocess.run(
-            ["git", "-c", "core.hooksPath=" + os.devnull, "-c", "commit.gpgsign=false", "-C", str(self.root), *args],
-            env=env,
-            capture_output=True,
-            text=True,
-        )
+        try:
+            return subprocess.run(
+                ["git", "-c", "core.hooksPath=" + os.devnull, "-c", "commit.gpgsign=false", "-C", str(self.root), *args],
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+        except FileNotFoundError:
+            raise WikiError("The wiki needs the git command, and it is not installed") from None
 
     def _open(self) -> None:
         self.root.mkdir(parents=True, exist_ok=True)
@@ -201,8 +204,9 @@ class WikiStore:
                 journal.unlink(missing_ok=True)
                 lock.close()
 
-    def _write(self, page: Page) -> None:
-        page.updated = _now()
+    def _write(self, page: Page, keep_time: bool = False) -> None:
+        if not keep_time:
+            page.updated = _now()
         path = self._paths.get(page.id)
         wanted = self.root / FOLDERS[page.kind] / f"{pagefile.slug(page.title)}.md"
         named_for_title = path is not None and re.fullmatch(re.escape(wanted.stem) + r"(-\d+)?", path.stem)
@@ -274,6 +278,32 @@ class WikiStore:
                 summary_by=by,
                 aliases=list(aliases),
             )
+            self._write(page)
+            return copy.deepcopy(page)
+
+    def put(self, page: Page, *, by: str = "june", **commit) -> Page:
+        """Write a whole page as given: its id, its facts, its times.
+
+        For bringing pages in from somewhere else (the importer, sample data).
+        Everyday changes go through the methods below, which keep the rules.
+        """
+        with self.batch(f"Write {page.title}", by=by, **commit):
+            for name in (page.title, *page.aliases):
+                self._free(name, page.id)
+            page = copy.deepcopy(page)
+            self._write(page, keep_time=True)
+            return copy.deepcopy(page)
+
+    def set_images(self, page_id: str, add: list[str], remove: list[str], *, by: str = "june", **commit) -> Page:
+        """Add and remove the images shown on a page. Images are named by id; the
+        bytes live outside the wiki."""
+        page = self.get(page_id)
+        kept = [image for image in page.images if image not in remove]
+        wanted = kept + [image for image in add if image not in kept]
+        if wanted == page.images:
+            return page
+        with self.batch(f"Change the images on {page.title}", by=by, **commit):
+            page.images = wanted
             self._write(page)
             return copy.deepcopy(page)
 

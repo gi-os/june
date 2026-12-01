@@ -8,15 +8,15 @@ piece in phase 1.
 from __future__ import annotations
 
 import datetime as dt
+import threading
 from functools import partial
 
 from . import clock, sample
 from .config import Settings
 from .errors import not_found
+from .memory.wiki import WikiMemory
 from .models import (
     Board,
-    Fact,
-    HistoryItem,
     ImageRef,
     MemoryRef,
     Message,
@@ -38,7 +38,8 @@ class State:
         for ref in sample.IMAGES.values():
             uploads.add_sample(ref, partial(sample.paint, ref.id))
         self.messages: list[Message] = sample.chat_history(settings)
-        self.pages: dict[str, Page] = {page.id: page for page in sample.pages()}
+        self._wiki: WikiMemory | None = None
+        self._wiki_lock = threading.Lock()
         self.boards: dict[str, Board] = {board.id: board for board in sample.boards()}
         self.nights: list[Night] = sample.nights()
         self.undone: set[str] = set()
@@ -46,7 +47,6 @@ class State:
         self.tasks = TaskStore(settings.sample_delay)
         self.tasks.seed(settings.gpu.main_model)
         self._message_count = len(self.messages)
-        self._fact_count = sum(len(page.facts) for page in self.pages.values())
         self._reply_count = 0
 
     # --- feedback ---
@@ -121,80 +121,31 @@ class State:
 
     # --- wiki ---
 
+    @property
+    def wiki(self) -> WikiMemory:
+        """The wiki, made the first time it is asked for.
+
+        It is the real thing: page files in a git repository with a search
+        index beside them, filled with the sample pages. It lives in
+        ``<data_dir>/sample/`` so that it can never be mistaken for, or mixed
+        with, the wiki June will build from your own data.
+        """
+        with self._wiki_lock:
+            if self._wiki is None:
+                wiki = WikiMemory(self.settings.server.data_dir / "sample", self.uploads)
+                if not wiki.store.pages():
+                    wiki.seed(sample.pages(), sample.PAGE_KINDS)
+                self._wiki = wiki
+            return self._wiki
+
     def page(self, page_id: str) -> Page:
-        page = self.pages.get(page_id)
-        if page is None:
-            raise not_found("Page")
-        return page
+        return self.wiki.page(page_id)
 
     def search_pages(self, query: str, limit: int) -> list[PageSummary]:
-        needle = query.strip().casefold()
-
-        def matches(page: Page) -> bool:
-            if not needle:
-                return True
-            text = " ".join([page.title, page.summary, *(fact.text for fact in page.facts)])
-            return needle in text.casefold()
-
-        found = sorted(
-            (page for page in self.pages.values() if matches(page)),
-            key=lambda page: page.updated_at,
-            reverse=True,
-        )
-        return [
-            PageSummary(
-                id=page.id,
-                title=page.title,
-                summary=page.summary,
-                updated_at=page.updated_at,
-                link_count=len(page.links),
-            )
-            for page in found[:limit]
-        ]
+        return self.wiki.summaries(query, limit)
 
     def patch_page(self, page_id: str, patch: PagePatch) -> Page:
-        page = self.page(page_id)
-        today = clock.today()
-        # Check everything first, so a bad id changes nothing.
-        by_id = {fact.id: fact for fact in page.facts}
-        removed = []
-        for gone in dict.fromkeys(patch.remove_fact_ids or []):
-            if gone not in by_id:
-                raise not_found("Fact")
-            removed.append(by_id[gone])
-        pictures = {image.id: image for image in page.images or []}
-        for gone in patch.remove_image_ids or []:
-            if gone not in pictures:
-                raise not_found("Image")
-        added_pictures = self.uploads.refs(patch.add_image_ids, "add_image_ids") or []
-        fact_pictures = [
-            self.uploads.refs([new.image_id], "add_facts.image_id")[0] if new.image_id else None
-            for new in patch.add_facts or []
-        ]
-        if patch.summary is not None and patch.summary != page.summary:
-            page.history.append(HistoryItem(date=today, text=f"Summary was: {page.summary}"))
-            page.summary = patch.summary
-        for fact in removed:
-            page.facts.remove(fact)
-            page.history.append(HistoryItem(date=today, text=fact.text))
-        for new, picture in zip(patch.add_facts or [], fact_pictures):
-            self._fact_count += 1
-            page.facts.append(
-                Fact(
-                    id=f"fact_{self._fact_count:04d}",
-                    date=new.date or today,
-                    text=new.text,
-                    image=picture,
-                    set_by="you",
-                )
-            )
-        for gone in patch.remove_image_ids or []:
-            pictures.pop(gone, None)
-        for picture in added_pictures:
-            pictures[picture.id] = picture
-        page.images = list(pictures.values()) or None
-        page.updated_at = clock.now()
-        return page
+        return self.wiki.patch(page_id, patch)
 
     # --- map ---
 

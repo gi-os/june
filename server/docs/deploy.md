@@ -69,6 +69,6 @@ In the app's Settings, enter the home server's Tailscale name with port 8787, th
 
 - **It is plain http.** That is fine over Tailscale, which encrypts. Don't open port 8787 to the internet. To make the server listen on Tailscale only, put the home server's Tailscale address in front of the port in `compose.yaml`.
 - **`data/` must be writable by the container.** It runs as user id 1000. If the folder belongs to another user, as it often does on a home server, set `user:` in `compose.yaml` to that folder's owner. `june-server check` tells you when the folder cannot be written.
-- **`data/` is the only thing to back up.** Paired devices and uploaded images are in it now; the wiki and its index will be.
+- **`data/` is the only thing to back up.** Paired devices, uploaded images and the wiki are in it. For now the wiki holds sample pages, under `data/sample/`.
 - **Updating:** pull the repository, then `docker compose up -d --build`. Paired phones stay paired.
 - **The answers are still sample data.** This server speaks to the GPU box only to report its status. Chat with the real model comes in phase 1.

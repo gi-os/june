@@ -6,6 +6,7 @@ import argparse
 import dataclasses
 import logging
 import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -67,6 +68,9 @@ def check(argv: list[str]) -> None:
         line("Data folder", True, f"{folder.resolve()} can be written")
     except OSError as problem:
         line("Data folder", False, f"{folder.resolve()} cannot be written: {problem.strerror}")
+
+    git = shutil.which("git")
+    line("Git", bool(git), "found" if git else "not installed, and the wiki needs it")
 
     probes = Probes(settings)
     if not settings.gpu.base_url:

@@ -63,6 +63,7 @@ The tests check every response against the contract with their own description o
 | `src/june_server/routes/` | One module per section of the contract |
 | `src/june_server/sample.py` | The invented sample data |
 | `src/june_server/state.py`, `tasks.py` | What the skeleton keeps in memory |
+| `src/june_server/memory/` | The wiki: page files, the git store, the search index |
 | `src/june_server/devices.py` | Pairing and device tokens |
 | `src/june_server/probe.py` | Looks at the home machines for `/status` and `check` |
 | `src/june_server/uploads.py` | Uploaded images and their thumbnails |
@@ -70,8 +71,10 @@ The tests check every response against the contract with their own description o
 
 ## What the skeleton does
 
-- State lives in memory and starts from the sample data on every launch. Editing a wiki page, undoing a change, sending a chat message or answering an approval works until the server stops.
-- Two things are written to disk, both under `<data_dir>` (`data/` is gitignored):
+- Most state lives in memory and starts from the sample data on every launch. Undoing a change, sending a chat message or answering an approval works until the server stops.
+- **The wiki is real.** Its pages are markdown files in a git repository under `<data_dir>/sample/wiki/`, with a search index beside them, filled with the sample pages the first time it is used. An edit from the app is a commit signed "You", and it is still there after a restart. Search is full text: every word must be on the page, the last word may be unfinished, case and accents do not matter. The design is in [docs/memory.md](docs/memory.md). It needs the `git` command.
+- Three things are written to disk, all under `<data_dir>` (`data/` is gitignored):
+  - `sample/`: the wiki and its index, as above.
   - `devices.json`: one hash per paired device, so a phone stays paired across restarts.
   - `uploads/`: each uploaded image as it arrived, a small note with its size and type, and its thumbnail once someone asks for it.
 - The sample pictures are painted in code the first time one is fetched. No photo files are in the repository.

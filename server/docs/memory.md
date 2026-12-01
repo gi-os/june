@@ -1,6 +1,6 @@
 # Wiki memory
 
-**Status:** being built in phase 1. The page format and the git store exist (`server/src/june_server/memory/`); the index, the importer and the nightly job do not yet. All names and examples here are invented.
+**Status:** being built in phase 1. In `server/src/june_server/memory/` there is the page format, the git store, and an index with full-text search; the wiki endpoints are served from them. Vectors, the importer and the nightly job do not exist yet. Until the importer does, the wiki holds the sample pages and lives in `data/sample/`, so it can never be mixed with the wiki built from your own data. All names and examples here are invented.
 
 June remembers by keeping a wiki. Each person, device, project and place gets one markdown page. The pages live in their own git repository under `data/wiki/`. A SQLite file next to it makes them searchable. A nightly job keeps the wiki tidy and reports what it changed.
 

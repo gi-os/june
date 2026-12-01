@@ -75,8 +75,12 @@ def test_your_edits_are_marked_as_yours(client):
         ("Moved in September.", TODAY, "you"),
     ]
     assert len({fact["id"] for fact in after["facts"]}) == len(after["facts"])
-    # What was replaced or removed is kept in the history.
-    assert len(after["history"]) == len(before["history"]) + 2
+    # The removed fact moved to the page's history. (The old summary is in
+    # the wiki's git history, not on the page.)
+    assert [item["text"] for item in after["history"]] == [
+        *(item["text"] for item in before["history"]),
+        before["facts"][0]["text"],
+    ]
     assert after["updated_at"] >= before["updated_at"]
     assert client.get("/v1/wiki/pages/pg_sam").json() == after
 

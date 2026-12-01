@@ -5,7 +5,11 @@
 
 FROM python:3.12-slim
 
-RUN pip install --no-cache-dir uv
+# git: the wiki is a git repository, and the server runs the git command.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends git \
+    && rm -rf /var/lib/apt/lists/* \
+    && pip install --no-cache-dir uv
 
 # The code and its locked dependencies.
 WORKDIR /opt/june/server
