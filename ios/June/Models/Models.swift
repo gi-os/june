@@ -1,6 +1,6 @@
 import Foundation
 
-// Types from docs/api.md (v0.1). Keys are snake_case on the wire; the decoder
+// Types from docs/api.md (v0.2). Keys are snake_case on the wire; the decoder
 // converts them, so properties are plain camelCase.
 
 // MARK: Shared
@@ -30,6 +30,17 @@ struct Action: Codable, Hashable, Identifiable, Sendable {
     var kind: Kind
     var target: String
 }
+
+/// A reference to an uploaded image. The bytes come from `GET /uploads/{id}`.
+struct ImageRef: Codable, Hashable, Identifiable, Sendable {
+    var id: String
+    var width: Int
+    var height: Int
+    var alt: String?
+}
+
+/// `?size=` on `GET /uploads/{id}`: `thumb` is 480 px on the longest side.
+enum ImageSize: String, Sendable { case thumb, full }
 
 // MARK: Pairing and status
 
@@ -76,6 +87,7 @@ struct Card: Codable, Hashable, Identifiable, Sendable {
     var actions: [Action]
     var sources: [SourceRef]
     var createdAt: Date
+    var image: ImageRef?
 }
 
 struct TodayResponse: Codable, Sendable {
@@ -135,6 +147,7 @@ struct DayPage: Codable, Hashable, Sendable {
     var next: [Next]
     var mood: Mood?
     var note: String
+    var photos: [ImageRef]?
 }
 
 // MARK: Chat
@@ -155,6 +168,7 @@ struct Message: Codable, Hashable, Identifiable, Sendable {
     var tools: [Tool]
     var skills: [Skill]
     var model: String?
+    var images: [ImageRef]?
 }
 
 extension Message {
@@ -169,6 +183,7 @@ extension Message {
         tools = try c.decodeIfPresent([Tool].self, forKey: .tools) ?? []
         skills = try c.decodeIfPresent([Skill].self, forKey: .skills) ?? []
         model = try c.decodeIfPresent(String.self, forKey: .model)
+        images = try c.decodeIfPresent([ImageRef].self, forKey: .images)
     }
 }
 
@@ -176,6 +191,7 @@ struct SendMessageRequest: Codable, Sendable {
     enum Agent: String, Codable, Sendable { case local, claude }
     var text: String
     var agent: Agent?
+    var images: [String]?
 }
 
 /// Events on the `POST /chat/messages` stream.
@@ -206,6 +222,7 @@ struct WikiPage: Codable, Hashable, Identifiable, Sendable {
         var text: String
         var source: SourceRef?
         var setBy: SetBy
+        var image: ImageRef?
     }
     struct HistoryItem: Codable, Hashable, Sendable {
         var date: String
@@ -223,16 +240,20 @@ struct WikiPage: Codable, Hashable, Identifiable, Sendable {
     var history: [HistoryItem]
     var links: [Link]
     var updatedAt: Date
+    var images: [ImageRef]?
 }
 
 struct WikiPatch: Codable, Sendable {
     struct NewFact: Codable, Sendable {
         var text: String
         var date: String?
+        var imageId: String?
     }
     var summary: String?
     var addFacts: [NewFact]?
     var removeFactIds: [String]?
+    var addImageIds: [String]?
+    var removeImageIds: [String]?
 }
 
 // MARK: Map
@@ -250,6 +271,7 @@ struct Board: Codable, Hashable, Identifiable, Sendable {
         var status: Status?
         var x: Double
         var y: Double
+        var image: ImageRef?
         var id: String { pageId }
     }
     struct Link: Codable, Hashable, Sendable {
@@ -318,6 +340,7 @@ struct CreateTaskRequest: Codable, Sendable {
     var title: String
     var agentId: String
     var prompt: String
+    var images: [String]?
 }
 
 struct ApprovalRequest: Codable, Sendable {

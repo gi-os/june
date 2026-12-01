@@ -177,11 +177,27 @@ private struct DaySheet: View {
         VStack(spacing: 18) {
             // Taped postcard
             VStack {
-                Image("WaterLilies")
-                    .resizable().scaledToFill()
-                    .frame(width: 96, height: 96)
-                    .clipped()
-                    .accessibilityLabel("Postcard of Claude Monet, Water Lilies")
+                if let photo = page.photos?.first {
+                    JuneImage(ref: photo, size: .thumb)
+                        .frame(width: 96, height: 96)
+                        .overlay(alignment: .bottomTrailing) {
+                            let more = (page.photos?.count ?? 1) - 1
+                            if more > 0 {
+                                Text("+\(more)").font(.caption2.weight(.semibold))
+                                    .foregroundStyle(Color.cream)
+                                    .padding(.horizontal, 6).frame(minHeight: 20)
+                                    .background(Color.ink.opacity(0.75), in: Capsule())
+                                    .padding(4)
+                                    .accessibilityLabel("\(more) more photos")
+                            }
+                        }
+                } else {
+                    Image("WaterLilies")
+                        .resizable().scaledToFill()
+                        .frame(width: 96, height: 96)
+                        .clipped()
+                        .accessibilityLabel("Postcard of Claude Monet, Water Lilies")
+                }
             }
             .padding(EdgeInsets(top: 6, leading: 6, bottom: 18, trailing: 6))
             .background(Color.card)

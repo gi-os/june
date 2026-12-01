@@ -202,6 +202,19 @@ struct MapView: View {
         .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
             .stroke(warn ? Color(hex: 0xEBC9B8) : Color.line, lineWidth: 1))
         .shadow(color: Color(hex: 0x14190F, opacity: 0.2), radius: 8, y: 6)
+        // A photo is pinned to the card's corner like a snapshot, so it never takes the text's room.
+        .overlay(alignment: .topTrailing) {
+            if let image = item.image {
+                JuneImage(ref: image, size: .thumb)
+                    .frame(width: 34, height: 34)
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .padding(3)
+                    .background(Color.card, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .shadow(color: Color(hex: 0x14190F, opacity: 0.25), radius: 4, y: 2)
+                    .rotationEffect(.degrees(6))
+                    .offset(x: 22, y: -26)
+            }
+        }
         .opacity(matches(item.title, item.subtitle) ? 1 : 0.35)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(item.title), \(item.subtitle)\(warn ? ", needs attention" : "")")

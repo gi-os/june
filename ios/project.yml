@@ -32,6 +32,7 @@ targets:
         CFBundleDisplayName: June
         UILaunchScreen: {}
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        NSCameraUsageDescription: June uses the camera when you show it something.
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
         # Plain http only for the home network and Tailscale (WireGuard-encrypted); https everywhere else.

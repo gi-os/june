@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import UIKit
 
 enum JuneTab: String, CaseIterable, Identifiable {
     case today, days, chat, map, learned
@@ -68,6 +69,10 @@ final class AppStore {
     var undoing: Set<String> = []
     var errorMessage: String?
 
+    /// Photos picked for a message that aren't uploaded yet, by placeholder id.
+    private var unsentPhotos: [String: Data] = [:]
+    private let imageCache = NSCache<NSString, UIImage>()
+
     private var api: (any JuneAPI)?
     private let defaults = UserDefaults.standard
     private enum Keys {
@@ -99,6 +104,7 @@ final class AppStore {
 
     private func rebuildAPI() {
         appliedServerURL = HTTPJuneAPI.normalizedAddress(serverURL)
+        imageCache.removeAllObjects()
         appliedToken = useSampleData ? nil : currentToken
         if useSampleData {
             api = MockJuneAPI()
@@ -164,6 +170,7 @@ final class AppStore {
         // Clear first, so data from the previous source (sample data or another server) never lingers.
         today = nil; messages = []; boards = []; nights = []; dayPages = [:]
         failedMessageIDs = []
+        unsentPhotos = [:]
         guard let api else {
             errorMessage = JuneAPIError.notConfigured.localizedDescription
             return
@@ -213,38 +220,100 @@ final class AppStore {
         }
     }
 
+    // MARK: Images
+
+    private func cacheKey(_ id: String, _ size: ImageSize) -> NSString { "\(id)|\(size.rawValue)" as NSString }
+
+    /// Loads an image through the API, with an in-memory cache keyed by id and size.
+    func image(for ref: ImageRef, size: ImageSize) async -> UIImage? {
+        let key = cacheKey(ref.id, size)
+        if let hit = imageCache.object(forKey: key) { return hit }
+        if let data = unsentPhotos[ref.id], let local = UIImage(data: data) {
+            imageCache.setObject(local, forKey: key)
+            return local
+        }
+        guard let api else { return nil }
+        do {
+            let data = try await api.imageData(id: ref.id, size: size)
+            guard let loaded = UIImage(data: data) else { return nil }
+            imageCache.setObject(loaded, forKey: key)
+            return loaded
+        } catch {
+            return nil
+        }
+    }
+
+    /// Uploads a JPEG and remembers it, so the picture shows right away.
+    func uploadPhoto(_ data: Data) async throws -> ImageRef {
+        guard let api else { throw JuneAPIError.notConfigured }
+        let ref = try await api.uploadImage(data, contentType: "image/jpeg")
+        if let local = UIImage(data: data) {
+            imageCache.setObject(local, forKey: cacheKey(ref.id, .thumb))
+            imageCache.setObject(local, forKey: cacheKey(ref.id, .full))
+        }
+        return ref
+    }
+
     // MARK: Chat
 
-    /// Starts sending if it can. Returns false, and the caller keeps the user's text, when a reply is
-    /// still coming or there's no connection.
+    /// Starts sending if it can. Returns false, and the caller keeps the user's text and photos, when a
+    /// reply is still coming or there's no connection. Text may be empty when there are photos.
     @discardableResult
-    func submit(_ text: String) -> Bool {
+    func submit(_ text: String, photos: [Data] = []) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !isSending else { return false }
+        guard !trimmed.isEmpty || !photos.isEmpty, !isSending else { return false }
         guard let api else {
             errorMessage = JuneAPIError.notConfigured.localizedDescription
             return false
         }
+        let refs = photos.map { data -> ImageRef in
+            let size = UIImage(data: data)?.size ?? CGSize(width: 1, height: 1)
+            let id = "local_img_\(UUID().uuidString)"
+            unsentPhotos[id] = data
+            return ImageRef(id: id, width: Int(size.width), height: Int(size.height), alt: nil)
+        }
+        return start(trimmed, images: refs, api: api)
+    }
+
+    private func start(_ text: String, images: [ImageRef], api: any JuneAPI) -> Bool {
         isSending = true
-        Task { await send(trimmed, api: api) }
+        Task { await send(text, images: images, api: api) }
         return true
     }
 
-    /// Sends a failed message again.
+    /// Sends a failed message again, with its text and photos.
     func retry(_ id: String) {
-        guard !isSending, api != nil, let i = messages.firstIndex(where: { $0.id == id }) else { return }
+        guard !isSending, let api, let i = messages.firstIndex(where: { $0.id == id }) else { return }
         let text = messages[i].text
+        let images = messages[i].images ?? []
         messages.remove(at: i)
         failedMessageIDs.remove(id)
-        submit(text)
+        _ = start(text, images: images, api: api)
     }
 
-    private func send(_ trimmed: String, api: any JuneAPI) async {
+    private func send(_ trimmed: String, images: [ImageRef], api: any JuneAPI) async {
         defer { isSending = false }
         let mine = "local_\(UUID().uuidString)"
         var failed = false
         messages.append(Message(id: mine, role: .you, text: trimmed, createdAt: .now,
-                                memory: [], tools: [], skills: [], model: nil))
+                                memory: [], tools: [], skills: [], model: nil,
+                                images: images.isEmpty ? nil : images))
+
+        // Upload photos first, then send the message with their ids.
+        var uploaded = images
+        for (n, ref) in images.enumerated() {
+            guard let data = unsentPhotos[ref.id] else { continue }
+            do {
+                let real = try await uploadPhoto(data)
+                uploaded[n] = real
+                unsentPhotos[ref.id] = nil
+                if let i = messages.firstIndex(where: { $0.id == mine }) { messages[i].images = uploaded }
+            } catch {
+                fail(error)
+                failedMessageIDs.insert(mine)
+                return
+            }
+        }
         let pending = "pending_\(UUID().uuidString)"
         messages.append(Message(id: pending, role: .june, text: "", createdAt: .now,
                                 memory: [], tools: [], skills: [], model: nil))
@@ -255,7 +324,7 @@ final class AppStore {
         }
 
         do {
-            for try await event in api.sendMessage(text: trimmed, agent: agent) {
+            for try await event in api.sendMessage(text: trimmed, agent: agent, images: uploaded.map(\.id)) {
                 switch event {
                 case .delta(let piece): update { $0.text += piece }
                 case .memory(let ref): update { $0.memory.append(ref) }

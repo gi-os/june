@@ -6,6 +6,10 @@ protocol JuneAPI: Sendable {
     func pair(code: String, deviceName: String) async throws -> String
     func status() async throws -> ServerStatus
 
+    // Images
+    func uploadImage(_ data: Data, contentType: String) async throws -> ImageRef
+    func imageData(id: String, size: ImageSize) async throws -> Data
+
     // Today
     func today() async throws -> TodayResponse
     func feedback(targetType: FeedbackRequest.TargetType, targetId: String, rating: Rating?) async throws
@@ -16,7 +20,7 @@ protocol JuneAPI: Sendable {
 
     // Chat
     func chatMessages(before: String?, limit: Int) async throws -> [Message]
-    func sendMessage(text: String, agent: SendMessageRequest.Agent?) -> AsyncThrowingStream<ChatEvent, Error>
+    func sendMessage(text: String, agent: SendMessageRequest.Agent?, images: [String]) -> AsyncThrowingStream<ChatEvent, Error>
 
     // Wiki
     func wikiPages(query: String?, limit: Int) async throws -> [WikiPageSummary]

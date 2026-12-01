@@ -3,10 +3,26 @@ import SwiftUI
 struct CallView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(AppStore.self) private var store
     @State private var muted = false
     @State private var captions = true
     @State private var sleepOff = false
     @State private var started = Date.now
+    @State private var photo: ImageRef?
+    @State private var looking = false
+    @State private var reply: String?
+    @State private var sources = PhotoSources()
+    @State private var viewing: ImageRef?
+    @State private var uploading = false
+    @State private var replyTask: Task<Void, Never>?
+
+    /// `-JuneCallImage YES` as a launch argument starts the call with the bundled SettingSun image as the
+    /// photo (for screenshots).
+    private static let launchPhoto: ImageRef? = UserDefaults.standard.bool(forKey: "JuneCallImage")
+        ? MockJuneAPI.sampleRef("img_sample_sunset", alt: "Sunset over the water") : nil
+
+    private static let sunsetReply = "That's a sunset over the water. The sky goes from gold to deep blue at the edge."
+    private static let photoReply = "That's the back panel. The Ethernet port is the one on the left."
 
     var body: some View {
         ZStack {
@@ -30,12 +46,57 @@ struct CallView: View {
                     .padding(.horizontal, 24)
                 }
                 .scrollIndicators(.hidden)
-                wikiCard.padding(.horizontal, 20).padding(.bottom, 16)
+                if let photo {
+                    photoCard(photo).padding(.horizontal, 20).padding(.bottom, 16)
+                } else {
+                    wikiCard.padding(.horizontal, 20).padding(.bottom, 16)
+                }
                 controls.padding(.horizontal, 16).padding(.bottom, 8)
             }
         }
         .foregroundStyle(Color.cream)
         .preferredColorScheme(.dark)
+        .photoSources($sources, maxCount: 1) { added in
+            if let data = added.first { attach(data) }
+        }
+        .imageViewer($viewing)
+        .onAppear {
+            if photo == nil, let launch = Self.launchPhoto {
+                photo = launch
+                showReply(for: launch)
+            }
+        }
+        .onDisappear { replyTask?.cancel() }
+    }
+
+    /// Uploads the photo, shows it as a card, and in sample mode June answers about it.
+    private func attach(_ data: Data) {
+        uploading = true
+        reply = nil
+        replyTask?.cancel()
+        replyTask = Task {
+            defer { uploading = false }
+            do {
+                let ref = try await store.uploadPhoto(data)
+                photo = ref
+                showReply(for: ref)
+            } catch {
+                if !(error is CancellationError) { store.errorMessage = error.localizedDescription }
+            }
+        }
+    }
+
+    /// Sample mode only. With a real server, June's answer would arrive over the call connection.
+    private func showReply(for ref: ImageRef) {
+        looking = true
+        guard store.useSampleData else { return }
+        replyTask?.cancel()
+        replyTask = Task {
+            try? await Task.sleep(nanoseconds: 1_600_000_000)
+            guard !Task.isCancelled else { return }
+            reply = ref.id == "img_sample_sunset" ? Self.sunsetReply : Self.photoReply
+            looking = false
+        }
     }
 
     private var topBar: some View {
@@ -85,11 +146,21 @@ struct CallView: View {
 
     private var captionBlock: some View {
         VStack(spacing: 10) {
-            Text("You: why does the Mac mini keep going offline?")
+            Text(photo != nil ? "You showed June a photo" : "You: why does the Mac mini keep going offline?")
                 .font(.subheadline).foregroundStyle(Color.cream.opacity(0.85))
+            if let reply {
+                Text(reply)
+                    .serif(24, relativeTo: .title2)
+                    .shadow(color: Color(hex: 0x0A0A14, opacity: 0.4), radius: 5, y: 1)
+            } else if photo != nil {
+                Text("Let me look…")
+                    .serif(24, relativeTo: .title2)
+                    .shadow(color: Color(hex: 0x0A0A14, opacity: 0.4), radius: 5, y: 1)
+            } else {
             Text("It sleeps at night and takes Wi-Fi with it. Want me to turn sleep off? \(Text("Or we can…").foregroundStyle(Color.cream.opacity(0.55)))")
                 .serif(24, relativeTo: .title2)
                 .shadow(color: Color(hex: 0x0A0A14, opacity: 0.4), radius: 5, y: 1)
+            }
         }
         .multilineTextAlignment(.center)
         .accessibilityElement(children: .combine)
@@ -122,11 +193,44 @@ struct CallView: View {
         .shadow(color: Color(hex: 0x0A0A14, opacity: 0.35), radius: 20, y: 18)
     }
 
+    private func photoCard(_ ref: ImageRef) -> some View {
+        HStack(alignment: .center, spacing: 12) {
+            Button { viewing = ref } label: {
+                JuneImage(ref: ref, size: .thumb)
+                    .frame(width: 96, height: 72)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(ref.alt ?? "Photo")
+            .accessibilityHint("Opens the photo")
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Your photo").font(.caption.weight(.semibold)).foregroundStyle(Color.sageText)
+                Text(looking ? "June is looking…" : "June has seen it")
+                    .font(.subheadline).foregroundStyle(Color.ink)
+            }
+            Spacer(minLength: 0)
+            Button {
+                photo = nil; looking = false; reply = nil
+                replyTask?.cancel()
+            } label: {
+                Image(systemName: "xmark").font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(Color.ink2)
+                    .frame(width: 44, height: 44)
+            }
+            .accessibilityLabel("Remove photo")
+        }
+        .padding(.horizontal, 12).padding(.vertical, 8)
+        .background(Color.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .shadow(color: Color(hex: 0x0A0A14, opacity: 0.35), radius: 20, y: 18)
+        .accessibilityElement(children: .contain)
+    }
+
     private var controls: some View {
-        HStack(alignment: .top) {
+        HStack(alignment: .top, spacing: 0) {
             control(symbol: muted ? "mic.slash" : "mic", title: muted ? "Unmute" : "Mute",
                     on: muted, a11y: muted ? "Unmute" : "Mute") { muted.toggle() }
             control(symbol: "speaker.wave.2", title: "Audio", on: false, a11y: "Audio output") {}
+            control(symbol: "camera", title: "Camera", on: uploading, a11y: "Camera") { sources.takePhoto() }
             control(symbol: "captions.bubble", title: "Captions", on: captions, a11y: "Captions") { captions.toggle() }
             control(symbol: "phone.down.fill", title: "End", on: false, a11y: "End call", end: true) { dismiss() }
         }
@@ -139,7 +243,7 @@ struct CallView: View {
                 Image(systemName: symbol)
                     .font(.system(size: 24, weight: .regular))
                     .foregroundStyle(on ? Color.ink : Color.cream)
-                    .frame(width: 64, height: 64)
+                    .frame(width: 60, height: 60)
                     .background(end ? Color(hex: 0xB3402E) : (on ? Color.cream : Color.cream.opacity(0.18)), in: Circle())
             }
             .accessibilityLabel(a11y)

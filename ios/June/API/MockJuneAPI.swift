@@ -1,4 +1,14 @@
 import Foundation
+import UIKit
+
+/// Remembers uploaded bytes for the sample server.
+private final class MockImageStore: @unchecked Sendable {
+    static let shared = MockImageStore()
+    private let lock = NSLock()
+    private var items: [String: Data] = [:]
+    func set(_ id: String, _ data: Data) { lock.lock(); items[id] = data; lock.unlock() }
+    func get(_ id: String) -> Data? { lock.lock(); defer { lock.unlock() }; return items[id] }
+}
 
 /// Invented sample data matching the design mockups. Nothing here is real.
 struct MockJuneAPI: JuneAPI {
@@ -31,6 +41,35 @@ struct MockJuneAPI: JuneAPI {
                               .init(id: "Claude", where: .cloud, ready: true)])
     }
 
+    // MARK: Images
+
+    /// Sample image ids and the bundled asset behind each.
+    private static let sampleAssets = ["img_sample_lilies": "WaterLilies", "img_sample_sunrise": "Sunrise",
+                                       "img_sample_bridge": "Footbridge", "img_sample_sunset": "SettingSun"]
+
+    static func sampleRef(_ id: String, alt: String?) -> ImageRef {
+        let size = sampleAssets[id].flatMap { UIImage(named: $0)?.size } ?? CGSize(width: 4, height: 3)
+        return ImageRef(id: id, width: Int(size.width), height: Int(size.height), alt: alt)
+    }
+
+    func uploadImage(_ data: Data, contentType: String) async throws -> ImageRef {
+        await pause(400)
+        let id = "img_local_\(UUID().uuidString.prefix(8).lowercased())"
+        MockImageStore.shared.set(id, data)
+        let size = UIImage(data: data)?.size ?? CGSize(width: 1, height: 1)
+        return ImageRef(id: id, width: Int(size.width), height: Int(size.height), alt: nil)
+    }
+
+    func imageData(id: String, size: ImageSize) async throws -> Data {
+        await pause(80)
+        if let kept = MockImageStore.shared.get(id) { return kept }
+        guard let name = Self.sampleAssets[id], let image = UIImage(named: name),
+              let data = ImagePrep.jpeg(from: image, maxSide: size == .thumb ? 480 : ImagePrep.maxSide) else {
+            throw JuneAPIError.server(status: 404, code: "not_found", message: "Could not load the photo")
+        }
+        return data
+    }
+
     // MARK: Today
 
     func today() async throws -> TodayResponse {
@@ -48,7 +87,8 @@ struct MockJuneAPI: JuneAPI {
                 Card(id: "card_2", kind: .promise, tag: "Promise", pebble: .clay,
                      title: "You said you'd reply to the invoice email by Friday.", body: nil,
                      actions: [Action(id: "act_2", label: "Draft reply", kind: .draft, target: "mail")],
-                     sources: [], createdAt: created),
+                     sources: [], createdAt: created,
+                     image: Self.sampleRef("img_sample_bridge", alt: "Postcard of a footbridge")),
                 Card(id: "card_3", kind: .overnight, tag: "Overnight", pebble: .lilac,
                      title: "Training finished. Your test score went from 71 to 76.", body: nil,
                      actions: [Action(id: "act_3", label: "See what changed", kind: .open, target: "learned")],
@@ -87,7 +127,8 @@ struct MockJuneAPI: JuneAPI {
             ],
             next: [.init(time: "19:00 tomorrow", text: "Turn on SSH on the Z13")],
             mood: .init(label: "Curious", pebble: .ochre),
-            note: "You spent the day dreaming up a home for me. Sleep early, the Z13 can wait.")
+            note: "You spent the day dreaming up a home for me. Sleep early, the Z13 can wait.",
+            photos: [Self.sampleRef("img_sample_lilies", alt: "Postcard of a pond with water lilies")])
     }
 
     func days(from: String, to: String) async throws -> [DaySummary] {
@@ -119,15 +160,21 @@ struct MockJuneAPI: JuneAPI {
                     createdAt: Self.at(mon, 8, 30), memory: [], tools: [], skills: [], model: nil),
             Message(id: "msg_5", role: .june, text: "I can't reach the Z13 until SSH is on. I'll remind you at 7 pm with the steps.",
                     createdAt: Self.at(mon, 8, 31), memory: [], tools: [],
-                    skills: [.init(name: "Z13 checkup", event: .new)], model: "Z13")
+                    skills: [.init(name: "Z13 checkup", event: .new)], model: "Z13"),
+            Message(id: "msg_6", role: .you, text: "Save this one for the living room",
+                    createdAt: Self.at(mon, 9, 20), memory: [], tools: [], skills: [], model: nil,
+                    images: [Self.sampleRef("img_sample_lilies", alt: "Postcard of a pond with water lilies")]),
+            Message(id: "msg_7", role: .june, text: "Saved it to your Ideas board.",
+                    createdAt: Self.at(mon, 9, 20), memory: [], tools: [], skills: [], model: "Z13")
         ]
     }
 
-    func sendMessage(text: String, agent: SendMessageRequest.Agent?) -> AsyncThrowingStream<ChatEvent, Error> {
+    func sendMessage(text: String, agent: SendMessageRequest.Agent?, images: [String]) -> AsyncThrowingStream<ChatEvent, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
                 let reply: String
-                if text.hasPrefix("/remember") { reply = "Saved. I'll keep that in mind." }
+                if !images.isEmpty { reply = "Got the photo. I'll keep it with your notes." }
+                else if text.hasPrefix("/remember") { reply = "Saved. I'll keep that in mind." }
                 else if text.hasPrefix("/brief") { reply = "Three things today: the Mac mini Wi-Fi, an invoice reply, and last night's training." }
                 else if text.hasPrefix("/map") { reply = "Opening your map. Home lab has one warning." }
                 else { reply = "Got it. I'll look into that and tell you what I find." }
@@ -173,7 +220,8 @@ struct MockJuneAPI: JuneAPI {
             items: [
                 .init(pageId: "pg_z13", title: "Z13", subtitle: "Runs the model · 128 GB", status: .ok, x: 0, y: 0),
                 .init(pageId: "pg_mac_mini", title: "Mac mini", subtitle: "Wi-Fi drops overnight", status: .warn, x: 1, y: 0.42),
-                .init(pageId: "pg_server", title: "Home server", subtitle: "Always on · runs June", status: .ok, x: 0.09, y: 0.95)
+                .init(pageId: "pg_server", title: "Home server", subtitle: "Always on · runs June", status: .ok, x: 0.09, y: 0.95,
+                      image: Self.sampleRef("img_sample_sunrise", alt: "Morning light on the shelf"))
             ],
             links: [.init(from: "pg_z13", to: "pg_mac_mini"), .init(from: "pg_server", to: "pg_z13")],
             notes: [.init(text: "needs Ethernet!", x: 0.48, y: 0.72)])
