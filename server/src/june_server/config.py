@@ -23,6 +23,9 @@ class ServerSettings:
     host: str = "127.0.0.1"
     port: int = 8787
     data_dir: Path = Path("data")
+    # June's personality file. Empty means: look for SOUL.md in the folder the
+    # server starts in, and the folders above it.
+    soul_file: str = ""
 
 
 @dataclass(frozen=True)

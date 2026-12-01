@@ -8,7 +8,7 @@ changes track, a choice you make rewrites the card. Whoever has
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 
 from . import clock, sample_life
 from .errors import ApiError, not_found
@@ -21,8 +21,12 @@ Event = tuple[str, dict]
 
 
 class TodayCards:
-    def __init__(self, cards: list[Card], delay: float) -> None:
-        self.cards: dict[str, Card] = {card.id: card for card in cards}
+    def __init__(self, cards: list[Card], delay: float, review: Callable[[str, str], object] | None = None) -> None:
+        self._review = review  # looks at a card's words before they go out
+        self.cards: dict[str, Card] = {}
+        for card in cards:
+            self._look_over(card)
+            self.cards[card.id] = card
         self.closing = False  # set when the server is asked to stop
         self._watchers: set[asyncio.Queue] = set()
         self._delay = delay
@@ -38,8 +42,15 @@ class TodayCards:
             raise not_found("Card")
         return card
 
+    def _look_over(self, card: Card) -> None:
+        if self._review:
+            for words in (card.title, card.body):
+                if words:
+                    self._review(words, "card")
+
     def put(self, card: Card) -> Card:
         """Add a card or replace the one with the same id, and tell everyone."""
+        self._look_over(card)
         self.cards[card.id] = card
         self._tell(("card", dump(card)))
         return card

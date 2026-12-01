@@ -37,6 +37,7 @@ from .privacy import PrivacyStore
 from .proposals import Drafts, Proposals
 from .tasks import TaskStore
 from .today import TodayCards
+from .voice import Voice, find_soul
 from .uploads import Uploads
 
 _ASKS_FOR_ORDER = re.compile(r"\b(order|buy)\b", re.IGNORECASE)
@@ -60,13 +61,17 @@ class State:
         self.tasks.seed(settings.gpu.main_model)
 
         # Contract v0.3: live cards, proposals, drafts, setup, privacy, meetings.
+        # June's voice: SOUL.md for the models, and the check on what goes out.
+        self.voice = Voice(find_soul(settings.server.soul_file))
         cards = sample.cards()
         cards[1].view = sample_life.photos_view()
-        self.today = TodayCards([*cards, *sample_life.live_cards()], settings.sample_delay)
+        self.today = TodayCards([*cards, *sample_life.live_cards()], settings.sample_delay, review=self.voice.review)
         self.proposals = Proposals(settings.sample_delay, on_change=self.today.proposal_changed)
         for proposal, outcome in sample_life.proposals():
             self.proposals.add(proposal, outcome)
         self.drafts = Drafts(sample_life.drafts(), self.proposals)
+        for draft in sample_life.drafts():
+            self.voice.review(draft.text, "draft")
         self.drafts.link("drf_landlord_reply", "prop_landlord_email")
         self.onboarding = Onboarding(settings, uploads)
         self.privacy = PrivacyStore(settings.consent_seconds)

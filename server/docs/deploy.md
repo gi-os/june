@@ -69,6 +69,7 @@ In the app's Settings, enter the home server's Tailscale name with port 8787, th
 
 - **It is plain http.** That is fine over Tailscale, which encrypts. Don't open port 8787 to the internet. To make the server listen on Tailscale only, put the home server's Tailscale address in front of the port in `compose.yaml`.
 - **Approving a cost needs the server to see who is asking.** The server only approves a proposal that costs money when the request came over Tailscale, over https, or from the machine itself. A container with a published port sees every request as coming from its own gateway, so it refuses them all. To approve costs, run the container on the host's network: in `compose.yaml`, replace the `ports:` lines with `network_mode: host`. Nothing real is charged yet, so this only matters for trying the samples.
+- **June's personality is a file.** The server reads `SOUL.md` and gives it to the models. The compose example mounts it from the repository into the container; `june-server check` says whether it was found.
 - **`data/` must be writable by the container.** It runs as user id 1000. If the folder belongs to another user, as it often does on a home server, set `user:` in `compose.yaml` to that folder's owner. `june-server check` tells you when the folder cannot be written.
 - **`data/` is the only thing to back up.** Paired devices, uploaded images and the wiki are in it. For now the wiki holds sample pages, under `data/sample/`.
 - **Updating:** pull the repository, then `docker compose up -d --build`. Paired phones stay paired.

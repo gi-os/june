@@ -17,6 +17,7 @@ from .app import create_app
 from .config import load_settings
 from .devices import DevicesFileError
 from .probe import Probes
+from .voice import find_soul
 
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 
@@ -71,6 +72,10 @@ def check(argv: list[str]) -> None:
 
     git = shutil.which("git")
     line("Git", bool(git), "found" if git else "not installed, and the wiki needs it")
+
+    soul = find_soul(settings.server.soul_file)
+    found = soul is not None and soul.is_file()
+    line("SOUL.md", found, str(soul) if found else "not found: June has no personality to give the models")
 
     probes = Probes(settings)
     if not settings.gpu.base_url:
