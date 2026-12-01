@@ -7,6 +7,7 @@ piece in phase 1.
 
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 import hashlib
 import json
@@ -35,6 +36,7 @@ from .models import (
     ToolLine,
     Change,
     iso,
+    ProposalDetail,
 )
 from .meetings import Meetings
 from .onboarding import Onboarding
@@ -56,6 +58,7 @@ from .brain import (
     system_prompt,
     tidy,
 )
+from .commands import Commands
 from .importer import Importer
 from .memory.pagefile import Source as PageSource
 from .skills import SkillError, SkillStore
@@ -76,6 +79,8 @@ class State:
         self._mine: WikiMemory | None = None
         self._importer: Importer | None = None
         self._skills: SkillStore | None = None
+        self.commands = Commands(settings.server.data_dir / "workspace")
+        self._command_count = 0
         self._skill_changes: dict[str, tuple[str, bool, str]] = {}  # change id -> (skill, was new, commit)
         self._wiki_lock = threading.Lock()
         self.boards: dict[str, Board] = {board.id: board for board in sample.boards()}
@@ -265,6 +270,7 @@ class State:
             *conversation(history, text),
         ]
         tools: list[ToolLine] = []
+        proposals: list[Proposal] = []
         draft = ""
         for _ in range(MOST_TOOL_ROUNDS):
             answer = await self.brain.call(prompt, TOOLS)
@@ -276,11 +282,14 @@ class State:
                 break
             prompt.append({"role": "assistant", "content": answer.get("content") or "", "tool_calls": calls})
             for call in calls:
-                result, line, chip = self._use_tool(call, text)
+                result, line, chip, proposal = await self._use_tool(call, text)
                 prompt.append({"role": "tool", "tool_call_id": call.get("id", ""), "content": result})
                 if line:
                     tools.append(line)
                     yield "tool", line
+                if proposal:
+                    proposals.append(proposal)
+                    yield "proposal", proposal
                 if chip and (chip.event == "new" or chip.name not in shown):
                     shown.add(chip.name)
                     skills.append(chip)
@@ -305,10 +314,11 @@ class State:
             memory=memory,
             tools=tools,
             skills=skills,
+            proposals=proposals or None,
             model=self.brain.model,
         )
 
-    def _use_tool(self, call: dict, asked: str) -> tuple[str, ToolLine | None, SkillChip | None]:
+    async def _use_tool(self, call: dict, asked: str) -> tuple[str, ToolLine | None, SkillChip | None, Proposal | None]:
         """Run one tool the model asked for. Returns what to tell the model, and what to show."""
         function = call.get("function") or {}
         name = function.get("name", "")
@@ -317,26 +327,26 @@ class State:
             if not isinstance(args, dict):
                 raise ValueError
         except ValueError:
-            return "Those arguments weren't JSON. Try again.", None, None
+            return "Those arguments weren't JSON. Try again.", None, None, None
         try:
             if name == "search_memory":
                 query = str(args.get("query", ""))
                 found = recall(self.memory, query)
                 text = "\n\n".join(describe(page, meaningful_words(query)) for page in found) or "Nothing about that."
-                return text, ToolLine(summary=f"looked up {query.strip()[:60]}"), None
+                return text, ToolLine(summary=f"looked up {query.strip()[:60]}"), None, None
             if name == "remember":
                 about, fact = str(args.get("about", "")).strip(), str(args.get("fact", "")).strip()
                 kind = args.get("kind") if args.get("kind") in ("person", "place", "project", "device") else "project"
                 if not about or not fact:
-                    return "Say what it's about and the fact.", None, None
+                    return "Say what it's about and the fact.", None, None, None
                 self.remember(about, kind, fact, asked)
-                return f"Saved on {about}.", ToolLine(summary=f"noted on {about[:60]}"), None
+                return f"Saved on {about}.", ToolLine(summary=f"noted on {about[:60]}"), None, None
             if name == "read_skill":
                 skill = self.skills.get(str(args.get("name", "")).strip().lower())
                 if skill is None:
                     names = ", ".join(s.name for s in self.skills.all()) or "none yet"
-                    return f"No skill by that name. You have: {names}.", None, None
-                return skill.instructions, ToolLine(summary=f"followed {skill.name}"), SkillChip(name=skill.name, event="used")
+                    return f"No skill by that name. You have: {names}.", None, None, None
+                return skill.instructions, ToolLine(summary=f"followed {skill.name}"), SkillChip(name=skill.name, event="used"), None
             if name == "save_skill":
                 skill, new, commit = self.skills.save(
                     str(args.get("name", "")), str(args.get("description", "")), str(args.get("instructions", ""))
@@ -345,13 +355,48 @@ class State:
                 word = "learned" if new else "updated"
                 event = "new" if new else "used"
                 return (
-                    f"Saved. It counts from the next message. They can remove it in Learned.",
+                    "Saved. It counts from the next message. They can remove it in Learned.",
                     ToolLine(summary=f"{word} {skill.name}"),
                     SkillChip(name=skill.name, event=event),
+                    None,
                 )
+            if name == "run_command":
+                return await self._run_command(str(args.get("command", "")).strip(), str(args.get("why", "")).strip())
         except SkillError as problem:
-            return f"Not saved: {problem}", None, None
-        return f"There's no tool called {name}.", None, None
+            return f"Not saved: {problem}", None, None, None
+        return f"There's no tool called {name}.", None, None, None
+
+    async def _run_command(self, command: str, why: str) -> tuple[str, ToolLine | None, None, Proposal | None]:
+        """A read-only basic runs now; anything else waits for your approval on a card."""
+        if not command:
+            return "Say which command.", None, None, None
+        if self.commands.is_safe(command):
+            code, output = await asyncio.to_thread(self.commands.run, command, shell=False)
+            return f"exit {code}\n{output or '(no output)'}", ToolLine(summary=f"ran {command[:60]}"), None, None
+        self._command_count += 1
+        proposal = Proposal(
+            id=f"prop_cmd_{self._command_count}",
+            kind="other",
+            title="Run a command on the home server",
+            summary=why[:200] or "June wants to run this",
+            details=[ProposalDetail(id="command", label="Command", value=command[:500], editable=False)],
+            revision=1,
+            can_undo=False,
+            status="waiting",
+        )
+
+        async def run() -> tuple[bool, str]:
+            code, output = await asyncio.to_thread(self.commands.run, command, shell=True)
+            last = (output.strip().splitlines() or [""])[-1][:200]
+            return code == 0, (f"Done. {last}" if code == 0 else f"Exit {code}. {last}").strip()
+
+        self.proposals.add(proposal, action=run)
+        return (
+            "Waiting for their OK: the card is in this chat, and it runs when they approve. Tell them in a few words what it does.",
+            ToolLine(summary=f"asked to run {command[:60]}"),
+            None,
+            proposal,
+        )
 
     def remember(self, about: str, kind: str, fact: str, said: str) -> None:
         """A fact from chat, on its page in your own wiki."""

@@ -96,7 +96,7 @@ def test_the_prompt_is_soul_today_and_the_conversation(model_chat, fake_model):
     send(model_chat, text="what's for dinner", agent="local")
     request = fake_model.calls[-1]
     assert request["model"] == "test-model" and request["stream"] is False
-    assert {tool["function"]["name"] for tool in request["tools"]} == {"search_memory", "remember", "read_skill", "save_skill"}
+    assert {tool["function"]["name"] for tool in request["tools"]} == {"search_memory", "remember", "run_command", "read_skill", "save_skill"}
     system, *turns = request["messages"]
     assert system["role"] == "system"
     assert "I'm June" in system["content"]  # SOUL.md

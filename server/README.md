@@ -101,6 +101,8 @@ Chat with the local model is a tool loop, as in OpenClaw: the model can look thi
 
 Skills ([`skills.py`](src/june_server/skills.py)) are folders with a `SKILL.md` (AgentSkills format: `name`, `description`, then the steps) in `data/skills/`, a git repository of their own. Their list is in every prompt, so a new skill counts from the next message, with no restart. June saves one after working out something that will come up again, or when you say "learn this". The app shows it in chat (`skill` events) and in Learned, where **Remove** archives a new skill and **Undo** puts a changed one back. A skill that looks like it holds a key or a password isn't saved.
 
+**Commands** ([`commands.py`](src/june_server/commands.py)), like OpenClaw's exec tool: `run_command` runs in `data/workspace/` on the home server. Read-only basics (`df`, `du`, `uptime`, `ps`, `ls`, `cat`, `ping -c`, inside the workspace for anything that reads files) run at once and without a shell. Anything else is an approval card in chat (a proposal of kind `other`, with the exact command) and runs only after you approve it; the card then shows `done` or `failed` with the last line of output. Each command has a 60 s limit, and only the end of a long output is kept.
+
 ### June's voice
 
 `SOUL.md` at the top of the repository says who June is and how June sounds. The server ([`voice.py`](src/june_server/voice.py)):

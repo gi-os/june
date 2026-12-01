@@ -79,6 +79,26 @@ TOOLS = [
     {
         "type": "function",
         "function": {
+            "name": "run_command",
+            "description": (
+                "Run a shell command on the home server, a Mac. It runs in your workspace folder, so use paths "
+                "relative to it (notes, not ~/workspace/notes). Read-only basics (df, du, uptime, ps, ls, cat, "
+                "ping -c 3) run at once. Anything else puts an approval card in this chat and runs when they tap "
+                "Approve. Call it directly: the card is how you ask, so never ask for permission in your text first."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "command": {"type": "string"},
+                    "why": {"type": "string", "description": "One line for the approval card: what it does and why"},
+                },
+                "required": ["command", "why"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "read_skill",
             "description": "Open one of your skills to follow its steps.",
             "parameters": {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]},
@@ -186,7 +206,11 @@ Skills are how you get better at things. Each one is a short set of steps you wr
 - When you've just worked out how to do something that will come up again (a multi-step task, how they like a thing done, a fix to a skill that was wrong), save it with save_skill. Say so in a few words in your reply.
 - When they say "learn this", "remember how to" or "/learn", turn what you just did or were told into a skill.
 - One-off facts aren't skills: save those with remember.
-- Never put a password, key or code in a skill."""
+- Never put a password, key or code in a skill.
+
+## Doing things on the home server
+
+To do something on the home server, call run_command. Don't ask "approve?" in your text: anything that needs their OK reaches them as a card with Approve and Deny. After calling it, say in a few words what the card will do."""
 
 
 def fitting_skills(skills: Iterable, text: str, limit: int = 2) -> list:
