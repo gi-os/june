@@ -377,15 +377,20 @@ final class AppStore {
 
     var todayKey: String { today?.date ?? MockJuneAPI.todayKey }
 
+    /// Loads a day page, and again each time it's opened: what's kept shows at once, and the page is
+    /// replaced when the server has more (a new entry, or June's own line for the day).
     func loadDay(_ key: String) async {
-        guard dayPages[key] == nil, let api else { return }
+        guard let api, !loadingDays.contains(key) else { return }
+        loadingDays.insert(key)
+        defer { loadingDays.remove(key) }
         let version = apiVersion
         do {
             let page = try await api.day(key)
             guard version == apiVersion else { return }   // another server took over meanwhile
-            dayPages[key] = page
-        } catch { if version == apiVersion { fail(error) } }
+            if dayPages[key] != page { dayPages[key] = page }
+        } catch { if version == apiVersion, dayPages[key] == nil { fail(error) } }
     }
+    @ObservationIgnored private var loadingDays: Set<String> = []
 
     // MARK: Today
 

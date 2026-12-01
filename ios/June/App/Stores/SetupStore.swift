@@ -152,10 +152,14 @@ final class SetupStore {
         guard !app.useSampleData, app.isPaired, (try? client()) != nil else { return }
         await loadSetup()
         let defaults = UserDefaults.standard
-        for source in setup?.sources ?? [] where source.where == .phone && source.status == .on {
+        // Markers are kept per server, so pairing with another one starts its history from the top.
+        let server = HTTPJuneAPI.normalizedAddress(app.serverURL)
+        // A source still "connecting" counts too: one whose first read found nothing recent stays
+        // that way until something is sent, and its older history is what would turn it on.
+        for source in setup?.sources ?? [] where source.where == .phone && (source.status == .on || source.status == .connecting) {
             guard let kind = IngestSource(rawValue: source.id), PhoneReaders.canRead(source.id),
                   PhoneReaders.hasAccess(kind), !busy.contains(source.id) else { continue }
-            let key = "JuneKeptUp." + source.id
+            let key = "JuneKeptUp.\(server).\(source.id)"
             if let last = defaults.object(forKey: key) as? Date, now.timeIntervalSince(last) < Self.keepUpEvery { continue }
             busy.insert(source.id)
             defer { busy.remove(source.id) }
@@ -163,7 +167,7 @@ final class SetupStore {
             var ok = await send(kind, items)
             // Then one more stretch of older history, until it reaches back three years.
             if ok, PhoneReaders.hasHistory(kind) {
-                let historyKey = "JuneHistoryBefore." + source.id
+                let historyKey = "JuneHistoryBefore.\(server).\(source.id)"
                 let calendar = Calendar.current
                 let before = defaults.object(forKey: historyKey) as? Date ?? PhoneReaders.since()
                 let oldest = calendar.date(byAdding: .year, value: -PhoneReaders.historyYears, to: now) ?? before
@@ -171,7 +175,9 @@ final class SetupStore {
                     let from = max(calendar.date(byAdding: .day, value: -PhoneReaders.historyStepDays, to: before) ?? oldest, oldest)
                     if let older = try? await PhoneReaders.readHistory(kind, from: from, to: before) {
                         ok = await send(kind, older)
-                        if ok { defaults.set(from, forKey: historyKey) }
+                        // Photos whose place wasn't looked up yet (the lookups ran out) are sent again
+                        // with the same stretch next time, so none are left without a name.
+                        if ok, PlaceNames.shared.allLookedUp(older) { defaults.set(from, forKey: historyKey) }
                     }
                 }
             }

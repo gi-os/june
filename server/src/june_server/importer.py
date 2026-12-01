@@ -31,6 +31,7 @@ from pathlib import Path
 
 from . import clock
 from .memory.pagefile import Source
+from .memory.pagefile import PageFormatError
 from .memory.store import NoSuchFact, NoSuchPage, OwnersWord, WikiError
 from .memory.wiki import WikiMemory
 from .models import IngestItem, iso
@@ -41,6 +42,12 @@ CALENDAR_PAGE = "Calendar"
 REMINDERS_PAGE = "Reminders"
 # Calendar invitees can be addresses or rooms; only names become people.
 _LOOKS_LIKE_A_NAME = re.compile(r"^[^\W\d_][\w .'-]{0,60}$")
+
+
+def clean(text: str | None, most: int = 200) -> str:
+    """Text the wiki will take: one line, no square brackets, no space at either end."""
+    text = " ".join(str(text or "").replace("[", "(").replace("]", ")").split())
+    return text[:most].strip()
 
 
 def _source_id(source: str, item_id: str) -> str:
@@ -116,7 +123,11 @@ class Importer:
                 for item in items:
                     self._forget(source, item.id)
                     if not item.deleted:
-                        self._bring_in(source, item)
+                        try:
+                            self._bring_in(source, item)
+                        except (PageFormatError, WikiError) as problem:
+                            # One odd item doesn't hold up the rest; it's kept, just not in the wiki.
+                            log.warning("Skipped %s item %s: %s", source, item.id, problem)
                 if source in PLACED:
                     self._places(source, kept)
             self._save(self._made_path, self._made)
@@ -128,7 +139,7 @@ class Importer:
         """One fact per place and day, for the photos or visits there. Only groups whose count changed are rewritten."""
         counts: dict[str, tuple[str, dt.date, int]] = {}
         for item in kept.values():
-            place = (item.get("place") or "").strip()
+            place = clean(item.get("place"), 80)
             moment = _local(item.get("at"))
             if not place or moment is None:
                 continue
@@ -143,7 +154,11 @@ class Importer:
             if known.get(key) == n:
                 continue
             self._forget_group(key)
-            page = self._page("place", place[:80])
+            try:
+                page = self._page("place", place)
+            except (PageFormatError, WikiError) as problem:
+                log.warning("Skipped photos or visits at %r: %s", place, problem)
+                continue
             if source == "photos":
                 text, kind, title = f"Took {n} photo{'s' if n != 1 else ''}", "photo", f"Photos at {place}"
             else:
@@ -189,6 +204,9 @@ class Importer:
 
     def _page(self, kind: str, title: str, summary: str = ""):
         store = self.wiki.store
+        title, summary = clean(title, 80), clean(summary, 300)
+        if not title:
+            raise PageFormatError("no name to make a page from")
         page = store.find(title)
         if page is None:
             page = store.create(kind, title, summary=summary)
@@ -197,12 +215,13 @@ class Importer:
     def _fact(self, key: str, page_id: str, text: str, day: dt.date | None, source: Source, at) -> None:
         if at:
             self.wiki.index.remember_source(source.id, source.kind, source.title, iso(at))
-        fact = self.wiki.store.add_fact(page_id, text, date=day, source=source)
+        source = Source(kind=source.kind, id=source.id, title=clean(source.title, 80) or source.kind.title())
+        fact = self.wiki.store.add_fact(page_id, clean(text, 300), date=day, source=source)
         self._made.setdefault(key, []).append([page_id, fact.id])
 
     def _bring_in(self, source: str, item: IngestItem) -> None:
         key = f"{source}:{item.id}"
-        title = (item.title or "").strip()
+        title = clean(item.title, 120)
         if item.kind == "contact":
             if title:
                 self._contact(title, item)
@@ -219,7 +238,7 @@ class Importer:
             bits.append(f"Birthday {birthday}.")
         if company := data.get("organization") or data.get("company"):
             bits.append(f"Works at {company}.")
-        summary = " ".join(bits) or "In your contacts."
+        summary = clean(" ".join(bits), 300) or "In your contacts."
         page = self._page("person", name, summary)
         # June keeps the summary it wrote up to date; one you wrote stays as it is.
         if page.summary != summary and page.summary_by != "you":
@@ -230,17 +249,17 @@ class Importer:
             return
         source = Source(kind="calendar", id=_source_id("calendar", item.id), title=title)
         day = _day(item)
-        people = [p.strip() for p in item.people or [] if _LOOKS_LIKE_A_NAME.match(p.strip())]
-        where = (item.place or "").strip()
+        people = [clean(p, 80) for p in item.people or [] if _LOOKS_LIKE_A_NAME.match(clean(p, 80))]
+        where = clean((item.place or "").splitlines()[0] if item.place else "", 80)
         homes = []
         for name in people:
             homes.append(self._page("person", name).id)
         if where:
-            homes.append(self._page("place", where.split("\n")[0][:80]).id)
+            homes.append(self._page("place", where).id)
         if not homes:
             homes.append(self._page("project", CALENDAR_PAGE, "Events from your calendar.").id)
         with_whom = f" with {', '.join(people)}" if people else ""
-        at_where = f" at {where.splitlines()[0]}" if where else ""
+        at_where = f" at {where}" if where else ""
         for page_id in dict.fromkeys(homes):
             self._fact(key, page_id, f"{title}{with_whom}{at_where}", day, source, item.at)
 

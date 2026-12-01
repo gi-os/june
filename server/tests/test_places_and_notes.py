@@ -67,9 +67,9 @@ def real_with_model(real_settings, fake_model, frozen):
 def test_june_writes_its_own_line_for_the_day(real_with_model, fake_model):
     fake_model.replies.append("A slow morning, then the park in the afternoon.")
     send_items(real_with_model, "photos", photo(1, 15, "Prospect Park, Brooklyn"))
+    # The first look waits a little for June's line, so the app gets it at once.
     first = real_with_model.get("/v1/days/2026-12-01").json()
-    assert first["note"] == "A quiet one."  # the plain line while June writes its own
-    until(lambda: real_with_model.get("/v1/days/2026-12-01").json()["note"] == "A slow morning, then the park in the afternoon.")
+    assert first["note"] == "A slow morning, then the park in the afternoon."
     asked = fake_model.calls[-1]["messages"][-1]["content"]
     assert "15:01 Took 1 photo at Prospect Park, Brooklyn" in asked
     # It's kept, and not asked for again while the day stays the same.
@@ -81,6 +81,23 @@ def test_june_writes_its_own_line_for_the_day(real_with_model, fake_model):
 def test_a_line_that_sounds_like_a_bot_isnt_kept(real_with_model, fake_model):
     fake_model.replies.append("Certainly! A truly vibrant day.")
     send_items(real_with_model, "photos", photo(1, 15))
-    real_with_model.get("/v1/days/2026-12-01")
-    until(lambda: len(fake_model.calls) >= 1)
     assert real_with_model.get("/v1/days/2026-12-01").json()["note"] == "A quiet one."
+    assert real_with_model.get("/v1/days/2026-12-01").json()["note"] == "A quiet one."
+    assert len(fake_model.calls) == 1  # not asked again until the day's entries change
+
+
+def test_odd_names_and_texts_dont_block_an_import(real):
+    state = real.app.state.june
+    long_name = "The Very Long Name Of A Place " * 3  # an 80-character cut lands on a space
+    send_items(real, "photos", photo(1, 10, long_name), photo(2, 11, "Cafe [downstairs]"))
+    send_items(
+        real,
+        "calendar",
+        {"id": "e1", "kind": "event", "at": local(15), "title": "Dinner\nand drinks  ", "people": [" Robin  Vale "], "place": "  \n"},
+        {"id": "e2", "kind": "event", "at": local(16), "title": "Fine one"},
+    )
+    titles = {page.title for page in state.mine.store.pages()}
+    assert "Cafe (downstairs)" in titles and "Robin Vale" in titles
+    assert any(t.startswith("The Very Long Name") and t == t.strip() and len(t) <= 80 for t in titles)
+    assert facts(state, "Robin Vale") == [("2026-12-01", "Dinner and drinks with Robin Vale")]
+    assert facts(state, "Calendar") == [("2026-12-01", "Fine one")]

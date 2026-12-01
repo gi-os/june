@@ -79,6 +79,14 @@ final class PlaceNames {
         }
     }
 
+    /// True when every item with coordinates has had its spot looked up (with or without a name).
+    func allLookedUp(_ items: [IngestItem]) -> Bool {
+        items.allSatisfy { item in
+            guard let (lat, lon) = Self.coordinates(item) else { return true }
+            return names[Self.cell(lat: lat, lon: lon)] != nil
+        }
+    }
+
     nonisolated static func coordinates(_ item: IngestItem) -> (Double, Double)? {
         guard case .number(let lat)? = item.data?["lat"], case .number(let lon)? = item.data?["lon"] else { return nil }
         return (lat, lon)

@@ -407,13 +407,18 @@ class Life:
     def _entries_key(entries: list[DayEntry]) -> str:
         return _id(*(f"{e.time} {e.text}" for e in entries))
 
-    def written_note(self, day: dt.date, entries: list[DayEntry]) -> str | None:
-        """June's own line for the day, if it has written one for these entries."""
+    def _saved_note(self, day: dt.date, entries: list[DayEntry]) -> dict | None:
+        """What was kept for these entries: {"note": line} or {"note": None} after a line that wasn't kept."""
         try:
             saved = json.loads(self._note_path(day).read_text())
         except (OSError, ValueError):
             return None
-        return saved.get("note") if saved.get("entries") == self._entries_key(entries) else None
+        return saved if saved.get("entries") == self._entries_key(entries) else None
+
+    def written_note(self, day: dt.date, entries: list[DayEntry]) -> str | None:
+        """June's own line for the day, if it has written one for these entries."""
+        saved = self._saved_note(day, entries)
+        return saved.get("note") if saved else None
 
     def needs_note(self, day: dt.date) -> bool:
         page_entries = self._entries(day)
@@ -421,7 +426,7 @@ class Life:
             day not in self._writing
             and bool(page_entries)
             and self.state.brain is not None
-            and self.written_note(day, page_entries) is None
+            and self._saved_note(day, page_entries) is None  # tried once per set of entries
         )
 
     async def write_note(self, day: dt.date) -> str | None:
@@ -454,7 +459,7 @@ class Life:
             return None
         note = " ".join((answer.get("content") or "").split()).strip('"')
         if not note or len(note) > 140 or check(note):
-            return None
+            note = None  # not kept, and not asked for again until the day changes
         path = self._note_path(day)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({"entries": self._entries_key(entries), "note": note}))
