@@ -1,0 +1,70 @@
+import SwiftUI
+
+struct RootView: View {
+    @Environment(AppStore.self) private var store
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            Group {
+                switch store.tab {
+                case .today: TodayView()
+                case .days: DaysView()
+                case .chat: ChatView()
+                case .map: MapView()
+                case .learned: LearnedView()
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .transition(.opacity)
+
+            TabBar(selection: Bindable(store).tab)
+                .padding(.bottom, 6)
+        }
+        .animation(.easeInOut(duration: 0.18), value: store.tab)
+        .background(Color.paper.ignoresSafeArea())
+        .sheet(isPresented: Bindable(store).showSettings) {
+            SettingsView()
+        }
+        .preferredColorScheme(.light)
+    }
+}
+
+/// Floating pill: the active tab shows icon and label, the others icon only.
+struct TabBar: View {
+    @Binding var selection: JuneTab
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(JuneTab.allCases) { tab in
+                let active = tab == selection
+                Button {
+                    selection = tab
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: tab.symbol)
+                            .font(.system(size: 17, weight: .regular))
+                        if active {
+                            Text(tab.title)
+                                .font(.subheadline.weight(.semibold))
+                                .lineLimit(1)
+                        }
+                    }
+                    .foregroundStyle(active ? Color.ink : Color.ink2)
+                    .padding(.horizontal, active ? 16 : 0)
+                    .frame(minWidth: 48, minHeight: 44)
+                    .background(active ? Color.chip : .clear, in: Capsule())
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(tab.title)
+                .accessibilityAddTraits(active ? [.isSelected] : [])
+            }
+        }
+        .padding(4)
+        .background(Color.card, in: Capsule())
+        .overlay(Capsule().stroke(Color.line, lineWidth: 1))
+        .shadow(color: Color(hex: 0x0A0E16, opacity: 0.2), radius: 13, y: 10)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Sections")
+    }
+}
