@@ -58,7 +58,7 @@ final class DeskStore {
 
     private func fail(_ error: Error) {
         if error.isCancellation { return }
-        errorMessage = error.localizedDescription
+        errorMessage = error.userMessage
     }
 
     func task(_ id: String) -> DeskTask? { tasks.first { $0.id == id } }

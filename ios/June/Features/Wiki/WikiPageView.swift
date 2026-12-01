@@ -118,7 +118,7 @@ struct WikiPageView: View {
             state = .loaded(try await store.patchWiki(id: currentID, patch))
             return true
         } catch {
-            notice = error.localizedDescription
+            notice = error.userMessage
             return false
         }
     }
@@ -127,7 +127,7 @@ struct WikiPageView: View {
         busy = true
         var ids: [String] = []
         for data in datas {
-            do { ids.append(try await store.uploadPhoto(data).id) } catch { notice = error.localizedDescription }
+            do { ids.append(try await store.uploadPhoto(data).id) } catch { notice = error.userMessage }
         }
         busy = false
         guard !ids.isEmpty else { return }
@@ -142,7 +142,7 @@ struct WikiPageView: View {
         if let photo = factPhoto {
             do { imageId = try await store.uploadPhoto(photo.data).id } catch {
                 busy = false
-                notice = error.localizedDescription
+                notice = error.userMessage
                 return
             }
         }

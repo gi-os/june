@@ -265,7 +265,7 @@ final class AppStore {
             Keychain.set(token, for: Keys.token(for: server))
             return true
         } catch {
-            pairingNote = error.localizedDescription
+            pairingNote = error.userMessage
             return false
         }
     }
@@ -372,7 +372,7 @@ final class AppStore {
 
     private func fail(_ error: Error) {
         if error.isCancellation { return }
-        errorMessage = error.localizedDescription
+        errorMessage = error.userMessage
     }
 
     var todayKey: String { today?.date ?? MockJuneAPI.todayKey }

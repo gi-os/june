@@ -47,7 +47,7 @@ final class LiveCardsStore {
 
     private func fail(_ error: Error) {
         if error.isCancellation { return }
-        errorMessage = error.localizedDescription
+        errorMessage = error.userMessage
     }
 
     /// One plain load of the cards.

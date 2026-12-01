@@ -92,7 +92,7 @@ struct CallView: View {
                 showReply(for: ref)
                 live?.sendImage(id: ref.id)
             } catch {
-                if !error.isCancellation { store.errorMessage = error.localizedDescription }
+                if !error.isCancellation { store.errorMessage = error.userMessage }
             }
         }
     }

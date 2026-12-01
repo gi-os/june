@@ -499,4 +499,25 @@ extension Error {
     var isCancellation: Bool {
         self is CancellationError || (self as? URLError)?.code == .cancelled
     }
+
+    /// What to show for this error. Network errors get a short plain sentence instead of iOS's
+    /// wording ("A server with the specified hostname could not be found.").
+    var userMessage: String {
+        guard let code = (self as? URLError)?.code else { return localizedDescription }
+        switch code {
+        case .cannotFindHost, .dnsLookupFailed:
+            return "Could not find the server. Check that Tailscale is on."
+        case .cannotConnectToHost, .timedOut, .networkConnectionLost, .notConnectedToInternet,
+             .internationalRoamingOff, .dataNotAllowed, .callIsActive:
+            return "Could not reach the server. Check that Tailscale is on."
+        case .appTransportSecurityRequiresSecureConnection:
+            return "Use https for this server."
+        case .secureConnectionFailed, .serverCertificateUntrusted, .serverCertificateHasBadDate,
+             .serverCertificateNotYetValid, .serverCertificateHasUnknownRoot, .clientCertificateRejected,
+             .clientCertificateRequired:
+            return "Could not connect securely to the server."
+        default:
+            return localizedDescription
+        }
+    }
 }
