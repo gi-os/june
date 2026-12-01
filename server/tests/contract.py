@@ -284,7 +284,7 @@ CARD = {
     "created_at": iso_time,
 }
 TODAY = {"date": date, "greeting": text, "summary": text, "cards": [CARD]}
-TODAY_EVENTS = {"card": CARD, "remove": {"id": ident}, "proposal": PROPOSAL}
+TODAY_EVENTS = {"card": CARD, "remove": {"id": ident}, "proposal": PROPOSAL, "ready": {}}
 
 # --- days -------------------------------------------------------------------
 

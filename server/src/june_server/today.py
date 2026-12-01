@@ -53,7 +53,7 @@ class TodayCards:
             watcher.put_nowait(event)
 
     async def follow(self) -> AsyncIterator[Event | None]:
-        """Every card as it is now, then each change. Yields None as a keep-alive.
+        """Every card as it is now, then `ready`, then each change. Yields None as a keep-alive.
 
         The stream has no end of its own; it stops when the reader leaves or
         the server shuts down.
@@ -64,6 +64,8 @@ class TodayCards:
         try:
             for card in list(self.cards.values()):
                 yield "card", dump(card)
+            # Everything before this is Today as it stands; everything after is news.
+            yield "ready", {}
             quiet = 0.0
             while not self.closing:
                 try:
