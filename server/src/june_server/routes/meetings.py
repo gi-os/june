@@ -52,5 +52,7 @@ async def recording(meeting_id: str, request: Request, state: State = Depends(ge
 
 
 @router.get("/money", response_model=MoneyOverview, **OUT)
-def money() -> MoneyOverview:
+def money(state: State = Depends(get_state)) -> MoneyOverview:
+    if state.real:
+        return MoneyOverview(accounts=[], series=[], recent=[])  # nothing connected that knows your money yet
     return sample_life.money_overview()

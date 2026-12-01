@@ -22,8 +22,9 @@ _ID = re.compile(r"^mtg_(\d{4})(\d{2})(\d{2})_\d+$")
 
 
 class Meetings:
-    def __init__(self, delay: float) -> None:
+    def __init__(self, delay: float, sample: bool = True) -> None:
         self._delay = delay
+        self._sample = sample  # a real server has no meetings until one is recorded
         self._recording: dict[str, str] = {}
         self._notes: dict[str, Notes] = {}
         self._jobs: set[asyncio.Task] = set()
@@ -35,6 +36,8 @@ class Meetings:
         return meeting
 
     def on(self, day: dt.date) -> list[Meeting]:
+        if not self._sample:
+            return []
         return [self._current(meeting) for meeting in sample_life.meetings(day)]
 
     def get(self, meeting_id: str) -> Meeting:

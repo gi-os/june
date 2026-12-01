@@ -102,7 +102,9 @@ enum RemindersReader {
                     if reminder.isCompleted && at < cutoff { return nil }
                     return IngestItem(id: "reminder:\(reminder.calendarItemIdentifier)", kind: .reminder, at: at,
                                       title: reminder.title, text: reminder.notes, place: nil, people: nil, imageId: nil,
-                                      data: ["done": .bool(reminder.isCompleted)])
+                                      // `due` says `at` is a real due date (otherwise it's when the reminder was last changed).
+                                      data: due == nil ? ["done": .bool(reminder.isCompleted)]
+                                                       : ["done": .bool(reminder.isCompleted), "due": .bool(true)])
                 }
                 continuation.resume(returning: items)
             }

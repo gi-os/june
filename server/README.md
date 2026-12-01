@@ -89,6 +89,16 @@ The tests check every response against the contract with their own description o
 - `/call` accepts audio and ignores it. After every three seconds of sound it plays one scripted turn. Send it an image and June "looks" at it and shows it back on a card.
 - Today has nine cards: three plain ones and one for each kind of view. Between them they carry one action of every kind, each pointing at something that exists.
 
+### Your data or nothing (phase 2)
+
+With a config file loaded (a real home server), nothing sample is shown: no sample cards, proposals, tasks, meetings, money, nights, chat or wiki pages. [`life.py`](src/june_server/life.py) builds the screens from what June has:
+
+- **Today:** what's waiting for your OK, the next event within three hours, what's left on today's calendar, reminders due today or overdue (and a card for the undated ones), birthdays in the next week, and what June learned since yesterday.
+- **Days:** each day's events, finished reminders, photos taken, chats with June and facts it noted, with today's upcoming events under `next`.
+- **Map:** one board per kind of page in your wiki.
+
+Chat history (`data/chat.jsonl`) and card ratings (`data/ratings.jsonl`, the phase 2 check) are kept across restarts. Chat without a model configured says so instead of answering with sample replies.
+
 ### The local model and your memory (phase 1)
 
 With `[machines.gpu] base_url` set, chat answers with the model on the GPU box ([`brain.py`](src/june_server/brain.py)): it recalls the wiki pages the message is about, builds the prompt from `SOUL.md`, today's date, your name (`[you] name`), those pages and the last 20 messages, and checks the reply for bot habits before sending it. Without it, chat keeps the canned sample replies.

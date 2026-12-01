@@ -2,12 +2,13 @@
 
 import datetime as dt
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Depends, Query
 
 from .. import sample
-from ..deps import OUT
+from ..deps import OUT, get_state
 from ..errors import ApiError
 from ..models import DayPage, DaySummary
+from ..state import State
 
 router = APIRouter(tags=["Days"])
 
@@ -18,11 +19,14 @@ MAX_RANGE_DAYS = 366
 def days(
     first: dt.date = Query(alias="from"),
     last: dt.date = Query(alias="to"),
+    state: State = Depends(get_state),
 ) -> list[DaySummary]:
     if first > last:
         raise ApiError(422, "invalid_request", "from must not be after to")
     if (last - first).days >= MAX_RANGE_DAYS:
         raise ApiError(422, "invalid_request", f"Ask for at most {MAX_RANGE_DAYS} days at a time")
+    if state.real:
+        return state.life.summaries(first, last)
     result = []
     day = first
     while day <= last:
@@ -39,5 +43,5 @@ def days(
 
 
 @router.get("/days/{date}", response_model=DayPage, **OUT)
-def day(date: dt.date) -> DayPage:
-    return sample.day_page(date)
+def day(date: dt.date, state: State = Depends(get_state)) -> DayPage:
+    return state.life.day_page(date) if state.real else sample.day_page(date)

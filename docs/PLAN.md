@@ -30,6 +30,18 @@ Phase 0 check passed on 2026-12-01: the iPhone, paired with the home server, sho
 - [ ] Mail, Messages and Notes (server and Mac sources)
 - [ ] The memory test set (owner, personal data), then the check against Hermes
 
+## Phase 2 status
+
+- [x] A real server shows your data or nothing: no sample cards, proposals, tasks, meetings, money or nights
+- [x] Today from your calendar, reminders, birthdays and what's waiting for your OK
+- [x] Day pages from your events, reminders, photos, chats and what June noted
+- [x] Map boards from your own wiki
+- [x] Chat history and card ratings kept across restarts (ratings feed the check)
+- [ ] Photos and visits with place names
+- [ ] The full learning period (2 to 3 years back)
+- [ ] June's own line for each day, written by the model
+- [ ] The check: half the cards rated useful over a week
+
 ## Tomorrow (owner, at home)
 
 **Mac**
