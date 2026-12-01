@@ -1,20 +1,38 @@
 import Foundation
 
-// Types from docs/api.md (v0.2). Keys are snake_case on the wire; the decoder
+// Types from docs/api.md (v0.3). Keys are snake_case on the wire; the decoder
 // converts them, so properties are plain camelCase.
 
 // MARK: Shared
 
-enum Pebble: String, Codable, Sendable, CaseIterable {
+/// A string enum that decodes values it doesn't know to `fallback`, so a newer server
+/// can add a value without failing the whole response.
+protocol LenientEnum: RawRepresentable, Codable where RawValue == String {
+    static var fallback: Self { get }
+}
+
+extension LenientEnum {
+    init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = Self(rawValue: raw) ?? .fallback
+    }
+}
+
+enum Pebble: String, LenientEnum, Sendable, CaseIterable {
     case clay, ochre, sage, mist, lilac
+    static var fallback: Pebble { .clay }
 }
 
 struct SourceRef: Codable, Hashable, Sendable {
-    enum Kind: String, Codable, Sendable { case mail, chat, calendar, note, photo, message, file, task }
+    enum Kind: String, LenientEnum, Sendable {
+        case mail, chat, calendar, note, photo, message, file, task, web, meeting, other
+        static var fallback: Kind { .other }
+    }
     var kind: Kind
     var id: String
     var title: String
     var at: Date?
+    var url: String?
 }
 
 struct MemoryRef: Codable, Hashable, Sendable {
@@ -24,7 +42,10 @@ struct MemoryRef: Codable, Hashable, Sendable {
 }
 
 struct Action: Codable, Hashable, Identifiable, Sendable {
-    enum Kind: String, Codable, Sendable { case open, draft, run, link }
+    enum Kind: String, LenientEnum, Sendable {
+        case open, draft, run, link, approve, server, unknown
+        static var fallback: Kind { .unknown }
+    }
     var id: String
     var label: String
     var kind: Kind
@@ -53,11 +74,17 @@ struct PairResponse: Codable, Sendable {
     var token: String
 }
 
-enum Place: String, Codable, Sendable { case local, cloud }
+enum Place: String, LenientEnum, Sendable {
+    case local, cloud
+    static var fallback: Place { .cloud }
+}
 
 struct ServerStatus: Codable, Sendable {
     struct Machine: Codable, Hashable, Sendable {
-        enum Role: String, Codable, Sendable { case gpu, server, mac }
+        enum Role: String, LenientEnum, Sendable {
+            case gpu, server, mac
+            static var fallback: Role { .server }
+        }
         var role: Role
         var online: Bool
         var detail: String
@@ -75,8 +102,9 @@ struct ServerStatus: Codable, Sendable {
 // MARK: Today
 
 struct Card: Codable, Hashable, Identifiable, Sendable {
-    enum Kind: String, Codable, Sendable {
+    enum Kind: String, LenientEnum, Sendable {
         case homeLab = "home_lab", promise, overnight, reminder, people, travel, money, other
+        static var fallback: Kind { .other }
     }
     var id: String
     var kind: Kind
@@ -88,6 +116,10 @@ struct Card: Codable, Hashable, Identifiable, Sendable {
     var sources: [SourceRef]
     var createdAt: Date
     var image: ImageRef?
+    /// A richer drawing of the card (`docs/api.md`, Live cards). Nil for a plain card.
+    var view: CardView?
+    /// The proposal this card asks you to approve.
+    var proposalId: String?
 }
 
 struct TodayResponse: Codable, Sendable {
@@ -123,7 +155,10 @@ struct DaySummary: Codable, Hashable, Sendable {
 }
 
 struct DayPage: Codable, Hashable, Sendable {
-    enum Moon: String, Codable, Sendable { case new, waxing, full, waning }
+    enum Moon: String, LenientEnum, Sendable {
+        case new, waxing, full, waning
+        static var fallback: Moon { .new }
+    }
     struct Entry: Codable, Hashable, Identifiable, Sendable {
         var time: String
         var text: String
@@ -153,10 +188,16 @@ struct DayPage: Codable, Hashable, Sendable {
 // MARK: Chat
 
 struct Message: Codable, Hashable, Identifiable, Sendable {
-    enum Role: String, Codable, Sendable { case you, june }
+    enum Role: String, LenientEnum, Sendable {
+        case you, june
+        static var fallback: Role { .june }
+    }
     struct Tool: Codable, Hashable, Sendable { var summary: String }
     struct Skill: Codable, Hashable, Sendable {
-        enum Event: String, Codable, Sendable { case new, used }
+        enum Event: String, LenientEnum, Sendable {
+            case new, used
+            static var fallback: Event { .used }
+        }
         var name: String
         var event: Event
     }
@@ -169,6 +210,15 @@ struct Message: Codable, Hashable, Identifiable, Sendable {
     var skills: [Skill]
     var model: String?
     var images: [ImageRef]?
+    /// Where June's reply ran, and what it used.
+    var `where`: Place?
+    var sources: [SourceRef]?
+    var proposals: [Proposal]?
+}
+
+extension Card {
+    /// Actions this app knows how to run; one from a newer server is hidden.
+    var usableActions: [Action] { actions.filter { $0.kind != .unknown } }
 }
 
 extension Message {
@@ -184,11 +234,17 @@ extension Message {
         skills = try c.decodeIfPresent([Skill].self, forKey: .skills) ?? []
         model = try c.decodeIfPresent(String.self, forKey: .model)
         images = try c.decodeIfPresent([ImageRef].self, forKey: .images)
+        `where` = try c.decodeIfPresent(Place.self, forKey: .where)
+        sources = try c.decodeIfPresent([SourceRef].self, forKey: .sources)
+        proposals = try c.decodeIfPresent([Proposal].self, forKey: .proposals)
     }
 }
 
 struct SendMessageRequest: Codable, Sendable {
-    enum Agent: String, Codable, Sendable { case local, claude }
+    enum Agent: String, LenientEnum, Sendable {
+        case auto, local, claude
+        static var fallback: Agent { .auto }
+    }
     var text: String
     var agent: Agent?
     var images: [String]?
@@ -200,6 +256,8 @@ enum ChatEvent: Sendable {
     case memory(MemoryRef)
     case tool(String)
     case skill(name: String, event: Message.Skill.Event)
+    case proposal(Proposal)
+    case consent(Consent)
     case done(Message)
     case error(code: String, message: String)
 }
@@ -216,7 +274,10 @@ struct WikiPageSummary: Codable, Hashable, Identifiable, Sendable {
 
 struct WikiPage: Codable, Hashable, Identifiable, Sendable {
     struct Fact: Codable, Hashable, Identifiable, Sendable {
-        enum SetBy: String, Codable, Sendable { case june, you }
+        enum SetBy: String, LenientEnum, Sendable {
+            case june, you
+            static var fallback: SetBy { .june }
+        }
         var id: String
         var date: String
         var text: String
@@ -264,7 +325,10 @@ struct MapResponse: Codable, Sendable {
 
 struct Board: Codable, Hashable, Identifiable, Sendable {
     struct Item: Codable, Hashable, Identifiable, Sendable {
-        enum Status: String, Codable, Sendable { case ok, warn }
+        enum Status: String, LenientEnum, Sendable {
+            case ok, warn
+            static var fallback: Status { .ok }
+        }
         var pageId: String
         var title: String
         var subtitle: String
@@ -296,11 +360,21 @@ struct Board: Codable, Hashable, Identifiable, Sendable {
 
 struct Night: Codable, Hashable, Identifiable, Sendable {
     struct Change: Codable, Hashable, Identifiable, Sendable {
-        enum Kind: String, Codable, Sendable { case habit, style, skill, model, wiki }
+        enum Kind: String, LenientEnum, Sendable {
+            case habit, style, skill, model, wiki
+            static var fallback: Kind { .habit }
+        }
         var id: String
         var kind: Kind
         var text: String
         var undoLabel: String   // "Undo" | "Remove" | "Roll back"
+    }
+    /// What the night learned from: counts of your edits, ratings, chats and approvals.
+    struct Signals: Codable, Hashable, Sendable {
+        var edits: Int?
+        var ratings: Int?
+        var chats: Int?
+        var approvals: Int?
     }
     struct Score: Codable, Hashable, Sendable {
         var before: Int
@@ -312,6 +386,7 @@ struct Night: Codable, Hashable, Identifiable, Sendable {
     var note: String
     var changes: [Change]
     var score: Score?
+    var signals: Signals?
     var id: String { date }
 }
 
@@ -326,8 +401,9 @@ struct Agent: Codable, Hashable, Identifiable, Sendable {
 }
 
 struct DeskTask: Codable, Hashable, Identifiable, Sendable {
-    enum Status: String, Codable, Sendable {
+    enum Status: String, LenientEnum, Sendable {
         case working, needsYou = "needs_you", done, failed
+        static var fallback: Status { .working }
     }
     var id: String
     var title: String
@@ -374,12 +450,19 @@ enum JuneAPIError: Error, LocalizedError, Sendable {
     case server(status: Int, code: String, message: String)
     case badResponse
 
+    /// The server no longer accepts this phone's token.
+    var isUnauthorized: Bool {
+        if case .server(_, let code, _) = self { return code == "unauthorized" }
+        return false
+    }
+
     var errorDescription: String? {
         switch self {
         case .notConfigured: "Add a server address in Settings."
         case .notPaired: "Pair this phone in Settings."
         case .insecureAddress: "Use https, or a Tailscale or home network address."
-        case .server(_, _, let message): message
+        case .server(_, _, let message):
+            isUnauthorized ? "Pair this phone in Settings." : message
         case .badResponse: "Could not read the response."
         }
     }

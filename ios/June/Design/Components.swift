@@ -92,11 +92,6 @@ struct DayDivider: View {
     }
 }
 
-enum JuneLayout {
-    /// Space the floating tab bar takes at the bottom of each screen.
-    static let tabBarReserve: CGFloat = 66
-}
-
 /// Ask or search bar used on Today and Map.
 struct AskBar: View {
     let placeholder: String

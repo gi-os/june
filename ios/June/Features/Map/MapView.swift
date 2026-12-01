@@ -4,6 +4,7 @@ import SwiftUI
 /// and scaled to the screen width. Item x/y from the API are 0 to 1 inside a board region.
 struct MapView: View {
     @Environment(AppStore.self) private var store
+    @Environment(\.juneWide) private var wide
     @State private var query = ""
     @State private var searchRoute: SearchRoute?
     @State private var checklist: [ChecklistEntry] = ChecklistEntry.sample
@@ -25,6 +26,22 @@ struct MapView: View {
     private static let region = CGRect(x: 22, y: 228, width: 336, height: 170)
     private static let cardWidths: [CGFloat] = [128, 150, 128]
     private static let cardHeight: CGFloat = 60
+
+    /// The board drawn in full: the one opened last, else the first.
+    private var openID: String? {
+        let wanted = store.openBoardID
+        return store.boards.first { $0.id == wanted }?.id ?? store.boards.first?.id
+    }
+
+    /// The open board first, so it takes the big slot; the rest follow as stacks in their own order.
+    private var ordered: [Board] {
+        guard let id = openID, let open = store.boards.first(where: { $0.id == id }) else { return store.boards }
+        return [open] + store.boards.filter { $0.id != id }
+    }
+
+    private func open(_ board: Board) {
+        withAnimation(.easeInOut(duration: 0.2)) { store.openBoardID = board.id }
+    }
 
     private func slot(_ index: Int) -> Slot {
         if index < Self.slots.count { return Self.slots[index] }
@@ -53,7 +70,7 @@ struct MapView: View {
             VStack(spacing: 0) {
                 header
                 ScrollView {
-                    canvas
+                    if wide { wideBoards } else { canvas }
                 }
                 .scrollIndicators(.hidden)
             }
@@ -66,16 +83,26 @@ struct MapView: View {
                 searchRoute = SearchRoute(query: q)
             }
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            VStack(spacing: 0) {
-                AskBar(placeholder: "Find anything", text: $query, trailingSymbol: "magnifyingglass",
-                       trailingLabel: "Search", showsMic: false,
-                       shadow: Color(hex: 0x141910, opacity: 0.22),
-                       onSubmit: search)
-                    .padding(.horizontal, 16)
-                Color.clear.frame(height: JuneLayout.tabBarReserve)
+        .safeAreaBar(edge: .bottom, spacing: 0) {
+            AskBar(placeholder: "Find anything", text: $query, trailingSymbol: "magnifyingglass",
+                   trailingLabel: "Search", showsMic: false,
+                   shadow: Color(hex: 0x141910, opacity: 0.22),
+                   onSubmit: search)
+                .padding(.horizontal, 16)
+                .padding(.bottom, 8)
+        }
+        .toolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Button { query = "" } label: { Image(systemName: "arrow.up.left.and.arrow.down.right") }
+                    .accessibilityLabel("Show everything")
+                Button { searchRoute = SearchRoute(query: query.trimmingCharacters(in: .whitespacesAndNewlines)) } label: {
+                    Image(systemName: "magnifyingglass")
+                }
+                .accessibilityLabel("Search")
             }
         }
+        .toolbarBackground(.hidden, for: .navigationBar)
+        .navigationBarTitleDisplayMode(.inline)
     }
 
     private func search() {
@@ -92,10 +119,55 @@ struct MapView: View {
                     .font(.footnote).foregroundStyle(Color.ink3)
             }
             Spacer()
-            RoundIconButton(systemName: "arrow.up.left.and.arrow.down.right", label: "Show everything") { query = "" }
         }
         .padding(.horizontal, 20)
         .padding(.top, 6)
+    }
+
+    // MARK: Wide: every board at once
+
+    /// With room to spare, every board shows with all its items; tapping one opens its page on the right.
+    private var wideBoards: some View {
+        VStack(alignment: .leading, spacing: 26) {
+            ForEach(store.boards) { board in
+                let dim = !matches(board.title) && !board.items.contains { matches($0.title, $0.subtitle) }
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(spacing: 10) {
+                        Text(board.title)
+                            .font(.hand(30, relativeTo: .title))
+                            .foregroundStyle(board.pebble.inkColor)
+                            .padding(.horizontal, 12)
+                            .background(Color.card.opacity(0.9), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .accessibilityAddTraits(.isHeader)
+                        Text("\(board.count) \(countNoun(board))")
+                            .font(.caption).foregroundStyle(Color.ink3)
+                            .padding(.horizontal, 8).padding(.vertical, 2)
+                            .background(Color.card.opacity(0.9), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), spacing: 12, alignment: .top)], spacing: 12) {
+                        ForEach(Array(board.items.enumerated()), id: \.element.id) { i, item in
+                            Button { store.openPage(item.pageId) } label: {
+                                itemCard(item, width: nil, first: i == 0)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityHint("Opens the page")
+                        }
+                    }
+                    ForEach(Array(board.notes.enumerated()), id: \.offset) { _, note in
+                        Text(note.text)
+                            .font(.hand(24, relativeTo: .title3))
+                            .foregroundStyle(Color(hex: 0x8A3F24))
+                            .padding(.horizontal, 10)
+                            .background(Color.card.opacity(0.9), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                }
+                .opacity(dim ? 0.35 : 1)
+            }
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, 14)
+        .padding(.bottom, 20)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     // MARK: Canvas
@@ -105,10 +177,10 @@ struct MapView: View {
             let s = geo.size.width / 390
             ZStack(alignment: .topLeading) {
                 inkLines(scale: s)
-                ForEach(Array(store.boards.enumerated()), id: \.element.id) { index, board in
+                ForEach(Array(ordered.enumerated()), id: \.element.id) { index, board in
                     boardView(board, index: index, scale: s)
                 }
-                if !store.boards.isEmpty { featured(scale: s) }
+                if store.useSampleData, !store.boards.isEmpty { featured(scale: s) }
             }
             .frame(width: geo.size.width, height: canvasHeight * s, alignment: .topLeading)
         }
@@ -119,10 +191,40 @@ struct MapView: View {
         view().offset(x: x * s, y: (y - Self.originY) * s)
     }
 
-    private func itemOrigin(_ item: Board.Item, index: Int) -> CGPoint {
-        let w = Self.cardWidths[index % Self.cardWidths.count]
-        return CGPoint(x: Self.region.minX + item.x * (Self.region.width - w),
-                       y: Self.region.minY + item.y * (Self.region.height - Self.cardHeight))
+    /// Where the open board's item cards go. Starts from the server's 0–1 positions (spread over a
+    /// taller area when the sample checklist card isn't shown), then pushes any card that would
+    /// overlap one already placed down until it's clear, so real data never stacks cards.
+    private func itemOrigins(_ board: Board) -> [CGPoint] {
+        let region = CGRect(x: Self.region.minX, y: Self.region.minY, width: Self.region.width,
+                            height: store.useSampleData ? Self.region.height : 330)
+        var placed: [CGRect] = []
+        var origins: [CGPoint] = []
+        for (i, item) in board.items.enumerated() {
+            let w = Self.cardWidths[i % Self.cardWidths.count]
+            var frame = CGRect(x: region.minX + item.x * (region.width - w),
+                               y: region.minY + item.y * (region.height - Self.cardHeight),
+                               width: w, height: Self.cardHeight)
+            while let hit = placed.first(where: { $0.insetBy(dx: -6, dy: -6).intersects(frame) }) {
+                frame.origin.y = hit.maxY + 12
+            }
+            placed.append(frame)
+            origins.append(frame.origin)
+        }
+        return origins
+    }
+
+    /// Keeps a handwritten note inside the 390-wide canvas and clear of the item cards.
+    private func noteOrigin(_ note: Board.Note, in board: Board) -> CGPoint {
+        let size = CGSize(width: CGFloat(note.text.count) * 11 + 24, height: 34)
+        let x = max(12, min(Self.region.minX + note.x * Self.region.width, 390 - 12 - size.width))
+        var frame = CGRect(origin: CGPoint(x: x, y: Self.region.minY + note.y * Self.region.height), size: size)
+        let cards = zip(itemOrigins(board), board.items.indices).map { origin, i in
+            CGRect(origin: origin, size: CGSize(width: Self.cardWidths[i % Self.cardWidths.count], height: Self.cardHeight))
+        }
+        while let hit = cards.first(where: { $0.insetBy(dx: -4, dy: -4).intersects(frame) }) {
+            frame.origin.y = hit.maxY + 8
+        }
+        return frame.origin
     }
 
     private func matches(_ text: String...) -> Bool {
@@ -134,37 +236,39 @@ struct MapView: View {
     private func boardView(_ board: Board, index: Int, scale s: CGFloat) -> some View {
         let slot = slot(index)
         let color = board.pebble.inkColor
+        let isOpen = index == 0
         let dim = !matches(board.title) && !board.items.contains { matches($0.title, $0.subtitle) }
 
         Group {
             place(slot.label.x, slot.label.y, scale: s) {
-                HStack(spacing: 8) {
-                    Text(board.title)
-                        .font(.hand(index == 0 ? 30 : 26, relativeTo: .title))
-                        .foregroundStyle(color)
-                        .padding(.horizontal, 12)
-                        .background(Color.card.opacity(0.9), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    if !board.items.isEmpty {
-                        Button("Open board") {}
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(color)
-                            .padding(.horizontal, 10)
-                            .frame(minHeight: 44)
-                            .background(Color.card, in: Capsule())
-                            .overlay(Capsule().stroke(Color(hex: 0xD2DCCB), lineWidth: 1))
-                    }
+                let label = Text(board.title)
+                    .font(.hand(index == 0 ? 30 : 26, relativeTo: .title))
+                    .foregroundStyle(color)
+                    .padding(.horizontal, 12)
+                    .background(Color.card.opacity(0.9), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                if isOpen {
+                    label
+                } else {
+                    // A closed board's label opens it (so does its card stack).
+                    Button { open(board) } label: { label.frame(minHeight: 44) }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Open board \(board.title)")
                 }
             }
 
-            if board.items.isEmpty {
+            if !isOpen {
                 ForEach(Array(slot.stack.enumerated()), id: \.offset) { i, p in
                     place(p.x, p.y, scale: s) {
+                        Button { open(board) } label: {
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
                             .fill(Color.card)
                             .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(Color.line, lineWidth: 1))
                             .frame(width: 52 + (index >= 2 ? 4 : 0), height: 38 + (index >= 2 ? 2 : 0))
                             .rotationEffect(.degrees(i == 0 ? (index == 2 ? -5 : 5) : (index == 2 ? 3 : -4)))
                             .shadow(color: Color(hex: 0x14190F, opacity: 0.18), radius: 5, y: 4)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Open board \(board.title)")
                     }
                 }
                 place(slot.chip.x, slot.chip.y, scale: s) {
@@ -174,8 +278,9 @@ struct MapView: View {
                         .background(Color.card.opacity(0.9), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
             } else {
+                let origins = itemOrigins(board)
                 ForEach(Array(board.items.enumerated()), id: \.element.id) { i, item in
-                    let p = itemOrigin(item, index: i)
+                    let p = origins[i]
                     place(p.x, p.y, scale: s) {
                         Button { store.openPage(item.pageId) } label: {
                             itemCard(item, width: Self.cardWidths[i % Self.cardWidths.count], first: i == 0)
@@ -185,8 +290,8 @@ struct MapView: View {
                     }
                 }
                 ForEach(Array(board.notes.enumerated()), id: \.offset) { _, note in
-                    place(Self.region.minX + note.x * Self.region.width,
-                          Self.region.minY + note.y * Self.region.height, scale: s) {
+                    let p = noteOrigin(note, in: board)
+                    place(p.x, p.y, scale: s) {
                         Text(note.text)
                             .font(.hand(24, relativeTo: .title3))
                             .foregroundStyle(Color(hex: 0x8A3F24))
@@ -209,7 +314,7 @@ struct MapView: View {
         }
     }
 
-    private func itemCard(_ item: Board.Item, width: CGFloat, first: Bool) -> some View {
+    private func itemCard(_ item: Board.Item, width: CGFloat?, first: Bool) -> some View {
         let warn = item.status == .warn
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
@@ -218,7 +323,7 @@ struct MapView: View {
             }
             Text(item.subtitle).font(.caption).foregroundStyle(warn ? Color(hex: 0x8A3F24) : Color.ink2)
         }
-        .frame(width: width - 24, alignment: .leading)
+        .cardWidth(width)
         .padding(.horizontal, 12).padding(.vertical, 10)
         .background(Color.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
@@ -244,10 +349,11 @@ struct MapView: View {
 
     private func inkLines(scale s: CGFloat) -> some View {
         var segments: [(CGPoint, CGPoint)] = []
-        for board in store.boards where !board.items.isEmpty {
+        for board in ordered.prefix(1) {
+            let origins = itemOrigins(board)
             func center(_ id: String) -> CGPoint? {
                 guard let i = board.items.firstIndex(where: { $0.pageId == id }) else { return nil }
-                let o = itemOrigin(board.items[i], index: i)
+                let o = origins[i]
                 return CGPoint(x: o.x + Self.cardWidths[i % Self.cardWidths.count] / 2, y: o.y + Self.cardHeight / 2)
             }
             for link in board.links {
@@ -273,7 +379,7 @@ struct MapView: View {
         place(50, 412, scale: s) {
             PaperCard {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Z13 setup").serif(22, relativeTo: .title2)
+                    Text("GPU box setup").serif(22, relativeTo: .title2)
                     VStack(alignment: .leading, spacing: 2) {
                         ForEach($checklist) { $entry in
                             Button {
@@ -311,4 +417,12 @@ struct ChecklistEntry: Identifiable {
         ChecklistEntry(title: "Give the GPU 96 GB", done: true),
         ChecklistEntry(title: "Turn on SSH", done: false)
     ]
+}
+
+private extension View {
+    /// A fixed width on the phone canvas; the full width of the cell in the wide grid.
+    @ViewBuilder
+    func cardWidth(_ width: CGFloat?) -> some View {
+        if let width { frame(width: width - 24, alignment: .leading) } else { frame(maxWidth: .infinity, alignment: .leading) }
+    }
 }

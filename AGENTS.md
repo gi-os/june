@@ -42,4 +42,5 @@ The human owner approves merges, deploys, and anything that touches their accoun
 ## Checks before a pull request
 
 - `ios/`: `cd ios && xcodegen && xcodebuild -scheme June -destination 'platform=iOS Simulator,name=iPhone 18 Pro' build`
+- `ios/` UI tests (sample mode, no server): `cd ios && xcodebuild test -scheme June -destination 'platform=iOS Simulator,name=iPhone 18 Pro'`
 - `server/`: `cd server && uv run pytest`

@@ -1,0 +1,149 @@
+import XCTest
+
+/// Taps through the app in sample mode (no server needed), so CI and the simulator can check
+/// the parts no build can: that every tab opens and that a proposal can be approved and denied.
+final class JuneUITests: XCTestCase {
+
+    override func setUp() {
+        continueAfterFailure = false
+    }
+
+    @MainActor
+    private func launch(_ arguments: [String]) -> XCUIApplication {
+        let app = XCUIApplication()
+        // Debug builds only: skip the system passcode prompt, which a UI test can't answer.
+        app.launchArguments = ["-useSampleData", "YES", "-JuneSkipDeviceAuth", "YES"] + arguments
+        app.launch()
+        return app
+    }
+
+    @MainActor
+    private func noErrors(_ app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+        let error = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Could not'")).firstMatch
+        XCTAssertFalse(error.exists, "Error on screen: \(error.label)", file: file, line: line)
+    }
+
+    /// A tab's button: in the bottom tab bar on iPhone, in the top bar on iPad.
+    @MainActor
+    private func tab(_ app: XCUIApplication, _ name: String) -> XCUIElement {
+        let inTabBar = app.tabBars.buttons[name]
+        return inTabBar.exists ? inTabBar : app.buttons[name].firstMatch
+    }
+
+    @MainActor
+    func testEveryTabOpens() {
+        let app = launch(["-JuneTab", "today"])
+        XCTAssertTrue(app.buttons["Days"].firstMatch.waitForExistence(timeout: 15), "No tabs")
+        for name in ["Days", "Chat", "Map", "Learned", "Today"] {
+            let button = tab(app, name)
+            XCTAssertTrue(button.waitForExistence(timeout: 5), "No \(name) tab")
+            button.tap()
+            XCTAssertTrue(tab(app, name).isSelected, "\(name) didn't open")
+            noErrors(app)
+        }
+    }
+
+    /// Wide layouts only (iPad, open iPhone Duo): the detail opens on the right page, Done empties
+    /// that page, and Desk is a tab.
+    @MainActor
+    func testWideOpensTheDetailOnTheRight() throws {
+        let app = launch(["-JuneTab", "today", "-JuneProposal", "prop_latte"])
+        XCTAssertTrue(app.buttons["Days"].firstMatch.waitForExistence(timeout: 15), "No tabs")
+        guard tab(app, "Desk").waitForExistence(timeout: 3) else { throw XCTSkip("Not a wide layout") }
+
+        XCTAssertTrue(app.buttons["Approve"].waitForExistence(timeout: 10), "The proposal didn't open on the right")
+        XCTAssertTrue(app.staticTexts["Good morning."].exists, "Today should stay on the left")
+        app.buttons["Done"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["Tap anything on the left and it opens here."].waitForExistence(timeout: 5),
+                      "Done didn't empty the right page")
+
+        tab(app, "Desk").tap()
+        XCTAssertTrue(tab(app, "Desk").isSelected, "Desk didn't open")
+        noErrors(app)
+    }
+
+    @MainActor
+    func testApproveAProposalWithACost() {
+        let app = launch(["-JuneTab", "today", "-JuneProposal", "prop_latte"])
+        let approve = app.buttons["Approve"]
+        XCTAssertTrue(approve.waitForExistence(timeout: 15), "The proposal didn't open")
+        approve.tap()
+
+        // A proposal with a cost asks once more, showing the amount.
+        let confirm = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Confirm'")).firstMatch
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5), "No confirm step for a cost")
+        confirm.tap()
+
+        // Once the decision is sent, the confirm step goes away and no error shows.
+        let gone = NSPredicate(format: "exists == false")
+        expectation(for: gone, evaluatedWith: confirm)
+        waitForExpectations(timeout: 15)
+        XCTAssertFalse(app.buttons["Approve"].exists, "Still waiting for a decision")
+        XCTAssertFalse(app.staticTexts["Could not send that."].exists)
+        XCTAssertFalse(app.staticTexts["Could not confirm it's you."].exists)
+    }
+
+    /// Against a real server, only when one is given: `TEST_RUNNER_JUNE_SERVER=http://127.0.0.1:8787`
+    /// and `TEST_RUNNER_JUNE_PAIR_CODE=123456` in front of `xcodebuild test` (Debug builds pair at launch).
+    /// Approves `prop_latte` with its revision and waits for the outcome to come back over the stream.
+    @MainActor
+    func testApproveAgainstAServer() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let server = env["JUNE_SERVER"], let code = env["JUNE_PAIR_CODE"] else {
+            throw XCTSkip("No server given")
+        }
+        let app = XCUIApplication()
+        app.launchArguments = ["-JuneServer", server, "-JunePairCode", code, "-JuneSkipDeviceAuth", "YES",
+                               "-JuneTab", "today", "-JuneProposal", "prop_latte"]
+        app.launch()
+
+        let approve = app.buttons["Approve"]
+        XCTAssertTrue(approve.waitForExistence(timeout: 20), "The proposal didn't open (is prop_latte still waiting?)")
+        approve.tap()
+        let confirm = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Confirm'")).firstMatch
+        XCTAssertTrue(confirm.waitForExistence(timeout: 10), "No confirm step for a cost")
+        confirm.tap()
+
+        // The server records the decision at once; the outcome arrives later as a stream event.
+        let gone = NSPredicate(format: "exists == false")
+        expectation(for: gone, evaluatedWith: confirm)
+        waitForExpectations(timeout: 15)
+        XCTAssertFalse(app.buttons["Approve"].exists, "Still waiting for a decision")
+        XCTAssertFalse(app.staticTexts["This changed. Check it again."].exists, "The server saw a different revision")
+        let working = app.staticTexts["Working on it"]
+        let finished = NSPredicate(format: "exists == false")
+        expectation(for: finished, evaluatedWith: working)
+        waitForExpectations(timeout: 30)
+        noErrors(app)
+    }
+
+    @MainActor
+    func testAddAFactToAWikiPage() {
+        let app = launch(["-JuneTab", "map", "-JuneWiki", "pg_mac_mini"])
+        // A vertical TextField can show up as a text field or a text view.
+        let types = [XCUIElement.ElementType.textField.rawValue, XCUIElement.ElementType.textView.rawValue]
+        let field = app.descendants(matching: .any).matching(NSPredicate(
+            format: "elementType IN %@ AND (placeholderValue == %@ OR label == %@)", types, "Add a fact", "Add a fact")).firstMatch
+        XCTAssertTrue(app.staticTexts["Facts"].waitForExistence(timeout: 15), "The page didn't open")
+        // The row to add a fact is at the end of the list, which only builds rows as they scroll in.
+        var swipes = 0
+        while !field.exists && swipes < 6 { app.swipeUp(); swipes += 1 }
+        XCTAssertTrue(field.exists, "No place to add a fact")
+        field.tap()
+        let fact = "Moved to the top shelf."
+        field.typeText(fact)
+        app.buttons["Add"].tap()
+        XCTAssertTrue(app.staticTexts[fact].waitForExistence(timeout: 10), "The new fact didn't show")
+        noErrors(app)
+    }
+
+    @MainActor
+    func testDenyAProposal() {
+        let app = launch(["-JuneTab", "today", "-JuneProposal", "prop_table"])
+        let deny = app.buttons["Deny"]
+        XCTAssertTrue(deny.waitForExistence(timeout: 15), "The proposal didn't open")
+        deny.tap()
+        XCTAssertTrue(app.staticTexts["You said no."].waitForExistence(timeout: 10), "Denying didn't stick")
+        noErrors(app)
+    }
+}

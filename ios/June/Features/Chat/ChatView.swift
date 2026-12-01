@@ -10,6 +10,7 @@ struct ChatView: View {
     @State private var photos: [PendingPhoto] = []
     @State private var sources = PhotoSources()
     @State private var viewing: ImageRef?
+    @State private var sentConsentDemo = false
     @FocusState private var composerFocused: Bool
 
     private var visible: [Message] {
@@ -36,20 +37,43 @@ struct ChatView: View {
                 messageList
             }
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
+        .safeAreaBar(edge: .bottom, spacing: 0) {
             VStack(spacing: 10) {
                 slashRow
                 if !photos.isEmpty { photoRow }
                 composer
-                Color.clear.frame(height: JuneLayout.tabBarReserve - 12)
             }
             .padding(.horizontal, 16)
+            .padding(.bottom, 8)
         }
+        .toolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                photoMenu
+                Button { showCall = true } label: { Image(systemName: "phone") }
+                    .accessibilityLabel("Call June")
+                Button {
+                    searching.toggle()
+                    if !searching { query = "" }
+                } label: { Image(systemName: searching ? "xmark" : "magnifyingglass") }
+                    .accessibilityLabel(searching ? "Close search" : "Search the conversation")
+                modelMenu
+            }
+        }
+        .toolbarBackground(.hidden, for: .navigationBar)
+        .navigationBarTitleDisplayMode(.inline)
         .fullScreenCover(isPresented: $showCall) { CallView() }
         .photoSources($sources, maxCount: max(1, 4 - photos.count)) { added in
             photos = Array((photos + added.map(PendingPhoto.init)).prefix(4))
         }
         .imageViewer($viewing)
+        .task {
+            // Launch argument for screenshots: `-JuneConsent YES` asks something that needs the web.
+            if UserDefaults.standard.bool(forKey: "JuneConsent"), store.useSampleData, !sentConsentDemo {
+                sentConsentDemo = true
+                try? await Task.sleep(for: .milliseconds(600))
+                _ = store.submit("search the web for Mac mini sleep settings")
+            }
+        }
     }
 
     // MARK: Header
@@ -62,12 +86,6 @@ struct ChatView: View {
                     Text("One conversation since Oct 2").font(.footnote).foregroundStyle(Color.ink2)
                 }
                 Spacer()
-                RoundIconButton(systemName: "phone", label: "Call June") { showCall = true }
-                RoundIconButton(systemName: searching ? "xmark" : "magnifyingglass",
-                                label: searching ? "Close search" : "Search the conversation") {
-                    searching.toggle()
-                    if !searching { query = "" }
-                }
             }
             if searching {
                 TextField("Search the conversation", text: $query)
@@ -150,30 +168,23 @@ struct ChatView: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("Command \(command)")
             }
-            Spacer(minLength: 0)
-            modelChip
         }
     }
 
-    private var modelChip: some View {
-        let local = store.agent == .local
-        return Menu {
-            Button("Z13 · local") { store.agent = .local }
-            Button("Claude · cloud") { store.agent = .claude }
-        } label: {
-            HStack(spacing: 6) {
-                Circle().fill(local ? Color.sageDeep : Color(hex: 0x9F8AB5)).frame(width: 7, height: 7)
-                Text(local ? "Z13 · local" : "Claude · cloud").font(.caption.weight(.semibold))
-                    .lineLimit(1).fixedSize(horizontal: true, vertical: false)
-                Image(systemName: "chevron.down").font(.system(size: 10, weight: .bold))
-            }
-            .foregroundStyle(local ? Color(hex: 0x3F5A39) : Color.lilacText)
-            .padding(.leading, 12).padding(.trailing, 10)
-            .frame(minHeight: 32)
-            .background(local ? Color(hex: 0xE9F0E4) : Color(hex: 0xEDE6F3), in: Capsule())
-            .overlay(Capsule().stroke(local ? Color(hex: 0xC9D8C1) : Color(hex: 0xD9CCE6), lineWidth: 1))
+    private var modelMenu: some View {
+        let name: String = switch store.agent {
+        case .auto: "Auto"
+        case .local: "Local"
+        case .claude: "Cloud"
         }
-        .accessibilityLabel("Model: \(local ? "Z13, local" : "Claude, cloud"). Change model")
+        return Menu {
+            Button("Auto") { store.agent = .auto }
+            Button("Local") { store.agent = .local }
+            Button("Cloud") { store.agent = .claude }
+        } label: {
+            Image(systemName: "cpu")
+        }
+        .accessibilityLabel("Model: \(name). Change model")
     }
 
     private var photoRow: some View {
@@ -220,8 +231,7 @@ struct ChatView: View {
             Button { sources.takePhoto() } label: { Label("Take photo", systemImage: "camera") }
             Button { sources.choosePhotos() } label: { Label("Choose photos", systemImage: "photo.on.rectangle") }
         } label: {
-            Image(systemName: "photo").font(.system(size: 16)).foregroundStyle(Color.ink2)
-                .frame(width: 44, height: 44)
+            Image(systemName: "photo")
         }
         .disabled(photos.count >= 4)
         .accessibilityLabel("Add photo")
@@ -229,7 +239,6 @@ struct ChatView: View {
 
     private var composer: some View {
         HStack(spacing: 2) {
-            photoMenu
             TextField("Message June", text: $draft)
                 .font(.subheadline)
                 .focused($composerFocused)
@@ -244,7 +253,7 @@ struct ChatView: View {
             PebbleButton(systemName: "arrow.up", label: "Send", action: sendDraft)
                 .disabled(store.isSending)
         }
-        .padding(.leading, 4).padding(.trailing, 4)
+        .padding(.leading, 16).padding(.trailing, 4)
         .frame(minHeight: 52)
         .background(Color.card, in: Capsule())
         .overlay(Capsule().stroke(Color.line, lineWidth: 1))
@@ -308,6 +317,7 @@ private struct MessageView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityLabel("June: \(message.text)")
                 imageGrid(alignment: .leading)
+                MessageExtras(message: message)
                 ForEach(message.memory, id: \.self) { ref in
                     Button { store.openPage(ref.pageId) } label: {
                         Chip(symbol: "clock", text: "From \(DayKey.short(ref.date)) · \(ref.title)",
@@ -317,7 +327,7 @@ private struct MessageView: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityHint("Opens the page")
-                    if ref.pageId == "pg_z13_setup" { ChecklistProgressCard() }
+                    if store.useSampleData, ref.pageId == "pg_gpu_setup" { ChecklistProgressCard() }
                 }
                 if !message.tools.isEmpty {
                     Text("› ran \(message.tools.count) \(message.tools.count == 1 ? "tool" : "tools") · "
@@ -416,12 +426,12 @@ private struct Chip: View {
     }
 }
 
-/// Sample wiki card shown under the Z13 memory chip.
+/// Sample wiki card shown under the sample setup memory chip.
 private struct ChecklistProgressCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text("Z13 setup").font(.subheadline.weight(.semibold))
+                Text("GPU box setup").font(.subheadline.weight(.semibold))
                 Spacer()
                 Text("4 of 6 done").font(.footnote).foregroundStyle(Color.ink2)
             }

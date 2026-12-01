@@ -3,8 +3,11 @@ import Observation
 import UIKit
 
 enum JuneTab: String, CaseIterable, Identifiable {
-    case today, days, chat, map, learned
+    case today, days, chat, map, learned, desk
     var id: String { rawValue }
+
+    /// The tabs in the phone's bottom bar. Desk only appears on wide layouts.
+    static let compactTabs: [JuneTab] = [.today, .days, .chat, .map, .learned]
 
     var title: String {
         switch self {
@@ -13,6 +16,7 @@ enum JuneTab: String, CaseIterable, Identifiable {
         case .chat: "Chat"
         case .map: "Map"
         case .learned: "Learned"
+        case .desk: "Desk"
         }
     }
 
@@ -23,12 +27,22 @@ enum JuneTab: String, CaseIterable, Identifiable {
         case .chat: "bubble.left"
         case .map: "map"
         case .learned: "moon"
+        case .desk: "tray.full"
         }
     }
 }
 
 struct WikiRoute: Identifiable, Hashable { let id: String }
 struct DraftRoute: Identifiable, Hashable { let id: String; var text: String }
+
+/// What the right page of the spread shows (and what a phone shows as a sheet).
+enum DetailRoute: Equatable {
+    case proposal(String)
+    case draft(DraftRoute)
+    case money
+    case wiki(String)
+    case task(String)
+}
 
 @MainActor
 @Observable
@@ -44,6 +58,13 @@ final class AppStore {
     /// A draft showing in a sheet.
     var draftRoute: DraftRoute?
     var showDeskNotice = false
+    /// The money screen showing as a sheet or on the right page.
+    var moneyRoute = UserDefaults.standard.bool(forKey: "JuneMoney")
+    /// The Desk task showing on the right page.
+    var deskTaskID: String?
+    /// True while the window is wide enough for the two-page spread. RootView keeps this up to date;
+    /// the routes above stay as they are when it flips, so folding keeps your place.
+    var isWide = false
     /// The day Days shows; nil means today.
     var selectedDay: String?
     /// `-JuneSearch mac` opens the Map with these results showing. The Map takes it once.
@@ -76,18 +97,58 @@ final class AppStore {
     /// Your messages that didn't get a reply. Chat shows "Not sent" and Try again under them.
     var failedMessageIDs: Set<String> = []
     var isSending = false
-    var agent: SendMessageRequest.Agent = .local
+    var agent: SendMessageRequest.Agent = .auto
+    /// From `GET /agents`. The Chat chip and the Call screen take their labels from the one in use.
+    var agents: [Agent] = []
+    /// The board the Map draws in full. Nil means the first board.
+    var openBoardID: String?
     var boards: [Board] = []
     var nights: [Night] = []
     var undone: Set<String> = []
     var undoing: Set<String> = []
     var errorMessage: String?
+    /// From `GET /setup`; nil until loaded or when the server has no setup yet.
+    var setup: Setup?
+    /// Set when the person closes the setup sheet, so it doesn't come back until the next load.
+    var setupDismissed = false
+    /// A cloud question waiting for your answer, from the chat stream.
+    var pendingConsent: Consent?
+    /// A proposal an `approve` action points at; screens show it when it is set.
+    var proposalRoute: String?
+
+    /// The detail to show on the right page, most recent need first. Nil shows the empty page.
+    var detail: DetailRoute? {
+        if let id = proposalRoute { return .proposal(id) }
+        if let draft = draftRoute { return .draft(draft) }
+        if moneyRoute { return .money }
+        if let page = wikiRoute { return .wiki(page.id) }
+        if tab == .desk, let id = deskTaskID { return .task(id) }
+        return nil
+    }
+
+    /// Clears whatever the detail shows.
+    func closeDetail() {
+        if proposalRoute != nil { proposalRoute = nil; return }
+        if draftRoute != nil { draftRoute = nil; return }
+        if moneyRoute { moneyRoute = false; return }
+        if wikiRoute != nil { wikiRoute = nil; return }
+        deskTaskID = nil
+    }
+
+    /// The tab to draw: Desk only exists on wide layouts, so a fold shows Today instead (`tab` stays Desk).
+    var visibleTab: JuneTab { tab == .desk && !isWide ? .today : tab }
+
+    /// True on a real server that hasn't been connected to any source yet (never in sample mode).
+    var needsSetup: Bool { !useSampleData && setup?.stage == .connect }
 
     /// Photos picked for a message that aren't uploaded yet, by placeholder id.
     private var unsentPhotos: [String: Data] = [:]
     private let imageCache = NSCache<NSString, UIImage>()
 
-    private var api: (any JuneAPI)?
+    /// The client in use (sample data or the paired server). The area stores read it for each call.
+    private(set) var api: (any JuneAPI)?
+    /// Bumps whenever `api` is rebuilt, so the area stores know to forget what they hold.
+    private(set) var apiVersion = 0
     private let defaults = UserDefaults.standard
     private enum Keys {
         static let sample = "useSampleData"
@@ -124,6 +185,12 @@ final class AppStore {
     }
     #endif
 
+    /// The agent a message goes to: the first one running where `agent` says (local or cloud).
+    var activeAgent: Agent? {
+        let place: Place = agent == .claude ? .cloud : .local
+        return agents.first { $0.where == place }
+    }
+
     private var currentToken: String? { Keychain.get(Keys.token(for: serverURL)) }
 
     private func refreshPairing() {
@@ -131,13 +198,17 @@ final class AppStore {
     }
 
     private func rebuildAPI() {
+        apiVersion += 1
         appliedServerURL = HTTPJuneAPI.normalizedAddress(serverURL)
         imageCache.removeAllObjects()
         appliedToken = useSampleData ? nil : currentToken
         if useSampleData {
             api = MockJuneAPI()
         } else {
-            api = try? HTTPJuneAPI(serverAddress: serverURL, token: appliedToken)
+            let address = serverURL, token = appliedToken
+            api = try? HTTPJuneAPI(serverAddress: address, token: token) { [weak self] in
+                Task { @MainActor in self?.handleUnauthorized(server: address, token: token) }
+            }
         }
     }
 
@@ -154,6 +225,18 @@ final class AppStore {
         pairingNote = nil
         rebuildAPI()
         if !useSampleData { reload() }
+    }
+
+    /// The server refused this phone's token (revoked, or its data was reset): forget it.
+    private func handleUnauthorized(server: String, token: String?) {
+        let key = Keys.token(for: server)
+        guard !useSampleData, let token, Keychain.get(key) == token else { return }
+        Keychain.remove(key)
+        refreshPairing()
+        if HTTPJuneAPI.normalizedAddress(server) == appliedServerURL {
+            rebuildAPI()
+            errorMessage = "Pair this phone in Settings."
+        }
     }
 
     func pair(code: String) async {
@@ -193,14 +276,28 @@ final class AppStore {
 
     private var loadTask: Task<Void, Never>?
 
+    /// Starts loading everything for the current client. A newer call cancels the one before, so an old
+    /// server's answers can't land after a switch.
     func reload() {
         loadTask?.cancel()
         loadTask = Task { await loadAll() }
     }
 
-    func loadAll() async {
+    /// Forgets everything tied to the previous connection: open screens, ratings and undo marks.
+    /// The data itself is cleared by `loadAll`.
+    /// Doesn't touch `loadTask`: `reload()` already replaced it with the load for the new connection.
+    func resetForNewConnection() {
+        proposalRoute = nil; draftRoute = nil; wikiRoute = nil; moneyRoute = false; deskTaskID = nil
+        showDeskNotice = false
+        ratings = [:]; undone = []; undoing = []
+        openBoardID = nil
+        selectedDay = nil
+    }
+
+    private func loadAll() async {
+        let version = apiVersion
         // Clear first, so data from the previous source (sample data or another server) never lingers.
-        today = nil; messages = []; boards = []; nights = []; dayPages = [:]
+        today = nil; setup = nil; setupDismissed = false; pendingConsent = nil; messages = []; boards = []; nights = []; dayPages = [:]; agents = []; openBoardID = nil
         failedMessageIDs = []
         unsentPhotos = [:]
         guard let api else {
@@ -208,15 +305,22 @@ final class AppStore {
             return
         }
         errorMessage = nil
-        do { today = try await api.today() } catch { fail(error) }
-        do { messages = try await api.chatMessages(before: nil, limit: 50) } catch { fail(error) }
-        do { boards = try await api.map().boards } catch { fail(error) }
-        do { nights = try await api.nights(limit: 7) } catch { fail(error) }
+        // After each await, stop if a newer connection replaced this one.
+        func current() -> Bool { !Task.isCancelled && version == apiVersion }
+        do { let v = try await api.today(); guard current() else { return }; today = v } catch { if current() { fail(error) } }
+        let loadedSetup = try? await api.setup()   // older servers have no /setup; that is fine
+        guard current() else { return }
+        setup = loadedSetup
+        do { let v = try await api.chatMessages(before: nil, limit: 50); guard current() else { return }; messages = v } catch { if current() { fail(error) } }
+        do { let v = try await api.map().boards; guard current() else { return }; boards = v } catch { if current() { fail(error) } }
+        do { let v = try await api.nights(limit: 7); guard current() else { return }; nights = v } catch { if current() { fail(error) } }
+        do { let v = try await api.agents(); guard current() else { return }; agents = v } catch { if current() { fail(error) } }
+        guard current() else { return }
         await loadDay(todayKey)
     }
 
     private func fail(_ error: Error) {
-        if error is CancellationError { return }
+        if error.isCancellation { return }
         errorMessage = error.localizedDescription
     }
 
@@ -224,7 +328,12 @@ final class AppStore {
 
     func loadDay(_ key: String) async {
         guard dayPages[key] == nil, let api else { return }
-        do { dayPages[key] = try await api.day(key) } catch { fail(error) }
+        let version = apiVersion
+        do {
+            let page = try await api.day(key)
+            guard version == apiVersion else { return }   // another server took over meanwhile
+            dayPages[key] = page
+        } catch { if version == apiVersion { fail(error) } }
     }
 
     // MARK: Today
@@ -255,10 +364,18 @@ final class AppStore {
         case .link:
             openLink(action.target)
         case .draft:
-            // Drafts get their own endpoint later; until then the card's body is the draft.
-            draftRoute = DraftRoute(id: action.id, text: card?.body ?? "")
+            // The sheet loads the draft from the server (target is the draft id); the card's body is the fallback.
+            clearDetailRoutes()
+            draftRoute = DraftRoute(id: action.target, text: card?.body ?? "")
         case .run:
-            showDeskNotice = true
+            if isWide { clearDetailRoutes(); tab = .desk; deskTaskID = action.target } else { showDeskNotice = true }
+        case .approve:
+            clearDetailRoutes()
+            proposalRoute = action.target
+        case .server:
+            break   // LiveCardsStore.perform(_:on:) runs these
+        case .unknown:
+            break
         }
     }
 
@@ -268,7 +385,16 @@ final class AppStore {
         return api as? HTTPJuneAPI
     }
 
-    func openPage(_ id: String) { wikiRoute = WikiRoute(id: id) }
+    /// On the spread the right page holds one thing at a time, so the newest pick wins: call this before setting a route.
+    private func clearDetailRoutes() {
+        guard isWide else { return }
+        proposalRoute = nil; draftRoute = nil; moneyRoute = false; wikiRoute = nil; deskTaskID = nil
+    }
+
+    func openPage(_ id: String) {
+        clearDetailRoutes()
+        wikiRoute = WikiRoute(id: id)
+    }
 
     private func openLink(_ target: String) {
         guard let url = URL(string: target), let scheme = url.scheme?.lowercased() else { return }
@@ -278,6 +404,7 @@ final class AppStore {
             self.tab = tab
             let rest = url.pathComponents.filter { $0 != "/" }.first
             if tab == .days, let day = rest, DayKey.date(day) != nil { selectedDay = day }
+            if tab == .map, let board = rest { openBoardID = board }
         case "http", "https":
             UIApplication.shared.open(url)
         default:
@@ -313,6 +440,10 @@ final class AppStore {
         if let data = unsentPhotos[ref.id], let local = UIImage(data: data) {
             imageCache.setObject(local, forKey: key)
             return local
+        }
+        if let bundled = MockJuneAPI.bundledImage(ref.id) {
+            imageCache.setObject(bundled, forKey: key)
+            return bundled
         }
         guard let api else { return nil }
         do {
@@ -412,6 +543,8 @@ final class AppStore {
                 case .memory(let ref): update { $0.memory.append(ref) }
                 case .tool(let summary): update { $0.tools.append(.init(summary: summary)) }
                 case .skill(let name, let kind): update { $0.skills.append(.init(name: name, event: kind)) }
+                case .proposal(let proposal): update { $0.proposals = ($0.proposals ?? []) + [proposal] }
+                case .consent(let consent): pendingConsent = consent
                 case .done(let final):
                     if let i = messages.firstIndex(where: { $0.id == pending }) { messages[i] = final }
                 case .error(_, let message):
@@ -420,7 +553,7 @@ final class AppStore {
                 }
             }
         } catch {
-            if !(error is CancellationError) { failed = true }
+            if !error.isCancellation { failed = true }
             fail(error)
         }
         if let i = messages.firstIndex(where: { $0.id == pending }) {
@@ -432,6 +565,16 @@ final class AppStore {
             }
         }
         if failed { failedMessageIDs.insert(mine) }
+    }
+
+    /// Answers the cloud question from the chat stream; the stream carries on with the answer.
+    func answerConsent(allow: Bool, remember: Bool = false) {
+        guard let consent = pendingConsent, let api else { return }
+        pendingConsent = nil
+        Task {
+            do { try await api.answerConsent(id: consent.id, allow: allow, remember: remember) }
+            catch { fail(error) }
+        }
     }
 
     // MARK: Learned

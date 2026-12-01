@@ -2,6 +2,8 @@ import SwiftUI
 
 struct TodayView: View {
     @Environment(AppStore.self) private var store
+    @Environment(LiveCardsStore.self) private var live
+    @Environment(\.juneWide) private var wide
     @State private var ask = ""
     @State private var showCall = false
 
@@ -28,16 +30,31 @@ struct TodayView: View {
             }
             .scrollIndicators(.hidden)
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            VStack(spacing: 0) {
-                AskBar(placeholder: "Ask anything", text: $ask,
-                       onMic: { showCall = true },
-                       onSubmit: sendAsk)
-                    .padding(.horizontal, 16)
-                Color.clear.frame(height: JuneLayout.tabBarReserve)
+        .safeAreaBar(edge: .bottom, spacing: 0) {
+            AskBar(placeholder: "Ask anything", text: $ask,
+                   onMic: { showCall = true },
+                   onSubmit: sendAsk)
+                .padding(.horizontal, 16)
+                .padding(.bottom, 8)
+        }
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { store.showSettings = true } label: { Image(systemName: "gearshape") }
+                    .accessibilityLabel("Settings")
             }
         }
+        .toolbarBackground(.hidden, for: .navigationBar)
+        .navigationBarTitleDisplayMode(.inline)
         .fullScreenCover(isPresented: $showCall) { CallView() }
+        .onAppear { live.start() }
+        .onDisappear { live.stop() }
+        .task {
+            // Launch arguments for screenshots: `-JuneProposal <id>`.
+            if let id = UserDefaults.standard.string(forKey: "JuneProposal") {
+                try? await Task.sleep(for: .milliseconds(800))
+                store.proposalRoute = id
+            }
+        }
     }
 
     /// Moves to Chat only once the store has taken the question; otherwise the text stays here.
@@ -53,28 +70,19 @@ struct TodayView: View {
             Spacer()
             Text("Awake").font(.caption.weight(.medium))
             PebbleView(pebble: .clay, width: 30, height: 26)
-            Button {
-                store.showSettings = true
-            } label: {
-                Image(systemName: "gearshape")
-                    .font(.system(size: 16))
-                    .frame(width: 44, height: 44)
-                    .background(Color.white.opacity(0.18), in: Circle())
-            }
-            .accessibilityLabel("Settings")
         }
         .foregroundStyle(Color.cream)
     }
 
     private var greeting: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(store.today?.greeting ?? "Good morning.")
+            Text(live.greeting.isEmpty ? (store.today?.greeting ?? "Good morning.") : live.greeting)
                 .serif(46, relativeTo: .largeTitle)
                 .foregroundStyle(Color.cream)
                 .shadow(color: Color(hex: 0x0A0E16, opacity: 0.35), radius: 6, y: 1)
                 .accessibilityAddTraits(.isHeader)
             if let today = store.today {
-                Text("\(DayKey.long(today.date)) · \(today.summary)")
+                Text("\(DayKey.long(live.date.isEmpty ? today.date : live.date)) · \(live.summary.isEmpty ? today.summary : live.summary)")
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(Color.cream)
                     .shadow(color: Color(hex: 0x0A0E16, opacity: 0.5), radius: 3, y: 1)
@@ -86,20 +94,30 @@ struct TodayView: View {
     }
 
     private var cards: some View {
-        VStack(spacing: 12) {
-            ForEach(Array((store.today?.cards ?? []).enumerated()), id: \.element.id) { index, card in
-                TodayCardView(card: card)
+        let list = live.hasLoaded ? live.cards : (store.today?.cards ?? [])
+        return VStack(spacing: 12) {
+            ForEach(Array(list.enumerated()), id: \.element.id) { index, card in
+                TodayCardView(card: card, openMoney: { store.moneyRoute = true })
                     .padding(.trailing, [14.0, 0, 6][index % 3])
                     .padding(.leading, [0.0, 14, 0][index % 3])
+                    .transition(.opacity)
             }
         }
+        .animation(.easeInOut(duration: 0.35), value: list.map(\.id))
     }
 }
 
 struct TodayCardView: View {
     @Environment(AppStore.self) private var store
+    @Environment(LiveCardsStore.self) private var live
+    @Environment(ActionsStore.self) private var actions
     let card: Card
+    var openMoney: () -> Void = {}
     @State private var viewing: ImageRef?
+
+    private func run(_ action: Action) {
+        if action.kind == .server { Task { await live.perform(action, on: card) } } else { store.perform(action, card: card) }
+    }
 
     var body: some View {
         let rating = store.rating(for: card.id)
@@ -111,6 +129,14 @@ struct TodayCardView: View {
                 }
                 .foregroundStyle(card.pebble.tagText)
                 .accessibilityElement(children: .combine)
+                .overlay(alignment: .trailing) {
+                    if let badge = proposalBadge {
+                        Text(badge).font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 8).padding(.vertical, 3)
+                            .background(Color.ochre.opacity(0.3), in: Capsule())
+                            .foregroundStyle(Color.ochreText)
+                    }
+                }
 
                 HStack(alignment: .top, spacing: 12) {
                     VStack(alignment: .leading, spacing: 0) {
@@ -140,10 +166,20 @@ struct TodayCardView: View {
                 }
                 .padding(.top, 6)
 
-                HStack(spacing: 4) {
-                    if let action = card.actions.first {
-                        Button(action.label) { store.perform(action, card: card) }
-                            .buttonStyle(PillButtonStyle())
+                if let view = card.view {
+                    CardViewContent(card: card, view: view, busy: live.busy.contains(card.id), run: run, openMoney: openMoney)
+                        .padding(.top, 10)
+                }
+
+                HStack(alignment: .top, spacing: 4) {
+                    FlowLayout(spacing: 8) {
+                        ForEach(buttonActions) { action in
+                            Button(action.label) { run(action) }
+                                .buttonStyle(PillButtonStyle(fill: action.kind == .approve ? .ink : .paper,
+                                                             foreground: action.kind == .approve ? .cream : .ink,
+                                                             height: 44))
+                                .disabled(live.busy.contains(card.id))
+                        }
                     }
                     Spacer(minLength: 0)
                     ratingButton(.up, current: rating)
@@ -154,6 +190,35 @@ struct TodayCardView: View {
             .padding(EdgeInsets(top: 14, leading: 16, bottom: 10, trailing: 14))
         }
         .imageViewer($viewing)
+        .task(id: card.proposalId) {
+            // The badge needs the proposal's real status, which this store may not have seen yet.
+            if let id = card.proposalId, actions.proposal(id) == nil { await actions.load(proposal: id) }
+        }
+    }
+
+    /// The proposal this card points at, as the store last heard of it.
+    private var proposal: Proposal? { card.proposalId.flatMap { actions.proposal($0) } }
+
+    /// "Needs your OK" until the proposal is decided, then what became of it.
+    private var proposalBadge: String? {
+        guard card.proposalId != nil else { return nil }
+        switch proposal?.status ?? .waiting {
+        case .waiting: return "Needs your OK"
+        case .approved: return "Approved"
+        case .done: return "Done"
+        case .failed: return "Failed"
+        case .denied: return "Denied"
+        case .expired: return "Expired"
+        }
+    }
+
+    /// Media controls draw inside the media view; every other usable action is a button here.
+    /// Once the proposal is decided, its review button goes away.
+    private var buttonActions: [Action] {
+        var list = card.usableActions
+        if case .media = card.view { list = list.filter { $0.kind != .server } }
+        if let status = proposal?.status, status != .waiting { list = list.filter { $0.kind != .approve } }
+        return list
     }
 
     private func ratingButton(_ value: Rating, current: Rating?) -> some View {

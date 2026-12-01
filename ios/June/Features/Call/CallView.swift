@@ -92,7 +92,7 @@ struct CallView: View {
                 showReply(for: ref)
                 live?.sendImage(id: ref.id)
             } catch {
-                if !(error is CancellationError) { store.errorMessage = error.localizedDescription }
+                if !error.isCancellation { store.errorMessage = error.localizedDescription }
             }
         }
     }
@@ -108,6 +108,11 @@ struct CallView: View {
             reply = ref.id == "img_sample_sunset" ? Self.sunsetReply : Self.photoReply
             looking = false
         }
+    }
+
+    private var privacyText: String {
+        guard store.agent == .claude else { return "Private · at home" }
+        return "Cloud · \(store.activeAgent?.name ?? "agent")"
     }
 
     private var topBar: some View {
@@ -126,7 +131,7 @@ struct CallView: View {
                 .accessibilityLabel("Call time")
             }
             Spacer()
-            Label("Private · on the Z13", systemImage: "lock")
+            Label(privacyText, systemImage: store.agent == .claude ? "cloud" : "lock")
                 .font(.caption.weight(.medium))
                 .padding(.horizontal, 10)
                 .frame(minHeight: 28)
@@ -204,7 +209,7 @@ struct CallView: View {
     }
 
     private func liveCard(_ card: Card) -> some View {
-        let action = card.actions.first
+        let action = card.usableActions.first
         return Button {
             if let action { store.perform(action, card: card) }
         } label: {

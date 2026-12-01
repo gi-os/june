@@ -5,8 +5,14 @@ struct HTTPJuneAPI: JuneAPI {
     let baseURL: URL          // already includes /v1
     let token: String?
     private let session: URLSession
+    /// Called when the server answers `unauthorized` to a request that carried this token.
+    let onUnauthorized: (@Sendable () -> Void)?
 
-    init(serverAddress: String, token: String?, session: URLSession = .shared) throws {
+    /// Chat and task streams can stay silent a long time while a local model loads or thinks.
+    static let streamTimeout: TimeInterval = 300
+
+    init(serverAddress: String, token: String?, session: URLSession = .shared,
+         onUnauthorized: (@Sendable () -> Void)? = nil) throws {
         let text = Self.normalizedAddress(serverAddress)
         guard !text.isEmpty, let root = URL(string: text), let host = root.host(), !host.isEmpty else {
             throw JuneAPIError.notConfigured
@@ -17,6 +23,7 @@ struct HTTPJuneAPI: JuneAPI {
         self.baseURL = url
         self.token = token
         self.session = session
+        self.onUnauthorized = onUnauthorized
     }
 
     /// One spelling per server: trimmed, scheme added (http if none), scheme and host lowercased,
@@ -69,7 +76,10 @@ struct HTTPJuneAPI: JuneAPI {
             guard let token else { throw JuneAPIError.notPaired }
             req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
-        if sse { req.setValue("text/event-stream", forHTTPHeaderField: "Accept") }
+        if sse {
+            req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+            req.timeoutInterval = Self.streamTimeout
+        }
         if let body {
             req.httpBody = try JuneCoding.makeEncoder().encode(body)
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -77,14 +87,22 @@ struct HTTPJuneAPI: JuneAPI {
         return req
     }
 
+    /// The error for a non-2xx answer: the server's `{"error": {...}}` when it sent one.
+    /// An `unauthorized` answer to a request with a token also tells the app to drop that token.
+    private func failure(status: Int, data: Data) -> JuneAPIError {
+        let error: JuneAPIError
+        if let body = try? JuneCoding.makeDecoder().decode(APIErrorBody.self, from: data) {
+            error = .server(status: status, code: body.error.code, message: body.error.message)
+        } else {
+            error = .server(status: status, code: "http_\(status)", message: "Request failed")
+        }
+        if token != nil, status == 401, error.isUnauthorized { onUnauthorized?() }
+        return error
+    }
+
     private func check(_ response: URLResponse, data: Data) throws {
         guard let http = response as? HTTPURLResponse else { throw JuneAPIError.badResponse }
-        guard (200..<300).contains(http.statusCode) else {
-            if let body = try? JuneCoding.makeDecoder().decode(APIErrorBody.self, from: data) {
-                throw JuneAPIError.server(status: http.statusCode, code: body.error.code, message: body.error.message)
-            }
-            throw JuneAPIError.server(status: http.statusCode, code: "http_\(http.statusCode)", message: "Request failed")
-        }
+        guard (200..<300).contains(http.statusCode) else { throw failure(status: http.statusCode, data: data) }
     }
 
     private func send<T: Decodable>(_ type: T.Type, _ req: URLRequest) async throws -> T {
@@ -102,12 +120,17 @@ struct HTTPJuneAPI: JuneAPI {
     /// emitted when their `data:` line arrives, tagged with the last `event:` name.
     private func events(_ req: URLRequest) -> AsyncThrowingStream<(name: String, data: Data), Error> {
         let session = self.session
-        return AsyncThrowingStream { continuation in
+        return AsyncThrowingStream { [self] continuation in
             let task = Task {
                 do {
                     let (bytes, response) = try await session.bytes(for: req)
                     if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-                        throw JuneAPIError.server(status: http.statusCode, code: "http_\(http.statusCode)", message: "Request failed")
+                        var body = Data()
+                        for try await byte in bytes {
+                            body.append(byte)
+                            if body.count >= 16_384 { break }
+                        }
+                        throw failure(status: http.statusCode, data: body)
                     }
                     var name = "message"
                     for try await line in bytes.lines {
@@ -193,7 +216,7 @@ struct HTTPJuneAPI: JuneAPI {
             let task = Task {
                 do {
                     let req = try makeRequest("POST", "chat/messages",
-                                              body: SendMessageRequest(text: text, agent: agent,
+                                              body: SendMessageRequest(text: text, agent: agent ?? .auto,
                                                                        images: images.isEmpty ? nil : images), sse: true)
                     let decoder = JuneCoding.makeDecoder()
                     for try await (name, data) in events(req) {
@@ -220,6 +243,8 @@ struct HTTPJuneAPI: JuneAPI {
         case "memory": return (try? decoder.decode(MemoryRef.self, from: data)).map { .memory($0) }
         case "tool": return (try? decoder.decode(Summary.self, from: data)).map { .tool($0.summary) }
         case "skill": return (try? decoder.decode(Skill.self, from: data)).map { .skill(name: $0.name, event: $0.event) }
+        case "proposal": return (try? decoder.decode(Proposal.self, from: data)).map { .proposal($0) }
+        case "consent": return (try? decoder.decode(Consent.self, from: data)).map { .consent($0) }
         case "done": return (try? decoder.decode(Message.self, from: data)).map { .done($0) }
         case "error": return (try? decoder.decode(Failure.self, from: data)).map { .error(code: $0.code, message: $0.message) }
         default: return nil
@@ -276,11 +301,202 @@ struct HTTPJuneAPI: JuneAPI {
     }
 
     func taskEvents(id: String) -> AsyncThrowingStream<TaskEvent, Error> {
-        // Stub: the Desk UI is not part of the first shell. Stream parsing is the same as chat.
-        AsyncThrowingStream { $0.finish() }
+        AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    let req = try makeRequest("GET", "tasks/\(id)/events", sse: true)
+                    let decoder = JuneCoding.makeDecoder()
+                    for try await (name, data) in events(req) {
+                        if let event = Self.taskEvent(name: name, data: data, decoder: decoder) {
+                            continuation.yield(event)
+                        }
+                    }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    /// Desk stream events (docs/api.md, Desk). Events this app doesn't know are skipped.
+    private static func taskEvent(name: String, data: Data, decoder: JSONDecoder) -> TaskEvent? {
+        struct Summary: Decodable { var summary: String }
+        struct Approval: Decodable { var id: String; var title: String; var command: String?; var explain: String? }
+        struct Change: Decodable { var label: String; var before: String?; var after: String? }
+        struct State: Decodable { var status: DeskTask.Status }
+        switch name {
+        case "step": return (try? decoder.decode(Summary.self, from: data)).map { .step($0.summary) }
+        case "message": return (try? decoder.decode(Message.self, from: data)).map { .message($0) }
+        case "approval":
+            return (try? decoder.decode(Approval.self, from: data)).map {
+                .approval(id: $0.id, title: $0.title, command: $0.command ?? "", explain: $0.explain ?? "")
+            }
+        case "change":
+            return (try? decoder.decode(Change.self, from: data)).map {
+                .change(label: $0.label, before: $0.before ?? "", after: $0.after ?? "")
+            }
+        case "status": return (try? decoder.decode(State.self, from: data)).map { .status($0.status) }
+        default: return nil
+        }
     }
 
     func decideApproval(taskId: String, approvalId: String, decision: ApprovalRequest.Decision) async throws {
         try await sendEmpty(makeRequest("POST", "tasks/\(taskId)/approvals/\(approvalId)", body: ApprovalRequest(decision: decision)))
+    }
+
+    // MARK: Setup
+
+    func setup() async throws -> Setup {
+        try await send(Setup.self, makeRequest("GET", "setup"))
+    }
+
+    func connectSource(id: String) async throws -> ConnectResponse {
+        struct Empty: Codable, Sendable {}
+        return try await send(ConnectResponse.self, makeRequest("POST", "sources/\(id)/connect", body: Empty()))
+    }
+
+    func disconnectSource(id: String, forget: Bool) async throws {
+        try await sendEmpty(makeRequest("DELETE", "sources/\(id)",
+                                        query: forget ? [.init(name: "forget", value: "true")] : []))
+    }
+
+    func ingest(source: IngestSource, items: [IngestItem]) async throws -> IngestResponse {
+        try await send(IngestResponse.self, makeRequest("POST", "ingest", body: IngestRequest(source: source, items: items)))
+    }
+
+    func setupQuestions() async throws -> [Question] {
+        try await send([Question].self, makeRequest("GET", "setup/questions"))
+    }
+
+    func answerQuestion(id: String, answer: String) async throws {
+        try await sendEmpty(makeRequest("POST", "setup/questions/\(id)", body: AnswerRequest(answer: answer)))
+    }
+
+    func profile() async throws -> [ProfileItem] {
+        try await send([ProfileItem].self, makeRequest("GET", "setup/profile"))
+    }
+
+    func decideProfile(id: String, decision: ProfileDecisionRequest.Decision, text: String?) async throws -> ProfileItem {
+        try await send(ProfileItem.self, makeRequest("POST", "setup/profile/\(id)",
+                                                     body: ProfileDecisionRequest(decision: decision, text: text)))
+    }
+
+    // MARK: Actions
+
+    func proposals(status: Proposal.Status?) async throws -> [Proposal] {
+        try await send([Proposal].self, makeRequest("GET", "proposals", query: [.init(name: "status", value: status?.rawValue)]))
+    }
+
+    func proposal(id: String) async throws -> Proposal {
+        try await send(Proposal.self, makeRequest("GET", "proposals/\(id)"))
+    }
+
+    func editProposal(id: String, edits: [ProposalEdit]) async throws -> Proposal {
+        try await send(Proposal.self, makeRequest("PATCH", "proposals/\(id)", body: ProposalEditRequest(edits: edits)))
+    }
+
+    func decideProposal(id: String, decision: ProposalDecisionRequest.Decision, revision: Int?) async throws -> Proposal {
+        try await send(Proposal.self, makeRequest("POST", "proposals/\(id)",
+                                                  body: ProposalDecisionRequest(decision: decision, revision: revision)))
+    }
+
+    // MARK: Live cards
+
+    func todayStream() -> AsyncThrowingStream<TodayEvent, Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    let req = try makeRequest("GET", "today/stream", sse: true)
+                    let decoder = JuneCoding.makeDecoder()
+                    struct Removed: Decodable { var id: String }
+                    for try await (name, data) in events(req) {
+                        switch name {
+                        case "card":
+                            if let card = try? decoder.decode(Card.self, from: data) { continuation.yield(.card(card)) }
+                        case "remove":
+                            if let gone = try? decoder.decode(Removed.self, from: data) { continuation.yield(.remove(gone.id)) }
+                        case "proposal":
+                            if let proposal = try? decoder.decode(Proposal.self, from: data) { continuation.yield(.proposal(proposal)) }
+                        case "ready":
+                            continuation.yield(.ready)
+                        default: break
+                        }
+                    }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    func cardAction(cardId: String, actionId: String) async throws -> Card {
+        try await send(Card.self, makeRequest("POST", "cards/\(cardId)/actions/\(actionId)"))
+    }
+
+    // MARK: Drafts
+
+    func draft(id: String) async throws -> Draft {
+        try await send(Draft.self, makeRequest("GET", "drafts/\(id)"))
+    }
+
+    func patchDraft(id: String, patch: DraftPatch) async throws -> Draft {
+        try await send(Draft.self, makeRequest("PATCH", "drafts/\(id)", body: patch))
+    }
+
+    func sendDraft(id: String) async throws -> Proposal {
+        try await send(Proposal.self, makeRequest("POST", "drafts/\(id)/send"))
+    }
+
+    // MARK: Privacy
+
+    func privacy() async throws -> Privacy {
+        try await send(Privacy.self, makeRequest("GET", "settings/privacy"))
+    }
+
+    func patchPrivacy(_ patch: PrivacyPatch) async throws -> Privacy {
+        try await send(Privacy.self, makeRequest("PATCH", "settings/privacy", body: patch))
+    }
+
+    func answerConsent(id: String, allow: Bool, remember: Bool) async throws {
+        try await sendEmpty(makeRequest("POST", "consents/\(id)", body: ConsentAnswer(allow: allow, remember: remember)))
+    }
+
+    func deleteConsent(id: String) async throws {
+        try await sendEmpty(makeRequest("DELETE", "consents/\(id)"))   // 204
+    }
+
+    // MARK: Meetings
+
+    func meetings(date: String?) async throws -> [Meeting] {
+        try await send([Meeting].self, makeRequest("GET", "meetings", query: [.init(name: "date", value: date)]))
+    }
+
+    func meeting(id: String) async throws -> Meeting {
+        try await send(Meeting.self, makeRequest("GET", "meetings/\(id)"))
+    }
+
+    func uploadRecording(meetingId: String, fileURL: URL) async throws {
+        var req = try makeRequest("POST", "meetings/\(meetingId)/recording")
+        req.setValue("audio/mp4", forHTTPHeaderField: "Content-Type")
+        req.timeoutInterval = Self.streamTimeout
+        let (data, response) = try await session.upload(for: req, fromFile: fileURL)
+        try check(response, data: data)   // 202
+    }
+
+    // MARK: Money
+
+    func money() async throws -> MoneyResponse {
+        try await send(MoneyResponse.self, makeRequest("GET", "money"))
+    }
+}
+
+extension Error {
+    /// A cancelled task or request (`URLError.cancelled`): not something to show.
+    var isCancellation: Bool {
+        self is CancellationError || (self as? URLError)?.code == .cancelled
     }
 }

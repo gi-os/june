@@ -1,0 +1,554 @@
+import Foundation
+
+/// Sample state for the v0.3 areas, kept in memory so changes show until the app restarts.
+final class MockState: @unchecked Sendable {
+    static let shared = MockState()
+    private let lock = NSLock()
+
+    private func locked<T>(_ body: () -> T) -> T { lock.lock(); defer { lock.unlock() }; return body() }
+
+    private var cards: [Card] = MockState.seedCards()
+    private var proposals: [Proposal] = MockState.seedProposals()
+    private var drafts: [String: Draft] = MockState.seedDrafts()
+    private var privacy = Privacy(cloud: .ask, neverSend: ["messages", "health", "money", "location"],
+                                remembered: [RememberedConsent(id: "cns_sample", agent: "claude", shares: ["1 photo"],
+                                                               at: Date.now.addingTimeInterval(-3 * 86_400))])
+    private var proposalEvents: [Proposal] = []
+    private var setup = MockState.seedSetup()
+    private var questions = MockState.seedQuestions()
+    private var profile = MockState.seedProfile()
+    private var consents: [String: Bool] = [:]
+    private var orderStep = 1
+
+    // MARK: Cards
+
+    func allCards() -> [Card] { locked { cards } }
+
+    func updateCard(_ id: String, _ change: (inout Card) -> Void) -> Card? {
+        locked {
+            guard let i = cards.firstIndex(where: { $0.id == id }) else { return nil }
+            change(&cards[i])
+            return cards[i]
+        }
+    }
+
+    /// Moves the sample order one step; nil once it is ready.
+    func advanceOrder() -> Card? {
+        locked {
+            guard let i = cards.firstIndex(where: { $0.id == "card_order" }),
+                  case .order(var order) = cards[i].view, order.step < order.steps.count - 1 else { return nil }
+            orderStep += 1
+            order.step = orderStep
+            order.eta = order.step == order.steps.count - 1 ? "Ready now" : order.eta
+            cards[i].view = .order(order)
+            cards[i].title = order.step == order.steps.count - 1 ? "Your latte is ready" : "Your latte is being made"
+            return cards[i]
+        }
+    }
+
+    // MARK: Proposals and drafts
+
+    func allProposals() -> [Proposal] { locked { proposals } }
+    func proposal(_ id: String) -> Proposal? { locked { proposals.first { $0.id == id } } }
+
+    func updateProposal(_ id: String, _ change: (inout Proposal) -> Void) -> Proposal? {
+        locked {
+            guard let i = proposals.firstIndex(where: { $0.id == id }) else { return nil }
+            change(&proposals[i])
+            return proposals[i]
+        }
+    }
+
+    /// Outcomes waiting to go out on the Today stream.
+    func queue(event proposal: Proposal) { locked { proposalEvents.append(proposal) } }
+    func drainProposalEvents() -> [Proposal] { locked { let out = proposalEvents; proposalEvents = []; return out } }
+
+    func draft(_ id: String) -> Draft? { locked { drafts[id] } }
+
+    func updateDraft(_ id: String, _ change: (inout Draft) -> Void) -> Draft? {
+        locked {
+            guard var d = drafts[id] else { return nil }
+            change(&d)
+            d.updatedAt = .now
+            drafts[id] = d
+            return d
+        }
+    }
+
+    // MARK: Privacy and consent
+
+    func currentPrivacy() -> Privacy { locked { privacy } }
+    func setPrivacy(_ change: (inout Privacy) -> Void) -> Privacy { locked { change(&privacy); return privacy } }
+    func answer(consent id: String, allow: Bool) { locked { consents[id] = allow } }
+    func forget(consent id: String) -> Bool {
+        locked {
+            let before = privacy.remembered.count
+            privacy.remembered.removeAll { $0.id == id }
+            return privacy.remembered.count < before
+        }
+    }
+    func consentAnswer(_ id: String) -> Bool? { locked { consents[id] } }
+    func clearConsent(_ id: String) { locked { consents[id] = nil } }
+
+    // MARK: Setup
+
+    func currentSetup() -> Setup { locked { setup } }
+    func currentQuestions() -> [Question] { locked { questions } }
+    func removeQuestion(_ id: String) { locked { questions.removeAll { $0.id == id } } }
+    func currentProfile() -> [ProfileItem] { locked { profile } }
+
+    func updateSource(_ id: String, _ change: (inout Source) -> Void) -> Source? {
+        locked {
+            guard let i = setup.sources.firstIndex(where: { $0.id == id }) else { return nil }
+            change(&setup.sources[i])
+            return setup.sources[i]
+        }
+    }
+
+    func updateProfile(_ id: String, _ change: (inout ProfileItem) -> Void) -> ProfileItem? {
+        locked {
+            guard let i = profile.firstIndex(where: { $0.id == id }) else { return nil }
+            change(&profile[i])
+            return profile[i]
+        }
+    }
+
+    // MARK: Seeds
+
+    private static func at(_ hour: Int, _ minute: Int = 0) -> Date { MockJuneAPI.at(MockJuneAPI.todayKey, hour, minute) }
+
+    private static func seedSetup() -> Setup {
+        Setup(stage: .reading,
+              sources: [
+                Source(id: "mail", name: "Mail", where: .server, status: .on, detail: "Reading 2023", items: 18400),
+                Source(id: "calendar", name: "Calendar", where: .phone, status: .on, detail: "Up to date", items: 1240),
+                Source(id: "contacts", name: "Contacts", where: .phone, status: .connecting, detail: nil, items: nil),
+                Source(id: "photos", name: "Photos", where: .phone, status: .on, detail: "Reading 2024", items: 6200),
+                Source(id: "health", name: "Health", where: .phone, status: .off, detail: nil, items: nil),
+                Source(id: "messages", name: "Messages", where: .mac, status: .error, detail: "Needs Full Disk Access", items: nil),
+                Source(id: "notes", name: "Notes", where: .mac, status: .off, detail: nil, items: nil)
+              ],
+              phases: [
+                .init(id: "recent", label: "Last 90 days", status: .done),
+                .init(id: "history", label: "Older history", status: .running),
+                .init(id: "ongoing", label: "New things as they come", status: .waiting)
+              ],
+              progress: .init(itemsRead: 1840, itemsTotal: 52000, pagesMade: 212, etaMinutes: 95))
+    }
+
+    private static func seedQuestions() -> [Question] {
+        [Question(id: "q_1", text: "Who do you email most?", choices: nil),
+         Question(id: "q_2", text: "When does your day usually start?", choices: ["Before 6", "6 to 8", "8 to 10", "Later"]),
+         Question(id: "q_3", text: "Which project matters most right now?", choices: ["Home lab", "Work", "Travel", "Something else"])]
+    }
+
+    private static func seedProfile() -> [ProfileItem] {
+        func src(_ kind: SourceRef.Kind, _ title: String) -> SourceRef {
+            SourceRef(kind: kind, id: "src_profile_\(title)", title: title, at: nil)
+        }
+        return [
+            ProfileItem(id: "pi_1", text: "You run on weekday mornings", kind: .routine, source: src(.calendar, "Calendar"), status: .new),
+            ProfileItem(id: "pi_2", text: "Sam is your closest collaborator", kind: .person, source: src(.mail, "Mail"), status: .new),
+            ProfileItem(id: "pi_3", text: "You are setting up a home lab", kind: .project, source: src(.chat, "Chats"), status: .confirmed),
+            ProfileItem(id: "pi_4", text: "You like short answers", kind: .preference, source: nil, status: .new),
+            ProfileItem(id: "pi_5", text: "You go to the same cafe on Saturdays", kind: .place, source: src(.photo, "Photos"), status: .new),
+            ProfileItem(id: "pi_6", text: "You pay invoices on Fridays", kind: .routine, source: src(.mail, "Mail"), status: .new)
+        ]
+    }
+
+    private static func seedDrafts() -> [String: Draft] {
+        let body = "Hi, thanks for the invoice. I'll pay it by Friday. Could you confirm the account number is unchanged? Best, Sam"
+        return ["draft_1": Draft(id: "draft_1", kind: .email, to: ["billing@example.com"], subject: "Re: Invoice 1042",
+                                 text: body, updatedAt: at(7, 45))]
+    }
+
+    private static func seedProposals() -> [Proposal] {
+        [Proposal(id: "prop_latte", kind: .order, title: "Order a latte", summary: "From Corner Cafe, ready at 8:10",
+                  details: [.init(id: "item", label: "Item", value: "Latte, medium", editable: true),
+                            .init(id: "pickup", label: "Pickup", value: "8:10", editable: true),
+                            .init(id: "shop", label: "Shop", value: "Corner Cafe")],
+                  revision: 1,
+                  cost: Money(amount: "6.75", currency: "USD"), paysFrom: "Card ending 4242", canUndo: false,
+                  // Relative to now, so the sample never shows as already expired.
+                  expiresAt: Date.now.addingTimeInterval(45 * 60)),
+         Proposal(id: "prop_table", kind: .booking, title: "Book a table for two", summary: "Fig & Olive, Friday at 7:30 pm",
+                  details: [.init(id: "people", label: "People", value: "2", editable: true),
+                            .init(id: "time", label: "Time", value: "Fri 7:30 pm", editable: true)],
+                  revision: 1,
+                  canUndo: true, expiresAt: Date.now.addingTimeInterval(8 * 3600)),
+         Proposal(id: "prop_email", kind: .email, title: "Send the invoice reply", summary: "To billing@example.com",
+                  details: [.init(id: "to", label: "To", value: "billing@example.com"),
+                            .init(id: "subject", label: "Subject", value: "Re: Invoice 1042")],
+                  revision: 1,
+                  canUndo: false)]
+    }
+
+    private static func seedCards() -> [Card] {
+        let created = at(7, 45)
+        func src(_ kind: SourceRef.Kind, _ title: String) -> SourceRef {
+            SourceRef(kind: kind, id: "src_card_\(title)", title: title, at: nil)
+        }
+        let existing: [Card] = [
+            Card(id: "card_1", kind: .homeLab, tag: "Home lab", pebble: .sage,
+                 title: "The Mac mini dropped off Wi-Fi six times overnight.", body: nil,
+                 actions: [Action(id: "act_1", label: "Show me", kind: .open, target: "pg_mac_mini")],
+                 sources: [], createdAt: created),
+            Card(id: "card_2", kind: .promise, tag: "Promise", pebble: .clay,
+                 title: "You said you'd reply to the invoice email by Friday.",
+                 body: "Hi, thanks for the invoice. I'll pay it by Friday. Could you confirm the account number is unchanged? Best, Sam",
+                 actions: [Action(id: "act_2", label: "Draft reply", kind: .draft, target: "draft_1")],
+                 sources: [], createdAt: created,
+                 image: MockJuneAPI.sampleRef("img_sample_bridge", alt: "Postcard of a footbridge")),
+            Card(id: "card_3", kind: .overnight, tag: "Overnight", pebble: .lilac,
+                 title: "Training finished. Your test score went from 71 to 76.", body: nil,
+                 actions: [Action(id: "act_3", label: "See what changed", kind: .link, target: "june://learned")],
+                 sources: [], createdAt: created)
+        ]
+        let series = moneySeries()
+        let recent = moneyTransactions()
+        let live: [Card] = [
+            Card(id: "card_media", kind: .other, tag: "Now playing", pebble: .lilac, title: "Morning Light", body: nil,
+                 actions: [Action(id: "act_media_toggle", label: "Pause", kind: .server, target: ""),
+                           Action(id: "act_media_next", label: "Next", kind: .server, target: "")],
+                 sources: [], createdAt: created,
+                 view: .media(.init(title: "Morning Light", artist: "The Quiet Hours",
+                                    image: MockJuneAPI.sampleRef("img_sample_sunrise", alt: "Morning light on the shelf"),
+                                    playing: true, positionS: 42, positionAt: .now, lengthS: 210))),
+            Card(id: "card_order", kind: .other, tag: "Order", pebble: .ochre, title: "Your latte is being made", body: nil,
+                 actions: [], sources: [], createdAt: created,
+                 view: .order(.init(merchant: "Corner Cafe", items: ["Latte, medium"],
+                                    steps: ["Ordered", "Making", "Ready"], step: 1, eta: "Ready at 8:10"))),
+            Card(id: "card_ticket", kind: .travel, tag: "Ticket", pebble: .mist, title: "Your train leaves at 6:12 pm", body: nil,
+                 actions: [], sources: [src(.mail, "Mail")], createdAt: created,
+                 view: .ticket(.init(event: "Harbor Express", when: "Today, 6:12 pm", location: "Central Station, platform 4",
+                                     seat: "Car 3, seat 14A", code: "JUNE-SAMPLE-TICKET-0001", codeKind: .qr))),
+            Card(id: "card_money", kind: .money, tag: "Money", pebble: .sage, title: "Checking is steady this month", body: nil,
+                 actions: [Action(id: "act_money", label: "See money", kind: .link, target: "june://today")],
+                 sources: [], createdAt: created,
+                 view: .money(.init(account: "Checking", balance: Money(amount: "2840.12", currency: "USD"),
+                                    series: series, recent: Array(recent.prefix(3))))),
+            Card(id: "card_docs", kind: .other, tag: "For your 10:00", pebble: .clay, title: "Three files for the planning meeting", body: nil,
+                 actions: [], sources: [src(.meeting, "Home lab planning")], createdAt: created,
+                 view: .docs(.init(files: [
+                    .init(title: "Home lab plan", kind: .doc, source: src(.file, "Home lab plan")),
+                    .init(title: "Budget", kind: .sheet, source: src(.file, "Budget")),
+                    .init(title: "Rack photos", kind: .pdf, source: src(.file, "Rack photos"))]))),
+            Card(id: "card_place", kind: .other, tag: "Dinner", pebble: .ochre, title: "Fig & Olive has a table for two on Friday", body: nil,
+                 actions: [Action(id: "act_place_book", label: "Review booking", kind: .approve, target: "prop_table")],
+                 sources: [], createdAt: created,
+                 view: .place(.init(name: "Fig & Olive", address: "12 Market Street", rating: 4.6, price: "$$", image: nil,
+                                    url: "https://example.com/fig-and-olive")),
+                 proposalId: "prop_table"),
+            Card(id: "card_photos", kind: .other, tag: "Photos", pebble: .lilac, title: "Two photos look like duplicates", body: nil,
+                 actions: [Action(id: "act_photos_drop", label: "Drop it", kind: .server, target: ""),
+                           Action(id: "act_photos_ok", label: "Sounds good", kind: .server, target: "")],
+                 sources: [], createdAt: created,
+                 view: .photos(.init(images: [MockJuneAPI.sampleRef("img_sample_lilies", alt: "Water lilies on a pond"),
+                                              MockJuneAPI.sampleRef("img_sample_sunset", alt: "Setting sun")])))
+        ]
+        return existing + live
+    }
+
+    static func moneySeries() -> [BalancePoint] {
+        let today = MockJuneAPI.todayKey
+        return (0..<30).map { i in
+            let day = DayKey.shift(today, days: i - 29)
+            let wobble = Double((i * 37) % 11) * 18 - 80
+            let balance = 2500 + Double(i) * 12 + wobble
+            return BalancePoint(date: day, balance: Money(amount: String(format: "%.2f", balance), currency: "USD"))
+        }
+    }
+
+    static func moneyTransactions() -> [Transaction] {
+        let today = MockJuneAPI.todayKey
+        func tx(_ id: String, _ name: String, _ amount: String, _ back: Int, _ account: String, _ category: String?) -> Transaction {
+            Transaction(id: id, name: name, amount: Money(amount: amount, currency: "USD"),
+                        date: DayKey.shift(today, days: -back), accountId: account, category: category)
+        }
+        return [tx("tx_1", "Corner Cafe", "-6.75", 0, "acct_checking", "Coffee"),
+                tx("tx_2", "Groceries", "-54.30", 1, "acct_checking", "Food"),
+                tx("tx_3", "Payroll", "2400.00", 3, "acct_checking", "Income"),
+                tx("tx_4", "Streaming", "-12.99", 4, "acct_checking", "Subscriptions"),
+                tx("tx_5", "Transfer to savings", "-300.00", 6, "acct_checking", nil),
+                tx("tx_6", "Hardware store", "-23.40", 8, "acct_checking", "Home")]
+    }
+}
+
+extension MockJuneAPI {
+    private func wait(_ ms: UInt64 = 120) async { try? await Task.sleep(nanoseconds: ms * 1_000_000) }
+
+    private static let notFound = JuneAPIError.server(status: 404, code: "not_found", message: "Not found")
+
+    // MARK: Setup
+
+    func setup() async throws -> Setup { await wait(); return MockState.shared.currentSetup() }
+
+    func connectSource(id: String) async throws -> ConnectResponse {
+        await wait(300)
+        guard let source = MockState.shared.updateSource(id, { $0.status = $0.where == .mac ? .connecting : .on }) else { throw Self.notFound }
+        switch source.where {
+        case .server: return ConnectResponse(next: .openUrl, url: "https://example.com/sign-in")
+        case .phone: return ConnectResponse(next: .onPhone, url: nil)
+        case .mac: return ConnectResponse(next: .onMac, url: nil)
+        }
+    }
+
+    func disconnectSource(id: String, forget: Bool) async throws {
+        await wait(200)
+        _ = MockState.shared.updateSource(id) { $0.status = .off; $0.detail = nil; $0.items = nil }
+    }
+
+    func ingest(source: IngestSource, items: [IngestItem]) async throws -> IngestResponse {
+        await wait(200)
+        return IngestResponse(accepted: items.count)
+    }
+
+    func setupQuestions() async throws -> [Question] { await wait(); return MockState.shared.currentQuestions() }
+
+    func answerQuestion(id: String, answer: String) async throws {
+        await wait(150)
+        MockState.shared.removeQuestion(id)
+    }
+
+    func profile() async throws -> [ProfileItem] { await wait(); return MockState.shared.currentProfile() }
+
+    func decideProfile(id: String, decision: ProfileDecisionRequest.Decision, text: String?) async throws -> ProfileItem {
+        await wait(150)
+        let item = MockState.shared.updateProfile(id) { item in
+            switch decision {
+            case .confirm: item.status = .confirmed
+            case .hide: item.status = .hidden
+            case .fix:
+                item.status = .fixed
+                if let text, !text.isEmpty { item.text = text }
+            }
+        }
+        guard let item else { throw Self.notFound }
+        return item
+    }
+
+    // MARK: Actions
+
+    func proposals(status: Proposal.Status?) async throws -> [Proposal] {
+        await wait()
+        return MockState.shared.allProposals().filter { status == nil || $0.status == status }
+    }
+
+    func proposal(id: String) async throws -> Proposal {
+        await wait(60)
+        guard let p = MockState.shared.proposal(id) else { throw Self.notFound }
+        return p
+    }
+
+    func editProposal(id: String, edits: [ProposalEdit]) async throws -> Proposal {
+        await wait(150)
+        guard let current = MockState.shared.proposal(id) else { throw Self.notFound }
+        guard current.status == .waiting else {
+            throw JuneAPIError.server(status: 409, code: "conflict", message: "Already decided")
+        }
+        for edit in edits where current.details.first(where: { $0.id == edit.detailId })?.editable != true {
+            throw JuneAPIError.server(status: 422, code: "invalid_request", message: "That can't be changed")
+        }
+        let updated = MockState.shared.updateProposal(id) { p in
+            for edit in edits {
+                guard let i = p.details.firstIndex(where: { $0.id == edit.detailId }), p.details[i].value != edit.value else { continue }
+                p.details[i].value = edit.value
+                p.revision = (p.revision ?? 0) + 1
+                // A bigger drink costs more.
+                if p.id == "prop_latte", edit.detailId == "item", p.cost != nil {
+                    p.cost = Money(amount: edit.value.lowercased().contains("large") ? "7.75" : "6.75", currency: "USD")
+                }
+            }
+        }
+        guard let updated else { throw Self.notFound }
+        return updated
+    }
+
+    func decideProposal(id: String, decision: ProposalDecisionRequest.Decision, revision: Int?) async throws -> Proposal {
+        await wait(250)
+        guard let current = MockState.shared.proposal(id) else { throw Self.notFound }
+        guard current.status == .waiting else {
+            throw JuneAPIError.server(status: 409, code: "conflict", message: "Already decided")
+        }
+        if let revision, revision != current.revision {
+            throw JuneAPIError.server(status: 409, code: "conflict", message: "This changed")
+        }
+        let updated = MockState.shared.updateProposal(id) { p in
+            p.status = decision == .approve ? .approved : .denied
+        }
+        guard let updated else { throw Self.notFound }
+        if decision == .approve {
+            // The answer comes back at once; the outcome arrives later as a `proposal` event on the Today stream.
+            Task.detached {
+                try? await Task.sleep(nanoseconds: 2_500_000_000)
+                if let done = MockState.shared.updateProposal(id, { p in
+                    p.status = .done
+                    p.result = MockJuneAPI.result(for: p)
+                }) { MockState.shared.queue(event: done) }
+            }
+        }
+        return updated
+    }
+
+    private static func result(for p: Proposal) -> String {
+        switch p.kind {
+        case .order: "Order 1234 placed"
+        case .booking: "Table booked"
+        case .email, .message: "Sent"
+        default: "Done"
+        }
+    }
+
+    // MARK: Live cards
+
+    func todayStream() -> AsyncThrowingStream<TodayEvent, Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task {
+                // Like the real stream: every current card first, then changes.
+                for card in MockState.shared.allCards() { continuation.yield(.card(card)) }
+                continuation.yield(.ready)
+                // The order moves one step every few seconds; proposal outcomes go out as they happen.
+                // The stream stays open until the screen stops listening.
+                var tick = 0
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                    if Task.isCancelled { break }
+                    tick += 1
+                    for proposal in MockState.shared.drainProposalEvents() { continuation.yield(.proposal(proposal)) }
+                    if tick % 4 == 0, let card = MockState.shared.advanceOrder() { continuation.yield(.card(card)) }
+                }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    func cardAction(cardId: String, actionId: String) async throws -> Card {
+        await wait(150)
+        let card = MockState.shared.updateCard(cardId) { card in
+            switch actionId {
+            case "act_photos_drop":
+                card.title = "Dropped the duplicate"
+                card.actions = []
+            case "act_photos_ok":
+                card.title = "Kept both photos"
+                card.actions = []
+            case "act_media_toggle":
+                if case .media(var m) = card.view {
+                    m.playing.toggle()
+                    card.view = .media(m)
+                    card.actions = card.actions.map { $0.id == actionId
+                        ? Action(id: $0.id, label: m.playing ? "Pause" : "Play", kind: .server, target: "") : $0 }
+                }
+            case "act_media_next":
+                if case .media(var m) = card.view {
+                    m.title = "Slow Tide"; m.artist = "Harbor Lights"; m.positionS = 0; m.lengthS = 188
+                    card.view = .media(m)
+                    card.title = m.title
+                }
+            default: break
+            }
+        }
+        guard let card else { throw Self.notFound }
+        return card
+    }
+
+    // MARK: Drafts
+
+    func draft(id: String) async throws -> Draft {
+        await wait(60)
+        guard let d = MockState.shared.draft(id) else { throw Self.notFound }
+        return d
+    }
+
+    func patchDraft(id: String, patch: DraftPatch) async throws -> Draft {
+        await wait(100)
+        let d = MockState.shared.updateDraft(id) { d in
+            if let text = patch.text { d.text = text }
+            if let subject = patch.subject { d.subject = subject }
+            if let to = patch.to { d.to = to }
+        }
+        guard let d else { throw Self.notFound }
+        return d
+    }
+
+    func sendDraft(id: String) async throws -> Proposal {
+        await wait(200)
+        guard MockState.shared.draft(id) != nil else { throw Self.notFound }
+        guard let p = MockState.shared.proposal("prop_email") else { throw Self.notFound }
+        return p
+    }
+
+    // MARK: Privacy
+
+    func privacy() async throws -> Privacy { await wait(60); return MockState.shared.currentPrivacy() }
+
+    func patchPrivacy(_ patch: PrivacyPatch) async throws -> Privacy {
+        await wait(100)
+        return MockState.shared.setPrivacy { p in
+            if let cloud = patch.cloud { p.cloud = cloud }
+            if let never = patch.neverSend { p.neverSend = never }
+        }
+    }
+
+    func answerConsent(id: String, allow: Bool, remember: Bool) async throws {
+        MockState.shared.answer(consent: id, allow: allow)
+        if remember, allow {
+            _ = MockState.shared.setPrivacy { $0.remembered.append(RememberedConsent(id: "cns_\(id)", agent: "claude", shares: ["Your message"], at: .now)) }
+        }
+    }
+
+    func deleteConsent(id: String) async throws {
+        await wait(100)
+        guard MockState.shared.forget(consent: id) else { throw Self.notFound }
+    }
+
+    // MARK: Meetings
+
+    private static func sampleMeetings() -> [Meeting] {
+        let key = todayKey
+        func src(_ title: String) -> SourceRef { SourceRef(kind: .file, id: "src_meeting_\(title)", title: title, at: nil) }
+        let planning = Meeting(
+            id: "mtg_planning", title: "Home lab planning", startsAt: at(key, 10), endsAt: at(key, 10, 30),
+            location: "Video call", people: [.init(name: "Sam", pageId: nil), .init(name: "Alex", pageId: nil)],
+            prep: .init(summary: "You want to move the model to the GPU box and keep the Mac mini as a backup.",
+                        docs: [.init(title: "Home lab plan", source: src("Home lab plan")),
+                               .init(title: "Budget", source: src("Budget"))],
+                        openItems: ["Ethernet for the Mac mini", "Where the GPU box sits"]),
+            notes: nil, recording: .none)
+        let checkin = Meeting(
+            id: "mtg_checkin", title: "Weekly check-in", startsAt: at(key, 8, 30), endsAt: at(key, 9),
+            location: "Kitchen table", people: [.init(name: "Sam", pageId: nil)], prep: nil,
+            notes: .init(summary: "Short check-in. The invoice goes out on Friday and the trip is booked.",
+                         decisions: ["Pay the invoice on Friday", "Book the train for the 6:12 pm"],
+                         actionItems: ["Send the invoice reply", "Check the train seats"]),
+            recording: .done)
+        return [checkin, planning]
+    }
+
+    func meetings(date: String?) async throws -> [Meeting] {
+        await wait()
+        guard date == nil || date == Self.todayKey else { return [] }
+        return Self.sampleMeetings()
+    }
+
+    func meeting(id: String) async throws -> Meeting {
+        await wait(80)
+        guard let m = Self.sampleMeetings().first(where: { $0.id == id }) else { throw Self.notFound }
+        return m
+    }
+
+    func uploadRecording(meetingId: String, fileURL: URL) async throws { await wait(500) }
+
+    // MARK: Money
+
+    func money() async throws -> MoneyResponse {
+        await wait()
+        return MoneyResponse(
+            accounts: [Account(id: "acct_checking", name: "Checking", kind: .checking,
+                               balance: Money(amount: "2840.12", currency: "USD"), asOf: Self.todayKey),
+                       Account(id: "acct_savings", name: "Savings", kind: .savings,
+                               balance: Money(amount: "9120.00", currency: "USD"), asOf: Self.todayKey)],
+            series: MockState.moneySeries(), recent: MockState.moneyTransactions())
+    }
+}
