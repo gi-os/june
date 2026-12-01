@@ -24,5 +24,8 @@ def unpair(request: Request) -> None:
 
 
 @router.get("/status", response_model=Status, **OUT)
-def status(settings: Settings = Depends(get_settings)) -> Status:
-    return sample.status(__version__, settings)
+def status(request: Request, settings: Settings = Depends(get_settings)) -> Status:
+    if settings.source is None:
+        # No config file: a laptop trying the server out. Show sample machines.
+        return sample.status(__version__, settings)
+    return request.app.state.probes.status(__version__)

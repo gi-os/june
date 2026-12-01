@@ -1,0 +1,9 @@
+# Only the code goes into the image. Never data, config or a local environment.
+.venv/
+data/
+tests/
+docs/
+deploy/
+**/__pycache__/
+.pytest_cache/
+*.local.toml

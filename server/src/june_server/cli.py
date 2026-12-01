@@ -6,6 +6,7 @@ import argparse
 import dataclasses
 import logging
 import os
+import sys
 from pathlib import Path
 
 import uvicorn
@@ -14,6 +15,7 @@ from . import CONTRACT_VERSION, __version__
 from .app import create_app
 from .config import load_settings
 from .devices import DevicesFileError
+from .probe import Probes
 
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 
@@ -37,8 +39,70 @@ class Server(uvicorn.Server):
         super().handle_exit(sig, frame)
 
 
+def check(argv: list[str]) -> None:
+    """`june-server check`: look at the config and the machines, and say what is wrong."""
+    parser = argparse.ArgumentParser(prog="june-server check", description="Check the config and the home machines.")
+    parser.add_argument("--config", type=Path, help="config file (default: as for the server)")
+    args = parser.parse_args(argv)
+    try:
+        settings = load_settings(args.config)
+    except (OSError, ValueError) as problem:
+        raise SystemExit(f"june-server: cannot read the config: {problem}") from None
+
+    problems = 0
+
+    def line(what: str, fine: bool | None, text: str) -> None:
+        nonlocal problems
+        problems += fine is False
+        print(f"{'ok ' if fine else '!! ' if fine is False else '-- '} {what:<12} {text}")
+
+    print(f"June server {__version__}, API contract v{CONTRACT_VERSION}")
+    line("Config", None if settings.source is None else True, str(settings.source or "none found, using built-in defaults"))
+
+    folder = settings.server.data_dir
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / ".write-test").write_text("")
+        (folder / ".write-test").unlink()
+        line("Data folder", True, f"{folder.resolve()} can be written")
+    except OSError as problem:
+        line("Data folder", False, f"{folder.resolve()} cannot be written: {problem.strerror}")
+
+    probes = Probes(settings)
+    if not settings.gpu.base_url:
+        line("GPU box", None, "not set up ([machines.gpu] base_url)")
+    else:
+        served = probes.gpu_models()
+        if served is None:
+            line("GPU box", False, f"{settings.gpu.base_url} does not answer")
+        else:
+            line("GPU box", True, f"{settings.gpu.base_url} answers with {len(served)} models")
+            for label, model in (("Main model", settings.gpu.main_model), ("Fast model", settings.gpu.fast_model)):
+                line(label, model in served, f"{model} is {'there' if model in served else 'not on the GPU box'}")
+
+    if not settings.mac.ssh_host:
+        line("Mac", None, "not set up ([machines.mac] ssh_host)")
+    else:
+        line("Mac", probes.mac_answers(), f"{settings.mac.ssh_host} {'answers' if probes.mac_answers() else 'does not answer'} on the ssh port")
+
+    key = settings.claude.api_key_env
+    # Only whether it is set. The key itself is never read here or printed.
+    line("Cloud agent", None if not probes.cloud_key_is_set() else True, f"${key} is {'set' if probes.cloud_key_is_set() else 'not set, so the cloud agent is off'}")
+
+    if problems:
+        raise SystemExit(f"{problems} thing{'' if problems == 1 else 's'} to fix.")
+    print("Nothing to fix.")
+
+
 def main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(prog="june-server", description="June's home server.")
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:1] == ["check"]:
+        return check(argv[1:])
+    parser = argparse.ArgumentParser(
+        prog="june-server",
+        description="June's home server.",
+        epilog="`june-server check` looks at the config and the home machines without starting the server.",
+    )
     parser.add_argument(
         "--config",
         type=Path,

@@ -33,6 +33,16 @@ Options:
 | `--host`, `--port` | | Where to listen. Default: from config, else `127.0.0.1:8787`. Use `--host 0.0.0.0` to reach it from a phone, on Tailscale or a home network you trust: it is plain http. |
 | `--pair-code 123456` | `JUNE_PAIR_CODE` | A fixed pairing code, for development only. Without it the code is random, works once, and a new one is printed after each pairing. |
 
+## On the home machines
+
+[docs/deploy.md](docs/deploy.md) has the steps: a container for the always-on home server (`Dockerfile`, `deploy/compose.example.yaml`), and
+
+```bash
+uv run june-server check
+```
+
+which reads the config, looks at each machine, and says what to fix. With a config file in place `GET /v1/status` reports the real machines: whether the model server on the GPU box answers and which of the configured models it has, whether the Mac answers, and whether the cloud agent has a key. Without a config file it shows sample machines.
+
 ## Test it
 
 ```bash
@@ -54,6 +64,7 @@ The tests check every response against the contract with their own description o
 | `src/june_server/sample.py` | The invented sample data |
 | `src/june_server/state.py`, `tasks.py` | What the skeleton keeps in memory |
 | `src/june_server/devices.py` | Pairing and device tokens |
+| `src/june_server/probe.py` | Looks at the home machines for `/status` and `check` |
 | `src/june_server/uploads.py` | Uploaded images and their thumbnails |
 | `docs/memory.md` | Design of the wiki memory (phase 1) |
 
