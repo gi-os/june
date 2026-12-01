@@ -76,4 +76,33 @@ final class PairingLinkUITests: XCTestCase {
         let paired = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Paired with'")).firstMatch
         XCTAssertTrue(paired.waitForExistence(timeout: 15), "Didn't pair")
     }
+
+    /// Once paired, a link with a code the server turns down keeps the link up with the reason
+    /// instead of saying it paired.
+    @MainActor
+    func testARejectedCodeDoesNotSayPaired() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let server = env["JUNE_SERVER"], let code = env["JUNE_PAIR_CODE"] else {
+            throw XCTSkip("No server given")
+        }
+        let app = launch()
+        let pair = app.buttons["pairFromLink"]
+        let paired = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Paired with'")).firstMatch
+
+        app.open(Self.appLink(server: server, code: code))
+        XCTAssertTrue(pair.waitForExistence(timeout: 10), "Settings didn't ask")
+        pair.tap()
+        XCTAssertTrue(paired.waitForExistence(timeout: 15), "Didn't pair")
+
+        app.open(Self.appLink(server: server, code: code + "9"))
+        XCTAssertTrue(pair.waitForExistence(timeout: 10), "Settings didn't ask again")
+        let hint = app.staticTexts["June will use this server from now on."]
+        XCTAssertTrue(hint.exists)
+        pair.tap()
+        // The hint gives way to the server's reason once the attempt is over.
+        let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: hint)
+        XCTAssertEqual(XCTWaiter.wait(for: [gone], timeout: 15), .completed, "No reason shown")
+        XCTAssertFalse(paired.exists, "Said it paired with a rejected code")
+        XCTAssertTrue(pair.exists, "The link should stay up")
+    }
 }

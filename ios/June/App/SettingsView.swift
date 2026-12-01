@@ -102,10 +102,9 @@ struct SettingsView: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .onSubmit { store.applyServerAddress() }
-                        // A pasted pairing link fills in the address and the code. Only a paste (more than one
-                        // character at once), so typing an address never stops halfway at "…#code=1".
+                        // A pasted pairing link fills in the address and the code.
                         .onChange(of: store.serverURL) { old, text in
-                            guard text.count - old.count > 1, let link = PairingLink(text: text) else { return }
+                            guard let link = PairingLink.pasted(replacing: old, with: text) else { return }
                             store.serverURL = link.server
                             code = link.code
                         }
@@ -120,7 +119,7 @@ struct SettingsView: View {
                         .keyboardType(.numberPad)
                         .textContentType(.oneTimeCode)
                     Button {
-                        Task { await store.pair(code: code); if store.isPaired { code = "" } }
+                        Task { if await store.pair(code: code) { code = "" } }
                     } label: {
                         HStack {
                             Text("Pair")

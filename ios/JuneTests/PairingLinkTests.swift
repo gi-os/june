@@ -59,6 +59,22 @@ struct PairingLinkTests {
         #expect(link("https://june.example-tailnet.ts.net/other#code=123456") == nil)
     }
 
+    @Test func pastingALinkOverALongerAddress() throws {
+        let found = try #require(PairingLink.pasted(
+            replacing: "https://junebackup.example-tailnet.ts.net/june/production",
+            with: "https://june.example-tailnet.ts.net/pair#code=123456"))
+        #expect(found.server == "https://june.example-tailnet.ts.net")
+        #expect(found.code == "123456")
+        #expect(PairingLink.pasted(replacing: "", with: "https://june.example-tailnet.ts.net/pair#code=123456") != nil)
+    }
+
+    @Test func typingALinkIsNotAPaste() {
+        let typed = "https://june.example-tailnet.ts.net/pair#code=1"
+        #expect(PairingLink.pasted(replacing: String(typed.dropLast()), with: typed) == nil)
+        #expect(PairingLink.pasted(replacing: typed + "2", with: typed) == nil)   // deleting a character
+        #expect(PairingLink.pasted(replacing: "june.example", with: "june.example-tailnet.ts.net") == nil) // not a link
+    }
+
     @Test func plainAddressesAreNotLinks() {
         #expect(link("june.example-tailnet.ts.net:8787") == nil)
         #expect(link("http://june.example-tailnet.ts.net:8787") == nil)

@@ -53,6 +53,20 @@ struct PairingLink: Equatable, Sendable {
         self.init(url: url)
     }
 
+    /// The link in `new` when the edit from `old` put in more than one character at once (a paste),
+    /// so typing an address never stops halfway at "…#code=1". Compares what was inserted, not the
+    /// length, so pasting a short link over a longer address still counts.
+    static func pasted(replacing old: String, with new: String) -> PairingLink? {
+        let a = Array(old), b = Array(new)
+        var prefix = 0
+        while prefix < a.count, prefix < b.count, a[prefix] == b[prefix] { prefix += 1 }
+        var suffix = 0
+        while suffix < a.count - prefix, suffix < b.count - prefix,
+              a[a.count - 1 - suffix] == b[b.count - 1 - suffix] { suffix += 1 }
+        guard b.count - prefix - suffix > 1 else { return nil }
+        return PairingLink(text: new)
+    }
+
     /// Only full http or https addresses with a host, and plain http only where Settings allows it.
     private init?(server: String, code: String) {
         let trimmedCode = code.trimmingCharacters(in: .whitespacesAndNewlines)
