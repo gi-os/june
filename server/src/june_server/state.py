@@ -38,6 +38,7 @@ from .proposals import Drafts, Proposals
 from .tasks import TaskStore
 from .today import TodayCards
 from .voice import Voice, find_soul
+from .brain import LocalModel, conversation, recall, system_prompt
 from .uploads import Uploads
 
 _ASKS_FOR_ORDER = re.compile(r"\b(order|buy)\b", re.IGNORECASE)
@@ -63,6 +64,10 @@ class State:
         # Contract v0.3: live cards, proposals, drafts, setup, privacy, meetings.
         # June's voice: SOUL.md for the models, and the check on what goes out.
         self.voice = Voice(find_soul(settings.server.soul_file))
+        # The local model on the GPU box, once the config says where it is. Without
+        # it, chat answers with the canned sample replies.
+        gpu = settings.gpu
+        self.brain = LocalModel(gpu.base_url, gpu.main_model) if gpu.base_url else None
         cards = sample.cards()
         cards[1].view = sample_life.photos_view()
         self.today = TodayCards([*cards, *sample_life.live_cards()], settings.sample_delay, review=self.voice.review)
@@ -191,6 +196,38 @@ class State:
             tools=[ToolLine(summary=summary) for summary in tools],
             skills=[SkillChip(name=name, event=event) for name, event in skills],
             model=self.settings.claude.default_model if cloud else self.settings.gpu.main_model,
+        )
+
+    async def think(self, text: str) -> Message:
+        """June's answer from the local model, checked for bot habits. Not kept until ``keep``.
+
+        Raises ``brain.ModelError`` when the model server can't be reached.
+        """
+        assert self.brain is not None
+        history = self.messages
+        if history and history[-1].role == "you" and history[-1].text == text:
+            history = history[:-1]  # the message being answered goes last, once
+        pages = recall(self.wiki, text) if text.strip() else []
+        prompt = [
+            {"role": "system", "content": system_prompt(self.voice.system_prompt(), clock.today(), pages)},
+            *conversation(history, text),
+        ]
+        draft = await self.brain.complete(prompt)
+
+        async def rewrite(words: str, hits) -> str:
+            return await self.brain.rewrite(prompt, words, hits)
+
+        said = await self.voice.say(draft, rewrite)
+        return Message(
+            id=self._next_message_id(),
+            role="june",
+            text=said,
+            created_at=clock.now(),
+            where="local",
+            memory=[MemoryRef(page_id=page.id, title=page.title, date=page.updated.date()) for page in pages],
+            tools=[],
+            skills=[],
+            model=self.brain.model,
         )
 
     def keep(self, message: Message) -> None:

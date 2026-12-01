@@ -1,4 +1,4 @@
-"""docs/api.md v0.3.2, written out a second time for the tests.
+"""docs/api.md v0.3.3, written out a second time for the tests.
 
 This is on purpose not built from the server's models: the tests compare what
 the server sends with what the contract says, so a mistake in the models
@@ -12,7 +12,7 @@ import json
 import re
 from pathlib import Path
 
-VERSION = "0.3.2"
+VERSION = "0.3.3"
 
 API_DOC = Path(__file__).resolve().parents[2] / "docs" / "api.md"
 
@@ -83,7 +83,7 @@ def clock(value, path):
     assert isinstance(value, str) and _CLOCK.match(value), f"{path}: expected HH:MM, got {value!r}"
 
 
-ERROR_CODES = ("unauthorized", "invalid_code", "forbidden", "not_found", "method_not_allowed", "conflict", "invalid_request")
+ERROR_CODES = ("unauthorized", "invalid_code", "forbidden", "not_found", "method_not_allowed", "conflict", "invalid_request", "unavailable")
 
 
 def code(value, path):

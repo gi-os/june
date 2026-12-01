@@ -1,6 +1,7 @@
 """Chat: one long conversation."""
 
 import asyncio
+import logging
 import re
 from collections.abc import AsyncIterator
 
@@ -9,12 +10,14 @@ from fastapi.responses import StreamingResponse
 
 from .. import sse
 from ..deps import OUT, SSE, get_state
+from ..brain import ModelError
 from ..models import ChatBody, Message, dump
 from ..state import State
 
 router = APIRouter(tags=["Chat"])
 
 KEEP_ALIVE_SECONDS = 15
+log = logging.getLogger("june.chat")
 
 
 @router.get("/chat/messages", response_model=list[Message], **OUT)
@@ -63,9 +66,24 @@ async def send(body: ChatBody, state: State = Depends(get_state)) -> StreamingRe
                     where = "cloud" if item else "local"
                 else:
                     yield item
+        if where == "local" and state.brain is not None:
+            # The local model. state.think checks the reply for bot habits and has
+            # it rewritten once before any of it is sent.
+            try:
+                reply = await state.think(body.text)
+            except ModelError as problem:
+                log.warning("Chat: %s", problem)
+                yield sse.event("error", {"code": "unavailable", "message": "Could not reach the model on the GPU box."})
+                return
+            for ref in reply.memory:
+                yield sse.event("memory", dump(ref))
+            for piece in re.findall(r"\S+\s*", reply.text):
+                yield sse.event("delta", {"text": piece})
+            state.keep(reply)
+            yield sse.event("done", dump(reply))
+            return
         reply = state.draft_reply(where, body.text)
-        # Nothing that sounds like a bot goes out unchecked. With a real model
-        # behind this, a line that fails is rewritten once; a canned reply has
+        # Nothing that sounds like a bot goes out unchecked. A canned reply has
         # nothing to rewrite it, so a hit is only counted and logged.
         reply.text = await state.voice.say(reply.text)
         for tool in reply.tools:
