@@ -11,7 +11,7 @@ router = APIRouter(tags=["Map"])
 
 @router.get("/map", response_model=Map, **OUT)
 def boards(state: State = Depends(get_state)) -> Map:
-    return Map(boards=list(state.boards.values()))
+    return Map(boards=state.all_boards())
 
 
 @router.get("/map/boards/{board_id}", response_model=Board, **OUT)

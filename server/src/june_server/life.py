@@ -1,0 +1,382 @@
+"""Today, the day pages and the map, from your own data (phase 2).
+
+On a real home server (a config file was loaded) these replace the sample
+screens. They're built from what June actually has: the items the phone sent
+(calendar, reminders, contacts, photos), your wiki, the chat, the skills June
+learned, and what's waiting for your OK. Nothing here is invented; a screen
+with nothing to show says so with an empty list.
+
+Times from the phone are UTC; everything here is in the server's timezone,
+which is yours.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import math
+
+from . import clock
+from .models import (
+    Action,
+    Board,
+    BoardItem,
+    Card,
+    DayEntry,
+    DayNext,
+    DayPage,
+    DaySummary,
+    SourceRef,
+    Today,
+)
+
+CARD_LIMIT = 8
+SOON = dt.timedelta(hours=3)
+BIRTHDAYS_AHEAD = 7
+MOST_REMINDER_CARDS = 3
+
+
+def _id(*parts: str) -> str:
+    return hashlib.sha256(":".join(parts).encode()).hexdigest()[:12]
+
+
+def _when(item: dict) -> dt.datetime | None:
+    raw = item.get("at")
+    if not raw:
+        return None
+    try:
+        moment = dt.datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=dt.timezone.utc)
+    return moment.astimezone(clock.now().tzinfo).replace(microsecond=0)
+
+
+def _hhmm(moment: dt.datetime) -> str:
+    return f"{moment.hour:02d}:{moment.minute:02d}"
+
+
+def _event_line(item: dict, moment: dt.datetime, *, with_time: bool = True) -> str:
+    title = (item.get("title") or "Event").strip()
+    people = [p for p in item.get("people") or [] if "@" not in p]
+    where = (item.get("place") or "").splitlines()[0].strip() if item.get("place") else ""
+    text = title + (f" with {', '.join(people[:3])}" if people else "") + (f" at {where}" if where else "")
+    if not with_time:
+        return text
+    all_day = bool((item.get("data") or {}).get("all_day"))
+    return text if all_day else f"{_hhmm(moment)} {text}"
+
+
+def _source(kind: str, source: str, item: dict, moment: dt.datetime | None) -> SourceRef:
+    return SourceRef(
+        kind=kind,
+        id="src_" + hashlib.sha256(f"{source}:{item.get('id')}".encode()).hexdigest()[:16],
+        title=(item.get("title") or kind.title())[:80],
+        at=moment or clock.now(),
+    )
+
+
+class Life:
+    def __init__(self, state) -> None:
+        self.state = state
+
+    # --- what June has ---
+
+    def _dated(self, source: str) -> list[tuple[dt.datetime, dict]]:
+        found = []
+        for item in self.state.importer.items(source).values():
+            moment = _when(item)
+            if moment is not None:
+                found.append((moment, item))
+        return sorted(found, key=lambda pair: pair[0])
+
+    def _events_on(self, day: dt.date) -> list[tuple[dt.datetime, dict]]:
+        return [(m, item) for m, item in self._dated("calendar") if m.date() == day]
+
+    def _open_reminders(self) -> list[tuple[dt.datetime, dict]]:
+        return [(m, item) for m, item in self._dated("reminders") if not (item.get("data") or {}).get("done")]
+
+    # --- Today ---
+
+    def today(self) -> Today:
+        now = clock.now()
+        cards = self._cards(now)[:CARD_LIMIT]
+        name = self.state.settings.you.name.strip()
+        part = "morning" if now.hour < 12 else "afternoon" if now.hour < 18 else "evening"
+        greeting = f"Good {part}, {name}." if name else f"Good {part}."
+        return Today(date=now.date(), greeting=greeting, summary=self._summary(now), cards=cards)
+
+    def _summary(self, now: dt.datetime) -> str:
+        left = [m for m, _ in self._events_on(now.date()) if m >= now]
+        due = len(self._due_reminders(now))
+        bits = []
+        if left:
+            bits.append(f"{len(left)} more on your calendar" if len(left) > 1 else "one more thing on your calendar")
+        if due:
+            bits.append(f"{due} reminder{'s' if due != 1 else ''} due")
+        return " · ".join(bits) if bits else "Nothing on the calendar for the rest of today"
+
+    def _due_reminders(self, now: dt.datetime) -> list[tuple[dt.datetime, dict]]:
+        end = dt.datetime.combine(now.date(), dt.time(23, 59), tzinfo=now.tzinfo)
+        return [(m, item) for m, item in self._open_reminders() if (item.get("data") or {}).get("due") and m <= end]
+
+    def _cards(self, now: dt.datetime) -> list[Card]:
+        cards: list[Card] = []
+        cards += self._waiting_cards()
+        cards += self._next_event_card(now)
+        cards += self._agenda_card(now)
+        cards += self._reminder_cards(now)
+        cards += self._birthday_cards(now)
+        cards += self._learned_cards(now)
+        return cards
+
+    def _card(self, key: str, **fields) -> Card:
+        fields.setdefault("actions", [])
+        fields.setdefault("sources", [])
+        fields.setdefault("created_at", clock.now())
+        return Card(id=f"card_{_id(key)}", **fields)
+
+    def _waiting_cards(self) -> list[Card]:
+        cards = []
+        for proposal in self.state.proposals.all("waiting"):
+            cards.append(
+                self._card(
+                    f"waiting:{proposal.id}",
+                    kind="other",
+                    tag="Waiting on you",
+                    pebble="ochre",
+                    title=proposal.title,
+                    body=proposal.summary,
+                    proposal_id=proposal.id,
+                    actions=[Action(id="look", label="Look", kind="approve", target=proposal.id)],
+                )
+            )
+        return cards
+
+    def _next_event_card(self, now: dt.datetime) -> list[Card]:
+        for moment, item in self._events_on(now.date()):
+            if now <= moment <= now + SOON and not (item.get("data") or {}).get("all_day"):
+                minutes = int((moment - now).total_seconds() // 60)
+                when = f"in {minutes} min" if minutes < 60 else f"at {_hhmm(moment)}"
+                return [
+                    self._card(
+                        f"next:{item.get('id')}",
+                        kind="travel" if item.get("place") else "other",
+                        tag="Coming up",
+                        pebble="ochre",
+                        title=f"{(item.get('title') or 'Event').strip()} {when}",
+                        body=_event_line(item, moment, with_time=False),
+                        sources=[_source("calendar", "calendar", item, moment)],
+                    )
+                ]
+        return []
+
+    def _agenda_card(self, now: dt.datetime) -> list[Card]:
+        left = [(m, item) for m, item in self._events_on(now.date()) if m >= now or (item.get("data") or {}).get("all_day")]
+        if not left:
+            return []
+        title = "One more thing today" if len(left) == 1 else f"{len(left)} more things today"
+        return [
+            self._card(
+                f"agenda:{now.date()}",
+                kind="other",
+                tag="Today",
+                pebble="sage",
+                title=title,
+                body="\n".join(_event_line(item, m) for m, item in left[:6]),
+                actions=[Action(id="day", label="Day page", kind="link", target=f"june://days/{now.date()}")],
+                sources=[_source("calendar", "calendar", item, m) for m, item in left[:5]],
+            )
+        ]
+
+    def _reminder_cards(self, now: dt.datetime) -> list[Card]:
+        due = self._due_reminders(now)
+        cards = []
+        for moment, item in due[:MOST_REMINDER_CARDS]:
+            late = (now.date() - moment.date()).days
+            body = "Due today" if late <= 0 else "Due yesterday" if late == 1 else f"Due {late} days ago"
+            cards.append(
+                self._card(
+                    f"reminder:{item.get('id')}",
+                    kind="reminder",
+                    tag="Reminder",
+                    pebble="clay",
+                    title=(item.get("title") or "Reminder").strip(),
+                    body=body,
+                    sources=[_source("task", "reminders", item, moment)],
+                )
+            )
+        undated = [item for _, item in self._open_reminders() if not (item.get("data") or {}).get("due")]
+        if len(due) > MOST_REMINDER_CARDS or undated:
+            count = len(due) - MOST_REMINDER_CARDS + len(undated) if len(due) > MOST_REMINDER_CARDS else len(undated)
+            names = [(item.get("title") or "").strip() for item in undated[:3] if item.get("title")]
+            cards.append(
+                self._card(
+                    f"reminders:{now.date()}",
+                    kind="reminder",
+                    tag="Reminders",
+                    pebble="clay",
+                    title=f"{count} more open reminder{'s' if count != 1 else ''}",
+                    body=", ".join(names) or None,
+                )
+            )
+        return cards
+
+    def _birthday_cards(self, now: dt.datetime) -> list[Card]:
+        cards = []
+        for item in self.state.importer.items("contacts").values():
+            raw = str((item.get("data") or {}).get("birthday") or "")
+            month_day = raw[-5:]
+            try:
+                month, day = (int(part) for part in month_day.split("-"))
+                birthday = dt.date(now.year, month, day)
+            except ValueError:
+                continue
+            if birthday < now.date():
+                try:
+                    birthday = birthday.replace(year=now.year + 1)
+                except ValueError:
+                    continue
+            ahead = (birthday - now.date()).days
+            if ahead > BIRTHDAYS_AHEAD:
+                continue
+            name = (item.get("title") or "").strip()
+            when = "today" if ahead == 0 else "tomorrow" if ahead == 1 else clock.weekday(birthday)
+            page = self.state.mine.store.find(name) if name else None
+            cards.append(
+                self._card(
+                    f"birthday:{item.get('id')}:{birthday.year}",
+                    kind="people",
+                    tag="Birthday",
+                    pebble="lilac",
+                    title=f"{name}'s birthday is {when}",
+                    actions=[Action(id="page", label="Open", kind="open", target=page.id)] if page else [],
+                )
+            )
+        return sorted(cards, key=lambda card: card.title)
+
+    def _learned_cards(self, now: dt.datetime) -> list[Card]:
+        yesterday = now.date() - dt.timedelta(days=1)
+        nights = [night for night in self.state.recent_nights(7) if night.date in (yesterday, now.date())]
+        changes = [change for night in nights for change in night.changes]
+        if not changes:
+            return []
+        return [
+            self._card(
+                f"learned:{now.date()}:{len(changes)}",
+                kind="overnight",
+                tag="Learned",
+                pebble="sage",
+                title=changes[0].text if len(changes) == 1 else f"{len(changes)} new things June learned",
+                actions=[Action(id="learned", label="See", kind="open", target="learned")],
+            )
+        ]
+
+    # --- the day pages ---
+
+    def _entries(self, day: dt.date) -> list[DayEntry]:
+        entries = []
+        for moment, item in self._events_on(day):
+            all_day = bool((item.get("data") or {}).get("all_day"))
+            entries.append(
+                DayEntry(
+                    time="00:00" if all_day else _hhmm(moment),
+                    text=_event_line(item, moment, with_time=False),
+                    source=_source("calendar", "calendar", item, moment),
+                    ink="sage",
+                )
+            )
+        for moment, item in self._dated("reminders"):
+            if moment.date() == day and (item.get("data") or {}).get("done"):
+                entries.append(
+                    DayEntry(time=_hhmm(moment), text=f"Done: {(item.get('title') or '').strip()}", source=_source("task", "reminders", item, moment), ink="clay")
+                )
+        photos = [m for m, _ in self._dated("photos") if m.date() == day]
+        if photos:
+            entries.append(DayEntry(time=_hhmm(photos[0]), text=f"Took {len(photos)} photo{'s' if len(photos) != 1 else ''}", ink="lilac"))
+        chats = [m for m in self.state.messages if m.role == "you" and m.created_at.astimezone(clock.now().tzinfo).date() == day]
+        if chats:
+            first = chats[0].created_at.astimezone(clock.now().tzinfo)
+            entries.append(DayEntry(time=_hhmm(first), text=f"Talked with June ({len(chats)} message{'s' if len(chats) != 1 else ''})", ink="mist"))
+        for page in self.state.mine.store.pages():
+            for fact in page.facts:
+                if fact.date == day and fact.source is not None and fact.source.kind == "chat":
+                    entries.append(DayEntry(time="23:59", text=f"Noted on {page.title}: {fact.text}", ink="ochre"))
+        return sorted(entries, key=lambda entry: entry.time)
+
+    def day_page(self, day: dt.date) -> DayPage:
+        now = clock.now()
+        entries = self._entries(day)
+        upcoming = []
+        if day == now.date():
+            upcoming = [
+                DayNext(time=None if (item.get("data") or {}).get("all_day") else _hhmm(m), text=_event_line(item, m, with_time=False))
+                for m, item in self._events_on(day)
+                if m >= now
+            ]
+        if entries or upcoming:
+            busy = len([e for e in entries if e.ink == "sage"]) + len(upcoming)
+            note = "A quiet one." if busy <= 1 else "A full day." if busy >= 5 else "A few things on."
+        else:
+            note = "Nothing here yet."
+        return DayPage(
+            date=day,
+            weekday=clock.weekday(day),
+            moon=clock.moon(day),
+            entries=entries,
+            next=upcoming,
+            note=note,
+        )
+
+    def summaries(self, first: dt.date, last: dt.date) -> list[DaySummary]:
+        counts: dict[dt.date, int] = {}
+        for source in ("calendar", "reminders", "photos"):
+            seen_photo_days = set()
+            for moment, item in self._dated(source):
+                day = moment.date()
+                if not first <= day <= last:
+                    continue
+                if source == "reminders" and not (item.get("data") or {}).get("done"):
+                    continue
+                if source == "photos":
+                    if day in seen_photo_days:
+                        continue
+                    seen_photo_days.add(day)
+                counts[day] = counts.get(day, 0) + 1
+        result = []
+        day = first
+        while day <= last:
+            result.append(DaySummary(date=day, entry_count=counts.get(day, 0)))
+            day += dt.timedelta(days=1)
+        return result
+
+    # --- the map ---
+
+    def boards(self) -> list[Board]:
+        """One board per kind of page in your wiki, the pages laid out in a circle."""
+        titles = {"person": "People", "place": "Places", "project": "Projects", "device": "Devices"}
+        pebbles = {"person": "lilac", "place": "sage", "project": "ochre", "device": "clay"}
+        pages = self.state.mine.store.pages()
+        boards = []
+        for kind, title in titles.items():
+            mine = sorted((page for page in pages if page.kind == kind), key=lambda page: page.title.lower())
+            if not mine:
+                continue
+            items = []
+            for n, page in enumerate(mine):
+                angle = 2 * math.pi * n / max(len(mine), 1)
+                radius = 0.36 if len(mine) > 1 else 0
+                items.append(
+                    BoardItem(
+                        page_id=page.id,
+                        title=page.title,
+                        subtitle=(page.summary or title.rstrip("s"))[:60],
+                        x=round(0.5 + radius * math.cos(angle), 3),
+                        y=round(0.5 + radius * math.sin(angle), 3),
+                    )
+                )
+            boards.append(
+                Board(id=f"bd_{kind}", title=title, pebble=pebbles[kind], count=len(mine), items=items, links=[], notes=[])
+            )
+        return boards

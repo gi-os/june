@@ -85,6 +85,11 @@ async def send(body: ChatBody, state: State = Depends(get_state)) -> StreamingRe
             state.keep(reply)
             yield sse.event("done", dump(reply))
             return
+        if state.real:
+            # A real server never answers with sample replies.
+            missing = "June has no model set up yet." if where == "local" else "The cloud agent isn't set up yet."
+            yield sse.event("error", {"code": "unavailable", "message": missing})
+            return
         reply = state.draft_reply(where, body.text)
         # Nothing that sounds like a bot goes out unchecked. A canned reply has
         # nothing to rewrite it, so a hit is only counted and logged.

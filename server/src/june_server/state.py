@@ -60,6 +60,7 @@ from .brain import (
 )
 from .commands import Commands, list_files, read_file, write_file
 from .importer import Importer
+from .life import Life
 from .memory.pagefile import Source as PageSource
 from .skills import SkillError, SkillStore
 from .uploads import Uploads
@@ -72,9 +73,13 @@ class State:
     def __init__(self, settings: Settings, uploads: Uploads) -> None:
         self.settings = settings
         self.uploads = uploads
+        # A config file means a real home server: your data or nothing, never sample data.
+        self.real = settings.source is not None
         for ref in sample.IMAGES.values():
             uploads.add_sample(ref, partial(sample.paint, ref.id))
-        self.messages: list[Message] = sample.chat_history(settings)
+        self._chat_log = settings.server.data_dir / "chat.jsonl"
+        self._ratings_log = settings.server.data_dir / "ratings.jsonl"
+        self.messages: list[Message] = self._load_chat() if self.real else sample.chat_history(settings)
         self._wiki: WikiMemory | None = None
         self._mine: WikiMemory | None = None
         self._importer: Importer | None = None
@@ -83,13 +88,14 @@ class State:
         self._command_count = 0
         self._skill_changes: dict[str, tuple[str, bool, str]] = {}  # change id -> (skill, was new, commit)
         self._wiki_lock = threading.Lock()
-        self.boards: dict[str, Board] = {board.id: board for board in sample.boards()}
-        self.nights: list[Night] = sample.nights()
+        self.boards: dict[str, Board] = {} if self.real else {board.id: board for board in sample.boards()}
+        self.nights: list[Night] = [] if self.real else sample.nights()
         self.undone: set[str] = set()
         self._load_skill_changes()
-        self.ratings: dict[tuple[str, str], str] = {}
+        self.ratings: dict[tuple[str, str], str] = self._load_ratings() if self.real else {}
         self.tasks = TaskStore(settings.sample_delay)
-        self.tasks.seed(settings.gpu.main_model)
+        if not self.real:
+            self.tasks.seed(settings.gpu.main_model)
 
         # Contract v0.3: live cards, proposals, drafts, setup, privacy, meetings.
         # June's voice: SOUL.md for the models, and the check on what goes out.
@@ -98,16 +104,22 @@ class State:
         # it, chat answers with the canned sample replies.
         gpu = settings.gpu
         self.brain = LocalModel(gpu.base_url, gpu.main_model) if gpu.base_url else None
-        cards = sample.cards()
-        cards[1].view = sample_life.photos_view()
-        self.today = TodayCards([*cards, *sample_life.live_cards()], settings.sample_delay, review=self.voice.review)
+        if self.real:
+            sample_cards = []
+        else:
+            cards = sample.cards()
+            cards[1].view = sample_life.photos_view()
+            sample_cards = [*cards, *sample_life.live_cards()]
+        self.today = TodayCards(sample_cards, settings.sample_delay, review=self.voice.review)
         self.proposals = Proposals(settings.sample_delay, on_change=self.today.proposal_changed)
-        for proposal, outcome in sample_life.proposals():
-            self.proposals.add(proposal, outcome)
-        self.drafts = Drafts(sample_life.drafts(), self.proposals)
-        for draft in sample_life.drafts():
-            self.voice.review(draft.text, "draft")
-        self.drafts.link("drf_landlord_reply", "prop_landlord_email")
+        if not self.real:
+            for proposal, outcome in sample_life.proposals():
+                self.proposals.add(proposal, outcome)
+        self.drafts = Drafts([] if self.real else sample_life.drafts(), self.proposals)
+        if not self.real:
+            for draft in sample_life.drafts():
+                self.voice.review(draft.text, "draft")
+            self.drafts.link("drf_landlord_reply", "prop_landlord_email")
         self.onboarding = Onboarding(
             settings,
             uploads,
@@ -115,7 +127,9 @@ class State:
             pages_made=lambda: len(self.mine.store.pages()),
         )
         self.privacy = PrivacyStore(settings.consent_seconds)
-        self.meetings = Meetings(settings.sample_delay)
+        self.meetings = Meetings(settings.sample_delay, sample=not self.real)
+        # Today, the day pages and the map from your own data (real servers only).
+        self.life = Life(self)
         # What you taught June today: counted here, shown per night as `signals`.
         self.signals: Counter[str] = Counter()
         self._proposal_count = 0
@@ -144,7 +158,7 @@ class State:
 
     def rate(self, target_type: str, target_id: str, rating: str | None) -> None:
         if target_type == "card":
-            known = set(self.today.cards)
+            known = {card.id for card in self.life.today().cards} if self.real else set(self.today.cards)
         else:
             known = {message.id for message in self.messages}
         if target_id not in known:
@@ -154,6 +168,57 @@ class State:
         else:
             self.ratings[(target_type, target_id)] = rating
         self.signals["ratings"] += 1
+        if self.real:
+            # Kept for the phase 2 check: half the cards rated useful over a week.
+            entry = {"at": clock.now().isoformat(), "type": target_type, "id": target_id, "rating": rating}
+            if target_type == "card":
+                card = next((c for c in self.life.today().cards if c.id == target_id), None)
+                if card is not None:
+                    entry.update(kind=card.kind, tag=card.tag)
+            with self._ratings_log.open("a", encoding="utf-8") as log:
+                log.write(json.dumps(entry) + "\n")
+
+    def _load_ratings(self) -> dict[tuple[str, str], str]:
+        ratings: dict[tuple[str, str], str] = {}
+        try:
+            lines = self._ratings_log.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            return ratings
+        for line in lines:
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            key = (entry.get("type", ""), entry.get("id", ""))
+            if entry.get("rating") is None:
+                ratings.pop(key, None)
+            else:
+                ratings[key] = entry["rating"]
+        return ratings
+
+    # --- the chat, kept on disk on a real server ---
+
+    MOST_CHAT_KEPT = 2000
+
+    def _load_chat(self) -> list[Message]:
+        try:
+            lines = self._chat_log.read_text(encoding="utf-8").splitlines()[-self.MOST_CHAT_KEPT:]
+        except OSError:
+            return []
+        messages = []
+        for line in lines:
+            try:
+                messages.append(Message.model_validate_json(line))
+            except ValueError:
+                continue
+        return messages
+
+    def _log_message(self, message: Message) -> None:
+        if not self.real:
+            return
+        self._chat_log.parent.mkdir(parents=True, exist_ok=True)
+        with self._chat_log.open("a", encoding="utf-8") as log:
+            log.write(message.model_dump_json(by_alias=True, exclude_none=True) + "\n")
 
     # --- chat ---
 
@@ -186,6 +251,7 @@ class State:
             model="",
         )
         self.messages.append(message)
+        self._log_message(message)
         self.signals["chats"] += 1
         return message
 
@@ -475,6 +541,7 @@ class State:
 
     def keep(self, message: Message) -> None:
         self.messages.append(message)
+        self._log_message(message)
 
     # --- wiki ---
 
@@ -512,7 +579,7 @@ class State:
     @property
     def memory(self) -> WikiMemory:
         """The wiki June remembers with: yours once it has pages, the sample pages until then."""
-        return self.mine if self.mine.store.pages() else self.wiki
+        return self.mine if self.real or self.mine.store.pages() else self.wiki
 
     def page(self, page_id: str) -> Page:
         return self.memory.page(page_id)
@@ -527,8 +594,11 @@ class State:
 
     # --- map ---
 
+    def all_boards(self) -> list[Board]:
+        return self.life.boards() if self.real else list(self.boards.values())
+
     def board(self, board_id: str) -> Board:
-        board = self.boards.get(board_id)
+        board = next((b for b in self.all_boards() if b.id == board_id), None)
         if board is None:
             raise not_found("Board")
         return board

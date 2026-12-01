@@ -15,6 +15,8 @@ router = APIRouter(tags=["Today"])
 
 @router.get("/today", response_model=Today, **OUT)
 def today(state: State = Depends(get_state)) -> Today:
+    if state.real:
+        return state.life.today()
     moment = clock.now()
     return Today(
         date=moment.date(),
