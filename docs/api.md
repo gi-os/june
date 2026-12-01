@@ -272,12 +272,12 @@ CardView = { "type": "media", "title", "artist", "image": ImageRef?, "playing": 
 
 | Method | Path | Returns |
 |---|---|---|
-| GET | `/today/stream` | SSE: `card {Card}` (new or changed, matched by `id`) · `remove {"id"}` · `proposal {Proposal}` |
+| GET | `/today/stream` | SSE: `card {Card}` (new or changed, matched by `id`) · `remove {"id"}` · `proposal {Proposal}` · `ready {}` |
 | POST | `/cards/{card id}/actions/{action id}` | The updated `Card` |
 
 The app keeps Today open on the stream, so an order moves through its steps and music shows what's playing without a refresh.
 
-- On connect, the stream sends every current card, then changes, so a card that changed between `GET /today` and the stream is not lost. It never ends by itself. Keep-alive lines apply.
+- On connect, the stream sends every current card in Today's order, then `ready`, then changes, so a card that changed between `GET /today` and the stream is not lost. Cards before `ready` replace what the app shows; after it, a new card goes on top. It never ends by itself. Keep-alive lines apply.
 - `proposal` carries a proposal's status changes (`approved`, `done`, `failed`, `expired`). It is sent for every proposal, not only those on a card.
 - `position_s` is where the track was at `position_at` (a time). While `playing`, the app moves the bar on by the time since `position_at`; the server sends a new card when it pauses, skips or seeks.
 - `ticket.when` and `order.eta` are times. `ticket.location` is a place name (not local or cloud).
