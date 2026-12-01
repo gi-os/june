@@ -12,7 +12,7 @@ from test_skills import call
 
 @pytest.mark.parametrize(
     "command",
-    ["df -h", "uptime", "ls", "ls -la notes", "cat notes/today.md", "ps aux", "ping -c 3 example.com", "pmset -g", "echo hi"],
+    ["df -h", "uptime", "uptime && df -h", "ls", "ls -la notes", "cat notes/today.md", "ps aux", "ping -c 3 example.com", "pmset -g", "echo hi"],
 )
 def test_read_only_basics_run_at_once(tmp_path, command):
     assert Commands(tmp_path).is_safe(command)
@@ -27,6 +27,8 @@ def test_read_only_basics_run_at_once(tmp_path, command):
         "cat ~/.ssh/id_ed25519",
         "ls ../../",
         "echo hi; rm notes",  # chaining
+        "uptime && rm -rf notes",  # a chain with one unsafe part
+        "uptime &&",
         "echo $(whoami)",
         "cat notes > copy",
         "ping example.com",  # no count: could run forever
@@ -83,8 +85,15 @@ def test_a_denied_command_never_runs(model_chat, fake_model):
 
 
 def test_a_command_that_fails_says_so(model_chat, fake_model):
-    fake_model.replies += [call("run_command", command="ls no-such-folder && echo never", why="Look"), "asked"]
+    fake_model.replies += [call("run_command", command="mkdir no-such-folder/inside", why="Make a folder"), "asked"]
     proposal = dict(send(model_chat, text="look", agent="local"))["proposal"]
     model_chat.post(f"/v1/proposals/{proposal['id']}", json={"decision": "approve", "revision": 1})
     until(lambda: model_chat.get(f"/v1/proposals/{proposal['id']}").json()["status"] == "failed")
     assert model_chat.get(f"/v1/proposals/{proposal['id']}").json()["result"].startswith("Exit ")
+
+
+def test_a_safe_chain_runs_part_by_part(tmp_path):
+    commands = Commands(tmp_path)
+    assert commands.run("echo one && echo two", shell=False) == (0, "one\ntwo")
+    code, output = commands.run("echo one && ls missing-folder && echo never", shell=False)
+    assert code != 0 and output.startswith("one") and "never" not in output

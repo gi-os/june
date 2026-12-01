@@ -47,8 +47,20 @@ class Commands:
             return None
         return self.workspace / name
 
+    @staticmethod
+    def parts(command: str) -> list[str]:
+        """A chain of commands joined with && (``uptime && df -h``), one per part."""
+        return [part.strip() for part in command.split("&&")]
+
     def is_safe(self, command: str) -> bool:
-        """True for a read-only basic, or local git, that may run without asking."""
+        """True for a read-only basic, or local git, that may run without asking. A chain
+        with && is safe when every part is."""
+        parts = self.parts(command)
+        if len(parts) > 1:
+            return all(part and self._is_safe_one(part) for part in parts)
+        return self._is_safe_one(command)
+
+    def _is_safe_one(self, command: str) -> bool:
         if not command.strip() or any(mark in command for mark in _SHELL_MARKS):
             return False
         try:
@@ -84,6 +96,15 @@ class Commands:
         where = self.folder(folder)
         if where is None or not where.is_dir():
             return 2, f"no folder {folder} in the workspace"
+        if not shell and len(self.parts(command)) > 1:
+            # A safe chain runs part by part, without a shell, stopping at the first that fails.
+            outputs = []
+            for part in self.parts(command):
+                code, output = self.run(part, shell=False, folder=folder)
+                outputs.append(output)
+                if code != 0:
+                    return code, "\n".join(o for o in outputs if o)
+            return 0, "\n".join(o for o in outputs if o)
         argv = ["/bin/sh", "-c", command] if shell else shlex.split(command)
         env = {
             "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
