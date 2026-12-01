@@ -10,6 +10,8 @@ def send(client, **body):
     response = client.post("/v1/chat/messages", json=body)
     assert response.status_code == 200, response.text
     assert response.headers["content-type"].startswith("text/event-stream")
+    # Escaped, so a line separator inside a string can never split an event.
+    assert response.content.isascii()
     events = contract.parse_events(response.text)
     for name, data in events:
         assert name in contract.CHAT_EVENTS, f"unknown chat event {name!r}"
@@ -54,6 +56,11 @@ def test_a_reply_streams_and_ends_with_the_whole_message(client):
     assert [data for name, data in events if name == "memory"] == done["memory"]
     assert [data for name, data in events if name == "tool"] == done["tools"]
     assert [data for name, data in events if name == "skill"] == done["skills"]
+
+
+def test_text_outside_ascii_survives_the_escaping(client):
+    tools = [data["summary"] for name, data in send(client, text="Hello") if name == "tool"]
+    assert tools == ["Searched the wiki for \u201cMac mini\u201d"]
 
 
 def test_the_sample_replies_show_every_event(client):

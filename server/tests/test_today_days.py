@@ -18,6 +18,11 @@ def test_today(client):
     # The sample shows a card with a body and one without.
     assert any("body" in card for card in body["cards"])
     assert any("body" not in card for card in body["cards"])
+    # `open` goes to a tab or to a wiki page.
+    tabs = {"today", "days", "chat", "map", "learned"}
+    opens = [action["target"] for card in body["cards"] for action in card["actions"] if action["kind"] == "open"]
+    assert opens and all(target in tabs or target.startswith("pg_") for target in opens)
+    assert {target in tabs for target in opens} == {True, False}
 
 
 @pytest.mark.parametrize("rating", ["up", "down", None])

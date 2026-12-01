@@ -78,7 +78,9 @@ Choices made here, to settle in a later contract version:
 | `Message.model` on your own messages | An empty string. |
 | `weekday` | The English name: `Monday`. |
 | `history[].replaced_by` | The id of the fact that replaced the old text. |
-| `Action.target` | `open`: a page id. `draft`: a draft id. |
+| `Action.target` | `open`: a tab name (`today`, `days`, `chat`, `map`, `learned`) or a page id (`pg_…`). `draft`: a draft id. |
+| `today.summary` | A short phrase without a capital or a full stop; the app shows it after the date. |
+| Stream payloads | ASCII only: other characters are `\uXXXX` escapes, so no line separator can split an event. |
 | Boards inside boards | Not in the sample data: the contract does not say how one appears in `items`. |
 | `/map` | Each board comes with its items, same as `/map/boards/{id}`. |
 | `/call` auth | The same `Authorization` header, sent with the WebSocket handshake. |

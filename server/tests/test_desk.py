@@ -18,6 +18,7 @@ def live_events(response):
     assert response.headers["content-type"].startswith("text/event-stream")
     lines = []
     for line in response.iter_lines():
+        assert line.isascii()
         if line:
             lines.append(line)
             continue

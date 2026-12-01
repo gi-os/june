@@ -121,7 +121,7 @@ def cards() -> list[Card]:
             pebble="sage",
             title="The GPU box finished downloading the big model",
             body="63 GB, done at 02:14. It answered a test question in four seconds.",
-            actions=[Action(id="act_open_gpu_box", label="Show me", kind="open", target="pg_gpu_box")],
+            actions=[Action(id="act_open_map", label="Show me", kind="open", target="map")],
             sources=[_src("file", "model_download_log", "Model download log", clock.at(day, "02:14"))],
             created_at=clock.at(day, "06:30"),
         ),
@@ -147,7 +147,7 @@ def cards() -> list[Card]:
             tag="Overnight",
             pebble="lilac",
             title="I merged two pages about the Mac mini while you slept",
-            actions=[Action(id="act_open_mac_mini", label="See the page", kind="open", target="pg_mac_mini")],
+            actions=[Action(id="act_open_learned", label="See what changed", kind="open", target="learned")],
             sources=[],
             created_at=clock.at(day, "04:05"),
         ),
@@ -159,7 +159,8 @@ def today() -> Today:
     return Today(
         date=moment.date(),
         greeting=greeting(moment),
-        summary="A quiet night. The GPU box is ready, one promise is waiting, and I tidied the wiki.",
+        # A short phrase: the app shows it after the date ("Monday, Nov 30 · ...").
+        summary="a quiet night, three things for you",
         cards=cards(),
     )
 
