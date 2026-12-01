@@ -17,6 +17,7 @@ Watercolor, clay, clean. Each screen sits on a Monet painting; paper cards float
 | line | `#E8DFD3` | Card borders |
 | ink | `#2A2420` | Text |
 | ink-2 | `#645A51` | Secondary text |
+| ink-3 | `#4F463F` | Small secondary text, so it keeps 4.5:1 on paper and cards |
 | clay | `#B8613F` | Accent, send button, "Awake" pebble |
 | clay-text | `#9A4B2E` | Clay text on light |
 | ochre | `#E2B56B` | "Thinking" pebble |
