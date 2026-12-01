@@ -30,6 +30,9 @@ class ServerSettings:
     # `tailscale serve`. Set it and the server prints a pairing link to open
     # on the phone (contract 0.3.2).
     public_url: str = ""
+    # The interactive API docs at /docs and the schema at /openapi.json. Turn them
+    # off when the server can be reached from the internet (a tunnel, say).
+    docs: bool = True
 
 
 @dataclass(frozen=True)

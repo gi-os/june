@@ -23,11 +23,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         yield
         await app.state.june.stop()
 
+    docs = settings.server.docs
     app = FastAPI(
         title="June",
         summary=f"June's home server. Implements API contract v{CONTRACT_VERSION} with sample data.",
         version=__version__,
         lifespan=lifespan,
+        docs_url="/docs" if docs else None,
+        redoc_url="/redoc" if docs else None,
+        openapi_url="/openapi.json" if docs else None,
     )
     app.state.settings = settings
     app.state.devices = Devices(settings.server.data_dir, settings.pair_code)

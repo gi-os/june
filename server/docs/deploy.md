@@ -108,6 +108,8 @@ Without `public_url` the server prints a `june://pair` link when it listens on a
 
 If the phone can't open the https address (Safari says it can't find the server even with Tailscale on), its DNS isn't using Tailscale's: check **Use Tailscale DNS settings** in the Tailscale app and any DNS profile on the phone. Until that's fixed, June can listen on the home server's Tailscale address instead: set `host` to that address (`tailscale ip -4`) and leave out `public_url`. The server then prints a `june://pair` link with `http://<address>:8787`, which the app accepts because it's a Tailscale address. Only tailnet devices can reach it.
 
+To reach June without Tailscale, put it behind a tunnel to your own domain (Cloudflare Tunnel, for one): point a hostname at `http://localhost:8787`, keep `host = "127.0.0.1"`, set `public_url` to the tunnel's https address, and set `docs = false` under `[server]` so the API docs aren't public. Device tokens and the pairing-code limit are then June's front door.
+
 `tailscale serve` here serves June at the root of the address. Serving it under a path (`--set-path`) is not tested yet: Tailscale's documentation doesn't say whether the path reaches June. `tailscale serve reset` turns it all off.
 
 ## Good to know
