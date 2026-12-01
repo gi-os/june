@@ -91,9 +91,38 @@ TOOLS = [
                 "properties": {
                     "command": {"type": "string"},
                     "why": {"type": "string", "description": "One line for the approval card: what it does and why"},
+                    "folder": {"type": "string", "description": "A folder inside the workspace to run it in, like june"},
                 },
                 "required": ["command", "why"],
             },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "read_file",
+            "description": "Read a text file in your workspace, by its path inside it (like june/server/README.md).",
+            "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "write_file",
+            "description": "Write a whole text file in your workspace, by its path inside it. Replaces what was there.",
+            "parameters": {
+                "type": "object",
+                "properties": {"path": {"type": "string"}, "content": {"type": "string"}},
+                "required": ["path", "content"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_files",
+            "description": "List a folder in your workspace (empty path for the workspace itself).",
+            "parameters": {"type": "object", "properties": {"path": {"type": "string"}}},
         },
     },
     {

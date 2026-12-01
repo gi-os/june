@@ -24,7 +24,7 @@ WEEKLY = dict(
 
 
 def test_a_skill_is_a_skill_md_with_its_history(tmp_path):
-    store = SkillStore(tmp_path / "skills")
+    store = SkillStore(tmp_path / "skills", bundled=None)
     skill, new, first = store.save(**WEEKLY)
     assert new and skill.name == "weekly-review"
     text = (tmp_path / "skills" / "weekly-review" / "SKILL.md").read_text()
@@ -117,7 +117,7 @@ def test_a_skill_with_a_secret_is_turned_down(model_chat, fake_model):
     fake_model.replies += [call("save_skill", **{**WEEKLY, "instructions": "password: hunter22"}), "couldn't save that one"]
     events = send(model_chat, text="learn my router login", agent="local")
     assert "skill" not in [name for name, _ in events]
-    assert model_chat.app.state.june.skills.all() == []
+    assert model_chat.app.state.june.skills.get("weekly-review") is None
     assert fake_model.calls[-1]["messages"][-1]["content"].startswith("Not saved:")
 
 
