@@ -1,0 +1,61 @@
+"""Setup: sources, items from the phone, first-run questions, profile review."""
+
+from fastapi import APIRouter, Depends, Response
+
+from ..deps import OUT, get_state
+from ..models import (
+    AnswerBody,
+    ConnectResult,
+    IngestBody,
+    IngestResult,
+    ProfileDecision,
+    ProfileItem,
+    Question,
+    Setup,
+)
+from ..state import State
+
+router = APIRouter(tags=["Setup"])
+
+
+@router.get("/setup", response_model=Setup, **OUT)
+def setup(state: State = Depends(get_state)) -> Setup:
+    return state.onboarding.setup()
+
+
+@router.post("/sources/{source_id}/connect", response_model=ConnectResult, **OUT)
+def connect(source_id: str, state: State = Depends(get_state)) -> ConnectResult:
+    return state.onboarding.connect(source_id)
+
+
+@router.delete("/sources/{source_id}", status_code=204, response_class=Response)
+def disconnect(source_id: str, forget: bool = False, state: State = Depends(get_state)) -> None:
+    state.onboarding.disconnect(source_id, forget)
+
+
+@router.post("/ingest", response_model=IngestResult, **OUT)
+def ingest(body: IngestBody, state: State = Depends(get_state)) -> IngestResult:
+    return IngestResult(accepted=state.onboarding.ingest(body))
+
+
+@router.get("/setup/questions", response_model=list[Question], **OUT)
+def questions(state: State = Depends(get_state)) -> list[Question]:
+    return state.onboarding.open_questions()
+
+
+@router.post("/setup/questions/{question_id}", status_code=204, response_class=Response)
+def answer(question_id: str, body: AnswerBody, state: State = Depends(get_state)) -> None:
+    state.onboarding.answer(question_id, body.answer)
+    state.signals["edits"] += 1
+
+
+@router.get("/setup/profile", response_model=list[ProfileItem], **OUT)
+def profile(state: State = Depends(get_state)) -> list[ProfileItem]:
+    return state.onboarding.profile()
+
+
+@router.post("/setup/profile/{item_id}", response_model=ProfileItem, **OUT)
+def review(item_id: str, body: ProfileDecision, state: State = Depends(get_state)) -> ProfileItem:
+    reviewed = state.onboarding.review(item_id, body.decision, body.text)
+    state.signals["edits"] += 1
+    return reviewed

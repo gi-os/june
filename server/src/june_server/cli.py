@@ -23,9 +23,9 @@ PAIR_CODE_ENV = "JUNE_PAIR_CODE"
 class Server(uvicorn.Server):
     """uvicorn, plus one thing: when asked to stop, tell the app first.
 
-    A task event stream stays open for as long as the task runs. Without this
-    uvicorn waits for such streams, gives up, and cancels them with a
-    traceback each.
+    A task event stream stays open for as long as the task runs, and the
+    Today stream for as long as the app is open. Without this uvicorn waits
+    for such streams, gives up, and cancels them with a traceback each.
     """
 
     def __init__(self, config: uvicorn.Config, on_exit) -> None:
@@ -74,11 +74,8 @@ def main(argv: list[str] | None = None) -> None:
             print("         server gets five guesses at it before pairing turns off.")
     print(flush=True, end="")
 
-    def close_streams() -> None:
-        app.state.june.tasks.closing = True
-
     config = uvicorn.Config(app, host=host, port=port, timeout_graceful_shutdown=5)
-    Server(config, on_exit=close_streams).run()
+    Server(config, on_exit=app.state.june.close_streams).run()
 
 
 if __name__ == "__main__":

@@ -18,9 +18,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        app.state.june.tasks.start()
+        app.state.june.start()
         yield
-        await app.state.june.tasks.stop()
+        await app.state.june.stop()
 
     app = FastAPI(
         title="June",

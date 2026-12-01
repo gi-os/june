@@ -1,0 +1,162 @@
+"""Privacy settings, and where a chat message is answered: at home or in the cloud."""
+
+import dataclasses
+
+from fastapi.testclient import TestClient
+
+import contract
+from conftest import PAIR_CODE
+from helpers import empty, fails, live, ok
+from june_server.app import create_app
+
+WEB = "Search the web for a good bread recipe"
+
+
+def chat(client, answer=None, **body):
+    """Send a message and read the whole stream. `answer` is the reply to a consent question."""
+    events = []
+    with client.stream("POST", "/v1/chat/messages", json=body) as response:
+        for name, data in live(response, contract.CHAT_EVENTS):
+            events.append((name, data))
+            if name == "consent" and answer is not None:
+                empty(client.post(f"/v1/consents/{data['id']}", json=answer))
+    assert events[-1][0] == "done"
+    return events
+
+
+def names(events):
+    return [name for name, _ in events]
+
+
+def test_privacy_starts_careful(client):
+    privacy = ok(client.get("/v1/settings/privacy"), contract.PRIVACY)
+    assert privacy == {"cloud": "ask", "never_send": ["messages", "health", "money", "location"]}
+
+
+def test_changing_privacy(client):
+    changed = ok(client.patch("/v1/settings/privacy", json={"cloud": "allowed"}), contract.PRIVACY)
+    assert changed["cloud"] == "allowed" and len(changed["never_send"]) == 4
+    changed = ok(client.patch("/v1/settings/privacy", json={"never_send": ["money", "mail"]}), contract.PRIVACY)
+    assert (changed["cloud"], sorted(changed["never_send"])) == ("allowed", ["mail", "money"])
+    assert client.get("/v1/settings/privacy").json() == changed
+
+    fails(client.patch("/v1/settings/privacy", json={"never_send": ["shoes"]}), 422, "invalid_request")
+    fails(client.patch("/v1/settings/privacy", json={"cloud": "sometimes"}), 422, "invalid_request")
+    assert client.get("/v1/settings/privacy").json() == changed
+
+
+def test_no_agent_means_the_local_model(client, settings):
+    # An app that predates `auto` leaves `agent` out. It must never be asked
+    # about the cloud, or find its messages going there.
+    events = chat(client, text=WEB)
+    assert "consent" not in names(events)
+    assert (events[-1][1]["where"], events[-1][1]["model"]) == ("local", settings.gpu.main_model)
+
+
+def test_auto_stays_home_when_home_is_enough(client):
+    events = chat(client, text="What did I promise Sam?", agent="auto")
+    assert "consent" not in names(events) and events[-1][1]["where"] == "local"
+    assert "sources" not in events[-1][1]
+
+
+def test_auto_asks_before_using_the_cloud(client, settings):
+    events = chat(client, answer={"allow": True, "remember": False}, text=WEB, agent="auto")
+    assert names(events)[0] == "consent"
+    asked = events[0][1]
+    assert (asked["agent"], asked["shares"]) == ("claude", ["Your message"])
+    done = events[-1][1]
+    assert (done["where"], done["model"]) == ("cloud", settings.claude.default_model)
+    # A cloud answer says what it read on the web.
+    assert [(source["kind"], source["url"].startswith("https://")) for source in done["sources"]] == [("web", True)]
+    # Saying yes once is not a standing yes.
+    assert names(chat(client, answer={"allow": False}, text=WEB, agent="auto"))[0] == "consent"
+
+
+def test_saying_no_keeps_it_local(client):
+    events = chat(client, answer={"allow": False}, text=WEB, agent="auto")
+    assert names(events)[0] == "consent"
+    assert events[-1][1]["where"] == "local" and "sources" not in events[-1][1]
+
+
+def test_no_answer_in_time_means_no(settings):
+    impatient = dataclasses.replace(settings, consent_seconds=1)
+    with TestClient(create_app(impatient)) as client:
+        token = client.post("/v1/pair", json={"code": PAIR_CODE, "device_name": "iPhone"}).json()["token"]
+        client.headers["Authorization"] = f"Bearer {token}"
+        events = chat(client, text=WEB, agent="auto")
+        assert names(events)[0] == "consent" and events[-1][1]["where"] == "local"
+        # The question is closed: a late answer finds nothing to answer.
+        fails(client.post(f"/v1/consents/{events[0][1]['id']}", json={"allow": True}), 404, "not_found")
+
+
+def test_remember_stops_the_asking(client):
+    chat(client, answer={"allow": True, "remember": True}, text=WEB, agent="auto")
+    events = chat(client, text=WEB, agent="auto")
+    assert "consent" not in names(events) and events[-1][1]["where"] == "cloud"
+    # Until the rule changes.
+    client.patch("/v1/settings/privacy", json={"cloud": "never"})
+    assert chat(client, text=WEB, agent="auto")[-1][1]["where"] == "local"
+
+
+def test_allowed_and_never(client):
+    client.patch("/v1/settings/privacy", json={"cloud": "allowed"})
+    events = chat(client, text=WEB, agent="auto")
+    assert "consent" not in names(events) and events[-1][1]["where"] == "cloud"
+
+    client.patch("/v1/settings/privacy", json={"cloud": "never"})
+    events = chat(client, text=WEB, agent="auto")
+    assert "consent" not in names(events) and events[-1][1]["where"] == "local"
+    # Picking the cloud agent yourself does not get around "never".
+    before = client.get("/v1/chat/messages").json()
+    fails(client.post("/v1/chat/messages", json={"text": WEB, "agent": "claude"}), 409, "conflict")
+    assert client.get("/v1/chat/messages").json() == before
+
+
+def test_what_you_marked_never_send_stays_home(client):
+    client.patch("/v1/settings/privacy", json={"cloud": "allowed"})
+    events = chat(client, text="Search the web for why my bank balance dropped", agent="auto")
+    assert events[-1][1]["where"] == "local"
+
+
+def test_photos_are_listed_in_what_would_be_shared(client):
+    import io
+
+    from PIL import Image
+
+    data = io.BytesIO()
+    Image.new("RGB", (40, 30), "#A9BCA0").save(data, "JPEG")
+    ref = client.post("/v1/uploads", content=data.getvalue(), headers={"Content-Type": "image/jpeg"}).json()
+    events = chat(client, answer={"allow": False}, text=WEB, agent="auto", images=[ref["id"]])
+    assert events[0][1]["shares"] == ["Your message", "1 photo"]
+
+
+def test_picking_the_cloud_agent_yourself_needs_no_question(client, settings):
+    events = chat(client, text="Hello", agent="claude")
+    assert "consent" not in names(events)
+    assert (events[-1][1]["where"], events[-1][1]["model"]) == ("cloud", settings.claude.default_model)
+
+
+def test_consents_that_do_not_exist(client):
+    fails(client.post("/v1/consents/cns_nope", json={"allow": True}), 404, "not_found")
+    fails(client.post("/v1/consents/cns_nope", json={}), 422, "invalid_request")
+
+
+def test_june_can_propose_something_in_chat(client):
+    events = chat(client, text="Please order my usual latte")
+    proposals = [data for name, data in events if name == "proposal"]
+    assert len(proposals) == 1 and proposals[0]["status"] == "waiting" and "cost" in proposals[0]
+    assert events[-1][1]["proposals"] == proposals
+    # It is a real proposal: it can be found and answered like any other.
+    assert ok(client.get(f"/v1/proposals/{proposals[0]['id']}"), contract.PROPOSAL) == proposals[0]
+    assert client.post(f"/v1/proposals/{proposals[0]['id']}", json={"decision": "deny"}).json()["status"] == "denied"
+
+    booking = chat(client, text="Can you book a table for tonight?")[-1][1]["proposals"]
+    assert booking[0]["kind"] == "booking" and booking[0]["id"] != proposals[0]["id"]
+    assert "proposals" not in chat(client, text="Thanks")[-1][1]
+
+
+def test_history_says_where_each_answer_ran(client):
+    chat(client, text="Hello", agent="claude")
+    history = ok(client.get("/v1/chat/messages"), [contract.MESSAGE])
+    assert {message.get("where") for message in history if message["role"] == "june"} == {None, "local", "cloud"}
+    assert all("where" not in message for message in history if message["role"] == "you")

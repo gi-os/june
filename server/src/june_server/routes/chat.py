@@ -14,6 +14,8 @@ from ..state import State
 
 router = APIRouter(tags=["Chat"])
 
+KEEP_ALIVE_SECONDS = 15
+
 
 @router.get("/chat/messages", response_model=list[Message], **OUT)
 def messages(
@@ -26,11 +28,42 @@ def messages(
 
 @router.post("/chat/messages", response_class=StreamingResponse, responses=SSE)
 async def send(body: ChatBody, state: State = Depends(get_state)) -> StreamingResponse:
-    state.add_your_message(body.text, state.uploads.refs(body.images, "images"))
-    reply = state.draft_reply(body.agent)
+    images = state.uploads.refs(body.images, "images")
+    # Leaving `agent` out means the local model, as it did before `auto`
+    # existed: an older app must never find its messages going to the cloud.
+    route = state.privacy.route(body.agent or "local", body.text, len(images or []))
+    state.add_your_message(body.text, images)
     pause = state.settings.sample_delay
 
+    async def may_use_cloud() -> AsyncIterator[str | bool]:
+        """Ask, then wait for the answer. Yields stream lines, then yes or no."""
+        consent_id, answer = state.privacy.ask()
+        asked = {"id": consent_id, "agent": "claude", "reason": route.reason, "shares": route.shares}
+        yield sse.event("consent", asked)
+        waited = 0
+        try:
+            while waited < state.privacy.consent_seconds and not state.today.closing:
+                try:
+                    yield bool(await asyncio.wait_for(asyncio.shield(answer), 1.0))
+                    return
+                except TimeoutError:
+                    waited += 1
+                    if waited % KEEP_ALIVE_SECONDS == 0:
+                        yield sse.KEEP_ALIVE
+        finally:
+            state.privacy.forget(consent_id)
+        yield False  # no answer in time means no
+
     async def stream() -> AsyncIterator[str]:
+        where = route.where
+        if where == "ask":
+            where = "local"
+            async for item in may_use_cloud():
+                if isinstance(item, bool):
+                    where = "cloud" if item else "local"
+                else:
+                    yield item
+        reply = state.draft_reply(where, body.text)
         for tool in reply.tools:
             yield sse.event("tool", dump(tool))
             await asyncio.sleep(pause)
@@ -43,6 +76,8 @@ async def send(body: ChatBody, state: State = Depends(get_state)) -> StreamingRe
             await asyncio.sleep(pause / 5)
         for skill in reply.skills:
             yield sse.event("skill", dump(skill))
+        for proposal in reply.proposals or []:
+            yield sse.event("proposal", dump(proposal))
         state.keep(reply)
         yield sse.event("done", dump(reply))
 

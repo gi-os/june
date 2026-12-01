@@ -1,0 +1,152 @@
+"""Today's cards, kept live.
+
+A card can change after it is sent: an order moves through its steps, music
+changes track, a choice you make rewrites the card. Whoever has
+``GET /today/stream`` open hears about every change.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncIterator
+
+from . import sample_life
+from .errors import ApiError, not_found
+from .models import Action, Card, Proposal, dump
+
+KEEP_ALIVE_SECONDS = 15.0
+POLL_SECONDS = 1.0  # how often a quiet stream checks whether the server is stopping
+
+Event = tuple[str, dict]
+
+
+class TodayCards:
+    def __init__(self, cards: list[Card], delay: float) -> None:
+        self.cards: dict[str, Card] = {card.id: card for card in cards}
+        self.closing = False  # set when the server is asked to stop
+        self._watchers: set[asyncio.Queue] = set()
+        self._delay = delay
+        self._jobs: set[asyncio.Task] = set()
+        self._track = 0
+        self._place = 0
+
+    # --- reading and changing ---
+
+    def get(self, card_id: str) -> Card:
+        card = self.cards.get(card_id)
+        if card is None:
+            raise not_found("Card")
+        return card
+
+    def put(self, card: Card) -> Card:
+        """Add a card or replace the one with the same id, and tell everyone."""
+        self.cards[card.id] = card
+        self._tell(("card", dump(card)))
+        return card
+
+    def remove(self, card_id: str) -> None:
+        if self.cards.pop(card_id, None) is not None:
+            self._tell(("remove", {"id": card_id}))
+
+    def _tell(self, event: Event) -> None:
+        for watcher in self._watchers:
+            watcher.put_nowait(event)
+
+    async def follow(self) -> AsyncIterator[Event | None]:
+        """Every card as it is now, then each change. Yields None as a keep-alive.
+
+        The stream has no end of its own; it stops when the reader leaves or
+        the server shuts down.
+        """
+        mine: asyncio.Queue = asyncio.Queue()
+        # Listen before sending the current cards, so no change slips between.
+        self._watchers.add(mine)
+        try:
+            for card in list(self.cards.values()):
+                yield "card", dump(card)
+            quiet = 0.0
+            while not self.closing:
+                try:
+                    event = await asyncio.wait_for(mine.get(), POLL_SECONDS)
+                except TimeoutError:
+                    quiet += POLL_SECONDS
+                    if quiet >= KEEP_ALIVE_SECONDS:
+                        quiet = 0.0
+                        yield None
+                    continue
+                quiet = 0.0
+                yield event
+        finally:
+            self._watchers.discard(mine)
+
+    async def stop(self) -> None:
+        self.closing = True
+        for job in self._jobs:
+            job.cancel()
+        await asyncio.gather(*self._jobs, return_exceptions=True)
+        self._jobs.clear()
+
+    # --- `server` actions: the sample buttons ---
+
+    def press(self, card_id: str, action_id: str) -> Card:
+        """Do a `server` action and return the card as it is afterwards."""
+        card = self.get(card_id)
+        action = next((action for action in card.actions if action.id == action_id), None)
+        if action is None:
+            raise not_found("Action")
+        if action.kind != "server":
+            raise ApiError(422, "invalid_request", f"A `{action.kind}` action is not done by the server")
+        changed = card.model_copy(deep=True)
+        if action_id == "act_play_pause":
+            changed.view.playing = not changed.view.playing
+            changed.actions[0].label = "Pause" if changed.view.playing else "Play"
+        elif action_id == "act_next":
+            self._track += 1
+            changed.view = sample_life.media_view(self._track, playing=True)
+            changed.actions[0].label = "Pause"
+        elif action_id == "act_something_else":
+            self._place += 1
+            changed.view = sample_life.place_view(self._place)
+        elif action_id == "act_sounds_good":
+            # A choice can lead to something that needs your yes: booking the table.
+            changed.body = f"I can book a table for two at {changed.view.name}, tonight at 19:30."
+            changed.actions = [Action(id="act_approve_table", label="Book it", kind="approve", target="prop_table")]
+            changed.proposal_id = "prop_table"
+        return self.put(changed)
+
+    # --- what a decided proposal does to its card ---
+
+    def proposal_changed(self, proposal: Proposal) -> None:
+        card = next((card for card in self.cards.values() if card.proposal_id == proposal.id), None)
+        if card is None:
+            return
+        if proposal.status in ("denied", "expired", "failed"):
+            self.remove(card.id)
+            return
+        if proposal.status != "done":
+            return
+        changed = card.model_copy(deep=True)
+        changed.actions = []
+        changed.body = proposal.result
+        if proposal.id == "prop_latte":
+            changed.title = "Your latte is ordered"
+            changed.view = sample_life.order_view(0)
+            self.put(changed)
+            job = asyncio.create_task(self._order_moves_on(changed.id))
+            self._jobs.add(job)
+            job.add_done_callback(self._jobs.discard)
+        else:
+            changed.title = "Done: " + proposal.title[0].lower() + proposal.title[1:]
+            self.put(changed)
+
+    async def _order_moves_on(self, card_id: str) -> None:
+        for step in range(1, len(sample_life.ORDER_STEPS)):
+            await asyncio.sleep(self._delay * 6)
+            card = self.cards.get(card_id)
+            if card is None:
+                return
+            changed = card.model_copy(deep=True)
+            changed.view = sample_life.order_view(step)
+            if step == len(sample_life.ORDER_STEPS) - 1:
+                changed.title = "Your latte is ready"
+            self.put(changed)

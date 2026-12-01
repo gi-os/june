@@ -67,6 +67,7 @@ class Settings:
     # Not from the file: set by the command line, the environment or tests.
     pair_code: str | None = None  # fixed pairing code; None means a random one
     sample_delay: float = 0.35  # seconds between sample stream events
+    consent_seconds: float = 120.0  # how long a "may I use the cloud?" waits for you
     source: Path | None = None  # the config file that was loaded, if any
 
 

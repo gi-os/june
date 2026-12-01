@@ -1,4 +1,4 @@
-"""docs/api.md v0.2, written out a second time for the tests.
+"""docs/api.md v0.3, written out a second time for the tests.
 
 This is on purpose not built from the server's models: the tests compare what
 the server sends with what the contract says, so a mistake in the models
@@ -12,7 +12,7 @@ import json
 import re
 from pathlib import Path
 
-VERSION = "0.2"
+VERSION = "0.3"
 
 API_DOC = Path(__file__).resolve().parents[2] / "docs" / "api.md"
 
@@ -109,8 +109,38 @@ def action(value, path):
         assert _SCREEN.match(target) or target.startswith("https://"), (
             f"{where}: `link` needs a june:// screen or an https:// address, got {target!r}"
         )
+    elif kind == "approve":
+        assert target.startswith("prop_"), f"{where}: `approve` needs a proposal id, got {target!r}"
+    elif kind == "server":
+        assert target == "", f"{where}: `server` has an empty target, got {target!r}"
     else:  # draft: a draft id; run: a task id
         assert target, f"{where}: `{kind}` needs an id"
+
+
+_DECIMAL = re.compile(r"^-?\d+\.\d{2}$")
+_CURRENCY = re.compile(r"^[A-Z]{3}$")
+
+
+def decimal(value, path):
+    assert isinstance(value, str) and _DECIMAL.match(value), f"{path}: expected a decimal string like 6.75, got {value!r}"
+
+
+def currency(value, path):
+    assert isinstance(value, str) and _CURRENCY.match(value), f"{path}: expected a currency like USD, got {value!r}"
+
+
+def https(value, path):
+    assert isinstance(value, str) and value.startswith("https://"), f"{path}: expected an https address, got {value!r}"
+
+
+def number(value, path):
+    assert isinstance(value, (int, float)) and not isinstance(value, bool), f"{path}: expected a number, got {value!r}"
+
+
+def card_view(value, path):
+    """A CardView: the shape depends on its `type`."""
+    assert isinstance(value, dict) and value.get("type") in _VIEWS, f"{path}: unknown view {value!r}"
+    check(value, _VIEWS[value["type"]], path)
 
 
 # --- the checker ------------------------------------------------------------
@@ -145,20 +175,84 @@ def check(value, spec, path: str = "$") -> None:
 PEBBLE = OneOf("clay", "ochre", "sage", "mist", "lilac")
 
 SOURCE_REF = {
-    "kind": OneOf("mail", "chat", "calendar", "note", "photo", "message", "file", "task"),
+    "kind": OneOf("mail", "chat", "calendar", "note", "photo", "message", "file", "task", "web", "meeting"),
     "id": prefixed("src_"),
     "title": text,
     "at": iso_time,
+    "url": Opt(https),
 }
 IMAGE_REF = {"id": prefixed("img_"), "width": size, "height": size, "alt": Opt(text)}
 MEMORY_REF = {"page_id": prefixed("pg_"), "title": text, "date": date}
 _ACTION = {
     "id": prefixed("act_"),
     "label": text,
-    "kind": OneOf("open", "draft", "run", "link"),
+    "kind": OneOf("open", "draft", "run", "link", "approve", "server"),
     "target": text,
 }
 ACTION = action
+
+MONEY = {"amount": decimal, "currency": currency}
+TRANSACTION = {
+    "id": ident,
+    "name": text,
+    "amount": MONEY,
+    "date": date,
+    "account_id": ident,
+    "category": Opt(text),
+}
+BALANCE_POINT = {"date": date, "balance": decimal}
+
+PROPOSAL = {
+    "id": prefixed("prop_"),
+    "kind": OneOf("order", "booking", "purchase", "email", "message", "calendar", "reminder", "payment", "other"),
+    "title": text,
+    "summary": text,
+    "details": [{"label": text, "value": text}],
+    "cost": Opt(MONEY),
+    "pays_from": Opt(text),
+    "can_undo": boolean,
+    "expires_at": Opt(iso_time),
+    "image": Opt(IMAGE_REF),
+    "status": OneOf("waiting", "approved", "denied", "done", "failed", "expired"),
+    "result": Opt(text),
+}
+
+_VIEWS = {
+    "media": {
+        "type": text,
+        "title": text,
+        "artist": text,
+        "image": Opt(IMAGE_REF),
+        "playing": boolean,
+        "position_s": integer,
+        "length_s": integer,
+    },
+    "ticket": {
+        "type": text,
+        "event": text,
+        "when": iso_time,
+        "where": text,
+        "seat": Opt(text),
+        "code": text,
+        "code_kind": OneOf("qr", "barcode"),
+    },
+    "order": {"type": text, "merchant": text, "items": [text], "steps": [text], "step": integer, "eta": Opt(iso_time)},
+    "money": {"type": text, "account": text, "balance": MONEY, "series": [BALANCE_POINT], "recent": [TRANSACTION]},
+    "docs": {
+        "type": text,
+        "files": [{"title": text, "kind": OneOf("doc", "sheet", "slides", "pdf", "image", "other"), "source": SOURCE_REF}],
+    },
+    "place": {
+        "type": text,
+        "name": text,
+        "address": text,
+        "rating": Opt(number),
+        "price": Opt(text),
+        "image": Opt(IMAGE_REF),
+        "url": Opt(https),
+    },
+    "photos": {"type": text, "images": [IMAGE_REF]},
+}
 
 ERROR = {"error": {"code": code, "message": text}}
 
@@ -182,10 +276,13 @@ CARD = {
     "body": Opt(text),
     "actions": [ACTION],
     "image": Opt(IMAGE_REF),
+    "view": Opt(card_view),
+    "proposal_id": Opt(prefixed("prop_")),
     "sources": [SOURCE_REF],
     "created_at": iso_time,
 }
 TODAY = {"date": date, "greeting": text, "summary": text, "cards": [CARD]}
+TODAY_EVENTS = {"card": CARD, "remove": {"id": ident}}
 
 # --- days -------------------------------------------------------------------
 
@@ -208,6 +305,9 @@ MESSAGE = {
     "role": OneOf("you", "june"),
     "text": text,
     "created_at": iso_time,
+    "where": Opt(OneOf("local", "cloud")),
+    "sources": Opt([SOURCE_REF]),
+    "proposals": Opt([PROPOSAL]),
     "images": Opt([IMAGE_REF]),
     "memory": [MEMORY_REF],
     "tools": [{"summary": text}],
@@ -219,6 +319,8 @@ CHAT_EVENTS = {
     "memory": MEMORY_REF,
     "tool": {"summary": text},
     "skill": {"name": text, "event": OneOf("new", "used")},
+    "proposal": PROPOSAL,
+    "consent": {"id": ident, "agent": ident, "reason": text, "shares": [text]},
     "done": MESSAGE,
     "error": {"code": code, "message": text},
 }
@@ -281,6 +383,7 @@ NIGHT = {
     "date": date,
     "pebble": PEBBLE,
     "note": text,
+    "signals": Opt({"edits": integer, "ratings": integer, "chats": integer, "approvals": integer}),
     "changes": [
         {
             "id": ident,
@@ -304,6 +407,64 @@ TASK_EVENTS = {
     "change": {"label": text, "before": text, "after": text},
     "status": {"status": TASK_STATUS},
 }
+
+# --- setup ------------------------------------------------------------------
+
+SOURCE = {
+    "id": ident,
+    "name": text,
+    "where": OneOf("server", "phone", "mac"),
+    "status": OneOf("off", "connecting", "on", "error"),
+    "detail": Opt(text),
+    "items": Opt(integer),
+}
+SETUP = {
+    "stage": OneOf("connect", "reading", "review", "done"),
+    "sources": [SOURCE],
+    "phases": [{"id": OneOf("recent", "history", "ongoing"), "label": text, "status": OneOf("waiting", "running", "done")}],
+    "progress": {"items_read": integer, "items_total": Opt(integer), "pages_made": integer, "eta_minutes": Opt(integer)},
+}
+CONNECT = {"next": OneOf("done", "open_url", "on_phone", "on_mac"), "url": Opt(https)}
+INGEST = {"accepted": integer}
+QUESTION = {"id": ident, "text": text, "choices": Opt([text])}
+PROFILE_ITEM = {
+    "id": ident,
+    "text": text,
+    "kind": OneOf("person", "place", "routine", "preference", "project", "other"),
+    "source": Opt(SOURCE_REF),
+    "status": OneOf("new", "confirmed", "fixed", "hidden"),
+}
+
+# --- drafts, privacy, meetings, money -----------------------------------------
+
+DRAFT = {
+    "id": ident,
+    "kind": OneOf("email", "message", "post", "note"),
+    "to": Opt([text]),
+    "subject": Opt(text),
+    "text": text,
+    "updated_at": iso_time,
+}
+PRIVACY = {"cloud": OneOf("never", "ask", "allowed"), "never_send": [text]}
+MEETING = {
+    "id": ident,
+    "title": text,
+    "starts_at": iso_time,
+    "ends_at": iso_time,
+    "where": Opt(text),
+    "people": [{"name": text, "page_id": Opt(prefixed("pg_"))}],
+    "prep": Opt({"summary": text, "docs": [{"title": text, "source": SOURCE_REF}], "open_items": [text]}),
+    "notes": Opt({"summary": text, "decisions": [text], "action_items": [text]}),
+    "recording": OneOf("none", "processing", "done"),
+}
+ACCOUNT = {
+    "id": ident,
+    "name": text,
+    "kind": OneOf("checking", "savings", "card", "other"),
+    "balance": MONEY,
+    "as_of": iso_time,
+}
+MONEY_OVERVIEW = {"accounts": [ACCOUNT], "series": [BALANCE_POINT], "recent": [TRANSACTION]}
 
 # --- call -------------------------------------------------------------------
 
