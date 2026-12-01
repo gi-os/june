@@ -13,14 +13,21 @@ final class PlaceNames {
     static let shared = PlaceNames()
 
     static let lookupsPerRun = 40
+    /// A spot whose lookup fails this many times is given up on (no name), so it never holds up history.
+    static let mostFailures = 3
     private static let key = "JunePlaceNames"
+    private static let failuresKey = "JunePlaceFailures"
 
     /// "40.712,-74.006" → "Corner Cafe, Brooklyn". An empty string means looked up, no name.
     private var names: [String: String]
+    private var failures: [String: Int]
     private var lookupsLeft = PlaceNames.lookupsPerRun
+    private let defaults: UserDefaults
 
     init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
         names = defaults.dictionary(forKey: Self.key) as? [String: String] ?? [:]
+        failures = defaults.dictionary(forKey: Self.failuresKey) as? [String: Int] ?? [:]
     }
 
     static func cell(lat: Double, lon: Double) -> String {
@@ -42,15 +49,41 @@ final class PlaceNames {
         if let name = names[cell] { return name.isEmpty ? nil : name }
         guard lookupsLeft > 0 else { return nil }
         lookupsLeft -= 1
-        guard let request = MKReverseGeocodingRequest(location: CLLocation(latitude: lat, longitude: lon)),
-              let item = try? await request.mapItems.first else {
-            return nil   // try again on a later sync
+        guard let request = MKReverseGeocodingRequest(location: CLLocation(latitude: lat, longitude: lon)) else {
+            remember(cell, nil)
+            return nil
         }
-        let name = Self.compose(name: item.name, city: item.addressRepresentations?.cityName)
-        names[cell] = name ?? ""
-        UserDefaults.standard.set(names, forKey: Self.key)
-        return name
+        do {
+            let item = try await request.mapItems.first
+            let name = item.flatMap { Self.compose(name: $0.name, city: $0.addressRepresentations?.cityName) }
+            remember(cell, name)   // no result is an answer too: looked up, no name
+            return name
+        } catch {
+            failed(cell)
+            return nil
+        }
     }
+
+    private func remember(_ cell: String, _ name: String?) {
+        names[cell] = name ?? ""
+        failures[cell] = nil
+        defaults.set(names, forKey: Self.key)
+        defaults.set(failures, forKey: Self.failuresKey)
+    }
+
+    /// A lookup that errored (offline, throttled). Tried again on later syncs, then given up on.
+    private func failed(_ cell: String) {
+        let count = (failures[cell] ?? 0) + 1
+        if count >= Self.mostFailures {
+            remember(cell, nil)
+        } else {
+            failures[cell] = count
+            defaults.set(failures, forKey: Self.failuresKey)
+        }
+    }
+
+    /// Test hook: as if a lookup for this spot had failed.
+    func recordFailureForTests(lat: Double, lon: Double) { failed(Self.cell(lat: lat, lon: lon)) }
 
     /// "Corner Cafe, Brooklyn", or just the city, or nil.
     nonisolated static func compose(name: String?, city: String?) -> String? {

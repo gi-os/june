@@ -101,3 +101,26 @@ def test_odd_names_and_texts_dont_block_an_import(real):
     assert any(t.startswith("The Very Long Name") and t == t.strip() and len(t) <= 80 for t in titles)
     assert facts(state, "Robin Vale") == [("2026-12-01", "Dinner and drinks with Robin Vale")]
     assert facts(state, "Calendar") == [("2026-12-01", "Fine one")]
+
+
+def test_a_fact_that_ends_like_a_label_still_goes_in(real):
+    send_items(real, "reminders", {"id": "r1", "kind": "reminder", "at": local(9), "title": "Book flights (you)"})
+    assert facts(real.app.state.june, "Reminders") == [("2026-12-01", "Book flights (you).")]
+
+
+def test_a_refused_update_keeps_the_old_facts(real, monkeypatch):
+    state = real.app.state.june
+    send_items(real, "reminders", {"id": "r1", "kind": "reminder", "at": local(9), "title": "Pay rent"})
+    original = state.importer._reminder
+
+    def refuse(key, title, item):
+        if title == "Pay the rent today":
+            from june_server.memory.store import WikiError
+
+            raise WikiError("refused")
+        return original(key, title, item)
+
+    monkeypatch.setattr(state.importer, "_reminder", refuse)
+    real.post("/v1/ingest", json={"source": "reminders", "items": [{"id": "r1", "kind": "reminder", "at": local(9), "title": "Pay the rent today"}]})
+    assert facts(state, "Reminders") == [("2026-12-01", "Pay rent")]
+    assert state.importer.items("reminders")["r1"]["title"] == "Pay rent"  # the version the wiki shows

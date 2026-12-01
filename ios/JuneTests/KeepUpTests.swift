@@ -70,3 +70,21 @@ struct LookedUpTests {
         #expect(!names.allLookedUp([photo(40.712, -74.006), photo(2, 2)]))
     }
 }
+
+/// A spot that can't be looked up is given up on after a few tries, so it never holds history back.
+@MainActor
+struct GiveUpTests {
+    @Test func threeFailuresAndItCountsAsLookedUp() {
+        let defaults = UserDefaults(suiteName: "GiveUpTests")!
+        defaults.removePersistentDomain(forName: "GiveUpTests")
+        let names = PlaceNames(defaults: defaults)
+        let item = IngestItem(id: "p", kind: .photo, at: .now, deleted: nil, title: nil, text: nil, place: nil, people: nil,
+                              imageId: nil, data: ["lat": .number(5), "lon": .number(5)])
+        names.recordFailureForTests(lat: 5, lon: 5)
+        names.recordFailureForTests(lat: 5, lon: 5)
+        #expect(!names.allLookedUp([item]))
+        names.recordFailureForTests(lat: 5, lon: 5)
+        #expect(names.allLookedUp([item]))
+        #expect(names.known(lat: 5, lon: 5) == nil)
+    }
+}

@@ -59,7 +59,7 @@ from .brain import (
     tidy,
 )
 from .commands import Commands, list_files, read_file, write_file
-from .importer import Importer, clean
+from .importer import Importer, clean, clean_fact
 from .life import Life
 from .memory.pagefile import Source as PageSource
 from .skills import SkillError, SkillStore
@@ -483,7 +483,7 @@ class State:
     def remember(self, about: str, kind: str, fact: str, said: str) -> None:
         """A fact from chat, on its page in your own wiki."""
         store = self.mine.store
-        about, fact = clean(about, 80), clean(fact, 300)
+        about, fact = clean(about, 80), clean_fact(fact)
         if not about or not fact:
             return
         page = store.find(about) or store.create(kind, about)

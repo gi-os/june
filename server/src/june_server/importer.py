@@ -50,6 +50,16 @@ def clean(text: str | None, most: int = 200) -> str:
     return text[:most].strip()
 
 
+# Endings the wiki reads as a fact's own labels (who set it, its id). After clean() these
+# are the only ones left; a fact that happens to end like one gets a full stop.
+_LOOKS_LIKE_A_LABEL = re.compile(r" \(you\)$| \^fact_[A-Za-z0-9_]+$")
+
+
+def clean_fact(text: str | None, most: int = 300) -> str:
+    text = clean(text, most)
+    return text + "." if _LOOKS_LIKE_A_LABEL.search(" " + text) else text
+
+
 def _source_id(source: str, item_id: str) -> str:
     return "src_" + hashlib.sha256(f"{source}:{item_id}".encode()).hexdigest()[:16]
 
@@ -110,6 +120,7 @@ class Importer:
             return 0
         with self._lock:
             kept = self.items(source)
+            before_update = dict(kept)  # to put an item back if its new version is refused
             for item in items:
                 if item.deleted:
                     kept.pop(item.id, None)
@@ -126,14 +137,28 @@ class Importer:
                         try:
                             self._bring_in(source, item)
                         except (PageFormatError, WikiError) as problem:
-                            # One odd item doesn't hold up the rest; it's kept, just not in the wiki.
+                            # One odd item doesn't hold up the rest. If an older version of it was
+                            # in the wiki, that version goes back, so nothing is lost.
                             log.warning("Skipped %s item %s: %s", source, item.id, problem)
+                            self._put_back(source, item.id, before_update.get(item.id), kept)
                 if source in PLACED:
                     self._places(source, kept)
+            self._save(self.folder / f"{source}.json", kept)
             self._save(self._made_path, self._made)
             if store.head() != before:
                 self.wiki.index.rebuild(store.pages(), store.head())
             return len(store.changed_since(before)) if store.head() != before else 0
+
+    def _put_back(self, source: str, item_id: str, previous: dict | None, kept: dict) -> None:
+        """The version of an item the wiki had before a refused update."""
+        self._forget(source, item_id)
+        if previous is None:
+            return
+        kept[item_id] = previous
+        try:
+            self._bring_in(source, IngestItem.model_validate(previous))
+        except (PageFormatError, WikiError, ValueError) as problem:
+            log.warning("Couldn't put back %s item %s: %s", source, item_id, problem)
 
     def _places(self, source: str, kept: dict[str, dict]) -> None:
         """One fact per place and day, for the photos or visits there. Only groups whose count changed are rewritten."""
@@ -204,7 +229,7 @@ class Importer:
 
     def _page(self, kind: str, title: str, summary: str = ""):
         store = self.wiki.store
-        title, summary = clean(title, 80), clean(summary, 300)
+        title, summary = clean(title, 80), clean(summary, 300).lstrip("#").strip()
         if not title:
             raise PageFormatError("no name to make a page from")
         page = store.find(title)
@@ -216,7 +241,7 @@ class Importer:
         if at:
             self.wiki.index.remember_source(source.id, source.kind, source.title, iso(at))
         source = Source(kind=source.kind, id=source.id, title=clean(source.title, 80) or source.kind.title())
-        fact = self.wiki.store.add_fact(page_id, clean(text, 300), date=day, source=source)
+        fact = self.wiki.store.add_fact(page_id, clean_fact(text), date=day, source=source)
         self._made.setdefault(key, []).append([page_id, fact.id])
 
     def _bring_in(self, source: str, item: IngestItem) -> None:

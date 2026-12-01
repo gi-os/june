@@ -215,6 +215,9 @@ final class AppStore {
     /// True when the address in the field is the server the client talks to, however it's spelled.
     private var isActiveServer: Bool { HTTPJuneAPI.normalizedAddress(serverURL) == appliedServerURL }
 
+    /// The server the client actually talks to (not an edit in Settings that isn't applied yet).
+    var activeServer: String { appliedServerURL }
+
     /// Applies an edited server address. Settings calls this on submit and whenever it closes,
     /// including a swipe down, so the screen never shows one server while talking to another.
     /// Also rebuilds when the active server's token changed (a Pair or Forget while editing).

@@ -153,7 +153,7 @@ final class SetupStore {
         await loadSetup()
         let defaults = UserDefaults.standard
         // Markers are kept per server, so pairing with another one starts its history from the top.
-        let server = HTTPJuneAPI.normalizedAddress(app.serverURL)
+        let server = app.activeServer   // where `send` uploads, not an unapplied edit in Settings
         // A source still "connecting" counts too: one whose first read found nothing recent stays
         // that way until something is sent, and its older history is what would turn it on.
         for source in setup?.sources ?? [] where source.where == .phone && (source.status == .on || source.status == .connecting) {
