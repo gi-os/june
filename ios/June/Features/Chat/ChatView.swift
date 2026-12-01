@@ -12,6 +12,7 @@ struct ChatView: View {
     @State private var viewing: ImageRef?
     @State private var sentConsentDemo = false
     @FocusState private var composerFocused: Bool
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private var visible: [Message] {
         let q = query.trimmingCharacters(in: .whitespaces)
@@ -24,9 +25,9 @@ struct ChatView: View {
             PaintingBackground(name: "WaterLilies", focus: UnitPoint(x: 0.5, y: 0.6))
             GeometryReader { _ in
                 LinearGradient(stops: [.init(color: Color.paper.opacity(0.96), location: 0),
-                                       .init(color: Color.paper.opacity(0.8), location: 0.18),
-                                       .init(color: Color.paper.opacity(0.8), location: 0.66),
-                                       .init(color: Color.paper.opacity(0.12), location: 1)],
+                                       .init(color: Color.paper.opacity(0.9), location: 0.18),
+                                       .init(color: Color.paper.opacity(0.9), location: 0.84),
+                                       .init(color: Color.paper.opacity(0.15), location: 1)],
                                startPoint: .top, endPoint: .bottom)
             }
             .ignoresSafeArea()
@@ -83,7 +84,7 @@ struct ChatView: View {
             HStack(alignment: .top, spacing: 10) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("june").serif(28, relativeTo: .title)
-                    Text("One conversation since Oct 2").font(.footnote).foregroundStyle(Color.ink2)
+                    Text("One conversation since Oct 2").font(.footnote).foregroundStyle(Color.ink3)
                 }
                 Spacer()
             }
@@ -126,11 +127,12 @@ struct ChatView: View {
             .scrollIndicators(.hidden)
             .defaultScrollAnchor(.bottom)
             .scrollDismissesKeyboard(.interactively)
-            .mask {
-                VStack(spacing: 0) {
-                    LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom).frame(height: 56)
-                    Rectangle()
-                }
+            .overlay(alignment: .top) {
+                // Older messages fade into the page. A mask would hide them from the accessibility audit.
+                LinearGradient(colors: [Color.paper.opacity(0.9), .clear], startPoint: .top, endPoint: .bottom)
+                    .frame(height: 56)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
             }
             .onChange(of: store.messages.last?.text) { scrollDown(proxy) }
             .onChange(of: store.messages.count) { scrollDown(proxy) }
@@ -158,7 +160,7 @@ struct ChatView: View {
                     composerFocused = true
                 } label: {
                     Text(command)
-                        .font(.mono(12))
+                        .font(.mono())
                         .foregroundStyle(Color.ink3)
                         .padding(.horizontal, 12)
                         .frame(minHeight: 32)
@@ -238,26 +240,39 @@ struct ChatView: View {
     }
 
     private var composer: some View {
-        HStack(spacing: 2) {
-            TextField("Message June", text: $draft)
-                .font(.subheadline)
-                .focused($composerFocused)
-                .submitLabel(.send)
-                .onSubmit(sendDraft)
-                .accessibilityLabel("Message June")
-            Button { showCall = true } label: {
-                Image(systemName: "mic").font(.system(size: 16)).foregroundStyle(Color.ink2)
-                    .frame(width: 44, height: 44)
-            }
-            .accessibilityLabel("Talk")
-            PebbleButton(systemName: "arrow.up", label: "Send", action: sendDraft)
-                .disabled(store.isSending)
+        let field = TextField("Message June", text: $draft)
+            .font(.subheadline)
+            .focused($composerFocused)
+            .submitLabel(.send)
+            .onSubmit(sendDraft)
+            .accessibilityLabel("Message June")
+        let mic = Button { showCall = true } label: {
+            Image(systemName: "mic").font(.system(size: 16)).foregroundStyle(Color.ink2)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
         }
-        .padding(.leading, 16).padding(.trailing, 4)
+        .accessibilityLabel("Talk")
+        let send = PebbleButton(systemName: "arrow.up", label: "Send", action: sendDraft)
+            .disabled(store.isSending)
+        return Group {
+            if typeSize.isAccessibilitySize {
+                // The field gets its own line so it keeps its width.
+                VStack(alignment: .leading, spacing: 0) {
+                    field.frame(minHeight: 44)
+                    HStack(spacing: 2) { Spacer(minLength: 0); mic; send }
+                }
+                .padding(.leading, 16).padding(.trailing, 4).padding(.top, 4)
+            } else {
+                HStack(spacing: 2) { field; mic; send }
+                    .padding(.leading, 16).padding(.trailing, 4)
+            }
+        }
         .frame(minHeight: 52)
-        .background(Color.card, in: Capsule())
-        .overlay(Capsule().stroke(Color.line, lineWidth: 1))
-        .shadow(color: Color(hex: 0x3C2814, opacity: 0.08), radius: 11, y: 8)
+        .background {
+            RoundedRectangle(cornerRadius: typeSize.isAccessibilitySize ? 26 : 40, style: .continuous).fill(Color.card)
+                .shadow(color: Color(hex: 0x3C2814, opacity: 0.08), radius: 11, y: 8)
+        }
+        .overlay(RoundedRectangle(cornerRadius: typeSize.isAccessibilitySize ? 26 : 40, style: .continuous).stroke(Color.line, lineWidth: 1))
     }
 
     /// Clears the draft only once the store has taken it, so a refused send keeps your text.
@@ -332,8 +347,8 @@ private struct MessageView: View {
                 if !message.tools.isEmpty {
                     Text("› ran \(message.tools.count) \(message.tools.count == 1 ? "tool" : "tools") · "
                          + message.tools.map(\.summary).joined(separator: ", "))
-                        .font(.mono(12))
-                        .foregroundStyle(Color.ink2)
+                        .font(.mono())
+                        .foregroundStyle(Color.ink3)
                 }
                 ForEach(message.skills, id: \.self) { skill in
                     Chip(symbol: "sparkle", text: "\(skill.event == .new ? "New skill" : "Used skill") · \(skill.name)",
@@ -415,14 +430,13 @@ private struct Chip: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            Image(systemName: symbol).font(.system(size: 11, weight: .semibold))
-            Text(text).font(.caption)
+            Image(systemName: symbol).font(.caption.weight(.semibold)).accessibilityHidden(true)
+            Text(text).font(.footnote)
         }
         .foregroundStyle(foreground)
         .padding(.horizontal, 11)
         .frame(minHeight: 28)
         .background(fill, in: Capsule())
-        .accessibilityElement(children: .combine)
     }
 }
 
@@ -433,7 +447,7 @@ private struct ChecklistProgressCard: View {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text("GPU box setup").font(.subheadline.weight(.semibold))
                 Spacer()
-                Text("4 of 6 done").font(.footnote).foregroundStyle(Color.ink2)
+                Text("4 of 6 done").font(.footnote).foregroundStyle(Color.ink3)
             }
             GeometryReader { geo in
                 Capsule().fill(Color.chip)
@@ -445,9 +459,11 @@ private struct ChecklistProgressCard: View {
                 .font(.subheadline).foregroundStyle(Color.ink3).padding(.top, 10)
         }
         .padding(.horizontal, 14).padding(.vertical, 12)
-        .background(Color.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .background {
+            RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color.card)
+                .shadow(color: Color(hex: 0x3C2814, opacity: 0.06), radius: 11, y: 8)
+        }
         .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Color.line, lineWidth: 1))
-        .shadow(color: Color(hex: 0x3C2814, opacity: 0.06), radius: 11, y: 8)
         .accessibilityElement(children: .combine)
     }
 }

@@ -1,0 +1,67 @@
+#!/bin/zsh
+# Builds June and installs it on the iPhone plugged into this Mac.
+#
+# Once: sign in to Xcode with your Apple ID (Xcode > Settings > Accounts), plug the iPhone in
+# by cable, tap Trust, and turn on Developer Mode (Settings > Privacy & Security > Developer Mode).
+#
+# Then: ios/install.sh            (or: JUNE_TEAM=ABCDE12345 ios/install.sh to pick a team)
+set -euo pipefail
+cd "${0:A:h}"
+
+# Use full Xcode even when the command line tools are selected system-wide.
+if [[ "$(xcode-select -p)" != *Xcode.app* ]]; then
+  export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+fi
+
+say() { print -P "%B$1%b"; }
+fail() { print -P "%F{red}$1%f"; exit 1; }
+
+command -v xcodegen >/dev/null || fail "Install XcodeGen first: brew install xcodegen"
+
+# Team: JUNE_TEAM, else the team of the first Apple Development certificate in the keychain.
+team="${JUNE_TEAM:-}"
+if [[ -z "$team" ]]; then
+  team=$(security find-identity -v -p codesigning 2>/dev/null | sed -nE 's/.*"Apple Development: .*\(([A-Z0-9]{10})\)".*/\1/p' | head -1)
+fi
+[[ -n "$team" ]] || fail "No signing team found. In Xcode, open Settings > Accounts, add your Apple ID, then run this again. Or set JUNE_TEAM to your team ID (shown there)."
+
+# Device: JUNE_DEVICE (a UDID), else the first real iPhone or iPad this Mac can reach.
+devices_json=$(mktemp)
+trap 'rm -f "$devices_json"' EXIT
+xcrun devicectl list devices --json-output "$devices_json" >/dev/null 2>&1 || true
+read -r udid device_id name < <(python3 - "$devices_json" "${JUNE_DEVICE:-}" <<'PY'
+import json, sys
+try:
+    devices = json.load(open(sys.argv[1]))["result"]["devices"]
+except Exception:
+    devices = []
+want = sys.argv[2]
+for d in devices:
+    hw = d.get("hardwareProperties", {})
+    if hw.get("reality") != "physical" or hw.get("platform") != "iOS":
+        continue
+    udid = hw.get("udid", "")
+    if want and want not in (udid, d.get("identifier")):
+        continue
+    name = d.get("deviceProperties", {}).get("name", "iPhone").replace(" ", "_")
+    print(udid, d.get("identifier", ""), name)
+    break
+PY
+) || true
+[[ -n "${udid:-}" ]] || fail "No iPhone found. Plug it in by cable, unlock it, tap Trust, and turn on Developer Mode."
+
+say "Building June for ${name//_/ } (team $team)…"
+xcodegen -q
+rm -rf build/Build/Products/Release-iphoneos/June.app
+xcodebuild -scheme June -configuration Release \
+  -destination "id=$udid" -derivedDataPath build \
+  -allowProvisioningUpdates DEVELOPMENT_TEAM="$team" CODE_SIGN_STYLE=Automatic \
+  build | grep -E "error:|warning: .*June/|BUILD (SUCCEEDED|FAILED)" || true
+app=build/Build/Products/Release-iphoneos/June.app
+[[ -d "$app" ]] || fail "The build failed. Open ios/June.xcodeproj in Xcode, pick your iPhone and press Run to see why."
+
+say "Installing…"
+xcrun devicectl device install app --device "$device_id" "$app" >/dev/null
+xcrun devicectl device process launch --device "$device_id" io.github.gi-os.june >/dev/null 2>&1 || true
+say "June is on ${name//_/ }."
+print "With a free Apple ID the app works for 7 days; run this again to renew it."

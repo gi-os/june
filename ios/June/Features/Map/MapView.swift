@@ -60,9 +60,11 @@ struct MapView: View {
         ZStack {
             PaintingBackground(name: "Footbridge", focus: UnitPoint(x: 0.46, y: 0.5))
             Color.paper.opacity(0.35).ignoresSafeArea().allowsHitTesting(false)
-            LinearGradient(colors: [Color.paper.opacity(0.94), Color.paper.opacity(0.6), .clear],
+            LinearGradient(stops: [.init(color: Color.paper.opacity(0.96), location: 0),
+                                   .init(color: Color.paper.opacity(0.9), location: 0.72),
+                                   .init(color: .clear, location: 1)],
                            startPoint: .top, endPoint: .bottom)
-                .frame(height: 150)
+                .frame(height: 210)
                 .frame(maxHeight: .infinity, alignment: .top)
                 .ignoresSafeArea()
                 .allowsHitTesting(false)
@@ -137,12 +139,12 @@ struct MapView: View {
                             .font(.hand(30, relativeTo: .title))
                             .foregroundStyle(board.pebble.inkColor)
                             .padding(.horizontal, 12)
-                            .background(Color.card.opacity(0.9), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .background(Color.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                             .accessibilityAddTraits(.isHeader)
                         Text("\(board.count) \(countNoun(board))")
                             .font(.caption).foregroundStyle(Color.ink3)
                             .padding(.horizontal, 8).padding(.vertical, 2)
-                            .background(Color.card.opacity(0.9), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .background(Color.card, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                     }
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), spacing: 12, alignment: .top)], spacing: 12) {
                         ForEach(Array(board.items.enumerated()), id: \.element.id) { i, item in
@@ -158,7 +160,7 @@ struct MapView: View {
                             .font(.hand(24, relativeTo: .title3))
                             .foregroundStyle(Color(hex: 0x8A3F24))
                             .padding(.horizontal, 10)
-                            .background(Color.card.opacity(0.9), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .background(Color.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }
                 }
                 .opacity(dim ? 0.35 : 1)
@@ -245,7 +247,7 @@ struct MapView: View {
                     .font(.hand(index == 0 ? 30 : 26, relativeTo: .title))
                     .foregroundStyle(color)
                     .padding(.horizontal, 12)
-                    .background(Color.card.opacity(0.9), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .background(Color.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 if isOpen {
                     label
                 } else {
@@ -275,7 +277,7 @@ struct MapView: View {
                     Text("\(board.count) \(countNoun(board))")
                         .font(.caption).foregroundStyle(Color.ink3)
                         .padding(.horizontal, 8).padding(.vertical, 2)
-                        .background(Color.card.opacity(0.9), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .background(Color.card, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
             } else {
                 let origins = itemOrigins(board)
@@ -296,7 +298,7 @@ struct MapView: View {
                             .font(.hand(24, relativeTo: .title3))
                             .foregroundStyle(Color(hex: 0x8A3F24))
                             .padding(.horizontal, 10)
-                            .background(Color.card.opacity(0.9), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .background(Color.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                             .rotationEffect(.degrees(-3))
                     }
                 }
@@ -321,14 +323,16 @@ struct MapView: View {
                 if first { PebbleView(pebble: .clay, width: 18, height: 16, dropShadow: false) }
                 Text(item.title).font(.subheadline.weight(.semibold)).foregroundStyle(Color.ink)
             }
-            Text(item.subtitle).font(.caption).foregroundStyle(warn ? Color(hex: 0x8A3F24) : Color.ink2)
+            Text(item.subtitle).font(.caption).foregroundStyle(warn ? Color(hex: 0x8A3F24) : Color.ink3)
         }
         .cardWidth(width)
         .padding(.horizontal, 12).padding(.vertical, 10)
-        .background(Color.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .background {
+            RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.card)
+                .shadow(color: Color(hex: 0x14190F, opacity: 0.2), radius: 8, y: 6)
+        }
         .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
             .stroke(warn ? Color(hex: 0xEBC9B8) : Color.line, lineWidth: 1))
-        .shadow(color: Color(hex: 0x14190F, opacity: 0.2), radius: 8, y: 6)
         // A photo is pinned to the card's corner like a snapshot, so it never takes the text's room.
         .overlay(alignment: .topTrailing) {
             if let image = item.image {

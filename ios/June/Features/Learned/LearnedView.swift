@@ -15,9 +15,11 @@ struct LearnedView: View {
         ZStack {
             PaintingBackground(name: "SettingSun", focus: UnitPoint(x: 0.62, y: 0.5))
             Color.paper.opacity(0.1).ignoresSafeArea().allowsHitTesting(false)
-            LinearGradient(colors: [Color.paper.opacity(0.96), Color.paper.opacity(0.88), .clear],
+            LinearGradient(stops: [.init(color: Color.paper.opacity(0.96), location: 0),
+                                   .init(color: Color.paper.opacity(0.9), location: 0.6),
+                                   .init(color: .clear, location: 1)],
                            startPoint: .top, endPoint: .bottom)
-                .frame(height: 170)
+                .frame(height: 230)
                 .frame(maxHeight: .infinity, alignment: .top)
                 .ignoresSafeArea()
                 .allowsHitTesting(false)
@@ -64,8 +66,8 @@ struct LearnedView: View {
                         Text(label(night))
                             .font(.caption.weight(on ? .semibold : .medium))
                             .foregroundStyle(Color.ink)
-                            .padding(.horizontal, 8).padding(.vertical, 2)
-                            .background(Color.card.opacity(0.9), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .padding(.horizontal, 10).padding(.vertical, 5)
+                            .background(Color.card, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
                     .frame(maxWidth: .infinity, minHeight: 104, alignment: .bottom)
                     .contentShape(Rectangle())
@@ -95,7 +97,7 @@ struct LearnedView: View {
                     ForEach(items, id: \.self) { item in
                         Text(item).font(.caption.weight(.medium)).foregroundStyle(Color.ink3)
                             .padding(.horizontal, 11).frame(minHeight: 28)
-                            .background(Color.card.opacity(0.92), in: Capsule())
+                            .background(Color.card, in: Capsule())
                             .overlay(Capsule().stroke(Color.chipLine, lineWidth: 1))
                     }
                 }
@@ -120,9 +122,11 @@ struct LearnedView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 16).padding(.vertical, 14)
-            .background(Color.card.opacity(0.94), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .background {
+                RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Color.card)
+                    .shadow(color: Color(hex: 0x14141E, opacity: 0.18), radius: 13, y: 10)
+            }
             .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(Color.line, lineWidth: 1))
-            .shadow(color: Color(hex: 0x14141E, opacity: 0.18), radius: 13, y: 10)
 
             signalsRow(night)
 
@@ -134,7 +138,7 @@ struct LearnedView: View {
                 .font(.caption)
                 .foregroundStyle(Color.ink3)
                 .padding(.horizontal, 10).padding(.vertical, 4)
-                .background(Color.card.opacity(0.9), in: Capsule())
+                .background(Color.card, in: Capsule())
                 .frame(maxWidth: .infinity)
                 .padding(.top, 2)
         }
@@ -182,8 +186,10 @@ private struct ChangeCard: View {
             }
         }
         .padding(.horizontal, 14).padding(.vertical, 10)
-        .background(Color.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .background {
+            RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color.card)
+                .shadow(color: Color(hex: 0x14141E, opacity: 0.14), radius: 9, y: 6)
+        }
         .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Color.line, lineWidth: 1))
-        .shadow(color: Color(hex: 0x14141E, opacity: 0.14), radius: 9, y: 6)
     }
 }

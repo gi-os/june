@@ -10,11 +10,11 @@ struct TodayView: View {
     var body: some View {
         ZStack {
             PaintingBackground(name: "Sunrise", focus: UnitPoint(x: 0.44, y: 0.5))
-            LinearGradient(stops: [.init(color: Color(hex: 0x121620, opacity: 0.55), location: 0),
-                                   .init(color: Color(hex: 0x121620, opacity: 0.28), location: 0.55),
+            LinearGradient(stops: [.init(color: Color(hex: 0x121620, opacity: 0.78), location: 0),
+                                   .init(color: Color(hex: 0x121620, opacity: 0.72), location: 0.72),
                                    .init(color: .clear, location: 1)],
                            startPoint: .top, endPoint: .bottom)
-                .frame(height: 300)
+                .frame(height: 420)
                 .frame(maxHeight: .infinity, alignment: .top)
                 .ignoresSafeArea()
                 .allowsHitTesting(false)
@@ -86,6 +86,9 @@ struct TodayView: View {
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(Color.cream)
                     .shadow(color: Color(hex: 0x0A0E16, opacity: 0.5), radius: 3, y: 1)
+                    .padding(.horizontal, 8).padding(.vertical, 3)
+                    .background(Color(hex: 0x121620, opacity: 0.5), in: Capsule())
+                    .padding(.leading, -8)
             } else if let error = store.errorMessage {
                 Text(error).font(.subheadline.weight(.medium)).foregroundStyle(Color.cream)
             }
@@ -123,19 +126,9 @@ struct TodayCardView: View {
         let rating = store.rating(for: card.id)
         PaperCard {
             VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 7) {
-                    Circle().fill(card.pebble.tagDot).frame(width: 8, height: 8)
-                    Text(card.tag).font(.caption.weight(.semibold))
-                }
-                .foregroundStyle(card.pebble.tagText)
-                .accessibilityElement(children: .combine)
-                .overlay(alignment: .trailing) {
-                    if let badge = proposalBadge {
-                        Text(badge).font(.caption2.weight(.semibold))
-                            .padding(.horizontal, 8).padding(.vertical, 3)
-                            .background(Color.ochre.opacity(0.3), in: Capsule())
-                            .foregroundStyle(Color.ochreText)
-                    }
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) { tag; Spacer(minLength: 8); badge }
+                    VStack(alignment: .leading, spacing: 6) { tag; badge }
                 }
 
                 HStack(alignment: .top, spacing: 12) {
@@ -148,7 +141,6 @@ struct TodayCardView: View {
                         if let body = card.body {
                             // A preview: the full text (a draft, for example) opens from the card's action.
                             Text(body).font(.subheadline).foregroundStyle(Color.ink2).padding(.top, 4)
-                                .lineLimit(2)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -196,6 +188,23 @@ struct TodayCardView: View {
         }
     }
 
+    private var tag: some View {
+        HStack(spacing: 7) {
+            Circle().fill(card.pebble.tagDot).frame(width: 8, height: 8).accessibilityHidden(true)
+            Text(card.tag).font(.caption.weight(.semibold))
+        }
+        .foregroundStyle(card.pebble.tagText)
+    }
+
+    @ViewBuilder private var badge: some View {
+        if let badge = proposalBadge {
+            Text(badge).font(.caption.weight(.semibold))
+                .padding(.horizontal, 8).padding(.vertical, 3)
+                .background(Color.ochre.opacity(0.3), in: Capsule())
+                .foregroundStyle(Color.ochreText)
+        }
+    }
+
     /// The proposal this card points at, as the store last heard of it.
     private var proposal: Proposal? { card.proposalId.flatMap { actions.proposal($0) } }
 
@@ -232,6 +241,7 @@ struct TodayCardView: View {
                 .font(.system(size: 17))
                 .foregroundStyle(on ? (up ? Color(hex: 0x3F5A39) : Color(hex: 0x8A3F24)) : Color.ink2)
                 .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
                 .background(on ? (up ? Color(hex: 0xE3ECDD) : Color(hex: 0xF3E1D8)) : .clear, in: Circle())
         }
         .buttonStyle(.plain)

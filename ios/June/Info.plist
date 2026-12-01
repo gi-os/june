@@ -43,6 +43,8 @@
 	<string>June reads your contacts to know who people are.</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>June asks for Face ID or Touch ID before approving anything that costs money.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>June talks to your home server on this network.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>June notes the places you go to fill in your days.</string>
 	<key>NSMicrophoneUsageDescription</key>

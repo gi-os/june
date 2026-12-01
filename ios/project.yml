@@ -24,7 +24,7 @@ targets:
         PRODUCT_NAME: June
         TARGETED_DEVICE_FAMILY: "1,2"
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
-        ASSETCATALOG_COMPILER_APPICON_NAME: ""
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ENABLE_PREVIEWS: YES
         SUPPORTS_MACCATALYST: NO
         SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: YES
@@ -52,6 +52,7 @@ targets:
         NSContactsUsageDescription: June reads your contacts to know who people are.
         NSPhotoLibraryUsageDescription: June reads when and where your photos were taken to fill in your days.
         NSLocationWhenInUseUsageDescription: June notes the places you go to fill in your days.
+        NSLocalNetworkUsageDescription: June talks to your home server on this network.
         NSFaceIDUsageDescription: June asks for Face ID or Touch ID before approving anything that costs money.
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false

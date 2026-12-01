@@ -113,7 +113,7 @@ private struct ApprovalCard: View {
             if !explain.isEmpty { Text(explain).font(.subheadline).foregroundStyle(Color.ink2) }
             if !command.isEmpty {
                 Text(command)
-                    .font(.mono(12)).foregroundStyle(Color.ink)
+                    .font(.mono()).foregroundStyle(Color.ink)
                     .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(Color.chip, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
