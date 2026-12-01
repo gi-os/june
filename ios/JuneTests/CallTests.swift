@@ -167,4 +167,25 @@ struct TurnTakerLateFinishTests {
         let next = turns.tick(at: 3.7)
         #expect(isNew && next == "never mind")
     }
+
+    @Test func aRewordedRecognitionIsNotSentAgain() {
+        var turns = TurnTaker()
+        turns.heard("what's on my", final: false, at: 0)
+        _ = turns.tick(at: 2.6)
+        let reworded = turns.heard("what is on my", final: false, at: 3)
+        let after = turns.tick(at: 6)
+        #expect(!reworded && after == nil)
+    }
+
+    @Test func aSentenceSentEarlyTwiceIsMatchedWhole() {
+        var turns = TurnTaker()
+        turns.heard("what's on my", final: false, at: 0)
+        let first = turns.tick(at: 2.6)
+        turns.heard("what's on my calendar", final: false, at: 3)
+        let second = turns.tick(at: 5.6)
+        let isNew = turns.heard("What's on my calendar today?", final: true, at: 6)
+        let third = turns.tick(at: 6.7)
+        #expect(first == "what's on my" && second == "calendar")
+        #expect(isNew && third == "today?")
+    }
 }
