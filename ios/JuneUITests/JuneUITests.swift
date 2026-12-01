@@ -22,18 +22,43 @@ final class JuneUITests: XCTestCase {
         XCTAssertFalse(error.exists, "Error on screen: \(error.label)", file: file, line: line)
     }
 
+    /// A tab's button: in the bottom tab bar on iPhone, in the top bar on iPad.
+    @MainActor
+    private func tab(_ app: XCUIApplication, _ name: String) -> XCUIElement {
+        let inTabBar = app.tabBars.buttons[name]
+        return inTabBar.exists ? inTabBar : app.buttons[name].firstMatch
+    }
+
     @MainActor
     func testEveryTabOpens() {
         let app = launch(["-JuneTab", "today"])
-        let tabBar = app.tabBars.firstMatch
-        XCTAssertTrue(tabBar.waitForExistence(timeout: 15), "No tab bar")
+        XCTAssertTrue(app.buttons["Days"].firstMatch.waitForExistence(timeout: 15), "No tabs")
         for name in ["Days", "Chat", "Map", "Learned", "Today"] {
-            let tab = tabBar.buttons[name]
-            XCTAssertTrue(tab.waitForExistence(timeout: 5), "No \(name) tab")
-            tab.tap()
-            XCTAssertTrue(tab.isSelected, "\(name) didn't open")
+            let button = tab(app, name)
+            XCTAssertTrue(button.waitForExistence(timeout: 5), "No \(name) tab")
+            button.tap()
+            XCTAssertTrue(tab(app, name).isSelected, "\(name) didn't open")
             noErrors(app)
         }
+    }
+
+    /// Wide layouts only (iPad, open iPhone Duo): the detail opens on the right page, Done empties
+    /// that page, and Desk is a tab.
+    @MainActor
+    func testWideOpensTheDetailOnTheRight() throws {
+        let app = launch(["-JuneTab", "today", "-JuneProposal", "prop_latte"])
+        XCTAssertTrue(app.buttons["Days"].firstMatch.waitForExistence(timeout: 15), "No tabs")
+        guard tab(app, "Desk").waitForExistence(timeout: 3) else { throw XCTSkip("Not a wide layout") }
+
+        XCTAssertTrue(app.buttons["Approve"].waitForExistence(timeout: 10), "The proposal didn't open on the right")
+        XCTAssertTrue(app.staticTexts["Good morning."].exists, "Today should stay on the left")
+        app.buttons["Done"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["Tap anything on the left and it opens here."].waitForExistence(timeout: 5),
+                      "Done didn't empty the right page")
+
+        tab(app, "Desk").tap()
+        XCTAssertTrue(tab(app, "Desk").isSelected, "Desk didn't open")
+        noErrors(app)
     }
 
     @MainActor

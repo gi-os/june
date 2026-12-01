@@ -266,8 +266,15 @@ struct ProposalSheet: View {
                 message = "Could not confirm it's you."
                 return
             }
+        } else {
+            #if DEBUG
+            // Simulators and test devices have no passcode: the confirm step above is the check.
+            #else
+            // With no passcode, anyone holding the phone could pay. Ask for one instead.
+            message = "Set a passcode on this phone to approve payments."
+            return
+            #endif
         }
-        // No passcode or biometrics on this device: the confirm step above is the check.
         await decide(p, .approve)
     }
 
