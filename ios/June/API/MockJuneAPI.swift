@@ -392,14 +392,16 @@ struct MockJuneAPI: JuneAPI {
             Night(date: "2026-11-27", pebble: .ochre, note: "I grouped your trip emails into one board on the map.",
                   changes: [.init(id: "chg_b1", kind: .wiki, text: "Trip emails now live on one board.", undoLabel: "Undo")], score: nil),
             Night(date: "2026-11-28", pebble: .lilac, note: "I noticed you skip weather cards, so I dropped them.",
-                  changes: [.init(id: "chg_c1", kind: .habit, text: "Weather cards are off.", undoLabel: "Undo")], score: nil),
+                  changes: [.init(id: "chg_c1", kind: .habit, text: "Weather cards are off.", undoLabel: "Undo")], score: nil,
+                  voice: .init(checked: 86, flagged: 0, rewritten: 0)),
             Night(date: "2026-11-29", pebble: .clay, note: "I'll keep the morning brief short and send it before you open email.",
                   changes: [
                     .init(id: "chg_d1", kind: .habit, text: "You read email around 8. The brief now comes at 7:45.", undoLabel: "Undo"),
                     .init(id: "chg_d2", kind: .style, text: "You like short answers. Replies are shorter now.", undoLabel: "Undo"),
                     .init(id: "chg_d3", kind: .skill, text: "GPU box checkup. Checks the model server every morning.", undoLabel: "Remove"),
                     .init(id: "chg_d4", kind: .model, text: "Trained on the GPU box. Test score 71 to 76.", undoLabel: "Roll back")],
-                  score: .init(before: 71, after: 76, questions: 42)),
+                  score: .init(before: 71, after: 76, questions: 42),
+                  voice: .init(checked: 120, flagged: 3, rewritten: 3, testFlagged: 1, testQuestions: 20)),
             Night(date: Self.todayKey, pebble: .mist, note: "Tonight I'll train on today's chats and check the new score.",
                   changes: [], score: nil,
                   signals: .init(edits: 12, ratings: 5, chats: 40, approvals: 3))

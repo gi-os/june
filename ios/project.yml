@@ -77,15 +77,30 @@ targets:
         TEST_TARGET_NAME: June
         GENERATE_INFOPLIST_FILE: YES
         CODE_SIGN_STYLE: Automatic
+  JuneTests:
+    type: bundle.unit-test
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: JuneTests
+    dependencies:
+      - target: June
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.gi-os.june.tests
+        GENERATE_INFOPLIST_FILE: YES
+        CODE_SIGN_STYLE: Automatic
 schemes:
   June:
     build:
       targets:
         June: all
         JuneUITests: [test]
+        JuneTests: [test]
     run:
       config: Debug
     test:
       config: Debug
       targets:
+        - JuneTests
         - JuneUITests
