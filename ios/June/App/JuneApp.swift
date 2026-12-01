@@ -10,6 +10,7 @@ struct JuneApp: App {
     @State private var meetings: MeetingsStore
     @State private var money: MoneyStore
     @State private var desk: DeskStore
+    @Environment(\.scenePhase) private var scenePhase
 
     init() {
         let app = AppStore()
@@ -45,6 +46,10 @@ struct JuneApp: App {
                     store.resetForNewConnection()
                     setupStore.reset(); actions.reset(); liveCards.reset()
                     privacy.reset(); meetings.reset(); money.reset(); desk.reset()
+                }
+                // Each time June comes to the front, send what's new on the phone (at most hourly).
+                .onChange(of: scenePhase) { _, phase in
+                    if phase == .active { Task { await setupStore.keepUp() } }
                 }
         }
     }

@@ -41,6 +41,19 @@ enum PhoneReaders {
         }
     }
 
+    /// True when June already has permission to read this source, so reading won't ask for it.
+    /// Keeping up uses this: opening the app should never pop a permission prompt.
+    static func hasAccess(_ source: IngestSource) -> Bool {
+        switch source {
+        case .calendar: EKEventStore.authorizationStatus(for: .event) == .fullAccess
+        case .reminders: EKEventStore.authorizationStatus(for: .reminder) == .fullAccess
+        case .contacts: [.authorized, .limited].contains(CNContactStore.authorizationStatus(for: .contacts))
+        case .photos: [.authorized, .limited].contains(PHPhotoLibrary.authorizationStatus(for: .readWrite))
+        case .location: [.authorizedWhenInUse, .authorizedAlways].contains(CLLocationManager().authorizationStatus)
+        case .health: false
+        }
+    }
+
     /// Source ids the phone can read today.
     static func canRead(_ sourceID: String) -> Bool {
         guard let source = IngestSource(rawValue: sourceID) else { return false }

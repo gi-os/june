@@ -141,6 +141,34 @@ final class SetupStore {
         }
     }
 
+    /// How often keeping up sends a source again.
+    static let keepUpEvery: TimeInterval = 60 * 60
+
+    /// Sends the phone's sources that are on again, so what's new (an event added since, a reminder
+    /// ticked off) reaches June. Runs when the app becomes active, at most once an hour per source, and
+    /// only where June already has permission: it never asks for anything. Resent items replace
+    /// what the server has under the same ids.
+    func keepUp(now: Date = .now) async {
+        guard !app.useSampleData, app.isPaired, (try? client()) != nil else { return }
+        await loadSetup()
+        let defaults = UserDefaults.standard
+        for source in setup?.sources ?? [] where source.where == .phone && source.status == .on {
+            guard let kind = IngestSource(rawValue: source.id), PhoneReaders.canRead(source.id),
+                  PhoneReaders.hasAccess(kind), !busy.contains(source.id) else { continue }
+            let key = "JuneKeptUp." + source.id
+            if let last = defaults.object(forKey: key) as? Date, now.timeIntervalSince(last) < Self.keepUpEvery { continue }
+            busy.insert(source.id)
+            defer { busy.remove(source.id) }
+            guard let items = try? await PhoneReaders.read(kind) else { continue }
+            var ok = true
+            for start in stride(from: 0, to: items.count, by: 500) {
+                let batch = Array(items[start..<min(start + 500, items.count)])
+                guard (try? await client().ingest(source: kind, items: batch)) != nil else { ok = false; break }
+            }
+            if ok { defaults.set(now, forKey: key) }
+        }
+    }
+
     /// Drops a question without answering it.
     func skip(_ question: Question) { questions.removeAll { $0.id == question.id } }
 
