@@ -138,7 +138,8 @@ def test_a_bot_reply_is_rewritten_once(model_chat, fake_model):
     assert events[-1][1]["text"] == "longer cable lands thursday"
     assert len(fake_model.calls) == 2
     asked_again = fake_model.calls[-1]["messages"]
-    assert asked_again[-2] == {"role": "assistant", "content": "Certainly! The longer cable arrives Thursday."}
+    # The draft is tidied first (the last full stop goes), then rewritten for "Certainly".
+    assert asked_again[-2] == {"role": "assistant", "content": "Certainly! The longer cable arrives Thursday"}
     assert asked_again[-1]["content"].startswith("This sounds like a bot")
     # Nothing of the first draft was streamed.
     assert "Certainly" not in "".join(data.get("text", "") for name, data in events if name == "delta")
@@ -159,3 +160,11 @@ def test_recall_ranks_pages_by_the_words_they_share(model_chat):
     titles = [page.title for page in recall(state.wiki, "did the gpu box finish training")]
     assert titles and titles[0] == "GPU box"
     assert recall(state.wiki, "the and of to is") == []
+
+
+
+def test_a_dash_and_a_last_full_stop_are_tidied_without_a_rewrite(model_chat, fake_model):
+    fake_model.replies.append("cable lands thursday — longer one this time.")
+    events = send(model_chat, text="cable?", agent="local")
+    assert events[-1][1]["text"] == "cable lands thursday, longer one this time"
+    assert len(fake_model.calls) == 1  # no second call for a rewrite

@@ -247,3 +247,14 @@ def test_cards_and_drafts_are_looked_over_when_they_are_made(client):
     counts = client.app.state.june.voice.counts
     cards = ok(client.get("/v1/today"), contract.TODAY)["cards"]
     assert counts["checked"] >= len(cards) and counts["hits"] == 0
+
+
+
+def test_chat_tidy_fixes_the_two_common_slips():
+    from june_server.voice import chat_tidy
+
+    assert chat_tidy("got it — saved.") == "got it, saved"
+    assert chat_tidy("on it...") == "on it..."
+    assert chat_tidy("is it the router?") == "is it the router?"
+    assert chat_tidy("done. it's on today's page.") == "done. it's on today's page"
+    assert chat_tidy("  ok  ") == "ok"

@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- June updates itself every 10 minutes (deploy/update.sh). Copy to
+     ~/Library/LaunchAgents/io.github.gi-os.june-update.plist, replace <you> with your user name, then:
+       launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.github.gi-os.june-update.plist -->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>io.github.gi-os.june-update</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/sh</string>
+    <string>/Users/&lt;you&gt;/code/june/server/deploy/update.sh</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+  </dict>
+  <key>StartInterval</key><integer>600</integer>
+  <key>RunAtLoad</key><true/>
+  <key>StandardOutPath</key><string>/Users/&lt;you&gt;/Library/Logs/june-update.log</string>
+  <key>StandardErrorPath</key><string>/Users/&lt;you&gt;/Library/Logs/june-update.log</string>
+</dict>
+</plist>

@@ -57,7 +57,9 @@ Write `~/code/june/config/june.local.toml` with `host = "127.0.0.1"` (only `tail
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.github.gi-os.june-server.plist
 ```
 
-It starts at login and again if it stops. The log, with the pairing code and link, is `~/Library/Logs/june-server.log`. To update, `git pull`, run `uv sync` again, then `launchctl kickstart -k gui/$(id -u)/io.github.gi-os.june-server`. Turn off sleep in Energy settings so June stays reachable.
+It starts at login and again if it stops. The log, with the pairing code and link, is `~/Library/Logs/june-server.log`.
+
+To have June update itself, copy [`deploy/update.example.plist`](../deploy/update.example.plist) the same way, as `io.github.gi-os.june-update`. Every 10 minutes it pulls `main`; when there's something new it installs it, runs the server tests and restarts June, and if the tests fail it stays on the version that was running. What it did is in `~/Library/Logs/june-update.log`. A merged pull request is live within about 10 minutes. To update, `git pull`, run `uv sync` again, then `launchctl kickstart -k gui/$(id -u)/io.github.gi-os.june-server`. Turn off sleep in Energy settings so June stays reachable.
 
 ## 3. Check it
 

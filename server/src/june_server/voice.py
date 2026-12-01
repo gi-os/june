@@ -113,6 +113,19 @@ def check(text: str) -> list[Hit]:
     return hits
 
 
+_DASH = re.compile(r"\s*[—–]\s*")
+
+
+def chat_tidy(text: str) -> str:
+    """The two slips a model makes most in chat, fixed by hand instead of a rewrite:
+    em dashes become commas, and the full stop at the very end goes ("no period at
+    the end", SOUL.md). An ellipsis, a question mark or a full stop inside stays."""
+    text = _DASH.sub(", ", text.strip())
+    if text.endswith(".") and not text.endswith(".."):
+        text = text[:-1].rstrip()
+    return text
+
+
 def explain(hits: list[Hit]) -> str:
     """The hits as one sentence, for asking a model to rewrite."""
     named = ", ".join(f'{hit.rule} ("{hit.found}")' for hit in dict.fromkeys(hits))
