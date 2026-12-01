@@ -1,25 +1,27 @@
 # June API contract
 
-**Version 0.2** · the only shared surface between `ios/` and `server/`. Change it only in its own pull request labeled `contract`, and bump the version. Changes are listed at the end.
+**Version 0.3** · the only shared surface between `ios/` and `server/`. Change it only in its own pull request labeled `contract`, and bump the version. Changes are listed at the end.
 
 ## Basics
 
 - Base URL: `http://<home-server>:8787/v1`, reached over Tailscale.
 - Auth: `Authorization: Bearer <device token>` on every route except `POST /pair`. The app gets the token once, when you pair the phone, and keeps it in the Keychain.
-- JSON, `snake_case` keys, ids are strings.
-- Times are ISO 8601 with a numeric offset and no fractional seconds: `2026-11-30T07:45:00-05:00`. Readers accept fractional seconds too.
+- JSON, `snake_case` keys, ids are strings. Id prefixes: `src_` source refs, `img_` images, `pg_` wiki pages, `act_` actions, `prop_` proposals, `drf_` drafts, `mtg_` meetings, `acct_` accounts, `txn_` transactions, `cns_` consents, `prf_` profile items.
+- Times are ISO 8601 with a numeric offset and no fractional seconds: `2026-11-30T07:45:00-05:00`. Readers accept fractional seconds too. Dates (a day, no time) are `YYYY-MM-DD`. Every field below named `at`, `when`, `eta`, `*_at` or `starts_at`/`ends_at` is a time; `date` is a date.
 - Optional fields (marked `?`) are left out when empty, never sent as `null`. The one exception is `rating` in `POST /feedback`, where `null` clears a rating.
-- Status codes: `200` for any response with a body (including `POST /tasks`), `204` where this document says so.
-- Errors: HTTP status plus `{"error": {"code": "not_found", "message": "Page not found"}}`. Codes: `unauthorized` 401, `invalid_code` 401 (wrong pairing code), `not_found` 404, `method_not_allowed` 405, `conflict` 409, `invalid_request` 422.
+- Status codes: `200` for any response with a body (including `POST /tasks`), `202` where this document says so (recording upload), `204` where this document says so.
+- Errors: HTTP status plus `{"error": {"code": "not_found", "message": "Page not found"}}`. Codes: `unauthorized` 401, `invalid_code` 401 (wrong pairing code), `not_found` 404, `method_not_allowed` 405, `forbidden` 403 (see Actions: approving a cost), `conflict` 409, `invalid_request` 422.
+- Plain `http` is fine on the home network and over Tailscale, with one exception: approving a proposal that has a `cost` needs Tailscale or `https` (see Actions).
 - Streams use Server-Sent Events (`text/event-stream`). Each event has an `event:` name and a one-line JSON `data:` line. Lines starting with `:` are keep-alive comments (about every 15 s) and are ignored.
 
 ## Shared types
 
 ```jsonc
-SourceRef   { "kind": "mail|chat|calendar|note|photo|message|file|task", "id": "src_…", "title": "…", "at": "…" }
+SourceRef   { "kind": "mail|chat|calendar|note|photo|message|file|task|web|meeting", "id": "src_…", "title": "…", "at": "…", "url": "https://…"? }
 ImageRef    { "id": "img_…", "width": 1600, "height": 1200, "alt": "Back of the Mac mini"? }
 MemoryRef   { "page_id": "pg_…", "title": "Mac mini", "date": "2026-11-24" }
-Action      { "id": "act_…", "label": "Show me", "kind": "open|draft|run|link", "target": "…" }
+Action      { "id": "act_…", "label": "Show me", "kind": "open|draft|run|link|approve|server", "target": "…" }
+Money       { "amount": "6.75", "currency": "USD" }   (amounts are decimal strings, never floats)
 Pebble      "clay|ochre|sage|mist|lilac"
 ```
 
@@ -29,8 +31,10 @@ What an action's `target` means, by `kind`:
 |---|---|---|
 | `open` | A wiki page id (`pg_…`) | Opens that page |
 | `link` | A URL. `june://<screen>` for a screen in the app, else `https://…` | `june://today`, `june://days`, `june://chat`, `june://map`, `june://learned` switch screens. `june://days/2026-11-30` opens a day, `june://map/<board id>` a board. Other URLs open in the browser |
-| `draft` | A draft id | Shows the draft for you to edit and send (drafts get their own endpoint in a later version; until then the card's `body` is the draft) |
+| `draft` | A draft id | Opens the draft (`GET /drafts/{id}`) for you to edit and send (see Drafts) |
 | `run` | A task id | Opens that task in Desk |
+| `approve` | A proposal id | Shows the proposal to approve or deny (see Actions) |
+| `server` | Empty | Done by the server: `POST /cards/{card id}/actions/{action id}` returns the updated card. For choices ("Sounds good") and media controls (play, pause, next) |
 
 ## Pairing and status
 
@@ -68,7 +72,7 @@ Images work everywhere: in chat, during a call, on Today cards, on the day page,
 ```jsonc
 Card { "id", "kind": "home_lab|promise|overnight|reminder|people|travel|money|other",
        "tag": "Home lab", "pebble": Pebble, "title", "body"?, "actions": [Action],
-       "image": ImageRef?, "sources": [SourceRef], "created_at" }
+       "image": ImageRef?, "view": CardView?, "proposal_id": "prop_…"?, "sources": [SourceRef], "created_at" }
 ```
 
 ## Days (the day page)
@@ -94,19 +98,21 @@ DayPage { "date", "weekday", "moon": "new|waxing|full|waning",
 | Method | Path | Body / query | Returns |
 |---|---|---|---|
 | GET | `/chat/messages` | `?before=<id>&limit=50` | `[Message]`, newest last |
-| POST | `/chat/messages` | `{ "text", "agent": "local|claude"?, "images": ["img_…"]? }` (`text` may be empty when there are images) | SSE stream (below) |
+| POST | `/chat/messages` | `{ "text", "agent": "auto|local|claude"?, "images": ["img_…"]? }` (`text` may be empty when there are images; leaving `agent` out means `local`, as in 0.2. The 0.3 app sends `"auto"`) | SSE stream (below) |
 
 ```jsonc
-Message { "id", "role": "you|june", "text", "created_at",
+Message { "id", "role": "you|june", "text", "created_at", "where": "local|cloud"?, "sources": [SourceRef]?, "proposals": [Proposal]?,
           "images": [ImageRef]?, "memory": [MemoryRef], "tools": [ { "summary" } ],
           "skills": [ { "name", "event": "new|used" } ], "model": "…" }
 ```
 
-Stream events: `delta {"text"}` · `memory {MemoryRef}` · `tool {"summary"}` · `skill {"name","event"}` · `done {Message}` · `error {"code","message"}`.
+Stream events: `delta {"text"}` · `memory {MemoryRef}` · `tool {"summary"}` · `skill {"name","event"}` · `proposal {Proposal}` · `consent {…}` (see Privacy) · `done {Message}` · `error {"code","message"}`.
 
 - `done` carries June's finished reply. Your own message isn't in the stream; it appears, with its id, in `GET /chat/messages`.
 - `model` is an empty string on your own messages.
-- `agent` takes `local` or `claude` (see Desk for every agent id).
+- `agent` takes `auto`, `local` or `claude` (see Desk for every agent id). Left out, it is `local`: a 0.2 app never sends anything to the cloud. Only `auto` lets the server choose.
+- `agent: "claude"` while `cloud` is `never` is `409 conflict`, and the message is not stored.
+- If you say no to a consent question, or two minutes pass, June answers with the local model and the message says `where: "local"`.
 
 ## Wiki (memory)
 
@@ -150,7 +156,7 @@ Board { "id", "title", "pebble": Pebble, "count",
 | POST | `/learned/changes/{id}/undo` | `204` |
 
 ```jsonc
-Night { "date", "pebble": Pebble, "note",
+Night { "date", "pebble": Pebble, "note", "signals": { "edits": 12, "ratings": 5, "chats": 40, "approvals": 3 }?,
         "changes": [ { "id", "kind": "habit|style|skill|model|wiki", "text", "undo_label": "Undo|Remove|Roll back" } ],
         "score": { "before": 71, "after": 76, "questions": 42 }? }
 ```
@@ -174,6 +180,188 @@ Task events: `step {"summary"}` · `message {Message}` · `approval {"id","title
 - The stream replays the task's events from the start, then stays open until the status is `done` or `failed`.
 - Agent ids: `local`, `local_fast`, `claude`, `claude_hard`.
 
+## Setup (new in 0.3)
+
+The first run, and connecting more later. June reads your history in stages: the last 90 days first, so it's useful on day one, then older data in the background.
+
+| Method | Path | Body | Returns |
+|---|---|---|---|
+| GET | `/setup` | | `Setup` |
+| POST | `/sources/{id}/connect` | `{}` | `{ "next": "done|open_url|on_phone|on_mac", "url"? }` |
+| DELETE | `/sources/{id}` | `?forget=true` also deletes what June learned from it | `204` once the source is off |
+| POST | `/ingest` | `{ "source": "calendar|contacts|photos|health|location|reminders", "items": [IngestItem] }`, up to 500 items | `{ "accepted": 480, "refused": [ { "id", "reason" } ]? }` |
+| GET | `/setup/questions` | | `[ { "id", "text", "choices": ["…"]? } ]` |
+| POST | `/setup/questions/{id}` | `{ "answer": "…" }` | `204` |
+| GET | `/setup/profile` | | `[ProfileItem]` |
+| POST | `/setup/profile/{id}` | `{ "decision": "confirm|hide|fix", "text"? }` | `ProfileItem` |
+
+```jsonc
+Setup  { "stage": "connect|reading|review|done",
+         "sources": [Source],
+         "phases": [ { "id": "recent|history|ongoing|forgetting", "label": "Last 90 days", "status": "waiting|running|done" } ],
+         "progress": { "items_read": 1840, "items_total": 52000?, "pages_made": 212, "eta_minutes": 95? } }
+Source { "id": "mail", "name": "Mail", "where": "server|phone|mac", "status": "off|connecting|on|error",
+         "detail": "Reading 2023"?, "items": 18400? }
+IngestItem  { "id": "stable id on the phone", "kind": "event|contact|photo|workout|visit|reminder", "at"?,
+              "deleted": true?, "title"?, "text"?, "place"?, "people": ["…"]?, "image_id"?, "data": { }? }
+ProfileItem { "id", "text": "You run on weekday mornings", "kind": "person|place|routine|preference|project|other",
+              "source": SourceRef?, "page_id": "pg_…"?, "status": "new|confirmed|fixed|hidden" }
+```
+
+- `next` tells the app what to do: `open_url` opens the sign-in page (server-side accounts like mail), `on_phone` asks for the phone permission and sends items with `POST /ingest`, `on_mac` means the Mac reads it (Messages, Notes) once given Full Disk Access.
+- Phone items are sent in batches; resending an item with the same `id` updates it.
+- `at` is the time the item happened. Leave it out where there is none (a contact).
+- `"deleted": true` says the item was deleted on the phone. The server drops it and what it learned only from it. Other fields may be left out.
+- `accepted` counts the items kept. `refused` lists the others by `id`, each with a short `reason` (`invalid`, `too_big`, `unknown_image`). It is left out when nothing was refused. The whole request is `422` only when the body itself is bad.
+- Source ids are one list, used by `Source.id`, `POST /ingest`, `/sources/{id}` and `never_send`:
+
+| Source id | Lives on | Source id | Lives on |
+|---|---|---|---|
+| `mail` | `server` | `photos` | `phone` |
+| `messages` | `mac` | `health` | `phone` |
+| `notes` | `mac` | `location` | `phone` |
+| `calendar` | `phone` | `reminders` | `phone` |
+| `contacts` | `phone` | | |
+
+- `/ingest` takes the six `phone` ids. For a source that is not connected it answers `409 conflict`.
+- The server's config can turn a source off for good (work accounts, for one). `POST /sources/{id}/connect` on it answers `409 conflict`, and the source stays `off` with a `detail` that says why.
+- `DELETE /sources/{id}` answers `204` as soon as the source is off. With `forget=true`, what June learned from it is removed from the wiki and its history afterwards, which takes time: `GET /setup` shows it as a `phase` with `"id": "forgetting"` and its `progress`, until it is done.
+- `ProfileItem.page_id` is the wiki page the item came from, if any. Confirm, fix and hide act on that page's fact too.
+- Profile items are what June learned about you. Confirmed items are certain; hidden ones are never used. Your answers and fixes are the first entries in the memory test set.
+
+## Actions (new in 0.3, shape may change)
+
+Anything that spends money, sends something as you, books something, or can't be undone is a **proposal**. The server never does it without your `approve`.
+
+| Method | Path | Body | Returns |
+|---|---|---|---|
+| GET | `/proposals` | `?status=waiting` | `[Proposal]` |
+| GET | `/proposals/{id}` | | `Proposal` |
+| PATCH | `/proposals/{id}` | `{ "edits": [ { "detail_id", "value" } ] }` | `Proposal`, still `waiting`, with its new `cost` and `revision` |
+| POST | `/proposals/{id}` | `{ "decision": "approve|deny", "revision": 3 }` | `Proposal` |
+
+```jsonc
+Proposal { "id", "kind": "order|booking|purchase|email|message|calendar|reminder|payment|other",
+           "title": "Order a latte", "summary": "From Blue Bottle, ready at 8:10",
+           "details": [ { "id": "pickup", "label": "Pickup", "value": "8:10", "editable": true } ],
+           "revision": 1, "cost": Money?, "pays_from": "Card ending 4242"?, "can_undo": false,
+           "expires_at"?, "image": ImageRef?,
+           "status": "waiting|approved|denied|done|failed|expired", "result": "Order 1234 placed"? }
+```
+
+- Proposals show up on Today cards (`proposal_id`, plus an `approve` action), in chat (`proposals` on June's message and a `proposal` stream event), and in Desk.
+- The app confirms the cost and asks for Face ID before approving anything with a `cost`.
+- `PATCH` changes details (time, quantity) before you approve, by `detail_id`. Only details with `editable: true` can change; any other `detail_id` is `422`, and then nothing changes. Edits are a learning signal. Each change that alters the proposal adds 1 to `revision`.
+- `POST` only decides. It sends the `revision` you saw. If the proposal has changed since, it is `409 conflict`: show it again, with the new cost.
+- A proposal is decided once. The same decision again returns the same proposal and runs nothing. A different decision is `409 conflict`. So is approving after `expires_at`, and `PATCH` on a proposal that is no longer `waiting`.
+- `POST` returns as soon as the decision is recorded, with status `approved` (or `denied`). It does not wait for the thing to happen. The outcome (`done`, `failed`, and `expired` when it runs out) arrives as a `proposal {Proposal}` event on `/today/stream`, or read `GET /proposals/{id}`.
+- The server refuses to approve a proposal with a `cost` unless the request came over Tailscale or `https`: it answers `403 forbidden`. A spending cap can be set in the server config; approving past it is also `403 forbidden`.
+## Live cards (new in 0.3)
+
+A card can carry a `view` that the app draws richer than text. Unknown `type`s are drawn as a plain card.
+
+```jsonc
+CardView = { "type": "media", "title", "artist", "image": ImageRef?, "playing": true, "position_s": 42, "position_at": "…", "length_s": 210 }
+         | { "type": "ticket", "event", "when": "time", "location": "…", "seat"?, "code": "payload", "code_kind": "qr|barcode" }
+         | { "type": "order", "merchant", "items": ["Latte"], "steps": ["Ordered","Making","Ready"], "step": 1, "eta": "time"? }
+         | { "type": "money", "account", "balance": Money, "series": [ { "date", "balance": Money } ], "recent": [Transaction] }
+         | { "type": "docs", "files": [ { "title", "kind": "doc|sheet|slides|pdf|image|other", "source": SourceRef } ] }
+         | { "type": "place", "name", "address", "rating": 4.6?, "price": "$$"?, "image": ImageRef?, "url"? }
+         | { "type": "photos", "images": [ImageRef] }
+```
+
+| Method | Path | Returns |
+|---|---|---|
+| GET | `/today/stream` | SSE: `card {Card}` (new or changed, matched by `id`) · `remove {"id"}` · `proposal {Proposal}` · `ready {}` |
+| POST | `/cards/{card id}/actions/{action id}` | The updated `Card` |
+
+The app keeps Today open on the stream, so an order moves through its steps and music shows what's playing without a refresh.
+
+- On connect, the stream sends every current card in Today's order, then `ready`, then changes, so a card that changed between `GET /today` and the stream is not lost. Cards before `ready` replace what the app shows; after it, a new card goes on top. It never ends by itself. Keep-alive lines apply.
+- `proposal` carries a proposal's status changes (`approved`, `done`, `failed`, `expired`). It is sent for every proposal, not only those on a card.
+- `position_s` is where the track was at `position_at` (a time). While `playing`, the app moves the bar on by the time since `position_at`; the server sends a new card when it pauses, skips or seeks.
+- `ticket.when` and `order.eta` are times. `ticket.location` is a place name (not local or cloud).
+- `money` `recent` holds the 3 newest transactions, newest first.
+
+## Drafts (new in 0.3)
+
+| Method | Path | Body | Returns |
+|---|---|---|---|
+| GET | `/drafts/{id}` | | `Draft` |
+| PATCH | `/drafts/{id}` | `{ "text"?, "subject"?, "to"? }` | `Draft` |
+| POST | `/drafts/{id}/send` | | `Proposal` (sending as you always needs approval) |
+
+```jsonc
+Draft { "id", "kind": "email|message|post|note", "to": ["…"]?, "subject"?, "text", "updated_at" }
+```
+
+- Editing a draft (`PATCH`) expires its waiting `send` proposal, so the words you approved are the words sent. Send again to get a new proposal. `send` twice without an edit returns the same proposal.
+
+## Learning from your edits (new in 0.3)
+
+The server keeps a record of what you change: wiki edits, draft edits, proposal edits, profile fixes, ratings and answers. The nightly training uses them as examples of what you meant. `Night.signals` counts them.
+
+## Privacy and model choice (new in 0.3)
+
+| Method | Path | Body | Returns |
+|---|---|---|---|
+| GET | `/settings/privacy` | | `Privacy` |
+| PATCH | `/settings/privacy` | Any fields of `Privacy` | `Privacy` |
+| POST | `/consents/{id}` | `{ "allow": true, "remember": false }` | `204` |
+| DELETE | `/consents/{id}` | Takes back a remembered consent | `204` |
+
+```jsonc
+Privacy { "cloud": "never|ask|allowed", "never_send": ["messages","health","money","location"], "remembered": [ { "id": "cns_…", "agent": "claude", "shares": ["…"], "at": "…" } ] }
+```
+
+- Defaults: `cloud` is `ask`; `never_send` is `messages`, `health`, `money`, `location`.
+- `never_send` takes the source ids (see Setup) and `money`; anything else is `422`. Recordings are always in it, and are not listed.
+- `remembered` is read-only: `PATCH` ignores it. Use `DELETE /consents/{id}` to take one back; an unknown id is `404`.
+- With `agent: "auto"`, the server picks local or cloud per message. It stays local when the message touches anything in `never_send`, or when `cloud` is `never`.
+- An image counts as content. With `auto`, it goes to the cloud only when `shares` lists it (for example `"1 photo"`).
+- With `cloud: "ask"`, the chat stream sends `consent {"id","agent","reason","shares": ["…"]}` and waits for `POST /consents/{id}`. No answer within 2 minutes means no. On no, or after 2 minutes, June answers with the local model and the message says `where: "local"`.
+- `remember: true` with `allow: true` stops the asking for that agent: later messages that need it go to the cloud agent without a question. It lasts until you take it back with `DELETE /consents/{id}` or change `cloud`. It does not widen `never_send`, which always wins.
+- June's message says where it ran (`where`) and which `sources` it used. Web sources carry a `url`.
+
+## Meetings (new in 0.3, shape may change)
+
+| Method | Path | Body | Returns |
+|---|---|---|---|
+| GET | `/meetings` | `?date=YYYY-MM-DD` | `[Meeting]` |
+| GET | `/meetings/{id}` | | `Meeting` |
+| POST | `/meetings/{id}/recording` | The audio, `Content-Type: audio/mp4` (AAC), up to 500 MB, in one request | `202`; notes arrive later on the meeting |
+
+```jsonc
+Meeting { "id", "title", "starts_at", "ends_at", "location"?,
+          "people": [ { "name", "page_id"? } ],
+          "prep": { "summary", "docs": [ { "title", "source": SourceRef } ], "open_items": ["…"] }?,
+          "notes": { "summary", "decisions": ["…"], "action_items": ["…"] }?,
+          "recording": "none|processing|done" }
+```
+
+- Recording happens on the phone, with everyone's knowledge; the app says so on screen. Notes go to the wiki and the day page.
+- Upload is one request, up to 500 MB. The server does not split or resume uploads in this version. A failed upload is sent again from the start; a second recording while one is `processing` is `409 conflict`.
+- The server deletes the audio once the notes exist, unless you ask it to keep it. Recordings never go to a cloud agent (they are always in `never_send`).
+- June joining video calls by itself is not in this version.
+
+## Money (new in 0.3, read-only, shape may change)
+
+| Method | Path | Returns |
+|---|---|---|
+| GET | `/money` | `{ "accounts": [Account], "series": [ { "date", "balance": Money } ], "recent": [Transaction] }` |
+
+```jsonc
+Account     { "id", "name", "kind": "checking|savings|card|other", "balance": Money, "as_of" }
+Transaction { "id", "name", "amount": Money, "date", "account_id", "category"? }
+```
+
+- `series` is the total across all accounts, one point per day, oldest first, in the currency of the accounts.
+- `Transaction.amount` is negative for money out. `date` is a date (`YYYY-MM-DD`).
+- `recent` holds the 12 newest transactions, newest first.
+
+- Read-only. June never moves money on its own; payments are proposals you approve.
+- Money data never goes to a cloud agent (it's in `never_send` by default).
+
 ## Call (phase 3, shape may change)
 
 `GET /call` upgrades to a WebSocket. Send the same `Authorization` header with the handshake; without a known token the server refuses before the upgrade.
@@ -182,6 +370,16 @@ Task events: `step {"summary"}` · `message {Message}` · `approval {"id","title
 - Down: binary audio frames; JSON `{"type":"state","state":"listening|thinking|speaking"}`, `{"type":"caption","who":"you|june","text","final":false}`, `{"type":"card","card":Card}`.
 
 ## Changes
+
+### 0.3
+
+- **New:** Setup (sources, phone ingest, questions, profile review), Actions (proposals you approve), Live cards (`view`, `/today/stream`, card actions), Drafts, Privacy and automatic model choice (`agent: auto`, consent), Meetings, and a read-only Money view.
+- **Changed, compatible:** new action kinds `approve` and `server`; `Card.view` and `proposal_id`; `Message.where`, `sources`, `proposals`; `SourceRef` kinds `web` and `meeting` with `url`; `Night.signals`; chat `agent` takes `auto`. Leaving `agent` out still means `local`, so 0.2 apps keep working. Every new field is optional, and apps ignore unknown kinds.
+- **Safety:** proposals are decided once, edits go through `PATCH /proposals/{id}` and the decision names the `revision` it saw, so the cost you confirmed is the cost charged. The server refuses to approve a `cost` unless the request came over Tailscale or `https` (`403 forbidden`), and a spending cap can be set in its config. `cloud` defaults to `ask`; `never_send` has fixed categories (the source ids and `money`).
+- **Defined:** how the app learns an outcome (`proposal` event on `/today/stream`), what a consent "no" and `remember` do, remembered consents (`Privacy.remembered`, `DELETE /consents/{id}`), the `/today/stream` first state, the source ids and where each lives, `409` on connecting a source the config turned off, ingest `refused`, `deleted` and optional `at`, forgetting as a `phase`, draft edits expiring a pending send, recording upload limits and audio deletion, `ProfileItem.page_id`, id prefixes, time and date formats, and `Transaction.amount` sign.
+- **Renamed (not yet shipped):** `where` for a place is now `location` (`Meeting`, `ticket` view). `where` stays for local or cloud and for where a source lives.
+- **Shape may change:** Actions, Meetings and Money, like Call, until the server has built them.
+
 
 ### 0.2
 
