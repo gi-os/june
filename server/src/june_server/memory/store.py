@@ -1,0 +1,415 @@
+"""The wiki: page files in a git repository of their own.
+
+Every change goes through this store, one at a time, and ends in a commit that
+says who made it and why. That is what gives the wiki its history, lets any
+change June made be undone, and lets the search index find out what changed.
+
+The rules June follows are enforced here, not left to the caller:
+
+- a fact you set, or a summary you wrote, is never changed by June;
+- a fact is replaced, not edited: the old words move to the page's history;
+- ids are never reused, and titles are unique whatever their case.
+"""
+
+from __future__ import annotations
+
+import copy
+import datetime as dt
+import os
+import re
+import secrets
+import subprocess
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+
+from . import pagefile
+from .pagefile import FOLDERS, Fact, Image, Page, PageFormatError, Past, Source
+
+try:  # one writer across processes too, where the system can lock a file
+    import fcntl
+except ImportError:  # pragma: no cover
+    fcntl = None
+
+JOURNAL = "june-writing"  # exists inside .git while a change is half made
+
+
+class WikiError(Exception):
+    """Something asked of the wiki that it cannot do."""
+
+
+class NoSuchPage(WikiError):
+    pass
+
+
+class NoSuchFact(WikiError):
+    pass
+
+
+class TitleTaken(WikiError):
+    pass
+
+
+class OwnersWord(WikiError):
+    """June tried to change something you wrote."""
+
+
+class UndoConflict(WikiError):
+    """The change cannot be undone cleanly because later changes built on it."""
+
+
+def _now() -> dt.datetime:
+    return dt.datetime.now().astimezone().replace(microsecond=0)
+
+
+class WikiStore:
+    def __init__(self, root: Path) -> None:
+        self.root = Path(root)
+        self.broken: dict[str, str] = {}  # files that are not readable pages, and why
+        self._pages: dict[str, Page] = {}
+        self._paths: dict[str, Path] = {}
+        self._names: dict[str, str] = {}  # every title and alias, lowercased -> page id
+        self._lock = threading.RLock()
+        self._batch: dict | None = None
+        self._open()
+
+    # --- git ---
+
+    def _git(self, *args: str, by: str = "june", check: bool = True) -> str:
+        done = self._run(*args, by=by)
+        if check and done.returncode != 0:
+            raise WikiError(f"git {args[0]} failed: {done.stderr.strip() or done.stdout.strip()}")
+        return done.stdout
+
+    def _run(self, *args: str, by: str = "june") -> subprocess.CompletedProcess:
+        name = "You" if by == "you" else "June"
+        env = {
+            **os.environ,
+            # The wiki is its own world: no settings, hooks or signing from outside.
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_TERMINAL_PROMPT": "0",
+            "GIT_AUTHOR_NAME": name,
+            "GIT_AUTHOR_EMAIL": name.lower(),
+            "GIT_COMMITTER_NAME": "June",
+            "GIT_COMMITTER_EMAIL": "june",
+        }
+        return subprocess.run(
+            ["git", "-c", "core.hooksPath=" + os.devnull, "-c", "commit.gpgsign=false", "-C", str(self.root), *args],
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+
+    def _open(self) -> None:
+        self.root.mkdir(parents=True, exist_ok=True)
+        if not (self.root / ".git").is_dir():
+            self._git("init", "--quiet", "--initial-branch=main")
+            self._git("commit", "--quiet", "--allow-empty", "-m", "Start the wiki")
+        journal = self.root / ".git" / JOURNAL
+        if journal.exists():
+            # A change was cut short. Its half-written files are thrown away;
+            # whoever was making it will make it again.
+            self._git("reset", "--quiet", "--hard")
+            self._git("clean", "--quiet", "-fd")
+            journal.unlink()
+        self._scan()
+
+    def _scan(self) -> None:
+        self._pages, self._paths, self._names, self.broken = {}, {}, {}, {}
+        for folder in FOLDERS.values():
+            for path in sorted((self.root / folder).glob("*.md")):
+                try:
+                    page = pagefile.parse(path.read_text(encoding="utf-8"))
+                except PageFormatError as problem:
+                    self.broken[str(path.relative_to(self.root))] = str(problem)
+                    continue
+                self._remember(page, path)
+
+    def _remember(self, page: Page, path: Path) -> None:
+        self._forget(page.id)
+        self._pages[page.id], self._paths[page.id] = page, path
+        for name in (page.title, *page.aliases):
+            self._names[name.casefold()] = page.id
+
+    def _forget(self, page_id: str) -> None:
+        self._pages.pop(page_id, None)
+        self._paths.pop(page_id, None)
+        self._names = {name: owner for name, owner in self._names.items() if owner != page_id}
+
+    def head(self) -> str:
+        """The commit the wiki is at."""
+        return self._git("rev-parse", "HEAD").strip()
+
+    def changed_since(self, commit: str) -> list[str]:
+        """The files that differ between an older commit and now."""
+        return self._git("diff", "--name-only", commit, "HEAD").split()
+
+    def hand_edits(self) -> list[str]:
+        """Files changed outside the store and not committed, such as edits in an editor."""
+        return [line[3:] for line in self._git("status", "--porcelain").splitlines()]
+
+    # --- one change, one commit ---
+
+    @contextmanager
+    def batch(
+        self,
+        message: str,
+        *,
+        by: str = "june",
+        job: str | None = None,
+        change: str | None = None,
+        sources: tuple[str, ...] | list[str] = (),
+        undoes: str | None = None,
+    ) -> Iterator[None]:
+        """Several edits that belong together, made as one commit.
+
+        If anything inside fails, none of it happens.
+        """
+        with self._lock:
+            if self._batch is not None:
+                yield  # already inside a batch: its commit covers this too
+                return
+            journal = self.root / ".git" / JOURNAL
+            lock = open(self.root / ".git" / "june.lock", "w")
+            try:
+                if fcntl:
+                    fcntl.flock(lock, fcntl.LOCK_EX)
+                journal.write_text(message)
+                self._batch = {"by": by}
+                try:
+                    yield
+                except BaseException:
+                    self._git("revert", "--quit", check=False)  # in case an undo was under way
+                    self._git("reset", "--quiet", "--hard")
+                    self._git("clean", "--quiet", "-fd")
+                    self._scan()
+                    raise
+                self._git("add", "--all")
+                if self._git("status", "--porcelain").strip():
+                    trailers = [
+                        ("June-Job", job),
+                        ("June-Change", change),
+                        ("June-Sources", ", ".join(sources)),
+                        ("June-Undoes", undoes),
+                    ]
+                    footer = "\n".join(f"{key}: {value}" for key, value in trailers if value)
+                    self._git("commit", "--quiet", "-m", message + ("\n\n" + footer if footer else ""), by=by)
+            finally:
+                self._batch = None
+                journal.unlink(missing_ok=True)
+                lock.close()
+
+    def _write(self, page: Page) -> None:
+        page.updated = _now()
+        path = self._paths.get(page.id)
+        wanted = self.root / FOLDERS[page.kind] / f"{pagefile.slug(page.title)}.md"
+        named_for_title = path is not None and re.fullmatch(re.escape(wanted.stem) + r"(-\d+)?", path.stem)
+        if path is None or path.parent != wanted.parent or not named_for_title:
+            number = 1
+            while wanted.exists() and wanted != path:
+                number += 1
+                wanted = wanted.with_name(f"{pagefile.slug(page.title)}-{number}.md")
+            if path is not None and path != wanted:
+                wanted.parent.mkdir(parents=True, exist_ok=True)
+                self._git("mv", str(path.relative_to(self.root)), str(wanted.relative_to(self.root)))
+            path = wanted
+        text = pagefile.render(page)  # refuses a page that would not read back
+        path.parent.mkdir(parents=True, exist_ok=True)
+        scratch = path.with_suffix(".tmp")
+        scratch.write_text(text, encoding="utf-8")
+        scratch.replace(path)
+        self._remember(page, path)
+
+    # --- reading ---
+
+    def get(self, page_id: str) -> Page:
+        page = self._pages.get(page_id)
+        if page is None:
+            raise NoSuchPage(page_id)
+        return copy.deepcopy(page)
+
+    def pages(self) -> list[Page]:
+        return [copy.deepcopy(page) for page in self._pages.values()]
+
+    def find(self, name: str) -> Page | None:
+        """The page with this title or alias, whatever its case."""
+        page_id = self._names.get(name.strip().casefold())
+        return self.get(page_id) if page_id else None
+
+    def path_of(self, page_id: str) -> Path:
+        if page_id not in self._paths:
+            raise NoSuchPage(page_id)
+        return self._paths[page_id]
+
+    # --- changing ---
+
+    def _free(self, name: str, page_id: str | None = None) -> None:
+        owner = self._names.get(name.casefold())
+        if owner is not None and owner != page_id:
+            raise TitleTaken(f"{name!r} is already the name of {self._pages[owner].title!r}")
+
+    def _new_id(self, prefix: str, taken) -> str:
+        while True:
+            fresh = f"{prefix}_{secrets.token_hex(4)}"
+            if fresh not in taken:
+                return fresh
+
+    def _fact_ids(self, page: Page) -> set[str]:
+        """The fact ids on this page, current and replaced, so a new one is new."""
+        return {fact.id for fact in page.facts} | {past.replaced_by for past in page.history if past.replaced_by}
+
+    def create(self, kind: str, title: str, *, summary: str = "", aliases: tuple[str, ...] | list[str] = (), by: str = "june", **commit) -> Page:
+        with self.batch(f"Add {title}", by=by, **commit):
+            for name in (title, *aliases):
+                self._free(name)
+            page = Page(
+                id=self._new_id("pg", self._pages),
+                kind=kind,
+                title=title,
+                created=_now().date(),
+                updated=_now(),
+                summary=summary,
+                summary_by=by,
+                aliases=list(aliases),
+            )
+            self._write(page)
+            return copy.deepcopy(page)
+
+    def add_fact(
+        self,
+        page_id: str,
+        text: str,
+        *,
+        date: dt.date | None = None,
+        by: str = "june",
+        source: Source | None = None,
+        image: Image | None = None,
+        **commit,
+    ) -> Fact:
+        page = self.get(page_id)
+        if by == "june" and source is None:
+            raise WikiError("June needs a source for every fact it adds")
+        with self.batch(f"Add a fact to {page.title}", by=by, **commit):
+            fact = Fact(
+                id=self._new_id("fact", self._fact_ids(page)),
+                date=date or _now().date(),
+                text=text,
+                set_by=by,
+                source=source,
+                image=image,
+            )
+            page.facts.append(fact)
+            self._write(page)
+            return copy.deepcopy(fact)
+
+    def _fact(self, page: Page, fact_id: str, by: str) -> Fact:
+        fact = next((fact for fact in page.facts if fact.id == fact_id), None)
+        if fact is None:
+            raise NoSuchFact(fact_id)
+        if by == "june" and fact.set_by == "you":
+            raise OwnersWord(f"{page.title}: you set this fact, so June leaves it alone")
+        return fact
+
+    def replace_fact(
+        self,
+        page_id: str,
+        fact_id: str,
+        text: str,
+        *,
+        date: dt.date | None = None,
+        by: str = "june",
+        source: Source | None = None,
+        **commit,
+    ) -> Fact:
+        """A newer version of a fact. The old words move to the page's history."""
+        page = self.get(page_id)
+        old = self._fact(page, fact_id, by)
+        if by == "june" and source is None:
+            raise WikiError("June needs a source for every fact it adds")
+        with self.batch(f"Update a fact on {page.title}", by=by, **commit):
+            new = Fact(
+                id=self._new_id("fact", self._fact_ids(page)),
+                date=date or _now().date(),
+                text=text,
+                set_by=by,
+                source=source,
+            )
+            page.facts[page.facts.index(old)] = new
+            page.history.append(Past(date=new.date, text=old.text, replaced_by=new.id))
+            self._write(page)
+            return copy.deepcopy(new)
+
+    def remove_fact(self, page_id: str, fact_id: str, *, by: str = "june", **commit) -> None:
+        page = self.get(page_id)
+        fact = self._fact(page, fact_id, by)
+        with self.batch(f"Remove a fact from {page.title}", by=by, **commit):
+            page.facts.remove(fact)
+            page.history.append(Past(date=_now().date(), text=fact.text))
+            self._write(page)
+
+    def set_summary(self, page_id: str, summary: str, *, by: str = "june", **commit) -> Page:
+        page = self.get(page_id)
+        if by == "june" and page.summary_by == "you":
+            raise OwnersWord(f"{page.title}: you wrote this summary, so June leaves it alone")
+        with self.batch(f"Rewrite the summary of {page.title}", by=by, **commit):
+            page.summary, page.summary_by = summary, by
+            self._write(page)
+            return copy.deepcopy(page)
+
+    def link(self, page_id: str, title: str, *, by: str = "june", **commit) -> None:
+        """List another page under Links. The other page does not have to exist yet."""
+        page = self.get(page_id)
+        if title in page.linked_titles():
+            return
+        with self.batch(f"Link {page.title} to {title}", by=by, **commit):
+            page.links.append(title)
+            self._write(page)
+
+    def rename(self, page_id: str, title: str, *, by: str = "june", **commit) -> Page:
+        """Give a page a new title. The old one stays as an alias, the file moves,
+        and every page that linked to the old title links to the new one."""
+        page = self.get(page_id)
+        old = page.title
+        if title == old:
+            return page
+        with self.batch(f"Rename {old} to {title}", by=by, **commit):
+            self._free(title, page_id)
+            page.aliases = [alias for alias in page.aliases if alias.casefold() != title.casefold()]
+            if old.casefold() != title.casefold():
+                page.aliases.append(old)
+            page.title = title
+            self._write(page)
+            for other in self.pages():
+                if other.id == page_id or old not in other.linked_titles():
+                    continue
+                marked, renamed = f"[[{old}]]", f"[[{title}]]"
+                other.summary = other.summary.replace(marked, renamed)
+                for fact in other.facts:
+                    fact.text = fact.text.replace(marked, renamed)
+                other.links = [title if linked == old else linked for linked in other.links]
+                self._write(other)
+            return copy.deepcopy(page)
+
+    # --- undoing ---
+
+    def commits_of(self, change: str) -> list[str]:
+        """The commits that carry this change id, newest first."""
+        found = self._git("log", "--format=%H", "--fixed-strings", f"--grep=June-Change: {change}").split()
+        # --grep matches anywhere in the message; keep only real trailer lines.
+        return [sha for sha in found if f"June-Change: {change}" in self._git("log", "-1", "--format=%B", sha).splitlines()]
+
+    def undo(self, change: str, *, by: str = "you") -> list[str]:
+        """Take back everything committed under a change id. Returns the files touched."""
+        commits = self.commits_of(change)
+        if not commits:
+            raise WikiError(f"No change called {change}")
+        before = self.head()
+        with self.batch(f"Undo {change}", by=by, undoes=change):
+            for sha in commits:
+                if self._run("revert", "--no-commit", sha).returncode != 0:
+                    # Later changes built on this one. The batch puts everything back.
+                    raise UndoConflict(f"{change} cannot be undone cleanly: later changes built on it")
+            self._scan()
+        return self.changed_since(before)

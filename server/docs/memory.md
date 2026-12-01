@@ -1,6 +1,6 @@
 # Wiki memory
 
-**Status:** design, not built. Phase 1 builds it. All names and examples here are invented.
+**Status:** being built in phase 1. The page format and the git store exist (`server/src/june_server/memory/`); the index, the importer and the nightly job do not yet. All names and examples here are invented.
 
 June remembers by keeping a wiki. Each person, device, project and place gets one markdown page. The pages live in their own git repository under `data/wiki/`. A SQLite file next to it makes them searchable. A nightly job keeps the wiki tidy and reports what it changed.
 
@@ -66,7 +66,7 @@ One file per page, in a folder named for its kind: `people/sam.md`, `devices/mac
 id: pg_3f9k2c7a
 kind: device
 title: Mac mini
-aliases: [the Mac, mini]
+aliases: ["the Mac", "mini"]
 created: 2026-11-20
 updated: 2026-11-30T04:05:00-05:00
 summary_by: june
@@ -100,9 +100,9 @@ It is ordinary markdown. It reads well in any editor, and the `^fact_…` anchor
 
 | Part | Rule |
 |---|---|
-| Header | `id`, `kind` (`person`, `device`, `project`, `place`), `title`, `aliases`, dates, and who wrote the summary. |
+| Header | `id`, `kind` (`person`, `device`, `project`, `place`), `title`, `aliases`, dates, and who wrote the summary. Lists are written with double quotes, so a name may contain a comma. |
 | Summary | The text between the title and `## Facts`. One to three sentences. Rewritten by June when the facts change, unless `summary_by: you`. |
-| Fact | One line: a date, one sentence that stands on its own, an optional source, `(you)` if you set it, and its id. |
+| Fact | One line: a date, one sentence that stands on its own, an optional image, an optional source, `(you)` if you set it, and its id, in that order. The sentence may not itself end in something that reads as one of those labels. |
 | Source | A markdown link whose address is `src:<id>`. The id points at an item in `data/archive/`; the link text is the item's kind and title. |
 | History | Facts that are no longer current, each with the date it stopped being true and, when something replaced it, `→ ^fact_id`. Merges are noted here too. |
 | Links | `[[Title]]` anywhere on the page links to another page. The `## Links` section lists related pages the text does not mention. |
