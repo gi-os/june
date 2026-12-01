@@ -1,6 +1,6 @@
 # June API contract
 
-**Version 0.3.3** · the only shared surface between `ios/` and `server/`. Change it only in its own pull request labeled `contract`, and bump the version. Changes are listed at the end.
+**Version 0.4** · the only shared surface between `ios/` and `server/`. Change it only in its own pull request labeled `contract`, and bump the version. Changes are listed at the end.
 
 ## Basics
 
@@ -375,14 +375,29 @@ Transaction { "id", "name", "amount": Money, "date", "account_id", "category"? }
 - Read-only. June never moves money on its own; payments are proposals you approve.
 - Money data never goes to a cloud agent (it's in `never_send` by default).
 
-## Call (phase 3, shape may change)
+## Call (phase 3, new in 0.4)
 
 `GET /call` upgrades to a WebSocket. Send the same `Authorization` header with the handshake; without a known token the server refuses before the upgrade.
 
-- Up: binary frames of 16 kHz mono PCM16; JSON `{"type":"mute","on":true}`; JSON `{"type":"image","id":"img_…"}` after uploading a photo you take during the call. June answers about it out loud, and may show it back in a `card`.
-- Down: binary audio frames; JSON `{"type":"state","state":"listening|thinking|speaking"}`, `{"type":"caption","who":"you|june","text","final":false}`, `{"type":"card","card":Card}`.
+Speech stays on the phone: it turns what you say into text and speaks June's answers. Only text travels, as JSON text frames. There are no audio frames either way.
+
+- Up:
+  - `{"type":"say","id":"t1","text":"what's on today"}`: something you said, once the phone's speech recognition has finished it. `id` is the phone's, unique within the call. June answers it.
+  - `{"type":"interrupt"}`: you started talking while June was answering. The server stops the answer it's writing.
+  - `{"type":"image","id":"img_…"}`: after uploading a photo you take during the call. June answers about it, and may show it back in a `card`.
+- Down:
+  - `{"type":"state","state":"listening|thinking|speaking"}`: `thinking` when a `say` arrives, `speaking` with the first `words`, `listening` after `said`.
+  - `{"type":"words","turn":"t1","text":"it's at "}`: June's answer in pieces, as the model writes it, so the phone can start speaking at the first sentence.
+  - `{"type":"said","turn":"t1","text":"…","interrupted":false}`: the answer is complete, or stopped by an `interrupt` (`interrupted: true`). `text` is what June said; the phone shows it as the caption and stops speaking anything after it.
+  - `{"type":"card","card":Card}` and `{"type":"error","code","message"}` (for example `unavailable` when there's no model).
+- A new `say` while June is answering stops that answer first, as if `interrupt` had come.
+- Calls use the fast local model. What's said in a call is kept in the chat history, your turns and June's, so June remembers it.
 
 ## Changes
+
+### 0.4
+
+- **Changed: Call.** Speech moved to the phone. The call WebSocket carries text only: up `say`, `interrupt` and `image`; down `state`, `words`, `said`, `card` and `error`. The audio frames, `mute` and `caption` are gone. Call was marked "shape may change" and no server had built it, so no shipped app breaks.
 
 ### 0.3.3
 
