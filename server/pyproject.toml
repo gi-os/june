@@ -1,6 +1,6 @@
 [project]
 name = "june-server"
-version = "0.4.0"
+version = "0.5.0"
 description = "June's backend: API, wiki memory, data import, nightly jobs"
 readme = "README.md"
 requires-python = ">=3.12"

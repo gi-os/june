@@ -319,10 +319,11 @@ def conversation(history: Iterable, text: str) -> list[dict]:
 
 
 class LocalModel:
-    def __init__(self, base_url: str, model: str, *, timeout: float = 120.0) -> None:
+    def __init__(self, base_url: str, model: str, *, timeout: float = 120.0, effort: str = "medium") -> None:
         self.base_url = base_url.rstrip("/")
         self.model = model
         self.timeout = timeout
+        self.effort = effort  # calls use "low": the first word matters more than a long think
 
     async def _chunks(self, body: dict) -> AsyncIterator[dict]:
         """The streamed answer, one choice delta at a time (read in a thread, handed over as it comes)."""
@@ -389,7 +390,7 @@ class LocalModel:
             # Medium, not low: at low effort gpt-oss skipped the memory lookup and
             # guessed facts about the home machines (1 in 3 tries); at medium it
             # looked them up or said it didn't know (3 in 3), for a few seconds more.
-            "reasoning_effort": "medium",
+            "reasoning_effort": self.effort,
         }
         if tools:
             body["tools"] = tools

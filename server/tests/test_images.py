@@ -237,22 +237,18 @@ def test_a_task_can_carry_images(client):
 
 def test_showing_a_photo_during_a_call(client):
     ref = upload(client, picture()).json()
-    seen, audio = [], 0
+    seen = []
     with client.websocket_connect("/v1/call") as socket:
         assert socket.receive_json() == {"type": "state", "state": "listening"}
         socket.send_json({"type": "image", "id": "img_nope"})  # unknown: June says nothing
         socket.send_json({"type": "image", "id": ref["id"]})
         while True:
-            message = socket.receive()
-            if message.get("bytes") is not None:
-                audio += len(message["bytes"])
-                continue
-            data = json.loads(message["text"])
+            data = json.loads(socket.receive()["text"])  # text only since 0.4: speech is on the phone
             contract.check(data, contract.CALL_DOWN[data["type"]])
             seen.append(data)
             if data == {"type": "state", "state": "listening"}:
                 break
     assert [data["state"] for data in seen if data["type"] == "state"] == ["thinking", "speaking", "listening"]
+    assert [data["text"] for data in seen if data["type"] == "said"] == ["got it. i can see the photo"]
     cards = [data["card"] for data in seen if data["type"] == "card"]
     assert len(cards) == 1 and cards[0]["image"] == ref
-    assert audio > 0

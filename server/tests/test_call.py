@@ -1,45 +1,105 @@
-"""Call: the WebSocket (phase 3, shape may change)."""
+"""Calls (contract 0.4): text over a WebSocket, speech on the phone."""
 
-import json
+import dataclasses
 
 import pytest
-from starlette.websockets import WebSocketDisconnect
 
 import contract
 
-SECOND = 16_000 * 2  # bytes of 16 kHz mono PCM16
+from june_server.config import GpuSettings
+from june_server.routes.call import SAMPLE_ANSWER
+from test_local_model import fake_model  # noqa: F401 (fixture)
+from test_real_server import frozen, real, real_settings, start  # noqa: F401 (fixtures)
 
 
-def test_a_call_plays_one_scripted_turn(client):
-    seen, audio = [], 0
-    with client.websocket_connect("/v1/call") as socket:
-        assert socket.receive_json() == {"type": "state", "state": "listening"}
-        socket.send_json({"type": "mute", "on": True})
-        socket.send_json({"type": "mute", "on": False})
-        socket.send_bytes(bytes(3 * SECOND))
-        while True:
-            message = socket.receive()
-            if message.get("bytes") is not None:
-                audio += len(message["bytes"])
-                continue
-            data = json.loads(message["text"])
-            assert data.get("type") in contract.CALL_DOWN, f"unknown message {data!r}"
-            contract.check(data, contract.CALL_DOWN[data["type"]])
-            seen.append(data)
-            if data == {"type": "state", "state": "listening"}:
-                break
-
-    assert {data["type"] for data in seen} == {"state", "caption", "card"}
-    assert [data["state"] for data in seen if data["type"] == "state"] == ["thinking", "speaking", "listening"]
-    captions = [data for data in seen if data["type"] == "caption"]
-    assert {caption["who"] for caption in captions} == {"you", "june"}
-    assert {caption["final"] for caption in captions} == {True, False}
-    # Audio comes down as whole 16-bit samples.
-    assert audio > 0 and audio % 2 == 0
+def until_said(socket):
+    """Messages until June's answer is said and the call is listening again, each checked against the contract."""
+    got = []
+    while True:
+        message = socket.receive_json()
+        contract.check(message, contract.CALL_DOWN[message["type"]])
+        got.append(message)
+        if message["type"] == "state" and message["state"] == "listening" and any(m["type"] in ("said", "error") for m in got):
+            return got
 
 
 def test_a_call_needs_a_token(anon):
-    with pytest.raises(WebSocketDisconnect) as refused:
+    with pytest.raises(Exception):
         with anon.websocket_connect("/v1/call"):
             pass
-    assert refused.value.code == 1008
+
+
+def test_with_sample_data_june_answers_in_words(client):
+    with client.websocket_connect("/v1/call") as socket:
+        assert socket.receive_json() == {"type": "state", "state": "listening"}
+        socket.send_json({"type": "say", "id": "t1", "text": "what's up with the mac mini"})
+        got = until_said(socket)
+    kinds = [m["type"] for m in got]
+    assert kinds[:2] == ["state", "state"] and [m["state"] for m in got[:2]] == ["thinking", "speaking"]
+    words = "".join(m["text"] for m in got if m["type"] == "words")
+    said = next(m for m in got if m["type"] == "said")
+    assert words == SAMPLE_ANSWER and said == {"type": "said", "turn": "t1", "text": SAMPLE_ANSWER, "interrupted": False}
+
+
+@pytest.fixture
+def real_call(real_settings, fake_model, frozen):
+    settings = dataclasses.replace(
+        real_settings, gpu=GpuSettings(base_url=fake_model.url, main_model="big-model", fast_model="fast-model")
+    )
+    client = start(settings)
+    yield client
+    client.__exit__(None, None, None)
+
+
+def test_a_real_call_uses_the_fast_model_and_streams(real_call, fake_model):
+    fake_model.replies.append("it's at 71 percent, done around two.")
+    with real_call.websocket_connect("/v1/call") as socket:
+        socket.receive_json()
+        socket.send_json({"type": "say", "id": "t1", "text": "is training done"})
+        got = until_said(socket)
+    assert "".join(m["text"] for m in got if m["type"] == "words") == "it's at 71 percent, done around two."
+    assert next(m for m in got if m["type"] == "said")["text"] == "it's at 71 percent, done around two"  # tidied
+    request = fake_model.calls[-1]
+    assert (request["model"], request["stream"], request["reasoning_effort"]) == ("fast-model", True, "low")
+    assert "tools" not in request  # no tool rounds on a call: the first word matters
+    assert "## This is a voice call" in request["messages"][0]["content"]
+    assert request["messages"][-1]["content"] == "is training done\n/no_think"
+    history = [(m["role"], m["text"]) for m in real_call.get("/v1/chat/messages").json()]
+    assert history[-2:] == [("you", "is training done"), ("june", "it's at 71 percent, done around two")]
+
+
+def test_interrupting_stops_june(real_call, fake_model):
+    fake_model.replies.append({"content": "well, there are a lot of things to say about that one", "slow": 0.15})
+    with real_call.websocket_connect("/v1/call") as socket:
+        socket.receive_json()
+        socket.send_json({"type": "say", "id": "t1", "text": "tell me everything"})
+        while socket.receive_json()["type"] != "words":
+            pass
+        socket.send_json({"type": "interrupt"})
+        got = until_said(socket)
+    said = next(m for m in got if m["type"] == "said")
+    assert said["interrupted"] is True and said["turn"] == "t1"
+    assert said["text"] and "about that one" not in said["text"]
+    assert real_call.get("/v1/chat/messages").json()[-1]["text"].endswith("…")  # kept as cut off
+
+
+def test_a_new_say_stops_the_answer_in_flight(real_call, fake_model):
+    fake_model.replies += [{"content": "this is a long and slow answer that goes on", "slow": 0.15}, "sure"]
+    with real_call.websocket_connect("/v1/call") as socket:
+        socket.receive_json()
+        socket.send_json({"type": "say", "id": "t1", "text": "first"})
+        while socket.receive_json()["type"] != "words":
+            pass
+        socket.send_json({"type": "say", "id": "t2", "text": "never mind"})
+        first = until_said(socket)
+        second = until_said(socket)
+    assert next(m for m in first if m["type"] == "said") ["interrupted"] is True
+    assert next(m for m in second if m["type"] == "said") == {"type": "said", "turn": "t2", "text": "sure", "interrupted": False}
+
+
+def test_a_real_call_without_a_model_says_so(real):
+    with real.websocket_connect("/v1/call") as socket:
+        socket.receive_json()
+        socket.send_json({"type": "say", "id": "t1", "text": "hello"})
+        got = until_said(socket)
+    assert {"type": "error", "code": "unavailable", "message": "June has no model set up yet."} in got

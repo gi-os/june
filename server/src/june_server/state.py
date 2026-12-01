@@ -512,6 +512,56 @@ class State:
             proposal,
         )
 
+    # --- calls (contract 0.4): the fast model, talking ---
+
+    CALL_GUIDE = (
+        "## This is a voice call\n\nYou're talking out loud. Talk like a person on a call: short and natural, "
+        "one to three sentences unless they ask for more. No lists, no markdown, no emoji, no links. "
+        "Say numbers and names the way you'd say them."
+    )
+
+    @property
+    def fast_brain(self) -> LocalModel | None:
+        gpu = self.settings.gpu
+        if not gpu.base_url:
+            return None
+        if getattr(self, "_fast", None) is None:
+            self._fast = LocalModel(gpu.base_url, gpu.fast_model or gpu.main_model, effort="low")
+        return self._fast
+
+    async def call_words(self, text: str):
+        """June's spoken answer, in pieces as the fast model writes them. Your turn goes in the chat history."""
+        history = list(self.messages)
+        self.add_your_message(text)
+        pages = recall(self.memory, text)
+        system = system_prompt(self.voice.system_prompt(), clock.today(), pages, self.settings.you.name, text)
+        messages = [
+            {"role": "system", "content": system + "\n\n" + self.CALL_GUIDE},
+            *conversation(history[-10:], text),
+        ]
+        messages[-1] = {"role": "user", "content": text + "\n/no_think"}  # Qwen answers without a thinking pass
+        async for kind, value in self.fast_brain.turn(messages, max_tokens=400):
+            if kind == "text":
+                yield value
+
+    def keep_call_answer(self, text: str) -> None:
+        """What June said on a call, kept in the chat history next to your turn."""
+        if not text:
+            return
+        self.keep(
+            Message(
+                id=self._next_message_id(),
+                role="june",
+                text=text,
+                created_at=clock.now(),
+                where="local",
+                memory=[],
+                tools=[],
+                skills=[],
+                model=self.fast_brain.model if self.fast_brain else "",
+            )
+        )
+
     # --- Desk: real agents ---
 
     def agents(self) -> list[Agent]:

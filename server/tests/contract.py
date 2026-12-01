@@ -1,4 +1,4 @@
-"""docs/api.md v0.3.3, written out a second time for the tests.
+"""docs/api.md v0.4, written out a second time for the tests.
 
 This is on purpose not built from the server's models: the tests compare what
 the server sends with what the contract says, so a mistake in the models
@@ -12,7 +12,7 @@ import json
 import re
 from pathlib import Path
 
-VERSION = "0.3.3"
+VERSION = "0.4"
 
 API_DOC = Path(__file__).resolve().parents[2] / "docs" / "api.md"
 
@@ -488,8 +488,10 @@ MONEY_OVERVIEW = {"accounts": [ACCOUNT], "series": [BALANCE_POINT], "recent": [T
 
 CALL_DOWN = {
     "state": {"type": text, "state": OneOf("listening", "thinking", "speaking")},
-    "caption": {"type": text, "who": OneOf("you", "june"), "text": text, "final": boolean},
+    "words": {"type": text, "turn": text, "text": text},
+    "said": {"type": text, "turn": text, "text": text, "interrupted": boolean},
     "card": {"type": text, "card": CARD},
+    "error": {"type": text, "code": code, "message": text},
 }
 
 
