@@ -41,6 +41,7 @@ async def call(socket: WebSocket) -> None:
     pause = socket.app.state.settings.sample_delay
     current: dict[str, asyncio.Task | None] = {"answer": None}
     turns = 0
+    told_to_update = False
 
     async def send(message: dict) -> None:
         with contextlib.suppress(RuntimeError, WebSocketDisconnect):
@@ -73,6 +74,11 @@ async def call(socket: WebSocket) -> None:
                 state.keep_call_answer(said + "…")
             raise
         except ModelError:
+            said = "".join(spoken).strip()
+            if said:
+                await send({"type": "said", "turn": turn, "text": said, "interrupted": True})
+                if state.real:
+                    state.keep_call_answer(said + "…")  # what the phone already spoke stays in the history
             await send({"type": "error", "code": "unavailable", "message": "Could not reach the model on the GPU box."})
         finally:
             await send({"type": "state", "state": "listening"})
@@ -92,7 +98,11 @@ async def call(socket: WebSocket) -> None:
             if message["type"] == "websocket.disconnect":
                 return
             if message.get("text") is None:
-                continue  # no audio in 0.4: speech stays on the phone
+                # No audio in 0.4: speech stays on the phone. An older app still sends it; say so once.
+                if message.get("bytes") is not None and not told_to_update:
+                    told_to_update = True
+                    await send({"type": "error", "code": "invalid_request", "message": "Update June to talk on calls."})
+                continue
             try:
                 control = json.loads(message["text"])
             except ValueError:
@@ -106,6 +116,8 @@ async def call(socket: WebSocket) -> None:
                     continue
                 turns += 1
                 await stop()  # a new say stops the answer in flight
+                if state.real:
+                    state.add_your_message(text)  # kept at once, whatever happens to the answer
                 current["answer"] = asyncio.create_task(answer(str(control.get("id") or f"t{turns}"), text))
             elif kind == "interrupt":
                 await stop()

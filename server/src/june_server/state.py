@@ -534,9 +534,11 @@ class State:
         return self._fast
 
     async def call_words(self, text: str):
-        """June's spoken answer, in pieces as the fast model writes them. Your turn goes in the chat history."""
+        """June's spoken answer, in pieces as the fast model writes them. Your turn is already in the chat
+        history (the call keeps it the moment it arrives), so it's left out of the history sent here."""
         history = list(self.messages)
-        self.add_your_message(text)
+        if history and history[-1].role == "you" and history[-1].text == text:
+            history = history[:-1]
         pages = recall(self.memory, text)
         # The instructions stay the same from turn to turn, so the model server can reuse what it already read
         # (prompt caching); what changes each turn, the notes, goes with the question.

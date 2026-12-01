@@ -117,3 +117,62 @@ def test_a_call_keeps_the_instructions_the_same_each_turn(real_call, fake_model)
     first, second = fake_model.calls[-2]["messages"], fake_model.calls[-1]["messages"]
     assert first[0] == second[0]  # same instructions: the model server can reuse them
     assert "Never make up numbers" in first[0]["content"]
+
+
+
+def test_your_turn_is_kept_even_without_a_model(real):
+    with real.websocket_connect("/v1/call") as socket:
+        socket.receive_json()
+        socket.send_json({"type": "say", "id": "t1", "text": "hello?"})
+        until_said(socket)
+    assert [m["text"] for m in real.get("/v1/chat/messages").json()] == ["hello?"]
+
+
+def test_a_quick_second_say_keeps_both_turns(real_call, fake_model):
+    fake_model.replies += [{"content": "slow first answer here", "slow": 0.2}, "ok"]
+    with real_call.websocket_connect("/v1/call") as socket:
+        socket.receive_json()
+        socket.send_json({"type": "say", "id": "t1", "text": "first"})
+        socket.send_json({"type": "say", "id": "t2", "text": "second"})
+        until_said(socket)
+        until_said(socket)
+    yours = [m["text"] for m in real_call.get("/v1/chat/messages").json() if m["role"] == "you"]
+    assert yours == ["first", "second"]
+
+
+def test_an_older_app_sending_audio_is_told_to_update(real_call):
+    with real_call.websocket_connect("/v1/call") as socket:
+        socket.receive_json()
+        socket.send_bytes(bytes(3200))
+        socket.send_bytes(bytes(3200))
+        assert socket.receive_json() == {"type": "error", "code": "invalid_request", "message": "Update June to talk on calls."}
+
+
+def test_a_model_failure_keeps_what_was_spoken(real_settings, frozen):
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class Cut(BaseHTTPRequestHandler):
+        def do_POST(self):  # noqa: N802
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            self.wfile.write(b'data: {"choices":[{"delta":{"content":"it is at seventy "}}]}\n\n')
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Cut)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    client = start(dataclasses.replace(real_settings, gpu=GpuSettings(base_url=f"http://127.0.0.1:{server.server_port}/v1", main_model="m", fast_model="f")))
+    try:
+        with client.websocket_connect("/v1/call") as socket:
+            socket.receive_json()
+            socket.send_json({"type": "say", "id": "t1", "text": "how far along"})
+            got = until_said(socket)
+        assert {"type": "said", "turn": "t1", "text": "it is at seventy", "interrupted": True} in got
+        assert client.get("/v1/chat/messages").json()[-1]["text"] == "it is at seventy…"
+    finally:
+        client.__exit__(None, None, None)
+        server.shutdown()
