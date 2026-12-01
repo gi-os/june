@@ -159,10 +159,10 @@ Board { "id", "title", "pebble": Pebble, "count",
 Night { "date", "pebble": Pebble, "note", "signals": { "edits": 12, "ratings": 5, "chats": 40, "approvals": 3 }?,
         "changes": [ { "id", "kind": "habit|style|skill|model|wiki", "text", "undo_label": "Undo|Remove|Roll back" } ],
         "score": { "before": 71, "after": 76, "questions": 42 }?,
-        "voice": { "checked": 120, "flagged": 3, "rewritten": 3, "test_flagged": 1, "test_questions": 20 }? }
+        "voice": { "checked": 120, "flagged": 3, "rewritten": 3, "test_flagged"?: 1, "test_questions"?: 20 }? }
 ```
 
-`voice` is how often June sounded like a bot that day, measured by the phrase check in `SOUL.md` ("Never like a bot"). `checked` counts the replies, cards and drafts it checked; `flagged` how many failed; `rewritten` how many were rewritten before sending. `test_flagged` of `test_questions` is the same check on the night's test set. A training run that raises `test_flagged` doesn't ship. Left out on servers without the check.
+`voice` is how often June sounded like a bot that day, measured by the phrase check in `SOUL.md` ("Never like a bot"). `checked` counts the replies, cards and drafts it checked; `flagged` how many failed; `rewritten` how many were rewritten before sending. `test_flagged` of `test_questions` is the same check on the night's test set; both are left out until the server has a test set. A training run that raises `test_flagged` doesn't ship. Left out on servers without the check.
 
 ## Desk (agents and tasks)
 
