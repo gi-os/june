@@ -32,6 +32,9 @@ def connect(source_id: str, state: State = Depends(get_state)) -> ConnectResult:
 @router.delete("/sources/{source_id}", status_code=204, response_class=Response)
 def disconnect(source_id: str, forget: bool = False, state: State = Depends(get_state)) -> None:
     state.onboarding.disconnect(source_id, forget)
+    if forget:
+        # Take out of your wiki what June learned only from this source.
+        state.importer.forget(source_id)
 
 
 @router.post("/ingest", response_model=IngestResult, **OUT)

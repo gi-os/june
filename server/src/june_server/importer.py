@@ -103,6 +103,23 @@ class Importer:
                 self.wiki.index.rebuild(store.pages(), store.head())
             return len(store.changed_since(before)) if store.head() != before else 0
 
+    def forget(self, source: str) -> int:
+        """Remove everything a source brought in: its items and the facts they made. Returns how many items."""
+        with self._lock:
+            kept = self.items(source)
+            if not kept and not any(key.startswith(f"{source}:") for key in self._made):
+                return 0
+            store = self.wiki.store
+            before = store.head()
+            with store.batch(f"Forget {source}", sources=[source]):
+                for key in [key for key in self._made if key.startswith(f"{source}:")]:
+                    self._forget(source, key.split(":", 1)[1])
+            (self.folder / f"{source}.json").unlink(missing_ok=True)
+            self._save(self._made_path, self._made)
+            if store.head() != before:
+                self.wiki.index.rebuild(store.pages(), store.head())
+            return len(kept)
+
     def _forget(self, source: str, item_id: str) -> None:
         """Remove the facts an item made before, so sending it again doesn't double them."""
         for page_id, fact_id in self._made.pop(f"{source}:{item_id}", []):

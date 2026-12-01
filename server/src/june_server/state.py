@@ -81,7 +81,12 @@ class State:
         for draft in sample_life.drafts():
             self.voice.review(draft.text, "draft")
         self.drafts.link("drf_landlord_reply", "prop_landlord_email")
-        self.onboarding = Onboarding(settings, uploads)
+        self.onboarding = Onboarding(
+            settings,
+            uploads,
+            imported=lambda source: len(self.importer.items(source)),
+            pages_made=lambda: len(self.mine.store.pages()),
+        )
         self.privacy = PrivacyStore(settings.consent_seconds)
         self.meetings = Meetings(settings.sample_delay)
         # What you taught June today: counted here, shown per night as `signals`.
