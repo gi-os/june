@@ -62,12 +62,11 @@ targets:
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
         # Plain http only for the home network and Tailscale (WireGuard-encrypted); https everywhere else.
+        # HTTPJuneAPI enforces that (allowsPlainHTTP), and every request to the server goes through it.
+        # ATS can't: its exceptions take names, not address ranges, so it blocked Tailscale addresses
+        # (100.64.0.0/10). Don't add NSAllowsLocalNetworking back: with it, iOS ignores this key.
         NSAppTransportSecurity:
-          NSAllowsLocalNetworking: true
-          NSExceptionDomains:
-            ts.net:
-              NSIncludesSubdomains: true
-              NSExceptionAllowsInsecureHTTPLoads: true
+          NSAllowsArbitraryLoads: true
   JuneUITests:
     type: bundle.ui-testing
     platform: iOS

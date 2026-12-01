@@ -75,7 +75,7 @@ final class CallController {
             outgoing = nil
             connection.close()
             self.connection = nil
-            phase = .failed(error.localizedDescription)
+            phase = .failed(error.userMessage)
             return
         }
 
@@ -161,7 +161,7 @@ final class CallController {
     private func finish(_ error: Error?) {
         if isActive {
             if let error, !(error is CancellationError) {
-                phase = .failed(error.localizedDescription)
+                phase = .failed(error.userMessage)
             } else {
                 phase = .ended
             }

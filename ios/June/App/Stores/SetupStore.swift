@@ -33,7 +33,7 @@ final class SetupStore {
 
     private func fail(_ error: Error) {
         if error.isCancellation { return }
-        errorMessage = error.localizedDescription
+        errorMessage = error.userMessage
     }
 
     /// Setup state, questions and profile together.
@@ -134,7 +134,7 @@ final class SetupStore {
             if sent == 0 { notes[source.id] = "Nothing to send yet." }
             await loadSetup()
         } catch let error as PhoneReadError {
-            notes[source.id] = error.localizedDescription
+            notes[source.id] = error.userMessage
             if error.isDenied { denied.insert(source.id) }
         } catch {
             fail(error)

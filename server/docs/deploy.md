@@ -106,6 +106,8 @@ Restart June. The log now shows a line like `Pairing link: https://<home-server>
 
 Without `public_url` the server prints a `june://pair` link when it listens on a specific address, and nothing when it listens on `0.0.0.0`. You can always pair by hand: in Settings, enter the server's address (the https one, or the Tailscale name with port 8787), then the code from the log.
 
+If the phone can't open the https address (Safari says it can't find the server even with Tailscale on), its DNS isn't using Tailscale's: check **Use Tailscale DNS settings** in the Tailscale app and any DNS profile on the phone. Until that's fixed, June can listen on the home server's Tailscale address instead: set `host` to that address (`tailscale ip -4`) and leave out `public_url`. The server then prints a `june://pair` link with `http://<address>:8787`, which the app accepts because it's a Tailscale address. Only tailnet devices can reach it.
+
 `tailscale serve` here serves June at the root of the address. Serving it under a path (`--set-path`) is not tested yet: Tailscale's documentation doesn't say whether the path reaches June. `tailscale serve reset` turns it all off.
 
 ## Good to know

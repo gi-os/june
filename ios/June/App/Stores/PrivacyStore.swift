@@ -23,7 +23,7 @@ final class PrivacyStore {
 
     private func fail(_ error: Error) {
         if error.isCancellation { return }
-        errorMessage = error.localizedDescription
+        errorMessage = error.userMessage
     }
 
     func load() async {

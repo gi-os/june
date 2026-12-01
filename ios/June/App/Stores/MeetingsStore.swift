@@ -25,7 +25,7 @@ final class MeetingsStore {
 
     private func fail(_ error: Error) {
         if error.isCancellation { return }
-        errorMessage = error.localizedDescription
+        errorMessage = error.userMessage
     }
 
     /// `date` is `YYYY-MM-DD`; nil asks for the server's default day.

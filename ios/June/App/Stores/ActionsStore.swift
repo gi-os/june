@@ -28,7 +28,7 @@ final class ActionsStore {
 
     private func fail(_ error: Error) {
         if error.isCancellation { return }
-        errorMessage = error.localizedDescription
+        errorMessage = error.userMessage
     }
 
     private func store(_ proposal: Proposal) {
@@ -65,7 +65,7 @@ final class ActionsStore {
                 return "Approving a payment needs Tailscale or a secure connection."
             }
         }
-        return error.localizedDescription
+        return error.userMessage
     }
 
     private func isConflict(_ error: Error) -> Bool {
