@@ -211,13 +211,14 @@ class Life:
         if len(due) > MOST_REMINDER_CARDS or undated:
             count = len(due) - MOST_REMINDER_CARDS + len(undated) if len(due) > MOST_REMINDER_CARDS else len(undated)
             names = [(item.get("title") or "").strip() for item in undated[:3] if item.get("title")]
+            more = " more" if cards else ""
             cards.append(
                 self._card(
                     f"reminders:{now.date()}",
                     kind="reminder",
                     tag="Reminders",
                     pebble="clay",
-                    title=f"{count} more open reminder{'s' if count != 1 else ''}",
+                    title=f"{count}{more} open reminder{'s' if count != 1 else ''}",
                     body=", ".join(names) or None,
                 )
             )

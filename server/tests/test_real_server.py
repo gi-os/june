@@ -171,3 +171,18 @@ def test_chat_and_ratings_outlast_a_restart(real, real_settings):
         assert again.app.state.june.ratings[("card", card["id"])] == "up"
     finally:
         again.__exit__(None, None, None)
+
+
+def test_reminders_with_no_due_date_are_one_card(real):
+    send_items(real, "reminders", *({"id": f"r{n}", "kind": "reminder", "at": local(7), "title": f"Thing {n}"} for n in range(4)))
+    cards = real.get("/v1/today").json()["cards"]
+    assert [(c["title"], c["body"]) for c in cards] == [("4 open reminders", "Thing 0, Thing 1, Thing 2")]
+
+
+def test_a_night_with_everything_undone_isnt_shown(real):
+    state = real.app.state.june
+    skill, new, commit = state.skills.save(name="weekly-review", description="When they ask for a weekly review", instructions="Three lines.")
+    state._learned_skill(skill, new, commit)
+    change = real.get("/v1/learned/nights").json()[0]["changes"][0]
+    real.post(f"/v1/learned/changes/{change['id']}/undo")
+    assert real.get("/v1/learned/nights").json() == []

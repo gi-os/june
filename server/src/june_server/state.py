@@ -606,13 +606,17 @@ class State:
     # --- learned ---
 
     def recent_nights(self, limit: int) -> list[Night]:
-        """The last ``limit`` nights, newest last, without undone changes."""
-        return [
-            night.model_copy(
-                update={"changes": [change for change in night.changes if change.id not in self.undone]}
-            )
-            for night in self.nights[-limit:]
+        """The last ``limit`` nights, newest last, without undone changes.
+
+        On a real server a night with nothing left in it isn't shown.
+        """
+        nights = [
+            night.model_copy(update={"changes": [change for change in night.changes if change.id not in self.undone]})
+            for night in self.nights
         ]
+        if self.real:
+            nights = [night for night in nights if night.changes]
+        return nights[-limit:]
 
     def undo(self, change_id: str) -> None:
         known = {change.id for night in self.nights for change in night.changes}
