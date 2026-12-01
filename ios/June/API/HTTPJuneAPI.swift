@@ -301,8 +301,45 @@ struct HTTPJuneAPI: JuneAPI {
     }
 
     func taskEvents(id: String) -> AsyncThrowingStream<TaskEvent, Error> {
-        // Stub: the Desk UI is not part of the first shell. Stream parsing is the same as chat.
-        AsyncThrowingStream { $0.finish() }
+        AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    let req = try makeRequest("GET", "tasks/\(id)/events", sse: true)
+                    let decoder = JuneCoding.makeDecoder()
+                    for try await (name, data) in events(req) {
+                        if let event = Self.taskEvent(name: name, data: data, decoder: decoder) {
+                            continuation.yield(event)
+                        }
+                    }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    /// Desk stream events (docs/api.md, Desk). Events this app doesn't know are skipped.
+    private static func taskEvent(name: String, data: Data, decoder: JSONDecoder) -> TaskEvent? {
+        struct Summary: Decodable { var summary: String }
+        struct Approval: Decodable { var id: String; var title: String; var command: String?; var explain: String? }
+        struct Change: Decodable { var label: String; var before: String?; var after: String? }
+        struct State: Decodable { var status: DeskTask.Status }
+        switch name {
+        case "step": return (try? decoder.decode(Summary.self, from: data)).map { .step($0.summary) }
+        case "message": return (try? decoder.decode(Message.self, from: data)).map { .message($0) }
+        case "approval":
+            return (try? decoder.decode(Approval.self, from: data)).map {
+                .approval(id: $0.id, title: $0.title, command: $0.command ?? "", explain: $0.explain ?? "")
+            }
+        case "change":
+            return (try? decoder.decode(Change.self, from: data)).map {
+                .change(label: $0.label, before: $0.before ?? "", after: $0.after ?? "")
+            }
+        case "status": return (try? decoder.decode(State.self, from: data)).map { .status($0.status) }
+        default: return nil
+        }
     }
 
     func decideApproval(taskId: String, approvalId: String, decision: ApprovalRequest.Decision) async throws {
@@ -325,8 +362,8 @@ struct HTTPJuneAPI: JuneAPI {
                                         query: forget ? [.init(name: "forget", value: "true")] : []))
     }
 
-    func ingest(source: IngestSource, items: [IngestItem]) async throws -> Int {
-        try await send(IngestResponse.self, makeRequest("POST", "ingest", body: IngestRequest(source: source, items: items))).accepted
+    func ingest(source: IngestSource, items: [IngestItem]) async throws -> IngestResponse {
+        try await send(IngestResponse.self, makeRequest("POST", "ingest", body: IngestRequest(source: source, items: items)))
     }
 
     func setupQuestions() async throws -> [Question] {
@@ -356,9 +393,13 @@ struct HTTPJuneAPI: JuneAPI {
         try await send(Proposal.self, makeRequest("GET", "proposals/\(id)"))
     }
 
-    func decideProposal(id: String, decision: ProposalDecisionRequest.Decision, edits: [Proposal.Detail]?) async throws -> Proposal {
+    func editProposal(id: String, edits: [ProposalEdit]) async throws -> Proposal {
+        try await send(Proposal.self, makeRequest("PATCH", "proposals/\(id)", body: ProposalEditRequest(edits: edits)))
+    }
+
+    func decideProposal(id: String, decision: ProposalDecisionRequest.Decision, revision: Int?) async throws -> Proposal {
         try await send(Proposal.self, makeRequest("POST", "proposals/\(id)",
-                                                  body: ProposalDecisionRequest(decision: decision, edits: edits)))
+                                                  body: ProposalDecisionRequest(decision: decision, revision: revision)))
     }
 
     // MARK: Live cards
@@ -376,6 +417,10 @@ struct HTTPJuneAPI: JuneAPI {
                             if let card = try? decoder.decode(Card.self, from: data) { continuation.yield(.card(card)) }
                         case "remove":
                             if let gone = try? decoder.decode(Removed.self, from: data) { continuation.yield(.remove(gone.id)) }
+                        case "proposal":
+                            if let proposal = try? decoder.decode(Proposal.self, from: data) { continuation.yield(.proposal(proposal)) }
+                        case "ready":
+                            continuation.yield(.ready)
                         default: break
                         }
                     }
@@ -420,6 +465,10 @@ struct HTTPJuneAPI: JuneAPI {
         try await sendEmpty(makeRequest("POST", "consents/\(id)", body: ConsentAnswer(allow: allow, remember: remember)))
     }
 
+    func deleteConsent(id: String) async throws {
+        try await sendEmpty(makeRequest("DELETE", "consents/\(id)"))   // 204
+    }
+
     // MARK: Meetings
 
     func meetings(date: String?) async throws -> [Meeting] {
@@ -442,5 +491,12 @@ struct HTTPJuneAPI: JuneAPI {
 
     func money() async throws -> MoneyResponse {
         try await send(MoneyResponse.self, makeRequest("GET", "money"))
+    }
+}
+
+extension Error {
+    /// A cancelled task or request (`URLError.cancelled`): not something to show.
+    var isCancellation: Bool {
+        self is CancellationError || (self as? URLError)?.code == .cancelled
     }
 }

@@ -42,7 +42,7 @@
 	<key>NSContactsUsageDescription</key>
 	<string>June reads your contacts to know who people are.</string>
 	<key>NSFaceIDUsageDescription</key>
-	<string>June asks for Face ID before approving anything that costs money.</string>
+	<string>June asks for Face ID or Touch ID before approving anything that costs money.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>June notes the places you go to fill in your days.</string>
 	<key>NSMicrophoneUsageDescription</key>
@@ -56,11 +56,25 @@
 		<key>UIApplicationSupportsMultipleScenes</key>
 		<false/>
 	</dict>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>audio</string>
+	</array>
 	<key>UILaunchScreen</key>
 	<dict/>
 	<key>UISupportedInterfaceOrientations</key>
 	<array>
 		<string>UIInterfaceOrientationPortrait</string>
+		<string>UIInterfaceOrientationPortraitUpsideDown</string>
+		<string>UIInterfaceOrientationLandscapeLeft</string>
+		<string>UIInterfaceOrientationLandscapeRight</string>
+	</array>
+	<key>UISupportedInterfaceOrientations~ipad</key>
+	<array>
+		<string>UIInterfaceOrientationPortrait</string>
+		<string>UIInterfaceOrientationPortraitUpsideDown</string>
+		<string>UIInterfaceOrientationLandscapeLeft</string>
+		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
 </dict>
 </plist>

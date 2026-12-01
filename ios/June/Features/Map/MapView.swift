@@ -4,6 +4,7 @@ import SwiftUI
 /// and scaled to the screen width. Item x/y from the API are 0 to 1 inside a board region.
 struct MapView: View {
     @Environment(AppStore.self) private var store
+    @Environment(\.juneWide) private var wide
     @State private var query = ""
     @State private var searchRoute: SearchRoute?
     @State private var checklist: [ChecklistEntry] = ChecklistEntry.sample
@@ -69,7 +70,7 @@ struct MapView: View {
             VStack(spacing: 0) {
                 header
                 ScrollView {
-                    canvas
+                    if wide { wideBoards } else { canvas }
                 }
                 .scrollIndicators(.hidden)
             }
@@ -82,16 +83,26 @@ struct MapView: View {
                 searchRoute = SearchRoute(query: q)
             }
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            VStack(spacing: 0) {
-                AskBar(placeholder: "Find anything", text: $query, trailingSymbol: "magnifyingglass",
-                       trailingLabel: "Search", showsMic: false,
-                       shadow: Color(hex: 0x141910, opacity: 0.22),
-                       onSubmit: search)
-                    .padding(.horizontal, 16)
-                Color.clear.frame(height: JuneLayout.tabBarReserve)
+        .safeAreaBar(edge: .bottom, spacing: 0) {
+            AskBar(placeholder: "Find anything", text: $query, trailingSymbol: "magnifyingglass",
+                   trailingLabel: "Search", showsMic: false,
+                   shadow: Color(hex: 0x141910, opacity: 0.22),
+                   onSubmit: search)
+                .padding(.horizontal, 16)
+                .padding(.bottom, 8)
+        }
+        .toolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Button { query = "" } label: { Image(systemName: "arrow.up.left.and.arrow.down.right") }
+                    .accessibilityLabel("Show everything")
+                Button { searchRoute = SearchRoute(query: query.trimmingCharacters(in: .whitespacesAndNewlines)) } label: {
+                    Image(systemName: "magnifyingglass")
+                }
+                .accessibilityLabel("Search")
             }
         }
+        .toolbarBackground(.hidden, for: .navigationBar)
+        .navigationBarTitleDisplayMode(.inline)
     }
 
     private func search() {
@@ -108,10 +119,55 @@ struct MapView: View {
                     .font(.footnote).foregroundStyle(Color.ink3)
             }
             Spacer()
-            RoundIconButton(systemName: "arrow.up.left.and.arrow.down.right", label: "Show everything") { query = "" }
         }
         .padding(.horizontal, 20)
         .padding(.top, 6)
+    }
+
+    // MARK: Wide: every board at once
+
+    /// With room to spare, every board shows with all its items; tapping one opens its page on the right.
+    private var wideBoards: some View {
+        VStack(alignment: .leading, spacing: 26) {
+            ForEach(store.boards) { board in
+                let dim = !matches(board.title) && !board.items.contains { matches($0.title, $0.subtitle) }
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(spacing: 10) {
+                        Text(board.title)
+                            .font(.hand(30, relativeTo: .title))
+                            .foregroundStyle(board.pebble.inkColor)
+                            .padding(.horizontal, 12)
+                            .background(Color.card.opacity(0.9), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .accessibilityAddTraits(.isHeader)
+                        Text("\(board.count) \(countNoun(board))")
+                            .font(.caption).foregroundStyle(Color.ink3)
+                            .padding(.horizontal, 8).padding(.vertical, 2)
+                            .background(Color.card.opacity(0.9), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), spacing: 12, alignment: .top)], spacing: 12) {
+                        ForEach(Array(board.items.enumerated()), id: \.element.id) { i, item in
+                            Button { store.openPage(item.pageId) } label: {
+                                itemCard(item, width: nil, first: i == 0)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityHint("Opens the page")
+                        }
+                    }
+                    ForEach(Array(board.notes.enumerated()), id: \.offset) { _, note in
+                        Text(note.text)
+                            .font(.hand(24, relativeTo: .title3))
+                            .foregroundStyle(Color(hex: 0x8A3F24))
+                            .padding(.horizontal, 10)
+                            .background(Color.card.opacity(0.9), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                }
+                .opacity(dim ? 0.35 : 1)
+            }
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, 14)
+        .padding(.bottom, 20)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     // MARK: Canvas
@@ -258,7 +314,7 @@ struct MapView: View {
         }
     }
 
-    private func itemCard(_ item: Board.Item, width: CGFloat, first: Bool) -> some View {
+    private func itemCard(_ item: Board.Item, width: CGFloat?, first: Bool) -> some View {
         let warn = item.status == .warn
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
@@ -267,7 +323,7 @@ struct MapView: View {
             }
             Text(item.subtitle).font(.caption).foregroundStyle(warn ? Color(hex: 0x8A3F24) : Color.ink2)
         }
-        .frame(width: width - 24, alignment: .leading)
+        .cardWidth(width)
         .padding(.horizontal, 12).padding(.vertical, 10)
         .background(Color.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
@@ -361,4 +417,12 @@ struct ChecklistEntry: Identifiable {
         ChecklistEntry(title: "Give the GPU 96 GB", done: true),
         ChecklistEntry(title: "Turn on SSH", done: false)
     ]
+}
+
+private extension View {
+    /// A fixed width on the phone canvas; the full width of the cell in the wide grid.
+    @ViewBuilder
+    func cardWidth(_ width: CGFloat?) -> some View {
+        if let width { frame(width: width - 24, alignment: .leading) } else { frame(maxWidth: .infinity, alignment: .leading) }
+    }
 }

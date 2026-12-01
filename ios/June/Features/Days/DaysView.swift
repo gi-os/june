@@ -2,6 +2,8 @@ import SwiftUI
 
 struct DaysView: View {
     @Environment(AppStore.self) private var store
+    @Environment(MeetingsStore.self) private var meetings
+    @State private var openMeeting: String? = UserDefaults.standard.string(forKey: "JuneMeeting")
 
     private var key: String { store.selectedDay ?? store.todayKey }
     private var week: [String] { (0..<7).map { DayKey.shift(store.todayKey, days: $0 - 6) } }
@@ -14,15 +16,27 @@ struct DaysView: View {
             weekStrip
                 .padding(.horizontal, 14)
                 .padding(.top, 14)
-            DaySheet(page: store.dayPages[key])
+            DaySheet(page: store.dayPages[key], meetings: meetings.meetings, onOpenMeeting: { openMeeting = $0 })
                 .padding(.horizontal, 12)
                 .padding(.top, 12)
                 .padding(.bottom, 8)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Color(hex: 0xECE4D8).ignoresSafeArea())
-        .safeAreaInset(edge: .bottom, spacing: 0) { Color.clear.frame(height: JuneLayout.tabBarReserve) }
+        .toolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Button { store.selectedDay = DayKey.shift(key, days: -1) } label: { Image(systemName: "chevron.left") }
+                    .accessibilityLabel("Previous day")
+                Button { store.selectedDay = DayKey.shift(key, days: 1) } label: { Image(systemName: "chevron.right") }
+                    .accessibilityLabel("Next day")
+                    .disabled(key >= store.todayKey)
+            }
+        }
+        .toolbarBackground(.hidden, for: .navigationBar)
+        .navigationBarTitleDisplayMode(.inline)
         .task(id: key) { await store.loadDay(key) }
+        .task(id: key) { await meetings.load(date: key) }
+        .sheet(item: $openMeeting) { id in MeetingView(id: id) }
     }
 
     private var header: some View {
@@ -97,6 +111,8 @@ struct DaysView: View {
 /// Grid-paper sheet with the day's entries.
 private struct DaySheet: View {
     let page: DayPage?
+    var meetings: [Meeting] = []
+    var onOpenMeeting: (String) -> Void = { _ in }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -115,6 +131,8 @@ private struct DaySheet: View {
                         if let page { sideColumn(page) }
                     }
                     .padding(.top, 16)
+
+                    if !meetings.isEmpty { meetingsSection.padding(.top, 14) }
                 }
                 .padding(.horizontal, 14)
             }
@@ -139,6 +157,37 @@ private struct DaySheet: View {
         .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         .shadow(color: Color(hex: 0x3C2814, opacity: 0.08), radius: 1, y: 1)
         .shadow(color: Color(hex: 0x3C2814, opacity: 0.12), radius: 15, y: 14)
+    }
+
+    private var meetingsSection: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("MEETINGS").font(.caption2.weight(.semibold)).tracking(0.6).foregroundStyle(Color.ink2)
+                .accessibilityAddTraits(.isHeader)
+            ForEach(meetings) { meeting in
+                Button { onOpenMeeting(meeting.id) } label: {
+                    HStack(alignment: .top, spacing: 8) {
+                        Text(meeting.timeText).font(.caption.weight(.semibold)).foregroundStyle(Color.ink2)
+                            .frame(width: 58, alignment: .leading)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(meeting.title).font(.subheadline.weight(.semibold)).foregroundStyle(Color.ink)
+                                .multilineTextAlignment(.leading)
+                            if !meeting.people.isEmpty {
+                                Text(meeting.people.map(\.name).joined(separator: ", "))
+                                    .font(.caption).foregroundStyle(Color.ink2)
+                            }
+                            if let label = meeting.statusLabel { MeetingChip(text: label) }
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.vertical, 6)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityElement(children: .combine)
+                .accessibilityHint("Opens the meeting")
+            }
+        }
     }
 
     @ViewBuilder private var entries: some View {
@@ -260,3 +309,5 @@ private struct GridPaper: View {
         }
     }
 }
+
+extension String: @retroactive Identifiable { public var id: String { self } }

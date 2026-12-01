@@ -27,7 +27,7 @@ final class ActionsStore {
     }
 
     private func fail(_ error: Error) {
-        if error is CancellationError { return }
+        if error.isCancellation { return }
         errorMessage = error.localizedDescription
     }
 
@@ -52,26 +52,80 @@ final class ActionsStore {
     /// Adds proposals that arrived inside a chat message, so one place holds the latest state.
     func adopt(_ incoming: [Proposal]) { incoming.forEach(store) }
 
-    /// Approve or deny. The screen confirms the cost and asks for Face ID before it calls this with `.approve`.
-    /// After an approval the store keeps checking until the server finishes or gives up.
+    /// A proposal that arrived on `/today/stream` (an outcome: done, failed, expired).
+    func apply(_ incoming: Proposal) { store(incoming) }
+
+    /// Copy for the errors a proposal can answer with.
+    private func message(for error: Error) -> String {
+        if case JuneAPIError.server(_, let code, let text) = error {
+            if code == "conflict" { return "This changed. Check it again." }
+            if code == "forbidden" {
+                // 403 is also the spending cap: the server's own words say which. A bare 403 has none.
+                if !text.isEmpty, !code.hasPrefix("http_") { return text }
+                return "Approving a payment needs Tailscale or a secure connection."
+            }
+        }
+        return error.localizedDescription
+    }
+
+    private func isConflict(_ error: Error) -> Bool {
+        if case JuneAPIError.server(_, let code, _) = error { return code == "conflict" }
+        return false
+    }
+
+    /// Changes details before approving (`PATCH`). The proposal stays waiting, with its new cost and revision.
     @discardableResult
-    func decide(_ proposal: Proposal, _ decision: ProposalDecisionRequest.Decision,
-                edits: [Proposal.Detail]? = nil) async -> Proposal? {
+    func edit(_ proposal: Proposal, _ edits: [ProposalEdit]) async -> Proposal? {
+        guard !edits.isEmpty else { return proposal }
+        do {
+            let updated = try await client().editProposal(id: proposal.id, edits: edits)
+            store(updated)
+            errorMessage = nil
+            return updated
+        } catch {
+            if isConflict(error) { await load(proposal: proposal.id) }
+            errorMessage = message(for: error)
+            return nil
+        }
+    }
+
+    /// Approve or deny, for the revision on the `proposal` passed in (the one the person saw and confirmed;
+    /// if it changed since, the server answers 409). The screen confirms the cost and asks
+    /// for Face ID before it calls this with `.approve`. The server answers once the decision is
+    /// recorded; the outcome arrives on the Today stream, so the store also checks for a short while.
+    @discardableResult
+    func decide(_ proposal: Proposal, _ decision: ProposalDecisionRequest.Decision) async -> Proposal? {
         guard !deciding.contains(proposal.id) else { return nil }
         deciding.insert(proposal.id)
         defer { deciding.remove(proposal.id) }
+        let recorded: Proposal
         do {
-            var current = try await client().decideProposal(id: proposal.id, decision: decision, edits: edits)
-            store(current)
-            if decision == .approve {
-                for _ in 0..<10 where current.status == .approved {
-                    try await Task.sleep(for: .seconds(1))
-                    current = try await client().proposal(id: proposal.id)
-                    store(current)
-                }
+            recorded = try await client().decideProposal(id: proposal.id, decision: decision, revision: proposal.revision)
+        } catch {
+            if isConflict(error) { await load(proposal: proposal.id) }
+            fail(message: message(for: error), error)
+            return nil
+        }
+        store(recorded)
+        errorMessage = nil
+        var current = recorded
+        if decision == .approve {
+            // The decision is recorded. Whatever happens while waiting for the outcome, report that.
+            for _ in 0..<10 where current.status == .approved {
+                do { try await Task.sleep(for: .seconds(1)) } catch { break }
+                // The stream may have delivered the outcome already.
+                if let seen = self.proposal(proposal.id), seen.status != .approved { return seen }
+                guard let next = try? await client().proposal(id: proposal.id) else { break }
+                current = next
+                store(current)
             }
-            return current
-        } catch { fail(error); return nil }
+        }
+        return self.proposal(proposal.id) ?? current
+    }
+
+    private func fail(message: String, _ error: Error) {
+        if error.isCancellation { return }
+        errorMessage = message
     }
 
     // MARK: Drafts

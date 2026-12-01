@@ -7,8 +7,9 @@ struct ProposalSheet: View {
 
     @Environment(ActionsStore.self) private var actions
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.closeDetail) private var closeDetail
     @State private var loadFailed = false
-    @State private var values: [Int: String] = [:]
+    @State private var values: [String: String] = [:]
     @State private var confirming = false
     @State private var working = false
     @State private var message: String?
@@ -39,7 +40,7 @@ struct ProposalSheet: View {
             .navigationTitle("Needs your OK")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() }.frame(minHeight: 44) }
+                ToolbarItem(placement: .topBarTrailing) { Button("Done") { if let closeDetail { closeDetail() } else { dismiss() } }.frame(minHeight: 44) }
             }
             .task { await load() }
         }
@@ -95,8 +96,8 @@ struct ProposalSheet: View {
         if let message { Text(message).font(.footnote).foregroundStyle(Color.clayText) }
     }
 
-    private func editable(_ p: Proposal) -> Bool {
-        p.status == .waiting && !expired(p) && !confirming && [.order, .booking, .calendar, .reminder].contains(p.kind)
+    private func canEdit(_ p: Proposal) -> Bool {
+        p.status == .waiting && !expired(p) && !confirming && !working
     }
 
     private func detailsCard(_ p: Proposal) -> some View {
@@ -107,15 +108,15 @@ struct ProposalSheet: View {
                     HStack(alignment: .firstTextBaseline, spacing: 12) {
                         Text(detail.label).font(.subheadline).foregroundStyle(Color.ink2)
                         Spacer(minLength: 8)
-                        if editable(p) {
-                            TextField(detail.label, text: binding(i, detail.value))
+                        if detail.editable && canEdit(p) {
+                            TextField(detail.label, text: binding(detail.id, detail.value))
                                 .multilineTextAlignment(.trailing)
                                 .font(.subheadline.weight(.medium))
                                 .foregroundStyle(Color.ink)
                                 .submitLabel(.done)
                                 .accessibilityLabel(detail.label)
                         } else {
-                            Text(values[i] ?? detail.value).font(.subheadline.weight(.medium))
+                            Text(detail.value).font(.subheadline.weight(.medium))
                                 .foregroundStyle(Color.ink).multilineTextAlignment(.trailing)
                         }
                     }
@@ -127,8 +128,8 @@ struct ProposalSheet: View {
         }
     }
 
-    private func binding(_ i: Int, _ original: String) -> Binding<String> {
-        Binding(get: { values[i] ?? original }, set: { values[i] = $0 })
+    private func binding(_ id: String, _ original: String) -> Binding<String> {
+        Binding(get: { values[id] ?? original }, set: { values[id] = $0 })
     }
 
     private func costCard(_ p: Proposal) -> some View {
@@ -219,7 +220,29 @@ struct ProposalSheet: View {
 
     private func startApprove(_ p: Proposal) {
         message = nil
-        if p.cost != nil { confirming = true } else { Task { await decide(p, .approve) } }
+        Task {
+            // Changes go first, so the cost you confirm is the cost that gets charged.
+            guard let current = await saveEdits(p) else { return }
+            if current.cost != nil { confirming = true } else { await decide(current, .approve) }
+        }
+    }
+
+    /// Sends changed details with `PATCH`. Returns the proposal to approve, or nil if the change failed.
+    private func saveEdits(_ p: Proposal) async -> Proposal? {
+        let edits = p.details.compactMap { d -> ProposalEdit? in
+            guard d.editable, let v = values[d.id], v != d.value else { return nil }
+            return ProposalEdit(detailId: d.id, value: v)
+        }
+        guard !edits.isEmpty else { return p }
+        working = true
+        defer { working = false }
+        guard let updated = await actions.edit(p, edits) else {
+            message = actions.errorMessage ?? "Could not send that."
+            values = [:]
+            return nil
+        }
+        values = [:]
+        return updated
     }
 
     private func authenticateAndApprove(_ p: Proposal) async {
@@ -241,19 +264,13 @@ struct ProposalSheet: View {
     }
 
     private func decide(_ p: Proposal, _ decision: ProposalDecisionRequest.Decision) async {
-        let edits: [Proposal.Detail]? = decision == .approve ? changedDetails(p) : nil
+        guard !actions.deciding.contains(p.id) else { return }   // a second tap while one is in flight
         working = true
         defer { working = false; confirming = false }
-        if await actions.decide(p, decision, edits: edits) == nil {
+        if await actions.decide(p, decision) == nil {
+            // After a conflict the store has the newer proposal; the sheet shows it again.
+            values = [:]
             message = actions.errorMessage ?? "Could not send that."
         }
-    }
-
-    private func changedDetails(_ p: Proposal) -> [Proposal.Detail]? {
-        let changed = p.details.enumerated().compactMap { i, d -> Proposal.Detail? in
-            guard let v = values[i], v != d.value else { return nil }
-            return Proposal.Detail(label: d.label, value: v)
-        }
-        return changed.isEmpty ? nil : changed
     }
 }

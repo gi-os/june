@@ -10,9 +10,11 @@ final class PrivacyStore {
     var errorMessage: String?
 
     @ObservationIgnored private unowned let app: AppStore
+    @ObservationIgnored private var queue: Task<Void, Never>?
+    @ObservationIgnored private var generation = 0
     init(app: AppStore) { self.app = app }
 
-    func reset() { privacy = nil; errorMessage = nil }
+    func reset() { privacy = nil; errorMessage = nil; queue = nil; generation += 1 }
 
     private func client() throws -> any JuneAPI {
         guard let api = app.api else { throw JuneAPIError.notConfigured }
@@ -20,7 +22,7 @@ final class PrivacyStore {
     }
 
     private func fail(_ error: Error) {
-        if error is CancellationError { return }
+        if error.isCancellation { return }
         errorMessage = error.localizedDescription
     }
 
@@ -31,19 +33,48 @@ final class PrivacyStore {
     }
 
     func setCloud(_ cloud: Privacy.Cloud) async {
+        privacy?.cloud = cloud
         await patch(PrivacyPatch(cloud: cloud, neverSend: nil))
     }
 
     /// Turns one category ("messages", "health", "money", "location") on or off the never-send list.
+    /// The list is built from the latest local intent, so quick toggles add up instead of overwriting each other.
     func setNeverSend(_ category: String, _ on: Bool) async {
         var list = privacy?.neverSend ?? []
         list.removeAll { $0 == category }
         if on { list.append(category) }
+        privacy?.neverSend = list
         await patch(PrivacyPatch(cloud: nil, neverSend: list))
     }
 
+    /// Takes back a remembered consent; June asks again next time.
+    func forget(_ consent: RememberedConsent) async {
+        do {
+            try await client().deleteConsent(id: consent.id)
+            privacy?.remembered.removeAll { $0.id == consent.id }
+            await load()
+        } catch { fail(error) }
+    }
+
+    /// Sends changes one after another, so two PATCHes are never in flight together. Only the last answer
+    /// replaces the screen's state; if one fails, the server's state is loaded again.
     private func patch(_ change: PrivacyPatch) async {
-        do { privacy = try await client().patchPrivacy(change) } catch { fail(error) }
+        generation += 1
+        let mine = generation
+        let previous = queue
+        let task = Task { [weak self] in
+            await previous?.value
+            guard let self else { return }
+            do {
+                let result = try await self.client().patchPrivacy(change)
+                if self.generation == mine { self.privacy = result }
+            } catch {
+                self.fail(error)
+                if self.generation == mine, let fresh = try? await self.client().privacy() { self.privacy = fresh }
+            }
+        }
+        queue = task
+        await task.value
     }
 
     /// Answers a cloud question outside the chat screen. In chat, `AppStore.answerConsent` does the same.

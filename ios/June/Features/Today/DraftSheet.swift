@@ -9,6 +9,7 @@ struct DraftSheet: View {
     @Environment(AppStore.self) private var store
     @Environment(ActionsStore.self) private var actions
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.closeDetail) private var closeDetail
     @State private var draft: Draft?
     @State private var loaded = false
     @State private var text: String
@@ -17,6 +18,8 @@ struct DraftSheet: View {
     @State private var copied = false
     @State private var saveState: SaveState = .idle
     @State private var saver: Task<Void, Never>?
+    /// The save request in flight, so two PATCHes never overlap.
+    @State private var inFlight: Task<Bool, Never>?
     @State private var sending = false
 
     private enum SaveState { case idle, saving, saved }
@@ -74,7 +77,7 @@ struct DraftSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Done") { dismiss() }.frame(minHeight: 44)
+                    Button("Done") { if let closeDetail { closeDetail() } else { dismiss() } }.frame(minHeight: 44)
                 }
             }
             .task { await load() }
@@ -130,20 +133,37 @@ struct DraftSheet: View {
         }
     }
 
-    private func saveNow() async {
-        guard hasDraft else { return }
+    /// Saves the current text. Waits for a save already running first, then saves what is on screen now.
+    /// Returns false when the save failed.
+    @discardableResult
+    private func saveNow() async -> Bool {
+        guard hasDraft else { return true }
+        // Everything here runs on the main actor, so after this loop nothing else can slip in before `inFlight` is set.
+        while let running = inFlight {
+            _ = await running.value
+            if inFlight == running { inFlight = nil }
+        }
         saveState = .saving
-        let updated = await actions.updateDraft(draftID, text: text,
-                                                subject: showsSubject ? subject : nil,
-                                                to: showsRecipients ? recipients() : nil)
-        if updated != nil { saveState = .saved } else { saveState = .idle }
+        let id = draftID, body = text
+        let subjectValue = showsSubject ? subject : nil
+        let recipientsValue = showsRecipients ? recipients() : nil
+        let task = Task { await actions.updateDraft(id, text: body, subject: subjectValue, to: recipientsValue) != nil }
+        inFlight = task
+        let ok = await task.value
+        if inFlight == task { inFlight = nil }
+        saveState = ok ? .saved : .idle
+        return ok
     }
 
     private func send() async {
         saver?.cancel()
         sending = true
         defer { sending = false }
-        await saveNow()
+        // Never send older text than what is on screen: stop if the save fails.
+        guard await saveNow() else {
+            if actions.errorMessage == nil { actions.errorMessage = "Could not save this draft." }
+            return
+        }
         guard let proposal = await actions.sendDraft(draftID) else { return }
         // Let this sheet go first, then show the proposal.
         store.draftRoute = nil

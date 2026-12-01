@@ -48,8 +48,8 @@ protocol JuneAPI: Sendable {
     func setup() async throws -> Setup
     func connectSource(id: String) async throws -> ConnectResponse
     func disconnectSource(id: String, forget: Bool) async throws
-    /// Returns how many items the server accepted.
-    func ingest(source: IngestSource, items: [IngestItem]) async throws -> Int
+    /// Returns how many items the server accepted, and any it refused.
+    func ingest(source: IngestSource, items: [IngestItem]) async throws -> IngestResponse
     func setupQuestions() async throws -> [Question]
     func answerQuestion(id: String, answer: String) async throws
     func profile() async throws -> [ProfileItem]
@@ -58,7 +58,10 @@ protocol JuneAPI: Sendable {
     // Actions (v0.3)
     func proposals(status: Proposal.Status?) async throws -> [Proposal]
     func proposal(id: String) async throws -> Proposal
-    func decideProposal(id: String, decision: ProposalDecisionRequest.Decision, edits: [Proposal.Detail]?) async throws -> Proposal
+    /// `PATCH /proposals/{id}`: changes details by id. Still waiting, with its new cost and revision.
+    func editProposal(id: String, edits: [ProposalEdit]) async throws -> Proposal
+    /// `POST /proposals/{id}`: records the decision for the revision you saw. The outcome comes later on the Today stream.
+    func decideProposal(id: String, decision: ProposalDecisionRequest.Decision, revision: Int?) async throws -> Proposal
 
     // Live cards (v0.3)
     func todayStream() -> AsyncThrowingStream<TodayEvent, Error>
@@ -73,6 +76,8 @@ protocol JuneAPI: Sendable {
     func privacy() async throws -> Privacy
     func patchPrivacy(_ patch: PrivacyPatch) async throws -> Privacy
     func answerConsent(id: String, allow: Bool, remember: Bool) async throws
+    /// `DELETE /consents/{id}`: takes back a remembered consent.
+    func deleteConsent(id: String) async throws
 
     // Meetings (v0.3)
     func meetings(date: String?) async throws -> [Meeting]

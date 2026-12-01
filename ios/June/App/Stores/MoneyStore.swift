@@ -26,7 +26,7 @@ final class MoneyStore {
             money = try await api.money()
             errorMessage = nil
         } catch {
-            if !(error is CancellationError) { errorMessage = error.localizedDescription }
+            if !error.isCancellation { errorMessage = error.localizedDescription }
         }
     }
 }

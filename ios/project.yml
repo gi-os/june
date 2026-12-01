@@ -22,16 +22,29 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.github.gi-os.june
         PRODUCT_NAME: June
-        TARGETED_DEVICE_FAMILY: "1"
+        TARGETED_DEVICE_FAMILY: "1,2"
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         ASSETCATALOG_COMPILER_APPICON_NAME: ""
         ENABLE_PREVIEWS: YES
+        SUPPORTS_MACCATALYST: NO
+        SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: YES
     info:
       path: June/Info.plist
       properties:
         CFBundleDisplayName: June
         UILaunchScreen: {}
-        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UIBackgroundModes:
+          - audio
         NSCameraUsageDescription: June uses the camera when you show it something.
         NSMicrophoneUsageDescription: June listens during calls.
         NSCalendarsFullAccessUsageDescription: June reads your calendar to fill in your days and prepare for meetings.
@@ -39,7 +52,7 @@ targets:
         NSContactsUsageDescription: June reads your contacts to know who people are.
         NSPhotoLibraryUsageDescription: June reads when and where your photos were taken to fill in your days.
         NSLocationWhenInUseUsageDescription: June notes the places you go to fill in your days.
-        NSFaceIDUsageDescription: June asks for Face ID before approving anything that costs money.
+        NSFaceIDUsageDescription: June asks for Face ID or Touch ID before approving anything that costs money.
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
         # Plain http only for the home network and Tailscale (WireGuard-encrypted); https everywhere else.

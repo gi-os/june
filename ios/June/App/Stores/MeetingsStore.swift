@@ -12,9 +12,11 @@ final class MeetingsStore {
     var errorMessage: String?
 
     @ObservationIgnored private unowned let app: AppStore
+    /// The day `meetings` belongs to (nil is the server's default day).
+    @ObservationIgnored private var loadedDate: String?
     init(app: AppStore) { self.app = app }
 
-    func reset() { meetings = []; details = [:]; uploading = []; errorMessage = nil }
+    func reset() { meetings = []; loadedDate = nil; details = [:]; uploading = []; errorMessage = nil }
 
     private func client() throws -> any JuneAPI {
         guard let api = app.api else { throw JuneAPIError.notConfigured }
@@ -22,7 +24,7 @@ final class MeetingsStore {
     }
 
     private func fail(_ error: Error) {
-        if error is CancellationError { return }
+        if error.isCancellation { return }
         errorMessage = error.localizedDescription
     }
 
@@ -30,10 +32,16 @@ final class MeetingsStore {
     func load(date: String? = nil) async {
         isLoading = true
         defer { isLoading = false }
+        // Another day: don't show the last one's meetings while this one loads (or if it fails).
+        if date != loadedDate { meetings = [] }
+        loadedDate = date
         do {
             meetings = try await client().meetings(date: date).sorted { $0.startsAt < $1.startsAt }
             errorMessage = nil
-        } catch { fail(error) }
+        } catch {
+            if !error.isCancellation { meetings = [] }
+            fail(error)
+        }
     }
 
     @discardableResult
@@ -53,6 +61,8 @@ final class MeetingsStore {
         defer { uploading.remove(id) }
         do {
             try await client().uploadRecording(meetingId: id, fileURL: fileURL)
+            // The server has it now; the temporary file isn't needed any more.
+            try? FileManager.default.removeItem(at: fileURL)
             await load(meeting: id)
             return true
         } catch { fail(error); return false }

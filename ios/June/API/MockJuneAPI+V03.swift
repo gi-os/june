@@ -10,7 +10,10 @@ final class MockState: @unchecked Sendable {
     private var cards: [Card] = MockState.seedCards()
     private var proposals: [Proposal] = MockState.seedProposals()
     private var drafts: [String: Draft] = MockState.seedDrafts()
-    private var privacy = Privacy(cloud: .ask, neverSend: ["messages", "health", "money", "location"])
+    private var privacy = Privacy(cloud: .ask, neverSend: ["messages", "health", "money", "location"],
+                                remembered: [RememberedConsent(id: "cns_sample", agent: "claude", shares: ["1 photo"],
+                                                               at: Date.now.addingTimeInterval(-3 * 86_400))])
+    private var proposalEvents: [Proposal] = []
     private var setup = MockState.seedSetup()
     private var questions = MockState.seedQuestions()
     private var profile = MockState.seedProfile()
@@ -56,6 +59,10 @@ final class MockState: @unchecked Sendable {
         }
     }
 
+    /// Outcomes waiting to go out on the Today stream.
+    func queue(event proposal: Proposal) { locked { proposalEvents.append(proposal) } }
+    func drainProposalEvents() -> [Proposal] { locked { let out = proposalEvents; proposalEvents = []; return out } }
+
     func draft(_ id: String) -> Draft? { locked { drafts[id] } }
 
     func updateDraft(_ id: String, _ change: (inout Draft) -> Void) -> Draft? {
@@ -73,6 +80,13 @@ final class MockState: @unchecked Sendable {
     func currentPrivacy() -> Privacy { locked { privacy } }
     func setPrivacy(_ change: (inout Privacy) -> Void) -> Privacy { locked { change(&privacy); return privacy } }
     func answer(consent id: String, allow: Bool) { locked { consents[id] = allow } }
+    func forget(consent id: String) -> Bool {
+        locked {
+            let before = privacy.remembered.count
+            privacy.remembered.removeAll { $0.id == id }
+            return privacy.remembered.count < before
+        }
+    }
     func consentAnswer(_ id: String) -> Bool? { locked { consents[id] } }
     func clearConsent(_ id: String) { locked { consents[id] = nil } }
 
@@ -150,15 +164,22 @@ final class MockState: @unchecked Sendable {
 
     private static func seedProposals() -> [Proposal] {
         [Proposal(id: "prop_latte", kind: .order, title: "Order a latte", summary: "From Corner Cafe, ready at 8:10",
-                  details: [.init(label: "Item", value: "Latte, medium"), .init(label: "Pickup", value: "8:10")],
+                  details: [.init(id: "item", label: "Item", value: "Latte, medium", editable: true),
+                            .init(id: "pickup", label: "Pickup", value: "8:10", editable: true),
+                            .init(id: "shop", label: "Shop", value: "Corner Cafe")],
+                  revision: 1,
                   cost: Money(amount: "6.75", currency: "USD"), paysFrom: "Card ending 4242", canUndo: false,
                   // Relative to now, so the sample never shows as already expired.
                   expiresAt: Date.now.addingTimeInterval(45 * 60)),
          Proposal(id: "prop_table", kind: .booking, title: "Book a table for two", summary: "Fig & Olive, Friday at 7:30 pm",
-                  details: [.init(label: "People", value: "2"), .init(label: "Time", value: "Fri 7:30 pm")],
+                  details: [.init(id: "people", label: "People", value: "2", editable: true),
+                            .init(id: "time", label: "Time", value: "Fri 7:30 pm", editable: true)],
+                  revision: 1,
                   canUndo: true, expiresAt: Date.now.addingTimeInterval(8 * 3600)),
          Proposal(id: "prop_email", kind: .email, title: "Send the invoice reply", summary: "To billing@example.com",
-                  details: [.init(label: "To", value: "billing@example.com"), .init(label: "Subject", value: "Re: Invoice 1042")],
+                  details: [.init(id: "to", label: "To", value: "billing@example.com"),
+                            .init(id: "subject", label: "Subject", value: "Re: Invoice 1042")],
+                  revision: 1,
                   canUndo: false)]
     }
 
@@ -192,14 +213,14 @@ final class MockState: @unchecked Sendable {
                  sources: [], createdAt: created,
                  view: .media(.init(title: "Morning Light", artist: "The Quiet Hours",
                                     image: MockJuneAPI.sampleRef("img_sample_sunrise", alt: "Morning light on the shelf"),
-                                    playing: true, positionS: 42, lengthS: 210))),
+                                    playing: true, positionS: 42, positionAt: .now, lengthS: 210))),
             Card(id: "card_order", kind: .other, tag: "Order", pebble: .ochre, title: "Your latte is being made", body: nil,
                  actions: [], sources: [], createdAt: created,
                  view: .order(.init(merchant: "Corner Cafe", items: ["Latte, medium"],
                                     steps: ["Ordered", "Making", "Ready"], step: 1, eta: "Ready at 8:10"))),
             Card(id: "card_ticket", kind: .travel, tag: "Ticket", pebble: .mist, title: "Your train leaves at 6:12 pm", body: nil,
                  actions: [], sources: [src(.mail, "Mail")], createdAt: created,
-                 view: .ticket(.init(event: "Harbor Express", when: "Today, 6:12 pm", where: "Central Station, platform 4",
+                 view: .ticket(.init(event: "Harbor Express", when: "Today, 6:12 pm", location: "Central Station, platform 4",
                                      seat: "Car 3, seat 14A", code: "JUNE-SAMPLE-TICKET-0001", codeKind: .qr))),
             Card(id: "card_money", kind: .money, tag: "Money", pebble: .sage, title: "Checking is steady this month", body: nil,
                  actions: [Action(id: "act_money", label: "See money", kind: .link, target: "june://today")],
@@ -234,7 +255,7 @@ final class MockState: @unchecked Sendable {
             let day = DayKey.shift(today, days: i - 29)
             let wobble = Double((i * 37) % 11) * 18 - 80
             let balance = 2500 + Double(i) * 12 + wobble
-            return BalancePoint(date: day, balance: String(format: "%.2f", balance))
+            return BalancePoint(date: day, balance: Money(amount: String(format: "%.2f", balance), currency: "USD"))
         }
     }
 
@@ -277,9 +298,9 @@ extension MockJuneAPI {
         _ = MockState.shared.updateSource(id) { $0.status = .off; $0.detail = nil; $0.items = nil }
     }
 
-    func ingest(source: IngestSource, items: [IngestItem]) async throws -> Int {
+    func ingest(source: IngestSource, items: [IngestItem]) async throws -> IngestResponse {
         await wait(200)
-        return items.count
+        return IngestResponse(accepted: items.count)
     }
 
     func setupQuestions() async throws -> [Question] { await wait(); return MockState.shared.currentQuestions() }
@@ -319,26 +340,51 @@ extension MockJuneAPI {
         return p
     }
 
-    func decideProposal(id: String, decision: ProposalDecisionRequest.Decision, edits: [Proposal.Detail]?) async throws -> Proposal {
+    func editProposal(id: String, edits: [ProposalEdit]) async throws -> Proposal {
+        await wait(150)
+        guard let current = MockState.shared.proposal(id) else { throw Self.notFound }
+        guard current.status == .waiting else {
+            throw JuneAPIError.server(status: 409, code: "conflict", message: "Already decided")
+        }
+        for edit in edits where current.details.first(where: { $0.id == edit.detailId })?.editable != true {
+            throw JuneAPIError.server(status: 422, code: "invalid_request", message: "That can't be changed")
+        }
+        let updated = MockState.shared.updateProposal(id) { p in
+            for edit in edits {
+                guard let i = p.details.firstIndex(where: { $0.id == edit.detailId }), p.details[i].value != edit.value else { continue }
+                p.details[i].value = edit.value
+                p.revision = (p.revision ?? 0) + 1
+                // A bigger drink costs more.
+                if p.id == "prop_latte", edit.detailId == "item", p.cost != nil {
+                    p.cost = Money(amount: edit.value.lowercased().contains("large") ? "7.75" : "6.75", currency: "USD")
+                }
+            }
+        }
+        guard let updated else { throw Self.notFound }
+        return updated
+    }
+
+    func decideProposal(id: String, decision: ProposalDecisionRequest.Decision, revision: Int?) async throws -> Proposal {
         await wait(250)
         guard let current = MockState.shared.proposal(id) else { throw Self.notFound }
         guard current.status == .waiting else {
             throw JuneAPIError.server(status: 409, code: "conflict", message: "Already decided")
         }
+        if let revision, revision != current.revision {
+            throw JuneAPIError.server(status: 409, code: "conflict", message: "This changed")
+        }
         let updated = MockState.shared.updateProposal(id) { p in
-            for edit in edits ?? [] {
-                if let i = p.details.firstIndex(where: { $0.label == edit.label }) { p.details[i].value = edit.value }
-            }
             p.status = decision == .approve ? .approved : .denied
         }
         guard let updated else { throw Self.notFound }
         if decision == .approve {
+            // The answer comes back at once; the outcome arrives later as a `proposal` event on the Today stream.
             Task.detached {
-                try? await Task.sleep(nanoseconds: 1_500_000_000)
-                _ = MockState.shared.updateProposal(id) { p in
+                try? await Task.sleep(nanoseconds: 2_500_000_000)
+                if let done = MockState.shared.updateProposal(id, { p in
                     p.status = .done
                     p.result = MockJuneAPI.result(for: p)
-                }
+                }) { MockState.shared.queue(event: done) }
             }
         }
         return updated
@@ -358,15 +404,19 @@ extension MockJuneAPI {
     func todayStream() -> AsyncThrowingStream<TodayEvent, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
-                // The order moves one step every few seconds, then the stream stays quiet.
+                // Like the real stream: every current card first, then changes.
+                for card in MockState.shared.allCards() { continuation.yield(.card(card)) }
+                continuation.yield(.ready)
+                // The order moves one step every few seconds; proposal outcomes go out as they happen.
+                // The stream stays open until the screen stops listening.
+                var tick = 0
                 while !Task.isCancelled {
-                    try? await Task.sleep(nanoseconds: 4_000_000_000)
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
                     if Task.isCancelled { break }
-                    guard let card = MockState.shared.advanceOrder() else { break }
-                    continuation.yield(.card(card))
+                    tick += 1
+                    for proposal in MockState.shared.drainProposalEvents() { continuation.yield(.proposal(proposal)) }
+                    if tick % 4 == 0, let card = MockState.shared.advanceOrder() { continuation.yield(.card(card)) }
                 }
-                // Keep the stream open like a real one; it ends when the screen stops listening.
-                while !Task.isCancelled { try? await Task.sleep(nanoseconds: 15_000_000_000) }
                 continuation.finish()
             }
             continuation.onTermination = { _ in task.cancel() }
@@ -443,7 +493,14 @@ extension MockJuneAPI {
 
     func answerConsent(id: String, allow: Bool, remember: Bool) async throws {
         MockState.shared.answer(consent: id, allow: allow)
-        if remember { _ = MockState.shared.setPrivacy { $0.cloud = allow ? .allowed : .never } }
+        if remember, allow {
+            _ = MockState.shared.setPrivacy { $0.remembered.append(RememberedConsent(id: "cns_\(id)", agent: "claude", shares: ["Your message"], at: .now)) }
+        }
+    }
+
+    func deleteConsent(id: String) async throws {
+        await wait(100)
+        guard MockState.shared.forget(consent: id) else { throw Self.notFound }
     }
 
     // MARK: Meetings
@@ -453,7 +510,7 @@ extension MockJuneAPI {
         func src(_ title: String) -> SourceRef { SourceRef(kind: .file, id: "src_meeting_\(title)", title: title, at: nil) }
         let planning = Meeting(
             id: "mtg_planning", title: "Home lab planning", startsAt: at(key, 10), endsAt: at(key, 10, 30),
-            where: "Video call", people: [.init(name: "Sam", pageId: nil), .init(name: "Alex", pageId: nil)],
+            location: "Video call", people: [.init(name: "Sam", pageId: nil), .init(name: "Alex", pageId: nil)],
             prep: .init(summary: "You want to move the model to the GPU box and keep the Mac mini as a backup.",
                         docs: [.init(title: "Home lab plan", source: src("Home lab plan")),
                                .init(title: "Budget", source: src("Budget"))],
@@ -461,7 +518,7 @@ extension MockJuneAPI {
             notes: nil, recording: .none)
         let checkin = Meeting(
             id: "mtg_checkin", title: "Weekly check-in", startsAt: at(key, 8, 30), endsAt: at(key, 9),
-            where: "Kitchen table", people: [.init(name: "Sam", pageId: nil)], prep: nil,
+            location: "Kitchen table", people: [.init(name: "Sam", pageId: nil)], prep: nil,
             notes: .init(summary: "Short check-in. The invoice goes out on Friday and the trip is booked.",
                          decisions: ["Pay the invoice on Friday", "Book the train for the 6:12 pm"],
                          actionItems: ["Send the invoice reply", "Check the train seats"]),

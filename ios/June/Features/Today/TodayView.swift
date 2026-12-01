@@ -3,9 +3,9 @@ import SwiftUI
 struct TodayView: View {
     @Environment(AppStore.self) private var store
     @Environment(LiveCardsStore.self) private var live
+    @Environment(\.juneWide) private var wide
     @State private var ask = ""
     @State private var showCall = false
-    @State private var showMoney = UserDefaults.standard.bool(forKey: "JuneMoney")
 
     var body: some View {
         ZStack {
@@ -30,17 +30,22 @@ struct TodayView: View {
             }
             .scrollIndicators(.hidden)
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            VStack(spacing: 0) {
-                AskBar(placeholder: "Ask anything", text: $ask,
-                       onMic: { showCall = true },
-                       onSubmit: sendAsk)
-                    .padding(.horizontal, 16)
-                Color.clear.frame(height: JuneLayout.tabBarReserve)
+        .safeAreaBar(edge: .bottom, spacing: 0) {
+            AskBar(placeholder: "Ask anything", text: $ask,
+                   onMic: { showCall = true },
+                   onSubmit: sendAsk)
+                .padding(.horizontal, 16)
+                .padding(.bottom, 8)
+        }
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { store.showSettings = true } label: { Image(systemName: "gearshape") }
+                    .accessibilityLabel("Settings")
             }
         }
+        .toolbarBackground(.hidden, for: .navigationBar)
+        .navigationBarTitleDisplayMode(.inline)
         .fullScreenCover(isPresented: $showCall) { CallView() }
-        .sheet(isPresented: $showMoney) { MoneyView() }
         .onAppear { live.start() }
         .onDisappear { live.stop() }
         .task {
@@ -65,15 +70,6 @@ struct TodayView: View {
             Spacer()
             Text("Awake").font(.caption.weight(.medium))
             PebbleView(pebble: .clay, width: 30, height: 26)
-            Button {
-                store.showSettings = true
-            } label: {
-                Image(systemName: "gearshape")
-                    .font(.system(size: 16))
-                    .frame(width: 44, height: 44)
-                    .background(Color.white.opacity(0.18), in: Circle())
-            }
-            .accessibilityLabel("Settings")
         }
         .foregroundStyle(Color.cream)
     }
@@ -98,10 +94,10 @@ struct TodayView: View {
     }
 
     private var cards: some View {
-        let list = live.cards.isEmpty ? (store.today?.cards ?? []) : live.cards
+        let list = live.hasLoaded ? live.cards : (store.today?.cards ?? [])
         return VStack(spacing: 12) {
             ForEach(Array(list.enumerated()), id: \.element.id) { index, card in
-                TodayCardView(card: card, openMoney: { showMoney = true })
+                TodayCardView(card: card, openMoney: { store.moneyRoute = true })
                     .padding(.trailing, [14.0, 0, 6][index % 3])
                     .padding(.leading, [0.0, 14, 0][index % 3])
                     .transition(.opacity)
@@ -114,6 +110,7 @@ struct TodayView: View {
 struct TodayCardView: View {
     @Environment(AppStore.self) private var store
     @Environment(LiveCardsStore.self) private var live
+    @Environment(ActionsStore.self) private var actions
     let card: Card
     var openMoney: () -> Void = {}
     @State private var viewing: ImageRef?
@@ -133,8 +130,8 @@ struct TodayCardView: View {
                 .foregroundStyle(card.pebble.tagText)
                 .accessibilityElement(children: .combine)
                 .overlay(alignment: .trailing) {
-                    if card.proposalId != nil {
-                        Text("Needs your OK").font(.caption2.weight(.semibold))
+                    if let badge = proposalBadge {
+                        Text(badge).font(.caption2.weight(.semibold))
                             .padding(.horizontal, 8).padding(.vertical, 3)
                             .background(Color.ochre.opacity(0.3), in: Capsule())
                             .foregroundStyle(Color.ochreText)
@@ -193,12 +190,35 @@ struct TodayCardView: View {
             .padding(EdgeInsets(top: 14, leading: 16, bottom: 10, trailing: 14))
         }
         .imageViewer($viewing)
+        .task(id: card.proposalId) {
+            // The badge needs the proposal's real status, which this store may not have seen yet.
+            if let id = card.proposalId, actions.proposal(id) == nil { await actions.load(proposal: id) }
+        }
+    }
+
+    /// The proposal this card points at, as the store last heard of it.
+    private var proposal: Proposal? { card.proposalId.flatMap { actions.proposal($0) } }
+
+    /// "Needs your OK" until the proposal is decided, then what became of it.
+    private var proposalBadge: String? {
+        guard card.proposalId != nil else { return nil }
+        switch proposal?.status ?? .waiting {
+        case .waiting: return "Needs your OK"
+        case .approved: return "Approved"
+        case .done: return "Done"
+        case .failed: return "Failed"
+        case .denied: return "Denied"
+        case .expired: return "Expired"
+        }
     }
 
     /// Media controls draw inside the media view; every other usable action is a button here.
+    /// Once the proposal is decided, its review button goes away.
     private var buttonActions: [Action] {
-        if case .media = card.view { return card.usableActions.filter { $0.kind != .server } }
-        return card.usableActions
+        var list = card.usableActions
+        if case .media = card.view { list = list.filter { $0.kind != .server } }
+        if let status = proposal?.status, status != .waiting { list = list.filter { $0.kind != .approve } }
+        return list
     }
 
     private func ratingButton(_ value: Rating, current: Rating?) -> some View {

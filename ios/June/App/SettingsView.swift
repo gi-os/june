@@ -34,6 +34,22 @@ struct SettingsView: View {
                             .tint(.clay)
                             .disabled(privacy.privacy == nil)
                     }
+                    ForEach(privacy.privacy?.remembered ?? []) { consent in
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Always allow \(consent.agent == "claude" ? "Claude" : consent.agent.capitalized)")
+                                    .font(.body)
+                                if !consent.shares.isEmpty {
+                                    Text(consent.shares.joined(separator: ", "))
+                                        .font(.footnote).foregroundStyle(Color.ink2)
+                                }
+                            }
+                            Spacer(minLength: 8)
+                            Button("Remove", role: .destructive) { Task { await privacy.forget(consent) } }
+                                .buttonStyle(.borderless)
+                                .frame(minHeight: 44)
+                        }
+                    }
                 } header: {
                     Text("Privacy")
                 } footer: {

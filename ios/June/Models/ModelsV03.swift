@@ -15,6 +15,28 @@ struct Money: Codable, Hashable, Sendable {
         self.currency = currency
     }
 
+    private enum CodingKeys: String, CodingKey { case amount, currency }
+
+    /// Reads `{amount, currency}`. An older server sent a plain string for a balance, and a number is
+    /// accepted too; both mean US dollars.
+    init(from decoder: Decoder) throws {
+        if let c = try? decoder.container(keyedBy: CodingKeys.self) {
+            if let text = try? c.decode(String.self, forKey: .amount) {
+                amount = text
+            } else if let number = try? c.decode(Double.self, forKey: .amount) {
+                amount = String(number)
+            } else {
+                throw DecodingError.dataCorruptedError(forKey: .amount, in: c, debugDescription: "No amount")
+            }
+            currency = (try? c.decodeIfPresent(String.self, forKey: .currency)) ?? "USD"
+            return
+        }
+        let single = try decoder.singleValueContainer()
+        if let text = try? single.decode(String.self) { amount = text }
+        else { amount = String(try single.decode(Double.self)) }
+        currency = "USD"
+    }
+
     var decimal: Decimal? { Decimal(string: amount, locale: Locale(identifier: "en_US_POSIX")) }
 
     /// "$6.75". Falls back to the raw text when the amount isn't a number.
@@ -27,9 +49,10 @@ struct Money: Codable, Hashable, Sendable {
 /// One point on a balance chart.
 struct BalancePoint: Codable, Hashable, Identifiable, Sendable {
     var date: String
-    var balance: String
+    /// A `Money` in the current contract; `Money` also reads the old plain string.
+    var balance: Money
     var id: String { date }
-    var value: Decimal? { Decimal(string: balance, locale: Locale(identifier: "en_US_POSIX")) }
+    var value: Decimal? { balance.decimal }
 }
 
 struct Transaction: Codable, Hashable, Identifiable, Sendable {
@@ -82,7 +105,7 @@ struct Setup: Codable, Hashable, Sendable {
             case waiting, running, done
             static var fallback: Status { .waiting }
         }
-        var id: String          // recent | history | ongoing
+        var id: String          // recent | history | ongoing | forgetting
         var label: String
         var status: Status
     }
@@ -177,7 +200,10 @@ struct IngestItem: Codable, Hashable, Sendable {
     }
     var id: String
     var kind: Kind
-    var at: Date
+    /// Left out where the item has no time (a contact).
+    var at: Date?
+    /// The item was deleted on the phone; the server drops it.
+    var deleted: Bool?
     var title: String?
     var text: String?
     var place: String?
@@ -192,7 +218,22 @@ struct IngestRequest: Codable, Sendable {
 }
 
 struct IngestResponse: Codable, Sendable {
+    struct Refused: Codable, Hashable, Sendable {
+        var id: String
+        var reason: String
+    }
     var accepted: Int
+    var refused: [Refused]?
+
+    init(accepted: Int, refused: [Refused]? = nil) { self.accepted = accepted; self.refused = refused }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        accepted = try c.decodeIfPresent(Int.self, forKey: .accepted) ?? 0
+        refused = try? c.decodeIfPresent([Refused].self, forKey: .refused)
+    }
+
+    var refusedCount: Int { refused?.count ?? 0 }
 }
 
 struct Question: Codable, Hashable, Identifiable, Sendable {
@@ -218,6 +259,8 @@ struct ProfileItem: Codable, Hashable, Identifiable, Sendable {
     var text: String
     var kind: Kind
     var source: SourceRef?
+    /// The wiki page the item came from, if any.
+    var pageId: String?
     var status: Status
 }
 
@@ -243,15 +286,33 @@ struct Proposal: Codable, Hashable, Identifiable, Sendable {
         /// Nothing more will happen to it.
         var isFinished: Bool { self == .done || self == .failed || self == .expired || self == .denied }
     }
-    struct Detail: Codable, Hashable, Sendable {
+    struct Detail: Codable, Hashable, Identifiable, Sendable {
+        /// Names the detail in `PATCH /proposals/{id}`. Falls back to the label if the server sends none.
+        var id: String
         var label: String
         var value: String
+        /// Only details marked editable can change before you approve.
+        var editable: Bool
+
+        init(id: String? = nil, label: String, value: String, editable: Bool = false) {
+            self.id = id ?? label; self.label = label; self.value = value; self.editable = editable
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            label = try c.decode(String.self, forKey: .label)
+            value = try c.decodeIfPresent(String.self, forKey: .value) ?? ""
+            id = try c.decodeIfPresent(String.self, forKey: .id) ?? label
+            editable = try c.decodeIfPresent(Bool.self, forKey: .editable) ?? false
+        }
     }
     var id: String
     var kind: Kind
     var title: String
     var summary: String
     var details: [Detail]
+    /// Goes up by one each time an edit changes the proposal. The decision names the one you saw.
+    var revision: Int?
     var cost: Money?
     var paysFrom: String?
     var canUndo: Bool
@@ -260,10 +321,12 @@ struct Proposal: Codable, Hashable, Identifiable, Sendable {
     var status: Status
     var result: String?
 
-    init(id: String, kind: Kind, title: String, summary: String, details: [Detail] = [], cost: Money? = nil,
+    init(id: String, kind: Kind, title: String, summary: String, details: [Detail] = [], revision: Int? = nil,
+         cost: Money? = nil,
          paysFrom: String? = nil, canUndo: Bool = false, expiresAt: Date? = nil, image: ImageRef? = nil,
          status: Status = .waiting, result: String? = nil) {
         self.id = id; self.kind = kind; self.title = title; self.summary = summary; self.details = details
+        self.revision = revision
         self.cost = cost; self.paysFrom = paysFrom; self.canUndo = canUndo; self.expiresAt = expiresAt
         self.image = image; self.status = status; self.result = result
     }
@@ -275,6 +338,7 @@ struct Proposal: Codable, Hashable, Identifiable, Sendable {
         title = try c.decode(String.self, forKey: .title)
         summary = try c.decodeIfPresent(String.self, forKey: .summary) ?? ""
         details = try c.decodeIfPresent([Detail].self, forKey: .details) ?? []
+        revision = try? c.decodeIfPresent(Int.self, forKey: .revision)
         cost = try c.decodeIfPresent(Money.self, forKey: .cost)
         paysFrom = try c.decodeIfPresent(String.self, forKey: .paysFrom)
         canUndo = try c.decodeIfPresent(Bool.self, forKey: .canUndo) ?? false
@@ -291,7 +355,18 @@ struct ProposalDecisionRequest: Codable, Sendable {
         static var fallback: Decision { .deny }
     }
     var decision: Decision
-    var edits: [Proposal.Detail]?
+    /// The revision you saw. Left out when the server doesn't send one.
+    var revision: Int?
+}
+
+/// One change in `PATCH /proposals/{id}`.
+struct ProposalEdit: Codable, Hashable, Sendable {
+    var detailId: String
+    var value: String
+}
+
+struct ProposalEditRequest: Codable, Sendable {
+    var edits: [ProposalEdit]
 }
 
 struct Draft: Codable, Hashable, Identifiable, Sendable {
@@ -321,7 +396,9 @@ enum CardView: Codable, Hashable, Sendable {
         var artist: String
         var image: ImageRef?
         var playing: Bool
+        /// Where the track was at `positionAt`. While playing, the bar moves on from there.
         var positionS: Int?
+        var positionAt: Date?
         var lengthS: Int?
     }
     struct Ticket: Codable, Hashable, Sendable {
@@ -331,10 +408,30 @@ enum CardView: Codable, Hashable, Sendable {
         }
         var event: String
         var when: String
-        var `where`: String
+        /// A place name. Older servers called it `where`.
+        var location: String
         var seat: String?
         var code: String
         var codeKind: CodeKind
+
+        init(event: String, when: String, location: String, seat: String? = nil, code: String, codeKind: CodeKind) {
+            self.event = event; self.when = when; self.location = location; self.seat = seat
+            self.code = code; self.codeKind = codeKind
+        }
+
+        private enum LegacyKeys: String, CodingKey { case `where` }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            event = try c.decode(String.self, forKey: .event)
+            when = try c.decodeIfPresent(String.self, forKey: .when) ?? ""
+            let old = try decoder.container(keyedBy: LegacyKeys.self)
+            location = try c.decodeIfPresent(String.self, forKey: .location)
+                ?? old.decodeIfPresent(String.self, forKey: .where) ?? ""
+            seat = try c.decodeIfPresent(String.self, forKey: .seat)
+            code = try c.decode(String.self, forKey: .code)
+            codeKind = try c.decodeIfPresent(CodeKind.self, forKey: .codeKind) ?? .qr
+        }
     }
     struct Order: Codable, Hashable, Sendable {
         var merchant: String
@@ -425,6 +522,10 @@ enum TodayEvent: Sendable {
     /// A new or changed card, matched by `id`.
     case card(Card)
     case remove(String)
+    /// A proposal changed status (`approved`, `done`, `failed`, `expired`). Sent for every proposal, not only those on a card.
+    case proposal(Proposal)
+    /// Sent once after the current cards on connect; everything after it is a change.
+    case ready
 }
 
 // MARK: Privacy
@@ -437,15 +538,39 @@ struct Privacy: Codable, Hashable, Sendable {
     var cloud: Cloud
     /// What stays on the home server: `messages`, `health`, `money`, `location`.
     var neverSend: [String]
+    /// Clouds you said yes to and told June to remember. Read-only; take one back with `DELETE /consents/{id}`.
+    var remembered: [RememberedConsent]
 
     static let categories = ["messages", "health", "money", "location"]
 
-    init(cloud: Cloud, neverSend: [String]) { self.cloud = cloud; self.neverSend = neverSend }
+    init(cloud: Cloud, neverSend: [String], remembered: [RememberedConsent] = []) {
+        self.cloud = cloud; self.neverSend = neverSend; self.remembered = remembered
+    }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         cloud = try c.decodeIfPresent(Cloud.self, forKey: .cloud) ?? .ask
         neverSend = try c.decodeIfPresent([String].self, forKey: .neverSend) ?? []
+        remembered = (try? c.decodeIfPresent([RememberedConsent].self, forKey: .remembered)) ?? []
+    }
+}
+
+struct RememberedConsent: Codable, Hashable, Identifiable, Sendable {
+    var id: String
+    var agent: String
+    var shares: [String]
+    var at: Date?
+
+    init(id: String, agent: String, shares: [String], at: Date? = nil) {
+        self.id = id; self.agent = agent; self.shares = shares; self.at = at
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        agent = try c.decodeIfPresent(String.self, forKey: .agent) ?? ""
+        shares = try c.decodeIfPresent([String].self, forKey: .shares) ?? []
+        at = try? c.decodeIfPresent(Date.self, forKey: .at)
     }
 }
 
@@ -530,18 +655,20 @@ struct Meeting: Codable, Hashable, Identifiable, Sendable {
     var title: String
     var startsAt: Date
     var endsAt: Date
-    /// Where it happens (a room or a link), not where June ran.
-    var `where`: String?
+    /// Where it happens (a room or a link), not where June ran. Older servers called it `where`.
+    var location: String?
     var people: [Person]
     var prep: Prep?
     var notes: Notes?
     var recording: Recording
 
-    init(id: String, title: String, startsAt: Date, endsAt: Date, where place: String? = nil, people: [Person] = [],
+    init(id: String, title: String, startsAt: Date, endsAt: Date, location: String? = nil, people: [Person] = [],
          prep: Prep? = nil, notes: Notes? = nil, recording: Recording = .none) {
-        self.id = id; self.title = title; self.startsAt = startsAt; self.endsAt = endsAt; self.where = place
+        self.id = id; self.title = title; self.startsAt = startsAt; self.endsAt = endsAt; self.location = location
         self.people = people; self.prep = prep; self.notes = notes; self.recording = recording
     }
+
+    private enum LegacyKeys: String, CodingKey { case `where` }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -549,7 +676,9 @@ struct Meeting: Codable, Hashable, Identifiable, Sendable {
         title = try c.decode(String.self, forKey: .title)
         startsAt = try c.decode(Date.self, forKey: .startsAt)
         endsAt = try c.decode(Date.self, forKey: .endsAt)
-        `where` = try c.decodeIfPresent(String.self, forKey: .where)
+        let old = try decoder.container(keyedBy: LegacyKeys.self)
+        location = try c.decodeIfPresent(String.self, forKey: .location)
+            ?? old.decodeIfPresent(String.self, forKey: .where)
         people = try c.decodeIfPresent([Person].self, forKey: .people) ?? []
         prep = try c.decodeIfPresent(Prep.self, forKey: .prep)
         notes = try c.decodeIfPresent(Notes.self, forKey: .notes)

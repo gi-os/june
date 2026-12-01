@@ -61,7 +61,7 @@ struct Sparkline: View {
             return "Balance chart"
         }
         let up = b >= a
-        return "Balance chart. \(up ? "Up" : "Down") from \(Money(amount: first.balance).formatted) on \(DayKey.short(first.date)) to \(Money(amount: last.balance).formatted) on \(DayKey.short(last.date))."
+        return "Balance chart. \(up ? "Up" : "Down") from \(first.balance.formatted) on \(DayKey.short(first.date)) to \(last.balance.formatted) on \(DayKey.short(last.date))."
     }
 }
 

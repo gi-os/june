@@ -5,6 +5,7 @@ import Charts
 struct MoneyView: View {
     @Environment(MoneyStore.self) private var money
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.closeDetail) private var closeDetail
 
     private var last30: [BalancePoint] { Array(money.series.suffix(30)) }
 
@@ -47,7 +48,7 @@ struct MoneyView: View {
             .navigationTitle("Money")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() }.frame(minHeight: 44) }
+                ToolbarItem(placement: .topBarTrailing) { Button("Done") { if let closeDetail { closeDetail() } else { dismiss() } }.frame(minHeight: 44) }
             }
             .task { await money.load() }
             .refreshable { await money.load() }

@@ -12,6 +12,12 @@ struct MediaCardView: View {
 
     private func clock(_ s: Int) -> String { String(format: "%d:%02d", s / 60, s % 60) }
 
+    private func position(start: Int, length: Int, now: Date) -> Int {
+        var pos = start
+        if media.playing, let at = media.positionAt { pos += max(0, Int(now.timeIntervalSince(at))) }
+        return min(max(pos, 0), length)
+    }
+
     private func symbol(_ action: Action) -> String? {
         switch action.label.lowercased() {
         case "play": "play.fill"
@@ -42,16 +48,22 @@ struct MediaCardView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(media.title).font(.subheadline.weight(.semibold)).foregroundStyle(Color.ink)
                 Text(media.artist).font(.caption).foregroundStyle(Color.ink2)
-                if let pos = media.positionS, let len = media.lengthS, len > 0 {
-                    ProgressView(value: Double(min(pos, len)), total: Double(len))
-                        .tint(Color.clay)
-                        .accessibilityLabel("Progress")
-                        .accessibilityValue("\(clock(pos)) of \(clock(len))")
-                    HStack {
-                        Text(clock(pos)); Spacer(); Text(clock(len))
+                if let start = media.positionS, let len = media.lengthS, len > 0 {
+                    // While playing, the bar moves on from `positionAt`; the server sends a new card on pause, skip or seek.
+                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                        let pos = position(start: start, length: len, now: context.date)
+                        VStack(alignment: .leading, spacing: 4) {
+                            ProgressView(value: Double(pos), total: Double(len))
+                                .tint(Color.clay)
+                                .accessibilityLabel("Progress")
+                                .accessibilityValue("\(clock(pos)) of \(clock(len))")
+                            HStack {
+                                Text(clock(pos)); Spacer(); Text(clock(len))
+                            }
+                            .font(.caption2.monospacedDigit()).foregroundStyle(Color.ink2)
+                            .accessibilityHidden(true)
+                        }
                     }
-                    .font(.caption2.monospacedDigit()).foregroundStyle(Color.ink2)
-                    .accessibilityHidden(true)
                 }
             }
         }
@@ -84,8 +96,8 @@ struct TicketCardView: View {
         HStack(alignment: .top, spacing: 14) {
             VStack(alignment: .leading, spacing: 6) {
                 Text(ticket.event).font(.subheadline.weight(.semibold)).foregroundStyle(Color.ink)
-                line("clock", ticket.when)
-                line("mappin.and.ellipse", ticket.where)
+                line("clock", CardTime.text(ticket.when))
+                line("mappin.and.ellipse", ticket.location)
                 if let seat = ticket.seat { line("ticket", seat) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -142,7 +154,7 @@ struct OrderCardView: View {
             .accessibilityLabel("Order status")
             .accessibilityValue(order.steps.indices.contains(order.step) ? order.steps[order.step] : "")
             if let eta = order.eta {
-                Text(eta).font(.footnote.weight(.medium)).foregroundStyle(Color.clayText)
+                Text(CardTime.text(eta)).font(.footnote.weight(.medium)).foregroundStyle(Color.clayText)
             }
         }
     }
@@ -285,5 +297,18 @@ struct CardViewContent: View {
         case .photos(let p): PhotosCardView(photos: p)
         case .unknown: EmptyView()
         }
+    }
+}
+
+
+/// `ticket.when` and `order.eta` are times in the contract; older text like "Ready at 8:10" shows as sent.
+enum CardTime {
+    static func text(_ raw: String) -> String {
+        let plain = ISO8601DateFormatter()
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        guard let date = plain.date(from: raw) ?? fractional.date(from: raw) else { return raw }
+        if Calendar.current.isDateInToday(date) { return date.formatted(.dateTime.hour().minute()) }
+        return date.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day().hour().minute())
     }
 }

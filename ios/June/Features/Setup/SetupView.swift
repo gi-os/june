@@ -210,7 +210,7 @@ private struct ReadingStep: View {
                                 .accessibilityHidden(true)
                             Text(phase.label).font(.body).foregroundStyle(Color.ink)
                             Spacer(minLength: 8)
-                            Text(label(phase.status)).font(.footnote).foregroundStyle(Color.ink2)
+                            Text(label(phase)).font(.footnote).foregroundStyle(Color.ink2)
                         }
                         .frame(minHeight: 44)
                         .accessibilityElement(children: .combine)
@@ -265,10 +265,10 @@ private struct ReadingStep: View {
         }
     }
 
-    private func label(_ status: Setup.Phase.Status) -> String {
-        switch status {
+    private func label(_ phase: Setup.Phase) -> String {
+        switch phase.status {
         case .done: "Done"
-        case .running: "Reading"
+        case .running: phase.id == "forgetting" ? "Removing" : "Reading"
         case .waiting: "Waiting"
         }
     }
@@ -354,7 +354,7 @@ private struct ReviewStep: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Here's what I learned about you")
+            Text("What I learned about you")
                 .serif(26, relativeTo: .title)
                 .foregroundStyle(Color.ink)
                 .accessibilityAddTraits(.isHeader)

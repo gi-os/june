@@ -32,7 +32,7 @@ final class SetupStore {
     }
 
     private func fail(_ error: Error) {
-        if error is CancellationError { return }
+        if error.isCancellation { return }
         errorMessage = error.localizedDescription
     }
 
@@ -76,8 +76,8 @@ final class SetupStore {
         do { try await client().disconnectSource(id: source.id, forget: forget); await loadSetup() } catch { fail(error) }
     }
 
-    /// Sends a batch of phone items (up to 500). Returns how many the server took.
-    func ingest(_ source: IngestSource, items: [IngestItem]) async -> Int? {
+    /// Sends a batch of phone items (up to 500). Returns what the server took and refused.
+    func ingest(_ source: IngestSource, items: [IngestItem]) async -> IngestResponse? {
         do { return try await client().ingest(source: source, items: items) } catch { fail(error); return nil }
     }
 
@@ -113,15 +113,22 @@ final class SetupStore {
         defer { busy.remove(source.id) }
         do {
             var kinds = [kind]
-            if kind == .calendar { kinds.append(.reminders) }
+            // Reminders ride along with calendar, but the server refuses items for a source that isn't on.
+            if kind == .calendar, setup?.sources.first(where: { $0.id == IngestSource.reminders.rawValue })?.status == .on {
+                kinds.append(.reminders)
+            }
             var sent = 0
+            var refused = 0
             for k in kinds {
                 let items = try await PhoneReaders.read(k)
                 for start in stride(from: 0, to: items.count, by: 500) {
                     let batch = Array(items[start..<min(start + 500, items.count)])
-                    guard let taken = await ingest(k, items: batch) else { return }
-                    sent += taken
-                    notes[source.id] = "Sent \(sent.formatted(.number.locale(Locale(identifier: "en_US")))) items"
+                    guard let result = await ingest(k, items: batch) else { await loadSetup(); return }
+                    sent += result.accepted
+                    refused += result.refusedCount
+                    var note = "Sent \(sent.formatted(.number.locale(Locale(identifier: "en_US")))) items"
+                    if refused > 0 { note += ", \(refused) skipped" }
+                    notes[source.id] = note
                 }
             }
             if sent == 0 { notes[source.id] = "Nothing to send yet." }

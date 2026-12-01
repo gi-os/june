@@ -137,6 +137,12 @@ struct MockJuneAPI: JuneAPI {
     private static let sampleAssets = ["img_sample_lilies": "WaterLilies", "img_sample_sunrise": "Sunrise",
                                        "img_sample_bridge": "Footbridge", "img_sample_sunset": "SettingSun"]
 
+    /// The picture bundled with the app for a sample image id, if there is one. Used in every mode,
+    /// so sample cards still on screen while switching to a server never ask that server for them.
+    static func bundledImage(_ id: String) -> UIImage? {
+        sampleAssets[id].flatMap { UIImage(named: $0) }
+    }
+
     static func sampleRef(_ id: String, alt: String?) -> ImageRef {
         let size = sampleAssets[id].flatMap { UIImage(named: $0)?.size } ?? CGSize(width: 4, height: 3)
         return ImageRef(id: id, width: Int(size.width), height: Int(size.height), alt: alt)
@@ -411,15 +417,90 @@ struct MockJuneAPI: JuneAPI {
          Agent(id: "agent_claude", name: "Claude", model: "Claude", where: .cloud, ready: true)]
     }
 
-    func tasks() async throws -> [DeskTask] { [] }
+    func tasks() async throws -> [DeskTask] { MockTaskStore.shared.all() }
 
     func createTask(_ request: CreateTaskRequest) async throws -> DeskTask {
-        DeskTask(id: "task_1", title: request.title, agentId: request.agentId, status: .working, updatedAt: .now)
+        MockTaskStore.shared.add(title: request.title, agentId: request.agentId)
     }
 
+    /// A short scripted run: two steps, one approval, a change and a reply. Tasks made before this
+    /// launch replay it at once.
     func taskEvents(id: String) -> AsyncThrowingStream<TaskEvent, Error> {
-        AsyncThrowingStream { $0.finish() }
+        AsyncThrowingStream { continuation in
+            let task = Task {
+                let store = MockTaskStore.shared
+                let fast = store.isSeed(id)
+                func pause(_ ms: UInt64) async { if !fast { try? await Task.sleep(nanoseconds: ms * 1_000_000) } }
+                func emit(_ e: TaskEvent) { continuation.yield(e) }
+                await pause(500)
+                emit(.step("Read your notes about the task"))
+                await pause(900)
+                emit(.step("Looked for what needs to change"))
+                await pause(900)
+                emit(.approval(id: "ap_1", title: "Move 12 photos to the Ideas album",
+                               command: "photos move --from Camera Roll --to Ideas --count 12",
+                               explain: "These 12 photos match your notes about the living room. Nothing is deleted."))
+                store.setStatus(id, .needsYou)
+                emit(.status(.needsYou))
+                var decision = store.decision(id)
+                while decision == nil && !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 300_000_000)
+                    decision = store.decision(id)
+                }
+                if Task.isCancelled { return }
+                store.setStatus(id, .working)
+                emit(.status(.working))
+                await pause(700)
+                if decision == .approve {
+                    emit(.step("Moved the photos"))
+                    emit(.change(label: "Ideas album", before: "31 photos", after: "43 photos"))
+                    emit(.message(Message(id: "msg_task_\(id)", role: .june,
+                                          text: "Done. I moved 12 photos to your Ideas album.",
+                                          createdAt: .now, memory: [], tools: [], skills: [], model: "local-model")))
+                    store.setStatus(id, .done)
+                    emit(.status(.done))
+                } else {
+                    emit(.message(Message(id: "msg_task_\(id)", role: .june,
+                                          text: "Okay, I left your photos where they are.",
+                                          createdAt: .now, memory: [], tools: [], skills: [], model: "local-model")))
+                    store.setStatus(id, .done)
+                    emit(.status(.done))
+                }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
     }
 
-    func decideApproval(taskId: String, approvalId: String, decision: ApprovalRequest.Decision) async throws {}
+    func decideApproval(taskId: String, approvalId: String, decision: ApprovalRequest.Decision) async throws {
+        MockTaskStore.shared.decide(taskId, decision)
+    }
+}
+
+/// Keeps sample Desk tasks and the answers you gave in memory.
+private final class MockTaskStore: @unchecked Sendable {
+    static let shared = MockTaskStore()
+    private let lock = NSLock()
+    private var tasks: [DeskTask] = [
+        DeskTask(id: "task_seed", title: "Sort the camera roll", agentId: "agent_local", status: .done,
+                 updatedAt: MockJuneAPI.at(MockJuneAPI.todayKey, 7, 40))
+    ]
+    private var decisions: [String: ApprovalRequest.Decision] = ["task_seed": .approve]
+    private var counter = 1
+
+    func all() -> [DeskTask] { lock.lock(); defer { lock.unlock() }; return tasks.sorted { $0.updatedAt > $1.updatedAt } }
+    func isSeed(_ id: String) -> Bool { id == "task_seed" }
+    func decision(_ id: String) -> ApprovalRequest.Decision? { lock.lock(); defer { lock.unlock() }; return decisions[id] }
+    func decide(_ id: String, _ d: ApprovalRequest.Decision) { lock.lock(); decisions[id] = d; lock.unlock() }
+    func setStatus(_ id: String, _ status: DeskTask.Status) {
+        lock.lock(); defer { lock.unlock() }
+        if let i = tasks.firstIndex(where: { $0.id == id }) { tasks[i].status = status; tasks[i].updatedAt = .now }
+    }
+    func add(title: String, agentId: String) -> DeskTask {
+        lock.lock(); defer { lock.unlock() }
+        counter += 1
+        let t = DeskTask(id: "task_\(counter)", title: title, agentId: agentId, status: .working, updatedAt: .now)
+        tasks.append(t)
+        return t
+    }
 }

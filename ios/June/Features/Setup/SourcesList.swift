@@ -10,8 +10,29 @@ struct SourcesList: View {
         ("Phone", .phone), ("Home server", .server), ("Mac", .mac)
     ]
 
+    /// June is removing what it learned from a source you turned off.
+    private var forgetting: Setup.Phase? {
+        setup.setup?.phases.first { $0.id == "forgetting" && $0.status != .done }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
+            if let phase = forgetting {
+                HStack(spacing: 10) {
+                    ProgressView()
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(phase.label).font(.subheadline.weight(.medium)).foregroundStyle(Color.ink)
+                        if let progress = setup.setup?.progress, let total = progress.itemsTotal, total > 0 {
+                            Text("\(progress.itemsRead.formatted(.number.locale(Locale(identifier: "en_US")))) of \(total.formatted(.number.locale(Locale(identifier: "en_US"))))")
+                                .font(.footnote).foregroundStyle(Color.ink2)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(14)
+                .background(Color.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .accessibilityElement(children: .combine)
+            }
             ForEach(groups, id: \.host) { group in
                 let sources = (setup.setup?.sources ?? []).filter { $0.where == group.host }
                 if !sources.isEmpty {
@@ -165,6 +186,10 @@ private struct SourceRow: View {
 struct SourcesScreen: View {
     @Environment(SetupStore.self) private var setup
 
+    private var isForgetting: Bool {
+        setup.setup?.phases.contains(where: { $0.id == "forgetting" && $0.status != .done }) == true
+    }
+
     var body: some View {
         ScrollView {
             SourcesList().padding(16)
@@ -173,6 +198,15 @@ struct SourcesScreen: View {
         .navigationTitle("Sources")
         .navigationBarTitleDisplayMode(.inline)
         .task { await setup.load() }
+        // Forgetting takes a while: check on it until it is done. Keyed on the phase, so it also starts
+        // when the person disconnects and forgets while this screen is open.
+        .task(id: isForgetting) {
+            while !Task.isCancelled, isForgetting {
+                try? await Task.sleep(for: .seconds(3))
+                if Task.isCancelled { return }
+                await setup.loadSetup()
+            }
+        }
         .alert("Could not finish", isPresented: Binding(get: { setup.errorMessage != nil },
                                                         set: { if !$0 { setup.errorMessage = nil } })) {
             Button("OK", role: .cancel) {}

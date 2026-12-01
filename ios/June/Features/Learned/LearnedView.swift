@@ -32,7 +32,8 @@ struct LearnedView: View {
             }
             .scrollIndicators(.hidden)
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) { Color.clear.frame(height: JuneLayout.tabBarReserve) }
+        .toolbarBackground(.hidden, for: .navigationBar)
+        .navigationBarTitleDisplayMode(.inline)
     }
 
     private static let words = ["No", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine"]
@@ -79,6 +80,33 @@ struct LearnedView: View {
         .accessibilityLabel("Nights")
     }
 
+    @ViewBuilder private func signalsRow(_ night: Night) -> some View {
+        let s = night.signals
+        let items: [String] = [
+            s?.edits.map { "\($0) \($0 == 1 ? "edit" : "edits")" },
+            s?.ratings.map { "\($0) \($0 == 1 ? "rating" : "ratings")" },
+            s?.chats.map { "\($0) \($0 == 1 ? "chat" : "chats")" },
+            s?.approvals.map { "\($0) \($0 == 1 ? "approval" : "approvals")" },
+        ].compactMap { $0 }
+        if !items.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("June learned from these").font(.caption).foregroundStyle(Color.ink2)
+                ConsentFlow(spacing: 6) {
+                    ForEach(items, id: \.self) { item in
+                        Text(item).font(.caption.weight(.medium)).foregroundStyle(Color.ink3)
+                            .padding(.horizontal, 11).frame(minHeight: 28)
+                            .background(Color.card.opacity(0.92), in: Capsule())
+                            .overlay(Capsule().stroke(Color.chipLine, lineWidth: 1))
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 4)
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("June learned from these: \(items.joined(separator: ", "))")
+        }
+    }
+
     private func details(_ night: Night) -> some View {
         VStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 6) {
@@ -95,6 +123,8 @@ struct LearnedView: View {
             .background(Color.card.opacity(0.94), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(Color.line, lineWidth: 1))
             .shadow(color: Color(hex: 0x14141E, opacity: 0.18), radius: 13, y: 10)
+
+            signalsRow(night)
 
             ForEach(night.changes) { change in
                 ChangeCard(change: change)

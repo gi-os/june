@@ -9,16 +9,21 @@ struct JuneApp: App {
     @State private var privacy: PrivacyStore
     @State private var meetings: MeetingsStore
     @State private var money: MoneyStore
+    @State private var desk: DeskStore
 
     init() {
         let app = AppStore()
         _store = State(initialValue: app)
         _setupStore = State(initialValue: SetupStore(app: app))
-        _actions = State(initialValue: ActionsStore(app: app))
-        _liveCards = State(initialValue: LiveCardsStore(app: app))
+        let actionsStore = ActionsStore(app: app)
+        _actions = State(initialValue: actionsStore)
+        let cards = LiveCardsStore(app: app)
+        cards.onProposal = { [weak actionsStore] proposal in actionsStore?.apply(proposal) }
+        _liveCards = State(initialValue: cards)
         _privacy = State(initialValue: PrivacyStore(app: app))
         _meetings = State(initialValue: MeetingsStore(app: app))
         _money = State(initialValue: MoneyStore(app: app))
+        _desk = State(initialValue: DeskStore(app: app))
     }
 
     var body: some Scene {
@@ -31,11 +36,13 @@ struct JuneApp: App {
                 .environment(privacy)
                 .environment(meetings)
                 .environment(money)
-                .task { await store.loadAll() }
+                .environment(desk)
+                .task { store.reload() }
                 // A new connection (sample data on or off, another server): forget what the stores hold.
                 .onChange(of: store.apiVersion) {
+                    store.resetForNewConnection()
                     setupStore.reset(); actions.reset(); liveCards.reset()
-                    privacy.reset(); meetings.reset(); money.reset()
+                    privacy.reset(); meetings.reset(); money.reset(); desk.reset()
                 }
         }
     }
