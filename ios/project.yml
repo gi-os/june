@@ -62,10 +62,29 @@ targets:
             ts.net:
               NSIncludesSubdomains: true
               NSExceptionAllowsInsecureHTTPLoads: true
+  JuneUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: JuneUITests
+    dependencies:
+      - target: June
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.gi-os.june.uitests
+        TEST_TARGET_NAME: June
+        GENERATE_INFOPLIST_FILE: YES
+        CODE_SIGN_STYLE: Automatic
 schemes:
   June:
     build:
       targets:
         June: all
+        JuneUITests: [test]
     run:
       config: Debug
+    test:
+      config: Debug
+      targets:
+        - JuneUITests

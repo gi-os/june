@@ -37,6 +37,17 @@ struct ProposalSheet: View {
                 .padding(20)
             }
             .background(Color.paper.ignoresSafeArea())
+            // The decision stays pinned at the bottom, so it's reachable at the half-height detent too.
+            .safeAreaBar(edge: .bottom) {
+                if let proposal {
+                    VStack(alignment: .leading, spacing: 8) {
+                        statusAndButtons(proposal)
+                        if let message { Text(message).font(.footnote).foregroundStyle(Color.clayText) }
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 12)
+                }
+            }
             .navigationTitle("Needs your OK")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -91,9 +102,6 @@ struct ProposalSheet: View {
                 .font(.footnote).foregroundStyle(Color.ink2)
         }
 
-        statusAndButtons(p)
-
-        if let message { Text(message).font(.footnote).foregroundStyle(Color.clayText) }
     }
 
     private func canEdit(_ p: Proposal) -> Bool {
