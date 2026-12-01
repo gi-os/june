@@ -67,6 +67,8 @@ class Devices:
         self._paused_until = 0.0
         self._off = False  # fixed code only: no pairing until restart
         self._devices: dict[str, dict] = {}
+        # Called with the new code whenever it changes, so the pairing link can be printed again.
+        self.on_new_code: Callable[[str], None] | None = None
         if self._path.is_file():
             try:
                 self._devices = json.loads(self._path.read_text())
@@ -93,6 +95,10 @@ class Devices:
         os.chmod(scratch, 0o600)
         scratch.replace(self._path)
 
+    def _announce(self) -> None:
+        if self.on_new_code:
+            self.on_new_code(self._code)
+
     def _too_many_wrong_codes(self) -> None:
         self._wrong = 0
         if self._fixed:
@@ -104,6 +110,7 @@ class Devices:
         self._paused_until = self._now() + pause
         self._code = _new_code()
         log.warning("Five wrong pairing codes. Pairing is paused for %d s. New code: %s", pause, self._code)
+        self._announce()
 
     def pair(self, code: str, device_name: str) -> str:
         """Trade the pairing code for a new device token."""
@@ -128,6 +135,7 @@ class Devices:
             if not self._fixed:
                 self._code = _new_code()
                 log.info("Paired. New pairing code for the next device: %s", self._code)
+                self._announce()
             return token
 
     def revoke(self, token: str) -> None:

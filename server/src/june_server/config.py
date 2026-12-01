@@ -26,6 +26,10 @@ class ServerSettings:
     # June's personality file. Empty means: look for SOUL.md in the folder the
     # server starts in, and the folders above it.
     soul_file: str = ""
+    # The https address the phone uses, without /v1, for example behind
+    # `tailscale serve`. Set it and the server prints a pairing link to open
+    # on the phone (contract 0.3.2).
+    public_url: str = ""
 
 
 @dataclass(frozen=True)

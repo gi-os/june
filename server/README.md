@@ -120,6 +120,7 @@ What you can do with the samples: approve the latte and watch its card move thro
 - After five wrong codes the server shows a new code and pauses pairing: a minute the first time, twice as long each time it happens again, up to an hour. A good pairing resets that.
 - With a fixed code there is no new code to show, so after five wrong codes pairing stays off until the server restarts.
 - `DELETE /v1/pair` forgets the token that calls it.
+- **Pairing link** (contract 0.3.2, [`pair_page.py`](src/june_server/pair_page.py)): with `[server] public_url` set, the server prints `<public_url>/pair#code=<code>` next to the code, and again each time the code changes. `GET /pair` (outside `/v1`, no token) is a small page that reads the code after `#` in the browser and opens the app with `june://pair`. The code never reaches the server or its logs. Without `public_url`, a server listening on a specific address prints a `june://pair` link instead. See [deploy.md](docs/deploy.md) for `tailscale serve`.
 - A damaged `devices.json` stops the server at startup with one line saying so.
 
 ## Choices the contract leaves to the server

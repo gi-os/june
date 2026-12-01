@@ -1,4 +1,4 @@
-"""The shapes in docs/api.md v0.3.1, as Pydantic models.
+"""The shapes in docs/api.md v0.3.2, as Pydantic models.
 
 Rules that hold for every response:
 
