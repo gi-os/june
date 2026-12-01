@@ -472,14 +472,14 @@ class State:
         chat, or, in a Desk task, an approval that pauses the task (``approver``)."""
         if not command:
             return "Say which command.", None, None, None
-        if len(command) > MOST_COMMAND:
-            # An approval shows the whole command, so it has to be short enough to read.
-            return f"That command is too long to ask about ({len(command)} characters). Split it, or write a script with write_file and run that.", None, None, None
         if self.commands.folder(folder) is None:
             return "That folder leaves the workspace.", None, None, None
         if self.commands.is_safe(command):
             code, output = await asyncio.to_thread(self.commands.run, command, shell=False, folder=folder)
             return f"exit {code}\n{output or '(no output)'}", ToolLine(summary=f"ran {command[:60]}"), None, None
+        if len(command) > MOST_COMMAND:
+            # An approval shows the whole command, so it has to be short enough to read.
+            return f"That command is too long to ask about ({len(command)} characters). Split it, or write a script with write_file and run that.", None, None, None
         if approver is not None:
             decision = await approver(command, why, folder)
             if decision != "approve":

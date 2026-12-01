@@ -130,7 +130,7 @@ def test_an_approval_shows_the_whole_command(real_with_model, fake_model):
 
 
 def test_a_command_too_long_to_read_isnt_asked_about(real_with_model, fake_model):
-    fake_model.replies += [call("run_command", command="echo " + "x" * 3000, why="Huge"), "ok"]
+    fake_model.replies += [call("run_command", command="touch " + "x" * 3000, why="Huge"), "ok"]
     task = new_task(real_with_model, "huge")
     until(lambda: status(real_with_model, task["id"]) == "done")
     assert "approval" not in [name for name, _ in events(real_with_model, task["id"])]
@@ -153,3 +153,12 @@ def test_a_full_disk_doesnt_leave_a_task_hanging(real_with_model, fake_model, mo
     fake_model.replies.append("done anyway")
     task = new_task(real_with_model, "quick")
     until(lambda: status(real_with_model, task["id"]) == "done")
+
+
+def test_a_long_safe_command_still_runs(real_with_model, fake_model):
+    names = " ".join(f"file{n}.txt" for n in range(400))  # well over 2000 characters, all read-only
+    fake_model.replies += [call("run_command", command=f"ls {names}", why="Check"), "checked"]
+    task = new_task(real_with_model, "check files")
+    until(lambda: status(real_with_model, task["id"]) == "done")
+    assert "approval" not in [name for name, _ in events(real_with_model, task["id"])]
+    assert ("step", {"summary": f"ran ls {names}"[:64]}) in events(real_with_model, task["id"])
