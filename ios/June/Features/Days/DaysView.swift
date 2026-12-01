@@ -2,9 +2,8 @@ import SwiftUI
 
 struct DaysView: View {
     @Environment(AppStore.self) private var store
-    @State private var selected: String?
 
-    private var key: String { selected ?? store.todayKey }
+    private var key: String { store.selectedDay ?? store.todayKey }
     private var week: [String] { (0..<7).map { DayKey.shift(store.todayKey, days: $0 - 6) } }
 
     var body: some View {
@@ -72,7 +71,7 @@ struct DaysView: View {
             ForEach(week, id: \.self) { day in
                 let on = day == key
                 Button {
-                    selected = day
+                    store.selectedDay = day
                 } label: {
                     VStack(spacing: 2) {
                         Text(DayKey.weekdayShort(day)).font(.caption2)
@@ -177,11 +176,27 @@ private struct DaySheet: View {
         VStack(spacing: 18) {
             // Taped postcard
             VStack {
-                Image("WaterLilies")
-                    .resizable().scaledToFill()
-                    .frame(width: 96, height: 96)
-                    .clipped()
-                    .accessibilityLabel("Postcard of Claude Monet, Water Lilies")
+                if let photo = page.photos?.first {
+                    JuneImage(ref: photo, size: .thumb)
+                        .frame(width: 96, height: 96)
+                        .overlay(alignment: .bottomTrailing) {
+                            let more = (page.photos?.count ?? 1) - 1
+                            if more > 0 {
+                                Text("+\(more)").font(.caption2.weight(.semibold))
+                                    .foregroundStyle(Color.cream)
+                                    .padding(.horizontal, 6).frame(minHeight: 20)
+                                    .background(Color.ink.opacity(0.75), in: Capsule())
+                                    .padding(4)
+                                    .accessibilityLabel("\(more) more photos")
+                            }
+                        }
+                } else {
+                    Image("WaterLilies")
+                        .resizable().scaledToFill()
+                        .frame(width: 96, height: 96)
+                        .clipped()
+                        .accessibilityLabel("Postcard of Claude Monet, Water Lilies")
+                }
             }
             .padding(EdgeInsets(top: 6, leading: 6, bottom: 18, trailing: 6))
             .background(Color.card)

@@ -135,8 +135,28 @@ struct HTTPJuneAPI: JuneAPI {
         return try await send(PairResponse.self, req).token
     }
 
+    func revokeDevice() async throws {
+        try await sendEmpty(makeRequest("DELETE", "pair"))   // 204
+    }
+
     func status() async throws -> ServerStatus {
         try await send(ServerStatus.self, makeRequest("GET", "status"))
+    }
+
+    // MARK: Images
+
+    func uploadImage(_ data: Data, contentType: String) async throws -> ImageRef {
+        var req = try makeRequest("POST", "uploads")
+        req.httpBody = data
+        req.setValue(contentType, forHTTPHeaderField: "Content-Type")
+        return try await send(ImageRef.self, req)
+    }
+
+    func imageData(id: String, size: ImageSize) async throws -> Data {
+        let req = try makeRequest("GET", "uploads/\(id)", query: [.init(name: "size", value: size.rawValue)])
+        let (data, response) = try await session.data(for: req)
+        try check(response, data: data)
+        return data
     }
 
     // MARK: Today
@@ -168,12 +188,13 @@ struct HTTPJuneAPI: JuneAPI {
             query: [.init(name: "before", value: before), .init(name: "limit", value: String(limit))]))
     }
 
-    func sendMessage(text: String, agent: SendMessageRequest.Agent?) -> AsyncThrowingStream<ChatEvent, Error> {
+    func sendMessage(text: String, agent: SendMessageRequest.Agent?, images: [String]) -> AsyncThrowingStream<ChatEvent, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
                 do {
                     let req = try makeRequest("POST", "chat/messages",
-                                              body: SendMessageRequest(text: text, agent: agent), sse: true)
+                                              body: SendMessageRequest(text: text, agent: agent,
+                                                                       images: images.isEmpty ? nil : images), sse: true)
                     let decoder = JuneCoding.makeDecoder()
                     for try await (name, data) in events(req) {
                         if let event = Self.chatEvent(name: name, data: data, decoder: decoder) {
