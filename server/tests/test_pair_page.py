@@ -58,6 +58,21 @@ def test_the_page_needs_no_token_and_is_not_in_the_api(anon):
     assert "/pair" not in anon.get("/openapi.json").json()["paths"]
 
 
+def test_the_docs_can_be_turned_off(settings):
+    import dataclasses
+
+    from fastapi.testclient import TestClient
+
+    from june_server.app import create_app
+    from june_server.config import ServerSettings
+
+    closed = dataclasses.replace(settings, server=ServerSettings(data_dir=settings.server.data_dir, docs=False))
+    with TestClient(create_app(closed)) as client:
+        for path in ("/docs", "/redoc", "/openapi.json"):
+            assert client.get(path).status_code == 404, path
+        assert client.get("/healthz").status_code == 200
+
+
 def test_a_new_code_is_announced(tmp_path):
     devices = Devices(tmp_path)
     heard = []

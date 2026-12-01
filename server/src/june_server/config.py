@@ -30,6 +30,15 @@ class ServerSettings:
     # `tailscale serve`. Set it and the server prints a pairing link to open
     # on the phone (contract 0.3.2).
     public_url: str = ""
+    # The interactive API docs at /docs and the schema at /openapi.json. Turn them
+    # off when the server can be reached from the internet (a tunnel, say).
+    docs: bool = True
+
+
+@dataclass(frozen=True)
+class YouSettings:
+    # What June calls you. Empty means June doesn't know yet and won't guess.
+    name: str = ""
 
 
 @dataclass(frozen=True)
@@ -73,6 +82,7 @@ class ActionSettings:
 @dataclass(frozen=True)
 class Settings:
     server: ServerSettings = field(default_factory=ServerSettings)
+    you: YouSettings = field(default_factory=YouSettings)
     gpu: GpuSettings = field(default_factory=GpuSettings)
     mac: MacSettings = field(default_factory=MacSettings)
     claude: ClaudeSettings = field(default_factory=ClaudeSettings)
@@ -129,6 +139,7 @@ def load_settings(path: Path | None = None) -> Settings:
             data_dir=lambda value: Path(value).expanduser(),
             port=int,
         ),
+        you=_section(YouSettings, raw.get("you", {})),
         gpu=_section(GpuSettings, machines.get("gpu", {})),
         mac=_section(MacSettings, machines.get("mac", {})),
         claude=_section(ClaudeSettings, raw.get("claude", {})),

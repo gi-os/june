@@ -38,6 +38,8 @@ from .proposals import Drafts, Proposals
 from .tasks import TaskStore
 from .today import TodayCards
 from .voice import Voice, find_soul
+from .brain import LocalModel, conversation, recall, system_prompt
+from .importer import Importer
 from .uploads import Uploads
 
 _ASKS_FOR_ORDER = re.compile(r"\b(order|buy)\b", re.IGNORECASE)
@@ -52,6 +54,8 @@ class State:
             uploads.add_sample(ref, partial(sample.paint, ref.id))
         self.messages: list[Message] = sample.chat_history(settings)
         self._wiki: WikiMemory | None = None
+        self._mine: WikiMemory | None = None
+        self._importer: Importer | None = None
         self._wiki_lock = threading.Lock()
         self.boards: dict[str, Board] = {board.id: board for board in sample.boards()}
         self.nights: list[Night] = sample.nights()
@@ -63,6 +67,10 @@ class State:
         # Contract v0.3: live cards, proposals, drafts, setup, privacy, meetings.
         # June's voice: SOUL.md for the models, and the check on what goes out.
         self.voice = Voice(find_soul(settings.server.soul_file))
+        # The local model on the GPU box, once the config says where it is. Without
+        # it, chat answers with the canned sample replies.
+        gpu = settings.gpu
+        self.brain = LocalModel(gpu.base_url, gpu.main_model) if gpu.base_url else None
         cards = sample.cards()
         cards[1].view = sample_life.photos_view()
         self.today = TodayCards([*cards, *sample_life.live_cards()], settings.sample_delay, review=self.voice.review)
@@ -73,7 +81,12 @@ class State:
         for draft in sample_life.drafts():
             self.voice.review(draft.text, "draft")
         self.drafts.link("drf_landlord_reply", "prop_landlord_email")
-        self.onboarding = Onboarding(settings, uploads)
+        self.onboarding = Onboarding(
+            settings,
+            uploads,
+            imported=lambda source: len(self.importer.items(source)),
+            pages_made=lambda: len(self.mine.store.pages()),
+        )
         self.privacy = PrivacyStore(settings.consent_seconds)
         self.meetings = Meetings(settings.sample_delay)
         # What you taught June today: counted here, shown per night as `signals`.
@@ -193,6 +206,38 @@ class State:
             model=self.settings.claude.default_model if cloud else self.settings.gpu.main_model,
         )
 
+    async def think(self, text: str) -> Message:
+        """June's answer from the local model, checked for bot habits. Not kept until ``keep``.
+
+        Raises ``brain.ModelError`` when the model server can't be reached.
+        """
+        assert self.brain is not None
+        history = self.messages
+        if history and history[-1].role == "you" and history[-1].text == text:
+            history = history[:-1]  # the message being answered goes last, once
+        pages = recall(self.memory, text) if text.strip() else []
+        prompt = [
+            {"role": "system", "content": system_prompt(self.voice.system_prompt(), clock.today(), pages, self.settings.you.name, text)},
+            *conversation(history, text),
+        ]
+        draft = await self.brain.complete(prompt)
+
+        async def rewrite(words: str, hits) -> str:
+            return await self.brain.rewrite(prompt, words, hits)
+
+        said = await self.voice.say(draft, rewrite)
+        return Message(
+            id=self._next_message_id(),
+            role="june",
+            text=said,
+            created_at=clock.now(),
+            where="local",
+            memory=[MemoryRef(page_id=page.id, title=page.title, date=page.updated.date()) for page in pages],
+            tools=[],
+            skills=[],
+            model=self.brain.model,
+        )
+
     def keep(self, message: Message) -> None:
         self.messages.append(message)
 
@@ -215,14 +260,33 @@ class State:
                 self._wiki = wiki
             return self._wiki
 
+    @property
+    def mine(self) -> WikiMemory:
+        """Your own wiki, built from what you connect, in ``<data_dir>/mine/``."""
+        with self._wiki_lock:
+            if self._mine is None:
+                self._mine = WikiMemory(self.settings.server.data_dir / "mine", self.uploads)
+            return self._mine
+
+    @property
+    def importer(self) -> Importer:
+        if self._importer is None:
+            self._importer = Importer(self.settings.server.data_dir, self.mine)
+        return self._importer
+
+    @property
+    def memory(self) -> WikiMemory:
+        """The wiki June remembers with: yours once it has pages, the sample pages until then."""
+        return self.mine if self.mine.store.pages() else self.wiki
+
     def page(self, page_id: str) -> Page:
-        return self.wiki.page(page_id)
+        return self.memory.page(page_id)
 
     def search_pages(self, query: str, limit: int) -> list[PageSummary]:
-        return self.wiki.summaries(query, limit)
+        return self.memory.summaries(query, limit)
 
     def patch_page(self, page_id: str, patch: PagePatch) -> Page:
-        edited = self.wiki.patch(page_id, patch)
+        edited = self.memory.patch(page_id, patch)
         self.signals["edits"] += 1
         return edited
 

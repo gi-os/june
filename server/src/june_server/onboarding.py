@@ -1,9 +1,13 @@
 """Setup: the sources June reads, items sent from the phone, the first-run
 questions, and the review of what June learned about you.
 
-In this skeleton nothing is read for real. Connecting a source changes its
-status, items from the phone are kept in memory and counted, and the profile
-items are invented.
+With sample data (no config file), nothing is read for real: connecting a
+source changes its status, and the questions and profile items are invented.
+
+On a real home server (a config file was loaded), every source starts off,
+except phone sources whose items were already imported. Those come back on
+with their real count. Sources the server can't read yet say so instead of
+pretending to connect, and there are no invented questions or profile items.
 """
 
 from __future__ import annotations
@@ -16,6 +20,8 @@ from pydantic import ValidationError
 from . import sample_life
 from .config import Settings
 from .errors import ApiError, not_found
+from collections.abc import Callable
+
 from .models import (
     ConnectResult,
     IngestBody,
@@ -44,11 +50,32 @@ class _Refuse(Exception):
     """One item of a batch is not kept; the argument is the reason."""
 
 
+NOT_BUILT = "Not built yet"
+
+
 class Onboarding:
-    def __init__(self, settings: Settings, uploads: Uploads) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        uploads: Uploads,
+        imported: Callable[[str], int] | None = None,
+        pages_made: Callable[[], int] | None = None,
+    ) -> None:
         self._delay = settings.sample_delay
         self._uploads = uploads
+        # A config file means a real home server: real sources, no invented ones.
+        self.real = settings.source is not None
+        self._pages_made = pages_made or (lambda: 0)
         self._sources = sample_life.sources()
+        self._not_built: set[str] = set()
+        if self.real:
+            for source in self._sources.values():
+                if source.where == "phone":
+                    count = imported(source.id) if imported else 0
+                    source.status, source.detail, source.items = ("on", None, count) if count else ("off", None, None)
+                else:
+                    self._not_built.add(source.id)
+                    self._turn_off(source, NOT_BUILT)
         self._blocked = {
             source_id for source_id, switch in CONFIG_SWITCH.items() if not getattr(settings.privacy, switch)
         }
@@ -58,9 +85,9 @@ class Onboarding:
         self._connecting_since: dict[str, float] = {}
         self._reading_until = 0.0
         self._forgetting: tuple[str, float] | None = None  # (source name, until)
-        self._questions = sample_life.questions()
+        self._questions = [] if self.real else sample_life.questions()
         self.answers: dict[str, str] = {}
-        self._profile = {item.id: item for item in sample_life.profile()}
+        self._profile = {} if self.real else {item.id: item for item in sample_life.profile()}
 
     # --- sources ---
 
@@ -91,6 +118,8 @@ class Onboarding:
         source = self._source(source_id)
         if source_id in self._blocked:
             raise ApiError(409, "conflict", f"{source.name} is turned off in the server's config")
+        if source_id in self._not_built:
+            raise ApiError(409, "conflict", f"June can't read {source.name} yet")
         self._settle()
         if source.status == "on":
             return ConnectResult(next="done")
@@ -103,7 +132,8 @@ class Onboarding:
 
     def disconnect(self, source_id: str, forget: bool) -> None:
         source = self._source(source_id)
-        self._turn_off(source, "Turned off in the server's config" if source_id in self._blocked else None)
+        detail = "Turned off in the server's config" if source_id in self._blocked else None
+        self._turn_off(source, NOT_BUILT if source_id in self._not_built else detail)
         self._connecting_since.pop(source_id, None)
         if forget:
             # Here there is little to forget, so it is quick. The real thing
@@ -116,14 +146,15 @@ class Onboarding:
                 if item.source is not None and item.source.kind == leaves:
                     del self._profile[item.id]
 
-    def ingest(self, body: IngestBody) -> tuple[int, list[Refused]]:
-        """Keep a batch of items from the phone. Returns how many were kept, and
-        which were refused and why. One bad item does not sink the batch."""
+    def ingest(self, body: IngestBody) -> tuple[int, list[Refused], list[IngestItem]]:
+        """Keep a batch of items from the phone. Returns how many were kept, which
+        were refused and why, and the items kept (deletions included). One bad item
+        does not sink the batch."""
         source = self._source(body.source)
         if source.status not in ("connecting", "on"):
             raise ApiError(409, "conflict", f"Connect {source.name} before sending its items")
         kept = self._items.setdefault(body.source, {})
-        accepted, refused = 0, []
+        accepted, refused, taken = 0, [], []
         for raw in body.items:
             item_id = raw.get("id") if isinstance(raw.get("id"), str) else ""
             try:
@@ -135,6 +166,7 @@ class Onboarding:
                     raise _Refuse("invalid") from None
                 if item.deleted:
                     kept.pop(item.id, None)  # gone on the phone, gone here
+                    taken.append(item)
                 else:
                     if item.image_id:
                         try:
@@ -142,13 +174,14 @@ class Onboarding:
                         except ApiError:
                             raise _Refuse("unknown_image") from None
                     kept[item.id] = item  # the same id again replaces the item
+                taken.append(item)
                 accepted += 1
             except _Refuse as why:
                 refused.append(Refused(id=item_id, reason=why.args[0]))
         source.items = len(kept)
         if source.status != "on":
             self._turn_on(source)
-        return accepted, refused
+        return accepted, refused, taken
 
     def setup(self) -> Setup:
         self._settle()
@@ -171,11 +204,15 @@ class Onboarding:
             stage=stage,
             sources=sources,
             phases=phases,
-            progress=Progress(
-                items_read=read,
-                items_total=52000 if on else None,
-                pages_made=212 if on else 0,
-                eta_minutes=95 if on else None,
+            progress=(
+                Progress(items_read=read, pages_made=self._pages_made())
+                if self.real
+                else Progress(
+                    items_read=read,
+                    items_total=52000 if on else None,
+                    pages_made=212 if on else 0,
+                    eta_minutes=95 if on else None,
+                )
             ),
         )
 

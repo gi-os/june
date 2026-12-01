@@ -15,9 +15,20 @@ Each phase ends with a check. If the check fails, change one thing or stop.
 ## Tonight (phase 0, no home machines needed)
 
 - [x] Repo, README, rules (`CLAUDE.md`), contract (`docs/api.md`)
-- [ ] **work:** iPhone app shell, all screens, sample data that matches the contract, builds in the simulator
-- [ ] **pond:** `server/` skeleton (Python, FastAPI, uv): every endpoint in the contract returning sample data, `pytest` passing, runs on any laptop
-- [ ] **pond:** wiki store design: markdown pages in a git repo under `data/wiki/`, SQLite index (full text + vectors), page format from `docs/design.md`
+- [x] **work:** iPhone app shell, all screens, sample data that matches the contract, builds in the simulator
+- [x] **pond:** `server/` skeleton (Python, FastAPI, uv): every endpoint in the contract returning sample data, `pytest` passing, runs on any laptop
+- [x] **pond:** wiki store design: markdown pages in a git repo under `data/wiki/`, SQLite index (full text + vectors), page format from `docs/design.md`
+
+Phase 0 check passed on 2026-12-01: the iPhone, paired with the home server, shows every screen against its sample data.
+
+## Phase 1 status
+
+- [x] Chat with the local model on the GPU box, with `SOUL.md` and the voice check
+- [x] Wiki memory in each reply
+- [x] First import from the phone: contacts, calendar, reminders
+- [ ] Photos and visits: place names on the phone, then place pages
+- [ ] Mail, Messages and Notes (server and Mac sources)
+- [ ] The memory test set (owner, personal data), then the check against Hermes
 
 ## Tomorrow (owner, at home)
 
