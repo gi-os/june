@@ -8,9 +8,12 @@ piece in phase 1.
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
+import json
 import re
 import threading
 from collections import Counter
+from collections.abc import AsyncIterator
 from functools import partial
 
 from . import clock, sample, sample_life
@@ -30,6 +33,8 @@ from .models import (
     SkillChip,
     SourceRef,
     ToolLine,
+    Change,
+    iso,
 )
 from .meetings import Meetings
 from .onboarding import Onboarding
@@ -38,8 +43,10 @@ from .proposals import Drafts, Proposals
 from .tasks import TaskStore
 from .today import TodayCards
 from .voice import Voice, find_soul
-from .brain import LocalModel, conversation, recall, system_prompt
+from .brain import MOST_TOOL_ROUNDS, TOOLS, LocalModel, conversation, describe, meaningful_words, recall, system_prompt
 from .importer import Importer
+from .memory.pagefile import Source as PageSource
+from .skills import SkillError, SkillStore
 from .uploads import Uploads
 
 _ASKS_FOR_ORDER = re.compile(r"\b(order|buy)\b", re.IGNORECASE)
@@ -56,6 +63,8 @@ class State:
         self._wiki: WikiMemory | None = None
         self._mine: WikiMemory | None = None
         self._importer: Importer | None = None
+        self._skills: SkillStore | None = None
+        self._skill_changes: dict[str, tuple[str, bool, str]] = {}  # change id -> (skill, was new, commit)
         self._wiki_lock = threading.Lock()
         self.boards: dict[str, Board] = {board.id: board for board in sample.boards()}
         self.nights: list[Night] = sample.nights()
@@ -206,37 +215,142 @@ class State:
             model=self.settings.claude.default_model if cloud else self.settings.gpu.main_model,
         )
 
-    async def think(self, text: str) -> Message:
-        """June's answer from the local model, checked for bot habits. Not kept until ``keep``.
+    async def think(self, text: str) -> AsyncIterator[tuple[str, object]]:
+        """June's answer from the local model, as it happens.
 
-        Raises ``brain.ModelError`` when the model server can't be reached.
+        Yields ``("memory", MemoryRef)``, ``("tool", ToolLine)`` and ``("skill", SkillChip)``
+        while it works, then ``("done", Message)``: the reply, checked for bot habits.
+        Nothing is kept until ``keep``. Raises ``brain.ModelError`` when the model
+        server can't be reached.
         """
         assert self.brain is not None
         history = self.messages
         if history and history[-1].role == "you" and history[-1].text == text:
             history = history[:-1]  # the message being answered goes last, once
         pages = recall(self.memory, text) if text.strip() else []
+        memory = [MemoryRef(page_id=page.id, title=page.title, date=page.updated.date()) for page in pages]
+        for ref in memory:
+            yield "memory", ref
+        soul = self.voice.system_prompt()
         prompt = [
-            {"role": "system", "content": system_prompt(self.voice.system_prompt(), clock.today(), pages, self.settings.you.name, text)},
+            {
+                "role": "system",
+                "content": system_prompt(soul, clock.today(), pages, self.settings.you.name, text, skills=self.skills.all()),
+            },
             *conversation(history, text),
         ]
-        draft = await self.brain.complete(prompt)
+        tools: list[ToolLine] = []
+        skills: list[SkillChip] = []
+        draft = ""
+        for _ in range(MOST_TOOL_ROUNDS):
+            answer = await self.brain.call(prompt, TOOLS)
+            calls = answer.get("tool_calls") or []
+            if not calls:
+                draft = (answer.get("content") or "").strip()
+                break
+            prompt.append({"role": "assistant", "content": answer.get("content") or "", "tool_calls": calls})
+            for call in calls:
+                result, line, chip = self._use_tool(call, text)
+                prompt.append({"role": "tool", "tool_call_id": call.get("id", ""), "content": result})
+                if line:
+                    tools.append(line)
+                    yield "tool", line
+                if chip:
+                    skills.append(chip)
+                    yield "skill", chip
+        if not draft:
+            # Out of rounds, or a turn with nothing to say: one last answer without tools.
+            draft = (await self.brain.call(prompt)).get("content", "").strip() or "hm, lost that one. say it again?"
 
         async def rewrite(words: str, hits) -> str:
             return await self.brain.rewrite(prompt, words, hits)
 
         said = await self.voice.say(draft, rewrite)
-        return Message(
+        yield "done", Message(
             id=self._next_message_id(),
             role="june",
             text=said,
             created_at=clock.now(),
             where="local",
-            memory=[MemoryRef(page_id=page.id, title=page.title, date=page.updated.date()) for page in pages],
-            tools=[],
-            skills=[],
+            memory=memory,
+            tools=tools,
+            skills=skills,
             model=self.brain.model,
         )
+
+    def _use_tool(self, call: dict, asked: str) -> tuple[str, ToolLine | None, SkillChip | None]:
+        """Run one tool the model asked for. Returns what to tell the model, and what to show."""
+        function = call.get("function") or {}
+        name = function.get("name", "")
+        try:
+            args = json.loads(function.get("arguments") or "{}")
+            if not isinstance(args, dict):
+                raise ValueError
+        except ValueError:
+            return "Those arguments weren't JSON. Try again.", None, None
+        try:
+            if name == "search_memory":
+                query = str(args.get("query", ""))
+                found = recall(self.memory, query)
+                text = "\n\n".join(describe(page, meaningful_words(query)) for page in found) or "Nothing about that."
+                return text, ToolLine(summary=f"looked up {query.strip()[:60]}"), None
+            if name == "remember":
+                about, fact = str(args.get("about", "")).strip(), str(args.get("fact", "")).strip()
+                kind = args.get("kind") if args.get("kind") in ("person", "place", "project", "device") else "project"
+                if not about or not fact:
+                    return "Say what it's about and the fact.", None, None
+                self.remember(about, kind, fact, asked)
+                return f"Saved on {about}.", ToolLine(summary=f"noted on {about[:60]}"), None
+            if name == "read_skill":
+                skill = self.skills.get(str(args.get("name", "")).strip().lower())
+                if skill is None:
+                    names = ", ".join(s.name for s in self.skills.all()) or "none yet"
+                    return f"No skill by that name. You have: {names}.", None, None
+                return skill.instructions, ToolLine(summary=f"followed {skill.name}"), SkillChip(name=skill.name, event="used")
+            if name == "save_skill":
+                skill, new, commit = self.skills.save(
+                    str(args.get("name", "")), str(args.get("description", "")), str(args.get("instructions", ""))
+                )
+                self._learned_skill(skill, new, commit)
+                word = "learned" if new else "updated"
+                event = "new" if new else "used"
+                return (
+                    f"Saved. It counts from the next message. They can remove it in Learned.",
+                    ToolLine(summary=f"{word} {skill.name}"),
+                    SkillChip(name=skill.name, event=event),
+                )
+        except SkillError as problem:
+            return f"Not saved: {problem}", None, None
+        return f"There's no tool called {name}.", None, None
+
+    def remember(self, about: str, kind: str, fact: str, said: str) -> None:
+        """A fact from chat, on its page in your own wiki."""
+        store = self.mine.store
+        page = store.find(about) or store.create(kind, about[:80])
+        source = PageSource(kind="chat", id="src_" + hashlib.sha256(f"chat:{said}:{fact}".encode()).hexdigest()[:16], title=said[:80] or fact[:80])
+        self.mine.index.remember_source(source.id, source.kind, source.title, iso(clock.now()))
+        store.add_fact(page.id, fact, source=source)
+        self.mine.index.rebuild(store.pages(), store.head())
+
+    # --- skills ---
+
+    @property
+    def skills(self) -> SkillStore:
+        if self._skills is None:
+            self._skills = SkillStore(self.settings.server.data_dir / "skills")
+        return self._skills
+
+    def _learned_skill(self, skill, new: bool, commit: str) -> None:
+        """A new or changed skill shows in Learned, where it can be removed or put back."""
+        today = clock.today()
+        night = next((night for night in self.nights if night.date == today), None)
+        if night is None:
+            night = Night(date=today, pebble="sage", note="Picked up some new skills today.", changes=[])
+            self.nights.append(night)
+        change_id = f"chg_skill_{len(self._skill_changes) + 1}"
+        text = f"New skill: {skill.description}" if new else f"Changed skill {skill.name}: {skill.description}"
+        night.changes.append(Change(id=change_id, kind="skill", text=text, undo_label="Remove" if new else "Undo"))
+        self._skill_changes[change_id] = (skill.name, new, commit)
 
     def keep(self, message: Message) -> None:
         self.messages.append(message)
@@ -313,4 +427,8 @@ class State:
         known = {change.id for night in self.nights for change in night.changes}
         if change_id not in known:
             raise not_found("Change")
+        if change_id in self._skill_changes and change_id not in self.undone:
+            name, new, commit = self._skill_changes[change_id]
+            # A new skill is put away; a changed one goes back to how it was.
+            self.skills.archive(name) if new else self.skills.put_back(name, commit)
         self.undone.add(change_id)

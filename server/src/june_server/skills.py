@@ -1,0 +1,179 @@
+"""Skills June writes for itself.
+
+A skill is a folder with a ``SKILL.md``, in the AgentSkills format OpenClaw
+and Claude use: front matter with a ``name`` and a ``description``, then
+plain instructions. June reads the list each turn (so a new skill counts from
+the next message on, with no restart), opens a skill when a message needs it,
+and writes or fixes one when it has worked out how to do something that will
+come up again, or when you say "learn this".
+
+They live in ``<data_dir>/skills/``, a git repository of their own, so every
+version is kept. A new skill can be removed and a changed one put back from
+Learned on the phone. Removing archives it under ``.archive/``; nothing is
+deleted.
+
+What a skill may hold is checked before it's saved: a short name, a one-line
+description, instructions of a sane length, and nothing that looks like a
+key, a password or a private key.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import subprocess
+import threading
+from dataclasses import dataclass
+from pathlib import Path
+
+NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,47}$")
+MOST_DESCRIPTION = 300
+MOST_INSTRUCTIONS = 20_000
+ARCHIVE = ".archive"
+
+# Things a skill must never hold. Checked on every save.
+_SECRETS = [
+    ("an API key", re.compile(r"\b(?:sk-ant-|sk-proj-|sk-|ghp_|gho_|github_pat_|tskey-|xox[bp]-)[\w-]{8,}")),
+    ("a private key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")),
+    ("a password", re.compile(r"(?i)\b(?:password|passwd|pwd)\s*[:=]\s*\S{4,}")),
+    ("a token", re.compile(r"(?i)\b(?:token|secret|api[_-]?key)\s*[:=]\s*['\"]?[\w./+=-]{16,}")),
+]
+
+
+class SkillError(ValueError):
+    """The skill can't be saved as asked. The message says why, for the model to read."""
+
+
+@dataclass(frozen=True)
+class Skill:
+    name: str
+    description: str
+    instructions: str
+
+
+def render(skill: Skill) -> str:
+    return f"---\nname: {skill.name}\ndescription: {skill.description}\n---\n\n{skill.instructions.strip()}\n"
+
+
+def parse(text: str) -> Skill | None:
+    match = re.match(r"^---\n(.*?)\n---\n?(.*)$", text, re.S)
+    if not match:
+        return None
+    head = dict(
+        (key.strip(), value.strip()) for key, _, value in (line.partition(":") for line in match.group(1).splitlines()) if key.strip()
+    )
+    if not head.get("name") or not head.get("description"):
+        return None
+    return Skill(name=head["name"], description=head["description"], instructions=match.group(2).strip())
+
+
+class SkillStore:
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self._lock = threading.Lock()
+        root.mkdir(parents=True, exist_ok=True)
+        if not (root / ".git").is_dir():
+            self._git("init", "--quiet")
+            self._git("commit", "--quiet", "--allow-empty", "-m", "Start June's skills")
+
+    # --- git ---
+
+    def _git(self, *args: str) -> str:
+        env = {
+            **os.environ,
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_TERMINAL_PROMPT": "0",
+            "GIT_AUTHOR_NAME": "June",
+            "GIT_AUTHOR_EMAIL": "june",
+            "GIT_COMMITTER_NAME": "June",
+            "GIT_COMMITTER_EMAIL": "june",
+        }
+        done = subprocess.run(
+            ["git", "-c", "core.hooksPath=" + os.devnull, "-c", "commit.gpgsign=false", "-C", str(self.root), *args],
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        if done.returncode != 0:
+            raise SkillError(f"git {args[0]} failed: {done.stderr.strip() or done.stdout.strip()}")
+        return done.stdout
+
+    def _commit(self, message: str) -> str:
+        self._git("add", "--all")
+        if self._git("status", "--porcelain").strip():
+            self._git("commit", "--quiet", "-m", message)
+        return self._git("rev-parse", "HEAD").strip()
+
+    # --- reading ---
+
+    def _path(self, name: str) -> Path:
+        return self.root / name / "SKILL.md"
+
+    def all(self) -> list[Skill]:
+        """Every skill in use, by name. Read from disk each time, so a change counts at once."""
+        found = []
+        for path in sorted(self.root.glob("*/SKILL.md")):
+            skill = parse(path.read_text(encoding="utf-8"))
+            if skill is not None and skill.name == path.parent.name:
+                found.append(skill)
+        return found
+
+    def get(self, name: str) -> Skill | None:
+        path = self._path(name)
+        return parse(path.read_text(encoding="utf-8")) if path.is_file() else None
+
+    # --- writing ---
+
+    @staticmethod
+    def check(name: str, description: str, instructions: str) -> Skill:
+        name, description, instructions = name.strip().lower(), " ".join(description.split()), instructions.strip()
+        if not NAME.match(name):
+            raise SkillError("name: lowercase letters, digits and dashes, up to 48, like weekly-review")
+        if not description or len(description) > MOST_DESCRIPTION:
+            raise SkillError(f"description: one line saying when to use it, up to {MOST_DESCRIPTION} characters")
+        if not instructions or len(instructions) > MOST_INSTRUCTIONS:
+            raise SkillError(f"instructions: the steps, up to {MOST_INSTRUCTIONS} characters")
+        for what, pattern in _SECRETS:
+            if pattern.search(description) or pattern.search(instructions):
+                raise SkillError(f"this looks like it holds {what}. Skills never keep secrets; leave it out")
+        return Skill(name=name, description=description, instructions=instructions)
+
+    def save(self, name: str, description: str, instructions: str) -> tuple[Skill, bool, str]:
+        """Write a skill, new or changed. Returns it, whether it's new, and the commit to undo."""
+        skill = self.check(name, description, instructions)
+        with self._lock:
+            path = self._path(skill.name)
+            new = not path.is_file()
+            if not new and self.get(skill.name) == skill:
+                return skill, False, self._git("rev-parse", "HEAD").strip()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(render(skill), encoding="utf-8")
+            commit = self._commit(f"{'New' if new else 'Change'} skill: {skill.name}")
+            return skill, new, commit
+
+    def archive(self, name: str) -> bool:
+        """Put a skill away. It stops being used, and its folder moves to .archive/."""
+        with self._lock:
+            folder = self.root / name
+            if not self._path(name).is_file():
+                return False
+            target = self.root / ARCHIVE / name
+            if target.exists():
+                shutil.rmtree(target)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            folder.rename(target)
+            self._commit(f"Remove skill: {name}")
+            return True
+
+    def put_back(self, name: str, commit: str) -> bool:
+        """Undo a change: the skill as it was just before ``commit``."""
+        with self._lock:
+            try:
+                before = self._git("show", f"{commit}^:{name}/SKILL.md")
+            except SkillError:
+                return False
+            self._path(name).write_text(before, encoding="utf-8")
+            self._commit(f"Put back skill: {name}")
+            return True
