@@ -48,6 +48,13 @@ def fake_model():
             self.end_headers()
             chunks = [{"reasoning_content": "they want a status. keep it short."}]
             chunks += [{"content": piece} for piece in re.findall(r"\S+\s*", text)]
+            # Tool calls stream the way LM Studio sends them: the name, then the arguments in pieces.
+            for index, call in enumerate([] if isinstance(reply, str) else reply.get("tool_calls", [])):
+                arguments = call["function"]["arguments"]
+                half = len(arguments) // 2
+                chunks.append({"tool_calls": [{"index": index, "id": call["id"], "type": "function", "function": {"name": call["function"]["name"], "arguments": ""}}]})
+                chunks.append({"tool_calls": [{"index": index, "function": {"arguments": arguments[:half]}}]})
+                chunks.append({"tool_calls": [{"index": index, "function": {"arguments": arguments[half:]}}]})
             for delta in chunks:
                 self.wfile.write(f"data: {json.dumps({'choices': [{'delta': delta}]})}\n\n".encode())
             self.wfile.write(b"data: [DONE]\n\n")
@@ -95,7 +102,7 @@ def test_the_reply_comes_from_the_model(model_chat, fake_model):
 def test_the_prompt_is_soul_today_and_the_conversation(model_chat, fake_model):
     send(model_chat, text="what's for dinner", agent="local")
     request = fake_model.calls[-1]
-    assert request["model"] == "test-model" and request["stream"] is False
+    assert request["model"] == "test-model" and request["stream"] is True  # streamed, as written
     assert {tool["function"]["name"] for tool in request["tools"]} == {"search_memory", "remember", "run_command", "read_file", "write_file", "list_files", "read_skill", "save_skill"}
     system, *turns = request["messages"]
     assert system["role"] == "system"
@@ -141,8 +148,9 @@ def test_a_bot_reply_is_rewritten_once(model_chat, fake_model):
     # The draft is tidied first (the last full stop goes), then rewritten for "Certainly".
     assert asked_again[-2] == {"role": "assistant", "content": "Certainly! The longer cable arrives Thursday"}
     assert asked_again[-1]["content"].startswith("This sounds like a bot")
-    # Nothing of the first draft was streamed.
-    assert "Certainly" not in "".join(data.get("text", "") for name, data in events if name == "delta")
+    # The draft streamed as it was written; the rewrite comes in `done`, and the app swaps it in.
+    assert "".join(data["text"] for name, data in events if name == "delta") == "Certainly! The longer cable arrives Thursday."
+    assert events[-1][0] == "done"
 
 
 def test_no_model_server_is_an_error_event(settings):

@@ -339,7 +339,14 @@ class State:
         proposals: list[Proposal] = []
         draft = ""
         for _ in range(MOST_TOOL_ROUNDS):
-            answer = await self.brain.call(prompt, TOOLS)
+            # Streamed: the reply reaches the phone as it's written. The checked version
+            # replaces it in `done` if the voice check changes anything.
+            answer: dict = {}
+            async for kind, value in self.brain.turn(prompt, TOOLS):
+                if kind == "text":
+                    yield "delta", value
+                else:
+                    answer = value
             calls = answer.get("tool_calls") or []
             if not calls:
                 draft = tidy(answer.get("content") or "")
