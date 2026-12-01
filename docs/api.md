@@ -51,7 +51,10 @@ Images work everywhere: in chat, during a call, on Today cards, on the day page,
 | POST | `/uploads` | The image bytes, `Content-Type: image/jpeg`, `image/png` or `image/heic`, up to 15 MB | `ImageRef` |
 | GET | `/uploads/{id}` | `?size=thumb` (longest side 480 px) or `full` (default) | The image bytes, with its `Content-Type` |
 
-- The app shrinks photos to a longest side of 2048 px before upload.
+- The app sends JPEG, shrunk to a longest side of 2048 px. The server also accepts PNG and HEIC and stores what it gets.
+- `width` and `height` are always present: the full image's size in pixels. `alt` is left out until June describes the image.
+- `thumb` keeps the image's shape, with its longest side at 480 px. The app crops it to fill square spots.
+- In chat, your message's `images` show up in `GET /chat/messages`. The `done` event is June's reply and carries only June's own images, if any.
 - Images live on the home server under `data/`, never in the repo. They go to a cloud agent only when you pick one for that message or task.
 - Responses carry `ImageRef`s, never image bytes or URLs; the app fetches the bytes with `GET /uploads/{id}` and the same `Authorization` header.
 
