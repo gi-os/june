@@ -94,7 +94,8 @@ The tests check every response against the contract with their own description o
 With a config file loaded (a real home server), nothing sample is shown: no sample cards, proposals, tasks, meetings, money, nights, chat or wiki pages. [`life.py`](src/june_server/life.py) builds the screens from what June has:
 
 - **Today:** what's waiting for your OK, the next event within three hours, what's left on today's calendar, reminders due today or overdue (and a card for the undated ones), birthdays in the next week, and what June learned since yesterday.
-- **Days:** each day's events, finished reminders, photos taken, chats with June and facts it noted, with today's upcoming events under `next`.
+- **Days:** each day's events, finished reminders, photos taken (by place), places visited, chats with June and facts it noted, with today's upcoming events under `next`. The day's note is June's own line, written by the model in the background the first time the page is opened and kept in `data/days/`; until then, and if the line fails the voice check, a plain one.
+- **Places:** photos and visits come with a place name the phone looked up, and become one fact per place and day on that place's page ("Took 12 photos", "Visited").
 - **Map:** one board per kind of page in your wiki.
 
 Chat history (`data/chat.jsonl`) and card ratings (`data/ratings.jsonl`, the phase 2 check) are kept across restarts. Chat without a model configured says so instead of answering with sample replies.
