@@ -305,10 +305,10 @@ def system_prompt(
     return "\n\n".join(parts)
 
 
-def conversation(history: Iterable, text: str) -> list[dict]:
-    """The recent turns as chat messages, then the new one."""
+def conversation(history: Iterable, text: str, limit: int | None = HISTORY_TURNS) -> list[dict]:
+    """The recent turns as chat messages, then the new one. ``limit=None`` keeps them all."""
     turns = []
-    for message in list(history)[-HISTORY_TURNS:]:
+    for message in list(history)[-limit:] if limit else list(history):
         if message.text.strip():
             turns.append({"role": "user" if message.role == "you" else "assistant", "content": message.text})
     turns.append({"role": "user", "content": text})

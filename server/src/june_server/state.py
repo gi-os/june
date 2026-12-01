@@ -533,12 +533,16 @@ class State:
             self._fast = LocalModel(gpu.base_url, gpu.fast_model or gpu.main_model, effort="none")
         return self._fast
 
-    async def call_words(self, text: str):
-        """June's spoken answer, in pieces as the fast model writes them. Your turn is already in the chat
-        history (the call keeps it the moment it arrives), so it's left out of the history sent here."""
-        history = list(self.messages)
-        if history and history[-1].role == "you" and history[-1].text == text:
-            history = history[:-1]
+    async def call_words(self, text: str, history: list | None = None):
+        """June's spoken answer, in pieces as the fast model writes them.
+
+        ``history`` is the call's own: the chat as it was when the call began, plus the call's turns.
+        It only grows during a call, so each turn's prompt starts with the last one and the model
+        server can reuse what it already read. (A sliding window of the latest messages would change
+        the start of the prompt every turn.)"""
+        past = list(self.messages if history is None else history)
+        if past and past[-1].role == "you" and past[-1].text == text:
+            past = past[:-1]  # this turn goes last, once, with its notes
         pages = recall(self.memory, text)
         # The instructions stay the same from turn to turn, so the model server can reuse what it already read
         # (prompt caching); what changes each turn, the notes, goes with the question.
@@ -547,7 +551,7 @@ class State:
         asked = f"(Your notes that may bear on this:\n{notes})\n\n{text}" if notes else text
         messages = [
             {"role": "system", "content": system + "\n\n" + self.CALL_GUIDE},
-            *conversation(history[-10:], text)[:-1],
+            *conversation(past, text, limit=None if history is not None else 10)[:-1],
             {"role": "user", "content": asked},
         ]
         async for kind, value in self.fast_brain.turn(messages, max_tokens=400):

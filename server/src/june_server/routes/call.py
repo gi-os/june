@@ -28,6 +28,14 @@ from ..voice import chat_tidy
 router = APIRouter()
 
 SAMPLE_ANSWER = "it still needs ethernet. the longer cable lands thursday"
+CALL_HISTORY = 10  # chat messages a call starts with
+MOST_CALL_TURNS = 60  # a long call starts dropping its oldest turns after this many messages
+
+
+def trim(history: list) -> None:
+    """A very long call drops its older half in one go, rarely, instead of sliding every turn."""
+    if len(history) >= CALL_HISTORY + MOST_CALL_TURNS:
+        del history[: len(history) // 2]
 
 
 @router.websocket("/call")
@@ -42,6 +50,8 @@ async def call(socket: WebSocket) -> None:
     current: dict[str, asyncio.Task | None] = {"answer": None}
     turns = 0
     told_to_update = False
+    # The call's own history: the last few chat messages when it began, then each turn as it happens.
+    history = list(state.messages[-CALL_HISTORY:]) if state.real else []
 
     async def send(message: dict) -> None:
         with contextlib.suppress(RuntimeError, WebSocketDisconnect):
@@ -55,7 +65,7 @@ async def call(socket: WebSocket) -> None:
                 if state.brain is None:
                     await send({"type": "error", "code": "unavailable", "message": "June has no model set up yet."})
                     return
-                pieces = state.call_words(text)
+                pieces = state.call_words(text, history)
             else:
                 pieces = _sample_words(pause)
             async for piece in pieces:
@@ -67,11 +77,13 @@ async def call(socket: WebSocket) -> None:
             await send({"type": "said", "turn": turn, "text": said, "interrupted": False})
             if state.real:
                 state.keep_call_answer(said)
+                history.append(state.messages[-1])
         except asyncio.CancelledError:
             said = "".join(spoken).strip()
             await send({"type": "said", "turn": turn, "text": said, "interrupted": True})
             if state.real and said:
                 state.keep_call_answer(said + "…")
+                history.append(state.messages[-1])
             raise
         except ModelError:
             said = "".join(spoken).strip()
@@ -117,7 +129,10 @@ async def call(socket: WebSocket) -> None:
                 turns += 1
                 await stop()  # a new say stops the answer in flight
                 if state.real:
-                    state.add_your_message(text)  # kept at once, whatever happens to the answer
+                    # Kept at once, whatever happens to the answer; the model gets it as the question.
+                    state.add_your_message(text)
+                    history.append(state.messages[-1])
+                    trim(history)
                 current["answer"] = asyncio.create_task(answer(str(control.get("id") or f"t{turns}"), text))
             elif kind == "interrupt":
                 await stop()
