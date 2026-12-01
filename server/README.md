@@ -103,6 +103,8 @@ Skills ([`skills.py`](src/june_server/skills.py)) are folders with a `SKILL.md` 
 
 **Commands** ([`commands.py`](src/june_server/commands.py)), like OpenClaw's exec tool: `run_command` runs in `data/workspace/` on the home server. Read-only basics (`df`, `du`, `uptime`, `ps`, `ls`, `cat`, `ping -c`, inside the workspace for anything that reads files) run at once and without a shell. Anything else is an approval card in chat (a proposal of kind `other`, with the exact command) and runs only after you approve it; the card then shows `done` or `failed` with the last line of output. Each command has a 60 s limit, and only the end of a long output is kept.
 
+**Its own code**: `read_file`, `write_file` and `list_files` work inside the workspace, `run_command` takes a `folder` in it, and local git (`status`, `diff`, `log`, a new branch, `add`, `commit`) runs without asking, as June (`June <june>`). Cloning, pulling, pushing and opening a pull request always ask. The bundled skill [`change-my-code`](src/june_server/bundled_skills/change-my-code/SKILL.md) walks it through a change: a copy of the repository in the workspace, a branch, the change, the tests, the public-repo check, a pull request. The owner merges, and the home server picks it up within ten minutes. Pushing needs GitHub access on the home server (`gh auth login` with a token for this repository only).
+
 ### June's voice
 
 `SOUL.md` at the top of the repository says who June is and how June sounds. The server ([`voice.py`](src/june_server/voice.py)):

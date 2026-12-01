@@ -28,6 +28,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,47}$")
+# Skills that come with the server, like OpenClaw's bundled ones. Read-only; a skill
+# June writes with the same name wins.
+BUNDLED = Path(__file__).parent / "bundled_skills"
 MOST_DESCRIPTION = 300
 MOST_INSTRUCTIONS = 20_000
 ARCHIVE = ".archive"
@@ -69,8 +72,9 @@ def parse(text: str) -> Skill | None:
 
 
 class SkillStore:
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, bundled: Path | None = BUNDLED) -> None:
         self.root = root
+        self.bundled = bundled
         self._lock = threading.Lock()
         root.mkdir(parents=True, exist_ok=True)
         if not (root / ".git").is_dir():
@@ -111,18 +115,26 @@ class SkillStore:
     def _path(self, name: str) -> Path:
         return self.root / name / "SKILL.md"
 
-    def all(self) -> list[Skill]:
-        """Every skill in use, by name. Read from disk each time, so a change counts at once."""
-        found = []
-        for path in sorted(self.root.glob("*/SKILL.md")):
+    @staticmethod
+    def _read(folder: Path | None) -> dict[str, Skill]:
+        found = {}
+        for path in sorted(folder.glob("*/SKILL.md")) if folder and folder.is_dir() else []:
             skill = parse(path.read_text(encoding="utf-8"))
             if skill is not None and skill.name == path.parent.name:
-                found.append(skill)
+                found[skill.name] = skill
         return found
+
+    def all(self) -> list[Skill]:
+        """Every skill in use, by name: the bundled ones, then June's own (which win). Read
+        from disk each time, so a change counts at once."""
+        skills = {**self._read(self.bundled), **self._read(self.root)}
+        return [skills[name] for name in sorted(skills)]
 
     def get(self, name: str) -> Skill | None:
         path = self._path(name)
-        return parse(path.read_text(encoding="utf-8")) if path.is_file() else None
+        if path.is_file():
+            return parse(path.read_text(encoding="utf-8"))
+        return self._read(self.bundled).get(name)
 
     # --- writing ---
 

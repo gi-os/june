@@ -29,6 +29,9 @@ SAFE = {
 }  # fmt: skip
 # These read files: their paths must stay inside the workspace.
 READS_FILES = {"cat", "du", "head", "ls", "tail", "wc"}
+# Local git, all undoable and none of it leaves the machine. Pushing, cloning,
+# remotes and config always ask.
+SAFE_GIT = {"status", "diff", "log", "show", "branch", "add", "commit", "restore", "switch", "checkout"}
 _SHELL_MARKS = set(";|&<>`$\n\\(){}*?")
 
 
@@ -36,8 +39,16 @@ class Commands:
     def __init__(self, workspace: Path) -> None:
         self.workspace = workspace
 
+    def folder(self, name: str = "") -> Path | None:
+        """A folder inside the workspace, or None if the name would leave it."""
+        if not name or name in (".", "./"):
+            return self.workspace
+        if name.startswith(("/", "~")) or ".." in Path(name).parts:
+            return None
+        return self.workspace / name
+
     def is_safe(self, command: str) -> bool:
-        """True for a read-only basic that may run without asking."""
+        """True for a read-only basic, or local git, that may run without asking."""
         if not command.strip() or any(mark in command for mark in _SHELL_MARKS):
             return False
         try:
@@ -45,6 +56,13 @@ class Commands:
         except ValueError:
             return False
         program, args = words[0], words[1:]
+        if program == "git":
+            # One plain local subcommand, nothing that points git elsewhere.
+            # Global options (-C, -c) would come before the subcommand, so requiring the
+            # subcommand first rules them out; these two can still point it elsewhere.
+            if not args or args[0] not in SAFE_GIT or any(a.startswith(("--git-dir", "--work-tree")) for a in args):
+                return False
+            return not any(a.startswith(("/", "~")) or ".." in Path(a).parts for a in args[1:] if not a.startswith("-"))
         if program not in SAFE:
             return False
         if program == "ping":
@@ -60,14 +78,27 @@ class Commands:
                     return False
         return True
 
-    def run(self, command: str, *, shell: bool) -> tuple[int, str]:
-        """Run in the workspace. Returns the exit code and the output (the end of it, if long)."""
+    def run(self, command: str, *, shell: bool, folder: str = "") -> tuple[int, str]:
+        """Run in the workspace (or a folder in it). Returns the exit code and the output (the end of it, if long)."""
         self.workspace.mkdir(parents=True, exist_ok=True)
+        where = self.folder(folder)
+        if where is None or not where.is_dir():
+            return 2, f"no folder {folder} in the workspace"
         argv = ["/bin/sh", "-c", command] if shell else shlex.split(command)
-        env = {"PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", "HOME": os.environ.get("HOME", ""), "LANG": "en_US.UTF-8"}
+        env = {
+            "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+            "HOME": os.environ.get("HOME", ""),
+            "LANG": "en_US.UTF-8",
+            # June commits as itself, and never as anyone's address.
+            "GIT_AUTHOR_NAME": "June",
+            "GIT_AUTHOR_EMAIL": "june",
+            "GIT_COMMITTER_NAME": "June",
+            "GIT_COMMITTER_EMAIL": "june",
+            "GIT_TERMINAL_PROMPT": "0",
+        }
         try:
             done = subprocess.run(
-                argv, cwd=self.workspace, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=TIMEOUT_SECONDS
+                argv, cwd=where, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=TIMEOUT_SECONDS
             )
         except subprocess.TimeoutExpired:
             return 124, f"stopped after {TIMEOUT_SECONDS} s"
@@ -77,3 +108,47 @@ class Commands:
         if len(output) > MOST_OUTPUT:
             output = "…" + output[-MOST_OUTPUT:]
         return done.returncode, output
+
+
+MOST_FILE = 200_000
+
+
+def read_file(workspace: Path, name: str) -> str:
+    """A text file in the workspace, or a short reason it can't be read."""
+    path = Commands(workspace).folder(name)
+    if path is None:
+        return "That path leaves the workspace."
+    if not path.is_file():
+        return f"No file {name}."
+    data = path.read_bytes()
+    if len(data) > MOST_FILE:
+        return f"{name} is {len(data)} bytes, too big to read whole. Use head or tail."
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return f"{name} isn't text."
+
+
+def write_file(workspace: Path, name: str, content: str) -> str:
+    """Write a text file in the workspace. Returns what happened, for the model."""
+    path = Commands(workspace).folder(name)
+    if path is None or path == workspace:
+        return "That path leaves the workspace."
+    if len(content.encode()) > MOST_FILE:
+        return "Too big for one file."
+    if ".git" in path.relative_to(workspace).parts:
+        return "Leave .git alone; use git commands."
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8")
+    return f"Wrote {name} ({len(content)} characters)."
+
+
+def list_files(workspace: Path, name: str = "") -> str:
+    """The files and folders in a workspace folder, one per line (folders end in /)."""
+    path = Commands(workspace).folder(name)
+    if path is None:
+        return "That path leaves the workspace."
+    if not path.is_dir():
+        return f"No folder {name or '.'}."
+    entries = sorted(p.name + ("/" if p.is_dir() else "") for p in path.iterdir() if p.name != ".git")
+    return "\n".join(entries[:300]) or "(empty)"

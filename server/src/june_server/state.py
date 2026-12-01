@@ -58,7 +58,7 @@ from .brain import (
     system_prompt,
     tidy,
 )
-from .commands import Commands
+from .commands import Commands, list_files, read_file, write_file
 from .importer import Importer
 from .memory.pagefile import Source as PageSource
 from .skills import SkillError, SkillStore
@@ -361,17 +361,32 @@ class State:
                     None,
                 )
             if name == "run_command":
-                return await self._run_command(str(args.get("command", "")).strip(), str(args.get("why", "")).strip())
+                return await self._run_command(
+                    str(args.get("command", "")).strip(), str(args.get("why", "")).strip(), str(args.get("folder", "")).strip()
+                )
+            if name == "read_file":
+                path = str(args.get("path", "")).strip()
+                return read_file(self.commands.workspace, path), ToolLine(summary=f"read {path[:60]}"), None, None
+            if name == "write_file":
+                path = str(args.get("path", "")).strip()
+                said = write_file(self.commands.workspace, path, str(args.get("content", "")))
+                line = ToolLine(summary=f"wrote {path[:60]}") if said.startswith("Wrote") else None
+                return said, line, None, None
+            if name == "list_files":
+                path = str(args.get("path", "")).strip()
+                return list_files(self.commands.workspace, path), ToolLine(summary=f"looked in {path or 'the workspace'}"[:70]), None, None
         except SkillError as problem:
             return f"Not saved: {problem}", None, None, None
         return f"There's no tool called {name}.", None, None, None
 
-    async def _run_command(self, command: str, why: str) -> tuple[str, ToolLine | None, None, Proposal | None]:
-        """A read-only basic runs now; anything else waits for your approval on a card."""
+    async def _run_command(self, command: str, why: str, folder: str = "") -> tuple[str, ToolLine | None, None, Proposal | None]:
+        """A read-only basic (or local git) runs now; anything else waits for your approval on a card."""
         if not command:
             return "Say which command.", None, None, None
+        if self.commands.folder(folder) is None:
+            return "That folder leaves the workspace.", None, None, None
         if self.commands.is_safe(command):
-            code, output = await asyncio.to_thread(self.commands.run, command, shell=False)
+            code, output = await asyncio.to_thread(self.commands.run, command, shell=False, folder=folder)
             return f"exit {code}\n{output or '(no output)'}", ToolLine(summary=f"ran {command[:60]}"), None, None
         self._command_count += 1
         proposal = Proposal(
@@ -379,14 +394,15 @@ class State:
             kind="other",
             title="Run a command on the home server",
             summary=why[:200] or "June wants to run this",
-            details=[ProposalDetail(id="command", label="Command", value=command[:500], editable=False)],
+            details=[ProposalDetail(id="command", label="Command", value=command[:500], editable=False)]
+            + ([ProposalDetail(id="folder", label="In", value=folder, editable=False)] if folder else []),
             revision=1,
             can_undo=False,
             status="waiting",
         )
 
         async def run() -> tuple[bool, str]:
-            code, output = await asyncio.to_thread(self.commands.run, command, shell=True)
+            code, output = await asyncio.to_thread(self.commands.run, command, shell=True, folder=folder)
             last = (output.strip().splitlines() or [""])[-1][:200]
             return code == 0, (f"Done. {last}" if code == 0 else f"Exit {code}. {last}").strip()
 
