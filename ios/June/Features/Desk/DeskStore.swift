@@ -1,0 +1,137 @@
+import Foundation
+import Observation
+
+/// One line of a task's thread.
+enum ThreadItem: Identifiable {
+    case step(id: Int, text: String)
+    case message(Message)
+    case approval(id: String, title: String, command: String, explain: String)
+
+    var id: String {
+        switch self {
+        case .step(let id, _): "step-\(id)"
+        case .message(let m): "message-\(m.id)"
+        case .approval(let id, _, _, _): "approval-\(id)"
+        }
+    }
+}
+
+struct TaskChange: Identifiable, Hashable {
+    let id: Int
+    var label: String
+    var before: String
+    var after: String
+}
+
+/// What the events of one task add up to.
+struct TaskThread {
+    var items: [ThreadItem] = []
+    var changes: [TaskChange] = []
+    var status: DeskTask.Status = .working
+    /// Answers you gave in this app, by approval id.
+    var answers: [String: ApprovalRequest.Decision] = [:]
+    var failure: String?
+    var counter = 0
+}
+
+/// Desk: your tasks, the agents that can run them and the thread of the one you opened.
+@MainActor
+@Observable
+final class DeskStore {
+    private(set) var tasks: [DeskTask] = []
+    private(set) var agents: [Agent] = []
+    private(set) var isLoading = false
+    private(set) var threads: [String: TaskThread] = [:]
+    /// Approval ids with a decision in flight.
+    private(set) var deciding: Set<String> = []
+    var errorMessage: String?
+
+    @ObservationIgnored private unowned let app: AppStore
+    init(app: AppStore) { self.app = app }
+
+    func reset() { tasks = []; agents = []; threads = [:]; deciding = []; errorMessage = nil }
+
+    private func client() throws -> any JuneAPI {
+        guard let api = app.api else { throw JuneAPIError.notConfigured }
+        return api
+    }
+
+    private func fail(_ error: Error) {
+        if error.isCancellation { return }
+        errorMessage = error.localizedDescription
+    }
+
+    func task(_ id: String) -> DeskTask? { tasks.first { $0.id == id } }
+    func agent(_ id: String) -> Agent? { agents.first { $0.id == id } }
+    func thread(_ id: String) -> TaskThread { threads[id] ?? TaskThread() }
+
+    func load() async {
+        isLoading = true
+        defer { isLoading = false }
+        do {
+            let api = try client()
+            async let t = api.tasks()
+            async let a = api.agents()
+            tasks = try await t.sorted { $0.updatedAt > $1.updatedAt }
+            agents = try await a
+            errorMessage = nil
+        } catch { fail(error) }
+    }
+
+    @discardableResult
+    func create(title: String, agentId: String, prompt: String) async -> DeskTask? {
+        do {
+            let created = try await client().createTask(CreateTaskRequest(title: title, agentId: agentId, prompt: prompt, images: nil))
+            tasks.removeAll { $0.id == created.id }
+            tasks.insert(created, at: 0)
+            return created
+        } catch { fail(error); return nil }
+    }
+
+    private func setStatus(_ id: String, _ status: DeskTask.Status) {
+        if let i = tasks.firstIndex(where: { $0.id == id }) { tasks[i].status = status; tasks[i].updatedAt = .now }
+        threads[id, default: TaskThread()].status = status
+    }
+
+    /// Reads the task's stream from the start (the server replays it) until it ends or the view goes away.
+    func follow(_ id: String) async {
+        let known = threads[id]?.answers ?? [:]
+        threads[id] = TaskThread(answers: known)
+        do {
+            for try await event in try client().taskEvents(id: id) {
+                apply(event, to: id)
+            }
+        } catch {
+            if error.isCancellation { return }
+            threads[id, default: TaskThread()].failure = "Could not load this task."
+        }
+    }
+
+    private func apply(_ event: TaskEvent, to id: String) {
+        var t = threads[id] ?? TaskThread()
+        t.counter += 1
+        switch event {
+        case .step(let text): t.items.append(.step(id: t.counter, text: text))
+        case .message(let m): t.items.append(.message(m))
+        case .approval(let aid, let title, let command, let explain):
+            t.items.removeAll { if case .approval(let other, _, _, _) = $0 { return other == aid } else { return false } }
+            t.items.append(.approval(id: aid, title: title, command: command, explain: explain))
+        case .change(let label, let before, let after):
+            t.changes.append(TaskChange(id: t.counter, label: label, before: before, after: after))
+        case .status(let status): t.status = status
+        }
+        threads[id] = t
+        if case .status(let status) = event { setStatus(id, status) }
+    }
+
+    func decide(taskId: String, approvalId: String, _ decision: ApprovalRequest.Decision) async {
+        guard !deciding.contains(approvalId) else { return }
+        deciding.insert(approvalId)
+        defer { deciding.remove(approvalId) }
+        do {
+            try await client().decideApproval(taskId: taskId, approvalId: approvalId, decision: decision)
+            threads[taskId, default: TaskThread()].answers[approvalId] = decision
+            errorMessage = nil
+        } catch { fail(error) }
+    }
+}

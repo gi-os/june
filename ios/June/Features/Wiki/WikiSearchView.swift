@@ -53,7 +53,8 @@ struct WikiSearchView: View {
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
         .task(id: query) { await load() }
-        .sheet(item: $opened) { WikiPageView(pageID: $0.id) }
+        .sheet(item: $opened) { WikiPageView(pageID: $0.id).consentSheet() }
+        .consentSheet(enabled: opened == nil)
     }
 
     private func message(_ text: String) -> some View {
@@ -81,6 +82,6 @@ struct WikiSearchView: View {
         results = nil
         failed = false
         do { results = try await store.searchWiki(query) }
-        catch { if !(error is CancellationError) { failed = true } }
+        catch { if !error.isCancellation { failed = true } }
     }
 }

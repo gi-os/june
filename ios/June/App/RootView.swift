@@ -2,35 +2,84 @@ import SwiftUI
 
 struct RootView: View {
     @Environment(AppStore.self) private var store
+    @Environment(SetupStore.self) private var setupStore
+
+    /// Presents setup when the server wants it (or `-JuneSetup YES`) and the person hasn't closed it.
+    private var setupBinding: Binding<Bool> {
+        Binding(get: { (store.needsSetup || setupStore.forceShow) && !store.setupDismissed },
+                set: { if !$0 { store.setupDismissed = true } })
+    }
+
+    /// One sheet at a time. Setup and Settings come first; the detail routes only present on the phone
+    /// layout (the spread shows them on the right page), in the same order as `AppStore.detail`.
+    private enum RootSheet: Identifiable, Equatable {
+        case setup, settings
+        case proposal(String), draft(DraftRoute), money, wiki(WikiRoute)
+
+        var id: String {
+            switch self {
+            case .setup: "setup"
+            case .settings: "settings"
+            case .proposal(let id): "proposal:\(id)"
+            case .draft(let route): "draft:\(route.id)"
+            case .money: "money"
+            case .wiki(let route): "wiki:\(route.id)"
+            }
+        }
+    }
+
+    private func activeSheet(wide: Bool) -> RootSheet? {
+        if setupBinding.wrappedValue { return .setup }
+        if store.showSettings { return .settings }
+        if wide { return nil }
+        if let id = store.proposalRoute { return .proposal(id) }
+        if let draft = store.draftRoute { return .draft(draft) }
+        if store.moneyRoute { return .money }
+        if let page = store.wikiRoute { return .wiki(page) }
+        return nil
+    }
+
+    private func dismissSheet(wide: Bool) {
+        guard let current = activeSheet(wide: wide) else { return }
+        switch current {
+        case .setup: store.setupDismissed = true
+        case .settings: store.showSettings = false
+        case .proposal: store.proposalRoute = nil
+        case .draft: store.draftRoute = nil
+        case .money: store.moneyRoute = false
+        case .wiki: store.wikiRoute = nil
+        }
+    }
+
+    @ViewBuilder
+    private func sheetContent(_ sheet: RootSheet) -> some View {
+        switch sheet {
+        case .setup: SetupView()
+        case .settings: SettingsView()
+        case .proposal(let id): ProposalSheet(proposalID: id)
+        case .draft(let route): DraftSheet(draftID: route.id, fallbackText: route.text)
+        case .money: MoneyView()
+        case .wiki(let route): WikiPageView(pageID: route.id)
+        }
+    }
 
     var body: some View {
-        ZStack(alignment: .bottom) {
-            Group {
-                switch store.tab {
-                case .today: TodayView()
-                case .days: DaysView()
-                case .chat: ChatView()
-                case .map: MapView()
-                case .learned: LearnedView()
+        GeometryReader { geo in
+            let wide = SpreadLayout.isWide(width: geo.size.width)
+            let sheetsWide = geo.size.width >= SpreadLayout.mediumWidth
+            layout(wide: wide)
+                .onAppear { store.isWide = wide }
+                .onChange(of: wide) { _, now in store.isWide = now }
+                .sheet(item: Binding(get: { activeSheet(wide: wide) },
+                                     set: { if $0 == nil { dismissSheet(wide: wide) } })) { sheet in
+                    sheetContent(sheet).consentSheet(wide: sheetsWide).sized(sheetsWide)
                 }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .transition(.opacity)
-
-            TabBar(selection: Bindable(store).tab)
-                .padding(.bottom, 6)
+                // Only while no other sheet is up; every sheet above carries its own, so a cloud question
+                // is always reachable.
+                .consentSheet(wide: sheetsWide, enabled: activeSheet(wide: wide) == nil)
+                .environment(\.juneWide, wide)
         }
-        .animation(.easeInOut(duration: 0.18), value: store.tab)
         .background(Color.paper.ignoresSafeArea())
-        .sheet(isPresented: Bindable(store).showSettings) {
-            SettingsView()
-        }
-        .sheet(item: Bindable(store).wikiRoute) { route in
-            WikiPageView(pageID: route.id)
-        }
-        .sheet(item: Bindable(store).draftRoute) { route in
-            DraftSheet(text: route.text)
-        }
         .alert("Tasks open in Desk on iPad and Mac.", isPresented: Bindable(store).showDeskNotice) {
             Button("OK", role: .cancel) {}
         }
@@ -50,44 +99,45 @@ struct RootView: View {
         }
         .preferredColorScheme(.light)
     }
-}
 
-/// Floating pill: the active tab shows icon and label, the others icon only.
-struct TabBar: View {
-    @Binding var selection: JuneTab
-
-    var body: some View {
-        HStack(spacing: 2) {
+    private func layout(wide: Bool) -> some View {
+        let selection = Binding<JuneTab>(get: { wide ? store.tab : store.visibleTab },
+                                         set: { store.tab = $0 })
+        return TabView(selection: selection) {
             ForEach(JuneTab.allCases) { tab in
-                let active = tab == selection
-                Button {
-                    selection = tab
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: tab.symbol)
-                            .font(.system(size: 17, weight: .regular))
-                        if active {
-                            Text(tab.title)
-                                .font(.subheadline.weight(.semibold))
-                                .lineLimit(1)
-                        }
-                    }
-                    .foregroundStyle(active ? Color.ink : Color.ink2)
-                    .padding(.horizontal, active ? 16 : 0)
-                    .frame(minWidth: 48, minHeight: 44)
-                    .background(active ? Color.chip : .clear, in: Capsule())
-                    .contentShape(Capsule())
+                Tab(tab.title, systemImage: tab.symbol, value: tab) {
+                    TabPage(tab: tab, wide: wide)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(tab.title)
-                .accessibilityAddTraits(active ? [.isSelected] : [])
+                .hidden(tab == .desk && !wide)
             }
         }
-        .padding(4)
-        .background(Color.card, in: Capsule())
-        .overlay(Capsule().stroke(Color.line, lineWidth: 1))
-        .shadow(color: Color(hex: 0x0A0E16, opacity: 0.2), radius: 13, y: 10)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Sections")
+    }
+}
+
+extension View {
+    /// Presents the cloud question on top of whatever this view is part of.
+    func consentSheet(wide: Bool = false, enabled: Bool = true) -> some View {
+        modifier(ConsentPresenter(wide: wide, enabled: enabled))
+    }
+}
+
+private struct ConsentPresenter: ViewModifier {
+    @Environment(AppStore.self) private var store
+    let wide: Bool
+    let enabled: Bool
+
+    func body(content: Content) -> some View {
+        content.sheet(isPresented: Binding(get: { enabled && store.pendingConsent != nil },
+                                           set: { if !$0, store.pendingConsent != nil { store.answerConsent(allow: false, remember: false) } })) {
+            if let consent = store.pendingConsent { ConsentSheet(consent: consent).sized(wide) }
+        }
+    }
+}
+
+private extension View {
+    /// The page-size sheet from medium widths up; a plain phone sheet below that.
+    @ViewBuilder
+    func sized(_ wide: Bool) -> some View {
+        if wide { presentationSizing(.page) } else { self }
     }
 }

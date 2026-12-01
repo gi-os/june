@@ -4,6 +4,7 @@ import SwiftUI
 struct WikiPageView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.closeDetail) private var closeDetail
 
     /// Pages opened through links; the last one is showing.
     @State private var stack: [String]
@@ -54,7 +55,7 @@ struct WikiPageView: View {
                         }
                     }
                     ToolbarItem(placement: .topBarTrailing) {
-                        Button("Done") { dismiss() }
+                        Button("Done") { if let closeDetail { closeDetail() } else { dismiss() } }
                             .frame(minHeight: 44)
                     }
                 }
@@ -104,7 +105,7 @@ struct WikiPageView: View {
         do {
             state = .loaded(try await store.wikiPage(id: currentID))
         } catch {
-            if error is CancellationError { return }
+            if error.isCancellation { return }
             state = .failed
         }
     }
@@ -365,6 +366,8 @@ struct WikiPageView: View {
         case .message: "message"
         case .file: "doc"
         case .task: "checklist"
+        case .web: "globe"
+        case .meeting: "person.2"
         case .other: "link"
         }
     }

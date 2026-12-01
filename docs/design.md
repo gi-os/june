@@ -26,10 +26,10 @@ Watercolor, clay, clean. Each screen sits on a Monet painting; paper cards float
 
 ## Type
 
-| Role | Design font | iOS for now |
+| Role | Design font | iOS |
 |---|---|---|
 | June's voice, headings | Instrument Serif | New York (system serif) |
-| Interface | Inter | SF Pro (system) |
+| Interface, controls | SF Pro (system) | SF Pro (system) |
 | Handwriting | Caveat | Bradley Hand |
 
 ## Pebbles
@@ -46,6 +46,25 @@ Rounded blob (`border-radius: 56% 44% 52% 48% / 60% 55% 45% 40%`), radial gradie
 | Map | Japanese Footbridge | Boards with handwritten labels, item cards, ink links, featured card |
 | Learned | Water Lilies, Setting Sun | One pebble per night, June's note, changes with Undo or Roll back |
 | Call | Water Lilies, Setting Sun (dimmed) | Breathing pebble, captions, wiki card with an action, Mute, Audio, Captions, End |
-| Desk (iPad and Mac later) | Water Lilies | Tasks, agent picker, steps, approval, changes |
+| Desk (wide layouts only) | Water Lilies | Tasks, agent picker, steps, approval, changes |
 
-Bottom bar: Today, Days, Chat, Map, Learned. The active tab shows its label.
+## Navigation
+
+Use the system's own bars and let iOS place them. No custom tab pill, sidebar or index tabs.
+
+- **Tabs:** a `TabView` with Today, Days, Chat, Map and Learned. Desk joins only on wide layouts. Every tab has an SF Symbol and its name.
+- **Toolbar:** buttons that act on a screen go in `.toolbar`: Settings on Today, previous and next day on Days, attach, call, search and the model menu on Chat, show everything and search on Map, New task on Desk. The navigation bar background is hidden so the painting shows; titles stay in the content, in serif.
+- **Bottom bars:** the ask bar, Chat's composer and Map's search sit in `safeAreaBar(edge: .bottom)`, above the tab bar.
+- **Full screen:** a call covers everything, with no tab bar or toolbar.
+
+## Safe areas and iPhone Duo
+
+- Read every edge's own inset. Never hard-code 20, 44, 47, 59, 34, 49 or 83, and never assume left equals right.
+- Paintings, paper and gradients may run under every edge. Text and anything you can tap stays inside the safe area.
+- **Closed Duo (466 × 678, measured in the simulator):** the status bar is a vertical strip on the right edge, away from the hinge: camera, time, battery. The system stacks toolbar buttons and the tab bar in Liquid Glass capsules in that strip (Files does the same). Content keeps 99 pt clear of the right edge and 34 pt off the bottom. Hinge corners are 8 pt, the others 59 pt.
+- **Open Duo (951 × 669):** two pages. The left shows the current screen, the right shows the detail you opened (proposal, draft, wiki page, money, task). No crease or bar between them. Which side the status strip is on is read at run time (`toolbarVerticalEdge` in SwiftUI); it was not measured yet because the simulator could not unfold from this Mac.
+- Folding keeps your place: a detail on the right page becomes a sheet on the closed screen.
+
+## Voice
+
+June's words follow `SOUL.md` at the repo root, including "Never like a bot": no assistant filler, no brochure words, no stock sentence shapes, no em dashes. Interface copy is plain and short ("Preview", "Could not load the map").

@@ -2,6 +2,7 @@ import SwiftUI
 
 struct SettingsView: View {
     @Environment(AppStore.self) private var store
+    @Environment(PrivacyStore.self) private var privacy
     @Environment(\.dismiss) private var dismiss
     @State private var code = ""
 
@@ -9,6 +10,52 @@ struct SettingsView: View {
         @Bindable var store = store
         NavigationStack {
             Form {
+                Section {
+                    NavigationLink("Sources") { SourcesScreen() }
+                        .frame(minHeight: 44)
+                } footer: {
+                    Text("Choose what June reads, on your phone, home server and Mac.")
+                }
+
+                Section {
+                    Picker("Cloud agents", selection: Binding(
+                        get: { privacy.privacy?.cloud ?? .ask },
+                        set: { value in Task { await privacy.setCloud(value) } })) {
+                        Text("Never").tag(Privacy.Cloud.never)
+                        Text("Ask first").tag(Privacy.Cloud.ask)
+                        Text("Allowed").tag(Privacy.Cloud.allowed)
+                    }
+                    .pickerStyle(.segmented)
+                    .disabled(privacy.privacy == nil)
+                    ForEach(Privacy.categories, id: \.self) { category in
+                        Toggle("Never send \(category.capitalized)", isOn: Binding(
+                            get: { privacy.privacy?.neverSend.contains(category) ?? false },
+                            set: { on in Task { await privacy.setNeverSend(category, on) } }))
+                            .tint(.clay)
+                            .disabled(privacy.privacy == nil)
+                    }
+                    ForEach(privacy.privacy?.remembered ?? []) { consent in
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Always allow \(consent.agent == "claude" ? "Claude" : consent.agent.capitalized)")
+                                    .font(.body)
+                                if !consent.shares.isEmpty {
+                                    Text(consent.shares.joined(separator: ", "))
+                                        .font(.footnote).foregroundStyle(Color.ink2)
+                                }
+                            }
+                            Spacer(minLength: 8)
+                            Button("Remove", role: .destructive) { Task { await privacy.forget(consent) } }
+                                .buttonStyle(.borderless)
+                                .frame(minHeight: 44)
+                        }
+                    }
+                } header: {
+                    Text("Privacy")
+                } footer: {
+                    Text("June answers with models on your machines at home. Cloud agents see only what you allow here.")
+                }
+
                 Section {
                     Toggle("Use sample data", isOn: $store.useSampleData)
                         .tint(.clay)
@@ -63,6 +110,7 @@ struct SettingsView: View {
                 }
             }
         }
+        .task { await privacy.load() }
         // Runs for Done and for a swipe down alike.
         .onDisappear { store.applyServerAddress() }
         .presentationDetents([.medium, .large])
