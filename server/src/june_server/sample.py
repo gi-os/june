@@ -8,7 +8,10 @@ the data always looks fresh.
 from __future__ import annotations
 
 import datetime as dt
+import io
 import random
+
+from PIL import Image, ImageDraw, ImageOps
 
 from . import clock
 from .config import Settings
@@ -26,6 +29,7 @@ from .models import (
     DayPage,
     Fact,
     HistoryItem,
+    ImageRef,
     Machine,
     MemoryRef,
     Message,
@@ -49,6 +53,34 @@ def _days_ago(count: int) -> dt.date:
 
 def _src(kind: str, slug: str, title: str, when: dt.datetime) -> SourceRef:
     return SourceRef(kind=kind, id=f"src_{slug}", title=title, at=when)
+
+
+# --- Images -----------------------------------------------------------------
+
+# Invented pictures in the design's colors, painted the first time one is
+# asked for. No photo files are kept in the repository.
+# id: (width, height, top color, bottom color, pebble color, alt text)
+_PAINTINGS = {
+    "img_sample_lake": (1600, 1200, "#9DB4C8", "#F5EFE6", "#A9BCA0", "The lake at the cabin, early in the morning"),
+    "img_sample_mac_mini": (1600, 1200, "#E8DFD3", "#645A51", "#B8613F", "Back of the Mac mini"),
+    "img_sample_shelf": (1200, 1600, "#F5EFE6", "#C3B2D3", "#E2B56B", None),
+    "img_sample_bakery": (1600, 1067, "#E2B56B", "#FFFCF7", "#B8613F", "Bakery window"),
+}
+
+IMAGES = {
+    image_id: ImageRef(id=image_id, width=width, height=height, alt=alt)
+    for image_id, (width, height, _, _, _, alt) in _PAINTINGS.items()
+}
+
+
+def paint(image_id: str) -> bytes:
+    """A sample picture as JPEG bytes: a soft gradient with one clay pebble."""
+    width, height, top, bottom, pebble, _ = _PAINTINGS[image_id]
+    picture = ImageOps.colorize(Image.linear_gradient("L").resize((width, height)), top, bottom)
+    ImageDraw.Draw(picture).ellipse((width * 0.52, height * 0.5, width * 0.86, height * 0.84), fill=pebble)
+    out = io.BytesIO()
+    picture.save(out, "JPEG", quality=82)
+    return out.getvalue()
 
 
 # --- Status and agents ------------------------------------------------------
@@ -115,14 +147,18 @@ def cards() -> list[Card]:
     day = clock.today()
     return [
         Card(
-            id="card_gpu_ready",
+            id="card_server_space",
             kind="home_lab",
             tag="Home lab",
             pebble="sage",
-            title="The GPU box finished downloading the big model",
-            body="63 GB, done at 02:14. It answered a test question in four seconds.",
-            actions=[Action(id="act_open_map", label="Show me", kind="open", target="map")],
-            sources=[_src("file", "model_download_log", "Model download log", clock.at(day, "02:14"))],
+            title="The home server is 81% full",
+            body="I can clear about 6 GB of old container images. It needs your OK first.",
+            actions=[
+                # `run` points at a task; this one is waiting for an approval.
+                Action(id="act_run_cleanup", label="Review it", kind="run", target="task_0002"),
+                Action(id="act_open_home_server", label="Open the page", kind="open", target="pg_home_server"),
+            ],
+            sources=[_src("task", "disk_check", "Nightly disk check", clock.at(day, "03:12"))],
             created_at=clock.at(day, "06:30"),
         ),
         Card(
@@ -130,12 +166,15 @@ def cards() -> list[Card]:
             kind="promise",
             tag="Promise",
             pebble="clay",
-            title="You told Sam you'd send the cabin photos",
-            body="That was three days ago. I can draft the message.",
+            title="You told Sam you'd send the cabin photos three days ago",
+            # Until drafts have their own endpoint, the body of a card with a
+            # `draft` action is the draft.
+            body="Hi Sam, here are the photos from the lake, three days late. The early morning one is my favourite.",
             actions=[
-                Action(id="act_draft_photos", label="Draft it", kind="draft", target="drf_cabin_photos"),
+                Action(id="act_draft_photos", label="See the draft", kind="draft", target="drf_cabin_photos"),
                 Action(id="act_open_sam", label="Open Sam", kind="open", target="pg_sam"),
             ],
+            image=IMAGES["img_sample_lake"],
             sources=[
                 _src("message", "sam_photos", "Sam: any photos from the lake?", clock.at(_days_ago(3), "19:42"))
             ],
@@ -147,7 +186,8 @@ def cards() -> list[Card]:
             tag="Overnight",
             pebble="lilac",
             title="I merged two pages about the Mac mini while you slept",
-            actions=[Action(id="act_open_learned", label="See what changed", kind="open", target="learned")],
+            # Screens in the app are `link` actions with june:// addresses.
+            actions=[Action(id="act_see_learned", label="See what changed", kind="link", target="june://learned")],
             sources=[],
             created_at=clock.at(day, "04:05"),
         ),
@@ -214,14 +254,17 @@ def day_page(day: dt.date) -> DayPage:
     plans = rng.sample(_PLANS, rng.randint(1, 2))
     mood = rng.choice(_MOODS) if rng.random() < 0.8 else None
     note = rng.choice(_NOTES)
+    photos = rng.sample(list(IMAGES.values()), rng.randint(1, 2)) if rng.random() < 0.4 else None
 
     if day > moment.date():
         done, ahead = [], []
-        mood, note = None, "Nothing written yet."
+        mood, note, photos = None, "Nothing written yet.", None
     elif day == moment.date():
         clock_now = moment.strftime("%H:%M")
         done = [entry for entry in picked if entry[0] <= clock_now]
         ahead = [entry for entry in picked if entry[0] > clock_now]
+        # A plan whose time has passed is no longer "next".
+        plans = [plan for plan in plans if plan[0] is None or plan[0] > clock_now]
     else:
         done, ahead, plans = picked, [], []
 
@@ -248,6 +291,7 @@ def day_page(day: dt.date) -> DayPage:
         moon=clock.moon(day),
         entries=entries,
         next=upcoming,
+        photos=photos if entries else None,
         mood=Mood(label=mood[0], pebble=mood[1]) if mood and entries else None,
         note=note,
     )
@@ -304,16 +348,38 @@ def chat_history(settings: Settings) -> list[Message]:
             skills=[SkillChip(name="Follow up on promises", event="used")],
             model=model,
         ),
+        Message(
+            id="msg_0005",
+            role="you",
+            text="Which of these is the Ethernet port?",
+            created_at=clock.at(day, "00:24"),
+            images=[IMAGES["img_sample_mac_mini"]],
+            memory=[],
+            tools=[],
+            skills=[],
+            model="",
+        ),
+        Message(
+            id="msg_0006",
+            role="june",
+            text="The one on the far right, next to the power socket.",
+            created_at=clock.at(day, "00:24"),
+            memory=[_ref("pg_mac_mini", "Mac mini", 6)],
+            tools=[ToolLine(summary="Looked at your photo")],
+            skills=[],
+            model=model,
+        ),
     ]
 
 
 # Canned replies for POST /chat/messages, used in turn:
-# (text, memory refs, tool lines, skills)
+# (text, memory refs, tool lines, skills, June's own images)
 REPLIES = [
     (
         "I checked the wiki. The Mac mini still needs Ethernet, and the longer cable arrives Thursday.",
         [("pg_mac_mini", "Mac mini", 6)],
         ["Searched the wiki for “Mac mini”"],
+        [],
         [],
     ),
     (
@@ -322,12 +388,14 @@ REPLIES = [
         [("pg_cabin", "The cabin", 9), ("pg_sam", "Sam", 3)],
         ["Read 3 wiki pages"],
         [("Weekly summary", "new")],
+        ["img_sample_lake"],
     ),
     (
         "Done. I added that to today's page and I'll bring it up tomorrow morning.",
         [],
         ["Added an entry to today's page"],
         [("Day page", "used")],
+        [],
     ),
 ]
 
@@ -336,8 +404,10 @@ REPLIES = [
 
 
 def pages() -> list[Page]:
-    def fact(number, days, text, set_by="june", source=None):
-        return Fact(id=f"fact_{number:04d}", date=_days_ago(days), text=text, set_by=set_by, source=source)
+    def fact(number, days, text, set_by="june", source=None, image=None):
+        return Fact(
+            id=f"fact_{number:04d}", date=_days_ago(days), text=text, set_by=set_by, source=source, image=image
+        )
 
     def updated(days, time):
         return clock.at(_days_ago(days), time)
@@ -362,12 +432,14 @@ def pages() -> list[Page]:
             title="Mac mini",
             summary="The Mac that reads Messages, Notes and Mail for June. "
             "It sits on the shelf next to the home server.",
+            images=[IMAGES["img_sample_shelf"], IMAGES["img_sample_mac_mini"]],
             facts=[
                 fact(
                     1,
                     6,
                     "Needs Ethernet. Wi-Fi drops overnight.",
                     source=_src("note", "home_lab_notes", "Home lab notes", updated(6, "10:40")),
+                    image=IMAGES["img_sample_mac_mini"],
                 ),
                 fact(2, 2, "Sleep is turned off in Energy settings.", set_by="you"),
                 fact(
@@ -450,6 +522,7 @@ def pages() -> list[Page]:
             id="pg_cabin",
             title="The cabin",
             summary="A rented cabin by the lake, two hours north.",
+            images=[IMAGES["img_sample_lake"]],
             facts=[
                 fact(
                     12,
@@ -501,7 +574,13 @@ def boards() -> list[Board]:
                     page_id="pg_home_server", title="Home server", subtitle="Always on", status="ok", x=0.55, y=0.22
                 ),
                 BoardItem(
-                    page_id="pg_mac_mini", title="Mac mini", subtitle="Wi-Fi drops", status="warn", x=0.72, y=0.62
+                    page_id="pg_mac_mini",
+                    title="Mac mini",
+                    subtitle="Wi-Fi drops",
+                    status="warn",
+                    image=IMAGES["img_sample_mac_mini"],
+                    x=0.72,
+                    y=0.62,
                 ),
             ],
             links=[("pg_gpu_box", "pg_home_server"), ("pg_mac_mini", "pg_home_server")],
@@ -543,6 +622,8 @@ _CHANGES = [
     ("habit", "You read at night. I'll keep the evening quiet after nine.", "Undo"),
 ]
 
+_MERGE = _CHANGES[4]
+
 _NIGHT_NOTES = [
     "A light night. I mostly tidied.",
     "I learned one new thing about your evenings.",
@@ -560,6 +641,9 @@ def nights(count: int = 10) -> list[Night]:
         day = _days_ago(back)
         rng = random.Random(day.toordinal())
         picked = rng.sample(_CHANGES, rng.randint(1, 3))
+        if back == 1 and _MERGE not in picked:
+            # The morning card says "I merged two pages": it has to be here.
+            picked = [_MERGE, *picked[:2]]
         before = rng.randint(64, 74)
         result.append(
             Night(

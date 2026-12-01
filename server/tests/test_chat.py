@@ -21,7 +21,8 @@ def send(client, **body):
 
 def test_history_is_oldest_to_newest(client):
     body = ok(client.get("/v1/chat/messages"), [contract.MESSAGE])
-    assert len(body) >= 4
+    assert len(body) >= 6
+    assert {"images" in message for message in body} == {True, False}
     times = [message["created_at"] for message in body]
     assert times == sorted(times)
     assert {message["role"] for message in body} == {"you", "june"}

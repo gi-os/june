@@ -1,6 +1,7 @@
 """Call (phase 3, shape may change): a scripted voice turn over a WebSocket.
 
-Up: binary frames of 16 kHz mono PCM16, and ``{"type":"mute","on":true}``.
+Up: binary frames of 16 kHz mono PCM16, ``{"type":"mute","on":true}``, and
+``{"type":"image","id":"img_…"}`` for a photo taken during the call.
 Down: binary audio, plus ``state``, ``caption`` and ``card`` JSON messages.
 
 The skeleton does not listen to the audio. It counts it, and after every few
@@ -12,9 +13,11 @@ import json
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
-from .. import sample
+from ..errors import ApiError
+
+from .. import clock, sample
 from ..deps import bearer_token, token_is_known
-from ..models import dump
+from ..models import Card, ImageRef, dump
 
 router = APIRouter()
 
@@ -46,6 +49,32 @@ async def _turn(socket: WebSocket, pause: float) -> None:
     await say({"type": "state", "state": "listening"})
 
 
+async def _image_turn(socket: WebSocket, pause: float, image: ImageRef) -> None:
+    """June talks about a photo and shows it back on a card."""
+
+    async def say(message: dict) -> None:
+        await socket.send_text(json.dumps(message, ensure_ascii=False))
+        await asyncio.sleep(pause)
+
+    card = Card(
+        id=f"card_call_{image.id}",
+        kind="other",
+        tag="From this call",
+        pebble="mist",
+        title="The photo you just showed me",
+        actions=[],
+        image=image,
+        sources=[],
+        created_at=clock.now(),
+    )
+    await say({"type": "state", "state": "thinking"})
+    await say({"type": "state", "state": "speaking"})
+    await socket.send_bytes(SILENCE)
+    await say({"type": "caption", "who": "june", "text": "Got it. I can see the photo.", "final": True})
+    await say({"type": "card", "card": dump(card)})
+    await say({"type": "state", "state": "listening"})
+
+
 @router.websocket("/call")
 async def call(socket: WebSocket) -> None:
     if not token_is_known(socket, bearer_token(socket.headers.get("authorization"))):
@@ -72,6 +101,12 @@ async def call(socket: WebSocket) -> None:
                     continue
                 if isinstance(control, dict) and control.get("type") == "mute":
                     muted = bool(control.get("on"))
+                elif isinstance(control, dict) and control.get("type") == "image":
+                    try:
+                        image = socket.app.state.uploads.get(str(control.get("id")))
+                    except ApiError:
+                        continue  # an id the server does not know: nothing to say
+                    await _image_turn(socket, pause, image)
             if heard >= TURN_AFTER_BYTES:
                 heard = 0
                 await _turn(socket, pause)

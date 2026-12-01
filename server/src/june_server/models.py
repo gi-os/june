@@ -1,4 +1,4 @@
-"""The shapes in docs/api.md v0.1, as Pydantic models.
+"""The shapes in docs/api.md v0.2, as Pydantic models.
 
 Rules that hold for every response:
 
@@ -13,7 +13,7 @@ from __future__ import annotations
 import datetime as dt
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, PlainSerializer
+from pydantic import BaseModel, ConfigDict, Field, PlainSerializer, model_validator
 
 
 def iso(moment: dt.datetime) -> str:
@@ -66,6 +66,13 @@ class SourceRef(Model):
     id: str
     title: str
     at: IsoTime
+
+
+class ImageRef(Model):
+    id: str
+    width: int  # of the full image, in pixels
+    height: int
+    alt: str | None = None  # left out until June has described the image
 
 
 class MemoryRef(Model):
@@ -122,6 +129,7 @@ class Card(Model):
     title: str
     body: str | None = None
     actions: list[Action]
+    image: ImageRef | None = None
     sources: list[SourceRef]
     created_at: IsoTime
 
@@ -165,6 +173,7 @@ class DayPage(Model):
     moon: Moon
     entries: list[DayEntry]
     next: list[DayNext]
+    photos: list[ImageRef] | None = None
     mood: Mood | None = None
     note: str
 
@@ -192,6 +201,7 @@ class Message(Model):
     role: Role
     text: str
     created_at: IsoTime
+    images: list[ImageRef] | None = None
     memory: list[MemoryRef]
     tools: list[ToolLine]
     skills: list[SkillChip]
@@ -199,8 +209,15 @@ class Message(Model):
 
 
 class ChatBody(Body):
-    text: str = Field(min_length=1)
+    text: str = ""  # may be empty when there are images
     agent: ChatAgent | None = None
+    images: list[str] | None = None  # image ids from POST /uploads
+
+    @model_validator(mode="after")
+    def _has_something_to_send(self) -> ChatBody:
+        if not self.text.strip() and not self.images:
+            raise ValueError("Send some text or at least one image")
+        return self
 
 
 # --- Wiki -------------------------------------------------------------------
@@ -218,6 +235,7 @@ class Fact(Model):
     id: str
     date: dt.date
     text: str
+    image: ImageRef | None = None
     source: SourceRef | None = None
     set_by: SetBy
 
@@ -237,6 +255,7 @@ class Page(Model):
     id: str
     title: str
     summary: str
+    images: list[ImageRef] | None = None
     facts: list[Fact]
     history: list[HistoryItem]
     links: list[PageLink]
@@ -246,12 +265,15 @@ class Page(Model):
 class NewFact(Body):
     text: str = Field(min_length=1)
     date: dt.date | None = None
+    image_id: str | None = None
 
 
 class PagePatch(Body):
     summary: str | None = None
     add_facts: list[NewFact] | None = None
     remove_fact_ids: list[str] | None = None
+    add_image_ids: list[str] | None = None
+    remove_image_ids: list[str] | None = None
 
 
 # --- Map --------------------------------------------------------------------
@@ -264,6 +286,7 @@ class BoardItem(Model):
     title: str
     subtitle: str
     status: ItemStatus | None = None
+    image: ImageRef | None = None
     x: Unit
     y: Unit
 
@@ -340,6 +363,7 @@ class TaskBody(Body):
     title: str = Field(min_length=1)
     agent_id: str = Field(min_length=1)
     prompt: str = Field(min_length=1)
+    images: list[str] | None = None  # image ids from POST /uploads
 
 
 class DecisionBody(Body):

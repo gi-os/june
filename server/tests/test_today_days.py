@@ -18,11 +18,30 @@ def test_today(client):
     # The sample shows a card with a body and one without.
     assert any("body" in card for card in body["cards"])
     assert any("body" not in card for card in body["cards"])
-    # `open` goes to a tab or to a wiki page.
-    tabs = {"today", "days", "chat", "map", "learned"}
-    opens = [action["target"] for card in body["cards"] for action in card["actions"] if action["kind"] == "open"]
-    assert opens and all(target in tabs or target.startswith("pg_") for target in opens)
-    assert {target in tabs for target in opens} == {True, False}
+    assert {"image" in card for card in body["cards"]} == {True, False}
+
+
+def test_card_actions_show_every_kind_and_lead_somewhere(client):
+    cards = client.get("/v1/today").json()["cards"]
+    actions = {action["kind"]: action["target"] for card in cards for action in card["actions"]}
+    assert set(actions) == {"open", "draft", "run", "link"}
+    # `open` is a wiki page that exists, `run` a task that exists.
+    ok(client.get(f"/v1/wiki/pages/{actions['open']}"), contract.PAGE)
+    assert actions["run"] in {task["id"] for task in client.get("/v1/tasks").json()}
+    assert actions["link"] == "june://learned"
+    # Until drafts have an endpoint, the card's body is the draft.
+    assert all("body" in card for card in cards if any(a["kind"] == "draft" for a in card["actions"]))
+
+
+def test_the_overnight_card_points_at_a_change_that_is_there(client):
+    last_night = client.get("/v1/learned/nights").json()[-1]
+    assert "Merged two pages about the Mac mini." in [change["text"] for change in last_night["changes"]]
+
+
+def test_todays_plans_are_still_ahead(client):
+    page = client.get(f"/v1/days/{TODAY.isoformat()}").json()
+    now = dt.datetime.now().strftime("%H:%M")
+    assert all(plan["time"] > now for plan in page["next"] if "time" in plan)
 
 
 @pytest.mark.parametrize("rating", ["up", "down", None])
@@ -84,6 +103,7 @@ def test_day_pages_show_every_optional_field_both_ways(client):
     plans = [plan for page in pages for plan in page["next"]]
     assert {"source" in entry for entry in entries} == {True, False}
     assert {"mood" in page for page in pages} == {True, False}
+    assert {"photos" in page for page in pages} == {True, False}
     assert {"time" in plan for plan in plans} == {True, False}
     assert {page["moon"] for page in pages} == {"new", "waxing", "full", "waning"}
 

@@ -26,7 +26,7 @@ def messages(
 
 @router.post("/chat/messages", response_class=StreamingResponse, responses=SSE)
 async def send(body: ChatBody, state: State = Depends(get_state)) -> StreamingResponse:
-    state.add_your_message(body.text)
+    state.add_your_message(body.text, state.uploads.refs(body.images, "images"))
     reply = state.draft_reply(body.agent)
     pause = state.settings.sample_delay
 

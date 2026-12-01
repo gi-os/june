@@ -1,4 +1,4 @@
-"""docs/api.md v0.1, written out a second time for the tests.
+"""docs/api.md v0.2, written out a second time for the tests.
 
 This is on purpose not built from the server's models: the tests compare what
 the server sends with what the contract says, so a mistake in the models
@@ -12,7 +12,7 @@ import json
 import re
 from pathlib import Path
 
-VERSION = "0.1"
+VERSION = "0.2"
 
 API_DOC = Path(__file__).resolve().parents[2] / "docs" / "api.md"
 
@@ -83,8 +83,34 @@ def clock(value, path):
     assert isinstance(value, str) and _CLOCK.match(value), f"{path}: expected HH:MM, got {value!r}"
 
 
+ERROR_CODES = ("unauthorized", "invalid_code", "not_found", "method_not_allowed", "conflict", "invalid_request")
+
+
 def code(value, path):
-    assert isinstance(value, str) and _SNAKE.match(value), f"{path}: expected a snake_case code, got {value!r}"
+    assert value in ERROR_CODES, f"{path}: {value!r} is not one of the contract's error codes"
+
+
+def size(value, path):
+    integer(value, path)
+    assert value > 0, f"{path}: expected a size in pixels, got {value!r}"
+
+
+_SCREEN = re.compile(r"^june://(today|days|chat|map|learned|days/\d{4}-\d{2}-\d{2}|map/[^/]+)$")
+
+
+def action(value, path):
+    """An Action, with the target its kind calls for."""
+    check(value, _ACTION, path)
+    kind, target = value["kind"], value["target"]
+    where = f"{path}.target"
+    if kind == "open":
+        assert target.startswith("pg_"), f"{where}: `open` needs a wiki page id, got {target!r}"
+    elif kind == "link":
+        assert _SCREEN.match(target) or target.startswith("https://"), (
+            f"{where}: `link` needs a june:// screen or an https:// address, got {target!r}"
+        )
+    else:  # draft: a draft id; run: a task id
+        assert target, f"{where}: `{kind}` needs an id"
 
 
 # --- the checker ------------------------------------------------------------
@@ -124,13 +150,15 @@ SOURCE_REF = {
     "title": text,
     "at": iso_time,
 }
+IMAGE_REF = {"id": prefixed("img_"), "width": size, "height": size, "alt": Opt(text)}
 MEMORY_REF = {"page_id": prefixed("pg_"), "title": text, "date": date}
-ACTION = {
+_ACTION = {
     "id": prefixed("act_"),
     "label": text,
     "kind": OneOf("open", "draft", "run", "link"),
     "target": text,
 }
+ACTION = action
 
 ERROR = {"error": {"code": code, "message": text}}
 
@@ -153,6 +181,7 @@ CARD = {
     "title": text,
     "body": Opt(text),
     "actions": [ACTION],
+    "image": Opt(IMAGE_REF),
     "sources": [SOURCE_REF],
     "created_at": iso_time,
 }
@@ -166,6 +195,7 @@ DAY_PAGE = {
     "moon": OneOf("new", "waxing", "full", "waning"),
     "entries": [{"time": clock, "text": text, "source": Opt(SOURCE_REF), "ink": PEBBLE}],
     "next": [{"time": Opt(clock), "text": text}],
+    "photos": Opt([IMAGE_REF]),
     "mood": Opt({"label": text, "pebble": PEBBLE}),
     "note": text,
 }
@@ -178,6 +208,7 @@ MESSAGE = {
     "role": OneOf("you", "june"),
     "text": text,
     "created_at": iso_time,
+    "images": Opt([IMAGE_REF]),
     "memory": [MEMORY_REF],
     "tools": [{"summary": text}],
     "skills": [{"name": text, "event": OneOf("new", "used")}],
@@ -205,11 +236,13 @@ PAGE = {
     "id": prefixed("pg_"),
     "title": text,
     "summary": text,
+    "images": Opt([IMAGE_REF]),
     "facts": [
         {
             "id": ident,
             "date": date,
             "text": text,
+            "image": Opt(IMAGE_REF),
             "source": Opt(SOURCE_REF),
             "set_by": OneOf("june", "you"),
         }
@@ -232,6 +265,7 @@ BOARD = {
             "title": text,
             "subtitle": text,
             "status": Opt(OneOf("ok", "warn")),
+            "image": Opt(IMAGE_REF),
             "x": unit,
             "y": unit,
         }

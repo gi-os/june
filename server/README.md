@@ -2,7 +2,7 @@
 
 June's backend: the API the app talks to, and later the wiki memory, the data import and the nightly jobs.
 
-Right now it is a skeleton. Every endpoint in [docs/api.md](../docs/api.md) v0.1 answers with invented sample data, so the app can show every screen before the home machines are on.
+Right now it is a skeleton. Every endpoint in [docs/api.md](../docs/api.md) v0.2 answers with invented sample data, so the app can show every screen before the home machines are on.
 
 ## Run it
 
@@ -30,8 +30,8 @@ Options:
 | Flag | Environment | What |
 |---|---|---|
 | `--config PATH` | `JUNE_CONFIG` | Config file. Default: `config/june.local.toml`, looked for in this folder and its parents. Without one, built-in defaults. |
-| `--host`, `--port` | | Where to listen. Default: from config, else `127.0.0.1:8787`. Use `--host 0.0.0.0` to reach it from a phone. |
-| `--pair-code 123456` | `JUNE_PAIR_CODE` | A fixed pairing code, for development. Without it the code is random, works once, and a new one is printed after each pairing. |
+| `--host`, `--port` | | Where to listen. Default: from config, else `127.0.0.1:8787`. Use `--host 0.0.0.0` to reach it from a phone, on Tailscale or a home network you trust: it is plain http. |
+| `--pair-code 123456` | `JUNE_PAIR_CODE` | A fixed pairing code, for development only. Without it the code is random, works once, and a new one is printed after each pairing. |
 
 ## Test it
 
@@ -54,33 +54,39 @@ The tests check every response against the contract with their own description o
 | `src/june_server/sample.py` | The invented sample data |
 | `src/june_server/state.py`, `tasks.py` | What the skeleton keeps in memory |
 | `src/june_server/devices.py` | Pairing and device tokens |
+| `src/june_server/uploads.py` | Uploaded images and their thumbnails |
 | `docs/memory.md` | Design of the wiki memory (phase 1) |
 
 ## What the skeleton does
 
 - State lives in memory and starts from the sample data on every launch. Editing a wiki page, undoing a change, sending a chat message or answering an approval works until the server stops.
-- The only thing written to disk is `<data_dir>/devices.json`: one hash per paired device, so a phone stays paired across restarts. `data/` is gitignored.
-- Chat replies are three canned answers, streamed a few words at a time.
+- Two things are written to disk, both under `<data_dir>` (`data/` is gitignored):
+  - `devices.json`: one hash per paired device, so a phone stays paired across restarts.
+  - `uploads/`: each uploaded image as it arrived, a small note with its size and type, and its thumbnail once someone asks for it.
+- The sample pictures are painted in code the first time one is fetched. No photo files are in the repository.
+- Chat replies are three canned answers, streamed a few words at a time. One of them comes with a picture.
 - A new task runs a scripted agent: three steps, then an approval. Approve or deny and it finishes. The sample tasks cover all four statuses.
-- `/call` accepts audio and ignores it. After every three seconds of sound it plays one scripted turn.
+- `/call` accepts audio and ignores it. After every three seconds of sound it plays one scripted turn. Send it an image and June "looks" at it and shows it back on a card.
+- Today's three cards carry one action of each kind (`open`, `draft`, `run`, `link`), each pointing at something that exists.
 
-## Where the contract is silent
+## Pairing
 
-Choices made here, to settle in a later contract version:
+- The code is six digits, works once, and is replaced after each pairing.
+- After five wrong codes the server shows a new code and pauses pairing: a minute the first time, twice as long each time it happens again, up to an hour. A good pairing resets that.
+- With a fixed code there is no new code to show, so after five wrong codes pairing stays off until the server restarts.
+- `DELETE /v1/pair` forgets the token that calls it.
+- A damaged `devices.json` stops the server at startup with one line saying so.
+
+## Choices the contract leaves to the server
 
 | Topic | What the server does |
 |---|---|
-| Optional fields (`?`) | Left out when empty, never `null`. |
-| Times | ISO 8601, numeric offset, no fractional seconds: `2026-11-30T07:45:00-05:00`. |
-| Status codes | `200` for anything with a body, `204` where the contract says so. |
-| Error codes | `not_found` (404), `unauthorized` (401), `invalid_code` (401, wrong pairing code), `invalid_request` (422), `conflict` (409), `method_not_allowed` (405). |
-| `status.version` | The server's version (`0.1.0`), not the contract's. |
-| `Message.model` on your own messages | An empty string. |
-| `weekday` | The English name: `Monday`. |
-| `history[].replaced_by` | The id of the fact that replaced the old text. |
-| `Action.target` | `open`: a tab name (`today`, `days`, `chat`, `map`, `learned`) or a page id (`pg_…`). `draft`: a draft id. |
-| `today.summary` | A short phrase without a capital or a full stop; the app shows it after the date. |
+| While pairing is paused or off | `401` with `invalid_code`, and a message that says why. |
+| A bad upload (wrong type, not an image, empty, over 15 MB, too many pixels) | `422` with `invalid_request`. |
+| What an uploaded image is | Decided from the bytes, not from the `Content-Type` header. |
+| `width` and `height` | As the image is shown: a photo stored sideways with a "turn me" note is measured upright. |
+| Thumbnails | JPEG, or PNG when the original is PNG. Never bigger than the original. |
+| An image id that does not exist, in a request body | `422` with `invalid_request`. In the call, an unknown image is ignored. |
 | Stream payloads | ASCII only: other characters are `\uXXXX` escapes, so no line separator can split an event. |
-| Boards inside boards | Not in the sample data: the contract does not say how one appears in `items`. |
-| `/map` | Each board comes with its items, same as `/map/boards/{id}`. |
-| `/call` auth | The same `Authorization` header, sent with the WebSocket handshake. |
+| `today.summary` | A short phrase without a capital or a full stop; the app shows it after the date. |
+| A status outside the contract's list | The error code is `error`. Nothing sends one today. |

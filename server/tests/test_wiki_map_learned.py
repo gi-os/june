@@ -40,6 +40,8 @@ def test_pages_show_every_optional_field_both_ways(client):
     facts = [fact for page in pages for fact in page["facts"]]
     history = [item for page in pages for item in page["history"]]
     assert {"source" in fact for fact in facts} == {True, False}
+    assert {"image" in fact for fact in facts} == {True, False}
+    assert {"images" in page for page in pages} == {True, False}
     assert {fact["set_by"] for fact in facts} == {"june", "you"}
     assert {"replaced_by" in item for item in history} == {True, False}
 
@@ -102,6 +104,7 @@ def test_map(client):
     assert len(body["boards"]) >= 3
     items = [item for board in body["boards"] for item in board["items"]]
     assert {"status" in item for item in items} == {True, False}
+    assert {"image" in item for item in items} == {True, False}
     assert any(board["links"] for board in body["boards"])
     assert any(board["notes"] for board in body["boards"])
 

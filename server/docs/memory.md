@@ -50,6 +50,7 @@ data/
   wiki/            its own git repo, no remote
     people/  devices/  projects/  places/
   archive/         raw imported items, one JSON file each
+  uploads/         images sent from the app, and their thumbnails
   index.sqlite
   state.sqlite
   evals/           the memory test set and its runs
@@ -105,8 +106,9 @@ It is ordinary markdown. It reads well in any editor, and the `^fact_…` anchor
 | Source | A markdown link whose address is `src:<id>`. The id points at an item in `data/archive/`; the link text is the item's kind and title. |
 | History | Facts that are no longer current, each with the date it stopped being true and, when something replaced it, `→ ^fact_id`. Merges are noted here too. |
 | Links | `[[Title]]` anywhere on the page links to another page. The `## Links` section lists related pages the text does not mention. |
+| Images | Contract v0.2 lets a page and a fact carry images. A page lists its image ids in the header (`images: [img_…]`); a fact names one as `![alt](img:img_…)` before its source. The bytes stay in `data/uploads/`, outside the wiki repository, so git holds only ids. |
 
-This maps one to one onto `Page` in the API contract: `summary`, `facts[]` (`id`, `date`, `text`, `source`, `set_by`), `history[]` (`date`, `text`, `replaced_by`) and `links[]`. A fact line with `(you)` is `set_by: "you"`. The parser and writer must round-trip: reading a page and writing it back changes no bytes. A test enforces that.
+This maps one to one onto `Page` in the API contract: `summary`, `images[]`, `facts[]` (`id`, `date`, `text`, `image`, `source`, `set_by`), `history[]` (`date`, `text`, `replaced_by`) and `links[]`. A fact line with `(you)` is `set_by: "you"`. The parser and writer must round-trip: reading a page and writing it back changes no bytes. A test enforces that.
 
 ### Rules June follows
 
@@ -335,7 +337,7 @@ These give the three numbers the plan asks for: **right answers** (all kinds), *
 | `GET /today` | Conflict cards come from open conflicts. |
 | `GET /learned/nights`, undo | Commits grouped by `June-Change`; undo is a revert. |
 
-Nothing here needs a contract change. Two things would be nicer with one, later: a `kind` on `Page`, and a way to answer a conflict from the card itself.
+Nothing here needs a contract change. Two things would be nicer with one, later: a `kind` on `Page`, and a way to answer a conflict from the card itself. Until then a conflict card uses an `open` action, which contract v0.2 defines as a wiki page id.
 
 ## Trade-offs
 

@@ -10,16 +10,14 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-# Codes this server uses. Only `not_found` is named in contract v0.1; the rest
-# follow the same style and are listed in server/README.md.
+# The contract's codes. `invalid_code` (401, a wrong pairing code) is raised
+# where it happens; anything outside this list is reported as `error`.
 STATUS_CODES = {
-    400: "bad_request",
     401: "unauthorized",
     404: "not_found",
     405: "method_not_allowed",
     409: "conflict",
     422: "invalid_request",
-    429: "too_many_attempts",
 }
 
 

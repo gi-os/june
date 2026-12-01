@@ -13,6 +13,9 @@ import uvicorn
 from . import CONTRACT_VERSION, __version__
 from .app import create_app
 from .config import load_settings
+from .devices import DevicesFileError
+
+LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 
 PAIR_CODE_ENV = "JUNE_PAIR_CODE"
 
@@ -54,12 +57,22 @@ def main(argv: list[str] | None = None) -> None:
     settings = dataclasses.replace(load_settings(args.config), pair_code=args.pair_code)
     host = args.host or settings.server.host
     port = args.port or settings.server.port
-    app = create_app(settings)
+    try:
+        app = create_app(settings)
+    except DevicesFileError as problem:
+        raise SystemExit(f"june-server: {problem}") from None
 
     print(f"June server {__version__} (API contract v{CONTRACT_VERSION}, sample data)")
     print(f"Config: {settings.source or 'none found, using built-in defaults'}")
     print(f"API: http://{host}:{port}/v1    Docs: http://{host}:{port}/docs")
-    print(f"Pairing code: {app.state.devices.code}", flush=True)
+    print(f"Pairing code: {app.state.devices.code}")
+    if host not in LOOPBACK:
+        print("Note: other machines can reach this server, over plain http. Device tokens are")
+        print("      only safe on Tailscale or a home network you trust.")
+        if app.state.devices.fixed:
+            print("Warning: a fixed pairing code is for development. Anyone who can reach this")
+            print("         server gets five guesses at it before pairing turns off.")
+    print(flush=True, end="")
 
     def close_streams() -> None:
         app.state.june.tasks.closing = True

@@ -1,11 +1,13 @@
 [project]
 name = "june-server"
-version = "0.1.0"
+version = "0.2.0"
 description = "June's backend: API, wiki memory, data import, nightly jobs"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.115",
+    "pillow>=11",
+    "pillow-heif>=0.20",
     "uvicorn>=0.32",
     "websockets>=13",
 ]

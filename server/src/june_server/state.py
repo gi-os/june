@@ -8,6 +8,7 @@ piece in phase 1.
 from __future__ import annotations
 
 import datetime as dt
+from functools import partial
 
 from . import clock, sample
 from .config import Settings
@@ -16,6 +17,7 @@ from .models import (
     Board,
     Fact,
     HistoryItem,
+    ImageRef,
     MemoryRef,
     Message,
     Night,
@@ -26,11 +28,15 @@ from .models import (
     ToolLine,
 )
 from .tasks import TaskStore
+from .uploads import Uploads
 
 
 class State:
-    def __init__(self, settings: Settings) -> None:
+    def __init__(self, settings: Settings, uploads: Uploads) -> None:
         self.settings = settings
+        self.uploads = uploads
+        for ref in sample.IMAGES.values():
+            uploads.add_sample(ref, partial(sample.paint, ref.id))
         self.messages: list[Message] = sample.chat_history(settings)
         self.pages: dict[str, Page] = {page.id: page for page in sample.pages()}
         self.boards: dict[str, Board] = {board.id: board for board in sample.boards()}
@@ -75,12 +81,13 @@ class State:
         self._message_count += 1
         return f"msg_{self._message_count:04d}"
 
-    def add_your_message(self, text: str) -> Message:
+    def add_your_message(self, text: str, images: list[ImageRef] | None = None) -> Message:
         message = Message(
             id=self._next_message_id(),
             role="you",
             text=text,
             created_at=clock.now(),
+            images=images,
             memory=[],
             tools=[],
             skills=[],
@@ -91,7 +98,7 @@ class State:
 
     def draft_reply(self, agent: str | None) -> Message:
         """June's next canned reply. Not in the history until ``keep``."""
-        text, memory, tools, skills = sample.REPLIES[self._reply_count % len(sample.REPLIES)]
+        text, memory, tools, skills, images = sample.REPLIES[self._reply_count % len(sample.REPLIES)]
         self._reply_count += 1
         cloud = agent == "claude"
         return Message(
@@ -99,6 +106,7 @@ class State:
             role="june",
             text=text,
             created_at=clock.now(),
+            images=[sample.IMAGES[image_id] for image_id in images] or None,
             memory=[
                 MemoryRef(page_id=page_id, title=title, date=clock.today() - dt.timedelta(days=days))
                 for page_id, title, days in memory
@@ -154,22 +162,37 @@ class State:
             if gone not in by_id:
                 raise not_found("Fact")
             removed.append(by_id[gone])
+        pictures = {image.id: image for image in page.images or []}
+        for gone in patch.remove_image_ids or []:
+            if gone not in pictures:
+                raise not_found("Image")
+        added_pictures = self.uploads.refs(patch.add_image_ids, "add_image_ids") or []
+        fact_pictures = [
+            self.uploads.refs([new.image_id], "add_facts.image_id")[0] if new.image_id else None
+            for new in patch.add_facts or []
+        ]
         if patch.summary is not None and patch.summary != page.summary:
             page.history.append(HistoryItem(date=today, text=f"Summary was: {page.summary}"))
             page.summary = patch.summary
         for fact in removed:
             page.facts.remove(fact)
             page.history.append(HistoryItem(date=today, text=fact.text))
-        for new in patch.add_facts or []:
+        for new, picture in zip(patch.add_facts or [], fact_pictures):
             self._fact_count += 1
             page.facts.append(
                 Fact(
                     id=f"fact_{self._fact_count:04d}",
                     date=new.date or today,
                     text=new.text,
+                    image=picture,
                     set_by="you",
                 )
             )
+        for gone in patch.remove_image_ids or []:
+            pictures.pop(gone, None)
+        for picture in added_pictures:
+            pictures[picture.id] = picture
+        page.images = list(pictures.values()) or None
         page.updated_at = clock.now()
         return page
 

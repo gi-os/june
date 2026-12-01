@@ -10,6 +10,7 @@ from . import CONTRACT_VERSION, __version__, errors, routes
 from .config import Settings, load_settings
 from .devices import Devices
 from .state import State
+from .uploads import Uploads
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -29,7 +30,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.state.settings = settings
     app.state.devices = Devices(settings.server.data_dir, settings.pair_code)
-    app.state.june = State(settings)
+    app.state.uploads = Uploads(settings.server.data_dir)
+    app.state.june = State(settings, app.state.uploads)
 
     errors.install(app)
     app.include_router(routes.open_router)
