@@ -1,6 +1,6 @@
 # June API contract
 
-**Version 0.3** · the only shared surface between `ios/` and `server/`. Change it only in its own pull request labeled `contract`, and bump the version. Changes are listed at the end.
+**Version 0.3.1** · the only shared surface between `ios/` and `server/`. Change it only in its own pull request labeled `contract`, and bump the version. Changes are listed at the end.
 
 ## Basics
 
@@ -158,8 +158,11 @@ Board { "id", "title", "pebble": Pebble, "count",
 ```jsonc
 Night { "date", "pebble": Pebble, "note", "signals": { "edits": 12, "ratings": 5, "chats": 40, "approvals": 3 }?,
         "changes": [ { "id", "kind": "habit|style|skill|model|wiki", "text", "undo_label": "Undo|Remove|Roll back" } ],
-        "score": { "before": 71, "after": 76, "questions": 42 }? }
+        "score": { "before": 71, "after": 76, "questions": 42 }?,
+        "voice": { "checked": 120, "flagged": 3, "rewritten": 3, "test_flagged"?: 1, "test_questions"?: 20 }? }
 ```
+
+`voice` is how often June sounded like a bot that day, measured by the phrase check in `SOUL.md` ("Never like a bot"). `checked` counts the replies, cards and drafts it checked; `flagged` how many failed; `rewritten` how many were rewritten before sending. `test_flagged` of `test_questions` is the same check on the night's test set; both are left out until the server has a test set. A training run that raises `test_flagged` doesn't ship. Left out on servers without the check.
 
 ## Desk (agents and tasks)
 
@@ -370,6 +373,10 @@ Transaction { "id", "name", "amount": Money, "date", "account_id", "category"? }
 - Down: binary audio frames; JSON `{"type":"state","state":"listening|thinking|speaking"}`, `{"type":"caption","who":"you|june","text","final":false}`, `{"type":"card","card":Card}`.
 
 ## Changes
+
+### 0.3.1
+
+- **New, optional:** `Night.voice`, how often June sounded like a bot that day and on the test set. Nothing changes for apps that ignore it.
 
 ### 0.3
 
