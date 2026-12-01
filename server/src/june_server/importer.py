@@ -1,0 +1,189 @@
+"""The first import: items from the phone become your own wiki.
+
+The phone sends items with ``POST /ingest`` (contract 0.3). They are kept in
+``<data_dir>/import/<source>.json`` and turned into pages in your wiki, in
+``<data_dir>/mine/``, apart from the sample pages:
+
+- a contact becomes a person page, with a birthday or company in its summary;
+- a calendar event becomes a dated fact on the page of each person in it and
+  of the place it's at, or on the "Calendar" page when it has neither;
+- a reminder becomes a fact on the "Reminders" page.
+
+Every fact has its source, and each item remembers the facts it made, so
+sending an item again replaces them and deleting it on the phone removes
+them. Facts and summaries you wrote yourself are never touched.
+
+Photos and visits arrive as coordinates without a place name, so they wait
+until places have names. Workouts wait for their own pages.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import json
+import logging
+import re
+import threading
+from pathlib import Path
+
+from .memory.pagefile import Source
+from .memory.store import NoSuchFact, NoSuchPage, OwnersWord, WikiError
+from .memory.wiki import WikiMemory
+from .models import IngestItem, iso
+
+log = logging.getLogger("june.import")
+
+CALENDAR_PAGE = "Calendar"
+REMINDERS_PAGE = "Reminders"
+# Calendar invitees can be addresses or rooms; only names become people.
+_LOOKS_LIKE_A_NAME = re.compile(r"^[^\W\d_][\w .'-]{0,60}$")
+
+
+def _source_id(source: str, item_id: str) -> str:
+    return "src_" + hashlib.sha256(f"{source}:{item_id}".encode()).hexdigest()[:16]
+
+
+def _day(item: IngestItem) -> dt.date | None:
+    return item.at.date() if item.at else None
+
+
+class Importer:
+    def __init__(self, data_dir: Path, wiki: WikiMemory) -> None:
+        self.folder = data_dir / "import"
+        self.wiki = wiki
+        self._lock = threading.Lock()
+        self._made_path = data_dir / "mine" / "made.json"
+        # item key -> [[page_id, fact_id], ...]: the facts each item made
+        self._made: dict[str, list[list[str]]] = self._load(self._made_path, {})
+
+    # --- files ---
+
+    @staticmethod
+    def _load(path: Path, empty):
+        try:
+            return json.loads(path.read_text())
+        except (OSError, ValueError):
+            return empty
+
+    @staticmethod
+    def _save(path: Path, value) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        scratch = path.with_suffix(".tmp")
+        scratch.write_text(json.dumps(value, indent=1, default=str))
+        scratch.replace(path)
+
+    def items(self, source: str) -> dict[str, dict]:
+        return self._load(self.folder / f"{source}.json", {})
+
+    # --- taking items in ---
+
+    def take(self, source: str, items: list[IngestItem]) -> int:
+        """Keep a batch of items and bring them into the wiki. Returns how many pages changed."""
+        if not items:
+            return 0
+        with self._lock:
+            kept = self.items(source)
+            for item in items:
+                if item.deleted:
+                    kept.pop(item.id, None)
+                else:
+                    kept[item.id] = item.model_dump(mode="json", exclude_none=True)
+            self._save(self.folder / f"{source}.json", kept)
+
+            store = self.wiki.store
+            before = store.head()
+            with store.batch(f"Import {len(items)} {source} item{'s' if len(items) != 1 else ''} from the phone", sources=[source]):
+                for item in items:
+                    self._forget(source, item.id)
+                    if not item.deleted:
+                        self._bring_in(source, item)
+            self._save(self._made_path, self._made)
+            if store.head() != before:
+                self.wiki.index.rebuild(store.pages(), store.head())
+            return len(store.changed_since(before)) if store.head() != before else 0
+
+    def _forget(self, source: str, item_id: str) -> None:
+        """Remove the facts an item made before, so sending it again doesn't double them."""
+        for page_id, fact_id in self._made.pop(f"{source}:{item_id}", []):
+            try:
+                self.wiki.store.remove_fact(page_id, fact_id)
+            except (NoSuchPage, NoSuchFact, OwnersWord):
+                continue  # gone already, or you made it yours
+
+    def _page(self, kind: str, title: str, summary: str = ""):
+        store = self.wiki.store
+        page = store.find(title)
+        if page is None:
+            page = store.create(kind, title, summary=summary)
+        return page
+
+    def _fact(self, key: str, page_id: str, text: str, day: dt.date | None, source: Source, at) -> None:
+        if at:
+            self.wiki.index.remember_source(source.id, source.kind, source.title, iso(at))
+        fact = self.wiki.store.add_fact(page_id, text, date=day, source=source)
+        self._made.setdefault(key, []).append([page_id, fact.id])
+
+    def _bring_in(self, source: str, item: IngestItem) -> None:
+        key = f"{source}:{item.id}"
+        title = (item.title or "").strip()
+        if item.kind == "contact":
+            if title:
+                self._contact(title, item)
+        elif item.kind == "event":
+            self._event(key, title, item)
+        elif item.kind == "reminder":
+            self._reminder(key, title, item)
+        # photos, visits and workouts: see the module's notes
+
+    def _contact(self, name: str, item: IngestItem) -> None:
+        data = item.data or {}
+        bits = []
+        if birthday := data.get("birthday"):
+            bits.append(f"Birthday {birthday}.")
+        if company := data.get("organization") or data.get("company"):
+            bits.append(f"Works at {company}.")
+        summary = " ".join(bits) or "In your contacts."
+        page = self._page("person", name, summary)
+        # June keeps the summary it wrote up to date; one you wrote stays as it is.
+        if page.summary != summary and page.summary_by != "you":
+            self.wiki.store.set_summary(page.id, summary)
+
+    def _event(self, key: str, title: str, item: IngestItem) -> None:
+        if not title:
+            return
+        source = Source(kind="calendar", id=_source_id("calendar", item.id), title=title)
+        day = _day(item)
+        people = [p.strip() for p in item.people or [] if _LOOKS_LIKE_A_NAME.match(p.strip())]
+        where = (item.place or "").strip()
+        homes = []
+        for name in people:
+            homes.append(self._page("person", name).id)
+        if where:
+            homes.append(self._page("place", where.split("\n")[0][:80]).id)
+        if not homes:
+            homes.append(self._page("project", CALENDAR_PAGE, "Events from your calendar.").id)
+        with_whom = f" with {', '.join(people)}" if people else ""
+        at_where = f" at {where.splitlines()[0]}" if where else ""
+        for page_id in dict.fromkeys(homes):
+            self._fact(key, page_id, f"{title}{with_whom}{at_where}", day, source, item.at)
+
+    def _reminder(self, key: str, title: str, item: IngestItem) -> None:
+        if not title:
+            return
+        done = bool((item.data or {}).get("done"))
+        source = Source(kind="task", id=_source_id("reminders", item.id), title=title)
+        page = self._page("project", REMINDERS_PAGE, "Your reminders, done or not.")
+        text = f"{title} (done)" if done else title
+        self._fact(key, page.id, text, _day(item), source, item.at)
+
+
+def safe_take(importer: Importer | None, source: str, items: list[IngestItem]) -> None:
+    """Bring items in, logging rather than failing the request if the wiki refuses."""
+    if importer is None:
+        return
+    try:
+        changed = importer.take(source, items)
+        log.info("Imported %d %s items: %d pages changed", len(items), source, changed)
+    except WikiError as problem:
+        log.warning("Import of %s items stopped: %s", source, problem)

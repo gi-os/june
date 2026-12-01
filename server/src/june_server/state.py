@@ -39,6 +39,7 @@ from .tasks import TaskStore
 from .today import TodayCards
 from .voice import Voice, find_soul
 from .brain import LocalModel, conversation, recall, system_prompt
+from .importer import Importer
 from .uploads import Uploads
 
 _ASKS_FOR_ORDER = re.compile(r"\b(order|buy)\b", re.IGNORECASE)
@@ -53,6 +54,8 @@ class State:
             uploads.add_sample(ref, partial(sample.paint, ref.id))
         self.messages: list[Message] = sample.chat_history(settings)
         self._wiki: WikiMemory | None = None
+        self._mine: WikiMemory | None = None
+        self._importer: Importer | None = None
         self._wiki_lock = threading.Lock()
         self.boards: dict[str, Board] = {board.id: board for board in sample.boards()}
         self.nights: list[Night] = sample.nights()
@@ -207,9 +210,9 @@ class State:
         history = self.messages
         if history and history[-1].role == "you" and history[-1].text == text:
             history = history[:-1]  # the message being answered goes last, once
-        pages = recall(self.wiki, text) if text.strip() else []
+        pages = recall(self.memory, text) if text.strip() else []
         prompt = [
-            {"role": "system", "content": system_prompt(self.voice.system_prompt(), clock.today(), pages, self.settings.you.name)},
+            {"role": "system", "content": system_prompt(self.voice.system_prompt(), clock.today(), pages, self.settings.you.name, text)},
             *conversation(history, text),
         ]
         draft = await self.brain.complete(prompt)
@@ -252,14 +255,33 @@ class State:
                 self._wiki = wiki
             return self._wiki
 
+    @property
+    def mine(self) -> WikiMemory:
+        """Your own wiki, built from what you connect, in ``<data_dir>/mine/``."""
+        with self._wiki_lock:
+            if self._mine is None:
+                self._mine = WikiMemory(self.settings.server.data_dir / "mine", self.uploads)
+            return self._mine
+
+    @property
+    def importer(self) -> Importer:
+        if self._importer is None:
+            self._importer = Importer(self.settings.server.data_dir, self.mine)
+        return self._importer
+
+    @property
+    def memory(self) -> WikiMemory:
+        """The wiki June remembers with: yours once it has pages, the sample pages until then."""
+        return self.mine if self.mine.store.pages() else self.wiki
+
     def page(self, page_id: str) -> Page:
-        return self.wiki.page(page_id)
+        return self.memory.page(page_id)
 
     def search_pages(self, query: str, limit: int) -> list[PageSummary]:
-        return self.wiki.summaries(query, limit)
+        return self.memory.summaries(query, limit)
 
     def patch_page(self, page_id: str, patch: PagePatch) -> Page:
-        edited = self.wiki.patch(page_id, patch)
+        edited = self.memory.patch(page_id, patch)
         self.signals["edits"] += 1
         return edited
 

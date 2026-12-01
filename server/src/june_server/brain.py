@@ -56,6 +56,11 @@ class ModelError(Exception):
 # --- memory --------------------------------------------------------------------------
 
 
+def meaningful_words(text: str) -> list[str]:
+    """The words of a message that say what it's about."""
+    return list(dict.fromkeys(w for w in _WORD.findall(text.lower()) if len(w) > 2 and w not in _STOP))
+
+
 def recall(wiki, text: str, limit: int = RECALL_PAGES) -> list[Page]:
     """The wiki pages a message is about, best first.
 
@@ -63,7 +68,7 @@ def recall(wiki, text: str, limit: int = RECALL_PAGES) -> list[Page]:
     one point per word it holds, so "is the mac mini still dropping off wifi"
     finds the Mac mini page even though no page holds every word.
     """
-    words = [w for w in _WORD.findall(text.lower()) if len(w) > 2 and w not in _STOP]
+    words = meaningful_words(text)
     score: Counter[str] = Counter()
     first_seen: dict[str, int] = {}
     for word in dict.fromkeys(words):
@@ -80,11 +85,19 @@ def recall(wiki, text: str, limit: int = RECALL_PAGES) -> list[Page]:
     return pages
 
 
-def _describe(page: Page) -> str:
+def _describe(page: Page, words: list[str] = ()) -> str:
+    """A page for the prompt: its summary, then the facts that share words with the message, then the newest."""
     lines = [f"### {page.title}"]
     if page.summary:
         lines.append(page.summary)
-    for fact in sorted(page.facts, key=lambda fact: fact.date, reverse=True)[:FACTS_PER_PAGE]:
+    newest = sorted(page.facts, key=lambda fact: fact.date, reverse=True)
+    matching = [fact for fact in newest if any(word in fact.text.lower() for word in words)]
+    chosen, seen = [], set()
+    for fact in [*matching, *newest] if words else newest:
+        if fact.id not in seen and len(chosen) < FACTS_PER_PAGE:
+            seen.add(fact.id)
+            chosen.append(fact)
+    for fact in sorted(chosen, key=lambda fact: fact.date, reverse=True):
         lines.append(f"- {fact.date.isoformat()}: {fact.text}")
     return "\n".join(lines)
 
@@ -92,7 +105,7 @@ def _describe(page: Page) -> str:
 # --- prompt --------------------------------------------------------------------------
 
 
-def system_prompt(soul: str, today: dt.date, pages: Iterable[Page], name: str = "") -> str:
+def system_prompt(soul: str, today: dt.date, pages: Iterable[Page], name: str = "", message: str = "") -> str:
     parts = [soul.strip()] if soul.strip() else []
     who = (
         f"You're texting with {name.strip()}."
@@ -100,7 +113,8 @@ def system_prompt(soul: str, today: dt.date, pages: Iterable[Page], name: str = 
         else "You don't know their name yet. Don't make one up; leave it out."
     )
     parts.append(f"## Right now\n\nToday is {today:%A, %B} {today.day}, {today.year}. {who}")
-    described = [_describe(page) for page in pages]
+    words = meaningful_words(message)
+    described = [_describe(page, words) for page in pages]
     if described:
         parts.append(
             "## What you remember\n\n"

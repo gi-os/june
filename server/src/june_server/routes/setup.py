@@ -2,6 +2,7 @@
 
 from fastapi import APIRouter, Depends, Response
 
+from ..importer import safe_take
 from ..deps import OUT, get_state
 from ..models import (
     AnswerBody,
@@ -35,7 +36,9 @@ def disconnect(source_id: str, forget: bool = False, state: State = Depends(get_
 
 @router.post("/ingest", response_model=IngestResult, **OUT)
 def ingest(body: IngestBody, state: State = Depends(get_state)) -> IngestResult:
-    accepted, refused = state.onboarding.ingest(body)
+    accepted, refused, taken = state.onboarding.ingest(body)
+    # What was kept goes into your wiki: people, places and dated facts.
+    safe_take(state.importer, body.source, taken)
     return IngestResult(accepted=accepted, refused=refused or None)
 
 

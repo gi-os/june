@@ -116,14 +116,15 @@ class Onboarding:
                 if item.source is not None and item.source.kind == leaves:
                     del self._profile[item.id]
 
-    def ingest(self, body: IngestBody) -> tuple[int, list[Refused]]:
-        """Keep a batch of items from the phone. Returns how many were kept, and
-        which were refused and why. One bad item does not sink the batch."""
+    def ingest(self, body: IngestBody) -> tuple[int, list[Refused], list[IngestItem]]:
+        """Keep a batch of items from the phone. Returns how many were kept, which
+        were refused and why, and the items kept (deletions included). One bad item
+        does not sink the batch."""
         source = self._source(body.source)
         if source.status not in ("connecting", "on"):
             raise ApiError(409, "conflict", f"Connect {source.name} before sending its items")
         kept = self._items.setdefault(body.source, {})
-        accepted, refused = 0, []
+        accepted, refused, taken = 0, [], []
         for raw in body.items:
             item_id = raw.get("id") if isinstance(raw.get("id"), str) else ""
             try:
@@ -135,6 +136,7 @@ class Onboarding:
                     raise _Refuse("invalid") from None
                 if item.deleted:
                     kept.pop(item.id, None)  # gone on the phone, gone here
+                    taken.append(item)
                 else:
                     if item.image_id:
                         try:
@@ -142,13 +144,14 @@ class Onboarding:
                         except ApiError:
                             raise _Refuse("unknown_image") from None
                     kept[item.id] = item  # the same id again replaces the item
+                taken.append(item)
                 accepted += 1
             except _Refuse as why:
                 refused.append(Refused(id=item_id, reason=why.args[0]))
         source.items = len(kept)
         if source.status != "on":
             self._turn_on(source)
-        return accepted, refused
+        return accepted, refused, taken
 
     def setup(self) -> Setup:
         self._settle()

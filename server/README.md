@@ -89,6 +89,12 @@ The tests check every response against the contract with their own description o
 - `/call` accepts audio and ignores it. After every three seconds of sound it plays one scripted turn. Send it an image and June "looks" at it and shows it back on a card.
 - Today has nine cards: three plain ones and one for each kind of view. Between them they carry one action of every kind, each pointing at something that exists.
 
+### The local model and your memory (phase 1)
+
+With `[machines.gpu] base_url` set, chat answers with the model on the GPU box ([`brain.py`](src/june_server/brain.py)): it recalls the wiki pages the message is about, builds the prompt from `SOUL.md`, today's date, your name (`[you] name`), those pages and the last 20 messages, and checks the reply for bot habits before sending it. Without it, chat keeps the canned sample replies.
+
+Items from the phone (`POST /ingest`) are kept in `data/import/` and become your own wiki in `data/mine/` ([`importer.py`](src/june_server/importer.py)): contacts are people, calendar events are dated facts on the people and places in them, reminders are facts on a Reminders page. Once that wiki has a page, the app's wiki and June's memory use it instead of the sample pages. Photos and visits wait for place names.
+
 ### June's voice
 
 `SOUL.md` at the top of the repository says who June is and how June sounds. The server ([`voice.py`](src/june_server/voice.py)):
