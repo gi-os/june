@@ -381,12 +381,37 @@ struct Night: Codable, Hashable, Identifiable, Sendable {
         var after: Int
         var questions: Int
     }
+    /// How often June sounded like a bot that day, by the "Never like a bot" check in SOUL.md (contract 0.3.1).
+    struct Voice: Codable, Hashable, Sendable {
+        /// Replies, cards and drafts checked; how many failed; how many were rewritten before sending.
+        var checked: Int
+        var flagged: Int
+        var rewritten: Int
+        /// The same check on the night's test set. Left out until the server has one.
+        var testFlagged: Int?
+        var testQuestions: Int?
+
+        /// One line for Learned, or nil when there's nothing to say.
+        var summary: String? {
+            var parts: [String] = []
+            if checked > 0 {
+                parts.append(flagged == 0 ? "Never sounded like a bot · \(checked) checked"
+                                          : "Sounded like a bot \(flagged) of \(checked) times · \(rewritten) rewritten")
+            }
+            if let tf = testFlagged, let tq = testQuestions, tq > 0 {
+                parts.append(parts.isEmpty ? "Sounded like a bot \(tf) of \(tq) times on the test set"
+                                           : "\(tf) of \(tq) on the test set")
+            }
+            return parts.isEmpty ? nil : parts.joined(separator: " · ")
+        }
+    }
     var date: String
     var pebble: Pebble
     var note: String
     var changes: [Change]
     var score: Score?
     var signals: Signals?
+    var voice: Voice?
     var id: String { date }
 }
 

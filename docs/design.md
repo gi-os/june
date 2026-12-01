@@ -45,7 +45,7 @@ Rounded blob (`border-radius: 56% 44% 52% 48% / 60% 55% 45% 40%`), radial gradie
 | Days | none (grid paper) | Week strip, time-stamped entries in colored "ink", taped postcard, mood pebble, June's closing line |
 | Chat | Water Lilies | One long conversation, memory chips, tool lines, skill chips, slash commands, model chip, call button |
 | Map | Japanese Footbridge | Boards with handwritten labels, item cards, ink links, featured card |
-| Learned | Water Lilies, Setting Sun | One pebble per night, June's note, changes with Undo or Roll back |
+| Learned | Water Lilies, Setting Sun | One pebble per night, June's note, how often June sounded like a bot, changes with Undo or Roll back |
 | Call | Water Lilies, Setting Sun (dimmed) | Breathing pebble, captions, wiki card with an action, Mute, Audio, Captions, End |
 | Desk (wide layouts only) | Water Lilies | Tasks, agent picker, steps, approval, changes |
 

@@ -119,6 +119,10 @@ struct LearnedView: View {
                     Text("Test score \(score.before) to \(score.after) · \(score.questions) questions")
                         .font(.caption).foregroundStyle(Color.ink2)
                 }
+                if let voice = night.voice?.summary {
+                    Text(voice).font(.caption).foregroundStyle(Color.ink2)
+                        .accessibilityIdentifier("nightVoice")
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 16).padding(.vertical, 14)
