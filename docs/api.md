@@ -1,6 +1,6 @@
 # June API contract
 
-**Version 0.3.2** · the only shared surface between `ios/` and `server/`. Change it only in its own pull request labeled `contract`, and bump the version. Changes are listed at the end.
+**Version 0.3.3** · the only shared surface between `ios/` and `server/`. Change it only in its own pull request labeled `contract`, and bump the version. Changes are listed at the end.
 
 ## Basics
 
@@ -10,7 +10,7 @@
 - Times are ISO 8601 with a numeric offset and no fractional seconds: `2026-11-30T07:45:00-05:00`. Readers accept fractional seconds too. Dates (a day, no time) are `YYYY-MM-DD`. Every field below named `at`, `when`, `eta`, `*_at` or `starts_at`/`ends_at` is a time; `date` is a date.
 - Optional fields (marked `?`) are left out when empty, never sent as `null`. The one exception is `rating` in `POST /feedback`, where `null` clears a rating.
 - Status codes: `200` for any response with a body (including `POST /tasks`), `202` where this document says so (recording upload), `204` where this document says so.
-- Errors: HTTP status plus `{"error": {"code": "not_found", "message": "Page not found"}}`. Codes: `unauthorized` 401, `invalid_code` 401 (wrong pairing code), `not_found` 404, `method_not_allowed` 405, `forbidden` 403 (see Actions: approving a cost), `conflict` 409, `invalid_request` 422.
+- Errors: HTTP status plus `{"error": {"code": "not_found", "message": "Page not found"}}`. Codes: `unauthorized` 401, `invalid_code` 401 (wrong pairing code), `not_found` 404, `method_not_allowed` 405, `forbidden` 403 (see Actions: approving a cost), `conflict` 409, `invalid_request` 422, `unavailable` 503 (a machine June needs, such as the model server on the GPU box, doesn't answer; also sent as a chat stream `error` event).
 - Plain `http` is fine on the home network and over Tailscale, with one exception: approving a proposal that has a `cost` needs Tailscale or `https` (see Actions).
 - Streams use Server-Sent Events (`text/event-stream`). Each event has an `event:` name and a one-line JSON `data:` line. Lines starting with `:` are keep-alive comments (about every 15 s) and are ignored.
 
@@ -383,6 +383,10 @@ Transaction { "id", "name", "amount": Money, "date", "account_id", "category"? }
 - Down: binary audio frames; JSON `{"type":"state","state":"listening|thinking|speaking"}`, `{"type":"caption","who":"you|june","text","final":false}`, `{"type":"card","card":Card}`.
 
 ## Changes
+
+### 0.3.3
+
+- **New error code:** `unavailable` (503): a machine June needs doesn't answer. The chat stream sends it as `error {"code": "unavailable", "message"}` when the local model can't be reached, and the message isn't answered. Apps that show `message` for unknown codes need no change.
 
 ### 0.3.2
 
