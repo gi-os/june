@@ -230,6 +230,16 @@ def test_chat_replies_go_through_the_check(client, monkeypatch):
     assert june.counts["checked"] == before + 1 and june.counts["hits"] >= 1 and june.counts["sent_anyway"] >= 1
 
 
+def test_nights_report_how_often_june_sounded_like_a_bot(client):
+    nights = ok(client.get("/v1/learned/nights", params={"limit": 60}), [contract.NIGHT])
+    assert {"voice" in night for night in nights} == {True, False}
+    for night in nights:
+        if "voice" in night:
+            count = night["voice"]
+            assert count["rewritten"] <= count["flagged"] <= count["checked"]
+            assert count["test_flagged"] <= count["test_questions"]
+
+
 def test_cards_and_drafts_are_looked_over_when_they_are_made(client):
     counts = client.app.state.june.voice.counts
     cards = ok(client.get("/v1/today"), contract.TODAY)["cards"]

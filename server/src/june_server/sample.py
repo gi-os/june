@@ -44,6 +44,7 @@ from .models import (
     SourceRef,
     Status,
     ToolLine,
+    VoiceCount,
 )
 
 
@@ -642,6 +643,17 @@ _NIGHT_NOTES = [
 _PEBBLES = ("lilac", "mist", "sage", "ochre", "clay")
 
 
+def _voice_count(rng: random.Random) -> VoiceCount:
+    flagged = rng.randint(0, 4)
+    return VoiceCount(
+        checked=rng.randint(60, 140),
+        flagged=flagged,
+        rewritten=flagged,
+        test_flagged=rng.randint(0, 2),
+        test_questions=20,
+    )
+
+
 def nights(count: int = 10) -> list[Night]:
     """The last ``count`` nights, oldest first."""
     result = []
@@ -678,6 +690,8 @@ def nights(count: int = 10) -> list[Night]:
                     if counted
                     else None
                 ),
+                # How often June sounded like a bot that day, and on the test set.
+                voice=_voice_count(rng) if counted else None,
             )
         )
     return result

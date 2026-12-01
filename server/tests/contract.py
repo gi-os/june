@@ -1,4 +1,4 @@
-"""docs/api.md v0.3, written out a second time for the tests.
+"""docs/api.md v0.3.1, written out a second time for the tests.
 
 This is on purpose not built from the server's models: the tests compare what
 the server sends with what the contract says, so a mistake in the models
@@ -12,7 +12,7 @@ import json
 import re
 from pathlib import Path
 
-VERSION = "0.3"
+VERSION = "0.3.1"
 
 API_DOC = Path(__file__).resolve().parents[2] / "docs" / "api.md"
 
@@ -395,6 +395,7 @@ NIGHT = {
         }
     ],
     "score": Opt({"before": integer, "after": integer, "questions": integer}),
+    "voice": Opt({"checked": integer, "flagged": integer, "rewritten": integer, "test_flagged": integer, "test_questions": integer}),
 }
 
 # --- desk -------------------------------------------------------------------

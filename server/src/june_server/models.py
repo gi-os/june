@@ -1,4 +1,4 @@
-"""The shapes in docs/api.md v0.3, as Pydantic models.
+"""The shapes in docs/api.md v0.3.1, as Pydantic models.
 
 Rules that hold for every response:
 
@@ -468,11 +468,22 @@ class Signals(Model):
     approvals: int
 
 
+class VoiceCount(Model):
+    """How often June sounded like a bot that day, by the check in voice.py."""
+
+    checked: int  # replies, cards and drafts looked at
+    flagged: int  # how many failed
+    rewritten: int  # how many were rewritten before sending
+    test_flagged: int  # the same check on the night's test set
+    test_questions: int
+
+
 class Night(Model):
     date: dt.date
     pebble: Pebble
     note: str
     signals: Signals | None = None
+    voice: VoiceCount | None = None
     changes: list[Change]
     score: Score | None = None
 
