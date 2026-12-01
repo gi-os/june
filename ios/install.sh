@@ -19,9 +19,14 @@ fail() { print -P "%F{red}$1%f"; exit 1; }
 command -v xcodegen >/dev/null || fail "Install XcodeGen first: brew install xcodegen"
 
 # Team: JUNE_TEAM, else the team of the first Apple Development certificate in the keychain.
+# The team ID is the certificate's OU. The ID in brackets in its name is yours, not the team's.
 team="${JUNE_TEAM:-}"
 if [[ -z "$team" ]]; then
-  team=$(security find-identity -v -p codesigning 2>/dev/null | sed -nE 's/.*"Apple Development: .*\(([A-Z0-9]{10})\)".*/\1/p' | head -1)
+  cert=$(security find-identity -p codesigning 2>/dev/null | sed -nE 's/.*"(Apple Development: [^"]+)".*/\1/p' | head -1)
+  if [[ -n "$cert" ]]; then
+    team=$(security find-certificate -c "$cert" -p 2>/dev/null | openssl x509 -noout -subject -nameopt multiline 2>/dev/null \
+      | sed -nE 's/^ *organizationalUnitName *= *([A-Z0-9]{10}) *$/\1/p' | head -1)
+  fi
 fi
 [[ -n "$team" ]] || fail "No signing team found. In Xcode, open Settings > Accounts, add your Apple ID, then run this again. Or set JUNE_TEAM to your team ID (shown there)."
 
