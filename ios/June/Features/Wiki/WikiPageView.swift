@@ -365,6 +365,7 @@ struct WikiPageView: View {
         case .message: "message"
         case .file: "doc"
         case .task: "checklist"
+        case .other: "link"
         }
     }
 

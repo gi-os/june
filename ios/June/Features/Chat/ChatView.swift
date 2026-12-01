@@ -157,13 +157,23 @@ struct ChatView: View {
 
     private var modelChip: some View {
         let local = store.agent == .local
+        let name = store.activeAgent?.name ?? (local ? "Local" : "Cloud")
+        let place = local ? "local" : "cloud"
         return Menu {
-            Button("Z13 · local") { store.agent = .local }
-            Button("Claude · cloud") { store.agent = .claude }
+            if store.agents.isEmpty {
+                Button("Local") { store.agent = .local }
+                Button("Cloud") { store.agent = .claude }
+            } else {
+                ForEach(store.agents) { agent in
+                    Button("\(agent.name) · \(agent.where == .local ? "local" : "cloud")") {
+                        store.agent = agent.where == .local ? .local : .claude
+                    }
+                }
+            }
         } label: {
             HStack(spacing: 6) {
                 Circle().fill(local ? Color.sageDeep : Color(hex: 0x9F8AB5)).frame(width: 7, height: 7)
-                Text(local ? "Z13 · local" : "Claude · cloud").font(.caption.weight(.semibold))
+                Text("\(name) · \(place)").font(.caption.weight(.semibold))
                     .lineLimit(1).fixedSize(horizontal: true, vertical: false)
                 Image(systemName: "chevron.down").font(.system(size: 10, weight: .bold))
             }
@@ -173,7 +183,7 @@ struct ChatView: View {
             .background(local ? Color(hex: 0xE9F0E4) : Color(hex: 0xEDE6F3), in: Capsule())
             .overlay(Capsule().stroke(local ? Color(hex: 0xC9D8C1) : Color(hex: 0xD9CCE6), lineWidth: 1))
         }
-        .accessibilityLabel("Model: \(local ? "Z13, local" : "Claude, cloud"). Change model")
+        .accessibilityLabel("Model: \(name), \(place). Change model")
     }
 
     private var photoRow: some View {
@@ -317,7 +327,7 @@ private struct MessageView: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityHint("Opens the page")
-                    if ref.pageId == "pg_z13_setup" { ChecklistProgressCard() }
+                    if store.useSampleData, ref.pageId == "pg_gpu_setup" { ChecklistProgressCard() }
                 }
                 if !message.tools.isEmpty {
                     Text("› ran \(message.tools.count) \(message.tools.count == 1 ? "tool" : "tools") · "
@@ -416,12 +426,12 @@ private struct Chip: View {
     }
 }
 
-/// Sample wiki card shown under the Z13 memory chip.
+/// Sample wiki card shown under the sample setup memory chip.
 private struct ChecklistProgressCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text("Z13 setup").font(.subheadline.weight(.semibold))
+                Text("GPU box setup").font(.subheadline.weight(.semibold))
                 Spacer()
                 Text("4 of 6 done").font(.footnote).foregroundStyle(Color.ink2)
             }

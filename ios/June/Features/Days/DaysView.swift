@@ -145,7 +145,7 @@ private struct DaySheet: View {
         if let page {
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(page.entries) { entry in
-                    row(time: entry.time, text: entry.text, sub: entry.source?.title,
+                    row(time: Self.clock(entry.time), text: entry.text, sub: entry.source?.title,
                         color: entry.ink.inkColor, minHeight: 54)
                 }
                 ForEach(page.next) { next in
@@ -156,6 +156,11 @@ private struct DaySheet: View {
         } else {
             ProgressView().padding(.top, 40).frame(maxWidth: .infinity)
         }
+    }
+
+    /// The contract sends `HH:MM`; the page shows "7:45".
+    private static func clock(_ time: String) -> String {
+        time.count == 5 && time.hasPrefix("0") ? String(time.dropFirst()) : time
     }
 
     private func row(time: String, text: String, sub: String?, color: Color, minHeight: CGFloat) -> some View {

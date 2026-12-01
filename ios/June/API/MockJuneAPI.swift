@@ -52,20 +52,20 @@ private final class MockWikiStore: @unchecked Sendable {
                 .init(id: "f_mm4", date: "2026-11-20", text: "Bought a short Ethernet cable.", source: src(.mail, "Order receipt"), setBy: .june)
             ],
             history: [.init(date: "2026-11-20", text: "Sits on the desk, connected over Wi-Fi.", replacedBy: "f_mm2")],
-            links: [.init(id: "pg_z13", title: "Z13"), .init(id: "pg_home_server", title: "Home server")],
+            links: [.init(id: "pg_gpu_box", title: "GPU box"), .init(id: "pg_home_server", title: "Home server")],
             updatedAt: at("2026-11-30", 7, 40), images: [sunrise, lilies])
 
         let z13 = WikiPage(
-            id: "pg_z13", title: "Z13",
-            summary: "The laptop that runs the model. 128 GB of memory, with 96 GB given to the GPU.",
+            id: "pg_gpu_box", title: "GPU box",
+            summary: "The machine that runs the model. 128 GB of memory, with 96 GB given to the GPU.",
             facts: [
                 .init(id: "f_z1", date: "2026-11-24", text: "LM Studio is installed.", source: src(.chat, "Chats"), setBy: .june),
-                .init(id: "f_z2", date: "2026-11-24", text: "SSH is still off.", source: src(.note, "Z13 notes"), setBy: .june),
+                .init(id: "f_z2", date: "2026-11-24", text: "SSH is still off.", source: src(.note, "GPU box notes"), setBy: .june),
                 .init(id: "f_z3", date: "2026-11-23", text: "Gave the GPU 96 GB of memory.", source: nil, setBy: .you),
                 .init(id: "f_z4", date: "2026-11-22", text: "Arrived with a cracked charger cable.", source: src(.photo, "Phone"), setBy: .june, image: bridge)
             ],
             history: [.init(date: "2026-11-22", text: "Waiting for delivery.", replacedBy: "f_z4")],
-            links: [.init(id: "pg_z13_setup", title: "Z13 notes"), .init(id: "pg_mac_mini", title: "Mac mini")],
+            links: [.init(id: "pg_gpu_setup", title: "GPU box notes"), .init(id: "pg_mac_mini", title: "Mac mini")],
             updatedAt: at("2026-11-24", 9, 5), images: [bridge])
 
         let server = WikiPage(
@@ -78,12 +78,12 @@ private final class MockWikiStore: @unchecked Sendable {
                 .init(id: "f_s4", date: "2026-11-10", text: "Set up to start June on boot.", source: src(.chat, "Chats"), setBy: .june)
             ],
             history: [.init(date: "2026-11-10", text: "Started June by hand after each restart.", replacedBy: "f_s4")],
-            links: [.init(id: "pg_z13", title: "Z13"), .init(id: "pg_mac_mini", title: "Mac mini")],
+            links: [.init(id: "pg_gpu_box", title: "GPU box"), .init(id: "pg_mac_mini", title: "Mac mini")],
             updatedAt: at("2026-11-29", 22, 0), images: [sunset, sunrise])
 
         let setup = WikiPage(
-            id: "pg_z13_setup", title: "Z13 notes",
-            summary: "Steps to get the Z13 ready. Install the model app, share memory with the GPU, then turn on SSH.",
+            id: "pg_gpu_setup", title: "GPU box notes",
+            summary: "Steps to get the GPU box ready. Install the model app, share memory with the GPU, then turn on SSH.",
             facts: [
                 .init(id: "f_n1", date: "2026-11-24", text: "SSH was off and its address had changed.", source: src(.chat, "Chats"), setBy: .june),
                 .init(id: "f_n2", date: "2026-11-24", text: "Next step: reserve its address on the router.", source: nil, setBy: .you),
@@ -91,7 +91,7 @@ private final class MockWikiStore: @unchecked Sendable {
                 .init(id: "f_n4", date: "2026-11-23", text: "Screenshot of the memory setting.", source: src(.photo, "Phone"), setBy: .june, image: lilies)
             ],
             history: [.init(date: "2026-11-23", text: "SSH on, address 1 of 2.", replacedBy: "f_n1")],
-            links: [.init(id: "pg_z13", title: "Z13"), .init(id: "pg_home_server", title: "Home server")],
+            links: [.init(id: "pg_gpu_box", title: "GPU box"), .init(id: "pg_home_server", title: "Home server")],
             updatedAt: at("2026-11-24", 9, 5), images: [lilies])
 
         return Dictionary(uniqueKeysWithValues: [macMini, z13, server, setup].map { ($0.id, $0) })
@@ -124,10 +124,10 @@ struct MockJuneAPI: JuneAPI {
 
     func status() async throws -> ServerStatus {
         ServerStatus(version: "0.1.0",
-                     machines: [.init(role: .gpu, online: true, detail: "Z13, model ready"),
+                     machines: [.init(role: .gpu, online: true, detail: "GPU box, model ready"),
                                 .init(role: .server, online: true, detail: "Home server, up 12 days"),
                                 .init(role: .mac, online: false, detail: "Mac mini, offline")],
-                     models: [.init(id: "Z13", where: .local, ready: true),
+                     models: [.init(id: "local-model", where: .local, ready: true),
                               .init(id: "Claude", where: .cloud, ready: true)])
     }
 
@@ -197,7 +197,7 @@ struct MockJuneAPI: JuneAPI {
         await pause()
         guard date == Self.todayKey else {
             return DayPage(date: date, weekday: DayKey.weekdayWide(date), moon: .waning,
-                           entries: [.init(time: "7:45", text: "Morning brief, 3 cards", source: nil, ink: .clay),
+                           entries: [.init(time: "07:45", text: "Morning brief, 3 cards", source: nil, ink: .clay),
                                      .init(time: "12:30", text: "Quiet lunch, no messages", source: nil, ink: .sage),
                                      .init(time: "21:05", text: "Read about local models", source: nil, ink: .lilac)],
                            next: [], mood: .init(label: "Calm", pebble: .mist),
@@ -209,16 +209,16 @@ struct MockJuneAPI: JuneAPI {
         return DayPage(
             date: date, weekday: "Monday", moon: .waning,
             entries: [
-                .init(time: "7:45", text: "Morning brief, 3 cards", source: src(.message, "June"), ink: .clay),
-                .init(time: "9:10", text: "Inbox, replied to 4", source: src(.mail, "Mail"), ink: .clay),
+                .init(time: "07:45", text: "Morning brief, 3 cards", source: src(.message, "June"), ink: .clay),
+                .init(time: "09:10", text: "Inbox, replied to 4", source: src(.mail, "Mail"), ink: .clay),
                 .init(time: "13:00", text: "Lunch walk, 2.4 km", source: src(.photo, "Phone"), ink: .sage),
                 .init(time: "16:20", text: "Learned how local models train", source: src(.chat, "Chats"), ink: .ochre),
                 .init(time: "18:40", text: "Picked Monet for June", source: src(.chat, "Chats"), ink: .lilac),
                 .init(time: "22:15", text: "Designed four screens", source: src(.chat, "Chats"), ink: .clay)
             ],
-            next: [.init(time: "19:00 tomorrow", text: "Turn on SSH on the Z13")],
+            next: [.init(time: "19:00", text: "Turn on SSH on the GPU box")],
             mood: .init(label: "Curious", pebble: .ochre),
-            note: "You spent the day dreaming up a home for me. Sleep early, the Z13 can wait.",
+            note: "You spent the day dreaming up a home for me. Sleep early, the GPU box can wait.",
             photos: [Self.sampleRef("img_sample_lilies", alt: "Postcard of a pond with water lilies")])
     }
 
@@ -238,25 +238,25 @@ struct MockJuneAPI: JuneAPI {
         await pause()
         let tue = "2026-11-24", mon = Self.todayKey
         return [
-            Message(id: "msg_1", role: .june, text: "So the Z13 runs the model, and the Mac mini goes on the shelf by the router.",
-                    createdAt: Self.at("2026-11-23", 21, 10), memory: [], tools: [], skills: [], model: "Z13"),
-            Message(id: "msg_2", role: .you, text: "Where did I leave the Z13 setup?",
+            Message(id: "msg_1", role: .june, text: "So the GPU box runs the model, and the Mac mini goes on the shelf by the router.",
+                    createdAt: Self.at("2026-11-23", 21, 10), memory: [], tools: [], skills: [], model: "local-model"),
+            Message(id: "msg_2", role: .you, text: "Where did I leave the GPU box setup?",
                     createdAt: Self.at(tue, 9, 2), memory: [], tools: [], skills: [], model: nil),
             Message(id: "msg_3", role: .june, text: "Last Tuesday. SSH was off and its address had changed. I saved the steps.",
                     createdAt: Self.at(tue, 9, 3),
-                    memory: [MemoryRef(pageId: "pg_z13_setup", title: "Z13 notes", date: tue)],
-                    tools: [.init(summary: "checked the Z13"), .init(summary: "read your notes")],
-                    skills: [], model: "Z13"),
+                    memory: [MemoryRef(pageId: "pg_gpu_setup", title: "GPU box notes", date: tue)],
+                    tools: [.init(summary: "checked the GPU box"), .init(summary: "read your notes")],
+                    skills: [], model: "local-model"),
             Message(id: "msg_4", role: .you, text: "Can you turn SSH on tonight?",
                     createdAt: Self.at(mon, 8, 30), memory: [], tools: [], skills: [], model: nil),
-            Message(id: "msg_5", role: .june, text: "I can't reach the Z13 until SSH is on. I'll remind you at 7 pm with the steps.",
+            Message(id: "msg_5", role: .june, text: "I can't reach the GPU box until SSH is on. I'll remind you at 7 pm with the steps.",
                     createdAt: Self.at(mon, 8, 31), memory: [], tools: [],
-                    skills: [.init(name: "Z13 checkup", event: .new)], model: "Z13"),
+                    skills: [.init(name: "GPU box checkup", event: .new)], model: "local-model"),
             Message(id: "msg_6", role: .you, text: "Save this one for the living room",
                     createdAt: Self.at(mon, 9, 20), memory: [], tools: [], skills: [], model: nil,
                     images: [Self.sampleRef("img_sample_lilies", alt: "Postcard of a pond with water lilies")]),
             Message(id: "msg_7", role: .june, text: "Saved it to your Ideas board.",
-                    createdAt: Self.at(mon, 9, 20), memory: [], tools: [], skills: [], model: "Z13")
+                    createdAt: Self.at(mon, 9, 20), memory: [], tools: [], skills: [], model: "local-model")
         ]
     }
 
@@ -278,7 +278,7 @@ struct MockJuneAPI: JuneAPI {
                 }
                 continuation.yield(.done(Message(id: "msg_\(UUID().uuidString.prefix(8))", role: .june, text: reply,
                                                  createdAt: .now, memory: [], tools: [.init(summary: "read your notes")],
-                                                 skills: [], model: agent == .claude ? "Claude" : "Z13")))
+                                                 skills: [], model: agent == .claude ? "Claude" : "local-model")))
                 continuation.finish()
             }
             continuation.onTermination = { _ in task.cancel() }
@@ -340,12 +340,12 @@ struct MockJuneAPI: JuneAPI {
         let homeLab = Board(
             id: "board_home", title: "home lab", pebble: .sage, count: 3,
             items: [
-                .init(pageId: "pg_z13", title: "Z13", subtitle: "Runs the model · 128 GB", status: .ok, x: 0, y: 0),
+                .init(pageId: "pg_gpu_box", title: "GPU box", subtitle: "Runs the model · 128 GB", status: .ok, x: 0, y: 0),
                 .init(pageId: "pg_mac_mini", title: "Mac mini", subtitle: "Wi-Fi drops overnight", status: .warn, x: 1, y: 0.42),
                 .init(pageId: "pg_home_server", title: "Home server", subtitle: "Always on · runs June", status: .ok, x: 0.09, y: 0.95,
                       image: Self.sampleRef("img_sample_sunrise", alt: "Morning light on the shelf"))
             ],
-            links: [.init(from: "pg_z13", to: "pg_mac_mini"), .init(from: "pg_home_server", to: "pg_z13")],
+            links: [.init(from: "pg_gpu_box", to: "pg_mac_mini"), .init(from: "pg_home_server", to: "pg_gpu_box")],
             notes: [.init(text: "needs Ethernet!", x: 0.48, y: 0.72)])
         func empty(_ id: String, _ title: String, _ pebble: Pebble, _ count: Int) -> Board {
             Board(id: id, title: title, pebble: pebble, count: count, items: [], links: [], notes: [])
@@ -373,8 +373,8 @@ struct MockJuneAPI: JuneAPI {
                   changes: [
                     .init(id: "chg_d1", kind: .habit, text: "You read email around 8. The brief now comes at 7:45.", undoLabel: "Undo"),
                     .init(id: "chg_d2", kind: .style, text: "You like short answers. Replies are shorter now.", undoLabel: "Undo"),
-                    .init(id: "chg_d3", kind: .skill, text: "Z13 checkup. Checks the model server every morning.", undoLabel: "Remove"),
-                    .init(id: "chg_d4", kind: .model, text: "Trained on the Z13. Test score 71 to 76.", undoLabel: "Roll back")],
+                    .init(id: "chg_d3", kind: .skill, text: "GPU box checkup. Checks the model server every morning.", undoLabel: "Remove"),
+                    .init(id: "chg_d4", kind: .model, text: "Trained on the GPU box. Test score 71 to 76.", undoLabel: "Roll back")],
                   score: .init(before: 71, after: 76, questions: 42)),
             Night(date: Self.todayKey, pebble: .mist, note: "Tonight I'll train on today's chats and check the new score.",
                   changes: [], score: nil)
@@ -388,7 +388,7 @@ struct MockJuneAPI: JuneAPI {
     // MARK: Desk
 
     func agents() async throws -> [Agent] {
-        [Agent(id: "agent_local", name: "June", model: "Z13", where: .local, ready: true),
+        [Agent(id: "agent_local", name: "June", model: "local-model", where: .local, ready: true),
          Agent(id: "agent_claude", name: "Claude", model: "Claude", where: .cloud, ready: true)]
     }
 
