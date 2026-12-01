@@ -118,6 +118,26 @@ final class JuneUITests: XCTestCase {
     }
 
     @MainActor
+    func testAddAFactToAWikiPage() {
+        let app = launch(["-JuneTab", "map", "-JuneWiki", "pg_mac_mini"])
+        // A vertical TextField can show up as a text field or a text view.
+        let types = [XCUIElement.ElementType.textField.rawValue, XCUIElement.ElementType.textView.rawValue]
+        let field = app.descendants(matching: .any).matching(NSPredicate(
+            format: "elementType IN %@ AND (placeholderValue == %@ OR label == %@)", types, "Add a fact", "Add a fact")).firstMatch
+        XCTAssertTrue(app.staticTexts["Facts"].waitForExistence(timeout: 15), "The page didn't open")
+        // The row to add a fact is at the end of the list, which only builds rows as they scroll in.
+        var swipes = 0
+        while !field.exists && swipes < 6 { app.swipeUp(); swipes += 1 }
+        XCTAssertTrue(field.exists, "No place to add a fact")
+        field.tap()
+        let fact = "Moved to the top shelf."
+        field.typeText(fact)
+        app.buttons["Add"].tap()
+        XCTAssertTrue(app.staticTexts[fact].waitForExistence(timeout: 10), "The new fact didn't show")
+        noErrors(app)
+    }
+
+    @MainActor
     func testDenyAProposal() {
         let app = launch(["-JuneTab", "today", "-JuneProposal", "prop_table"])
         let deny = app.buttons["Deny"]
