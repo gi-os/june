@@ -395,7 +395,15 @@ NIGHT = {
         }
     ],
     "score": Opt({"before": integer, "after": integer, "questions": integer}),
-    "voice": Opt({"checked": integer, "flagged": integer, "rewritten": integer, "test_flagged": integer, "test_questions": integer}),
+    "voice": Opt(
+        {
+            "checked": integer,
+            "flagged": integer,
+            "rewritten": integer,
+            "test_flagged": Opt(integer),
+            "test_questions": Opt(integer),
+        }
+    ),
 }
 
 # --- desk -------------------------------------------------------------------

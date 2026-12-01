@@ -474,8 +474,9 @@ class VoiceCount(Model):
     checked: int  # replies, cards and drafts looked at
     flagged: int  # how many failed
     rewritten: int  # how many were rewritten before sending
-    test_flagged: int  # the same check on the night's test set
-    test_questions: int
+    # The same check on the night's test set. Left out until there is one.
+    test_flagged: int | None = None
+    test_questions: int | None = None
 
 
 class Night(Model):

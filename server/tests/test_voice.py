@@ -237,7 +237,10 @@ def test_nights_report_how_often_june_sounded_like_a_bot(client):
         if "voice" in night:
             count = night["voice"]
             assert count["rewritten"] <= count["flagged"] <= count["checked"]
-            assert count["test_flagged"] <= count["test_questions"]
+            # The test-set numbers come together or not at all.
+            assert ("test_flagged" in count) == ("test_questions" in count)
+            if "test_questions" in count:
+                assert count["test_flagged"] <= count["test_questions"]
 
 
 def test_cards_and_drafts_are_looked_over_when_they_are_made(client):

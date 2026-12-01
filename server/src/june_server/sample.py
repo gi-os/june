@@ -645,12 +645,13 @@ _PEBBLES = ("lilac", "mist", "sage", "ochre", "clay")
 
 def _voice_count(rng: random.Random) -> VoiceCount:
     flagged = rng.randint(0, 4)
+    tested = rng.random() < 0.6  # some nights had a test set to check, some did not
     return VoiceCount(
         checked=rng.randint(60, 140),
         flagged=flagged,
         rewritten=flagged,
-        test_flagged=rng.randint(0, 2),
-        test_questions=20,
+        test_flagged=rng.randint(0, 2) if tested else None,
+        test_questions=20 if tested else None,
     )
 
 
