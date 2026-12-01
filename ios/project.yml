@@ -54,6 +54,11 @@ targets:
         NSLocationWhenInUseUsageDescription: June notes the places you go to fill in your days.
         NSLocalNetworkUsageDescription: June talks to your home server on this network.
         NSFaceIDUsageDescription: June asks for Face ID or Touch ID before approving anything that costs money.
+        # june://pair links from the server (contract 0.3.2).
+        CFBundleURLTypes:
+          - CFBundleURLName: io.github.gi-os.june
+            CFBundleURLSchemes:
+              - june
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
         # Plain http only for the home network and Tailscale (WireGuard-encrypted); https everywhere else.
@@ -77,15 +82,30 @@ targets:
         TEST_TARGET_NAME: June
         GENERATE_INFOPLIST_FILE: YES
         CODE_SIGN_STYLE: Automatic
+  JuneTests:
+    type: bundle.unit-test
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: JuneTests
+    dependencies:
+      - target: June
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.gi-os.june.tests
+        GENERATE_INFOPLIST_FILE: YES
+        CODE_SIGN_STYLE: Automatic
 schemes:
   June:
     build:
       targets:
         June: all
         JuneUITests: [test]
+        JuneTests: [test]
     run:
       config: Debug
     test:
       config: Debug
       targets:
+        - JuneTests
         - JuneUITests

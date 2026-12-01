@@ -239,22 +239,73 @@ final class AppStore {
         }
     }
 
-    func pair(code: String) async {
+    /// Pairs with the server in the field. Returns false, with the reason in `pairingNote`, when it fails.
+    @discardableResult
+    func pair(code: String) async -> Bool {
+        let address = serverURL
+        guard await requestToken(server: address, code: code) else { return false }
+        pairingNote = "Paired."
+        usePairedServer(address)
+        return true
+    }
+
+    /// Asks `server` for a token and saves it for that address only. Nothing else changes, so a code
+    /// the server turns down leaves the current server and its pairing as they were.
+    private func requestToken(server: String, code: String) async -> Bool {
         let trimmed = code.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard !trimmed.isEmpty else { return false }
         isPairing = true
         pairingNote = nil
         defer { isPairing = false }
         do {
-            let unpaired = try HTTPJuneAPI(serverAddress: serverURL, token: nil)
+            let unpaired = try HTTPJuneAPI(serverAddress: server, token: nil)
             let token = try await unpaired.pair(code: trimmed, deviceName: "iPhone")
-            Keychain.set(token, for: Keys.token(for: serverURL))
-            isPaired = true
-            pairingNote = "Paired."
-            if useSampleData { useSampleData = false } else { rebuildAPI(); reload() }
+            // `server` was captured before the request, so the token is saved for the server that issued it
+            // even if the field changed meanwhile.
+            Keychain.set(token, for: Keys.token(for: server))
+            return true
         } catch {
             pairingNote = error.localizedDescription
+            return false
         }
+    }
+
+    /// Starts using a server this phone just paired with, if it's still the one in the field.
+    private func usePairedServer(_ address: String) {
+        refreshPairing()
+        guard HTTPJuneAPI.normalizedAddress(serverURL) == HTTPJuneAPI.normalizedAddress(address) else { return }
+        if useSampleData { useSampleData = false } else { rebuildAPI(); reload() }
+    }
+
+    /// A pairing link waiting for the person to confirm it in Settings. Nothing changes until they do.
+    var pairingLink: PairingLink?
+    /// What happened to the last link (paired, or it could not be read). Settings shows it at the top.
+    var pairingLinkMessage: String?
+
+    /// Handles a link opened in the app. A pairing link opens Settings, which asks before pairing.
+    func open(_ url: URL) {
+        guard url.scheme?.lowercased() == "june" else { return }
+        pairingNote = nil
+        if let link = PairingLink(url: url) {
+            pairingLink = link
+            pairingLinkMessage = nil
+        } else {
+            pairingLink = nil
+            pairingLinkMessage = "Could not read this pairing link."
+        }
+        setupDismissed = true   // Setup would cover Settings; it comes back with the next load if it's still needed.
+        showSettings = true
+    }
+
+    /// Pairs with the link's server and only then switches to it. Called once the person confirms.
+    /// If the server turns the code down, June stays on the server it was using and the link stays up
+    /// with the reason.
+    func pair(with link: PairingLink) async {
+        guard await requestToken(server: link.server, code: link.code) else { return }
+        serverURL = link.server
+        pairingLink = nil
+        pairingLinkMessage = "Paired with \(link.serverName)."
+        usePairedServer(link.server)
     }
 
     func forgetPairing() {
