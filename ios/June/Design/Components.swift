@@ -31,11 +31,15 @@ struct PaperCard<Content: View>: View {
     @ViewBuilder var content: Content
 
     var body: some View {
+        // The shadows belong to the paper only. On the whole card they also drew a halo under every letter.
         content
-            .background(fill, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
+            .background {
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .fill(fill)
+                    .shadow(color: Color(hex: 0x0A0E16, opacity: 0.12), radius: 2, y: 2)
+                    .shadow(color: Color(hex: 0x0A0E16, opacity: 0.2), radius: 15, y: 12)
+            }
             .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous).stroke(border, lineWidth: 1))
-            .shadow(color: Color(hex: 0x0A0E16, opacity: 0.12), radius: 2, y: 2)
-            .shadow(color: Color(hex: 0x0A0E16, opacity: 0.2), radius: 15, y: 12)
     }
 }
 
@@ -85,10 +89,9 @@ struct DayDivider: View {
     var body: some View {
         HStack(spacing: 10) {
             Rectangle().fill(Color.chipLine).frame(height: 1)
-            Text(label).font(.caption).foregroundStyle(Color.ink2)
+            Text(label).font(.footnote).foregroundStyle(Color.ink3).fixedSize()
             Rectangle().fill(Color.chipLine).frame(height: 1)
         }
-        .accessibilityElement(children: .combine)
     }
 }
 
@@ -117,6 +120,7 @@ struct AskBar: View {
                         .font(.system(size: 16))
                         .foregroundStyle(Color.ink2)
                         .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
                 .accessibilityLabel("Talk")
             }

@@ -8,6 +8,7 @@ struct ProposalSheet: View {
     @Environment(ActionsStore.self) private var actions
     @Environment(\.dismiss) private var dismiss
     @Environment(\.closeDetail) private var closeDetail
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var loadFailed = false
     @State private var values: [String: String] = [:]
     @State private var confirming = false
@@ -51,7 +52,7 @@ struct ProposalSheet: View {
             .navigationTitle("Needs your OK")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) { Button("Done") { if let closeDetail { closeDetail() } else { dismiss() } }.frame(minHeight: 44) }
+                ToolbarItem(placement: .topBarTrailing) { Button("Done") { if let closeDetail { closeDetail() } else { dismiss() } } }
             }
             .task { await load() }
         }
@@ -113,26 +114,44 @@ struct ProposalSheet: View {
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(Array(p.details.enumerated()), id: \.offset) { i, detail in
                     if i > 0 { Divider() }
-                    HStack(alignment: .firstTextBaseline, spacing: 12) {
-                        Text(detail.label).font(.subheadline).foregroundStyle(Color.ink2)
-                        Spacer(minLength: 8)
-                        if detail.editable && canEdit(p) {
-                            TextField(detail.label, text: binding(detail.id, detail.value))
-                                .multilineTextAlignment(.trailing)
-                                .font(.subheadline.weight(.medium))
-                                .foregroundStyle(Color.ink)
-                                .submitLabel(.done)
-                                .accessibilityLabel(detail.label)
-                        } else {
-                            Text(detail.value).font(.subheadline.weight(.medium))
-                                .foregroundStyle(Color.ink).multilineTextAlignment(.trailing)
+                    // Label and value stack once the text is large enough that they would squeeze each other.
+                    Group {
+                    if typeSize >= .xxLarge {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(detail.label).font(.subheadline).foregroundStyle(Color.ink2)
+                            detailValue(detail, p, trailing: false)
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    } else {
+                        HStack(alignment: .firstTextBaseline, spacing: 12) {
+                            Text(detail.label).font(.subheadline).foregroundStyle(Color.ink2)
+                            Spacer(minLength: 8)
+                            detailValue(detail, p, trailing: true)
+                        }
+                    }
                     }
                     .padding(.vertical, 10)
                     .frame(minHeight: 44)
                 }
             }
             .padding(.horizontal, 14)
+        }
+    }
+
+    @ViewBuilder private func detailValue(_ detail: Proposal.Detail, _ p: Proposal, trailing: Bool) -> some View {
+        let align: TextAlignment = trailing ? .trailing : .leading
+        if detail.editable && canEdit(p) {
+            TextField(detail.label, text: binding(detail.id, detail.value))
+                .multilineTextAlignment(align)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(Color.ink)
+                .submitLabel(.done)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+                .accessibilityLabel(detail.label)
+        } else {
+            Text(detail.value).font(.subheadline.weight(.medium))
+                .foregroundStyle(Color.ink).multilineTextAlignment(align)
         }
     }
 

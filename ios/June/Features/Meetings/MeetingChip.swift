@@ -17,7 +17,7 @@ extension Meeting {
 struct MeetingChip: View {
     let text: String
     var body: some View {
-        Text(text).font(.caption2.weight(.semibold))
+        Text(text).font(.caption.weight(.semibold))
             .foregroundStyle(Color.sageText)
             .padding(.horizontal, 8).frame(minHeight: 22)
             .background(Color(hex: 0xE9F0E4), in: Capsule())

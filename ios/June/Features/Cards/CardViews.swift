@@ -60,7 +60,7 @@ struct MediaCardView: View {
                             HStack {
                                 Text(clock(pos)); Spacer(); Text(clock(len))
                             }
-                            .font(.caption2.monospacedDigit()).foregroundStyle(Color.ink2)
+                            .font(.caption.monospacedDigit()).foregroundStyle(Color.ink2)
                             .accessibilityHidden(true)
                         }
                     }
@@ -79,6 +79,7 @@ struct MediaCardView: View {
                 .buttonStyle(.plain)
                 .foregroundStyle(Color.ink)
                 .background(Color.paper, in: Capsule())
+                .contentShape(Capsule())
                 .accessibilityLabel(action.label)
                 .disabled(busy)
             }
@@ -142,7 +143,7 @@ struct OrderCardView: View {
                             Rectangle().fill(i < order.step ? Color.clay : Color.line).frame(height: 2)
                                 .opacity(i == order.steps.count - 1 ? 0 : 1)
                         }
-                        Text(name).font(.caption2.weight(i == order.step ? .semibold : .regular))
+                        Text(name).font(.caption.weight(i == order.step ? .semibold : .regular))
                             .foregroundStyle(i == order.step ? Color.ink : Color.ink2)
                             .multilineTextAlignment(.center)
                     }

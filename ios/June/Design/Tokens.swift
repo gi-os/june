@@ -103,8 +103,9 @@ extension Font {
         .custom("BradleyHandITCTT-Bold", size: size, relativeTo: style)
     }
 
-    static func mono(_ size: CGFloat) -> Font {
-        .system(size: size, design: .monospaced)
+    /// Monospaced, scales with Dynamic Type.
+    static func mono(_ style: Font.TextStyle = .caption) -> Font {
+        .system(style, design: .monospaced)
     }
 }
 

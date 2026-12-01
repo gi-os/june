@@ -56,7 +56,6 @@ struct WikiPageView: View {
                     }
                     ToolbarItem(placement: .topBarTrailing) {
                         Button("Done") { if let closeDetail { closeDetail() } else { dismiss() } }
-                            .frame(minHeight: 44)
                     }
                 }
                 .navigationBarTitleDisplayMode(.inline)
@@ -167,6 +166,7 @@ struct WikiPageView: View {
                 Section { addPhotoButton.listRowStyle() }
             }
             Section {
+                sectionTitle("Facts").listRowStyle()
                 if page.facts.isEmpty {
                     Text("No facts yet.").font(.subheadline).foregroundStyle(Color.ink2).listRowStyle()
                 }
@@ -179,20 +179,18 @@ struct WikiPageView: View {
                         }
                 }
                 addFactRow.listRowStyle()
-            } header: {
-                sectionTitle("Facts")
             }
             if !page.history.isEmpty {
                 Section {
+                    sectionTitle("History").listRowStyle()
                     ForEach(Array(page.history.enumerated()), id: \.offset) { _, item in
                         historyRow(item).listRowStyle()
                     }
-                } header: {
-                    sectionTitle("History")
                 }
             }
             if !page.links.isEmpty {
                 Section {
+                    sectionTitle("Links").listRowStyle()
                     FlowLayout(spacing: 8) {
                         ForEach(page.links) { link in
                             Button { stack.append(link.id) } label: {
@@ -208,8 +206,6 @@ struct WikiPageView: View {
                         }
                     }
                     .listRowStyle()
-                } header: {
-                    sectionTitle("Links")
                 }
             }
         }
@@ -221,7 +217,7 @@ struct WikiPageView: View {
     }
 
     private func sectionTitle(_ text: String) -> some View {
-        Text(text).font(.footnote.weight(.semibold)).foregroundStyle(Color.ink2)
+        Text(text).font(.subheadline.weight(.semibold)).foregroundStyle(Color.ink3)
             .textCase(nil)
             .accessibilityAddTraits(.isHeader)
     }
@@ -307,6 +303,7 @@ struct WikiPageView: View {
                 .padding(.horizontal, 14)
                 .frame(minHeight: 44)
                 .background(Color.chip, in: Capsule())
+                .contentShape(Capsule())
         }
     }
 
@@ -319,7 +316,7 @@ struct WikiPageView: View {
                     Text(DayKey.short(fact.date)).font(.caption.weight(.semibold)).foregroundStyle(Color.ink2)
                     if fact.setBy == .you {
                         Text("You")
-                            .font(.caption2.weight(.semibold))
+                            .font(.caption.weight(.semibold))
                             .foregroundStyle(Color.clayText)
                             .padding(.horizontal, 7).padding(.vertical, 2)
                             .background(Color(hex: 0xF3E1D8), in: Capsule())
@@ -385,6 +382,7 @@ struct WikiPageView: View {
                 } label: {
                     Image(systemName: "photo.badge.plus")
                         .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                         .foregroundStyle(Color.ink2)
                 }
                 .accessibilityLabel("Add photo to fact")
@@ -405,7 +403,7 @@ struct WikiPageView: View {
             }
         }
         .padding(.horizontal, 14).padding(.vertical, 4)
-        .background(Color.card.opacity(0.7), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .background(Color.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
             .stroke(Color.line, style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
     }

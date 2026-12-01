@@ -10,7 +10,7 @@ struct MessageExtras: View {
         VStack(alignment: .leading, spacing: 6) {
             if let place = message.where {
                 Text(place == .local ? "local" : "cloud")
-                    .font(.caption2.weight(.semibold))
+                    .font(.caption.weight(.semibold))
                     .foregroundStyle(place == .local ? Color.sageText : Color.lilacText)
                     .padding(.horizontal, 8).frame(minHeight: 20)
                     .background(place == .local ? Color(hex: 0xE9F0E4) : Color(hex: 0xEDE6F3), in: Capsule())
@@ -18,7 +18,7 @@ struct MessageExtras: View {
             }
             if let sources = message.sources, !sources.isEmpty {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Sources").font(.caption2.weight(.semibold)).foregroundStyle(Color.ink2)
+                    Text("Sources").font(.caption.weight(.semibold)).foregroundStyle(Color.ink2)
                     ConsentFlow(spacing: 6) {
                         ForEach(Array(sources.enumerated()), id: \.offset) { _, source in
                             sourceChip(source)
@@ -49,7 +49,7 @@ struct MessageExtras: View {
 
     @ViewBuilder private func sourceChip(_ source: SourceRef) -> some View {
         let label = HStack(spacing: 5) {
-            Image(systemName: icon(source.kind)).font(.system(size: 11, weight: .semibold))
+            Image(systemName: icon(source.kind)).font(.caption.weight(.semibold))
             Text(source.title).font(.caption).lineLimit(1)
         }
         .foregroundStyle(Color.ink3)
@@ -81,10 +81,10 @@ struct MessageExtras: View {
             store.perform(Action(id: "act_\(proposal.id)", label: "Review", kind: .approve, target: proposal.id))
         } label: {
             HStack(spacing: 8) {
-                Image(systemName: "checkmark.seal").font(.system(size: 13, weight: .semibold))
+                Image(systemName: "checkmark.seal").font(.footnote.weight(.semibold))
                 Text(text).font(.subheadline).lineLimit(2).multilineTextAlignment(.leading)
                 Spacer(minLength: 0)
-                Image(systemName: "chevron.right").font(.system(size: 11, weight: .bold)).foregroundStyle(Color.ink2)
+                Image(systemName: "chevron.right").font(.caption.weight(.bold)).foregroundStyle(Color.ink2)
             }
             .foregroundStyle(Color.ink)
             .padding(.horizontal, 14).frame(minHeight: 44)
