@@ -111,6 +111,19 @@ final class AppStore {
 
     // MARK: Connection
 
+    #if DEBUG
+    /// Test helper for launch arguments: use `server` and pair with `code` unless already paired.
+    func debugPair(server: String, code: String) async {
+        serverURL = server
+        applyServerAddress()
+        if !isPaired {
+            await pair(code: code)   // also switches sample data off
+        } else if useSampleData {
+            useSampleData = false
+        }
+    }
+    #endif
+
     private var currentToken: String? { Keychain.get(Keys.token(for: serverURL)) }
 
     private func refreshPairing() {
@@ -247,6 +260,12 @@ final class AppStore {
         case .run:
             showDeskNotice = true
         }
+    }
+
+    /// The real server connection for live calls. Nil in sample mode or when no server is set.
+    var callAPI: HTTPJuneAPI? {
+        guard !useSampleData else { return nil }
+        return api as? HTTPJuneAPI
     }
 
     func openPage(_ id: String) { wikiRoute = WikiRoute(id: id) }

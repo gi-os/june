@@ -15,6 +15,7 @@ struct CallView: View {
     @State private var viewing: ImageRef?
     @State private var uploading = false
     @State private var replyTask: Task<Void, Never>?
+    @State private var live: CallController?
 
     /// `-JuneCallImage YES` as a launch argument starts the call with the bundled SettingSun image as the
     /// photo (for screenshots).
@@ -38,7 +39,7 @@ struct CallView: View {
                 ScrollView {
                     VStack(spacing: 0) {
                         pebbleStage.frame(height: 300)
-                        Text(muted ? "MUTED" : "JUNE IS TALKING")
+                        Text(statusText)
                             .font(.caption.weight(.semibold)).tracking(1)
                             .padding(.top, 4)
                         if captions { captionBlock.padding(.top, 22) }
@@ -48,6 +49,8 @@ struct CallView: View {
                 .scrollIndicators(.hidden)
                 if let photo {
                     photoCard(photo).padding(.horizontal, 20).padding(.bottom, 16)
+                } else if let live {
+                    if let card = live.card { liveCard(card).padding(.horizontal, 20).padding(.bottom, 16) }
                 } else {
                     wikiCard.padding(.horizontal, 20).padding(.bottom, 16)
                 }
@@ -60,6 +63,13 @@ struct CallView: View {
             if let data = added.first { attach(data) }
         }
         .imageViewer($viewing)
+        .task {
+            guard live == nil, !store.useSampleData, let api = store.callAPI, api.token != nil else { return }
+            let controller = CallController()
+            live = controller
+            await controller.start(with: api)
+        }
+        .onDisappear { live?.hangUp() }
         .onAppear {
             if photo == nil, let launch = Self.launchPhoto {
                 photo = launch
@@ -80,6 +90,7 @@ struct CallView: View {
                 let ref = try await store.uploadPhoto(data)
                 photo = ref
                 showReply(for: ref)
+                live?.sendImage(id: ref.id)
             } catch {
                 if !(error is CancellationError) { store.errorMessage = error.localizedDescription }
             }
@@ -102,12 +113,18 @@ struct CallView: View {
     private var topBar: some View {
         HStack(spacing: 10) {
             Text("june").serif(26, relativeTo: .title2)
-            TimelineView(.periodic(from: started, by: 1)) { context in
-                let secs = max(0, Int(context.date.timeIntervalSince(started)))
-                Text(String(format: "%d:%02d", secs / 60, secs % 60))
+            if let live {
+                Text(String(format: "%d:%02d", live.elapsed / 60, live.elapsed % 60))
                     .font(.subheadline.weight(.medium)).monospacedDigit()
+                    .accessibilityLabel("Call time")
+            } else {
+                TimelineView(.periodic(from: started, by: 1)) { context in
+                    let secs = max(0, Int(context.date.timeIntervalSince(started)))
+                    Text(String(format: "%d:%02d", secs / 60, secs % 60))
+                        .font(.subheadline.weight(.medium)).monospacedDigit()
+                }
+                .accessibilityLabel("Call time")
             }
-            .accessibilityLabel("Call time")
             Spacer()
             Label("Private · on the Z13", systemImage: "lock")
                 .font(.caption.weight(.medium))
@@ -138,13 +155,77 @@ struct CallView: View {
                 }
                 .accessibilityHidden(true)
             }
-            BreathingPebble(pebble: .clay, width: 170, height: 150, active: !muted)
+            BreathingPebble(pebble: .clay, width: 170, height: 150, active: pebbleActive)
                 .shadow(color: Color(hex: 0x0A0A14, opacity: 0.2), radius: 20, y: 16)
         }
         .frame(maxWidth: .infinity)
     }
 
-    private var captionBlock: some View {
+    private var isMuted: Bool { live?.muted ?? muted }
+
+    private var pebbleActive: Bool {
+        if let live { return live.phase == .live && live.callState == .speaking && !live.muted }
+        return !muted
+    }
+
+    private var statusText: String {
+        guard let live else { return muted ? "MUTED" : "JUNE IS TALKING" }
+        switch live.phase {
+        case .connecting: return "CONNECTING"
+        case .ended: return "CALL ENDED"
+        case .failed(let why): return why
+        case .live:
+            if live.muted { return "MUTED" }
+            switch live.callState {
+            case .listening: return "LISTENING"
+            case .thinking: return "THINKING"
+            case .speaking: return "JUNE IS TALKING"
+            }
+        }
+    }
+
+    @ViewBuilder private var captionBlock: some View {
+        if let live { liveCaptions(live) } else { sampleCaptions }
+    }
+
+    private func liveCaptions(_ live: CallController) -> some View {
+        VStack(spacing: 10) {
+            if !live.youCaption.isEmpty {
+                Text(live.youCaption).font(.subheadline).foregroundStyle(Color.cream.opacity(0.85))
+            }
+            if !live.juneCaption.isEmpty {
+                Text(live.juneCaption)
+                    .serif(24, relativeTo: .title2)
+                    .shadow(color: Color(hex: 0x0A0A14, opacity: 0.4), radius: 5, y: 1)
+            }
+        }
+        .multilineTextAlignment(.center)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func liveCard(_ card: Card) -> some View {
+        let action = card.actions.first
+        return Button {
+            if let action { store.perform(action, card: card) }
+        } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(card.title).font(.subheadline.weight(.semibold)).foregroundStyle(Color.ink)
+                if let body = card.body, !body.isEmpty {
+                    Text(body).font(.subheadline).foregroundStyle(Color.ink2)
+                        .multilineTextAlignment(.leading)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 14).padding(.vertical, 12)
+            .background(Color.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .shadow(color: Color(hex: 0x0A0A14, opacity: 0.35), radius: 20, y: 18)
+        }
+        .buttonStyle(.plain)
+        .disabled(action == nil)
+        .accessibilityHint(action?.label ?? "")
+    }
+
+    private var sampleCaptions: some View {
         VStack(spacing: 10) {
             Text(photo != nil ? "You showed June a photo" : "You: why does the Mac mini keep going offline?")
                 .font(.subheadline).foregroundStyle(Color.cream.opacity(0.85))
@@ -227,12 +308,14 @@ struct CallView: View {
 
     private var controls: some View {
         HStack(alignment: .top, spacing: 0) {
-            control(symbol: muted ? "mic.slash" : "mic", title: muted ? "Unmute" : "Mute",
-                    on: muted, a11y: muted ? "Unmute" : "Mute") { muted.toggle() }
+            control(symbol: isMuted ? "mic.slash" : "mic", title: isMuted ? "Unmute" : "Mute",
+                    on: isMuted, a11y: isMuted ? "Unmute" : "Mute") {
+                if let live { live.toggleMute() } else { muted.toggle() }
+            }
             control(symbol: "speaker.wave.2", title: "Audio", on: false, a11y: "Audio output") {}
             control(symbol: "camera", title: "Camera", on: uploading, a11y: "Camera") { sources.takePhoto() }
             control(symbol: "captions.bubble", title: "Captions", on: captions, a11y: "Captions") { captions.toggle() }
-            control(symbol: "phone.down.fill", title: "End", on: false, a11y: "End call", end: true) { dismiss() }
+            control(symbol: "phone.down.fill", title: "End", on: false, a11y: "End call", end: true) { live?.hangUp(); dismiss() }
         }
     }
 

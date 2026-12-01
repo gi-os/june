@@ -37,6 +37,8 @@
 	</dict>
 	<key>NSCameraUsageDescription</key>
 	<string>June uses the camera when you show it something.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>June listens during calls.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>
