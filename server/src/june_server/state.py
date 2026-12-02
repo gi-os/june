@@ -90,6 +90,7 @@ from .checkins import Checkins
 from .claude import RAW, ClaudeBrain, prepared_image
 from .commands import Commands, list_files, read_file, write_file
 from .importer import Importer, clean, clean_fact
+from .inbox import Inbox
 from .life import Life
 from .mcp_client import McpHub, McpUnavailable
 from .passwords import Bitwarden, PasswordsUnavailable
@@ -243,11 +244,14 @@ class State:
             for draft in sample_life.drafts():
                 self.voice.review(draft.text, "draft")
             self.drafts.link("drf_landlord_reply", "prop_landlord_email")
+        # Mail and Messages, read for real on a home server (see inbox/).
+        self.inbox = Inbox(self)
         self.onboarding = Onboarding(
             settings,
             uploads,
             imported=lambda source: len(self.importer.items(source)),
             pages_made=lambda: len(self.mine.store.pages()),
+            reader=self.inbox,
         )
         # What you chose to keep home is kept across a restart (on a real server): it must not reset to the defaults.
         self.privacy = PrivacyStore(
@@ -279,6 +283,8 @@ class State:
     def start(self) -> None:
         """Begin the scripted background work. Needs a running event loop."""
         self.tasks.start()
+        if self.real:
+            self.inbox.start()
         self.checkins.start()
 
     def close_streams(self) -> None:
@@ -288,6 +294,7 @@ class State:
 
     async def stop(self) -> None:
         self.close_streams()
+        await self.inbox.stop()
         await self.checkins.stop()
         await self.tasks.stop()
         await self.today.stop()
@@ -295,6 +302,11 @@ class State:
         await self.meetings.stop()
         await self.browser.stop()
         await self.mcp.stop()
+        with self._wiki_lock:  # the search indexes are files: let go of them (they open again if something asks)
+            wikis, self._wiki, self._mine, self._importer = (self._wiki, self._mine), None, None, None
+        for wiki in wikis:
+            if wiki is not None:
+                wiki.close()
 
     # --- feedback ---
 

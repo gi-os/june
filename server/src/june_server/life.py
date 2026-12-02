@@ -15,6 +15,7 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import json
+import logging
 import math
 
 from . import clock
@@ -31,6 +32,8 @@ from .models import (
     SourceRef,
     Today,
 )
+
+log = logging.getLogger("june.life")
 
 CARD_LIMIT = 8
 SOON = dt.timedelta(hours=3)
@@ -131,6 +134,7 @@ class Life:
         cards += self._next_event_card(now)
         cards += self._agenda_card(now)
         cards += self._reminder_cards(now)
+        cards += self._inbox_cards()
         cards += self._birthday_cards(now)
         cards += self._learned_cards(now)
         return cards
@@ -227,6 +231,14 @@ class Life:
                 )
             )
         return cards
+
+    def _inbox_cards(self) -> list[Card]:
+        """Replies waiting on you, and what is coming from mail and Messages (see inbox/cards.py)."""
+        try:
+            return self.state.inbox.cards()
+        except Exception:  # Today shows without these rather than not at all
+            log.warning("Cards from mail and Messages are not available", exc_info=True)
+            return []
 
     def _birthday_cards(self, now: dt.datetime) -> list[Card]:
         cards = []

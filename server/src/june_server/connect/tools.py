@@ -13,8 +13,9 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
 from .. import clock
-from ..brain import ModelError, describe, looks_broken, meaningful_words, recall, system_prompt, tidy
+from ..brain import ModelError, describe, looks_broken, meaningful_words, system_prompt, tidy
 from ..importer import clean, clean_fact
+from ..inbox.hidden import hidden_kinds, recalled, shown
 from ..memory.pagefile import Page
 from ..memory.store import NoSuchPage, WikiError
 from .learn import MOST_NOTES, Journal, TooFast, Unavailable, WriteLimit, save, split
@@ -84,6 +85,15 @@ def build_server(state, journal: Journal, limit: WriteLimit) -> MCPServer:
     def owner() -> str:
         return clean(state.settings.you.name, 40) or "Me"
 
+    def visible(page: Page) -> Page:
+        """Claude is a cloud model: facts from sources in never_send (Messages, by default) stay home."""
+        return shown(page, hidden_kinds(state.privacy.settings.never_send))
+
+    def recall_for_claude(question: str) -> list[Page]:
+        """The pages a question is about, as Claude may see them: scored on what is visible, so a page only a hidden
+        fact matched neither comes back nor takes the place of one that matches in the open."""
+        return recalled(state.memory, question, hidden_kinds(state.privacy.settings.never_send))
+
     def brain():
         if state.brain is None:
             raise ToolError("June's model isn't set up on this server, so this can't run.")
@@ -108,8 +118,8 @@ def build_server(state, journal: Journal, limit: WriteLimit) -> MCPServer:
         query = query.strip()
         if not query:
             raise ToolError("Say what to look for.")
-        found = recall(state.memory, query)
         words = meaningful_words(query)
+        found = recall_for_claude(query)
         return "\n\n".join(describe(page, words) for page in found) or "Nothing about that."
 
     @mcp.tool(title="List June's pages", annotations=reading)
@@ -136,7 +146,7 @@ def build_server(state, journal: Journal, limit: WriteLimit) -> MCPServer:
                     continue
             hint = f" Close: {', '.join(titles)}." if titles else ""
             raise ToolError(f"No page called {name.strip()[:80]}.{hint} Try list_pages or search_memory.")
-        return _page_text(page)
+        return _page_text(visible(page))
 
     @mcp.tool(title="Remember a fact", annotations=writing)
     async def remember(about: str, kind: Kind, fact: str) -> str:
@@ -175,7 +185,7 @@ def build_server(state, journal: Journal, limit: WriteLimit) -> MCPServer:
             raise ToolError(f"Keep the question under {MOST_QUESTION:,} characters.")
         model = brain()
         withheld = state.withheld_for(model)  # Claude, if that's June's brain, doesn't read what stays home
-        pages = state.shield(recall(state.memory, question), withheld)
+        pages = state.shield(recall_for_claude(question), withheld)  # and the answer goes to Claude too, the one that asked
         system = system_prompt(state.voice.system_prompt(), clock.today(), pages, state.settings.you.name, question, withheld=withheld)
         messages = [{"role": "system", "content": system + ASK_GUIDE}, {"role": "user", "content": question}]
         try:

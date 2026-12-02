@@ -27,6 +27,7 @@ import json
 import logging
 import re
 import threading
+from collections import Counter
 from pathlib import Path
 
 from . import clock
@@ -38,6 +39,8 @@ from .models import IngestItem, iso
 
 log = logging.getLogger("june.import")
 
+# Sources June reads itself (see inbox/): what is forgotten from them is not kept as history.
+READ_BY_JUNE = ("mail", "messages")
 CALENDAR_PAGE = "Calendar"
 REMINDERS_PAGE = "Reminders"
 # Calendar invitees can be addresses or rooms; only names become people.
@@ -219,6 +222,49 @@ class Importer:
             except (NoSuchPage, NoSuchFact, OwnersWord):
                 continue
 
+    def file(self, source: str, items: dict[str, list[tuple]]) -> int:
+        """Put what June learned from items it read itself (mail, Messages) in the wiki, in one commit.
+
+        ``items`` maps an item key (a thread) to its facts: ``(page title, page kind, text, day, Source, at)``.
+        Each item's earlier facts are replaced, an empty list removes them, and every fact keeps its
+        source, so ``forget`` and ``drop`` take them out again. Returns how many facts were written."""
+        if not items:
+            return 0
+        with self._lock:
+            store = self.wiki.store
+            before = store.head()
+            written = 0
+            support = self._support()
+            with store.batch(f"Learn from {len(items)} {source} thread{'s' if len(items) != 1 else ''}", sources=[source]):
+                for key, facts in items.items():
+                    self._forget(source, key, scrub=True, support=support)
+                    for title, kind, text, day, src, at in facts:
+                        try:
+                            page = self._page(kind, title)
+                            same = [old for old in page.facts if old.text.casefold() == clean_fact(text).casefold()]
+                            if any(old.set_by == "you" for old in same):
+                                continue  # the owner already put it there in their own words
+                            ours = next((old for old in same if old.source is not None and old.source.kind == src.kind), None)
+                            if ours is not None:
+                                # Another thread of this source says the same: both stand behind one fact, and it goes with the last.
+                                self._made.setdefault(f"{source}:{key}", []).append([page.id, ours.id])
+                                support[(page.id, ours.id)] += 1
+                                continue
+                            self._fact(f"{source}:{key}", page.id, text, day, src, at)  # a fact from another source is not shared
+                            written += 1
+                        except (PageFormatError, WikiError) as problem:
+                            log.warning("Skipped a %s fact: %s", source, problem)
+            self._save(self._made_path, self._made)
+            if store.head() != before:
+                self.wiki.index.rebuild(store.pages(), store.head())
+            return written
+
+    def drop(self, source: str, keys: list[str]) -> None:
+        """Take out what items made, for items that are gone from where they were read."""
+        if not keys:
+            return
+        self.file(source, {key: [] for key in keys})
+
     def forget(self, source: str) -> int:
         """Remove everything a source brought in: its items and the facts they made. Returns how many items."""
         with self._lock:
@@ -228,8 +274,9 @@ class Importer:
             store = self.wiki.store
             before = store.head()
             with store.batch(f"Forget {source}", sources=[source]):
+                support = self._support() if source in READ_BY_JUNE else None
                 for key in [key for key in self._made if key.startswith(f"{source}:")]:
-                    self._forget(source, key.split(":", 1)[1])
+                    self._forget(source, key.split(":", 1)[1], scrub=source in READ_BY_JUNE, support=support)
                 for key in [k for k in self._made.get("_counts", {}) if k.startswith(f"{source}@")]:
                     self._forget_group(key)
                     self._made["_counts"].pop(key, None)
@@ -239,11 +286,27 @@ class Importer:
                 self.wiki.index.rebuild(store.pages(), store.head())
             return len(kept)
 
-    def _forget(self, source: str, item_id: str) -> None:
-        """Remove the facts an item made before, so sending it again doesn't double them."""
+    def _support(self) -> Counter:
+        """How many items stand behind each fact: (page id, fact id) -> count."""
+        return Counter(tuple(ref) for refs in self._made.values() if isinstance(refs, list) for ref in refs)
+
+    def _forget(self, source: str, item_id: str, scrub: bool = False, support: Counter | None = None) -> None:
+        """Remove the facts an item made before, so sending it again doesn't double them.
+
+        With ``scrub`` the words are not kept on the page as "no longer true" either. That is for
+        facts that are forgotten, not replaced (mail and Messages). With ``support``, a fact that
+        another item of the same source also stands behind stays until the last one is gone."""
+        store = self.wiki.store
         for page_id, fact_id in self._made.pop(f"{source}:{item_id}", []):
+            if support is not None:
+                support[(page_id, fact_id)] -= 1
+                if support[(page_id, fact_id)] > 0:
+                    continue
             try:
-                self.wiki.store.remove_fact(page_id, fact_id)
+                words = next((f.text for f in store.get(page_id).facts if f.id == fact_id), None) if scrub else None
+                store.remove_fact(page_id, fact_id)
+                if scrub and words is not None:
+                    store.scrub_history(page_id, {words})
             except (NoSuchPage, NoSuchFact, OwnersWord):
                 continue  # gone already, or you made it yours
 
