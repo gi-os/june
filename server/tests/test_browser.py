@@ -59,6 +59,7 @@ class FakeBackend(Backend):
         self.card_outcome = "filled"
 
         self.total = "42.50"  # the total the page shows
+        self.after_click = "Thank you for your order."  # what the page says once something was clicked
         self.login_outcome = "signed_in"
 
     async def start(self, on_frame, on_page) -> None:
@@ -101,7 +102,7 @@ class FakeBackend(Backend):
         }
 
     async def all_text(self) -> str:
-        return f"Your order. Total ${self.total}. Place order below."
+        return f"Your order. Total ${self.total}. Place order below." + (f" {self.after_click}" if self.clicked else "")
 
     async def element(self, ref: str):
         return dict(CONTROLS[ref]) if ref in CONTROLS else None
@@ -1166,3 +1167,53 @@ def test_a_link_that_pays_is_a_purchase(browsing):
         assert proposal is not None and proposal.kind == "purchase" and fake.url == "https://shop.example"
     finally:
         del CONTROLS["e12"], CONTROLS["e13"]
+
+
+def test_only_the_amount_charged_counts_as_the_total():
+    from june_server.browser import shows_total
+
+    cart = "Subtotal $42.50\nShipping $5.00\nTotal $47.50"
+    assert not shows_total(cart, "42.50", "USD") and shows_total(cart, "47.50", "USD")
+    assert shows_total("Total 42,50 €", "42.50", "EUR") and not shows_total("Total 42,50 €", "42.50", "USD")
+    assert shows_total("Order total: USD 1,042.50", "1042.50", "USD") and shows_total("Pay $9.99", "9.99", "USD")
+    assert not shows_total("Lamp $42.50", "42.50", "USD")  # a price isn't a total
+
+
+def test_a_declined_card_is_never_reported_as_bought(browsing):
+    client, june, fake = browsing
+    tool(client, june, "browser_open", url="https://shop.example/checkout")
+    fake.after_click = "Your card was declined. Try another card."
+    _, _, _, proposal = tool(client, june, "browser_pay", ref="e2", amount="42.50", currency="USD")
+    done = approve(client, proposal)
+    assert done["status"] == "failed" and "didn't take Visa ending 4242" in done["result"]
+
+
+def test_an_order_the_shop_hasnt_confirmed_says_so(browsing):
+    client, june, fake = browsing
+    tool(client, june, "browser_open", url="https://shop.example/checkout")
+    fake.after_click = "Processing."
+    _, _, _, proposal = tool(client, june, "browser_pay", ref="e2", amount="42.50", currency="USD")
+    done = approve(client, proposal)
+    assert "hasn't confirmed the order yet" in done["result"] and "Placed" not in done["result"]
+
+
+def test_a_total_that_grew_with_the_card_buys_nothing(browsing):
+    client, june, fake = browsing
+    tool(client, june, "browser_open", url="https://shop.example/checkout")
+    _, _, _, proposal = tool(client, june, "browser_pay", ref="e2", amount="42.50", currency="USD")
+    real_fill = fake.fill_card
+
+    async def fill_and_add_shipping(card, origin):
+        outcome = await real_fill(card, origin)
+        fake.total = "49.50"
+        return outcome
+
+    fake.fill_card = fill_and_add_shipping
+    done = approve(client, proposal)
+    assert done["status"] == "failed" and "total changed" in done["result"] and fake.clicked == []
+
+
+def test_a_month_field_gets_year_and_month():
+    from june_server.browser import card_values
+
+    assert card_values({"exp_month": "7", "exp_year": "30"}, "exp_iso") == ["2030-07"]

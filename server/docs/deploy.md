@@ -67,6 +67,10 @@ June's browser runs Chromium with its sandbox on, so a web page can't reach the 
 
 If you can't use the profile, `JUNE_BROWSER_NO_SANDBOX=1` in `.env` turns Chromium's sandbox off. Pages then run with only the container around them, so only do that if you trust the sites June opens. On a Mac without Docker, none of this applies.
 
+### Sign-ins and saved cards in Docker
+
+Signing in with Bitwarden and paying with a saved card need the Bitwarden command-line tool (`bw`) and an unlocked vault, and the container doesn't have them yet. In Docker, June says so and stops before asking you anything. On a Mac without Docker, install `bw` with Homebrew and unlock it once (see the server README).
+
 ## 3. Check it
 
 ```bash

@@ -542,6 +542,8 @@ class PlaywrightBackend(Backend):
                             continue
                     else:
                         continue
+                elif key == "exp" and await field.evaluate("el => el.type") == "month":
+                    await field.fill(card_values(card, "exp_iso")[0], timeout=10_000)  # a month field wants 2030-07
                 else:
                     await field.fill(card_values(card, key)[0], timeout=10_000)
                 filled.add(key)
@@ -607,6 +609,8 @@ def card_values(card: dict, key: str) -> list[str]:
     full_year = year if len(year) == 4 else ("20" + year[-2:] if year else "")
     if key == "exp":
         return [f"{int(month):02d}/{full_year[-2:]}"]
+    if key == "exp_iso":
+        return [f"{full_year}-{int(month):02d}"]
     if key == "exp_month":
         return [f"{int(month):02d}", month]
     if key == "exp_year":
@@ -629,12 +633,34 @@ def same_site_plain(current: str, url: str) -> bool:
     return bool(here.hostname) and here.hostname == there.hostname and not (there.query or there.fragment or there.username or there.password)
 
 
-def shows_total(text: str, amount: str) -> bool:
-    """Whether a page still shows the total that was approved (42.50, 42,50 or 1,042.50 style)."""
+# What a page says right before the amount it charges. Subtotal doesn't count: shipping and tax come on top.
+_TOTAL_WORDS = re.compile(r"\b(sub)?total\b|\bamount due\b|\bdue (?:now|today)\b|\byou(?:'ll| will)? pay\b|\bpay\b", re.IGNORECASE)
+_SYMBOLS = {"$": {"USD", "CAD", "AUD", "NZD", "MXN", "SGD", "HKD"}, "€": {"EUR"}, "£": {"GBP"}, "¥": {"JPY", "CNY"}, "₹": {"INR"}, "₩": {"KRW"}}
+_CODES = re.compile(r"\b(USD|EUR|GBP|JPY|CAD|AUD|CHF|CNY|INR|MXN|NZD|SEK|NOK|DKK|KRW|SGD|HKD|BRL|ZAR|PLN)\b")
+
+
+def _same_currency(near: str, currency: str) -> bool:
+    """No currency right next to the amount, or only ones that can be this currency."""
+    symbols = [c for c in near if c in _SYMBOLS]
+    return all(currency in _SYMBOLS[c] for c in symbols) and all(code == currency for code in _CODES.findall(near))
+
+
+def shows_total(text: str, amount: str, currency: str = "") -> bool:
+    """Whether a page shows the approved amount as what it charges (42.50, 42,50 or 1,042.50 style): after a
+    word like Total, Amount due or Pay (not Subtotal), with no other currency next to it."""
     whole, _, cents = amount.partition(".")
     grouped = f"{int(whole):,}"
     forms = {amount, f"{whole},{cents}" if cents else whole, f"{grouped}.{cents}" if cents else grouped}
-    return any(re.search(r"(?<![\d.,])" + re.escape(form) + r"(?![\d])", text) for form in forms)
+    for form in forms:
+        for found in re.finditer(r"(?<![\d.,])" + re.escape(form) + r"(?![\d])", text):
+            said = list(_TOTAL_WORDS.finditer(text[max(0, found.start() - 80) : found.start()]))
+            if not said or said[-1].group(1):
+                continue  # nothing calls it the total, or the nearest word is Subtotal
+            near = text[max(0, found.start() - 6) : found.start()] + " " + text[found.end() : found.end() + 6]
+            if currency and not _same_currency(near, currency):
+                continue
+            return True
+    return False
 
 
 def domain_of(url: str) -> str:

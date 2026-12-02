@@ -102,6 +102,17 @@ BROWSER_HELP_WAIT = 15 * 60.0  # how long a Desk task waits for you in the brows
 BROWSER_WAIT_STEP = 1.0
 BROWSER_STEP_TIMEOUT = 45.0  # a browser step that takes longer is a page that won't let go
 # Clicks that spend money: these become a purchase card with the cost, so the spending checks apply.
+# What a checkout says after the order button, either way.
+DECLINED = re.compile(
+    r"\b(declined|card (?:was )?(?:refused|rejected)|payment (?:failed|was not accepted|could not be processed)|"
+    r"couldn't (?:be )?process|could not (?:be )?process|try (?:another|a different) card|insufficient funds)\b",
+    re.IGNORECASE,
+)
+CONFIRMED = re.compile(
+    r"\b(thank you for your order|thanks for your order|order (?:is )?(?:confirmed|placed|received)|order number|"
+    r"confirmation number|we've received your order|we have received your order)\b",
+    re.IGNORECASE,
+)
 PURCHASE = re.compile(
     r"\b(buy|purchase|pay|place (?:your |my )?order|order now|complete (?:your |my )?(?:order|purchase)|donate|subscribe)\b",
     re.IGNORECASE,
@@ -727,7 +738,7 @@ class State:
         if name == "browser_sign_in":
             return await self._sign_in(backend, str(args.get("account", "")).strip().lower(), approver)
         if name == "browser_pay":
-            return await self._pay(backend, args, approver)
+            return await self._pay(backend, args, approver, hold)
         if name not in ("browser_click", "browser_type"):
             return f"There's no tool called {name}.", None, None, None
         ref = str(args.get("ref", "")).strip()
@@ -829,7 +840,7 @@ class State:
             browser = await self.browser.approved()
             if browser.url != url or await browser.marked_print(pin) != fingerprint:
                 return False, "The page changed, so nothing happened. Ask June again."
-            if cost is not None and not shows_total(await browser.all_text(), cost.amount):
+            if cost is not None and not shows_total(await browser.all_text(), cost.amount, cost.currency):
                 return False, f"The total on the page isn't {cost.amount} {cost.currency} anymore, so nothing was bought. Ask June again."
             try:
                 done = await (browser.type_marked(pin, text, submit) if typing else browser.click_marked(pin))
@@ -982,7 +993,7 @@ class State:
             proposal,
         )
 
-    async def _pay(self, backend, args: dict, approver):
+    async def _pay(self, backend, args: dict, approver, hold=None):
         """Place an order with a card saved in Bitwarden. One approval, with the cost and the card, covers
         filling the card and pressing the button; June's model never sees the card itself."""
         ref = str(args.get("ref", "")).strip()
@@ -1018,7 +1029,7 @@ class State:
             browser = await self.browser.approved()
             if browser.url != url or await browser.marked_print(pin) != fingerprint:
                 return False, "The page changed, so nothing was paid. Ask June again."
-            if not shows_total(await browser.all_text(), amount):
+            if not shows_total(await browser.all_text(), amount, currency):
                 return False, f"The total on the page isn't {amount} {currency} anymore, so nothing was paid. Ask June again."
             try:
                 details = await asyncio.to_thread(self.passwords.card, card.id)
@@ -1039,12 +1050,21 @@ class State:
                 return False, "June couldn't find the card fields. Finish it in the browser."
             if await browser.marked_print(pin) != fingerprint:
                 return False, "The page changed after the card went in, so June didn't place the order. Check the browser."
+            if not shows_total(await browser.all_text(), amount, currency):
+                # The card or the address can bring shipping or tax: the charge must still be what was approved.
+                return False, f"The total changed after the card went in, so June didn't place the order. It's no longer {amount} {currency}."
             try:
                 placed = await browser.click_marked(pin)
             except Exception:
                 placed = False
             if not placed:
                 return False, "The card went in, but the order button didn't work. Finish it in the browser."
+            await browser.settle()
+            after = await browser.all_text()
+            if DECLINED.search(after):
+                return False, f"{domain} didn't take {card.shown}. Look at the page in the browser."
+            if browser.url == url and not CONFIRMED.search(after):
+                return True, f"Pressed \u201c{label[:60]}\u201d on {domain} with {card.shown}, but the shop hasn't confirmed the order yet. Check the page before trying again."
             return True, f"Placed the order on {domain} with {card.shown}. Look for the confirmation."
 
         details = [
@@ -1060,7 +1080,8 @@ class State:
         )
         if in_task:
             self._june_says(f"A Desk task needs your OK to spend {amount} {currency}.", proposals=[proposal])
-            outcome = await self._wait_for_proposal(proposal.id, BROWSER_HELP_WAIT)
+            async with hold() if hold else contextlib.nullcontext():
+                outcome = await self._wait_for_proposal(proposal.id, BROWSER_HELP_WAIT)
             if outcome == "waiting":
                 self.proposals.expire(proposal.id)
                 outcome = "expired"
