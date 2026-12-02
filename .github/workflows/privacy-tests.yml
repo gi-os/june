@@ -1,0 +1,28 @@
+name: Privacy checker tests
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  privacy-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Test the privacy checker
+        run: python3 -B -m unittest discover -s tools
+      - name: Check the pull request when introducing the checker
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          git cat-file -e "$BASE^{commit}"
+          if ! git cat-file -e "$BASE:tools/privacy-check" 2>/dev/null; then
+            tools/privacy-check "$BASE..$HEAD"
+          fi
