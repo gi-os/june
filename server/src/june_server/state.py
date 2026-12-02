@@ -394,7 +394,7 @@ class State:
         Claude server (a key that went away) counts as Claude: never as the model at home."""
         if getattr(brain, "where", "cloud" if self.on_claude else "local") != "cloud":
             return frozenset()
-        return frozenset([*self.privacy.settings.never_send, "recordings"])
+        return frozenset([*self.privacy.settings.never_send, "recordings", *self.privacy.kept_spaces()])
 
     def history_for(self, brain, history: list[Message]) -> list[Message]:
         """The conversation ``brain`` may read. Claude reads only what it took part in: your messages
@@ -547,7 +547,7 @@ class State:
         if history and history[-1].role == "you" and history[-1].text == text:
             history = history[:-1]  # the message being answered goes last, once
         history = self.history_for(brain, history)
-        touched = [*self.privacy.touches(text)] if withheld else []
+        touched = [*self.privacy.touches(text), *self.privacy.touches_spaces(text)] if withheld else []
         if images and "photos" in withheld:
             touched.append("photos")  # a picture is a photo: it stays home, and June says she can't see it
         known = self.skills.all()
@@ -1461,7 +1461,7 @@ class State:
         known = self.skills.all()
         system = system_prompt(
             self.voice.system_prompt(), clock.today(), pages, self.settings.you.name, asked, skills=known,
-            withheld=withheld, touched=self.privacy.touches(asked) if withheld else (),
+            withheld=withheld, touched=[*self.privacy.touches(asked), *self.privacy.touches_spaces(asked)] if withheld else (),
         )
         system += (
             "\n\n## This is a Desk task\n\nWork through it step by step with your tools, as many steps as it takes. "

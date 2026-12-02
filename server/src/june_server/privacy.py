@@ -31,6 +31,9 @@ CLOUD_AGENT = "claude"
 
 log = logging.getLogger("june.privacy")
 
+# What a message must mention for it to be about a space (its content stays home when the space does).
+_SPACE_WORDS = {"work": re.compile(r"\b(work|meeting|meetings|colleague|colleagues|office)\b", re.IGNORECASE)}
+
 # Stand-in tests. A message "needs the cloud" when it asks for the web.
 _NEEDS_WEB = re.compile(r"\b(search|look up|latest|news|online|the web)\b|https?://", re.IGNORECASE)
 _TOUCHES = {
@@ -135,6 +138,16 @@ class PrivacyStore:
     def touches(self, text: str) -> list[str]:
         """The never-send categories a message is about."""
         return [category for category in self.settings.never_send if _TOUCHES[category].search(text)]
+
+    def kept_spaces(self) -> list[str]:
+        """The spaces whose content stays home from a cloud model. A space has a ``cloud`` rule of its own for
+        what comes from it (the work space, when meetings come from a notes service), and anything but
+        ``allowed`` keeps it home: on a Claude server there is nobody to ask, so ``ask`` keeps it home too."""
+        return [space.id for space in getattr(self.settings, "spaces", None) or [] if space.cloud != "allowed"]
+
+    def touches_spaces(self, text: str) -> list[str]:
+        """The kept spaces a message is about."""
+        return [space for space in self.kept_spaces() if space in _SPACE_WORDS and _SPACE_WORDS[space].search(text)]
 
     def route(self, agent: str, text: str, images: int) -> Route:
         if self.on_claude:
