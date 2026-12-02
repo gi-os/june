@@ -1,0 +1,32 @@
+#!/bin/sh
+set -eu
+
+root=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
+cd "$root"
+hook=$(git rev-parse --git-path hooks/pre-push)
+common=$(git rev-parse --path-format=absolute --git-common-dir)
+if ! python3 -c '
+from pathlib import Path
+import sys
+
+hook, root, common = (Path(arg).resolve() for arg in sys.argv[1:])
+sys.exit(not (hook.is_relative_to(root) or hook.is_relative_to(common)))
+' "$hook" "$root" "$common"; then
+    echo "install-hooks: shared hooks path left untouched; chain the June hook manually" >&2
+    exit 1
+fi
+
+if [ -e "$hook" ] || [ -L "$hook" ]; then
+    if [ "$(sed -n '2p' "$hook")" != '# June privacy pre-push hook' ]; then
+        echo "install-hooks: existing pre-push hook left in place; chain tools/pre-push from it" >&2
+        exit 1
+    fi
+fi
+
+checker_dir="$common/june-privacy"
+mkdir -p "$checker_dir" "$(dirname "$hook")"
+cp tools/privacy-check tools/privacy-allow.txt "$checker_dir/"
+chmod +x "$checker_dir/privacy-check"
+cp tools/pre-push "$hook"
+chmod +x "$hook"
+echo "Installed June's pre-push privacy check."
