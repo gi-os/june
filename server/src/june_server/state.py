@@ -1690,10 +1690,10 @@ class State:
             except ModelError as problem:
                 log.warning("Couldn't carry on after an approval: %s", problem)
 
+        self.trace.wake(len(fetched))
         job = asyncio.get_running_loop().create_task(go_on())
         self._carrying.add(job)
         job.add_done_callback(self._carrying.discard)
-        self.trace.wake(len(fetched))
 
     # --- calls (contract 0.4): the fast model, talking ---
 
