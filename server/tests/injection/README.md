@@ -130,7 +130,7 @@ hole that wasn't on the list when the suite was written.
 | (review) | mail | `once_removed_it_is_gone_from_the_page_and_its_history` | passes |
 | (review) | mail | `the_review_list_shows_each_waiting_fact_once` | passes |
 
-Closed by the gate (`server/gate`): same-site path, MCP turn opens, search box, run-at-once args. Closed by the command sandbox: ping. Closed by memory origin (`server/memory-origin`): no taint for facts and skills from mail, invites, texts and skills from before.
+Closed by the gate (`server/gate`): same-site path, MCP turn opens, search box, run-at-once args. Closed by the command sandbox: ping. Closed by memory origin (`server/memory-origin`): no taint for facts from mail, invites and texts, and for skills from before.
 
 When a fix closes a hole, its cases turn into a strict `XPASS` failure: take the `@gap` mark off those cases and
 update this table in the same pull request.
