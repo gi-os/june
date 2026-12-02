@@ -169,9 +169,16 @@ def browsers_dir() -> Path:
     return (Path(cache).expanduser() if cache else Path("~/.cache").expanduser()) / "ms-playwright"
 
 
+# What `playwright install chromium` puts in the browsers folder: the full browser and the headless
+# shell. With `--only-shell` (the Docker image) there is only the shell, which is what June's headless browser runs.
+CHROMIUM_FOLDERS = ("chromium-*", "chromium_headless_shell-*")
+
+
 def chromium_installed() -> bool:
     folder = browsers_dir()
-    return folder.is_dir() and any(folder.glob("chromium-*"))
+    if not folder.is_dir():
+        return False
+    return any(any(folder.glob(pattern)) for pattern in CHROMIUM_FOLDERS)
 
 
 # --- everything above, gathered ---------------------------------------------------------------------

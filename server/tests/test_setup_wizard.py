@@ -446,6 +446,38 @@ def test_a_key_file_other_people_can_read_is_made_private(setup, running_june, c
     no_secret(script.out, KEY)
 
 
+def test_a_key_file_that_cannot_be_made_private_does_not_stop_setup(setup, running_june, claude, monkeypatch):
+    """A key file another user owns: setup says so and asks for a new key, which goes in a private file."""
+    path = setup.data / "secrets" / "anthropic_key"
+    path.parent.mkdir(parents=True)
+    path.write_text(OTHER_KEY + "\n")
+    path.chmod(0o644)
+    real_chmod = wizard.os.chmod
+
+    def refuse(target, mode):
+        if Path(target) == path:
+            raise PermissionError(1, "Operation not permitted")
+        real_chmod(target, mode)
+
+    monkeypatch.setattr(wizard.os, "chmod", refuse)
+    # data, name, Claude; Enter keeps the saved key (it cannot be), then a new key; home network, no background service
+    script = Script(["", "", "", "", "n"], ["", KEY])
+    assert run_wizard(setup, script, FakeService()) == 0
+    assert "The saved key file cannot be made private: Operation not permitted." in script.out
+    assert "Paste a new key to replace it." in script.out
+    assert path.read_text().strip() == KEY and stat.S_IMODE(path.stat().st_mode) == 0o600  # replaced, and private
+    assert "Key works (…1234)" in script.out
+    no_secret(script.out, KEY, OTHER_KEY)
+
+
+def test_a_blank_key_file_setting_is_replaced_by_the_default(setup, running_june, claude):
+    setup.seed(f'[server]\nhost = "0.0.0.0"\nport = {running_june.port}\n[claude]\napi_key_file = "   "\n')
+    script = Script(FIRST_RUN[:4] + ["n"], [KEY])
+    run_wizard(setup, script, FakeService())
+    assert setup.toml()["claude"]["api_key_file"] == "secrets/anthropic_key"
+    assert claude_key(load_settings(setup.config)) == KEY  # the server reads the key setup saved
+
+
 def test_an_empty_key_file_setting_from_the_example_config_is_filled_in(setup, running_june, claude):
     setup.seed(f'[server]\nhost = "0.0.0.0"\nport = {running_june.port}\n[claude]\napi_key_env = "ANTHROPIC_API_KEY"\napi_key_file = ""\n')
     script = Script(FIRST_RUN[:4] + ["n"], [KEY])
@@ -1030,9 +1062,20 @@ def test_the_doctor_in_a_container_points_to_compose(setup, serve, claude, monke
 
 
 def test_chromium_is_looked_for_where_playwright_puts_it(tmp_path, monkeypatch):
+    monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(tmp_path / "not-there"))
+    assert not checks.chromium_installed()
     monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(tmp_path))
     assert not checks.chromium_installed()
-    (tmp_path / "chromium-1234").mkdir()
+    (tmp_path / "ffmpeg-1011").mkdir()  # something else Playwright keeps there
+    assert not checks.chromium_installed()
+    (tmp_path / "chromium-1234").mkdir()  # `playwright install chromium`
+    assert checks.chromium_installed()
+
+
+def test_the_headless_shell_alone_counts_as_chromium(tmp_path, monkeypatch):
+    """The Docker image installs only the shell (`--only-shell`), and that is what June's headless browser runs."""
+    monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(tmp_path))
+    (tmp_path / "chromium_headless_shell-1234").mkdir()
     assert checks.chromium_installed()
 
 

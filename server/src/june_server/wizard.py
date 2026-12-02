@@ -250,15 +250,23 @@ class Wizard:
             self.say("The brain is not set up yet. Run june setup again to finish it.")
 
     def read_key(self) -> str:
-        path = self.view.new_key_file
         try:
-            key = path.read_text().strip()
+            return self.view.new_key_file.read_text().strip()
         except OSError:
             return ""
-        if key and os.name == "posix" and path.stat().st_mode & 0o077:
-            os.chmod(path, 0o600)  # the server refuses a key file other people can read
-            self.say("Made the key file private (only you can read it).")
-        return key
+
+    def keep_key_file(self) -> bool:
+        """Make the saved key file private, so it can be kept. False if that cannot be done (it is not yours, say)."""
+        path = self.view.new_key_file
+        try:
+            if os.name == "posix" and path.stat().st_mode & 0o077:
+                os.chmod(path, 0o600)  # the server refuses a key file other people can read
+                self.say("Made the key file private (only you can read it).")
+        except OSError as problem:
+            self.say(f"The saved key file cannot be made private: {problem.strerror or 'not allowed'}.")
+            self.say("Paste a new key to replace it.")
+            return False
+        return True
 
     def brain_claude(self) -> bool:
         saved = self.read_key()
@@ -271,6 +279,9 @@ class Wizard:
             key = typed or saved
             if not key:
                 self.say("No key entered.")
+                continue
+            if not typed and not self.keep_key_file():
+                saved = ""  # it cannot be kept; ask for a new key, which is written to a new file
                 continue
             verdict = claude_key_works(key)
             if verdict.ok:
@@ -294,7 +305,7 @@ class Wizard:
             write_private(path, key + "\n")
         # The file wins over the environment variable, so a key saved here is the one June uses.
         changes = {
-            "api_key_file": str(self.view.raw.get("claude", {}).get("api_key_file") or CLAUDE_KEY_FILE),
+            "api_key_file": str(self.view.raw.get("claude", {}).get("api_key_file") or "").strip() or CLAUDE_KEY_FILE,
             **{name: claude[name] for name in CLAUDE_MODELS},
         }
         self.save({"brain": {"provider": "claude"}, "claude": changes})
