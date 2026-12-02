@@ -382,6 +382,8 @@ class Schedule:
         self._after(item, now)
 
     async def _start(self, item: Item, now: dt.datetime) -> bool:
+        if self.state.gate.paused:
+            return False  # it waits, still due: it starts once June is resumed, or says it was missed if that is too late
         if self.tightened(item):  # a task Claude wrote under looser settings doesn't start under stricter ones
             self._say(item, f"stopped {item.title[:100]} because your privacy settings changed")
             self._after(item, now)

@@ -33,6 +33,7 @@ import logging
 import os
 import re
 import shlex
+import stat
 import tempfile
 import threading
 from collections.abc import Iterable
@@ -42,13 +43,14 @@ from typing import Any
 log = logging.getLogger("june.taint")
 
 # Taint that a tool's answer set in this very turn, against taint the turn started with (what is in its prompt).
-READ_NOW = frozenset({"page", "tool", "command", "read", "mail", "messages", "calendar", "file"})
+READ_NOW = frozenset({"page", "tool", "command", "read", "mail", "messages", "calendar", "file", "lookup", "skill_opened"})
 STANDING = frozenset({"earlier", "memory", "skill", "checkin", "schedule"})
 CHECKIN_PREFIX = "msg_checkin_"
 OWN_ORIGIN = "yours"
 OWN_SOURCE_KINDS = frozenset({"chat"})  # before facts carried an origin: what the owner said to June
 MOST_KEPT_MESSAGES = 2000
 MOST_WALK = 2000  # files looked at under one folder before it all counts as outside
+MOST_HASHED = 1_000_000  # bytes: a bigger file is never June's own (she writes smaller ones)
 # What a safe command reads, and whether it shows file contents or only names.
 SHOWS_CONTENT = frozenset({"cat", "head", "tail"})
 SHOWS_NAMES = frozenset({"ls", "du", "wc"})
@@ -196,8 +198,8 @@ class Outside:
                 self.skills.setdefault(skill.name, []).append(skill_hash(skill))
         if self.workspace.is_dir():
             for path in self._walk(self.workspace):
-                with contextlib.suppress(OSError):
-                    self.files[self._key(path)] = [text_hash(path.read_bytes().decode("utf-8", "replace"))]
+                if (text := _plain_text(path)) is not None:
+                    self.files[self._key(path)] = [text_hash(text)]
         self._save()
 
     def _save(self) -> None:
@@ -286,16 +288,17 @@ class Outside:
     def file_outside(self, path: Path) -> bool:
         """Whether a file holds outside text: anything but a version June wrote herself in a clean turn."""
         path = Path(path)
-        if not path.is_file():
+        try:
+            if not stat.S_ISREG(path.lstat().st_mode):
+                return path.is_symlink()  # a link may lead anywhere; a folder, a pipe or a device holds no text of its own
+        except OSError:
             return False
         with self._lock:
             kept = self.files.get(self._key(path))
         if not kept:
             return True
-        try:
-            return text_hash(path.read_bytes().decode("utf-8", "replace")) not in kept
-        except OSError:
-            return True
+        text = _plain_text(path)
+        return text is None or text_hash(text) not in kept
 
     def any_outside(self, paths: Iterable[Path]) -> bool:
         """Whether any of these files, or any file in these folders, holds outside text. A folder with more files
@@ -367,6 +370,18 @@ class Outside:
     def job(self, job_id: str | None) -> str | None:
         with self._lock:
             return self.jobs.get(job_id or "")
+
+
+def _plain_text(path: Path) -> str | None:
+    """A regular file's text, or None: never a pipe, a device or a link (opening one can block or lead anywhere),
+    nor a file too big to be one June wrote."""
+    try:
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_size > MOST_HASHED:
+            return None
+        return path.read_bytes().decode("utf-8", "replace")
+    except OSError:
+        return None
 
 
 def scalars(value: Any) -> list[str]:

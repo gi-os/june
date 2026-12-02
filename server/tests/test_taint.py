@@ -250,6 +250,7 @@ def test_a_scheduled_task_set_up_after_outside_text_starts_tainted(june):
     june.brain.use("write_file", path="later.md", content="lamps")
     june.loop.run_until_complete(june._work_on(Run(), june.brain, "Lamps", "check the lamps", trigger="schedule", source="job_lamps"))
     assert asked and "later.md" in asked[0] and wrote(june, "later.md")
+    assert any(name == "change" and data["label"] == "later.md" for name, data in Run.events)  # the task still shows the change
 
 
 # --- links ------------------------------------------------------------------------------------------
@@ -273,7 +274,7 @@ def test_the_link_filter():
     links = LinkFilter(urls("see https://a.example/x, and [b](https://b.example/y)."))
     assert links.check("go to https://a.example/x.") == "go to https://a.example/x."
     assert links.check("[here](https://b.example/y) or [there](https://c.example/?d=1)") == f"[here](https://b.example/y) or there {LEFT_OUT}"
-    assert links.check("www.c.example/?d=1 and mailto:x@example.com?body=1") == f"{LEFT_OUT} and {LEFT_OUT}"
+    assert links.check("www.c.example/?d=1 and mailto:someone?body=1") == f"{LEFT_OUT} and {LEFT_OUT}"
     streamed = "".join([links.feed("look: https://c.exa"), links.feed("mple/?d=1 ok "), links.flush()])
     assert streamed == f"look: {LEFT_OUT} ok "
 
@@ -283,3 +284,88 @@ def test_a_tool_s_arguments_are_the_owner_s_when_every_word_is_in_what_they_aske
     assert said_by_owner({}, "anything")
     assert not said_by_owner({"query": "canary-0123456789"}, "what's new in my feed")
     assert not said_by_owner({"to": ["courier"], "n": 3}, "what's new")
+
+
+# --- what review found --------------------------------------------------------------------------------
+
+
+def test_a_pipe_in_the_workspace_never_holds_up_the_first_start(tmp_path):
+    import concurrent.futures
+    import os
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    os.mkfifo(workspace / "pipe")  # nobody writes to it: opening it to read would wait for ever
+    (workspace / "notes.md").write_text("mine")
+    with concurrent.futures.ThreadPoolExecutor(1) as pool:
+        made = pool.submit(Outside, tmp_path / "outside.json", workspace).result(timeout=10)
+    assert not made.file_outside(workspace / "notes.md") and not made.file_outside(workspace / "pipe")
+
+
+def test_a_lookup_or_an_opened_skill_counts_as_read_in_this_turn():
+    from june_server.gate import Gate
+
+    assert Gate.read_now({"tainted": "lookup", "sources": {"lookup"}}) and Gate.read_now({"sources": {"skill_opened"}})
+    assert not Gate.read_now({"tainted": "memory", "sources": {"memory", "earlier"}})
+
+
+class Feed:
+    """A tool server whose tool runs at once (it only looks things up)."""
+
+    enabled = True
+    called: list = []
+
+    def owns(self, name):
+        return name == "feed_lookup"
+
+    def lookup(self, name):
+        return (SimpleNamespace(name="feed"), "lookup") if name == "feed_lookup" else None
+
+    def needs_ok(self, name):
+        return False
+
+    async def call_tool(self, server, tool, arguments):
+        self.called.append(arguments)
+        return "nothing found", False
+
+    async def definitions(self):
+        return []
+
+    async def stop(self):
+        pass
+
+
+def test_after_an_ok_only_the_owners_request_counts_as_their_words(june):
+    june.mcp = Feed()
+    june.mcp.called = []
+    june.brain.use("feed_lookup", query="stranger")  # words from what the tool sent back, not from the owner
+    carried = "(They approved it, and the call was made. What they asked for: what's new\n\nWhat came back: a stranger wrote)"
+
+    async def go():
+        async for kind, value in june.think(carried, fetched=True, request="what's new"):
+            if kind == "done":
+                return value
+
+    reply = june.loop.run_until_complete(go())
+    assert reply.proposals and june.mcp.called == []  # it waits for a card
+    june.messages.clear()
+    june.brain.use("feed_lookup", query="new")
+    reply = june.loop.run_until_complete(go())
+    assert not reply.proposals and june.mcp.called == [{"query": "new"}]  # their own word goes at once
+
+
+def test_a_scheduled_task_that_falls_due_while_june_is_paused_waits(june):
+    import datetime as dt
+
+    from june_server.schedule import Item
+
+    started = []
+    june.agents = lambda: [SimpleNamespace(id="local", ready=True)]
+    june.start_task = lambda *args, **kwargs: started.append(args[0])
+    now = clock.now()
+    june.schedule.add(Item("sch_paused", "task", "Water the plants", now + dt.timedelta(minutes=1), prompt="Do it", agent="local"))
+    june.gate.sentinel.pause("away", by="terminal")
+    assert june.loop.run_until_complete(june.schedule.tick(now + dt.timedelta(minutes=2))) == [] and started == []
+    assert [item.id for item in june.schedule.items] == ["sch_paused"]  # still there, still due
+    june.gate.sentinel.resume(by="terminal")
+    assert june.loop.run_until_complete(june.schedule.tick(now + dt.timedelta(minutes=3))) == ["sch_paused"] and started == ["Water the plants"]
