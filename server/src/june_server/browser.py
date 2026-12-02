@@ -831,11 +831,15 @@ class JuneBrowser:
 
         self._idle_later = asyncio.get_running_loop().call_later(WORKING_FOR, idle)
 
-    async def wait_for_you(self, most: float) -> bool:
+    @property
+    def handbacks(self) -> int:
+        return self._handbacks
+
+    async def wait_for_you(self, most: float, since: int | None = None) -> bool:
         """After asking for help: wait until you hand the browser back. False if ``most`` seconds pass first.
 
         Only your hand-back counts (or two minutes after your last input), never another task using it."""
-        start = self._handbacks
+        start = self._handbacks if since is None else since
         deadline = time.monotonic() + most
         while time.monotonic() < deadline:
             self._is_yours()

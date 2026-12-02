@@ -929,6 +929,7 @@ class State:
             return f"They have more than one login for {domain}: {names}. Call browser_sign_in again with account.", None, None, None
         account = accounts[0]
         shown = f"{account.name} ({account.username})" if account.username else account.name
+        asked = self._asking
 
         async def sign_in() -> tuple[bool, str]:
             browser = await self.browser.approved()
@@ -957,7 +958,10 @@ class State:
                 self.browser.ask_for_help("Check the sign-in and send it")
                 return False, "June filled in the sign-in, but the page didn't send it. Finish it in the browser."
             if outcome == "username_first":
+                handbacks = self.browser.handbacks
                 self.browser.ask_for_help("Open the password step and hand the browser back")
+                if approver is None:
+                    self._carry_on(asked, sign_in_handback=handbacks)
                 return False, "Open the password step in the browser. June needs a new approval for that page."
             if outcome != "signed_in":
                 return False, "There was no sign-in form on the page."
@@ -1033,7 +1037,7 @@ class State:
                 return "unknown"  # approved in time, but it never said how it went
             await asyncio.sleep(BROWSER_WAIT_STEP)
 
-    def _carry_on(self, asked: str = "") -> None:
+    def _carry_on(self, asked: str = "", sign_in_handback: int | None = None) -> None:
         """After an OK in chat, June goes on with what you asked from where it stopped, as a new message.
 
         The prompt holds nothing from the page, and the turn counts as one that read a page: no skills
@@ -1042,8 +1046,15 @@ class State:
             return
 
         async def go_on() -> None:
+            if sign_in_handback is not None:
+                if not await self.browser.wait_for_you(BROWSER_HELP_WAIT, since=sign_in_handback):
+                    self.browser.stop_waiting()
+                    return
+                status = "They handed the browser back after opening the password step. No password has been filled. Ask for a fresh sign-in approval for this page."
+            else:
+                status = "They approved the step you asked about, and it went through."
             request = f" What they asked for: {asked[:500]}" if asked else ""
-            text = f"(They approved the step you asked about, and it went through.{request} Read the page again if you need it, and carry on with what they asked. If nothing is left, say how it went in a line.)"
+            text = f"({status}{request} Read the page again if you need it, and carry on with what they asked. If nothing is left, say how it went in a line.)"
             try:
                 async for kind, value in self.think(text, outside=True):
                     if kind == "done":

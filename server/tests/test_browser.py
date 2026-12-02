@@ -152,6 +152,8 @@ class FakeBackend(Backend):
             self.url = self.moves_to  # the user name step went to another site
         if self.url != approved_url:
             return "moved"
+        if self.login_outcome == "username_first":
+            return self.login_outcome
         self.logins.append((username, password))
         return self.login_outcome
 
@@ -727,6 +729,21 @@ def test_after_your_ok_in_chat_june_carries_on(real_browsing):
     asked = model.calls[-1]["messages"][-1]["content"]
     assert asked.startswith("(They approved the step you asked about, and it went through.")
     assert SECRET not in json.dumps(model.calls)
+
+
+def test_chat_sign_in_resumes_on_handback_without_reusing_the_approval(real_browsing):
+    client, june, fake, model = real_browsing
+    tool(client, june, "browser_open", url="https://shop.example/login")
+    _, _, _, proposal = tool(client, june, "browser_sign_in")
+    fake.login_outcome = "username_first"
+    assert approve(client, proposal)["status"] == "failed"
+    assert june.browser.state == "needs_you" and not model.calls and not fake.logins
+    model.replies.append("Please approve signing in on the password page.")
+    client.portal.call(june.browser.your_input, {"type": "go", "url": "https://shop.example/password"})
+    client.portal.call(june.browser.your_input, {"type": "hand_back"})
+    until(lambda: model.calls)
+    assert "fresh sign-in approval" in model.calls[-1]["messages"][-1]["content"]
+    assert not fake.logins and SECRET not in json.dumps(model.calls)
 
 
 def test_carrying_on_quotes_nothing_from_the_page_and_writes_no_files(real_browsing):
