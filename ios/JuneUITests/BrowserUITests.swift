@@ -86,6 +86,20 @@ final class BrowserUITests: XCTestCase {
     }
 
     @MainActor
+    func testAddressDraftSurvivesSwitchingFieldsOnTheSamePage() throws {
+        let app = launch()
+        app.open(URL(string: "june://browser")!)
+        XCTAssertTrue(app.staticTexts["browserState"].waitForLabel("June needs you", timeout: 10))
+        let address = app.textFields["browserAddress"]
+        address.tap()
+        address.typeText("draft")
+        let draft = try XCTUnwrap(address.value as? String)
+        XCTAssertTrue(draft.contains("draft"))
+        app.textFields["browserText"].tap()
+        XCTAssertEqual(address.value as? String, draft)
+    }
+
+    @MainActor
     func testSettingsOpensIt() {
         let app = launch()
         app.buttons["Settings"].firstMatch.tap()

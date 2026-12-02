@@ -201,6 +201,7 @@ struct BrowserScreen: View {
 private struct BrowserContent: View {
     let model: BrowserModel
     @State private var address = ""
+    @State private var hasPendingAddressUpdate = false
     @State private var typed = ""
     @State private var viewSize = CGSize.zero
     @State private var dragLast: CGPoint?
@@ -223,8 +224,16 @@ private struct BrowserContent: View {
             .padding(16)
         }
         .scrollDismissesKeyboard(.interactively)
-        .onChange(of: model.url) { _, new in if !addressFocused { address = new } }
-        .onChange(of: addressFocused) { _, focused in if !focused { address = model.url } }
+        .onChange(of: model.url) { _, new in
+            hasPendingAddressUpdate = addressFocused
+            if !addressFocused { address = new }
+        }
+        .onChange(of: addressFocused) { _, focused in
+            if !focused, hasPendingAddressUpdate {
+                address = model.url
+                hasPendingAddressUpdate = false
+            }
+        }
         .onAppear { address = model.url }
     }
 
