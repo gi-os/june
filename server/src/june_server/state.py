@@ -186,7 +186,7 @@ class State:
             cards[1].view = sample_life.photos_view()
             sample_cards = [*cards, *sample_life.live_cards()]
         self.today = TodayCards(sample_cards, settings.sample_delay, review=self.voice.review)
-        self.proposals = Proposals(settings.sample_delay, on_change=self.today.proposal_changed)
+        self.proposals = Proposals(settings.sample_delay, on_change=self._proposal_changed)
         if not self.real:
             for proposal, outcome in sample_life.proposals():
                 self.proposals.add(proposal, outcome)
@@ -261,7 +261,8 @@ class State:
 
     def rate(self, target_type: str, target_id: str, rating: str | None) -> None:
         if target_type == "card":
-            known = {card.id for card in self.life.today().cards} if self.real else set(self.today.cards)
+            # Every card Today has, not only the first few it shows: a live one can push another past the limit.
+            known = {card.id for card in self.life.all_cards()} if self.real else set(self.today.cards)
         else:
             known = {message.id for message in self.messages}
         if target_id not in known:
@@ -628,6 +629,16 @@ class State:
         )
 
     # --- June's browser (contract 0.5) ---
+
+    def _proposal_changed(self, proposal: Proposal) -> None:
+        self.today.proposal_changed(proposal)
+        if self.real and getattr(self, "life", None) is not None:
+            # Today's "Waiting on you" card comes and goes with the proposal, on the stream too.
+            card = self.life.waiting_card(proposal)
+            if proposal.status == "waiting":
+                self.today.show(card)
+            else:
+                self.today.hide(card.id)
 
     def _browser_changed(self, state: str, note: str | None) -> None:
         """A card on Today while June needs you in the browser, gone once it doesn't."""
