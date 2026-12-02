@@ -111,6 +111,7 @@ struct CallView: View {
     }
 
     private var privacyText: String {
+        if store.runsInTheCloud { return "Cloud · Claude" }
         guard store.agent == .claude else { return "Private · at home" }
         return "Cloud · \(store.activeAgent?.name ?? "agent")"
     }

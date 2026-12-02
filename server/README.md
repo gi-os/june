@@ -70,6 +70,8 @@ The tests check every response against the contract with their own description o
 | `src/june_server/meetings.py` | Meetings and recordings |
 | `src/june_server/memory/` | The wiki: page files, the git store, the search index |
 | `src/june_server/voice.py` | June's voice: loads `SOUL.md`, checks what goes out for bot habits |
+| `src/june_server/checkins.py` | June looks at your day by herself and speaks up when it's worth it |
+| `src/june_server/worker.py` | June keeps working while nobody is using the model: tidying memory, getting ready for the day |
 | `src/june_server/devices.py` | Pairing and device tokens |
 | `src/june_server/connect/` | June as an MCP server at `/mcp`, with the Claude app's sign-in under `/oauth` ([docs/mcp.md](../docs/mcp.md)) |
 | `src/june_server/probe.py` | Looks at the home machines for `/status` and `check` |
@@ -101,6 +103,16 @@ With a config file loaded (a real home server), nothing sample is shown: no samp
 
 Chat history (`data/chat.jsonl`) and card ratings (`data/ratings.jsonl`, the phase 2 check) are kept across restarts. Chat without a model configured says so instead of answering with sample replies.
 
+### Check-ins
+
+On a real server with a model, June looks at your day by herself and speaks up only when something is worth it, in the app only: a chat message and a Today card, never a push notification ([`checkins.py`](src/june_server/checkins.py)). Every `[checkins] every_minutes` (30) she gathers what's current (now, your next events today and early tomorrow, reminders due or overdue, birthdays soon, proposals waiting, Desk tasks that finished or failed since she last looked, the browser, the last 10 chat messages and what she already said today) and asks the local GPU model (the fast Claude model on a server that runs on Claude, see [docs/claude.md](docs/claude.md)), with no tools: is there one thing worth telling them right now? The answer is `NOTHING` or the words to send. The words go through the voice check like a chat reply, without links, are kept as a June chat message, and put a "From June" card on Today (`card_checkin_<n>`, with a Reply link to `june://chat`).
+
+She skips a look when it's outside `start`–`end` (08:00–22:00, the server's timezone), when `most_per_day` (4 posts) or `most_looks_per_day` (48 model looks, even if nothing is posted) is reached, when the last check-in was less than `min_gap_minutes` (120) ago, or when you wrote in chat in the last 15 minutes. If the model can't be reached she logs one line and waits for the next look. The day's look count and each check-in (`data/checkins.jsonl`) are kept across restarts: today's cards come back, nothing is said twice, and older days' cards stay gone. Set `[checkins] enabled = false` to turn it off.
+
+### Background work
+
+The model on the GPU box costs only electricity, so June uses it when nobody else is: she reads newly imported items into the wiki, writes the day's line before you open the app, tidies memory (merges duplicate pages, writes summaries, makes pages for names that have none, asks one profile question when it would help), looks ahead for check-ins, and starts a Desk task again that failed only because the model was down ([`worker.py`](src/june_server/worker.py), details in [docs/worker.md](docs/worker.md)). Chat, calls and Desk tasks always go first, and she backs off when the GPU box slows down or stops answering. What she learns shows in Learned, each with an undo. `[worker] enabled = false` turns it off; `quiet_hours = "23:00-07:00"` keeps it still at night.
+
 ### The local model and your memory (phase 1)
 
 With `[machines.gpu] base_url` set, chat answers with the model on the GPU box ([`brain.py`](src/june_server/brain.py)): it recalls the wiki pages the message is about, builds the prompt from `SOUL.md`, today's date, your name (`[you] name`), those pages and the last 20 messages, and checks the reply for bot habits before sending it. Without it, chat keeps the canned sample replies.
@@ -119,7 +131,7 @@ Skills ([`skills.py`](src/june_server/skills.py)) are folders with a `SKILL.md` 
 
 ### Desk (phase 3)
 
-On a real server, a Desk task runs June's tool loop with room for 30 rounds. Each tool use is a `step`, a file June writes is a `change`, and the outcome is a `message`, then `done` (or `failed`, with a message, if the model can't be reached). A command that needs your OK pauses the task (`approval`, status `needs_you`) until you decide. The agents are `local` and `local_fast` (the GPU box's main and fast models); the Claude agents say not ready until the cloud agent is built. Tasks are kept in `data/tasks/`; one still running when June restarts is marked failed.
+On a real server, a Desk task runs June's tool loop with room for 30 rounds. Each tool use is a `step`, a file June writes is a `change`, and the outcome is a `message`, then `done` (or `failed`, with a message, if the model can't be reached). A command that needs your OK pauses the task (`approval`, status `needs_you`) until you decide. The agents are `local` and `local_fast` (the GPU box's main and fast models) and `claude` and `claude_hard` (Claude through the API, see [docs/claude.md](docs/claude.md)); each says whether it is ready. Tasks are kept in `data/tasks/`; one still running when June restarts is marked failed.
 
 Chat replies stream as the model writes them; the checked reply (voice fixes, a rewrite if needed) comes in `done`, and the app swaps it in.
 

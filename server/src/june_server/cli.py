@@ -147,9 +147,18 @@ def check(argv: list[str]) -> None:
     else:
         line("Mac", probes.mac_answers(), f"{settings.mac.ssh_host} {'answers' if probes.mac_answers() else 'does not answer'} on the ssh port")
 
-    key = settings.claude.api_key_env
-    # Only whether it is set. The key itself is never read here or printed.
-    line("Cloud agent", None if not probes.cloud_key_is_set() else True, f"${key} is {'set' if probes.cloud_key_is_set() else 'not set, so the cloud agent is off'}")
+    # Only whether there is a key June can use. The key itself is never printed.
+    on_claude = settings.brain.provider == "claude"
+    has_key = probes.cloud_key_is_set()
+    if settings.claude.api_key_file:
+        said = f"{settings.claude.api_key_file} has a key" if has_key else f"{settings.claude.api_key_file} can't be used (missing, empty, or not private: chmod 600)"
+    else:
+        key = settings.claude.api_key_env
+        said = f"${key} is set" if has_key else f"${key} is not set"
+    if on_claude:
+        line("Brain", has_key, f"June runs on Claude: {said}")
+    else:
+        line("Cloud agent", True if has_key else None, said + ("" if has_key else ", so the cloud agent is off"))
 
     if problems:
         raise SystemExit(f"{problems} thing{'' if problems == 1 else 's'} to fix.")

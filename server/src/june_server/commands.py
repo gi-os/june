@@ -15,9 +15,12 @@ limit, and only the end of a long output is kept.
 from __future__ import annotations
 
 import os
+import re
 import shlex
 import subprocess
 from pathlib import Path
+
+from .config import DEFAULT_GIT_COMMIT_EMAIL
 
 TIMEOUT_SECONDS = 60
 MOST_OUTPUT = 4000
@@ -29,6 +32,21 @@ SAFE = {
 }  # fmt: skip
 # These read files: their paths must stay inside the workspace.
 READS_FILES = {"cat", "du", "head", "ls", "tail", "wc"}
+# ``ps`` only in the plain forms that list processes. The BSD ``e`` option (``ps eww``, ``ps -e``) prints
+# each process's environment, which holds the server's own secrets.
+PS_ARGS = {"aux", "-A", "-a", "-x", "-ax", "-axu", "-u", "-l"}
+# Git options that write a file, read outside the repository, or run another program. Git also accepts any
+# unambiguous start of a long option (``--pathspec-fr``), so a start of one of these counts as well.
+_FOLLOWS_LINKS = re.compile(r"^-[A-Za-z]*[LH][A-Za-z]*$")
+_GIT_UNSAFE = (
+    "--output", "--no-index", "--exec-path", "--upload-pack", "--receive-pack", "--ext-diff", "--textconv",
+    "--pathspec-from-file", "--git-dir", "--work-tree", "-O",
+)
+# ``git commit`` can read its message from any file (-F, --file, -t, --template), and a link in the workspace
+# can make that file any file at all. It also takes those as ``--fil`` or in a cluster (``-aF``), so a list of
+# the options to block cannot be complete: only these run without asking.
+_COMMIT_FLAGS = {"-a", "--all", "--allow-empty", "-q", "--quiet", "-s", "--signoff", "--amend", "--no-edit"}
+_COMMIT_SHORT = re.compile(r"^-(?:[aqs]*m|[aqs]+)$")  # -a, -qs, -m, -am: a trailing m takes the message that follows
 # Local git, all undoable and none of it leaves the machine. Pushing, cloning,
 # remotes and config always ask.
 SAFE_GIT = {"status", "diff", "log", "show", "branch", "add", "commit", "restore", "switch", "checkout"}
@@ -36,16 +54,26 @@ _SHELL_MARKS = set(";|&<>`$\n\\(){}*?")
 
 
 class Commands:
-    def __init__(self, workspace: Path) -> None:
+    def __init__(self, workspace: Path, *, git_commit_email: str = DEFAULT_GIT_COMMIT_EMAIL) -> None:
         self.workspace = workspace
+        self.git_commit_email = git_commit_email
+
+    def inside(self, path: Path) -> bool:
+        """True if ``path``, with every link followed, is the workspace or in it."""
+        try:
+            root, real = self.workspace.resolve(), path.resolve()
+        except (OSError, RuntimeError):  # a link loop, say
+            return False
+        return real == root or root in real.parents
 
     def folder(self, name: str = "") -> Path | None:
-        """A folder inside the workspace, or None if the name would leave it."""
+        """A folder inside the workspace, or None if the name would leave it (by its words, or by a link)."""
         if not name or name in (".", "./"):
             return self.workspace
         if name.startswith(("/", "~")) or ".." in Path(name).parts:
             return None
-        return self.workspace / name
+        path = self.workspace / name
+        return path if self.inside(path) else None
 
     @staticmethod
     def parts(command: str) -> list[str]:
@@ -72,7 +100,12 @@ class Commands:
             # One plain local subcommand, nothing that points git elsewhere.
             # Global options (-C, -c) would come before the subcommand, so requiring the
             # subcommand first rules them out; these two can still point it elsewhere.
-            if not args or args[0] not in SAFE_GIT or any(a.startswith(("--git-dir", "--work-tree")) for a in args):
+            if not args or args[0] not in SAFE_GIT:
+                return False
+            options = args[1:]  # all of them: a -- can be the value of an option before it (checkout -b --), not the end of options
+            if any(self._git_option_unsafe(option) for option in options):
+                return False
+            if args[0] == "commit" and not self._commit_options_ok(options):
                 return False
             return not any(a.startswith(("/", "~")) or ".." in Path(a).parts for a in args[1:] if not a.startswith("-"))
         if program not in SAFE:
@@ -82,13 +115,63 @@ class Commands:
             return "-c" in args and args.index("-c") + 1 < len(args) and args[args.index("-c") + 1].isdigit() and 0 < int(args[args.index("-c") + 1]) <= 5 and not any(a in ("-f", "-i") for a in args)
         if program == "pmset":
             return args[:1] == ["-g"]
+        if program == "ps":
+            return all(arg in PS_ARGS for arg in args)
         if program in READS_FILES:
+            # Options that make them follow links (ls -L, du -H, --dereference) or read names from a file.
+            if any(_FOLLOWS_LINKS.match(arg) or arg.startswith(("--dereference", "--files0-from")) for arg in args):
+                return False
             for arg in args:
                 if arg.startswith("-"):
                     continue
                 if arg.startswith(("/", "~")) or ".." in Path(arg).parts:
                     return False
         return True
+
+    @staticmethod
+    def _git_option_unsafe(option: str) -> bool:
+        """True for an option that writes a file, reads outside the repository or runs a program, written in
+        full or as the start of the long name (git takes ``--outp`` for ``--output``)."""
+        if not option.startswith("-"):
+            return False
+        name = option.split("=", 1)[0]
+        if option.startswith("--") and len(name) > 2 and any(blocked.startswith(name) for blocked in _GIT_UNSAFE if blocked.startswith("--")):
+            return True
+        return option.startswith(_GIT_UNSAFE)
+
+    @staticmethod
+    def _commit_options_ok(options: list[str]) -> bool:
+        """True when ``git commit`` has only the options that cannot read a file: a message, ``-a`` and the like."""
+        pending = iter(options)
+        for option in pending:
+            if option in ("-m", "--message"):
+                if next(pending, None) is None:  # the message itself, whatever it looks like
+                    return False
+            elif option == "--":  # not the value of -m (that is taken above): the end of the options, then file names
+                return True
+            elif option.startswith("--message=") or option in _COMMIT_FLAGS:
+                continue
+            elif _COMMIT_SHORT.match(option):
+                if option.endswith("m") and next(pending, None) is None:
+                    return False
+            elif option.startswith("-"):
+                return False
+        return True
+
+    def _leaves(self, argv: list[str], where: Path) -> bool:
+        """True if a file named in a read-only command leads out of the workspace by a link.
+
+        Git is left out on purpose: it never follows a link in the working tree (it treats it as
+        a link), and the options that read or write elsewhere are refused in ``_is_safe_one``."""
+        if argv[0] not in READS_FILES:
+            return False
+        operands, after_dashes = [], False
+        for arg in argv[1:]:
+            if after_dashes or not arg.startswith("-"):
+                operands.append(arg)
+            elif arg == "--":
+                after_dashes = True  # everything after it is a file name, even if it starts with a dash
+        return any(not self.inside(where / arg) for arg in operands)
 
     def run(self, command: str, *, shell: bool, folder: str = "") -> tuple[int, str]:
         """Run in the workspace (or a folder in it). Returns the exit code and the output (the end of it, if long)."""
@@ -106,15 +189,16 @@ class Commands:
                     return code, "\n".join(o for o in outputs if o)
             return 0, "\n".join(o for o in outputs if o)
         argv = ["/bin/sh", "-c", command] if shell else shlex.split(command)
+        if not shell and self._leaves(argv, where):
+            return 2, "that path leaves the workspace"
         env = {
             "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
             "HOME": os.environ.get("HOME", ""),
             "LANG": "en_US.UTF-8",
-            # June commits as itself, and never as anyone's address.
             "GIT_AUTHOR_NAME": "June",
-            "GIT_AUTHOR_EMAIL": "june",
+            "GIT_AUTHOR_EMAIL": self.git_commit_email,
             "GIT_COMMITTER_NAME": "June",
-            "GIT_COMMITTER_EMAIL": "june",
+            "GIT_COMMITTER_EMAIL": self.git_commit_email,
             "GIT_TERMINAL_PROMPT": "0",
         }
         try:

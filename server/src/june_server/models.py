@@ -234,8 +234,14 @@ class ModelInfo(Model):
     ready: bool
 
 
+class Brain(Model):
+    where: Where  # "local": the model at home. "cloud": Claude, through the API
+    model: str
+
+
 class Status(Model):
     version: str
+    brain: Brain
     machines: list[Machine]
     models: list[ModelInfo]
 
@@ -256,6 +262,13 @@ class Card(Model):
     proposal_id: str | None = None
     sources: list[SourceRef]
     created_at: IsoTime
+
+
+class BrowserStatus(Model):
+    state: Literal["idle", "working", "needs_you", "yours"]
+    url: str | None = None
+    title: str | None = None
+    note: str | None = None
 
 
 class Today(Model):

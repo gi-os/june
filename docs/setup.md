@@ -27,7 +27,7 @@ It installs June, downloads the browser June uses, and starts the setup. It does
 1. **Where June keeps data.** Your wiki, photos and the list of paired phones. The default is `~/.june/data`. Back this folder up.
 2. **Your name.** What June calls you. You can skip it.
 3. **June's brain.**
-   - *Claude:* paste your API key. You will not see it as you paste. June checks it with one small call and says "Key works". The key is saved only on this computer, in a file only you can read.
+   - *Claude:* paste your API key. You will not see it as you paste. June checks it with one small call and says "Key works". The key is saved only on this computer, in a file only you can read (`api_key_file` in the settings; June will not use a key file other people can read). Your messages go to Anthropic when Claude answers. What you keep home in Settings never does. See [server/docs/claude.md](../server/docs/claude.md).
    - *A model on this network:* enter the server's address (LM Studio is `http://localhost:1234/v1`, Ollama is `http://localhost:11434/v1`), then pick the main model and a faster one for quick jobs.
 4. **How the phone reaches June.**
    - *Home network only:* works on your Wi-Fi at home, with nothing to install. The phone and this computer must be on the same Wi-Fi.

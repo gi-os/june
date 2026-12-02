@@ -125,7 +125,7 @@ class View:
 
     @property
     def claude(self) -> dict:
-        return {**CLAUDE_MODELS, "api_key_file": CLAUDE_KEY_FILE, "api_key_env": "ANTHROPIC_API_KEY", **self.raw.get("claude", {})}
+        return {**CLAUDE_MODELS, "api_key_file": "", "api_key_env": "ANTHROPIC_API_KEY", **self.raw.get("claude", {})}
 
     @property
     def gpu(self) -> dict:
@@ -141,10 +141,21 @@ class View:
             return "local"
         return ""
 
-    @property
-    def key_file(self) -> Path:
-        value = Path(str(self.claude["api_key_file"])).expanduser()
+    def under_data(self, name: str) -> Path:
+        """A path from the config: a relative one is under the data folder, like the server reads it."""
+        value = Path(name.strip()).expanduser()
         return value if value.is_absolute() else self.data_dir / value
+
+    @property
+    def key_file(self) -> Path | None:
+        """The key file the config names, or None when the key comes from the environment."""
+        name = str(self.claude["api_key_file"]).strip()
+        return self.under_data(name) if name else None
+
+    @property
+    def new_key_file(self) -> Path:
+        """Where setup saves a key: the file the config names, else the default one."""
+        return self.key_file or self.under_data(CLAUDE_KEY_FILE)
 
     @property
     def local_address(self) -> str:

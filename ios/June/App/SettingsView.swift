@@ -42,11 +42,21 @@ struct SettingsView: View {
                     }
                 }
 
+                ConnectSection()
+
                 Section {
                     NavigationLink("Sources") { SourcesScreen() }
                         .frame(minHeight: 44)
                 } footer: {
                     Text("Choose what June reads, on your phone, home server and Mac.")
+                }
+
+                Section {
+                    Button("June's browser") { store.openBrowser() }
+                        .frame(minHeight: 44)
+                        .accessibilityIdentifier("openBrowser")
+                } footer: {
+                    Text("Watch June's web browser and take it over.")
                 }
 
                 Section {
@@ -85,7 +95,9 @@ struct SettingsView: View {
                 } header: {
                     Text("Privacy")
                 } footer: {
-                    Text("June answers with models on your machines at home. Cloud agents see only what you allow here.")
+                    Text(store.runsInTheCloud
+                         ? "June runs on Claude, in the cloud. What you turn off here never leaves home."
+                         : "June answers with models on your machines at home. Cloud agents see only what you allow here.")
                 }
 
                 Section {
@@ -139,6 +151,8 @@ struct SettingsView: View {
                         Text(store.isPaired ? "This phone is paired." : "Enter the code your server shows.")
                     }
                 }
+
+                AboutSection()
             }
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)

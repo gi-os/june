@@ -101,6 +101,7 @@ private final class MockWikiStore: @unchecked Sendable {
 /// Invented sample data matching the design mockups. Nothing here is real.
 struct MockJuneAPI: JuneAPI {
     static let todayKey = "2026-11-30"
+    var history: [Message]? = nil
 
     static func at(_ key: String, _ hour: Int, _ minute: Int = 0) -> Date {
         var c = DayKey.calendar.dateComponents([.year, .month, .day], from: DayKey.date(key) ?? .now)
@@ -124,6 +125,7 @@ struct MockJuneAPI: JuneAPI {
 
     func status() async throws -> ServerStatus {
         ServerStatus(version: "0.1.0",
+                     brain: .init(where: .local, model: "local-model"),
                      machines: [.init(role: .gpu, online: true, detail: "GPU box, model ready"),
                                 .init(role: .server, online: true, detail: "Home server, up 12 days"),
                                 .init(role: .mac, online: false, detail: "Mac mini, offline")],
@@ -227,7 +229,7 @@ struct MockJuneAPI: JuneAPI {
     func chatMessages(before: String?, limit: Int) async throws -> [Message] {
         await pause()
         let tue = "2026-11-24", mon = Self.todayKey
-        return [
+        let messages = history ?? [
             Message(id: "msg_1", role: .june, text: "So the GPU box runs the model, and the Mac mini goes on the shelf by the router.",
                     createdAt: Self.at("2026-11-23", 21, 10), memory: [], tools: [], skills: [], model: "local-model"),
             Message(id: "msg_2", role: .you, text: "Where did I leave the GPU box setup?",
@@ -248,6 +250,8 @@ struct MockJuneAPI: JuneAPI {
             Message(id: "msg_7", role: .june, text: "Saved it to your Ideas board.",
                     createdAt: Self.at(mon, 9, 20), memory: [], tools: [], skills: [], model: "local-model")
         ]
+        let end = before.flatMap { id in messages.firstIndex { $0.id == id } } ?? messages.endIndex
+        return Array(messages[..<end].suffix(limit))
     }
 
     func sendMessage(text: String, agent: SendMessageRequest.Agent?, images: [String]) -> AsyncThrowingStream<ChatEvent, Error> {

@@ -250,14 +250,20 @@ class Wizard:
             self.say("The brain is not set up yet. Run june setup again to finish it.")
 
     def read_key(self) -> str:
+        path = self.view.new_key_file
         try:
-            return self.view.key_file.read_text().strip()
+            key = path.read_text().strip()
         except OSError:
             return ""
+        if key and os.name == "posix" and path.stat().st_mode & 0o077:
+            os.chmod(path, 0o600)  # the server refuses a key file other people can read
+            self.say("Made the key file private (only you can read it).")
+        return key
 
     def brain_claude(self) -> bool:
         saved = self.read_key()
         self.say("Your key is saved only on this machine, in a file only you can read.")
+        self.say("Your messages go to Anthropic when Claude answers. What you keep home in Settings never does.")
         for _ in range(ATTEMPTS):
             if saved:
                 self.say(f"A key is saved (…{saved[-4:]}). Press Enter to keep it.")
@@ -283,10 +289,12 @@ class Wizard:
 
     def save_claude(self, key: str | None) -> None:
         claude = self.view.claude
+        path = self.view.new_key_file
         if key is not None:
-            write_private(self.view.key_file, key + "\n")
+            write_private(path, key + "\n")
+        # The file wins over the environment variable, so a key saved here is the one June uses.
         changes = {
-            "api_key_file": str(self.view.raw.get("claude", {}).get("api_key_file", CLAUDE_KEY_FILE)),
+            "api_key_file": str(self.view.raw.get("claude", {}).get("api_key_file") or CLAUDE_KEY_FILE),
             **{name: claude[name] for name in CLAUDE_MODELS},
         }
         self.save({"brain": {"provider": "claude"}, "claude": changes})

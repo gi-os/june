@@ -18,9 +18,16 @@ from types import SimpleNamespace
 
 import pytest
 
+import dataclasses
+
 from conftest import PAIR_CODE
+from fake_anthropic import fake_claude  # noqa: F401 (fixture)
 from june_server import checks, doctor, home, tomlwrite, wizard
-from june_server.checks import Tools
+from june_server.checks import Tools, Verdict
+from june_server.config import CheckinSettings, WorkerSettings, claude_key, load_settings
+from test_chat import send
+from test_claude import sent_key
+from test_real_server import frozen, start  # noqa: F401 (fixture)
 from june_server.cli import june, main
 from june_server.service import LABEL, UNIT, LaunchAgent, SystemdUser, job_for
 
@@ -393,8 +400,6 @@ anything = [1, 2]
 
 
 def test_the_config_loads_in_the_server(setup, running_june, claude):
-    from june_server.config import load_settings
-
     setup.pairing_code()
     script = Script(FIRST_RUN, [KEY])
     setup.pair_when_asked(script)
@@ -402,6 +407,51 @@ def test_the_config_loads_in_the_server(setup, running_june, claude):
     settings = load_settings(setup.config)
     assert settings.you.name == "Sam"
     assert settings.server.data_dir == setup.data
+    assert settings.brain.provider == "claude" and settings.claude.fast_model == "claude-haiku-5-5"
+    assert settings.claude.api_key_file == "secrets/anthropic_key"
+    assert claude_key(settings) == KEY  # the server finds the key the wizard saved, and accepts the file's mode
+
+
+def test_a_server_set_up_by_the_wizard_answers_on_claude(setup, fake_claude, frozen, monkeypatch):
+    """Setup, then the real server on the file it wrote: a chat message gets Claude's answer, sent with the saved key."""
+    monkeypatch.setattr(wizard, "claude_key_works", lambda key: Verdict(True))  # the fake API below only streams chat
+    script = Script(["", "Sam", "", "", "n"], [KEY])  # data, name, Claude, home network, no background service
+    assert run_wizard(setup, script, FakeService()) == 0
+    no_secret(script.out, KEY)
+
+    settings = dataclasses.replace(
+        load_settings(setup.config), pair_code=PAIR_CODE, sample_delay=0, worker=WorkerSettings(enabled=False), checkins=CheckinSettings(enabled=False)
+    )
+    client = start(settings)
+    try:
+        fake_claude.replies.append("Hi Sam, it's June.")
+        done = send(client, text="hello")[-1][1]
+    finally:
+        client.__exit__(None, None, None)
+    assert (done["where"], done["model"]) == ("cloud", "claude-opus-5-5")
+    assert done["text"].startswith("Hi Sam")
+    assert fake_claude.calls and all(sent_key(call) == KEY for call in fake_claude.calls)
+
+
+def test_a_key_file_other_people_can_read_is_made_private(setup, running_june, claude):
+    path = setup.data / "secrets" / "anthropic_key"
+    path.parent.mkdir(parents=True)
+    path.write_text(KEY + "\n")
+    path.chmod(0o644)
+    script = Script(["", "", "", "", "n"], [""])  # keep the key that is there
+    run_wizard(setup, script, FakeService())
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert "Made the key file private" in script.out
+    assert "Key works (…1234)" in script.out
+    no_secret(script.out, KEY)
+
+
+def test_an_empty_key_file_setting_from_the_example_config_is_filled_in(setup, running_june, claude):
+    setup.seed(f'[server]\nhost = "0.0.0.0"\nport = {running_june.port}\n[claude]\napi_key_env = "ANTHROPIC_API_KEY"\napi_key_file = ""\n')
+    script = Script(FIRST_RUN[:4] + ["n"], [KEY])
+    run_wizard(setup, script, FakeService())
+    assert setup.toml()["claude"]["api_key_file"] == "secrets/anthropic_key"
+    assert claude_key(load_settings(setup.config)) == KEY
 
 
 # --- a key that does not work ------------------------------------------------------------------------
@@ -471,6 +521,8 @@ def test_first_run_with_a_model_on_the_network(setup, running_june, serve):
     assert not (setup.data / "secrets" / "anthropic_key").exists()
     assert "Found 3 models:" in script.out and "alpha-70b" in script.out
     assert [r.path for r in models.requests] == ["/v1/models"]
+    settings = load_settings(setup.config)  # what the server reads from it
+    assert settings.brain.provider == "local" and settings.gpu.main_model == "beta-8b" and settings.gpu.fast_model == "gamma-32b"
 
 
 def test_the_address_can_be_typed_loosely(setup, running_june, serve):
@@ -810,7 +862,7 @@ def test_the_service_files_never_hold_a_key(tmp_path):
 def good_install(setup, june_fake, claude_fake, **server):
     """Everything in place, so the doctor has nothing to complain about."""
     extra = "".join(f'{name} = "{value}"\n' for name, value in server.items())
-    setup.seed(f'[server]\nport = {june_fake.port}\n{extra}[brain]\nprovider = "claude"\n')
+    setup.seed(f'[server]\nport = {june_fake.port}\n{extra}[brain]\nprovider = "claude"\n[claude]\napi_key_file = "secrets/anthropic_key"\n')
     key = setup.data / "secrets" / "anthropic_key"
     tomlwrite.write_private(key, KEY + "\n")
     (setup.root / "SOUL.md").write_text("You are June.\n")
@@ -849,11 +901,9 @@ def test_the_doctor_passes_when_everything_works(setup, serve, claude, monkeypat
     assert "(…1234, claude-haiku-5-5)" in script.out
 
 
-def test_every_failure_comes_with_its_fix(setup, serve, monkeypatch):
+def test_every_failure_comes_with_its_fix(setup, serve, claude, monkeypatch):
     june_fake = serve(june_server)
-    rejecting = serve(claude_api("another-key"))  # does not know the saved key
-    monkeypatch.setenv("ANTHROPIC_BASE_URL", rejecting.url)
-    good_install(setup, june_fake, rejecting, public_url="http://127.0.0.1:9")
+    good_install(setup, june_fake, claude, public_url="http://127.0.0.1:9")
     key = setup.data / "secrets" / "anthropic_key"
     key.chmod(0o644)
     (setup.data / "secrets" / "bw_session").write_text("session\n")  # they use sign-ins, so bw is needed
@@ -865,14 +915,64 @@ def test_every_failure_comes_with_its_fix(setup, serve, monkeypatch):
     assert run_doctor(setup, script, FakeService(installed=True, running=False), which=lambda name: None) == 1
 
     out = script.out
-    assert "!!  Brain" in out and "Claude did not answer: invalid key" in out
+    # A key file other people can read is one problem, and the brain is not tried with it (the server would refuse it too).
+    assert "--  Brain" in out and "not checked until the key file is private" in out
     assert "!!  Key file" in out and f"Fix: chmod 600 {key}" in out
     assert "!!  Service" in out and "Fix: june start" in out
     assert "!!  Public URL" in out and "http://127.0.0.1:9 does not answer" in out
     assert "!!  Chromium" in out and "Fix: june install-browser" in out
     assert "!!  Bitwarden" in out and "Fix: brew install bitwarden-cli" in out
-    assert out.count("Fix:") == 6 and "6 things to fix." in out
+    assert out.count("Fix:") == 5 and "5 things to fix." in out
+    assert claude.requests == []  # nothing was sent with that key
     no_secret(out, KEY)
+
+
+def test_a_key_that_claude_does_not_accept_is_a_brain_failure(setup, serve, monkeypatch):
+    june_fake = serve(june_server)
+    rejecting = serve(claude_api("another-key"))  # does not know the saved key
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", rejecting.url)
+    good_install(setup, june_fake, rejecting)
+    script = Script()
+    assert run_doctor(setup, script, FakeService(installed=True, running=True)) == 1
+    assert "!!  Brain" in script.out and "Claude did not answer: invalid key" in script.out
+    assert "Fix: june setup" in script.out
+    no_secret(script.out, KEY)
+
+
+def test_the_doctor_reads_the_key_the_way_the_server_does(setup, serve, claude, monkeypatch):
+    """No key file in the config: the key is in the environment variable, as config.claude_key says."""
+    june_fake = serve(june_server)
+    setup.seed(f'[server]\nport = {june_fake.port}\n[brain]\nprovider = "claude"\n')
+    (setup.root / "SOUL.md").write_text("x")
+    script = Script()
+    run_doctor(setup, script, FakeService(installed=True, running=True))
+    assert "Claude has no API key" in script.out and "Fix: june setup" in script.out
+    assert "--  Key file" in script.out and "$ANTHROPIC_API_KEY, not a file" in script.out
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", KEY)
+    script = Script()
+    assert run_doctor(setup, script, FakeService(installed=True, running=True)) == 0
+    assert "Claude answers (…1234, claude-haiku-5-5)" in script.out
+    assert claude.requests[-1].headers["x-api-key"] == KEY
+    no_secret(script.out, KEY)
+
+    # With a key file named, the file wins, as it does in the server.
+    tomlwrite.write_private(setup.data / "claude.key", OTHER_KEY + "\n")
+    setup.seed(setup.config.read_text() + '[claude]\napi_key_file = "claude.key"\n')
+    script = Script()
+    assert run_doctor(setup, script, FakeService(installed=True, running=True)) == 0
+    assert claude.requests[-1].headers["x-api-key"] == OTHER_KEY
+    no_secret(script.out, KEY, OTHER_KEY)
+
+
+def test_an_empty_key_file_is_said_without_showing_anything(setup, serve, claude):
+    june_fake = serve(june_server)
+    good_install(setup, june_fake, claude)
+    tomlwrite.write_private(setup.data / "secrets" / "anthropic_key", "\n")
+    script = Script()
+    assert run_doctor(setup, script, FakeService(installed=True, running=True)) == 1
+    assert "!!  Brain" in script.out and "should hold only the key" in script.out
+    assert str(setup.data) not in "".join(line for line in script.lines if "Brain" in line)  # the message names the file, not the path
 
 
 def test_a_failure_prints_exactly_one_fix_line(setup, serve, claude, monkeypatch):

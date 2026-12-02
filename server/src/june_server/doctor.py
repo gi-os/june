@@ -8,14 +8,14 @@ anything failed.
 from __future__ import annotations
 
 import argparse
-import os
+import dataclasses
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from . import CONTRACT_VERSION, __version__
 from .checks import Tools, chromium_installed, claude_answers, healthy, playwright_present
-from .config import load_settings
+from .config import KeyFileError, Settings, claude_key, claude_key_file, load_settings
 from .home import View, load_view, resolve_config
 from .probe import models_at
 from .voice import find_soul
@@ -59,20 +59,12 @@ CLAUDE_FIXES = {
 
 
 class Doctor:
-    def __init__(self, view: View, tools: Tools) -> None:
+    def __init__(self, view: View, tools: Tools, settings: Settings) -> None:
         self.view = view
         self.t = tools
-
-    def claude_key(self) -> tuple[str, str]:
-        """The key and where it came from (``file`` or ``env``); empty if there is none. Never shown."""
-        try:
-            key = self.view.key_file.read_text().strip()
-        except OSError:
-            key = ""
-        if key:
-            return key, "file"
-        name = str(self.view.claude["api_key_env"])
-        return os.environ.get(name, "").strip(), "env"
+        # The server's own settings, with the data folder made absolute the way the server will see it,
+        # so the key is read exactly as the server reads it (config.claude_key). It is never shown.
+        self.settings = settings
 
     def data_folder(self) -> Line:
         folder = self.view.data_dir
@@ -84,8 +76,17 @@ class Doctor:
             return fail("Data folder", f"{folder} cannot be written: {problem.strerror or problem}", "june setup")
         return ok("Data folder", f"{folder} can be written")
 
+    @staticmethod
+    def loose(path: Path) -> int | None:
+        """The mode of a key file that other users can read, else None."""
+        try:
+            mode = path.stat().st_mode & 0o777
+        except OSError:
+            return None
+        return mode if mode & 0o077 else None
+
     def brain(self) -> Line:
-        view = self.view
+        view, settings = self.view, self.settings
         provider = view.provider
         if provider == "local":
             url = str(view.gpu.get("base_url", ""))
@@ -96,11 +97,17 @@ class Doctor:
             if model and model not in served:
                 return fail("Brain", f"{model} is not on the model server", "june setup")
             return ok("Brain", f"{model or 'the model server'} answers at {url}")
-        key, _ = self.claude_key()
+        path = claude_key_file(settings)
+        if path is not None and self.loose(path) is not None:
+            return skip("Brain", "not checked until the key file is private (see Key file)")
+        try:
+            key = claude_key(settings)
+        except KeyFileError as problem:  # its words name the file, never its path or what is in it
+            return fail("Brain", str(problem), "june setup")
         if provider == "claude" or key:
             if not key:
                 return fail("Brain", "Claude has no API key", "june setup")
-            model = str(view.claude["fast_model"])
+            model = settings.claude.fast_model
             verdict = claude_answers(key, model)
             if verdict.ok:
                 return ok("Brain", f"Claude answers (…{key[-4:]}, {model})")
@@ -110,12 +117,13 @@ class Doctor:
     def key_file(self) -> Line:
         if self.view.provider == "local":
             return skip("Key file", "not used with a model on this network")
-        path = self.view.key_file
-        try:
-            mode = path.stat().st_mode & 0o777
-        except OSError:
+        path = claude_key_file(self.settings)
+        if path is None:
+            return skip("Key file", f"the key comes from ${self.settings.claude.api_key_env}, not a file")
+        if not path.exists():
             return skip("Key file", f"no key file yet at {path}")
-        if mode & 0o077:
+        mode = self.loose(path)
+        if mode is not None:
             return fail("Key file", f"{path} can be read by other users (mode {mode:o})", f"chmod 600 {path}")
         return ok("Key file", f"{path} is private")
 
@@ -202,8 +210,9 @@ def run(argv: list[str], tools: Tools | None = None) -> int:
         say("1 thing to fix.")
         return 1
     try:
-        load_settings(path)
+        settings = load_settings(path)
         view = load_view(path)
+        settings = dataclasses.replace(settings, server=dataclasses.replace(settings.server, data_dir=view.data_dir))
     except (OSError, ValueError, TypeError) as problem:
         show(fail("Config", f"cannot read {path}: {problem}", f"open {path} and fix the line it names"), say)
         say("1 thing to fix.")
@@ -211,7 +220,7 @@ def run(argv: list[str], tools: Tools | None = None) -> int:
     show(ok("Config", str(path)), say)
 
     problems = 0
-    for line in Doctor(view, tools).lines():
+    for line in Doctor(view, tools, settings).lines():
         show(line, say)
         problems += line.state == "fail"
     if problems:

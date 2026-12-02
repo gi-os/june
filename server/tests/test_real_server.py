@@ -100,7 +100,7 @@ def test_today_from_your_calendar_reminders_and_contacts(real):
     agenda = cards["Today"]
     assert agenda["title"] == "2 more things today"
     assert agenda["body"].splitlines() == ["10:30 Standup", "15:00 Dentist at Corner Clinic"]
-    assert agenda["actions"] == [{"id": "day", "label": "Day page", "kind": "link", "target": "june://days/2026-12-01"}]
+    assert agenda["actions"] == [{"id": "act_day", "label": "Day page", "kind": "link", "target": "june://days/2026-12-01"}]
     assert [s["kind"] for s in agenda["sources"]] == ["calendar", "calendar"]
     reminders = [card for card in today["cards"] if card["kind"] == "reminder"]
     assert [(c["title"], c.get("body")) for c in reminders] == [
