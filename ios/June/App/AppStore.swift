@@ -40,6 +40,7 @@ enum DetailRoute: Equatable {
     case proposal(String)
     case draft(DraftRoute)
     case money
+    case browser
     case wiki(String)
     case task(String)
 }
@@ -60,6 +61,8 @@ final class AppStore {
     var showDeskNotice = false
     /// The money screen showing as a sheet or on the right page.
     var moneyRoute = UserDefaults.standard.bool(forKey: "JuneMoney")
+    /// June's browser showing as a sheet or on the right page.
+    var browserRoute = false
     /// The Desk task showing on the right page.
     var deskTaskID: String?
     /// True while the window is wide enough for the two-page spread. RootView keeps this up to date;
@@ -121,6 +124,7 @@ final class AppStore {
         if let id = proposalRoute { return .proposal(id) }
         if let draft = draftRoute { return .draft(draft) }
         if moneyRoute { return .money }
+        if browserRoute { return .browser }
         if let page = wikiRoute { return .wiki(page.id) }
         if tab == .desk, let id = deskTaskID { return .task(id) }
         return nil
@@ -131,6 +135,7 @@ final class AppStore {
         if proposalRoute != nil { proposalRoute = nil; return }
         if draftRoute != nil { draftRoute = nil; return }
         if moneyRoute { moneyRoute = false; return }
+        if browserRoute { browserRoute = false; return }
         if wikiRoute != nil { wikiRoute = nil; return }
         deskTaskID = nil
     }
@@ -288,6 +293,7 @@ final class AppStore {
     /// Handles a link opened in the app. A pairing link opens Settings, which asks before pairing.
     func open(_ url: URL) {
         guard url.scheme?.lowercased() == "june" else { return }
+        if url.host()?.lowercased() == "browser" { openBrowser(); return }
         pairingNote = nil
         if let link = PairingLink(url: url) {
             pairingLink = link
@@ -341,7 +347,7 @@ final class AppStore {
     /// The data itself is cleared by `loadAll`.
     /// Doesn't touch `loadTask`: `reload()` already replaced it with the load for the new connection.
     func resetForNewConnection() {
-        proposalRoute = nil; draftRoute = nil; wikiRoute = nil; moneyRoute = false; deskTaskID = nil
+        proposalRoute = nil; draftRoute = nil; wikiRoute = nil; moneyRoute = false; browserRoute = false; deskTaskID = nil
         showDeskNotice = false
         ratings = [:]; undone = []; undoing = []
         openBoardID = nil
@@ -447,7 +453,14 @@ final class AppStore {
     /// On the spread the right page holds one thing at a time, so the newest pick wins: call this before setting a route.
     private func clearDetailRoutes() {
         guard isWide else { return }
-        proposalRoute = nil; draftRoute = nil; moneyRoute = false; wikiRoute = nil; deskTaskID = nil
+        proposalRoute = nil; draftRoute = nil; moneyRoute = false; browserRoute = false; wikiRoute = nil; deskTaskID = nil
+    }
+
+    /// Shows June's browser: a sheet on the phone, the right page on the spread. Settings closes first.
+    func openBrowser() {
+        clearDetailRoutes()
+        showSettings = false
+        browserRoute = true
     }
 
     func openPage(_ id: String) {
@@ -459,6 +472,7 @@ final class AppStore {
         guard let url = URL(string: target), let scheme = url.scheme?.lowercased() else { return }
         switch scheme {
         case "june":
+            if url.host()?.lowercased() == "browser" { openBrowser(); return }
             guard let screen = url.host(), let tab = JuneTab(rawValue: screen.lowercased()) else { return }
             self.tab = tab
             let rest = url.pathComponents.filter { $0 != "/" }.first

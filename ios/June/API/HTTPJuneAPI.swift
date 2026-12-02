@@ -492,6 +492,17 @@ struct HTTPJuneAPI: JuneAPI {
     func money() async throws -> MoneyResponse {
         try await send(MoneyResponse.self, makeRequest("GET", "money"))
     }
+
+    // MARK: Browser
+
+    func browser() async throws -> BrowserStatus {
+        try await send(BrowserStatus.self, makeRequest("GET", "browser"))
+    }
+
+    func browserLive() throws -> any BrowserLive {
+        guard let token else { throw JuneAPIError.notPaired }
+        return BrowserConnection(apiBase: baseURL, token: token, onUnauthorized: onUnauthorized)
+    }
 }
 
 extension Error {

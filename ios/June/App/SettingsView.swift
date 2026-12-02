@@ -50,6 +50,14 @@ struct SettingsView: View {
                 }
 
                 Section {
+                    Button("June's browser") { store.openBrowser() }
+                        .frame(minHeight: 44)
+                        .accessibilityIdentifier("openBrowser")
+                } footer: {
+                    Text("Watch June's web browser and take it over.")
+                }
+
+                Section {
                     Picker("Cloud agents", selection: Binding(
                         get: { privacy.privacy?.cloud ?? .ask },
                         set: { value in Task { await privacy.setCloud(value) } })) {

@@ -1,0 +1,198 @@
+import Foundation
+import CoreGraphics
+
+// The browser socket from docs/api.md ("Browser"). Foundation only, so it can be tested without a screen.
+
+enum BrowserState: String, LenientEnum, Sendable {
+    case idle, working
+    case needsYou = "needs_you"
+    case yours
+    static var fallback: BrowserState { .idle }
+}
+
+/// `GET /browser`.
+struct BrowserStatus: Codable, Sendable, Equatable {
+    var state: BrowserState
+    var url: String?
+    var title: String?
+    var note: String?
+}
+
+/// Messages from the server.
+enum BrowserDown: Sendable, Equatable {
+    /// A JPEG of the page and its size in pixels.
+    case frame(image: Data, width: Int, height: Int)
+    case page(url: String, title: String)
+    case state(BrowserState, note: String?)
+}
+
+enum BrowserKey: String, Sendable, CaseIterable {
+    case enter = "Enter", tab = "Tab", backspace = "Backspace", escape = "Escape"
+    case up = "ArrowUp", down = "ArrowDown", left = "ArrowLeft", right = "ArrowRight"
+}
+
+/// Messages to the server. Positions are in frame pixels.
+enum BrowserUp: Sendable, Equatable {
+    case tap(x: Double, y: Double)
+    case scroll(x: Double, y: Double, dx: Double, dy: Double)
+    case text(String)
+    case key(BrowserKey)
+    case go(String)
+    case back
+    case handBack
+}
+
+enum BrowserCodec {
+    /// Decodes a text frame. Unknown types return nil, so newer servers don't break the view.
+    static func decode(_ text: String) -> BrowserDown? {
+        guard let data = text.data(using: .utf8) else { return nil }
+        let decoder = JuneCoding.makeDecoder()
+        guard let head = try? decoder.decode(Head.self, from: data) else { return nil }
+        switch head.type {
+        case "frame":
+            guard let m = try? decoder.decode(FrameMessage.self, from: data),
+                  let image = Data(base64Encoded: m.image) else { return nil }
+            return .frame(image: image, width: m.width, height: m.height)
+        case "page":
+            return (try? decoder.decode(PageMessage.self, from: data)).map {
+                .page(url: $0.url ?? "", title: $0.title ?? "")
+            }
+        case "state":
+            return (try? decoder.decode(StateMessage.self, from: data)).map { .state($0.state, note: $0.note) }
+        default:
+            return nil
+        }
+    }
+
+    static func encode(_ up: BrowserUp) -> URLSessionWebSocketTask.Message {
+        let object: [String: Any]
+        switch up {
+        case .tap(let x, let y): object = ["type": "tap", "x": x, "y": y]
+        case .scroll(let x, let y, let dx, let dy): object = ["type": "scroll", "x": x, "y": y, "dx": dx, "dy": dy]
+        case .text(let text): object = ["type": "text", "text": text]
+        case .key(let key): object = ["type": "key", "key": key.rawValue]
+        case .go(let url): object = ["type": "go", "url": url]
+        case .back: object = ["type": "back"]
+        case .handBack: object = ["type": "hand_back"]
+        }
+        let body = (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])) ?? Data()
+        return .string(String(decoding: body, as: UTF8.self))
+    }
+
+    private struct Head: Decodable { let type: String }
+    private struct FrameMessage: Decodable { let image: String; let width: Int; let height: Int }
+    private struct PageMessage: Decodable { let url: String?; let title: String? }
+    private struct StateMessage: Decodable { let state: BrowserState; let note: String? }
+}
+
+/// Where taps land: the picture is drawn aspect-fit inside its view, so there can be bars on two sides.
+enum BrowserGeometry {
+    /// The rectangle the frame occupies inside a view of `view` size, aspect-fit and centered.
+    static func imageRect(view: CGSize, frame: CGSize) -> CGRect {
+        guard view.width > 0, view.height > 0, frame.width > 0, frame.height > 0 else { return .zero }
+        let scale = min(view.width / frame.width, view.height / frame.height)
+        let size = CGSize(width: frame.width * scale, height: frame.height * scale)
+        return CGRect(x: (view.width - size.width) / 2, y: (view.height - size.height) / 2,
+                      width: size.width, height: size.height)
+    }
+
+    /// A point in the view as a pixel in the frame, or nil when it falls on the bars.
+    static func framePoint(_ point: CGPoint, view: CGSize, frame: CGSize) -> CGPoint? {
+        let rect = imageRect(view: view, frame: frame)
+        guard rect.width > 0, rect.contains(point) else { return nil }
+        let scale = frame.width / rect.width
+        return CGPoint(x: min(max((point.x - rect.minX) * scale, 0), frame.width - 1),
+                       y: min(max((point.y - rect.minY) * scale, 0), frame.height - 1))
+    }
+
+    /// A drag in view points as a distance in frame pixels.
+    static func frameDistance(_ points: CGSize, view: CGSize, frame: CGSize) -> CGSize {
+        let rect = imageRect(view: view, frame: frame)
+        guard rect.width > 0 else { return .zero }
+        let scale = frame.width / rect.width
+        return CGSize(width: points.width * scale, height: points.height * scale)
+    }
+}
+
+/// One live browser connection. The real one is a WebSocket; sample mode has its own.
+protocol BrowserLive: Sendable {
+    /// Opens the connection and yields messages until it ends.
+    func messages() -> AsyncThrowingStream<BrowserDown, Error>
+    func send(_ message: BrowserUp) async throws
+    func close()
+}
+
+enum BrowserError: Error, LocalizedError, Sendable {
+    case refused
+    case closed(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .refused: "Pair this phone in Settings."
+        case .closed(let why): why.isEmpty ? "Could not connect." : why
+        }
+    }
+}
+
+/// `GET /v1/browser/live` (a WebSocket). Sends the device token with the handshake.
+final class BrowserConnection: BrowserLive, @unchecked Sendable {
+    private let task: URLSessionWebSocketTask
+    private let onUnauthorized: (@Sendable () -> Void)?
+    private let lock = NSLock()
+    private var closing = false
+    private var closedByUs: Bool { lock.withLock { closing } }
+
+    /// `apiBase` is the API root including `/v1`, as `HTTPJuneAPI.baseURL` holds it.
+    init(apiBase: URL, token: String, session: URLSession = .shared, onUnauthorized: (@Sendable () -> Void)? = nil) {
+        self.onUnauthorized = onUnauthorized
+        var parts = URLComponents(url: apiBase.appendingPathComponent("browser/live"), resolvingAgainstBaseURL: false)!
+        parts.scheme = parts.scheme == "https" ? "wss" : "ws"
+        var request = URLRequest(url: parts.url!)
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        task = session.webSocketTask(with: request)
+        // Frames are base64 JPEGs, well past the 1 MB default.
+        task.maximumMessageSize = 16 * 1024 * 1024
+    }
+
+    func messages() -> AsyncThrowingStream<BrowserDown, Error> {
+        let task = self.task
+        return AsyncThrowingStream { [self] continuation in
+            task.resume()
+            let reader = Task {
+                do {
+                    while !Task.isCancelled {
+                        if case .string(let text) = try await task.receive(), let message = BrowserCodec.decode(text) {
+                            continuation.yield(message)
+                        }
+                    }
+                    continuation.finish()
+                } catch {
+                    if self.closedByUs { continuation.finish(); return }
+                    let status = (task.response as? HTTPURLResponse)?.statusCode
+                    if task.closeCode == .policyViolation || status == 401 || status == 403 {
+                        self.onUnauthorized?()
+                        continuation.finish(throwing: BrowserError.refused)
+                    } else if let reason = task.closeReason, !reason.isEmpty {
+                        continuation.finish(throwing: BrowserError.closed(String(decoding: reason, as: UTF8.self)))
+                    } else {
+                        continuation.finish(throwing: error)
+                    }
+                }
+            }
+            continuation.onTermination = { _ in
+                reader.cancel()
+                task.cancel(with: .normalClosure, reason: nil)
+            }
+        }
+    }
+
+    func send(_ message: BrowserUp) async throws {
+        task.resume()
+        try await task.send(BrowserCodec.encode(message))
+    }
+
+    func close() {
+        lock.withLock { closing = true }
+        task.cancel(with: .normalClosure, reason: nil)
+    }
+}
