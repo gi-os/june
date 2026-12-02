@@ -489,14 +489,26 @@ class PlaywrightBackend(Backend):
 # formaction and formmethod win over the form's, so they count too.
 _FORM_ACTION = """
 el => {
-  const form = el.form;
+  // A form's fields show up as its properties (a field named "method" hides form.method), so
+  // everything is read through the built-in getters.
+  const own = (proto, name) => Object.getOwnPropertyDescriptor(proto, name);
+  const form = el.form;  // the field's own property: only a form's are taken over by names
   if (!form) return '';
-  const buttons = [...form.querySelectorAll('button:not([type]), button[type=submit], input[type=submit], input[type=image]')];
-  // An explicit GET puts what's typed in the address. No method at all usually means a script sends it.
-  if ((form.getAttribute('method') || '').toLowerCase() === 'get' ||
-      buttons.some(b => (b.getAttribute('formmethod') || '').toLowerCase() === 'get')) return 'not-post:';
+  const attr = (name) => own(Element.prototype, 'getAttribute').value.call(form, name);
+  // No method means GET, which puts what's typed in the address. Most such forms are sent by a
+  // script anyway; for the rest, POST keeps it out of the address.
+  if (attr('method') === null) own(Element.prototype, 'setAttribute').value.call(form, 'method', 'post');
+  const method = own(HTMLFormElement.prototype, 'method').get.call(form);
+  // The form's controls, with the ones outside it that name it (form="..."), and image buttons,
+  // which form.elements leaves out.
+  const controls = [...own(HTMLFormElement.prototype, 'elements').get.call(form)];
+  const images = [...document.querySelectorAll('input')].filter(i => i.type === 'image' && i.form === form);
+  const buttons = [...controls, ...images].filter(b =>
+    (b.tagName === 'BUTTON' || b.tagName === 'INPUT') && (b.type === 'submit' || b.type === 'image'));
+  if (method !== 'post' || buttons.some(b => b.hasAttribute('formmethod') && b.formMethod !== 'post')) return 'not-post:';
   const targets = buttons.filter(b => b.hasAttribute('formaction')).map(b => b.formAction);
-  return [form.getAttribute('action') ? form.action : '', ...targets].join(' ');
+  const action = attr('action') ? own(HTMLFormElement.prototype, 'action').get.call(form) : '';
+  return [action, ...new Set(targets)].join(' ');
 }
 """
 

@@ -62,6 +62,12 @@ It starts at login and again if it stops. The log, with the pairing code and lin
 
 To have June update itself, copy [`deploy/update.example.plist`](../deploy/update.example.plist) the same way, as `io.github.gi-os.june-update`. Every 10 minutes it pulls `main`; when there's something new it installs it, runs the server tests and restarts June, and if the tests fail it stays on the version that was running. What it did is in `~/Library/Logs/june-update.log`. A merged pull request is live within about 10 minutes. To update, `git pull`, run `uv sync` again, then `launchctl kickstart -k gui/$(id -u)/io.github.gi-os.june-server`. Turn off sleep in Energy settings so June stays reachable.
 
+### The browser in Docker
+
+June's browser runs Chromium with its sandbox on, so a web page can't reach the rest of the container. Docker's default seccomp profile blocks the kernel calls that sandbox needs, so in Docker the browser can't start until you give the container [Playwright's seccomp profile](https://github.com/microsoft/playwright/blob/main/utils/docker/seccomp_profile.json). Save it as `chromium-seccomp.json` next to `compose.yaml` and uncomment the `security_opt:` lines there. The host's kernel must allow user namespaces (most do).
+
+If you can't use the profile, `JUNE_BROWSER_NO_SANDBOX=1` in `.env` turns Chromium's sandbox off. Pages then run with only the container around them, so only do that if you trust the sites June opens. On a Mac without Docker, none of this applies.
+
 ## 3. Check it
 
 ```bash

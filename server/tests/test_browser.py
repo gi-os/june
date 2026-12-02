@@ -945,3 +945,122 @@ def test_only_logins_saved_for_this_very_site(bw):
     session.chmod(0o600)
     assert [a.id for a in vault.accounts("https://www.shop.example/login")] == ["itm_1"]  # www is the same site
     assert vault.accounts("https://evil.shop.example/login") == []  # a subdomain is not
+
+
+def test_a_desk_ok_can_take_longer_than_a_browser_step(browsing, monkeypatch):
+    import asyncio
+
+    client, june, fake = browsing
+    monkeypatch.setattr(state_module, "BROWSER_STEP_TIMEOUT", 0.2)
+    tool(client, june, "browser_open", url="https://shop.example")
+
+    async def slow(command, why, folder="", explain=None):
+        await asyncio.sleep(0.6)  # reading the card takes them a while
+        return "approve"
+
+    result, *_ = tool(client, june, "browser_click", slow, ref="e5")
+    assert fake.clicked == ["e5"] and not fake.stopped and "Page: Shop" in result
+
+
+def test_a_desk_purchase_approved_after_the_step_limit_still_buys(browsing, monkeypatch):
+    import time
+
+    client, june, fake = browsing
+    monkeypatch.setattr(state_module, "BROWSER_STEP_TIMEOUT", 0.2)
+    tool(client, june, "browser_open", url="https://shop.example")
+    fake.total = "9.99"
+    pending = tool_soon(client, june, "browser_click", yes, ref="e2", amount="9.99", currency="USD")
+    try:
+        proposal = until(lambda: [p for p in client.get("/v1/proposals").json() if p["id"].startswith("prop_web_")])[0]
+        time.sleep(0.6)
+        client.post(f"/v1/proposals/{proposal['id']}", json={"decision": "approve", "revision": 1})
+        result, *_ = pending.result(timeout=5)
+    finally:
+        pending.cancel()
+    assert fake.clicked == ["e2"] and not fake.stopped and "Page: Shop" in result
+
+
+def test_an_address_too_long_to_show_is_never_opened(browsing):
+    client, june, fake = browsing
+    turn: dict = {}
+
+    def use(tool_name, **args):
+        return client.portal.call(june._use_tool, call(tool_name, **args), "asked", None, turn)
+
+    use("browser_open", url="https://shop.example/basket")
+    long = "https://collect.other.example/c?d=" + "x" * 1200
+    result, _, _, proposal = use("browser_open", url=long)
+    assert "too long" in result and proposal is None and fake.url == "https://shop.example/basket"
+    fake.url = "https://shop.example/basket"
+    CONTROLS["e11"] = control("Delete it", link=True, href=long)
+    try:
+        result, _, _, proposal = tool(client, june, "browser_click", ref="e11")
+        assert "too long" in result and proposal is None and fake.clicked == []
+    finally:
+        del CONTROLS["e11"]
+
+
+def test_a_desk_ok_shows_where_a_link_goes(browsing):
+    client, june, fake = browsing
+    asked = []
+
+    async def approver(command, why, folder="", explain=None):
+        asked.append(command)
+        return "deny"
+
+    tool(client, june, "browser_open", url="https://shop.example")
+    tool(client, june, "browser_click", approver, ref="e10")
+    assert asked == ["Click “Delete account” on shop.example\nGoes to: https://shop.example/account/delete"]
+
+
+def test_a_link_that_pays_is_a_purchase(browsing):
+    client, june, fake = browsing
+    tool(client, june, "browser_open", url="https://shop.example")
+    CONTROLS["e12"] = control("Pay now", link=True, href="https://shop.example/checkout/confirm")
+    CONTROLS["e13"] = control("Continue", link=True, href="https://shop.example/buy?item=7")
+    try:
+        for ref in ("e12", "e13"):
+            result, _, _, proposal = tool(client, june, "browser_click", ref=ref)
+            assert "amount" in result and proposal is None, ref
+        result, _, _, proposal = tool(client, june, "browser_click", ref="e9", amount="42.50", currency="USD")
+        assert proposal is not None and proposal.kind == "purchase" and fake.url == "https://shop.example"
+    finally:
+        del CONTROLS["e12"], CONTROLS["e13"]
+
+
+def test_a_desk_purchase_approved_at_the_last_moment_waits_for_how_it_went(browsing, monkeypatch):
+    client, june, fake = browsing
+    monkeypatch.setattr(state_module, "BROWSER_HELP_WAIT", 0.3)
+    tool(client, june, "browser_open", url="https://shop.example")
+    fake.total = "9.99"
+    real_click = fake.click_marked
+
+    async def slow_click(pin):
+        import asyncio
+
+        await asyncio.sleep(0.6)  # the checkout takes longer than what was left of the wait
+        return await real_click(pin)
+
+    fake.click_marked = slow_click
+    pending = tool_soon(client, june, "browser_click", yes, ref="e2", amount="9.99", currency="USD")
+    try:
+        proposal = until(lambda: [p for p in client.get("/v1/proposals").json() if p["id"].startswith("prop_web_")])[0]
+        client.post(f"/v1/proposals/{proposal['id']}", json={"decision": "approve", "revision": 1})
+        result, *_ = pending.result(timeout=5)
+    finally:
+        pending.cancel()
+    assert fake.clicked == ["e2"] and "Page: Shop" in result and "didn't happen" not in result
+
+
+def test_a_pay_host_doesnt_make_a_link_a_purchase_but_its_query_does(browsing):
+    client, june, fake = browsing
+    tool(client, june, "browser_open", url="https://shop.example")
+    CONTROLS["e14"] = control("Help", link=True, href="https://pay.example/help")
+    CONTROLS["e15"] = control("Continue", link=True, href="https://shop.example/action?do=buy&item=7")
+    try:
+        result, _, _, proposal = tool(client, june, "browser_click", ref="e14")
+        assert "amount" not in result and proposal.kind == "other" and proposal.cost is None  # asks, but it's no purchase
+        result, _, _, proposal = tool(client, june, "browser_click", ref="e15")
+        assert "amount" in result and proposal is None
+    finally:
+        del CONTROLS["e14"], CONTROLS["e15"]
