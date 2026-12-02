@@ -82,6 +82,11 @@ def installed_config(explicit: Path | None) -> Path | None:
     return installed
 
 
+def names_config(argv: list[str]) -> bool:
+    """Whether the arguments give a config path: ``--config``, ``--config=…`` or an abbreviation argparse accepts."""
+    return any(len(flag) > 2 and "--config".startswith(flag) for flag in (arg.split("=", 1)[0] for arg in argv if arg.startswith("--")))
+
+
 def check(argv: list[str]) -> None:
     """`june-server check`: look at the config and the machines, and say what is wrong."""
     parser = argparse.ArgumentParser(prog="june-server check", description="Check the config and the home machines.")
@@ -191,7 +196,7 @@ def main(argv: list[str] | None = None) -> None:
     if argv[:1] == ["connections"]:
         from .connect.admin import run as connections
 
-        if not any(arg == "--config" or arg.startswith("--config=") for arg in argv[1:]):
+        if not names_config(argv[1:]):
             installed_config(None)  # it works on the data folder the server uses, wherever it is run from
         return connections(argv[1:])
     parser = argparse.ArgumentParser(

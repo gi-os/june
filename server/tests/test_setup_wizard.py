@@ -1052,6 +1052,12 @@ def test_connections_use_the_installed_data_folder(tmp_path, monkeypatch, capsys
     other.write_text(f'[server]\ndata_dir = "{tmp_path / "other-data"}"\n')
     june(["connections", "--config", str(other)])
     assert folders[-1] == tmp_path / "other-data" / "connect"
+    # Abbreviations count too, and a relative path means the folder it was typed in.
+    monkeypatch.chdir(tmp_path)
+    for flag in (["--conf", "other.toml"], ["--conf=other.toml"], ["--c", "other.toml"]):
+        june(["connections", *flag])
+        assert folders[-1] == tmp_path / "other-data" / "connect", flag
+        assert Path.cwd() == tmp_path, flag  # it did not move to the install folder
 
 
 def test_an_explicit_config_still_wins_over_the_installed_one(tmp_path, monkeypatch, capsys):
