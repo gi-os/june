@@ -149,6 +149,26 @@ def test_connecting_chat_wakes_training_and_reads_only_your_turns(settings, tmp_
         assert stub.training == [["My local writing"]]
 
 
+def test_restarting_with_truncated_chat_history_keeps_old_writing_samples(settings, tmp_path):
+    settings = replace(settings, source=tmp_path / "june.local.toml")
+    state = create_app(settings).state.june
+    path = settings.server.data_dir / "chat.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fields = {"created_at": clock.now(), "memory": [], "tools": [], "skills": [], "model": "local"}
+    with path.open("w", encoding="utf-8") as log:
+        for number in range(1, state.MOST_CHAT_KEPT + 3):
+            message = Message(id=f"msg_{number:04d}", role="you", text=f"Turn {number}", **fields)
+            log.write(message.model_dump_json() + "\n")
+
+    before = paired(settings)
+    assert before.post("/v1/sources/chat/connect", json={}).status_code == 200
+    restarted = create_app(settings).state.june
+    assert restarted.style.count("chat") == state.MOST_CHAT_KEPT
+    latest = restarted.add_your_message("My latest writing")
+    assert latest.id not in {message.id for message in restarted.messages[:-1]}
+    assert restarted.style.count("chat") == state.MOST_CHAT_KEPT + 1
+
+
 def test_first_draft_approval_records_one_nightly_score(settings, tmp_path):
     settings = replace(settings, source=tmp_path / "june.local.toml", sample_delay=0)
     with paired(settings) as client:

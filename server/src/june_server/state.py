@@ -16,6 +16,7 @@ import threading
 from collections import Counter
 from collections.abc import AsyncIterator, Callable
 from functools import partial
+from uuid import uuid4
 
 from pydantic import ValidationError
 
@@ -314,6 +315,8 @@ class State:
         return self.messages[max(0, end - limit) : end]
 
     def _next_message_id(self) -> str:
+        if self.real:
+            return f"msg_{uuid4().hex}"
         self._message_count += 1
         return f"msg_{self._message_count:04d}"
 
