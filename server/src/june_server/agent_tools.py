@@ -24,12 +24,13 @@ import asyncio
 import datetime as dt
 import logging
 import re
+import secrets
 from collections.abc import Iterable
 
 from . import clock
 from .errors import ApiError
 from .importer import clean
-from .models import DraftPatch, ToolLine
+from .models import DraftPatch, Proposal, ProposalDetail, ToolLine
 from .proposals import draft_card
 from .schedule import HOW_TO_SAY_WHEN, MOST_PROMPT, MOST_TEXT, REPEATS, Item, Schedule, at_wall, parse_when, wall_of, when_words
 
@@ -52,6 +53,7 @@ MOST_READ = 4000  # characters of one thread given to the model
 MOST_LINE = 1200  # of one message in it
 MOST_WORDS = 6
 MOST_TO = 10
+MOST_REMINDERS = 20  # items in one add_to_reminders call
 MOST_DRAFT = 8000
 MOST_SUBJECT = 200
 THE_SOURCE = {"mail": "mail", "messages": "Messages"}
@@ -83,33 +85,40 @@ class AgentTools:
     def __init__(self, state) -> None:
         self.state = state
 
-    async def run(self, name: str, args: dict, turn: dict) -> tuple[str, ToolLine | None]:
-        """One of these tools. Returns what to tell the model, and what to show. ``turn`` is the turn's shared dict."""
+    async def run(self, name: str, args: dict, turn: dict, approver=None) -> tuple[str, ToolLine | None, Proposal | None]:
+        """One of these tools. Returns what to tell the model, what to show, and a proposal that waits for their OK, if
+        there is one. ``turn`` is the turn's shared dict. ``approver`` is a Desk task's way to ask (see ``State._use_tool``)."""
         withheld = frozenset(turn.get("withheld") or ())
         withheld |= self._in_kept_spaces(withheld)
         try:
             if name == "search_messages":
-                return await self.search_messages(args, withheld, turn)
-            if name == "read_message":
-                return await self.read_message(args, withheld, turn)
-            if name == "calendar":
-                return self.calendar(args, withheld, turn)
-            if name == "draft":
-                return self.draft(args, turn)
-            if name == "remind_me":
-                return self.remind_me(args, turn)
-            if name == "schedule_task":
-                return self.schedule_task(args, turn)
-            if name == "scheduled":
-                return self.scheduled(args, turn)
+                done = await self.search_messages(args, withheld, turn)
+            elif name == "read_message":
+                done = await self.read_message(args, withheld, turn)
+            elif name == "calendar":
+                done = self.calendar(args, withheld, turn)
+            elif name == "draft":
+                done = self.draft(args, turn)
+            elif name == "remind_me":
+                done = self.remind_me(args, turn)
+            elif name == "schedule_task":
+                done = self.schedule_task(args, turn)
+            elif name == "scheduled":
+                done = self.scheduled(args, turn)
+            elif name == "add_to_reminders":
+                done = await self.add_to_reminders(args, turn, approver)
+            elif name == "complete_reminder":
+                done = self.complete_reminder(args, withheld, turn)
+            else:
+                return f"There's no tool called {name}.", None, None
         except ValueError as problem:  # a tool's own words about what it was given
-            return str(problem), None
+            return str(problem), None, None
         except ApiError as problem:
-            return problem.message, None
+            return problem.message, None, None
         except Exception as problem:  # never the error's own words: they can hold what was read
             log.warning("The %s tool failed: %s", name, type(problem).__name__)
-            return f"{name} didn't work. Tell them it didn't, in a few words.", None
-        return f"There's no tool called {name}.", None
+            return f"{name} didn't work. Tell them it didn't, in a few words.", None, None
+        return (*done, None)[:3] if len(done) == 2 else done
 
     def _in_kept_spaces(self, withheld: frozenset[str]) -> set[str]:
         """Sources these tools read that a kept space lists among its own (``Space.sources``): they stay home too."""
@@ -412,3 +421,152 @@ class AgentTools:
         line = ToolLine(summary="looked at what is scheduled")
         # No count of what is left out: a number is something about what stays home.
         return ("\n".join(rows) if rows else "Nothing is scheduled."), line
+
+    # --- their Reminders app, on the phone (contract 0.9, "On the phone") ---
+
+    PRIORITIES = ("none", "low", "medium", "high")
+
+    @staticmethod
+    def _due(raw, title: str, now: dt.datetime) -> str | None:
+        """A reminder's due as the phone takes it: a day ("2026-12-03") or a moment with its offset. None when there is none."""
+        said = " ".join(str(raw or "").split())
+        if not said:
+            return None
+        lower = said.casefold()
+        if lower in ("today", "tomorrow"):
+            return (now.astimezone().date() + dt.timedelta(days=lower == "tomorrow")).isoformat()
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", said):
+            try:
+                return dt.date.fromisoformat(said).isoformat()
+            except ValueError:
+                raise ValueError(f"The due day for {title} isn't a real day.") from None
+        moment = parse_when(said, now)
+        if moment is None:
+            raise ValueError(f"I couldn't read the due time for {title}. Say it as 2026-12-03, or 2026-12-03 09:00, or in 2 hours.")
+        return moment.isoformat(timespec="seconds")
+
+    def _reminders_to_add(self, args: dict) -> list[dict]:
+        raw = args.get("items")
+        if not isinstance(raw, list) or not raw:
+            raise ValueError("Give the items to add as a list, each with a title.")
+        if len(raw) > MOST_REMINDERS:
+            raise ValueError(f"That's {len(raw)} at once. Send up to {MOST_REMINDERS} in one call.")
+        now, found = clock.now(), []
+        for item in raw:
+            item = {"title": item} if isinstance(item, str) else item
+            if not isinstance(item, dict):
+                raise ValueError("Each item is an object with a title.")
+            title = clean(item.get("title"), 120)
+            if not title:
+                raise ValueError("Every item needs a title.")
+            priority = str(item.get("priority") or "").strip().lower()
+            if priority and priority not in self.PRIORITIES:
+                raise ValueError(f"priority is none, low, medium or high (for {title}).")
+            found.append(
+                {
+                    "title": title, "list": clean(item.get("list"), 60) or None, "due": self._due(item.get("due"), title, now),
+                    "notes": clean(item.get("notes"), 500) or None, "priority": priority or None,
+                }
+            )
+        return found
+
+    @staticmethod
+    def _what(reminder: dict) -> str:
+        return reminder["title"] + (f" (due {reminder['due']})" if reminder.get("due") else "") + (f", {reminder['priority']} priority" if reminder.get("priority") else "")
+
+    def _queue_adds(self, reminders: list[dict], *, on_her_own: bool = False) -> list[dict]:
+        """Ask the phone to add them, and say so in What June Did with an Undo that takes them away again."""
+        state = self.state
+        tasks = [t for r in reminders if (t := state.phone.queue("reminder_add", r)) is not None]
+        if tasks:
+            lists = sorted({r["list"] for r in reminders if r.get("list")})
+            where = f" to {lists[0]}" if len(lists) == 1 else ""
+            state.record_change(
+                "made", f"Added {len(tasks)} reminder{'s' if len(tasks) != 1 else ''}{where}", detail=", ".join(r["title"] for r in reminders)[:200],
+                on_her_own=on_her_own, undo=state.reminders_undo([t["id"] for t in tasks]), count=len(tasks), noun="reminder",
+            )
+        return tasks
+
+    async def add_to_reminders(self, args: dict, turn: dict, approver=None):
+        state = self.state
+        reminders = self._reminders_to_add(args)
+        if not state.phone.on():
+            return "Reminders isn't connected on their phone yet, so nothing was added. Tell them it's under Setup, and offer remind_me.", None
+        titles = ", ".join(r["title"] for r in reminders)
+        line = ToolLine(summary=f"added {len(reminders)} to Reminders: {titles}"[:70])
+        if not self._read_outside(turn):
+            tasks = self._queue_adds(reminders)
+            if not tasks:
+                return "Reminders isn't connected on their phone yet, so nothing was added.", None
+            return (
+                f"Asked their phone to add {len(tasks)} to the Reminders app. They show there when the phone picks it up, "
+                "in a moment if the app is open. Tell them in a few words.",
+                line,
+            )
+        # After mail, Messages, the calendar, a page or a tool's answer was read in this turn, what to add may have come from
+        # it: they say yes first, on a card (or in the task).
+        asked = "\n".join(f"- {self._what(r)}" + (f" → {r['list']}" if r.get("list") else "") for r in reminders)
+        if approver is not None:
+            decision = await approver(
+                f"Add to Reminders:\n{asked}", "Add to Reminders",
+                explain="Adds these to your Reminders app on the phone. It only happens if you approve.",
+            )
+            if decision != "approve":
+                return "They said no. Don't add them.", ToolLine(summary="skipped adding to Reminders")
+            tasks = self._queue_adds(reminders)
+            return (f"Asked their phone to add {len(tasks)} to the Reminders app." if tasks else "Reminders isn't connected any more, so nothing was added."), line
+        proposal = Proposal(
+            id=f"prop_rem_{secrets.token_hex(5)}", kind="reminder",
+            title=f"Add {len(reminders)} to your Reminders" if len(reminders) != 1 else "Add to your Reminders",
+            summary=titles[:200],
+            details=[
+                ProposalDetail(id=f"item_{n + 1}", label=r.get("list") or "Reminders", value=self._what(r) + (f". {r['notes']}" if r.get("notes") else ""), editable=False)
+                for n, r in enumerate(reminders)
+            ],
+            revision=1, can_undo=False, status="waiting",
+        )
+
+        async def run() -> tuple[bool, str]:
+            if not self._queue_adds(reminders):
+                return False, "Reminders isn't connected on the phone any more, so nothing was added."
+            return True, "Asked the phone to add them."
+
+        state.proposals.add(proposal, outcome="Added", action=run)
+        return (
+            "You read something from outside in this turn, so adding to Reminders waits for their OK on the card in this chat. "
+            "Tell them in a few words what it will add.",
+            line,
+            proposal,
+        )
+
+    def _open_reminders(self) -> list[dict]:
+        return [
+            item for item in self.state.importer.items("reminders").values()
+            if item.get("kind") == "reminder" and not (item.get("data") or {}).get("done") and (item.get("title") or "").strip()
+        ]
+
+    def complete_reminder(self, args: dict, withheld: frozenset[str], turn: dict):
+        state = self.state
+        if self._read_outside(turn):
+            # Their own reminders are completed when they ask, not because something that was read said to.
+            return "You read something from outside in this turn, so that waits: tell them which you'd tick off, and do it when they ask.", None
+        if "reminders" in withheld:
+            return HOME_ONLY, None
+        if not state.phone.on():
+            return "Reminders isn't connected on their phone, so there's nothing to tick off.", None
+        asked = str(args.get("title") or "").strip()
+        if not asked:
+            return "Say which reminder, by its title.", None
+        words = [w for w in re.findall(r"[\w'-]+", asked.casefold()) if len(w) > 1]
+        open_ones = self._open_reminders()
+        exact = [i for i in open_ones if i["title"].strip().casefold() == asked.casefold()]
+        found = exact or [i for i in open_ones if words and all(w in i["title"].casefold() for w in words)]
+        if not found:
+            return "No open reminder matches that. Ask them which one they mean.", None
+        if len(found) > 1:
+            names = "; ".join(clean(i["title"], 80) for i in found[:6])
+            return f"More than one matches: {names}. Ask them which.", None
+        item = found[0]
+        state.reminder_done(item["id"])
+        title = clean(item["title"], 80)
+        return f"Asked their phone to tick off {title}. Tell them in a few words.", ToolLine(summary=f"ticked off {title}"[:70])

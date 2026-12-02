@@ -12,7 +12,7 @@ import json
 import re
 from pathlib import Path
 
-VERSION = "0.8"
+VERSION = "0.9"
 
 API_DOC = Path(__file__).resolve().parents[2] / "docs" / "api.md"
 
@@ -176,7 +176,7 @@ PEBBLE = OneOf("clay", "ochre", "sage", "mist", "lilac")
 
 SOURCE_REF = {
     "kind": OneOf("mail", "chat", "calendar", "note", "photo", "message", "file", "task", "web", "meeting"),
-    "id": prefixed("src_"),
+    "id": ident,  # "src_…", except a reminder card's (kind "task"): the reminder's own id on the phone, its external_id
     "title": text,
     "at": iso_time,
     "url": Opt(https),
@@ -190,6 +190,20 @@ _ACTION = {
     "target": text,
 }
 ACTION = action
+
+PHONE_TASK = {
+    "id": prefixed("ptk_"),
+    "kind": OneOf("reminder_add", "reminder_done", "reminder_remove"),
+    "created_at": iso_time,
+    "reminder": {
+        "title": text,
+        "list": Opt(text),
+        "due": Opt(text),  # "2026-12-03", or "2026-12-03T09:00:00-05:00"
+        "notes": Opt(text),
+        "priority": Opt(OneOf("none", "low", "medium", "high")),
+        "external_id": Opt(ident),
+    },
+}
 
 MONEY = {"amount": decimal, "currency": currency}
 TRANSACTION = {

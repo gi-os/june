@@ -141,6 +141,18 @@ class Importer:
     def items(self, source: str) -> dict[str, dict]:
         return self._load(self.folder / f"{source}.json", {})
 
+    def mark_done(self, source: str, item_id: str) -> dict | None:
+        """An item (a reminder) is done: June says so now, and the phone sends it the same way when it has done it
+        (the phone has the last word: its next batch puts the item back as it is there). Returns the item, or None."""
+        with self._lock:
+            kept = self.items(source)
+            item = kept.get(item_id)
+            if item is None:
+                return None
+            item["data"] = {**(item.get("data") or {}), "done": True}
+            self._save(self.folder / f"{source}.json", kept)
+            return item
+
     # --- taking items in ---
 
     def take(self, source: str, items: list[IngestItem]) -> int:

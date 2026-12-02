@@ -101,7 +101,8 @@ from .claude import RAW, ClaudeBrain, prepared_image
 from .commands import Commands, list_files, read_file, write_file
 from .importer import Importer, clean, clean_fact
 from .inbox import Inbox
-from .life import Life
+from .life import REMINDER_DONE, Life
+from .phone import PhoneTasks
 from .mcp_client import McpHub, McpUnavailable
 from .passwords import Bitwarden, PasswordsUnavailable
 from .memory.pagefile import Source as PageSource
@@ -325,6 +326,10 @@ class State:
         # What June is asked to do later (reminders, tasks), and the tools that reach mail, Messages, the calendar and drafts.
         self.schedule = Schedule(self)
         self.agent_tools = AgentTools(self)
+        # Things only the phone can do (add to Reminders, tick one off): queued for it, picked up with GET /phone/tasks.
+        self.phone = PhoneTasks(self)
+        self.phone.on_failed = self._phone_task_failed
+        self._undo_names: set[str] = set()
 
     # --- starting and stopping ---
 
@@ -413,6 +418,67 @@ class State:
     def styled_draft(self, draft: Draft) -> Draft:
         note = self.style.note(draft.to or (), thread=draft.style_thread, place=draft.style_place)
         return draft.model_copy(update={"style_note": note})
+
+    # --- Reminders on the phone (contract 0.9) ---
+
+    def record_change(self, kind: str, title: str, **fields) -> None:
+        """Say in What June Did what changed. Where this server has no such log (yet), nothing happens."""
+        activity = getattr(self, "activity", None)
+        if activity is None:
+            return
+        try:
+            activity.record(kind, title, **fields)
+        except Exception as problem:  # the log is a bonus: it never fails what was asked
+            log.warning("Couldn't say what June did (%s)", type(problem).__name__)
+
+    def reminders_undo(self, task_ids: list[str]):
+        """The Undo for an add to Reminders (it takes the reminders away again), or None where there is no activity log."""
+        activity = getattr(self, "activity", None)
+        if activity is None:
+            return None
+        try:
+            from .activity import Undo
+
+            if "reminders.remove" not in self._undo_names:
+                activity.on_undo("reminders.remove", lambda args: self.phone.take_back(list(args.get("tasks", []))))
+                self._undo_names.add("reminders.remove")
+            return Undo("reminders.remove", "Remove", {"tasks": task_ids})
+        except Exception as problem:
+            log.warning("Couldn't offer to undo an add to Reminders (%s)", type(problem).__name__)
+            return None
+
+    def _phone_task_failed(self, task: dict) -> None:
+        verb = {"reminder_add": "add", "reminder_done": "tick off", "reminder_remove": "remove"}.get(task["kind"], "do")
+        self.record_change("other", f"Couldn't {verb} a reminder in Reminders", detail=f"{task['reminder']['title'][:80]}: {task.get('error', '')}"[:200], on_her_own=False)
+
+    def reminder_done(self, item_id: str, card: Card | None = None) -> Card | None:
+        """Tick one of your reminders off in your Reminders app: June asks the phone, and takes it off Today now. Only when
+        you asked (Done on its card, or in chat)."""
+        item = self.importer.items("reminders").get(item_id)
+        if item is None:
+            raise not_found("Reminder")
+        title = (item.get("title") or "A reminder").strip()
+        if self.phone.queue("reminder_done", {"title": title, "external_id": item_id}) is None:
+            raise ApiError(409, "conflict", "No phone has Reminders on, so it can't be ticked off there.")
+        self.importer.mark_done("reminders", item_id)  # the phone's next batch has the last word
+        if card is not None:
+            self.today.hide(card.id)
+        self.record_change("changed", f"Ticked off a reminder: {title[:80]}", on_her_own=False)
+        return card.model_copy(update={"actions": [], "body": "Done"}) if card is not None else None
+
+    async def press_card(self, card_id: str, action_id: str) -> Card:
+        """A `server` action on a card Today builds from your own data (not a live one): Done on a reminder."""
+        card = next((c for c in self.life.all_cards() if c.id == card_id), None)
+        if card is None:
+            raise not_found("Card")
+        action = next((a for a in card.actions if a.id == action_id), None)
+        if action is None:
+            raise not_found("Action")
+        if action.kind != "server":
+            raise ApiError(422, "invalid_request", f"A `{action.kind}` action is not done by the server")
+        if action_id == REMINDER_DONE and card.kind == "reminder" and card.sources:
+            return self.reminder_done(card.sources[0].id, card)
+        raise ApiError(422, "invalid_request", "That action isn't one the server does")
 
     # --- feedback ---
 
@@ -944,8 +1010,8 @@ class State:
             if name.startswith("browser_"):
                 return await self._browser_tool(name, args, approver, turn, read_before)
             if name in AGENT_TOOL_NAMES:
-                said, line = await self.agent_tools.run(name, args, turn)
-                return said, line, None, None
+                said, line, proposal = await self.agent_tools.run(name, args, turn, approver)
+                return said, line, None, proposal
             if self.mcp.owns(name):
                 return await self._mcp_tool(name, args, approver, turn)
             if name == "list_files":

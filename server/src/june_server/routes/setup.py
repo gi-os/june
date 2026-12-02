@@ -5,7 +5,7 @@ from starlette.concurrency import run_in_threadpool
 
 from ..importer import safe_take
 from ..pair_page import base_address
-from ..deps import OUT, get_state
+from ..deps import OUT, bearer_token, get_state
 from ..errors import not_found
 from ..models import (
     AnswerBody,
@@ -21,6 +21,11 @@ from ..models import (
 )
 from ..state import State
 
+def _device(request: Request, state: State) -> str | None:
+    """The key of the paired device that is asking."""
+    return request.app.state.devices.key_of(bearer_token(request.headers.get("authorization")) or "")
+
+
 router = APIRouter(tags=["Setup"])
 
 
@@ -35,7 +40,10 @@ async def connect(source_id: str, request: Request, state: State = Depends(get_s
     base = base_address(state.settings.server.public_url) or str(request.base_url).rstrip("/")
     if source_id in state.services:
         return await state.services.connect(source_id, base)
-    return await run_in_threadpool(state.onboarding.connect, source_id, base)  # it may wait on files: off the event loop
+    result = await run_in_threadpool(state.onboarding.connect, source_id, base)  # it may wait on files: off the event loop
+    if source_id == "reminders":
+        state.phone.note_device(_device(request, state))  # the phone that connects Reminders is the one June asks
+    return result
 
 
 @router.delete("/sources/{source_id}", status_code=204, response_class=Response)
@@ -44,6 +52,8 @@ def disconnect(source_id: str, forget: bool = False, state: State = Depends(get_
         state.services.disconnect(source_id, forget)
         return
     state.onboarding.disconnect(source_id, forget)
+    if source_id == "reminders":
+        state.phone.forget()  # nothing is asked of Reminders once it is off
     state.disconnect_style(source_id, forget)
     if forget:
         # Take out of your wiki what June learned only from this source.
@@ -52,8 +62,10 @@ def disconnect(source_id: str, forget: bool = False, state: State = Depends(get_
 
 
 @router.post("/ingest", response_model=IngestResult, **OUT)
-def ingest(body: IngestBody, state: State = Depends(get_state)) -> IngestResult:
+def ingest(body: IngestBody, request: Request, state: State = Depends(get_state)) -> IngestResult:
     accepted, refused, taken = state.onboarding.ingest(body)
+    if body.source == "reminders":
+        state.phone.note_device(_device(request, state))
     # What was kept goes into your wiki: people, places and dated facts.
     safe_take(state.importer, body.source, taken)
     return IngestResult(accepted=accepted, refused=refused or None)

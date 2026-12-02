@@ -41,6 +41,7 @@ CARD_LIMIT = 8
 SOON = dt.timedelta(hours=3)
 BIRTHDAYS_AHEAD = 7
 MOST_REMINDER_CARDS = 3
+REMINDER_DONE = "act_reminder_done"  # the "Done" action on a reminder card (a `server` action)
 
 
 def _id(*parts: str) -> str:
@@ -246,7 +247,9 @@ class Life:
                     pebble="clay",
                     title=(item.get("title") or "Reminder").strip(),
                     body=body,
-                    sources=[_source("task", "reminders", item, moment)],
+                    # The reminder's own id on the phone (its ``external_id``), so Done knows which one it is (docs/api.md, "On the phone").
+                    sources=[SourceRef(kind="task", id=str(item.get("id")), title=(item.get("title") or "Reminder")[:80], at=moment)],
+                    actions=[Action(id=REMINDER_DONE, label="Done", kind="server", target="")],
                 )
             )
         undated = [item for _, item in self._open_reminders() if not (item.get("data") or {}).get("due")]
