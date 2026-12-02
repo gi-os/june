@@ -37,6 +37,7 @@ from .memory.pagefile import PageFormatError
 from .memory.store import NoSuchFact, NoSuchPage, OwnersWord, WikiError
 from .memory.wiki import WikiMemory
 from .models import IngestItem, iso
+from .redact import contains_secret
 
 log = logging.getLogger("june.import")
 
@@ -49,9 +50,21 @@ REMINDERS_PAGE = "Reminders"
 _LOOKS_LIKE_A_NAME = re.compile(r"^[^\W\d_][\w .'-]{0,60}$")
 
 
+def take_out_secrets(text: str) -> str:
+    """The text with secrets masked: the full redactor (``redact.py``) plus the sign-in code and link wording of mail
+    and texts. (Imported here, not at the top: ``inbox`` imports this module.)"""
+    from .inbox.redact import redact_all
+
+    return redact_all(text)
+
+
 def clean(text: str | None, most: int = 200) -> str:
-    """Text the wiki will take: one line, no square brackets, no space at either end."""
-    text = " ".join(str(text or "").replace("[", "(").replace("]", ")").split())
+    """Text the wiki will take: one line, no secrets, no square brackets, no space at either end.
+
+    Codes, sign-in links, card numbers, keys and passwords are masked first (``redact.py``), on the whole
+    text, so a secret that straddles the cut is not half kept."""
+    text = take_out_secrets(str(text or ""))
+    text = " ".join(text.replace("[", "(").replace("]", ")").split())
     return text[:most].strip()
 
 
@@ -59,10 +72,34 @@ def clean(text: str | None, most: int = 200) -> str:
 # are the only ones left; a fact that happens to end like one gets a full stop.
 _LOOKS_LIKE_A_LABEL = re.compile(r" \(you\)$| \^fact_[A-Za-z0-9_]+$")
 
+_dropped_lock = threading.Lock()
+_dropped = 0
+
+
+def dropped_facts() -> int:
+    """How many facts were refused since the server started because they still held a secret after masking.
+    Only the count is kept: never the text."""
+    return _dropped
+
 
 def clean_fact(text: str | None, most: int = 300) -> str:
+    """A fact the wiki will take, or "" when there is none: it was empty, or still holds a secret after masking."""
+    global _dropped
     text = clean(text, most)
+    if text and contains_secret(text):
+        with _dropped_lock:
+            _dropped += 1
+        log.warning("Dropped a fact that still held a secret (%d so far)", _dropped)
+        return ""
     return text + "." if _LOOKS_LIKE_A_LABEL.search(" " + text) else text
+
+
+def _fact_text(text: str | None) -> str:
+    """``clean_fact``, or a refusal the callers already handle when nothing is left to keep."""
+    kept = clean_fact(text)
+    if not kept:
+        raise WikiError("nothing safe to keep in that fact")
+    return kept
 
 
 def _source_id(source: str, item_id: str) -> str:
@@ -271,7 +308,7 @@ class Importer:
                 current = self.items(source)
                 if any(current.get(kept_id) != item for kept_id, item in expect.items()):
                     return None
-            fact = self.wiki.store.add_fact(page_id, clean_fact(text), date=day, source=src, **commit)
+            fact = self.wiki.store.add_fact(page_id, _fact_text(text), date=day, source=src, **commit)
             for kept_id in dict.fromkeys([item_id, *also]):
                 self._made.setdefault(f"{DERIVED}{source}:{kept_id}", []).append([page_id, fact.id])
             self._save(self._made_path, self._made)
@@ -286,7 +323,7 @@ class Importer:
         """The same fact on another page (a person named in it, say). It's kept with the items the first
         one came from, so it goes when they do. Returns the new fact's id."""
         with self._lock:
-            fact = self.wiki.store.add_fact(page_id, clean_fact(text), date=day, source=src, **commit)
+            fact = self.wiki.store.add_fact(page_id, _fact_text(text), date=day, source=src, **commit)
             for made in self._made.values():
                 if isinstance(made, list) and any(isinstance(entry, list) and entry[1:] == [fact_id] for entry in made):
                     made.append([page_id, fact.id])
@@ -434,7 +471,7 @@ class Importer:
         if at:
             self.wiki.index.remember_source(source.id, source.kind, source.title, iso(at))
         source = Source(kind=source.kind, id=source.id, title=clean(source.title, 80) or source.kind.title())
-        fact = self.wiki.store.add_fact(page_id, clean_fact(text), date=day, source=source)
+        fact = self.wiki.store.add_fact(page_id, _fact_text(text), date=day, source=source)
         self._made.setdefault(key, []).append([page_id, fact.id])
 
     def _bring_in(self, source: str, item: IngestItem) -> None:

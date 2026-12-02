@@ -284,6 +284,7 @@ def new_change_id() -> str:
 async def save(state, journal: Journal, label: str, facts: list[tuple[str, str, str]]) -> Saved:
     """File facts from Claude in the owner's wiki, off the event loop, and show them in Learned."""
     source = source_for(label, clock.today())
+    state._note_cloud_source(source.id)  # Claude wrote these facts, so they are Claude's to read back (see state.cloud_chat_sources)
     saved = await asyncio.to_thread(file_facts, state.mine, facts, source, new_change_id())
     if saved.change:
         journal.record(saved, source.title)

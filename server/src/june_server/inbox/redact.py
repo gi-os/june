@@ -1,11 +1,14 @@
 """Account-takeover material, taken out of mail and Messages text before anything reads it.
 
-One small function, ``redact``, so it can be swapped for a shared one later. It masks:
+One small function, ``redact``. It masks, with its own three markers:
 
 - one-time codes (2FA, verification, security codes, recovery codes) with ``[sign-in code removed]``;
 - password-reset, magic sign-in and account-recovery links, and any link with a long opaque token,
   with ``[sign-in link removed]``;
 - a password someone's message spells out ("temporary password: ...") with ``[password removed]``.
+
+Then the full redactor (``june_server/redact.py``) goes over the rest, so card numbers, IBANs, API keys,
+tokens and private keys go too, each with that module's own marker.
 
 It is applied where text first comes in (``InboxStore.add``, so none is ever kept), again on what is
 given to the model, on what the model answers (a fact that changes under it is dropped), and on the
@@ -17,9 +20,14 @@ from __future__ import annotations
 
 import re
 
+from ..redact import redact as _full
+from ..redact import scan as _scan
+
 CODE = "[sign-in code removed]"
 LINK = "[sign-in link removed]"
 PASSWORD = "[password removed]"
+
+_MARKERS = re.compile("(" + "|".join(re.escape(marker) for marker in (CODE, LINK, PASSWORD)) + ")")
 
 _DIGITS = r"\d(?:[ -]?\d){3,9}(?!\d)"  # 4 to 10 digits, in groups ("482 913", "482-913")
 _NOT_A_DATE = r"(?!\d{4}-\d{2}-\d{2}\b)"
@@ -77,7 +85,8 @@ def _code_words(match: re.Match) -> str:
 
 
 def redact(text: str) -> str:
-    """The text with codes, sign-in and recovery links, and spelled-out passwords masked."""
+    """The text with codes, sign-in and recovery links, and spelled-out passwords masked, and then everything
+    else the full redactor knows (card numbers, keys, tokens)."""
     if not text:
         return text
     text = _TOTP.sub(LINK, text)
@@ -86,4 +95,23 @@ def redact(text: str) -> str:
     text = _CODE_WORDS.sub(_code_words, text)
     text = _CODE_AFTER.sub(lambda m: m.group(1) + CODE, text)
     text = _CODE_BEFORE.sub(CODE, text)
-    return text
+    return _apart(text, _rest)
+
+
+def redact_all(text: str) -> str:
+    """``redact``, and then the full redactor's one-time code rule over the rest too. For text that goes into the wiki,
+    where a masked "room 1204" costs less than a code that got through."""
+    return _apart(redact(text), _full)
+
+
+def _apart(text: str, mask) -> str:
+    """``mask`` applied to what lies between this module's own markers, never to a marker: the full redactor would read
+    "password: [password removed]" as a password again."""
+    return "".join(piece if n % 2 else mask(piece) for n, piece in enumerate(_MARKERS.split(text)))
+
+
+def _rest(piece: str) -> str:
+    """The full redactor's work on a piece, except its one-time code rule: codes in mail are this module's call (its
+    rules are tuned to mail and texts, and leave "the door code is with reception, room 1204" alone)."""
+    found = _scan(piece)
+    return piece if set(found.kinds) <= {"otp"} else found.text
