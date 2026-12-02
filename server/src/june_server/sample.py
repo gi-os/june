@@ -33,6 +33,7 @@ from .models import (
     Machine,
     MemoryRef,
     Message,
+    Brain,
     ModelInfo,
     Mood,
     Night,
@@ -88,8 +89,10 @@ def paint(image_id: str) -> bytes:
 
 
 def status(version: str, settings: Settings) -> Status:
+    on_claude = settings.brain.provider == "claude"
     return Status(
         version=version,
+        brain=Brain(where="cloud", model=settings.claude.default_model) if on_claude else Brain(where="local", model=settings.gpu.main_model),
         machines=[
             Machine(role="gpu", online=True, detail=f"{settings.gpu.main_model} loaded"),
             Machine(role="server", online=True, detail="Up 12 days"),

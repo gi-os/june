@@ -1,0 +1,661 @@
+"""June on Claude through the API, against a small fake Anthropic server that streams server-sent events.
+
+Two ways to run: Claude as June's whole brain (``[brain] provider = "claude"``), and Claude as the cloud
+agent next to a model at home. The model at home is the fake OpenAI-compatible server the other tests use.
+"""
+
+import asyncio
+import dataclasses
+import json
+import logging
+import os
+import stat
+import types
+
+import pytest
+
+import contract
+from fake_anthropic import KEY, fake_claude, tool_call  # noqa: F401 (fixture)
+from helpers import empty, fails, live, ok, until
+from june_server import clock
+from june_server.brain import TOOLS, ModelError, shielded
+from june_server.claude import ClaudeBrain, fits, replay_blocks, request_options, to_claude, to_claude_tools
+from june_server.config import BrainSettings, ClaudeSettings, GpuSettings, KeyFileError, claude_key, load_settings
+from june_server.memory.pagefile import Source as PageSource
+from june_server.models import iso
+from test_call import until_said
+from test_chat import send
+from test_checkins import look, when  # noqa: F401 (fixture)
+from test_desk_real import events as task_events, new_task, status as task_status
+from test_images import picture, upload
+from test_local_model import fake_model  # noqa: F401 (fixture)
+from test_real_server import frozen, real_settings, send_items, start, local  # noqa: F401 (fixtures)
+
+PRIVATE = "Maya texted that she is moving to Lisbon"
+EMAIL_ONLY = "Dan wrote about the lease"
+
+
+def run(coroutine):
+    return asyncio.run(coroutine)
+
+
+def collect(brain, messages, tools=None, **options):
+    async def go():
+        return [item async for item in brain.turn(messages, tools, **options)]
+
+    return run(go())
+
+
+@pytest.fixture
+def claude_settings(real_settings):
+    """A real home server with no model at home: Claude is June's whole brain."""
+    return dataclasses.replace(real_settings, brain=BrainSettings(provider="claude"))
+
+
+@pytest.fixture
+def on_claude(claude_settings, fake_claude, frozen):
+    client = start(claude_settings)
+    yield client
+    client.__exit__(None, None, None)
+
+
+@pytest.fixture
+def both(real_settings, fake_model, fake_claude, frozen):
+    """A model at home, and a Claude key: the cloud agents are ready."""
+    settings = dataclasses.replace(real_settings, gpu=GpuSettings(base_url=fake_model.url, main_model="test-model", fast_model="test-fast"))
+    client = start(settings)
+    yield client
+    client.__exit__(None, None, None)
+
+
+def june(client):
+    return client.app.state.june
+
+
+def add_page(client, title, facts, kind="person"):
+    """A page in your wiki. ``facts`` is a list of ``(text, source kind or None)``."""
+    mine = june(client).mine
+    page = mine.store.create(kind, title)
+    for number, (text, source_kind) in enumerate(facts):
+        source = PageSource(kind=source_kind, id=f"src_{title.lower()}_{number}", title=text[:40]) if source_kind else None
+        if source:
+            mine.index.remember_source(source.id, source.kind, source.title, iso(clock.now()))
+        mine.store.add_fact(page.id, text, source=source, by="june" if source else "you")  # typed by you: no source
+    mine.index.rebuild(mine.store.pages(), mine.store.head())
+
+
+def sent_key(call):
+    """The key a request carried (the SDK puts it in a header; which one is its business)."""
+    return call.headers.get("x-api-key") or call.headers["authorization"].removeprefix("Bearer ")
+
+
+# --- a chat turn ---------------------------------------------------------------------
+
+
+def test_a_chat_turn_with_a_tool_call_on_claude(on_claude, fake_claude):
+    fake_claude.replies += [tool_call("search_memory", query="mac mini"), "it's the wifi again, looks like."]
+    events = send(on_claude, text="what's up with the mac mini")  # no agent: this server's brain
+    names = [name for name, _ in events]
+    assert names[-1] == "done" and "tool" in names
+    assert [data["summary"] for name, data in events if name == "tool"] == ["looked up mac mini"]
+    done = events[-1][1]
+    assert (done["where"], done["model"], done["tools"]) == ("cloud", "claude-opus-5-5", [{"summary": "looked up mac mini"}])
+    assert done["text"].startswith("it's the wifi again")
+    assert "".join(data["text"] for name, data in events if name == "delta").startswith("one sec.")
+
+    first, second = fake_claude.calls
+    assert first.path == "/v1/messages" and sent_key(first) == KEY
+    body = first.body
+    assert (body["model"], body["stream"]) == ("claude-opus-5-5", True)
+    assert body["thinking"] == {"type": "adaptive"} and body["output_config"] == {"effort": "medium"}
+    assert "temperature" not in body  # Claude 5 models refuse it
+    assert {tool["name"] for tool in body["tools"]} >= {"search_memory", "remember", "run_command", "browser_open"}
+    assert all(set(tool) == {"name", "description", "input_schema"} for tool in body["tools"])  # no OpenAI shape left
+    assert "eager_input_streaming" not in body["tools"][0]  # not the official address, which is the only one that gets it
+    assert "I'm June" in body["system"] and body["messages"][-1]["content"][-1]["text"] == "what's up with the mac mini"
+    # The tool round: Claude's own turn comes back as it was (thinking included), then the result, matched by id.
+    *_, asked, answer = second.body["messages"]
+    assert [block["type"] for block in asked["content"]] == ["thinking", "text", "tool_use"]
+    assert asked["content"][0] == {"type": "thinking", "thinking": "they want that looked up.", "signature": "sig_test_123"}
+    assert asked["content"][2] == {"type": "tool_use", "id": "toolu_1", "name": "search_memory", "input": {"query": "mac mini"}}
+    assert answer == {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "Nothing about that."}]}
+    # Kept in the history with where and model.
+    history = on_claude.get("/v1/chat/messages").json()
+    assert (history[-1]["where"], history[-1]["model"]) == ("cloud", "claude-opus-5-5")
+
+
+def test_claude_is_not_sent_a_tool_input_that_didnt_arrive_whole(on_claude, fake_claude):
+    # Cut off at max_tokens in the middle of a tool call: it never runs, and chat says why.
+    fake_claude.replies.append({"tools": [{"id": "toolu_1", "name": "write_file", "input": {"path": "x.txt", "content": "hello"}}], "stop": "max_tokens"})
+    events = send(on_claude, text="write me a file")
+    assert events == [("error", {"code": "unavailable", "message": "Claude ran out of room in the middle of a tool call."})]
+    assert not (june(on_claude).commands.workspace / "x.txt").exists()
+
+
+def test_a_tool_input_that_doesnt_fit_its_schema_isnt_run(on_claude, fake_claude):
+    fake_claude.replies += [
+        {"tools": [{"id": "toolu_1", "name": "write_file", "input": {"path": 5}}]},  # a number, and no content
+        "hm, that didn't work. try again?",
+    ]
+    events = send(on_claude, text="write me a file")
+    assert events[-1][0] == "done"
+    result = fake_claude.calls[1].body["messages"][-1]["content"][0]
+    assert result["content"].startswith("Those arguments didn't fit write_file.")
+    assert not list(june(on_claude).commands.workspace.glob("*"))
+
+
+def test_a_refusal_is_said_plainly(on_claude, fake_claude):
+    fake_claude.replies.append({"stop": "refusal"})
+    events = send(on_claude, text="hey")
+    assert events == [("error", {"code": "unavailable", "message": "Claude declined to answer that."})]
+
+
+def test_a_wrong_key_is_said_without_the_key(on_claude, fake_claude, caplog):
+    caplog.set_level(logging.DEBUG)
+    fake_claude.replies.append({"status": 401})
+    response = on_claude.post("/v1/chat/messages", json={"text": "hey"})
+    assert "Claude didn't accept the API key." in response.text
+    assert KEY not in response.text and KEY not in caplog.text
+
+
+def test_tools_stream_their_input_and_a_refusal_has_a_fallback(fake_claude):
+    brain = ClaudeBrain(KEY, "claude-opus-5-5", base_url=fake_claude.url, eager_tools=True, fallbacks=True)
+    collect(brain, [{"role": "user", "content": "hi"}], TOOLS)
+    call = fake_claude.calls[0]
+    assert call.path.startswith("/v1/messages")
+    assert all(tool["eager_input_streaming"] is True for tool in call.body["tools"])
+    assert call.body["fallbacks"] == "default" and "server-side-fallback-2026-07-01" in call.headers["anthropic-beta"]
+    assert call.body["cache_control"] == {"type": "ephemeral"}
+
+
+def test_only_the_official_address_gets_the_newer_fields(monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_BASE_URL", raising=False)
+    official = ClaudeBrain(KEY, "claude-opus-5-5")
+    assert (official.eager_tools, official.fallbacks) == (True, True)
+    elsewhere = ClaudeBrain(KEY, "claude-opus-5-5", base_url="http://127.0.0.1:9")
+    assert (elsewhere.eager_tools, elsewhere.fallbacks) == (False, False)
+
+
+def test_the_key_is_not_in_what_the_brain_prints():
+    brain = ClaudeBrain(KEY, "claude-opus-5-5")
+    assert KEY not in repr(brain) and KEY not in str(brain)
+
+
+# --- what Claude is sent: messages, tools, settings ------------------------------------------------
+
+
+def test_junes_messages_become_claude_messages():
+    system, turns = to_claude(
+        [
+            {"role": "system", "content": "I'm June."},
+            {"role": "assistant", "content": "an old reply that starts the history"},
+            {"role": "user", "content": "check the disk"},
+            {"role": "assistant", "content": "", "tool_calls": [
+                {"id": "t1", "type": "function", "function": {"name": "run_command", "arguments": '{"command": "df"}'}},
+                {"id": "t2", "type": "function", "function": {"name": "list_files", "arguments": "{}"}},
+            ]},
+            {"role": "tool", "tool_call_id": "t1", "content": "exit 0"},
+            {"role": "tool", "tool_call_id": "t2", "content": ""},
+            {"role": "assistant", "content": "   "},
+        ]
+    )
+    assert system == "I'm June."
+    assert [turn["role"] for turn in turns] == ["user", "assistant", "user"]  # the leading reply and the empty one are gone
+    assert turns[1]["content"] == [
+        {"type": "tool_use", "id": "t1", "name": "run_command", "input": {"command": "df"}},
+        {"type": "tool_use", "id": "t2", "name": "list_files", "input": {}},
+    ]
+    assert turns[2]["content"] == [  # one turn for the round, results in the order asked
+        {"type": "tool_result", "tool_use_id": "t1", "content": "exit 0"},
+        {"type": "tool_result", "tool_use_id": "t2", "content": "(no output)"},
+    ]
+
+
+def test_a_picked_image_goes_before_the_words():
+    data = "data:image/jpeg;base64,AAAA"
+    _, turns = to_claude([{"role": "user", "content": [{"type": "text", "text": "what is this"}, {"type": "image_url", "image_url": {"url": data}}]}])
+    assert turns[0]["content"] == [
+        {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": "AAAA"}},
+        {"type": "text", "text": "what is this"},
+    ]
+    # An address that isn't an image data address is left out, never fetched.
+    _, none = to_claude([{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "https://example.com/a.png"}}]}])
+    assert none == []
+
+
+def test_every_tool_converts_with_its_schema():
+    converted = to_claude_tools(TOOLS, eager=True)
+    assert [tool["name"] for tool in converted] == [tool["function"]["name"] for tool in TOOLS]
+    assert all(tool["eager_input_streaming"] and tool["input_schema"]["type"] == "object" for tool in converted)
+    assert next(t for t in converted if t["name"] == "remember")["input_schema"]["required"] == ["about", "fact"]
+
+
+@pytest.mark.parametrize(
+    "value, fine",
+    [
+        ({"about": "Sam", "fact": "likes tea"}, True),
+        ({"about": "Sam", "fact": "likes tea", "kind": "person"}, True),
+        ({"about": "Sam"}, False),  # a required field is missing
+        ({"about": 5, "fact": "x"}, False),  # the wrong type
+        ({"about": "Sam", "fact": "x", "kind": "robot"}, False),  # not in the enum
+        ("not an object", False),
+        ({"about": True, "fact": "x"}, False),
+    ],
+)
+def test_a_tool_input_is_checked_against_its_schema(value, fine):
+    schema = next(t["function"]["parameters"] for t in TOOLS if t["function"]["name"] == "remember")
+    assert fits(schema, value) is fine
+    assert fits({"type": "object", "properties": {"n": {"type": "integer"}}}, {"n": True}) is False  # true isn't a number
+
+
+def test_the_settings_each_model_takes():
+    assert request_options("claude-opus-5-5", True, "medium") == {"thinking": {"type": "adaptive"}, "output_config": {"effort": "medium"}}
+    # Opus and Fable always think: quiet means low effort, never "disabled" (which they refuse).
+    assert request_options("claude-fable-5-2", False, "high")["output_config"] == {"effort": "low"}
+    assert request_options("claude-fable-5-2", False, "high")["thinking"] == {"type": "adaptive"}
+    assert request_options("claude-haiku-5-5", False, "low")["thinking"] == {"type": "disabled"}
+    assert request_options("claude-sonnet-5-5", False, "low")["thinking"] == {"type": "between_tools"}
+    assert request_options("claude-something-else", True, "high") == {}
+
+
+def test_thinking_gets_room_in_max_tokens(fake_claude):
+    collect(ClaudeBrain(KEY, "claude-opus-5-5", base_url=fake_claude.url), [{"role": "user", "content": "hi"}], max_tokens=1500)
+    collect(ClaudeBrain(KEY, "claude-haiku-5-5", think=False, base_url=fake_claude.url), [{"role": "user", "content": "hi"}], max_tokens=400)
+    assert [call.body["max_tokens"] for call in fake_claude.calls] == [9500, 400]
+
+
+def test_a_reply_after_a_fallback_leaves_out_what_the_declined_model_thought():
+    def block(kind, **fields):
+        dumped = {"type": kind, **fields}
+        return types.SimpleNamespace(type=kind, model_dump=lambda **_: dumped, **fields)
+
+    content = [
+        block("thinking", thinking="", signature="a"),
+        block("text", text="Let me"),
+        block("tool_use", id="t0", name="read_file", input={}),
+        block("fallback", **{"from": {"model": "x"}, "to": {"model": "y"}}),
+        block("thinking", thinking="", signature="b"),
+        block("tool_use", id="t1", name="read_file", input={"path": "a"}),
+    ]
+    kinds = [b["type"] for b in replay_blocks(content)]
+    assert kinds == ["text", "fallback", "thinking", "tool_use"]
+
+
+# --- the server on Claude -----------------------------------------------------------------
+
+
+def test_status_says_where_the_brain_is(on_claude, both):
+    claude = ok(on_claude.get("/v1/status"), contract.STATUS)
+    assert claude["brain"] == {"where": "cloud", "model": "claude-opus-5-5"}
+    assert {(m["id"], m["where"]) for m in claude["models"]} == {("claude-opus-5-5", "cloud"), ("claude-fable-5-2", "cloud"), ("claude-haiku-5-5", "cloud")}
+    assert all(m["ready"] for m in claude["models"])
+    home = ok(both.get("/v1/status"), contract.STATUS)
+    assert home["brain"] == {"where": "local", "model": "test-model"}
+
+
+def test_privacy_on_a_claude_server(on_claude):
+    assert ok(on_claude.get("/v1/settings/privacy"), contract.PRIVACY)["cloud"] == "allowed"
+    refused = fails(on_claude.patch("/v1/settings/privacy", json={"cloud": "never", "never_send": ["mail"]}), 409, "conflict")
+    assert refused["error"]["message"] == "June runs on Claude on this server"
+    after = on_claude.get("/v1/settings/privacy").json()
+    assert after["cloud"] == "allowed" and "mail" not in after["never_send"]  # nothing of that patch applied
+    changed = ok(on_claude.patch("/v1/settings/privacy", json={"never_send": ["mail", "money"]}), contract.PRIVACY)
+    assert changed["never_send"] == ["mail", "money"]
+    assert ok(on_claude.patch("/v1/settings/privacy", json={"cloud": "ask"}), contract.PRIVACY)["cloud"] == "allowed"
+
+
+def test_every_message_goes_to_claude_without_a_question(on_claude, fake_claude):
+    for agent in ("auto", "claude"):
+        fake_claude.replies.append("ok, on it")
+        events = send(on_claude, text="search the web for a bread recipe", agent=agent)
+        assert "consent" not in [name for name, _ in events] and events[-1][1]["where"] == "cloud"
+
+
+def test_there_is_no_model_at_home_to_ask_for(on_claude):
+    assert send(on_claude, text="hey", agent="local") == [("error", {"code": "unavailable", "message": "June has no model at home on this server."})]
+
+
+def test_the_desk_says_which_agents_are_ready(on_claude, both):
+    agents = {a["id"]: a["ready"] for a in ok(on_claude.get("/v1/agents"), [contract.AGENT])}
+    assert agents == {"local": False, "local_fast": False, "claude": True, "claude_hard": True}
+    agents = {a["id"]: a["ready"] for a in both.get("/v1/agents").json()}
+    assert agents == {"local": True, "local_fast": True, "claude": True, "claude_hard": True}  # a model at home, and a key
+
+
+def test_a_desk_task_on_claude(on_claude, fake_claude):
+    fake_claude.replies += [tool_call("search_memory", query="disk"), "checked. 22 GB free, nothing to do"]
+    task = new_task(on_claude, agent="claude")
+    until(lambda: task_status(on_claude, task["id"]) == "done")
+    names = [name for name, _ in task_events(on_claude, task["id"])]
+    assert names == ["status", "step", "message", "status"]
+    message = task_events(on_claude, task["id"])[2][1]
+    assert (message["where"], message["model"], message["text"]) == ("cloud", "claude-opus-5-5", "checked. 22 GB free, nothing to do")
+    assert message["tools"] == [{"summary": "looked up disk"}]
+    assert "## This is a Desk task" in fake_claude.calls[0].body["system"]
+    # The hard agent is Fable, thinking at high effort.
+    fake_claude.replies.append("done")
+    hard = new_task(on_claude, agent="claude_hard")
+    until(lambda: task_status(on_claude, hard["id"]) == "done")
+    assert (fake_claude.calls[-1].body["model"], fake_claude.calls[-1].body["output_config"]) == ("claude-fable-5-2", {"effort": "high"})
+
+
+def test_a_task_on_a_missing_agent_is_refused_while_the_key_is_missing(real_settings, monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    client = start(dataclasses.replace(real_settings, brain=BrainSettings(provider="claude")))
+    try:
+        assert {a["ready"] for a in client.get("/v1/agents").json()} == {False}
+        assert client.post("/v1/tasks", json={"title": "x", "agent_id": "claude", "prompt": "x"}).status_code == 409
+        assert send(client, text="hey") == [("error", {"code": "unavailable", "message": "June has no Claude key yet."})]
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_a_call_on_claude_uses_the_fast_model(on_claude, fake_claude):
+    fake_claude.replies.append("it's at 71 percent, done around two.")
+    with on_claude.websocket_connect("/v1/call") as socket:
+        socket.receive_json()
+        socket.send_json({"type": "say", "id": "t1", "text": "is training done"})
+        got = until_said(socket)
+    assert "".join(m["text"] for m in got if m["type"] == "words") == "it's at 71 percent, done around two."
+    body = fake_claude.calls[-1].body
+    assert body["model"] == "claude-haiku-5-5" and body["thinking"] == {"type": "disabled"} and body["output_config"] == {"effort": "low"}
+    assert "tools" not in body and "## This is a voice call" in body["system"]
+    history = on_claude.get("/v1/chat/messages").json()
+    assert (history[-1]["where"], history[-1]["model"]) == ("cloud", "claude-haiku-5-5")
+
+
+def test_a_check_in_on_claude_uses_the_fast_model(on_claude, fake_claude, when):
+    fake_claude.replies.append("heads up: the dentist is at 3.")
+    send_items(on_claude, "calendar", {"id": "e1", "kind": "event", "at": local(15), "title": "Dentist"})
+    on_claude.patch("/v1/settings/privacy", json={"never_send": ["messages"]})  # the calendar may go
+    assert look(on_claude) == "posted"
+    call = fake_claude.calls[-1]
+    assert call.body["model"] == "claude-haiku-5-5"
+    asked = call.body["messages"][-1]["content"][0]["text"]
+    assert "Dentist" in asked
+    message = on_claude.get("/v1/chat/messages").json()[-1]
+    assert (message["where"], message["model"]) == ("cloud", "claude-haiku-5-5")
+
+
+# --- what never goes to Claude -----------------------------------------------------------------
+
+
+def test_never_send_stays_out_of_what_claude_reads(on_claude, fake_claude):
+    add_page(on_claude, "Maya", [("Maya likes green tea", None), (PRIVATE, "message")])
+    add_page(on_claude, "Dan", [(EMAIL_ONLY, "mail")])
+    on_claude.patch("/v1/settings/privacy", json={"never_send": ["messages", "mail"]})
+    fake_claude.replies += [tool_call("search_memory", query="Maya"), "she likes green tea. the rest I can't see"]
+    events = send(on_claude, text="what do you know about Maya and Dan")
+    # What June recalled for the prompt is what the app is told she used.
+    assert [data["title"] for name, data in events if name == "memory"] == ["Maya"]
+    first, second = fake_claude.calls
+    prompt = json.dumps(first.body)
+    assert "Maya likes green tea" in prompt
+    assert "Lisbon" not in prompt and "lease" not in prompt and "### Dan" not in prompt
+    assert "## What you can't see" in first.body["system"] and "mail, messages" in first.body["system"]
+    # The lookup Claude asked for leaves them out too.
+    result = second.body["messages"][-1]["content"][0]["content"]
+    assert "green tea" in result and "Lisbon" not in result and "lease" not in result
+    assert "Lisbon" not in json.dumps(second.body) and "lease" not in json.dumps(second.body)
+
+
+def test_the_message_you_typed_says_what_june_cant_see(on_claude, fake_claude):
+    send(on_claude, text="what is in my messages from Maya")
+    assert "This message is about messages, so say that." in fake_claude.calls[0].body["system"]
+
+
+def test_what_the_model_at_home_said_stays_home(on_claude, fake_claude):
+    june(on_claude).messages.extend(
+        [
+            _message(on_claude, "you", "what did Maya text me", "msg_a1"),
+            _message(on_claude, "june", "Maya says she's moving to Lisbon", "msg_a2", where="local"),
+            _message(on_claude, "you", "and my reminders", "msg_a3"),
+            _message(on_claude, "june", "two of them are due", "msg_a4", where="cloud"),
+        ]
+    )
+    fake_claude.replies.append("ok")
+    send(on_claude, text="thanks")
+    shown = json.dumps(fake_claude.calls[0].body["messages"])
+    assert "Lisbon" not in shown and "what did Maya text me" not in shown
+    assert "and my reminders" in shown and "two of them are due" in shown
+
+
+def _message(client, role, text, message_id, where=None):
+    from june_server.models import Message
+
+    return Message(id=message_id, role=role, text=text, created_at=clock.now(), where=where, memory=[], tools=[], skills=[], model="")
+
+
+def test_a_check_in_leaves_out_what_stays_home(on_claude, fake_claude, when):
+    fake_claude.replies.append("NOTHING")
+    send_items(on_claude, "calendar", {"id": "e1", "kind": "event", "at": local(15), "title": "Dentist"})
+    on_claude.patch("/v1/settings/privacy", json={"never_send": ["calendar", "reminders"]})
+    assert look(on_claude) == "nothing"
+    asked = fake_claude.calls[-1].body["messages"][-1]["content"][0]["text"]
+    assert "Dentist" not in asked and "calendar" not in asked.split("Kept at home")[0]
+    assert "Kept at home, so you can't see it: calendar, recordings, reminders." in asked  # said once, never "nothing on"
+
+
+def test_the_line_for_a_day_leaves_out_what_stays_home(on_claude, fake_claude):
+    send_items(on_claude, "calendar", {"id": "e1", "kind": "event", "at": local(15), "title": "Dentist"})
+    send_items(on_claude, "photos", {"id": "p1", "kind": "photo", "at": local(10), "data": {"lat": 40.7, "lon": -74.0}, "place": "Prospect Park"})
+    on_claude.patch("/v1/settings/privacy", json={"never_send": ["calendar"]})
+    fake_claude.replies.append("A walk in the park.")
+    on_claude.get("/v1/days/2026-12-01")
+    asked = fake_claude.calls[-1].body["messages"][-1]["content"][0]["text"]
+    assert "Prospect Park" in asked and "Dentist" not in asked
+
+
+def test_what_a_wiki_page_may_show(real_settings):
+    from june_server.memory.pagefile import Fact, Page
+    import datetime as dt
+
+    def fact(text, kind):
+        source = PageSource(kind=kind, id="src_x", title="t") if kind else None
+        return Fact(id=f"fact_{abs(hash(text))}", date=dt.date(2026, 12, 1), text=text, source=source)
+
+    def page(title, *facts):
+        return Page(id=f"pg_{title}", kind="person", title=title, created=dt.date(2026, 12, 1), updated=dt.datetime(2026, 12, 1), summary="A summary.", facts=list(facts))
+
+    whole = page("Whole", fact("a", None), fact("b", "chat"))
+    part = page("Part", fact("a", None), fact("b", "message"))
+    gone = page("Gone", fact("a", "mail"), fact("b", "meeting"))
+    kept = shielded([whole, part, gone], {"messages", "mail", "recordings"})
+    assert [p.title for p in kept] == ["Whole", "Part"]
+    assert kept[0] is whole  # nothing lost, nothing changed
+    assert [f.text for f in kept[1].facts] == ["a"] and kept[1].summary == ""  # a summary may be made of what was dropped
+    assert shielded([part], set()) == [part]
+
+
+def test_a_picked_image_goes_to_claude_only_when_it_is_picked(on_claude, fake_claude):
+    uploaded = upload(on_claude, picture("PNG", size=(40, 30)), "image/png").json()
+    fake_claude.replies += ["a small picture", "ok"]
+    send(on_claude, text="what is this", images=[uploaded["id"]])
+    send(on_claude, text="and now?")
+    first, second = fake_claude.calls
+    assert [block["type"] for block in first.body["messages"][-1]["content"]] == ["image", "text"]
+    assert first.body["messages"][-1]["content"][0]["source"]["media_type"] == "image/png"
+    assert "image" not in json.dumps(second.body["messages"]).replace("image_", "")  # not sent again with the next message
+
+
+# --- the key ----------------------------------------------------------------------------
+
+
+def private(path, key=KEY, mode=0o600):
+    path.write_text(key + "\n")
+    path.chmod(mode)
+    return path
+
+
+def test_the_key_comes_from_the_file_if_one_is_named(real_settings, tmp_path, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "from-the-environment-0000")
+    assert claude_key(real_settings) == "from-the-environment-0000"
+    named = private(tmp_path / "key.txt")
+    settings = dataclasses.replace(real_settings, claude=ClaudeSettings(api_key_file=str(named)))
+    assert claude_key(settings) == KEY
+    # A relative path is under the data folder.
+    private(settings.server.data_dir.mkdir(parents=True, exist_ok=True) or settings.server.data_dir / "claude.key", "from-the-data-folder-0000")
+    relative = dataclasses.replace(real_settings, claude=ClaudeSettings(api_key_file="claude.key"))
+    assert claude_key(relative) == "from-the-data-folder-0000"
+    nothing = dataclasses.replace(real_settings, claude=ClaudeSettings(api_key_env="JUNE_TEST_NO_SUCH_VARIABLE"))
+    assert claude_key(nothing) is None
+
+
+@pytest.mark.skipif(os.name != "posix", reason="file permissions")
+@pytest.mark.parametrize("mode", [0o644, 0o640, 0o604, 0o666])
+def test_a_key_file_others_can_read_is_refused(real_settings, tmp_path, mode):
+    named = private(tmp_path / "key.txt", mode=mode)
+    settings = dataclasses.replace(real_settings, claude=ClaudeSettings(api_key_file=str(named)))
+    with pytest.raises(KeyFileError) as refused:
+        claude_key(settings)
+    assert str(refused.value) == "The Claude key file key.txt can be read by other people. Run chmod 600 on it."
+    assert KEY not in str(refused.value) and str(tmp_path) not in str(refused.value)
+
+
+def test_a_key_file_that_isnt_only_a_key_is_refused(real_settings, tmp_path):
+    for text in ("", "two words", "key\nand more"):
+        named = tmp_path / "key.txt"
+        named.write_text(text)
+        named.chmod(0o600)
+        with pytest.raises(KeyFileError) as refused:
+            claude_key(dataclasses.replace(real_settings, claude=ClaudeSettings(api_key_file=str(named))))
+        assert "should hold only the key" in str(refused.value) and "two words" not in str(refused.value)
+    with pytest.raises(KeyFileError, match="can't be read"):
+        claude_key(dataclasses.replace(real_settings, claude=ClaudeSettings(api_key_file=str(tmp_path / "missing.txt"))))
+
+
+@pytest.mark.skipif(os.name != "posix", reason="file permissions")
+def test_a_server_with_a_key_file_others_can_read_says_so_and_never_uses_it(real_settings, fake_claude, frozen, tmp_path, caplog):
+    caplog.set_level(logging.DEBUG)
+    named = private(tmp_path / "key.txt", mode=0o644)
+    settings = dataclasses.replace(real_settings, brain=BrainSettings(provider="claude"), claude=ClaudeSettings(api_key_file=str(named)))
+    client = start(settings)
+    try:
+        agents = client.get("/v1/agents")
+        assert {a["ready"] for a in agents.json()} == {False}
+        answer = send(client, text="hey")
+        assert answer == [("error", {"code": "unavailable", "message": "The Claude key file key.txt can be read by other people. Run chmod 600 on it."})]
+        assert fake_claude.calls == []  # nothing was sent anywhere
+        status = client.get("/v1/status")
+        assert all(not m["ready"] for m in status.json()["models"])
+        # Fixed without a restart.
+        named.chmod(0o600)
+        fake_claude.replies.append("hi")
+        assert send(client, text="hey")[-1][0] == "done" and sent_key(fake_claude.calls[-1]) == KEY
+        assert {a["ready"] for a in client.get("/v1/agents").json()} == {False, True}
+    finally:
+        client.__exit__(None, None, None)
+    assert KEY not in caplog.text
+
+
+def test_the_key_is_in_no_response_and_no_log(on_claude, fake_claude, caplog, tmp_path):
+    caplog.set_level(logging.DEBUG)
+    seen = []
+    fake_claude.replies += [tool_call("search_memory", query="x"), "fine", {"status": 500}, {"status": 500}, {"status": 500}]
+    seen.append(on_claude.post("/v1/chat/messages", json={"text": "hey"}).text)
+    seen.append(on_claude.post("/v1/chat/messages", json={"text": "again"}).text)  # the server is down for this one
+    for path in ("/v1/status", "/v1/agents", "/v1/settings/privacy", "/v1/chat/messages", "/v1/tasks"):
+        seen.append(on_claude.get(path).text)
+    everything = "\n".join(seen) + caplog.text
+    assert KEY not in everything
+    assert "sk-ant" not in everything
+
+
+# --- the model at home is unchanged -----------------------------------------------------
+
+
+def test_with_a_model_at_home_and_no_key_nothing_changes(real_settings, fake_model, frozen, monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    settings = dataclasses.replace(real_settings, gpu=GpuSettings(base_url=fake_model.url, main_model="test-model", fast_model="test-fast"))
+    client = start(settings)
+    try:
+        agents = {a["id"]: a["ready"] for a in client.get("/v1/agents").json()}
+        assert agents == {"local": True, "local_fast": True, "claude": False, "claude_hard": False}
+        assert ok(client.get("/v1/status"), contract.STATUS)["brain"] == {"where": "local", "model": "test-model"}
+        assert ok(client.get("/v1/settings/privacy"), contract.PRIVACY)["cloud"] == "ask"
+        assert send(client, text="hey", agent="claude") == [("error", {"code": "unavailable", "message": "The cloud agent isn't set up yet."})]
+        assert client.patch("/v1/settings/privacy", json={"cloud": "never"}).status_code == 200  # fine at home
+        events = send(client, text="hey")  # no agent: the model at home, as before
+        assert (events[-1][1]["where"], events[-1][1]["model"]) == ("local", "test-model")
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_the_model_at_home_still_sees_what_stays_home(both, fake_model, fake_claude):
+    add_page(both, "Maya", [("Maya likes green tea", None), (PRIVATE, "message")])
+    events = send(both, text="what do you know about Maya")
+    assert events[-1][1]["where"] == "local"
+    assert "Lisbon" in fake_model.calls[-1]["messages"][0]["content"]  # it's home, so nothing is kept from it
+    assert fake_claude.calls == []
+
+
+def test_the_claude_agent_beside_a_model_at_home(both, fake_model, fake_claude):
+    add_page(both, "Maya", [("Maya likes green tea", None), (PRIVATE, "message")])
+    fake_claude.replies.append("she likes green tea")
+    events = send(both, text="what do you know about Maya", agent="claude")  # you picked it: no question
+    assert "consent" not in [name for name, _ in events]
+    assert (events[-1][1]["where"], events[-1][1]["model"]) == ("cloud", "claude-opus-5-5")
+    assert fake_model.calls == [] and "Lisbon" not in json.dumps(fake_claude.calls[0].body)
+    # And the model at home never reads what Claude said.
+    fake_model.replies.append("ok")
+    send(both, text="and now", agent="local")
+    sent = json.dumps(fake_model.calls[-1]["messages"])
+    assert "she likes green tea" in sent  # at home it may read everything
+
+
+def test_a_desk_task_on_the_claude_agent_beside_a_model_at_home(both, fake_model, fake_claude):
+    fake_claude.replies.append("all done")
+    task = new_task(both, agent="claude")
+    until(lambda: task_status(both, task["id"]) == "done")
+    message = task_events(both, task["id"])[-2][1]
+    assert (message["where"], message["model"]) == ("cloud", "claude-opus-5-5") and fake_model.calls == []
+    fake_model.replies.append("done at home")
+    home = new_task(both, agent="local")
+    until(lambda: task_status(both, home["id"]) == "done")
+    assert task_events(both, home["id"])[-2][1]["where"] == "local" and len(fake_claude.calls) == 1
+
+
+def test_auto_asks_before_it_goes_to_claude(both, fake_model, fake_claude):
+    fake_claude.replies.append("here's a recipe")
+    events = []
+    with both.stream("POST", "/v1/chat/messages", json={"text": "search the web for a bread recipe", "agent": "auto"}) as response:
+        for name, data in live(response, contract.CHAT_EVENTS):
+            events.append((name, data))
+            if name == "consent":
+                empty(both.post(f"/v1/consents/{data['id']}", json={"allow": True, "remember": False}))
+    assert [name for name, _ in events][0] == "consent" and events[-1][1]["where"] == "cloud"
+    assert len(fake_claude.calls) == 1 and fake_model.calls == []
+
+
+def test_config_reads_the_brain_and_the_claude_fields(tmp_path):
+    path = tmp_path / "june.local.toml"
+    path.write_text(
+        '[brain]\nprovider = "claude"\n[claude]\napi_key_file = "claude.key"\nfast_model = "claude-sonnet-5-5"\n'
+    )
+    settings = load_settings(path)
+    assert settings.brain.provider == "claude" and settings.claude.api_key_file == "claude.key"
+    assert (settings.claude.default_model, settings.claude.hard_model, settings.claude.fast_model) == ("claude-opus-5-5", "claude-fable-5-2", "claude-sonnet-5-5")
+    path.write_text('[brain]\nprovider = "gpt"\n')
+    with pytest.raises(ValueError, match='provider is "local" or "claude"'):
+        load_settings(path)
+    path.write_text("")
+    defaults = load_settings(path)
+    assert (defaults.brain.provider, defaults.claude.api_key_file, defaults.claude.fast_model) == ("local", "", "claude-haiku-5-5")
+
+
+@pytest.mark.skipif(os.name != "posix", reason="file permissions")
+def test_check_says_whether_june_has_a_key_she_can_use(tmp_path, monkeypatch, capsys):
+    from june_server.cli import main
+
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    config = tmp_path / "june.local.toml"
+    config.write_text(f'[server]\ndata_dir = "{tmp_path / "data"}"\n[brain]\nprovider = "claude"\n[claude]\napi_key_file = "{tmp_path / "key.txt"}"\n')
+    named = private(tmp_path / "key.txt", mode=0o644)
+    with pytest.raises(SystemExit):
+        main(["check", "--config", str(config)])
+    said = capsys.readouterr().out
+    assert "!!  Brain" in said and "chmod 600" in said and KEY not in said
+    named.chmod(0o600)
+    main(["check", "--config", str(config)])
+    said = capsys.readouterr().out
+    assert "ok  Brain" in said and "June runs on Claude" in said and KEY not in said

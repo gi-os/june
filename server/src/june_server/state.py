@@ -19,8 +19,8 @@ from collections.abc import AsyncIterator
 from functools import partial
 
 from . import clock, sample, sample_life
-from .config import Settings
-from .errors import not_found
+from .config import KeyFileError, Settings, claude_key
+from .errors import ApiError, not_found
 from .memory.wiki import WikiMemory
 from .models import (
     Action,
@@ -63,9 +63,11 @@ from .brain import (
     looks_broken,
     meaningful_words,
     recall,
+    shielded,
     system_prompt,
     tidy,
 )
+from .claude import RAW, ClaudeBrain, prepared_image
 from .browser import RISKY, BrowserBusy, JuneBrowser, PlaywrightBackend, describe_page, domain_of, web_address
 from .checkins import Checkins
 from .commands import Commands, list_files, read_file, write_file
@@ -92,6 +94,15 @@ PURCHASE = re.compile(
 )
 
 log = logging.getLogger("june.state")
+
+
+def _assistant_turn(answer: dict, calls: list[dict]) -> dict:
+    """The model's tool-calling turn as it goes back into the conversation. A Claude reply keeps its own
+    content too (thinking, for one), which the API wants back unchanged during the tool round."""
+    turn = {"role": "assistant", "content": answer.get("content") or "", "tool_calls": calls}
+    if RAW in answer:
+        turn[RAW] = answer[RAW]
+    return turn
 
 
 class State:
@@ -128,7 +139,12 @@ class State:
         # The local model on the GPU box, once the config says where it is. Without
         # it, chat answers with the canned sample replies.
         gpu = settings.gpu
-        self.brain = LocalModel(gpu.base_url, gpu.main_model) if gpu.base_url else None
+        self.on_claude = settings.brain.provider == "claude"
+        self.claude_problem: str | None = None  # why Claude can't be used right now, in a plain sentence
+        self._claude: dict[tuple, ClaudeBrain] = {}
+        self._local = None if self.on_claude or not gpu.base_url else LocalModel(gpu.base_url, gpu.main_model)
+        if self.on_claude and self.brain is None:
+            log.warning("June runs on Claude, but there is no key she can use. %s", self.claude_problem or "No key is set.")
         if self.real:
             sample_cards = []
         else:
@@ -151,7 +167,7 @@ class State:
             imported=lambda source: len(self.importer.items(source)),
             pages_made=lambda: len(self.mine.store.pages()),
         )
-        self.privacy = PrivacyStore(settings.consent_seconds)
+        self.privacy = PrivacyStore(settings.consent_seconds, on_claude=self.on_claude)
         self.meetings = Meetings(settings.sample_delay, sample=not self.real)
         # Today, the day pages and the map from your own data (real servers only).
         self.life = Life(self)
@@ -257,6 +273,87 @@ class State:
         with self._chat_log.open("a", encoding="utf-8") as log:
             log.write(message.model_dump_json(by_alias=True, exclude_none=True) + "\n")
 
+    # --- Claude, and what may go to it ---
+
+    def claude_brain(self, model: str, *, effort: str = "medium", think: bool = True) -> ClaudeBrain | None:
+        """A Claude brain for ``model``, or None when there's no usable key. A key file that can't be used
+        says why in ``claude_problem``; with no key at all that stays None.
+
+        Made again when the key changes, so a new key file or variable counts without a restart."""
+        try:
+            key = claude_key(self.settings)
+        except KeyFileError as problem:
+            self.claude_problem = str(problem)
+            return None
+        self.claude_problem = None
+        if key is None:
+            return None
+        brain = self._claude.get((model, effort, think))
+        if brain is None or not brain.uses_key(key):
+            brain = self._claude[(model, effort, think)] = ClaudeBrain(key, model, effort=effort, think=think)
+        return brain
+
+    @property
+    def brain(self) -> LocalModel | ClaudeBrain | None:
+        """June's own brain: the model at home, or Claude on a server that runs on Claude (found again each
+        time, so a key that was missing or not private yet counts as soon as it's fixed)."""
+        return self.claude_brain(self.settings.claude.default_model) if self.on_claude else self._local
+
+    @property
+    def light_brain(self) -> LocalModel | ClaudeBrain | None:
+        """The brain for small jobs in the background (check-ins, the line on a day page): the same one as
+        always at home, and the fast Claude model on a server that runs on Claude."""
+        return self.fast_brain if self.on_claude else self._local
+
+    def cloud_brain(self, hard: bool = False) -> ClaudeBrain | None:
+        """The Claude that answers for the cloud agents: the server's own brain on a Claude server."""
+        claude = self.settings.claude
+        if hard:
+            return self.claude_brain(claude.hard_model, effort="high")
+        return self.brain if self.on_claude else self.claude_brain(claude.default_model)
+
+    @property
+    def local_brain(self) -> LocalModel | None:
+        """The model at home. None on a server that runs on Claude."""
+        return self._local
+
+    def default_agent(self) -> str:
+        """Who answers a chat message that names no agent: the server's brain."""
+        return "claude" if self.on_claude else "local"
+
+    def withheld_for(self, brain) -> frozenset[str]:
+        """What must stay home when ``brain`` answers: nothing for a model at home; for Claude, whatever
+        is in never_send, and recordings always."""
+        if getattr(brain, "where", "local") != "cloud":
+            return frozenset()
+        return frozenset([*self.privacy.settings.never_send, "recordings"])
+
+    def history_for(self, brain, history: list[Message]) -> list[Message]:
+        """The conversation ``brain`` may read. Claude reads only what it took part in: your messages
+        that it answered, and what it said. What the model at home said may hold what never leaves
+        home, so it stays out, and so do the messages it answered."""
+        if getattr(brain, "where", "local") != "cloud":
+            return history
+        kept: list[Message] = []
+        asked: Message | None = None
+        for message in history:
+            if message.role == "you":
+                asked = message
+            elif message.where == "cloud":
+                if asked is not None:
+                    kept.append(asked)
+                kept.append(message)
+                asked = None
+            else:
+                asked = None
+        return kept
+
+    def model_down(self, brain, problem: Exception) -> str:
+        """What the app is told when the model can't answer."""
+        if getattr(brain, "where", "local") == "cloud":
+            return str(problem) or "Could not reach Claude."  # short, plain, and never holds the key
+        return "Could not reach the model on the GPU box."
+
     # --- chat ---
 
     def messages_before(self, before: str | None, limit: int) -> list[Message]:
@@ -336,24 +433,30 @@ class State:
             model=self.settings.claude.default_model if cloud else self.settings.gpu.main_model,
         )
 
-    async def think(self, text: str) -> AsyncIterator[tuple[str, object]]:
-        """June's answer from the local model, as it happens.
+    async def think(self, text: str, brain=None, images: list[ImageRef] | None = None) -> AsyncIterator[tuple[str, object]]:
+        """June's answer from a model (the server's own, unless ``brain`` says another), as it happens.
+
+        ``images`` are the pictures picked for this message. Only a cloud model is shown them, and only these.
 
         Yields ``("memory", MemoryRef)``, ``("tool", ToolLine)`` and ``("skill", SkillChip)``
         while it works, then ``("done", Message)``: the reply, checked for bot habits.
         Nothing is kept until ``keep``. Raises ``brain.ModelError`` when the model
         server can't be reached.
         """
-        assert self.brain is not None
+        brain = brain or self.brain
+        assert brain is not None
+        withheld = self.withheld_for(brain)
         history = self.messages
         if history and history[-1].role == "you" and history[-1].text == text:
             history = history[:-1]  # the message being answered goes last, once
+        history = self.history_for(brain, history)
         known = self.skills.all()
         fitting = fitting_skills(known, text)
         pages = recall(self.memory, text) if text.strip() else []
         for skill in fitting:
             # A skill's steps say what to look at ("from my reminders"): bring those pages too.
             pages += [page for page in recall(self.memory, skill.instructions, 2) if page.id not in {p.id for p in pages}]
+        pages = shielded(pages, withheld)  # nothing from a withheld category goes to a cloud model
         memory = [MemoryRef(page_id=page.id, title=page.title, date=page.updated.date()) for page in pages]
         for ref in memory:
             yield "memory", ref
@@ -368,19 +471,31 @@ class State:
         prompt = [
             {
                 "role": "system",
-                "content": system_prompt(soul, clock.today(), pages, self.settings.you.name, text, skills=known),
+                "content": system_prompt(
+                    soul, clock.today(), pages, self.settings.you.name, text, skills=known,
+                    withheld=withheld, touched=self.privacy.touches(text) if withheld else (),
+                ),
             },
             *conversation(history, text),
         ]
+        if images and brain.where == "cloud":
+            shown = []
+            for ref in images:
+                try:
+                    shown.append(prepared_image(self.uploads.read(ref.id, "full")[0]))
+                except Exception as problem:  # an image that can't be read stays home
+                    log.warning("Left out an image Claude couldn't be shown: %s", type(problem).__name__)
+            if shown:
+                prompt[-1] = {"role": "user", "content": [*shown, {"type": "text", "text": text}]}
         tools: list[ToolLine] = []
         proposals: list[Proposal] = []
-        turn: dict = {}
+        turn: dict = {"withheld": withheld}
         draft = ""
         for _ in range(MOST_TOOL_ROUNDS):
             # Streamed: the reply reaches the phone as it's written. The checked version
             # replaces it in `done` if the voice check changes anything.
             answer: dict = {}
-            async for kind, value in self.brain.turn(prompt, TOOLS):
+            async for kind, value in brain.turn(prompt, TOOLS):
                 if kind == "text":
                     yield "delta", value
                 else:
@@ -389,9 +504,9 @@ class State:
             if not calls:
                 draft = tidy(answer.get("content") or "")
                 if looks_broken(draft):
-                    draft = tidy((await self.brain.call(prompt, TOOLS, choice="none")).get("content") or "")
+                    draft = tidy((await brain.call(prompt, TOOLS, choice="none")).get("content") or "")
                 break
-            prompt.append({"role": "assistant", "content": answer.get("content") or "", "tool_calls": calls})
+            prompt.append(_assistant_turn(answer, calls))
             for call in calls:
                 result, line, chip, proposal = await self._use_tool(call, text, turn=turn)
                 prompt.append({"role": "tool", "tool_call_id": call.get("id", ""), "content": result})
@@ -407,13 +522,13 @@ class State:
                     yield "skill", chip
         if not draft:
             # Out of rounds, or a turn with nothing to say: one last answer without tools.
-            last = await self.brain.call(prompt, TOOLS, choice="none")
+            last = await brain.call(prompt, TOOLS, choice="none")
             draft = tidy(last.get("content") or "")
         if looks_broken(draft):
             draft = "hm, that came out garbled. say it again?"
 
         async def rewrite(words: str, hits) -> str:
-            return await self.brain.rewrite(prompt, words, hits)
+            return await brain.rewrite(prompt, words, hits)
 
         said = chat_tidy(await self.voice.say(chat_tidy(draft), rewrite))
         yield "done", Message(
@@ -421,12 +536,12 @@ class State:
             role="june",
             text=said,
             created_at=clock.now(),
-            where="local",
+            where=brain.where,
             memory=memory,
             tools=tools,
             skills=skills,
             proposals=proposals or None,
-            model=self.brain.model,
+            model=brain.model,
         )
 
     async def _use_tool(
@@ -448,6 +563,9 @@ class State:
                 None,
                 None,
             )
+        if call.get("invalid"):
+            # Claude's streamed input didn't fit the tool's schema (cut short, or the wrong shape): never run it.
+            return f"Those arguments didn't fit {name}. Try again with every field it needs.", None, None, None
         try:
             args = json.loads(function.get("arguments") or "{}")
             if not isinstance(args, dict):
@@ -457,7 +575,7 @@ class State:
         try:
             if name == "search_memory":
                 query = str(args.get("query", ""))
-                found = recall(self.memory, query)
+                found = shielded(recall(self.memory, query), turn.get("withheld", ()))
                 text = "\n\n".join(describe(page, meaningful_words(query)) for page in found) or "Nothing about that."
                 return text, ToolLine(summary=f"looked up {query.strip()[:60]}"), None, None
             if name == "remember":
@@ -578,18 +696,19 @@ class State:
             )
         )
 
-    def _june_says(self, text: str, *, message_id: str | None = None) -> Message:
-        """A message from June in the chat, outside a reply (from a Desk task, say)."""
+    def _june_says(self, text: str, *, message_id: str | None = None, brain=None) -> Message:
+        """A message from June in the chat, outside a reply (from a Desk task, say). ``brain`` is the model that wrote it."""
+        brain = brain or self.brain
         message = Message(
             id=message_id or self._next_message_id(),
             role="june",
             text=text,
             created_at=clock.now(),
-            where="local",
+            where=brain.where if brain else "local",
             memory=[],
             tools=[],
             skills=[],
-            model=self.brain.model if self.brain else "",
+            model=brain.model if brain else "",
         )
         self.keep(message)
         return message
@@ -871,7 +990,10 @@ class State:
     )
 
     @property
-    def fast_brain(self) -> LocalModel | None:
+    def fast_brain(self) -> LocalModel | ClaudeBrain | None:
+        if self.on_claude:
+            # A call or a check-in: the fast model, thinking little.
+            return self.claude_brain(self.settings.claude.fast_model, effort="low", think=False)
         gpu = self.settings.gpu
         if not gpu.base_url:
             return None
@@ -888,13 +1010,16 @@ class State:
         It only grows during a call, so each turn's prompt starts with the last one and the model
         server can reuse what it already read. (A sliding window of the latest messages would change
         the start of the prompt every turn.)"""
+        brain = self.fast_brain
+        withheld = self.withheld_for(brain)
         past = list(self.messages if history is None else history)
         if past and past[-1].role == "you" and past[-1].text == text:
             past = past[:-1]  # this turn goes last, once, with its notes
-        pages = recall(self.memory, text)
+        past = self.history_for(brain, past)
+        pages = shielded(recall(self.memory, text), withheld)
         # The instructions stay the same from turn to turn, so the model server can reuse what it already read
         # (prompt caching); what changes each turn, the notes, goes with the question.
-        system = system_prompt(self.voice.system_prompt(), clock.today(), [], self.settings.you.name)
+        system = system_prompt(self.voice.system_prompt(), clock.today(), [], self.settings.you.name, withheld=withheld)
         notes = "\n\n".join(describe(page, meaningful_words(text)) for page in pages)
         asked = f"(Your notes that may bear on this:\n{notes})\n\n{text}" if notes else text
         messages = [
@@ -902,7 +1027,7 @@ class State:
             *conversation(past, text, limit=None if history is not None else 10)[:-1],
             {"role": "user", "content": asked},
         ]
-        async for kind, value in self.fast_brain.turn(messages, max_tokens=400):
+        async for kind, value in brain.turn(messages, max_tokens=400):
             if kind == "text":
                 yield value
 
@@ -916,7 +1041,7 @@ class State:
                 role="june",
                 text=text,
                 created_at=clock.now(),
-                where="local",
+                where=self.fast_brain.where if self.fast_brain else "local",
                 memory=[],
                 tools=[],
                 skills=[],
@@ -928,32 +1053,49 @@ class State:
     # --- Desk: real agents ---
 
     def agents(self) -> list[Agent]:
-        """The agents June can hand a task to. The cloud ones aren't built yet."""
+        """The agents June can hand a task to, and which of them are ready.
+
+        The home ones need the model at home (and a server that doesn't run on Claude). The Claude
+        ones need a usable key, whether Claude is June's whole brain or just her cloud agent."""
         if not self.real:
             return sample.agents(self.settings)
         gpu, claude = self.settings.gpu, self.settings.claude
-        local = bool(gpu.base_url)
+        local = bool(gpu.base_url) and not self.on_claude
+        cloud = self.claude_brain(claude.default_model) is not None
         return [
             Agent(id="local", name="June", model=gpu.main_model, where="local", ready=local),
             Agent(id="local_fast", name="June (fast)", model=gpu.fast_model, where="local", ready=local and bool(gpu.fast_model)),
-            Agent(id="claude", name="Claude", model=claude.default_model, where="cloud", ready=False),
-            Agent(id="claude_hard", name="Claude (hard tasks)", model=claude.hard_model, where="cloud", ready=False),
+            Agent(id="claude", name="Claude", model=claude.default_model, where="cloud", ready=cloud),
+            Agent(id="claude_hard", name="Claude (hard tasks)", model=claude.hard_model, where="cloud", ready=cloud),
         ]
 
     def start_task(self, title: str, agent: Agent, prompt: str) -> Task:
-        brain = self.brain if agent.id == "local" else LocalModel(self.settings.gpu.base_url, agent.model)
+        if agent.id == "local":
+            brain = self.brain
+        elif agent.id == "claude":
+            brain = self.cloud_brain()
+        elif agent.id == "claude_hard":
+            brain = self.cloud_brain(hard=True)
+        else:
+            brain = LocalModel(self.settings.gpu.base_url, agent.model)
+        if brain is None:
+            raise ApiError(409, "conflict", f"{agent.name} is not ready")
 
         async def work(run) -> None:
             await self._work_on(run, brain, title, prompt)
 
         return self.tasks.create_real(title, agent.id, agent.model, work)
 
-    async def _work_on(self, run, brain: LocalModel, title: str, prompt: str) -> None:
+    async def _work_on(self, run, brain: LocalModel | ClaudeBrain, title: str, prompt: str) -> None:
         """A Desk task: June's tool loop with room for many steps, pausing for approvals."""
         asked = f"{title}\n\n{prompt}".strip()
-        pages = recall(self.memory, asked)
+        withheld = self.withheld_for(brain)
+        pages = shielded(recall(self.memory, asked), withheld)
         known = self.skills.all()
-        system = system_prompt(self.voice.system_prompt(), clock.today(), pages, self.settings.you.name, asked, skills=known)
+        system = system_prompt(
+            self.voice.system_prompt(), clock.today(), pages, self.settings.you.name, asked, skills=known,
+            withheld=withheld, touched=self.privacy.touches(asked) if withheld else (),
+        )
         system += (
             "\n\n## This is a Desk task\n\nWork through it step by step with your tools, as many steps as it takes. "
             "Commands that need their OK pause the task until they decide. When you're done, say how it came out "
@@ -961,7 +1103,7 @@ class State:
         )
         messages = [{"role": "system", "content": system}, {"role": "user", "content": asked}]
         tools: list[ToolLine] = []
-        turn: dict = {"run": run}
+        turn: dict = {"run": run, "withheld": withheld}
         approvals = 0
 
         async def approver(command: str, why: str, folder: str = "", explain: str | None = None) -> str:
@@ -983,7 +1125,7 @@ class State:
                 if not calls:
                     draft = tidy(answer.get("content") or "")
                     break
-                messages.append({"role": "assistant", "content": answer.get("content") or "", "tool_calls": calls})
+                messages.append(_assistant_turn(answer, calls))
                 for call in calls:
                     name = (call.get("function") or {}).get("name", "")
                     before = None
@@ -1008,8 +1150,10 @@ class State:
             if not draft:
                 last = await brain.call(messages, TOOLS, choice="none")
                 draft = tidy(last.get("content") or "")
-        except ModelError:
-            run.emit("message", dump(self._task_message(run, "couldn't reach the model on the GPU box, so this stopped", tools)))
+        except ModelError as problem:
+            gone = "couldn't reach the model on the GPU box" if brain.where == "local" else self.model_down(brain, problem).rstrip(".")
+            gone = gone[0].lower() + gone[1:]
+            run.emit("message", dump(self._task_message(run, f"{gone}, so this stopped", tools, brain.where)))
             run.emit("status", {"status": "failed"})
             return
         if looks_broken(draft):
@@ -1019,17 +1163,17 @@ class State:
             return await brain.rewrite(messages, words, hits)
 
         said = chat_tidy(await self.voice.say(chat_tidy(draft), rewrite))
-        run.emit("message", dump(self._task_message(run, said, tools)))
+        run.emit("message", dump(self._task_message(run, said, tools, brain.where)))
         run.emit("status", {"status": "done"})
 
-    def _task_message(self, run, text: str, tools: list[ToolLine]) -> Message:
+    def _task_message(self, run, text: str, tools: list[ToolLine], where: str = "local") -> Message:
         number = sum(1 for name, _ in run.events if name == "message") + 1
         return Message(
             id=f"msg_{run.task.id}_{number}",
             role="june",
             text=text,
             created_at=clock.now(),
-            where="local",
+            where=where,
             memory=[],
             tools=tools,
             skills=[],
