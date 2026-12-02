@@ -97,8 +97,9 @@ def _write_private(path: Path, text: str) -> None:
     """Write a file only the server's user can read, all at once."""
     path.parent.mkdir(parents=True, exist_ok=True)
     partial = path.with_suffix(".partial")
-    partial.write_text(text)
-    partial.chmod(0o600)
+    partial.unlink(missing_ok=True)
+    with os.fdopen(os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as handle:
+        handle.write(text)
     os.replace(partial, path)
 
 

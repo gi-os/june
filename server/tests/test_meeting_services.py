@@ -243,3 +243,20 @@ def test_one_meeting_failing_does_not_stop_the_rest(june, monkeypatch):
     soon = dt.datetime.now().astimezone() + dt.timedelta(hours=1)
     assert service_meeting(june, "Launch check-in (moved)", (soon.date() - dt.date.today()).days)
     assert [c for c in june.get("/v1/today").json()["cards"] if "quote" in c["title"]]  # what June had before
+
+
+def test_saved_files_are_private_from_the_start(tmp_path, monkeypatch):
+    import os
+
+    from june_server import notes_service
+
+    made = []
+    opening = os.open
+
+    def watch(path, flags, mode=0o777, *args, **kwargs):
+        made.append(mode)
+        return opening(path, flags, mode, *args, **kwargs)
+
+    monkeypatch.setattr(notes_service.os, "open", watch)
+    notes_service._write_private(tmp_path / "x" / "tokens.json", "{}")
+    assert made == [0o600] and (tmp_path / "x" / "tokens.json").stat().st_mode & 0o777 == 0o600
