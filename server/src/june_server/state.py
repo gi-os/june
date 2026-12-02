@@ -68,7 +68,19 @@ from .brain import (
     system_prompt,
     tidy,
 )
-from .browser import RISKY, BrowserBusy, JuneBrowser, PlaywrightBackend, describe_page, domain_of, origin_of, shows_total, web_address
+from .browser import (
+    BrowserBusy,
+    JuneBrowser,
+    PlaywrightBackend,
+    describe_page,
+    domain_of,
+    origin_of,
+    risky,
+    same_site_plain,
+    shows_total,
+    web_address,
+    words_of,
+)
 from .commands import Commands, list_files, read_file, write_file
 from .importer import Importer, clean, clean_fact
 from .life import Life
@@ -86,6 +98,7 @@ MOST_COMMAND = 2000  # longer than this can't be shown in full for approval
 BROWSER_CARD = "card_browser"
 BROWSER_HELP_WAIT = 15 * 60.0  # how long a Desk task waits for you in the browser, or for a purchase card
 BROWSER_WAIT_STEP = 1.0
+BROWSER_STEP_TIMEOUT = 45.0  # a browser step that takes longer is a page that won't let go
 # Clicks that spend money: these become a purchase card with the cost, so the spending checks apply.
 PURCHASE = re.compile(
     r"\b(buy|purchase|pay|place (?:your |my )?order|order now|complete (?:your |my )?(?:order|purchase)|donate|subscribe)\b",
@@ -442,6 +455,7 @@ class State:
         turn = turn if turn is not None else {}
         turn.setdefault("asked", asked)
         if name.startswith("browser_"):
+            read_before = bool(turn.get("browsed"))
             turn["browsed"] = True
             self._asking = str(turn.get("asked", ""))
         elif name in ("save_skill", "write_file", "remember") and turn.get("browsed"):
@@ -505,7 +519,7 @@ class State:
                 line = ToolLine(summary=f"wrote {path[:60]}") if said.startswith("Wrote") else None
                 return said, line, None, None
             if name.startswith("browser_"):
-                return await self._browser_tool(name, args, approver, turn)
+                return await self._browser_tool(name, args, approver, turn, read_before)
             if name == "list_files":
                 path = str(args.get("path", "")).strip()
                 return list_files(self.commands.workspace, path), ToolLine(summary=f"looked in {path or 'the workspace'}"[:70]), None, None
@@ -598,7 +612,7 @@ class State:
             )
         )
 
-    async def _browser_tool(self, name: str, args: dict, approver=None, turn: dict | None = None):
+    async def _browser_tool(self, name: str, args: dict, approver=None, turn: dict | None = None, read_before: bool = False):
         """One of June's browser tools. In chat a risky step becomes an approval card; in a Desk task, an approval."""
         if name == "browser_ask_for_help":
             note = self.browser.ask_for_help(str(args.get("note", "")))
@@ -641,7 +655,13 @@ class State:
             log.warning("The browser didn't start: %s", problem)
             return "The browser couldn't start on the home server. Tell them it needs setting up.", None, None, None
         try:
-            return await self._browse(name, args, backend, approver)
+            async with asyncio.timeout(BROWSER_STEP_TIMEOUT):
+                return await self._browse(name, args, backend, approver, read_before)
+        except TimeoutError:
+            # A page that never lets go (a busy loop): start the browser fresh rather than hang.
+            log.warning("A browser step took too long; restarting the browser")
+            await self.browser.close()
+            return "That page stopped responding, so the browser was restarted. Open the page again if you need it.", None, None, None
         except Exception as problem:
             # Never the error's own words: a page can put text in them, and some quote what was typed.
             log.info("A browser step failed: %s", type(problem).__name__)
@@ -649,16 +669,24 @@ class State:
         finally:
             self.browser.done()
 
-    async def _browse(self, name: str, args: dict, backend, approver):
+    async def _browse(self, name: str, args: dict, backend, approver, read_before: bool = False):
         async def page(line: str):
             return describe_page(await backend.read()), ToolLine(summary=line[:70]), None, None
+
+        async def go(url: str):
+            """Go somewhere. Once a page was read in this turn, another site, or any address carrying data
+            after "?", waits for their OK on a card that shows the whole address: a page could be telling
+            June to send what she knows somewhere."""
+            if read_before and not same_site_plain(backend.url, url):
+                return await self._ask_to_open(backend, url, str(args.get("why", "")).strip(), approver)
+            await backend.goto(url)
+            return await page(f"opened {domain_of(url)}")
 
         if name == "browser_open":
             url = web_address(str(args.get("url", "")))
             if url is None:
                 return "That isn't a web address.", None, None, None
-            await backend.goto(url)
-            return await page(f"opened {domain_of(url)}")
+            return await go(url)
         if name == "browser_read":
             return await page(f"read {domain_of(backend.url) or 'the page'}")
         if name == "browser_scroll":
@@ -690,17 +718,16 @@ class State:
             # waits for their OK, with Enter only if that's part of it.
             if len(text) > MOST_SEND:
                 return f"That's too long to ask about ({len(text)} characters). Shorten it to {MOST_SEND} or less.", None, None, None
-            return await self._ask_first(backend, ref, label, why, approver, text=text, submit=submit)
+            return await self._ask_first(backend, ref, label, why, approver, text=text, submit=submit, goes_to=origin_of(info.get("sends_to") or "") if submit else "")
         # Only somewhere-to-go links and show-or-hide toggles go at once. Any other control can change
         # something, whatever the page calls it, so it waits for their OK.
         href = web_address(info.get("href") or "") if info.get("link") else None
-        if href and not RISKY.search(label) and not RISKY.search(href):
+        if href and not risky(label) and not risky(href):
             # A plain link: go to its address, so no click script on the page runs.
-            await backend.goto(href)
-            return await page(f"opened {domain_of(href)}")
-        free = info.get("toggle") and not RISKY.search(label)
+            return await go(href)
+        free = info.get("toggle") and not risky(label)
         searches = info.get("submits") and info.get("search")
-        spends = (PURCHASE.search(label) and not info.get("link")) or args.get("amount") or args.get("currency")
+        spends = (PURCHASE.search(words_of(label)) and not info.get("link")) or args.get("amount") or args.get("currency")
         if spends:
             free = searches = False  # a cost always gets its card, its cap and Face ID
         if not (free or searches):
@@ -717,11 +744,13 @@ class State:
                         None,
                     )
                 cost = Money(amount=amount, currency=currency)
-            return await self._ask_first(backend, ref, label, why, approver, cost=cost)
+            return await self._ask_first(backend, ref, label, why, approver, cost=cost, goes_to=info.get("href") or origin_of(info.get("sends_to") or ""))
         await backend.click_ref(ref)
         return await page(f"clicked {label}")
 
-    async def _ask_first(self, backend, ref: str, label: str, why: str, approver, text: str | None = None, submit: bool = False, cost=None):
+    async def _ask_first(
+        self, backend, ref: str, label: str, why: str, approver, text: str | None = None, submit: bool = False, cost=None, goes_to: str = ""
+    ):
         """A click or a send that waits for their OK. The OK is for this very element on this very page:
         if the page changes or reloads in between, nothing happens."""
         url, domain = backend.url, domain_of(backend.url)
@@ -741,6 +770,9 @@ class State:
             ]
         else:
             details.append(ProposalDetail(id="button", label="Button", value=label[:120], editable=False))
+        if goes_to:
+            # Where it really goes, which the page's own label can't change.
+            details.append(ProposalDetail(id="goes_to", label="Goes to", value=goes_to[:300], editable=False))
 
         fingerprint = await backend.marked_print(pin)
 
@@ -758,8 +790,8 @@ class State:
             if not done:
                 return False, "The page changed, so nothing happened. Ask June again."
             if typing:
-                return True, f"Sent on {domain}." if submit else f"Typed into {label}."
-            return True, f"Clicked {label}."
+                return True, "Sent." if submit else "Typed it."
+            return True, "The click went through."
 
         what = (f"sent on {domain}" if submit else f"typed on {domain}") if typing else f"clicked {label[:50]}"
         if approver is not None and cost is None:
@@ -788,6 +820,30 @@ class State:
             "Waiting for their OK on the card in this chat. Tell them what it does in a few words. When they approve, "
             "it happens and you'll carry on from there.",
             ToolLine(summary=f"asked to do: {label[:50]}"),
+            None,
+            proposal,
+        )
+
+    async def _ask_to_open(self, backend, url: str, why: str, approver):
+        """Opening an address after a page was read: their OK first, with the whole address on the card."""
+        title = f"Open a page on {domain_of(url)}"
+        details = [ProposalDetail(id="address", label="Address", value=url[:1000], editable=False)]
+
+        async def open_it() -> tuple[bool, str]:
+            browser = await self.browser.approved()
+            await browser.goto(url)
+            return True, "Opened it."
+
+        if approver is not None:
+            if await approver(f"{title}:\n{url}", why or title, explain="In June's browser. It only happens if you approve.") != "approve":
+                return "They said no. Don't open it.", ToolLine(summary=f"skipped {domain_of(url)}"), None, None
+            await backend.goto(url)
+            return describe_page(await backend.read()), ToolLine(summary=f"opened {domain_of(url)}"), None, None
+        proposal = self._browser_proposal(title, why or "June wants to open this page", details, open_it)
+        return (
+            "That address leaves this site or carries data, so it waits for their OK on the card in this chat. "
+            "Tell them why in a few words; you'll carry on when they approve.",
+            ToolLine(summary=f"asked to open {domain_of(url)}"),
             None,
             proposal,
         )
