@@ -33,6 +33,7 @@ struct LearnedView: View {
             }
             .contentMargins(.bottom, 32, for: .scrollContent)
             .scrollIndicators(.hidden)
+            .scrollEdgeEffectHidden(true, for: .bottom)
         }
         .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { topInset = $0 }
         .toolbarBackground(.hidden, for: .navigationBar)

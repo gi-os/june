@@ -1,0 +1,21 @@
+Documentation license
+
+Copyright 2026 The June authors
+
+The following are licensed under the Creative Commons Attribution 4.0
+International license (CC BY 4.0):
+
+  - everything in the docs/ folder
+  - every README.md file
+  - SOUL.md
+  - the Markdown files in server/docs/
+
+You may share and adapt them, for any purpose, even commercially, as long as
+you give credit to The June authors, link to the license, and say if you made
+changes.
+
+Summary: https://creativecommons.org/licenses/by/4.0/
+Legal text: https://creativecommons.org/licenses/by/4.0/legalcode
+
+Everything else in this repository, including all source code, is licensed
+under the Apache License 2.0 (see LICENSE).
