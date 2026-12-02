@@ -8,11 +8,13 @@ Every look has a short timeout and is remembered for a few seconds, so
 
 from __future__ import annotations
 
+import http.client
 import json
 import socket
 import time
 import urllib.error
 import urllib.request
+from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 from . import clock
@@ -22,16 +24,69 @@ from .models import Brain, Machine, ModelInfo, Status
 REMEMBER_SECONDS = 10.0
 
 
-def models_at(base_url: str, timeout: float = 2.0) -> list[str] | None:
-    """The model ids an OpenAI-compatible server offers, or None if it does not answer."""
+@dataclass(frozen=True)
+class Seen:
+    """What a model server said when asked for its models.
+
+    ``state`` is ``up`` (it listed models, maybe none), ``loading`` (it answers
+    but is still loading a model), ``needs key`` (it wants an API key) or
+    ``down`` (nothing usable answered).
+    """
+
+    state: str
+    models: list[str] | None = None
+    not_chat: tuple[str, ...] = ()  # ids the server itself marks as embedding or reranking models
+
+
+def _ids(listed: object) -> list[str]:
+    """Model ids from a ``/models`` answer. The OpenAI shape is ``data``; some servers also or only send ``models``."""
+    if not isinstance(listed, dict):
+        raise ValueError("not a model list")
+    rows = listed["data"] if isinstance(listed.get("data"), list) else listed["models"]
+    ids = []
+    for row in rows:
+        ids.append(str(row if isinstance(row, str) else row.get("id") or row.get("model") or row["name"]))
+    return ids
+
+
+def _not_chat(listed: dict) -> tuple[str, ...]:
+    """The ids a server says cannot chat: Lemonade labels them ``embeddings`` or ``reranking``, and llama.cpp
+    lists the kinds of output a model makes. A server that says nothing leaves every id alone."""
+    rows = listed["data"] if isinstance(listed.get("data"), list) else listed.get("models", [])
+    skip = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        labels = row.get("labels")
+        architecture = row.get("architecture")
+        outputs = architecture.get("output_modalities") if isinstance(architecture, dict) else None
+        if (isinstance(labels, list) and ("embeddings" in labels or "reranking" in labels)) or (isinstance(outputs, list) and "text" not in outputs):
+            skip.append(str(row.get("id") or row.get("model") or row.get("name")))
+    return tuple(skip)
+
+
+def look_at(base_url: str, timeout: float = 2.0) -> Seen:
+    """Ask an OpenAI-compatible server for its models and say how it answered."""
     if urlsplit(base_url).scheme not in ("http", "https"):
-        return None
+        return Seen("down")
     try:
         with urllib.request.urlopen(base_url.rstrip("/") + "/models", timeout=timeout) as response:
             listed = json.load(response)
-        return [str(model["id"]) for model in listed["data"]]
-    except (OSError, ValueError, KeyError, TypeError):
-        return None
+            return Seen("up", _ids(listed), _not_chat(listed))
+    except urllib.error.HTTPError as problem:
+        # llama-server answers 503 while it loads a model; a server with an API key answers 401.
+        if problem.code == 503:
+            return Seen("loading")
+        if problem.code in (401, 403):
+            return Seen("needs key")
+        return Seen("down")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, http.client.HTTPException):  # HTTPException: a bad port in the address
+        return Seen("down")
+
+
+def models_at(base_url: str, timeout: float = 2.0) -> list[str] | None:
+    """The model ids an OpenAI-compatible server offers, or None if it does not answer."""
+    return look_at(base_url, timeout).models
 
 
 def answers(host: str, port: int = 22, timeout: float = 1.5) -> bool:
