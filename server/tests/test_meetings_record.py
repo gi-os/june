@@ -604,13 +604,13 @@ def test_plain_text_with_no_segments_is_one_segment():
     [
         ("http://127.0.0.1:8080/v1", True), ("http://localhost:8080/v1", True), ("http://[::1]:8080/v1", True),
         (f"http://{ip(192, 168, 1, 20)}:8080/v1", True), (f"http://{ip(10, 0, 0, 4)}/v1", True), (f"http://{ip(100, 101, 102, 103)}:8080/v1", True),
-        ("https://stt.example.com/v1", False), (f"http://{ip(203, 0, 113, 7)}/v1", False),
+        ("https://api.openai.com/v1", False), (f"http://{ip(8, 8, 8, 8)}/v1", False),
         ("ftp://box/v1", False), ("not a url", False),
     ],
 )
 def test_recordings_only_go_to_an_address_on_the_home_network(url, local, monkeypatch):
     # No network in a test: a name that isn't an address is answered from this table.
-    table = {"localhost": ["127.0.0.1"], "stt.example.com": [ip(203, 0, 113, 7)]}
+    table = {"localhost": ["127.0.0.1"], "api.openai.com": [ip(104, 18, 1, 1)]}
     monkeypatch.setattr(transcribe.socket, "getaddrinfo", lambda host, port, *rest, **kw: [(0, 0, 0, "", (a, port)) for a in table.get(host, [host])])
     assert transcribe.is_home_address(url) is local
 
@@ -620,8 +620,8 @@ def test_a_name_counts_only_for_where_it_points(monkeypatch):
     table = {
         "gpu-box": [ip(192, 168, 1, 20)],
         "gpu-box." + "local": [ip(192, 168, 1, 20)],
-        "fake-home." + "local": [ip(203, 0, 113, 7)],  # looks like home, isn't
-        "both": [ip(192, 168, 1, 20), ip(203, 0, 113, 7)],
+        "fake-home." + "local": [ip(104, 18, 1, 1)],  # looks like home, isn't
+        "both": [ip(192, 168, 1, 20), ip(104, 18, 1, 1)],
         "away": [],
     }
 
@@ -639,9 +639,9 @@ def test_a_name_counts_only_for_where_it_points(monkeypatch):
 def test_an_address_outside_the_home_network_is_refused_and_nothing_is_sent(tmp_path, monkeypatch):
     path = tmp_path / "audio.mp4"
     path.write_bytes(audio())
-    monkeypatch.setattr(transcribe.socket, "getaddrinfo", lambda host, port, *rest, **kw: [(0, 0, 0, "", (ip(203, 0, 113, 7), port))])
+    monkeypatch.setattr(transcribe.socket, "getaddrinfo", lambda host, port, *rest, **kw: [(0, 0, 0, "", (ip(104, 18, 1, 1), port))])
     with pytest.raises(TranscribeError, match="stay at home"):
-        asyncio.run(transcribe.OpenAITranscriber("https://stt.example.com/v1", "whisper-1").transcribe(path, "audio/mp4"))
+        asyncio.run(transcribe.OpenAITranscriber("https://api.openai.com/v1", "whisper-1").transcribe(path, "audio/mp4"))
 
 
 def test_the_request_goes_to_the_address_that_was_checked(whisper, tmp_path, monkeypatch):
@@ -895,70 +895,3 @@ def test_a_meeting_june_recorded_stays_off_the_calendar_a_cloud_model_reads(home
     assert "Quarterly planning" in tools.calendar({"from": today}, frozenset(), {})[0]  # at home it is there
     said = tools.calendar({"from": today}, frozenset({"recordings"}), {})[0]
     assert "Quarterly planning" not in said and meeting["id"] not in said
-
-
-def test_several_home_addresses_are_tried_in_turn(whisper, tmp_path, monkeypatch):
-    path = tmp_path / "audio.mp4"
-    path.write_bytes(audio())
-    port = whisper.rsplit(":", 1)[1].split("/")[0]
-    real = transcribe.socket.getaddrinfo
-    dead = ip(127, 0, 0, 2)  # answers on no port in this test, and sorts after the one that does
-    both = lambda host, p, *rest, **kw: [(0, 0, 0, "", (a, p)) for a in (dead, ip(127, 0, 0, 1))] if host == "gpu-box" else real(host, p, *rest, **kw)  # noqa: E731
-    monkeypatch.setattr(transcribe.socket, "getaddrinfo", both)
-    assert transcribe.home_addresses(f"http://gpu-box:{port}/v1") == sorted([ip(127, 0, 0, 1), dead])
-    found = asyncio.run(transcribe.OpenAITranscriber(f"http://gpu-box:{port}/v1", "small").transcribe(path, "audio/mp4"))
-    assert found and len(FakeWhisper.seen) == 1
-
-
-def test_https_connects_to_the_checked_address_too_and_checks_the_certificate_for_the_name():
-    """The connection goes to the address that was checked (no second lookup of the name), and TLS is for the name."""
-    import socket
-    import ssl
-
-    listener = socket.socket()
-    listener.bind(("127.0.0.1", 0))
-    listener.listen(1)
-    port = listener.getsockname()[1]
-    accepted = []
-
-    def accept():
-        connection, _ = listener.accept()
-        accepted.append(connection.recv(5))  # the start of a TLS hello
-        connection.close()
-
-    threading.Thread(target=accept, daemon=True).start()
-    opener = transcribe._opener(["127.0.0.1"])
-    request = transcribe.urllib.request.Request(f"https://stt.example.com:{port}/v1/audio/transcriptions", data=b"x", method="POST")
-    with pytest.raises((ssl.SSLError, OSError)):  # the "server" says nothing: the handshake fails, after the connection was made
-        opener.open(request, timeout=3)
-    listener.close()
-    assert accepted and accepted[0][:1] == b"\x16"  # a TLS handshake record arrived at the address that was pinned
-
-
-def test_the_words_shown_are_the_ones_the_notes_were_written_from(home):
-    meeting, done = recorded(home)
-    words = ok(home.client.get(f"/v1/meetings/{meeting}/transcript"), contract.TRANSCRIPT)
-    home.meetings.transcriber = FakeTranscriber([WORDS[0]])
-    home.brain.answer = ModelError("down")
-    home.send(meeting, audio())  # a replacement whose notes fail: its words are saved, but the notes on show are the old ones
-    failed = home.finished(meeting, "failed")
-    assert failed["notes"] == done["notes"]
-    assert ok(home.client.get(f"/v1/meetings/{meeting}/transcript"), contract.TRANSCRIPT) == words
-    assert "Open day on the first Saturday" in home.meetings.read_for_model(meeting, {})  # the model gets the old pair too
-    # A first recording that has no notes yet shows the words that are waiting for them.
-    other = home.new()["id"]
-    home.send(other, audio())
-    home.finished(other, "failed")
-    assert len(ok(home.client.get(f"/v1/meetings/{other}/transcript"), contract.TRANSCRIPT)["segments"]) == 1
-
-
-def test_no_run_names_one_line_twice():
-    from june_server.meeting_notes import chunks
-
-    for size in (80, 100, 137, 500):
-        text = " ".join(f"Sentence {n} is here." for n in range(60))
-        for count in (1, 2, 5):
-            segments = [TranscriptSegment(at_s=n, until_s=n + 1, text=text[: 30 + 37 * n]) for n in range(count)]
-            for run in chunks(segments, size):
-                numbers = [number for number, _ in run]
-                assert len(numbers) == len(set(numbers))

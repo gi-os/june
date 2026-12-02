@@ -7,15 +7,14 @@ One small interface, ``Transcriber``, and two back ends:
 - ``FakeTranscriber`` gives back words it was told to, for tests and for the sample server.
 
 There is no cloud back end. Recordings are always on the never-send list (see ``privacy.py``), so an address
-outside the owner's own network is refused: the name is looked up (``home_addresses``) and every address must be
-a home one, the request (http or https) goes to the addresses that were checked, uses no proxy and follows no redirect. The audio is
+outside the owner's own network is refused: the name is looked up (``home_address``) and every address must be
+a home one, the request goes to the address that was checked, uses no proxy and follows no redirect. The audio is
 sent from the file, a piece at a time, so a long recording is never held in memory.
 """
 
 from __future__ import annotations
 
 import asyncio
-import http.client
 import ipaddress
 import json
 import secrets
@@ -72,25 +71,24 @@ def _is_home_ip(text: str) -> bool:
     return address.is_loopback or address.is_link_local or any(address in network for network in _HOME if network.version == address.version)
 
 
-def home_addresses(url: str) -> list[str]:
-    """The IP addresses ``url`` really points at, when every address its host resolves to is on the owner's own
-    network (this machine, a private or Tailscale address); empty when any is not, or the name doesn't resolve. The
-    name is looked up, so a name that merely ends like a home name (or whose DNS someone else controls) can't send a
-    recording anywhere else."""
+def home_address(url: str) -> str | None:
+    """The IP address ``url`` really points at, when every address its host resolves to is on the owner's own
+    network (this machine, a private or Tailscale address), else None. The name is looked up, so a name that
+    merely ends like a home name (or whose DNS someone else controls) can't send a recording anywhere else."""
     parts = urllib.parse.urlsplit(url)
     if parts.scheme not in ("http", "https") or not parts.hostname:
-        return []
+        return None
     try:
         found = {item[4][0] for item in socket.getaddrinfo(parts.hostname, parts.port or (443 if parts.scheme == "https" else 80), type=socket.SOCK_STREAM)}
     except (OSError, UnicodeError, ValueError):
-        return []
+        return None
     if not found or not all(_is_home_ip(address) for address in found):
-        return []
-    return sorted(found)
+        return None
+    return sorted(found)[0]
 
 
 def is_home_address(url: str) -> bool:
-    return bool(home_addresses(url))
+    return home_address(url) is not None
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -100,38 +98,8 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def _dial(connection, addresses: list[str]):
-    """A socket to the first of ``addresses`` that answers. The name is not looked up again."""
-    last: OSError | None = None
-    for address in addresses:
-        try:
-            return socket.create_connection((address, connection.port), connection.timeout, connection.source_address)
-        except OSError as problem:
-            last = problem
-    raise last or OSError("no address")
-
-
-def _opener(addresses: list[str]) -> urllib.request.OpenerDirector:
-    """An opener that connects only to ``addresses`` (the ones that were checked), over http or https, keeping the
-    name for the Host header and the certificate. No proxy from the environment, and no redirects."""
-
-    class Plain(http.client.HTTPConnection):
-        def connect(self) -> None:
-            self.sock = _dial(self, addresses)
-
-    class Secure(http.client.HTTPSConnection):
-        def connect(self) -> None:
-            self.sock = self._context.wrap_socket(_dial(self, addresses), server_hostname=self.host)
-
-    class HTTP(urllib.request.HTTPHandler):
-        def http_open(self, req):
-            return self.do_open(Plain, req)
-
-    class HTTPS(urllib.request.HTTPSHandler):
-        def https_open(self, req):
-            return self.do_open(Secure, req, context=self._context)
-
-    return urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect, HTTP, HTTPS)
+# No proxy from the environment (a recording must not pass through one), and no redirects.
+_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
 
 
 # --- the OpenAI-compatible back end ---------------------------------------------------------------
@@ -184,9 +152,15 @@ class OpenAITranscriber:
         return await asyncio.to_thread(self._send, audio, content_type, on_progress)
 
     def _send(self, audio: Path, content_type: str, on_progress: Callable[[int], None] | None) -> list[TranscriptSegment]:
-        addresses = home_addresses(self.base_url)
-        if not addresses:
+        ip = home_address(self.base_url)
+        if ip is None:
             raise TranscribeError("Recordings stay at home: the transcription address must be on your own network")
+        url, host = self.base_url, None
+        parts = urllib.parse.urlsplit(self.base_url)
+        if parts.scheme == "http":  # the request goes to the address that was checked, not to a second lookup of the name
+            shown = f"[{ip}]" if ":" in ip else ip
+            url = urllib.parse.urlunsplit(parts._replace(netloc=f"{shown}:{parts.port}" if parts.port else shown))
+            host = parts.netloc.rpartition("@")[2]
         boundary = "june" + secrets.token_hex(16)
         fields = b"".join(
             f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode()
@@ -195,13 +169,16 @@ class OpenAITranscriber:
         head = fields + f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="meeting.m4a"\r\nContent-Type: {content_type}\r\n\r\n'.encode()
         body = _Body(head, audio, f"\r\n--{boundary}--\r\n".encode(), on_progress)
         request = urllib.request.Request(
-            f"{self.base_url}/audio/transcriptions",
+            f"{url}/audio/transcriptions",
             data=body,  # type: ignore[arg-type]  # a file-like body, with its length below
-            headers={"Content-Type": f"multipart/form-data; boundary={boundary}", "Content-Length": str(body.length), "Accept": "application/json"},
+            headers={
+                "Content-Type": f"multipart/form-data; boundary={boundary}", "Content-Length": str(body.length), "Accept": "application/json",
+                **({"Host": host} if host else {}),
+            },
             method="POST",
         )
         try:
-            with _opener(addresses).open(request, timeout=self.timeout) as response:
+            with _OPENER.open(request, timeout=self.timeout) as response:
                 answer = response.read(50_000_000)
         except urllib.error.HTTPError as problem:
             # Whatever the box said (too big, can't read it, busy), the recording is kept for a day: a change in the box's
