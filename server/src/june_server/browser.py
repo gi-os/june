@@ -127,17 +127,6 @@ _READ_PAGE = """
 }
 """.replace("DESCRIBE", _DESCRIBE.strip())
 
-# Where a sign-in form keeps the user name, best guess first.
-_USER_FIELDS = (
-    "input[autocomplete=username]:visible",
-    "input[type=email]:visible",
-    "input[name*=email i]:visible",
-    "input[name*=user i]:visible",
-    "input[name*=login i]:visible",
-    "input[id*=email i]:visible",
-    "input[id*=user i]:visible",
-    "input[id*=login i]:visible",
-)
 _PASSWORD_FIELD = "input[type=password]:visible"
 
 
@@ -392,40 +381,14 @@ class PlaywrightBackend(Backend):
     async def press(self, key: str) -> None:
         await self._page.keyboard.press(key)
 
-    async def _first(self, selectors):
-        for selector in selectors:
-            locator = self._page.locator(selector).first
-            if await locator.count():
-                return locator
-        return None
-
     async def fill_login(self, username: str, password: str, approved_url: str) -> str:
         page = self._page
         origin = https_origin(approved_url)
         if origin is None or page.url != approved_url:
             return "moved"
-        secret = await self._first((_PASSWORD_FIELD,))
-        name = await self._first(_USER_FIELDS)
-        if secret is None:
-            if name is None or not username:
-                return "no_form"
-            if self._page is not page or page.url != approved_url:
-                return "moved"
-            await name.fill(username)
-            await name.press("Enter")
-            try:
-                await page.locator(_PASSWORD_FIELD).first.wait_for(state="visible", timeout=10_000)
-            except Exception:
-                return "moved" if page.url != approved_url else "no_form"
-            if self._page is not page or page.url != approved_url:
-                return "moved"
-            secret, name = await self._first((_PASSWORD_FIELD,)), None
-            if secret is None:
-                return "no_form"
-        if name is not None and username:
-            await name.fill(username)
-        if self._page is not page or page.url != approved_url:
-            return "moved"
+        secret = page.locator(_PASSWORD_FIELD).first
+        if not await secret.count():
+            return "no_form"
         field = await secret.element_handle(timeout=2_000)
         if field is None:
             return "no_form"
@@ -448,7 +411,7 @@ class PlaywrightBackend(Backend):
         if self._page is not page:
             return "moved"
         outcome = await field.evaluate(
-            """(el, {target, password}) => {
+            """(el, {target, username, password}) => {
                 const {form, submitter} = target;
                 const matches = () => {
                     if (submitter && (!submitter.isConnected || submitter.form !== form ||
@@ -461,15 +424,30 @@ class PlaywrightBackend(Backend):
                 };
                 if (!matches()) return 'unsafe';
                 const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
-                setValue.call(el, password);
-                el.dispatchEvent(new InputEvent('input', {bubbles: true}));
-                el.dispatchEvent(new Event('change', {bubbles: true}));
+                const fill = (field, value) => {
+                    setValue.call(field, value);
+                    field.dispatchEvent(new InputEvent('input', {bubbles: true}));
+                    field.dispatchEvent(new Event('change', {bubbles: true}));
+                };
+                if (username) {
+                    const fields = Array.from(form.elements).filter(field =>
+                        field instanceof HTMLInputElement && ['text', 'email', 'tel'].includes(field.type) &&
+                        !field.matches(':disabled') && !field.readOnly && field.getClientRects().length &&
+                        getComputedStyle(field).visibility === 'visible');
+                    const login = ['[autocomplete~="username"]', '[type=email]',
+                        '[name*=email i], [name*=user i], [name*=login i]',
+                        '[id*=email i], [id*=user i], [id*=login i]']
+                        .map(selector => fields.find(field => field.matches(selector))).find(Boolean);
+                    if (login) fill(login, username);
+                    if (!matches()) return 'unsafe';
+                }
+                fill(el, password);
                 if (!matches() || !submitter || submitter.type === 'image' ||
                     !HTMLFormElement.prototype.checkValidity.call(form) || !matches()) return 'filled';
                 HTMLFormElement.prototype.requestSubmit.call(form, submitter);
                 return 'requested';
             }""",
-            {"target": target, "password": password},
+            {"target": target, "username": username, "password": password},
         )
         if outcome == "requested":
             await self.settle()

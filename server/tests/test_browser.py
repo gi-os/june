@@ -559,18 +559,22 @@ def test_sign_in_validates_and_submits_the_real_button(tmp_path, button, expecte
             raise
         try:
             posted = []
-            html = f'<form method="post" action="/session"><input type="password" name="password">{button}</form>'
+            html = ('<form><input id="newsletter" type="email"></form>'
+                    '<form method="post" action="/session"><input name="username">'
+                    f'<input type="password" name="password">{button}</form>')
             page = backend._page
 
             async def respond(route):
                 if route.request.method == "POST":
-                    posted.append(parse_qs(route.request.post_data or "").get("operation"))
+                    form = parse_qs(route.request.post_data or "")
+                    posted.append((form.get("operation"), form.get("username")))
                 await route.fulfill(status=200, content_type="text/html", body=html)
 
             await page.route("https://shop.example/**", respond)
             await page.goto("https://shop.example/login")
-            assert await backend.fill_login("", SECRET, page.url) == expected
-            assert posted == ([["login"]] if expected == "requested" else [])
+            assert await backend.fill_login("shopper", SECRET, page.url) == expected
+            assert posted == ([(["login"], ["shopper"])] if expected == "requested" else [])
+            assert await page.locator("#newsletter").input_value() == ""
             if expected != "requested":
                 filled = await page.locator('input[type=password]').evaluate("el => el.value.length > 0")
                 assert filled is (expected == "filled")
