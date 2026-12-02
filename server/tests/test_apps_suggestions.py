@@ -317,7 +317,7 @@ def test_after_a_restart_an_offer_still_open_gets_its_proposal_and_card_again(ho
     app = offered(home)
     fresh = State(home.settings, Uploads(home.settings.server.data_dir))  # a new process: proposals and cards are gone
     fresh.apps.runner = PlainRunner()
-    assert fresh.proposals.all() == []
+    assert fresh.proposals.all("waiting") == []  # (the old one was kept, and ended: "June restarted before this was decided")
     fresh.suggestions.resume()
     (proposal,) = fresh.proposals.all("waiting")
     assert proposal.id.startswith(PREFIX) and proposal.id != app["proposal_id"] and proposal.title == "Keep the Budget app?"
