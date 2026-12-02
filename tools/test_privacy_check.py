@@ -138,6 +138,12 @@ class PrivacyCheckTest(unittest.TestCase):
         )
         self.assertEqual(result.stderr, "")
 
+    def test_private_ipv4_before_a_period_is_not_a_dotted_version(self):
+        address = ".".join(("10", "0", "0", "5"))
+        self.commit(f"Printed address {address}.\nVersion 1.{address}\nVersion {address}.1\n")
+        result = self.scan("HEAD^..HEAD")
+        self.assertEqual((result.returncode, result.stdout), (1, "sample file.txt:1: private-ipv4\n"))
+
     def test_new_ref_checks_only_commits_not_tracked_on_the_remote(self):
         self.commit("already published\n", author="someone@example.org")
         self.git("update-ref", "refs/remotes/origin/main", "HEAD")
