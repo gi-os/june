@@ -175,7 +175,7 @@ def test_the_code_is_never_logged(settings, caplog):
     window = devices.open_window(settings.server.data_dir)
     for number in range(devices.MAX_WRONG_IN_WINDOW):
         with pytest.raises(ApiError):
-            registry.pair(wrong, "x", f"203.0.113.{number % 4}")
+            registry.pair(wrong, "x", f"stranger-{number % 4}")
     assert "paused" in caplog.text and "closed" in caplog.text
     assert window.code not in caplog.text and wrong not in caplog.text
 
@@ -202,12 +202,12 @@ def test_wrong_codes_pause_only_the_address_that_sent_them(tmp_path):
     wrong = "000000" if window.code != "000000" else "111111"
     for _ in range(5):
         with pytest.raises(ApiError):
-            registry.pair(wrong, "Stranger", "203.0.113.9")
+            registry.pair(wrong, "Stranger", "stranger-address")
     # The stranger is paused, even with the right code.
     with pytest.raises(ApiError, match="Wait a little"):
-        registry.pair(window.code, "Stranger", "203.0.113.9")
+        registry.pair(window.code, "Stranger", "stranger-address")
     # The owner, from another address, is not.
-    assert registry.pair(window.code, "iPhone", "198.51.100.4")
+    assert registry.pair(window.code, "iPhone", "owner-address")
 
 
 def test_an_address_gets_a_longer_pause_each_time(tmp_path):
@@ -219,19 +219,19 @@ def test_an_address_gets_a_longer_pause_each_time(tmp_path):
     def five_wrong_codes():
         for _ in range(5):
             with pytest.raises(ApiError):
-                registry.pair(wrong, "x", "203.0.113.9")
+                registry.pair(wrong, "x", "stranger-address")
 
     five_wrong_codes()
     clock.time += 59
     with pytest.raises(ApiError, match="Wait a little"):
-        registry.pair(window.code, "x", "203.0.113.9")
+        registry.pair(window.code, "x", "stranger-address")
     clock.time += 2
     five_wrong_codes()  # the second time: two minutes
     clock.time += 61
     with pytest.raises(ApiError, match="Wait a little"):
-        registry.pair(window.code, "x", "203.0.113.9")
+        registry.pair(window.code, "x", "stranger-address")
     clock.time += 60
-    assert registry.pair(window.code, "iPhone", "203.0.113.9")
+    assert registry.pair(window.code, "iPhone", "stranger-address")
 
 
 def test_many_wrong_codes_from_many_addresses_close_the_window(tmp_path):
@@ -240,12 +240,12 @@ def test_many_wrong_codes_from_many_addresses_close_the_window(tmp_path):
     wrong = "000000" if window.code != "000000" else "111111"
     for number in range(devices.MAX_WRONG_IN_WINDOW):
         with pytest.raises(ApiError):
-            registry.pair(wrong, "x", f"203.0.113.{number}")
+            registry.pair(wrong, "x", f"stranger-{number}")
     assert not (tmp_path / "pairing.json").exists() and not (tmp_path / "secrets" / "pairing_code").exists()
     refused(registry, window.code)
     # The owner opens it again and pairs at once: no hour of waiting.
     again = devices.open_window(tmp_path)
-    assert registry.pair(again.code, "iPhone", "198.51.100.4")
+    assert registry.pair(again.code, "iPhone", "owner-address")
 
 
 def test_the_http_route_counts_wrong_codes_per_address(settings):
@@ -262,10 +262,10 @@ def test_a_fixed_code_is_always_open_and_turns_off_after_many_wrong_codes(tmp_pa
     registry = Devices(tmp_path, fixed_code=PAIR_CODE)
     for number in range(devices.MAX_WRONG_IN_WINDOW):
         with pytest.raises(ApiError):
-            registry.pair("000000", "x", f"203.0.113.{number}")
+            registry.pair("000000", "x", f"stranger-{number}")
     with pytest.raises(ApiError, match="Restart"):
-        registry.pair(PAIR_CODE, "iPhone", "198.51.100.4")
-    assert Devices(tmp_path, fixed_code=PAIR_CODE).pair(PAIR_CODE, "iPhone", "198.51.100.4")
+        registry.pair(PAIR_CODE, "iPhone", "owner-address")
+    assert Devices(tmp_path, fixed_code=PAIR_CODE).pair(PAIR_CODE, "iPhone", "owner-address")
 
 
 def test_addresses_are_remembered_only_up_to_a_limit(tmp_path):
@@ -301,7 +301,7 @@ def test_one_code_pairs_one_device_even_when_two_ask_at_once(tmp_path):
 
     def attempt(name):
         try:
-            return registry.pair(code, name, "198.51.100.4")
+            return registry.pair(code, name, "owner-address")
         except ApiError:
             return None
 
@@ -316,7 +316,7 @@ def test_one_code_pairs_one_device_even_when_two_ask_at_once(tmp_path):
 def test_each_device_has_an_id_a_name_and_a_last_seen_time(tmp_path):
     epoch = Clock()
     registry = Devices(tmp_path, epoch=epoch)
-    token = registry.pair(registry_code(tmp_path), "Sam's iPhone", "198.51.100.4")
+    token = registry.pair(registry_code(tmp_path), "Sam's iPhone", "owner-address")
     (one,) = registry.listing()
     assert one["id"].startswith("dev_") and one["device_name"] == "Sam's iPhone"
     assert one["paired_at"] and one["last_seen"]
@@ -331,7 +331,7 @@ def registry_code(folder):
 def test_last_seen_is_written_at_most_every_few_minutes(tmp_path):
     epoch = Clock()
     registry = Devices(tmp_path, epoch=epoch)
-    token = registry.pair(registry_code(tmp_path), "iPhone", "198.51.100.4")
+    token = registry.pair(registry_code(tmp_path), "iPhone", "owner-address")
     path = tmp_path / "devices.json"
     first = json.loads(path.read_text())
     stamp = path.stat().st_mtime_ns
@@ -361,7 +361,7 @@ def test_revoking_by_id_needs_no_server_and_the_token_stops_working(settings):
 
 def test_revoking_an_unknown_id_changes_nothing(tmp_path):
     registry = Devices(tmp_path)
-    registry.pair(registry_code(tmp_path), "iPhone", "198.51.100.4")
+    registry.pair(registry_code(tmp_path), "iPhone", "owner-address")
     assert registry.revoke_id("dev_nope") is None and len(registry.listing()) == 1
 
 

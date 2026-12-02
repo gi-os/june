@@ -13,8 +13,8 @@ def setup_folder(tmp_path):
     config = tmp_path / "june.toml"
     config.write_text(f'[server]\ndata_dir = "{tmp_path / "data"}"\n')
     registry = Devices(tmp_path / "data")
-    registry.pair(devices.open_window(tmp_path / "data").code, "Sam's iPhone", "198.51.100.4")
-    registry.pair(devices.open_window(tmp_path / "data").code, "iPad", "198.51.100.4")
+    registry.pair(devices.open_window(tmp_path / "data").code, "Sam's iPhone", "owner-address")
+    registry.pair(devices.open_window(tmp_path / "data").code, "iPad", "owner-address")
     return config, registry
 
 
