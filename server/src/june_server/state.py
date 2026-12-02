@@ -732,14 +732,15 @@ class State:
     @interactive
     async def think(
         self, text: str, brain=None, images: list[ImageRef] | None = None, outside: bool = False, fetched: bool = False,
-        acting: Acting | None = None,
+        acting: Acting | None = None, request: str | None = None,
     ) -> AsyncIterator[tuple[str, object]]:
         """June's answer from a model (the server's own, unless ``brain`` says another), as it happens.
 
         ``images`` are the pictures picked for this message. Only a cloud model is shown them, and only these.
         ``outside`` means the turn follows something from the web, and ``fetched`` that its message holds what a
         tool server sent back: either way it can't make June save skills or write files, like a web page.
-        ``acting`` is the reply it carries on (after an OK), for grants: a new chat reply when left out.
+        ``acting`` is the reply it carries on (after an OK), for grants: a new chat reply when left out. ``request``
+        is then what the owner asked: ``text`` also holds June's note and what a tool sent back, which aren't their words.
 
         Yields ``("memory", MemoryRef)``, ``("tool", ToolLine)`` and ``("skill", SkillChip)``
         while it works, then ``("done", Message)``: the reply, checked for bot habits.
@@ -802,6 +803,7 @@ class State:
         # whose prompt holds outside text: a reply June wrote after some, a wiki fact or a skill from someone else.
         who = acting or Acting(task="chat_" + secrets.token_hex(6))
         turn: dict = {"tainted": False, "withheld": withheld, "brain": brain, "task": who.task, "trigger": who.trigger, "source": who.source}
+        turn["owner_said"] = text if request is None else request  # what may go out at once in a tool's arguments
         if outside or fetched:
             self.gate.taint(turn, "page" if outside else "tool")
         self._taint_from_prompt(turn, history[-HISTORY_TURNS:], pages, known)
@@ -960,7 +962,7 @@ class State:
                 query = str(args.get("query", ""))
                 found = self.shield(recall(self.memory, query), turn.get("withheld", ()))
                 if pages_outside(found):
-                    self.gate.taint(turn, "memory")  # a fact from someone else's words
+                    self.gate.taint(turn, "lookup")  # a fact from someone else's words, read in this turn
                 text = "\n\n".join(describe(page, meaningful_words(query)) for page in found) or "Nothing about that."
                 return text, ToolLine(summary=f"looked up {query.strip()[:60]}"), None, None
             if name == "remember":
@@ -984,7 +986,7 @@ class State:
                     names = ", ".join(s.name for s in allowed) or "none yet"
                     return f"No skill by that name. You have: {names}.", None, None, None
                 if self.outside.skill_outside(skill, self.skills.shipped()):
-                    self.gate.taint(turn, "skill")
+                    self.gate.taint(turn, "skill_opened")  # a skill from outside, read in this turn
                 return skill.instructions, ToolLine(summary=f"followed {skill.name}"), SkillChip(name=skill.name, event="used"), None
             if name == "save_skill":
                 wanted, description = str(args.get("name", "")), str(args.get("description", ""))
@@ -1091,6 +1093,8 @@ class State:
         "file": "You read a file that came from outside in this turn",
         "earlier": "Something read from outside earlier is still in this conversation",
         "memory": "Your notes for this hold other people's words",
+        "lookup": "You looked up notes that hold other people's words in this turn",
+        "skill_opened": "You opened a skill that came from outside in this turn",
         "skill": "A skill you're following came from outside",
         "checkin": "A check-in, written from their calendar and mail, is still in this conversation",
         "schedule": "This was set up after reading something from outside",
@@ -1958,7 +1962,8 @@ class State:
         kind = "mcp.call" if self.mcp.needs_ok(name) else "mcp.trusted"
         # After mail or Messages were read, even a tool that runs at once waits for their OK. So does one after any
         # outside text whose arguments hold something they didn't say: it could carry what June knows to the server.
-        composed = kind == "mcp.trusted" and self.gate.tainted(turn) and not said_by_owner(args, str((turn or {}).get("asked", "")))
+        owner_said = str((turn or {}).get("owner_said", (turn or {}).get("asked", "")))
+        composed = kind == "mcp.trusted" and self.gate.tainted(turn) and not said_by_owner(args, owner_said)
         decision = await self.gate.check(kind, f"{server.name}/{tool}", shown, turn=turn, ask_anyway=bool((turn or {}).get("read")) or composed)
         if decision.denied:
             return self._not_done(decision.reason)
@@ -2051,7 +2056,7 @@ class State:
             else:
                 text = f"({status}{request} Read the page again if you need it, and carry on with what they asked. If nothing is left, say how it went in a line.)"
             try:
-                async for kind, value in self.think(text, brain=brain, outside=not fetched, fetched=bool(fetched), acting=who):
+                async for kind, value in self.think(text, brain=brain, outside=not fetched, fetched=bool(fetched), acting=who, request=asked):
                     if kind == "done":
                         kept = value.model_copy(update={"id": "msg_say_" + value.id.removeprefix("msg_")})
                         self.outside.mark(kept.id, "tool" if fetched else "page")  # it read outside text: so do turns that hold it
@@ -2172,7 +2177,7 @@ class State:
             await self._work_on(run, brain, title, prompt, trigger=trigger, source=source)
 
         task = self.tasks.create_real(title, agent.id, agent.model, work)
-        self.worker.task_started(task.id, agent.id, title, prompt)
+        self.worker.task_started(task.id, agent.id, title, prompt, trigger=trigger, source=source)
         return task
 
     async def _work_on(
@@ -2202,6 +2207,7 @@ class State:
         tools: list[ToolLine] = []
         # The whole task is one turn: once it has read outside text it stays tainted to the end (its messages keep it).
         turn: dict = {"run": run, "withheld": withheld, "task": run.task.id, "trigger": trigger or "you", "source": source}
+        turn["owner_said"] = asked if (trigger or "you") == "you" else ""  # a job's prompt was June's words, set up earlier
         self._taint_from_prompt(turn, [], pages, known)
         if self.outside.job(source):
             self.gate.taint(turn, "schedule")  # set up in a turn that had read outside text
