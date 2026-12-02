@@ -53,17 +53,11 @@ class Writing(BaseModel):
 
 
 def clean_sample(writing: Writing) -> Writing | None:
-    cleaned = {}
-    for field, value in writing.model_dump(exclude_none=True).items():
-        if isinstance(value, str):
-            scan = redact.scan(value)
-            if DROP_SAMPLE.intersection(scan.kinds):
-                return None
-            if field == "text" or scan.changed:
-                cleaned[field] = scan.text[:MAX_SAMPLE_TEXT] if field == "text" else scan.text
-    if not cleaned["text"].strip() or not cleaned.get("id", writing.id):
+    scan = redact.scan(writing.text)
+    text = scan.text[:MAX_SAMPLE_TEXT]
+    if DROP_SAMPLE.intersection(scan.kinds) or not text.strip():
         return None
-    return writing.model_copy(update=cleaned)
+    return writing.model_copy(update={"text": text})
 
 
 class StyleModel(Protocol):

@@ -4,6 +4,7 @@ import os
 from dataclasses import replace
 from pathlib import Path
 from stat import S_IMODE
+from uuid import UUID
 
 import pytest
 from fastapi.testclient import TestClient
@@ -343,6 +344,25 @@ def test_connecting_chat_wakes_training_and_reads_only_your_turns(settings, tmp_
         assert client.post("/v1/sources/chat/connect", json={}).status_code == 200
         assert until(lambda: client.get("/v1/learned/style").json())[0]["text"] == "Keeps it casual"
         assert stub.training == [["My local writing"]]
+
+
+def test_chat_learning_keeps_generated_ids_with_card_like_digits(settings, tmp_path, monkeypatch):
+    settings = replace(settings, source=tmp_path / "june.local.toml")
+    client = paired(settings)
+    state = client.app.state.june
+    card_like = "4111" + "1" * 12
+    generated = UUID(hex="abcdefab" + card_like + "abcdefab")
+    monkeypatch.setattr("june_server.state.uuid4", lambda: generated)
+    assert client.post("/v1/sources/chat/connect", json={}).status_code == 200
+    message = state.add_your_message("My clean chat writing")
+
+    restarted = WritingStyle(settings.server.data_dir)
+    samples = json.loads((settings.server.data_dir / "style" / "state.json").read_text())["samples"]["chat"]
+    assert message.id == f"msg_{generated.hex}"
+    assert samples[message.id]["text"] == message.text
+    stub = StubLocalModel()
+    asyncio.run(restarted.train(GPUStyleModel(stub)))
+    assert stub.training == [[message.text]]
 
 
 def test_disconnect_without_forget_stays_off_after_restart(settings, tmp_path):
