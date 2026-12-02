@@ -20,9 +20,11 @@ data_dir = "data"          # wiki, archive, indexes
 # the default and listens on port 9931. Lemonade (open source) is on 13305. LM Studio (closed source,
 # still supported) is on 1234. Setup and models: server/docs/models.md.
 base_url = "http://GPU-BOX-TAILSCALE-NAME:9931/v1"
-# Model names as the server lists them (llama-server: the --alias it was started with). Both have an
-# open license (Apache-2.0). A llama-server runs one model: give both keys the same name.
-main_model = "gpt-oss-120b"
+# Model names as the server lists them (llama-server: the --alias it was started with). gpt-oss-20b has an
+# open license (Apache-2.0) and is what the command in server/docs/models.md serves. A llama-server runs
+# one model, so both keys name it. A server that lists two models can have a bigger main model, such as
+# "gpt-oss-120b", and a smaller fast one.
+main_model = "gpt-oss-20b"
 fast_model = "gpt-oss-20b"
 
 [machines.mac]

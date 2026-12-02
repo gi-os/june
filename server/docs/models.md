@@ -116,7 +116,7 @@ lemonade pull Qwen/Qwen3-30B-A3B-GGUF:Q4_K_M
 lemonade list --downloaded
 ```
 
-`/v1/models` lists only models that are downloaded, and also lists embedding models; `june setup` leaves those out of its list. Lemonade loads a model when June asks for it by name, so the main model and the fast one can differ.
+`/v1/models` lists only models that are downloaded, and also lists embedding models; `june setup` leaves out the ones Lemonade labels as embedding or reranking models. Lemonade loads a model when June asks for it by name, so the main model and the fast one can differ.
 
 For speed on a Ryzen AI Max machine, Lemonade's docs say to try the ROCm backend first and use Vulkan if ROCm gives trouble (`lemonade backends` lists what your machine can use, `lemonade backends install llamacpp:rocm` adds one). On Linux, the memory the graphics unit may use is set in the system: follow AMD's [Strix Halo guide](https://rocm.docs.amd.com/en/latest/how-to/system-optimization/strixhalo.html). The NPU mode that mixes the NPU and the graphics unit works on Windows only.
 
@@ -124,7 +124,7 @@ June sends no API key, so leave `LEMONADE_API_KEY` unset and keep the server on 
 
 ## LM Studio (closed source)
 
-[LM Studio](https://lmstudio.ai) is free to use and has a nice window for finding models, but its code is not open. June was built against it first and it still works. In LM Studio, turn on the local server (or run `lms server start`); it listens on port 1234, so June's address is `http://localhost:1234/v1`. Set a context length of at least 32,768 when you load the model. It lists every model on disk, embedding models too; `june setup` leaves those out.
+[LM Studio](https://lmstudio.ai) is free to use and has a nice window for finding models, but its code is not open. June was built against it first and it still works. In LM Studio, turn on the local server (or run `lms server start`); it listens on port 1234, so June's address is `http://localhost:1234/v1`. Set a context length of at least 32,768 when you load the model. It lists every model on disk, embedding models too, and does not say which they are, so pick a chat model from the list.
 
 Use it if you already do. A stranger setting June up with only open software should use llama.cpp or Lemonade.
 

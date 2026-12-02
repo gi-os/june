@@ -8,6 +8,7 @@ Every look has a short timeout and is remembered for a few seconds, so
 
 from __future__ import annotations
 
+import http.client
 import json
 import socket
 import time
@@ -34,6 +35,7 @@ class Seen:
 
     state: str
     models: list[str] | None = None
+    not_chat: tuple[str, ...] = ()  # ids the server itself marks as embedding or reranking models
 
 
 def _ids(listed: object) -> list[str]:
@@ -47,13 +49,29 @@ def _ids(listed: object) -> list[str]:
     return ids
 
 
+def _not_chat(listed: dict) -> tuple[str, ...]:
+    """The ids a server says cannot chat: Lemonade labels them ``embeddings`` or ``reranking``, and llama.cpp
+    lists the kinds of output a model makes. A server that says nothing leaves every id alone."""
+    rows = listed["data"] if isinstance(listed.get("data"), list) else listed.get("models", [])
+    skip = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        labels = row.get("labels")
+        outputs = (row.get("architecture") or {}).get("output_modalities")
+        if (isinstance(labels, list) and {"embeddings", "reranking"} & set(labels)) or (isinstance(outputs, list) and "text" not in outputs):
+            skip.append(str(row.get("id") or row.get("model") or row.get("name")))
+    return tuple(skip)
+
+
 def look_at(base_url: str, timeout: float = 2.0) -> Seen:
     """Ask an OpenAI-compatible server for its models and say how it answered."""
     if urlsplit(base_url).scheme not in ("http", "https"):
         return Seen("down")
     try:
         with urllib.request.urlopen(base_url.rstrip("/") + "/models", timeout=timeout) as response:
-            return Seen("up", _ids(json.load(response)))
+            listed = json.load(response)
+            return Seen("up", _ids(listed), _not_chat(listed))
     except urllib.error.HTTPError as problem:
         # llama-server answers 503 while it loads a model; a server with an API key answers 401.
         if problem.code == 503:
@@ -61,7 +79,7 @@ def look_at(base_url: str, timeout: float = 2.0) -> Seen:
         if problem.code in (401, 403):
             return Seen("needs key")
         return Seen("down")
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, http.client.HTTPException):  # HTTPException: a bad port in the address
         return Seen("down")
 
 

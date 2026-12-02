@@ -66,7 +66,10 @@ OPEN_RUNTIMES = (LLAMACPP, LEMONADE)
 
 def runtime_of(url: str) -> Runtime:
     """Which runtime an address belongs to, by its port. Anything else is another server."""
-    port = urlsplit(url).port if url else None
+    try:
+        port = urlsplit(url).port if url else None
+    except ValueError:  # a saved address with a bad port must not stop setup from replacing it
+        return OTHER
     return next((r for r in (LLAMACPP, LEMONADE, LMSTUDIO) if port and port == urlsplit(r.url).port), OTHER)
 
 
@@ -79,10 +82,11 @@ def looks_like_ryzen_ai(cpuinfo: Path = Path("/proc/cpuinfo")) -> bool:
     return any("ryzen ai" in line.lower() for line in text.splitlines() if line.startswith("model name"))
 
 
-def worth_picking(models: list[str]) -> list[str]:
-    """The models to choose between: embedding and reranking models cannot chat, so they are left out."""
-    chat = [m for m in models if not any(word in m.lower() for word in ("embed", "rerank"))]
-    return chat or models
+def worth_picking(seen: Seen) -> list[str]:
+    """The models to choose between. A model the server itself marks as an embedding or reranking model cannot
+    chat, so it is left out. A name is never judged by its spelling: an alias may say anything."""
+    models = seen.models or []
+    return [m for m in models if m not in seen.not_chat] or models
 
 
 class SetupError(Exception):
@@ -430,7 +434,7 @@ class Wizard:
                 return False
         else:
             return False
-        models = worth_picking(seen.models)
+        models = worth_picking(seen)
         self.say_models(runtime, models)
         main = self.pick_model("Main model", models, str(gpu.get("main_model", "")))
         fast = self.pick_model("Fast model", models, str(gpu.get("fast_model") or main))

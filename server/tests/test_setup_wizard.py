@@ -1610,11 +1610,11 @@ def test_lemonade_with_nothing_downloaded_says_how_to_get_a_model(setup, running
     assert setup.toml()["machines"]["gpu"]["main_model"] == "my-model"  # an id can still be typed
 
 
-def test_lmstudio_still_works_and_its_embedding_models_are_left_out(setup, running_june, serve, monkeypatch):
+def test_lmstudio_still_works_and_says_nothing_about_which_models_are_embeddings(setup, running_june, serve, monkeypatch):
     server = serve(lmstudio_server())
     monkeypatch.setattr(wizard, "LMSTUDIO", dataclasses.replace(wizard.LMSTUDIO, url=f"{server.url}/v1"))
     script = run_runtime_step(setup, "2", "", "1", "2")
-    assert "Found 2 models:" in script.out and "embedding" not in script.out
+    assert "Found 3 models:" in script.out  # LM Studio does not label them, so nothing is guessed from the names
     gpu = setup.toml()["machines"]["gpu"]
     assert gpu == {"base_url": f"{server.url}/v1", "main_model": "gpt-oss-20b", "fast_model": "qwen3-30b-a3b"}
 
@@ -1670,3 +1670,48 @@ def test_the_probe_names_how_a_server_answered(serve):
     assert look_at(f"{only_models.url}/v1").models == ["a", "b"]  # a list under "models" only
     not_a_list = serve(lambda method, path, headers, body: (200, {"error": "nope"}))
     assert look_at(f"{not_a_list.url}/v1").state == "down"
+
+
+def test_a_chat_alias_that_says_embed_is_kept(setup, running_june, serve):
+    """Names are the owner's: only a label from the server itself takes a model out of the list."""
+    server = serve(llamacpp_server(["embedded-assistant", "gpt-oss-20b"]))
+    setup.seed(f'[server]\nport = {running_june.port}\n[brain]\nprovider = "local"\n[machines.gpu]\nbase_url = "{server.url}/v1"\nmain_model = "embedded-assistant"\nfast_model = "gpt-oss-20b"\n')
+    script = run_runtime_step(setup, "", "", "", "")  # keep the runtime, the address and both models
+    assert "Found 2 models:" in script.out
+    gpu = setup.toml()["machines"]["gpu"]
+    assert (gpu["main_model"], gpu["fast_model"]) == ("embedded-assistant", "gpt-oss-20b")
+
+
+def test_a_server_that_says_a_model_cannot_chat_is_believed(serve):
+    from june_server.probe import look_at
+
+    def answer(method, path, headers, body):
+        rows = [
+            {"id": "chatty", "architecture": {"output_modalities": ["text"]}},
+            {"id": "vectors", "architecture": {"output_modalities": ["embedding"]}},
+            {"id": "ranker", "labels": ["reranking"]},
+            {"id": "plain"},
+        ]
+        return 200, {"data": rows}
+
+    seen = look_at(f"{serve(answer).url}/v1")
+    assert seen.not_chat == ("vectors", "ranker")
+    assert wizard.worth_picking(seen) == ["chatty", "plain"]
+    only_embeddings = look_at(f"{serve(lambda *args: (200, {'data': [{'id': 'v', 'labels': ['embeddings']}]})).url}/v1")
+    assert wizard.worth_picking(only_embeddings) == ["v"]  # never an empty list for a server that has models
+
+
+def test_a_saved_address_with_a_bad_port_can_be_replaced(setup, running_june, serve):
+    server = serve(llamacpp_server(["gpt-oss-20b"]))
+    setup.seed(f'[server]\nport = {running_june.port}\n[brain]\nprovider = "local"\n[machines.gpu]\nbase_url = "http://box.example.test:12x/v1"\nmain_model = "gpt-oss-20b"\n')
+    assert wizard.runtime_of("http://box.example.test:12x/v1") is wizard.OTHER
+    script = run_runtime_step(setup, "1", f"{server.url}/v1", "", "")
+    assert setup.toml()["machines"]["gpu"]["base_url"] == f"{server.url}/v1"
+    assert any(line.startswith("Model server address [http://localhost:9931/v1]") for line in script.lines)
+
+
+def test_an_address_with_a_bad_port_is_a_server_that_does_not_answer():
+    from june_server.probe import look_at
+
+    assert look_at("http://127.0.0.1:12x/v1").state == "down"
+    assert look_at("http://127.0.0.1:99999/v1").state == "down"
