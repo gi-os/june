@@ -11,6 +11,11 @@ The local model sees everything. This is for what a cloud model, or Claude throu
 from __future__ import annotations
 
 import copy
+import re
+import unicodedata
+from collections import Counter
+
+from ..brain import RECALL_PAGES, meaningful_words, recall
 
 # A source id in never_send -> the kind its facts carry (the contract's SourceRef kinds).
 KINDS = {
@@ -40,10 +45,47 @@ def shown(page, hidden: set[str]):
     return visible
 
 
-def matches(page, words: list[str]) -> bool:
-    """Does the page, as shown, still hold any of the words asked for? A search that found a page only through
-    a fact that is hidden must not hand the page back: that would say the fact is there."""
-    if not words:
-        return True
-    text = " ".join([page.title, *page.aliases, page.summary, *(fact.text for fact in page.facts)]).lower()
-    return any(word in text for word in words)
+_WORD = re.compile(r"\w+")
+MANY = 100  # pages looked at per word: the index's own top pages, before a page is judged by what is visible
+
+
+def _tokens(text: str) -> list[str]:
+    """Words the way the search index reads them: lower case, accents taken off."""
+    plain = "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c))
+    return _WORD.findall(plain.lower())
+
+
+def holds(page, word: str) -> bool:
+    """Does the page, as shown, have a word that starts with this one? (The index matches the start of a word.)"""
+    start = _tokens(word)
+    if not start:
+        return False
+    wanted = start[0]
+    text = " ".join([page.title, *page.aliases, page.summary, *(fact.text for fact in page.facts)])
+    return any(token.startswith(wanted) for token in _tokens(text))
+
+
+def recalled(wiki, text: str, hidden: set[str], limit: int = RECALL_PAGES) -> list:
+    """The pages a question is about, for a cloud caller: ``recall`` but scored on what is visible.
+
+    ``recall`` takes the best few pages by the index, which counts hidden facts, and a page that only a hidden
+    fact matched would take a slot from one that matches in the open, and its coming back would say the fact is
+    there. Here each word's candidate pages are judged by the page as shown, then the best are taken."""
+    if not hidden:
+        return recall(wiki, text, limit)
+    score: Counter[str] = Counter()
+    first_seen: dict[str, int] = {}
+    seen: dict[str, object] = {}
+    for word in dict.fromkeys(meaningful_words(text)):
+        for page_id in wiki.index.search(word, MANY) or []:
+            if page_id not in seen:
+                try:
+                    seen[page_id] = shown(wiki.store.get(page_id), hidden)
+                except Exception:  # a page removed since the index saw it
+                    seen[page_id] = None
+            page = seen[page_id]
+            if page is not None and holds(page, word):
+                score[page_id] += 1
+                first_seen.setdefault(page_id, len(first_seen))
+    best = sorted(score, key=lambda page_id: (-score[page_id], first_seen[page_id]))[:limit]
+    return [seen[page_id] for page_id in best]

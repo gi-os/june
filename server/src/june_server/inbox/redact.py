@@ -24,16 +24,20 @@ PASSWORD = "[password removed]"
 _DIGITS = r"\d(?:[ -]?\d){3,9}(?!\d)"  # 4 to 10 digits, in groups ("482 913", "482-913")
 _NOT_A_DATE = r"(?!\d{4}-\d{2}-\d{2}\b)"
 
-# "verification code: 482913", "your code is G-482913", "PIN 4829"
+# "verification code: 482913", "your code is G-482913", "PIN 4829", and a code on the next line. Between the word
+# and the digits there are at most 40 characters of one phrase: no sentence end and nothing from a marker.
+_GAP = r"[^\d.!?\[\]]{0,40}?"
 _CODE_AFTER = re.compile(
-    r"(?i)(\b(?:code|passcode|pin|otp|verification|one[- ]time)\b[^\n\d]{0,40}?)(?:[A-Z]-)?" + _NOT_A_DATE + r"(" + _DIGITS + r")"
+    r"(?i)(\b(?:code|passcode|pin|otp|verification|one[- ]time)\b" + _GAP + r")(?:[A-Z]-)?" + _NOT_A_DATE + r"(" + _DIGITS + r")"
 )
 # "482913 is your verification code", "G-482913 is your Google code"
 _CODE_BEFORE = re.compile(
     r"(?i)(?:\b[A-Z]-)?" + _NOT_A_DATE + r"\b" + _DIGITS + r"(?=[^\n]{0,30}\b(?:is|as)\b[^\n]{0,25}\b(?:code|passcode|pin|otp|verification)\b)"
 )
 # Codes with letters: "code is A7K2-9QXM"
-_CODE_WORDS = re.compile(r"(?i)\b(code|passcode|otp|pin|recovery key|backup code)(\s*(?:is|:|=)\s*)([A-Z0-9]{3,10}(?:-[A-Z0-9]{3,10})*)\b")
+_CODE_WORDS = re.compile(
+    r"(?i)\b(code|passcode|otp|pin|recovery key|backup code)((?:\s*(?:is|are|:|=)\s*){1,3})([A-Z0-9]{3,10}(?:-[A-Z0-9]{3,10})*)\b"
+)
 _PASSWORD = re.compile(r"(?i)\b((?:temporary |temp |new |initial |one[- ]time )?password\s*(?:is|:|=)\s*)(?!\[)(\S+)")
 _TOTP = re.compile(r"(?i)otpauth://\S+")
 

@@ -44,6 +44,14 @@ SECRETS = [OTP, "204 518", "204518", RECOVERY, TEMP, "abc123def456ghi789jkl012",
         (f"Sign in with one click: {MAGIC}", f"Sign in with one click: {LINK}"),
         (f"Recover your account <{RECOVER}>", f"Recover your account <{LINK}>"),
         ("Set it up with otpauth://totp/Acme:me?secret=JBSWY3DPEHPK3PXP", f"Set it up with {LINK}"),
+        # a code on the next line, or after a blank one
+        (f"Your verification code is:\n{OTP}\nIt expires in ten minutes.", f"Your verification code is:\n{CODE}\nIt expires in ten minutes."),
+        (f"Verification code\n\n{OTP}", f"Verification code\n\n{CODE}"),
+        (f"Your sign-in code:\n{RECOVERY}", f"Your sign-in code:\n{CODE}"),
+        # numbers next to a code are not codes, on the first pass or the second
+        (f"Use code {OTP}. Your room is 1204.", f"Use code {CODE}. Your room is 1204."),
+        (f"The door code is {OTP}. Meet me in room 1204.", f"The door code is {CODE}. Meet me in room 1204."),
+        (f"Your code is {RECOVERY}! Room 1204 is on the fourth floor.", f"Your code is {CODE}! Room 1204 is on the fourth floor."),
     ],
 )
 def test_codes_links_and_passwords_are_masked(text, expected):

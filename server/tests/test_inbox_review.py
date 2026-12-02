@@ -213,6 +213,18 @@ def test_a_newsletter_that_becomes_yours_is_read_again_with_its_text(rig):
     assert any("quarterly report for the co-op" in seen for seen in rig.brain.seen)
 
 
+def test_a_newsletter_made_eligible_by_a_sent_message_in_a_later_window_is_read_again(rig):
+    box = rig.box = rig.mailbox()
+    box.add("INBOX", when(days=100), make_mail("news", "owner", "Quarterly report", "The quarterly report for the co-op is attached.", when(days=100), "q1",
+                                                extra={"List-Unsubscribe": "<https://example.test/u>"}, name="Co-op News"))
+    box.add("Sent Messages", when(days=130), make_mail("owner", "news", "Membership", "Please keep me on the list.", when(days=130), "q0"))
+    rig.brain.when("quarterly report for the co-op", facts=[{"about": "Co-op", "kind": "place", "fact": "The co-op sent its quarterly report."}])
+    add_account(rig)
+    rig.cycle()  # the newsletter is in one history window, the sent message in an older one: found only after it was passed
+    assert rig.facts("Co-op") == ["The co-op sent its quarterly report."]
+    assert {t.title: t.kind for t in rig.inbox.store.threads("mail")}["Quarterly report"] == "auto"
+
+
 # --- deleting on the first day of the window ---------------------------------------------------
 
 
@@ -232,6 +244,34 @@ def test_a_message_deleted_on_the_oldest_day_of_the_recent_window_is_noticed(rig
 
 
 # --- what Claude reads through MCP -------------------------------------------------------------
+
+
+def hide(rig, title, kind, text, source_kind="message"):
+    """A page with one fact from a source (Messages by default) that must not reach Claude."""
+    from june_server.memory.pagefile import Source
+
+    store = rig.state.mine.store
+    page = store.find(title) or store.create(kind, title, summary="")
+    store.add_fact(page.id, text, source=Source(kind=source_kind, id=f"src_{title}".replace(" ", "_"), title="x"))
+
+
+def test_pages_only_hidden_facts_match_do_not_take_the_place_of_ones_that_match_in_the_open(rig):
+    for name in ("Alpha", "Beta", "Gamma", "Delta"):  # four pages that only a Messages fact ties to the question
+        hide(rig, name, "place", f"{name} has a woodland cabin")
+    hide(rig, "Epsilon", "place", "Epsilon has a cabin by the lake", source_kind="note")  # visible, and ranked below them
+    rig.state.mine.index.rebuild(rig.state.mine.store.pages(), rig.state.mine.store.head())
+    token = pair(rig.client)
+    found = said(rig.client, token, "search_memory", query="woodland cabin")
+    assert "### Epsilon" in found
+    assert not any(f"### {name}" in found for name in ("Alpha", "Beta", "Gamma", "Delta"))
+    assert "woodland" not in found
+
+
+def test_a_search_without_accents_still_finds_the_page_with_them(rig):
+    hide(rig, "José Alvarez", "person", "José Alvarez lives by the river", source_kind="note")
+    rig.state.mine.index.rebuild(rig.state.mine.store.pages(), rig.state.mine.store.head())
+    token = pair(rig.client)
+    assert "### José Alvarez" in said(rig.client, token, "search_memory", query="Jose river")
 
 
 def test_claude_is_not_told_what_messages_said_by_ask_june_a_search_or_a_removed_fact(rig, chat):

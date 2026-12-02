@@ -13,9 +13,9 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
 from .. import clock
-from ..brain import ModelError, describe, looks_broken, meaningful_words, recall, system_prompt, tidy
+from ..brain import ModelError, describe, looks_broken, meaningful_words, system_prompt, tidy
 from ..importer import clean, clean_fact
-from ..inbox.hidden import hidden_kinds, matches, shown
+from ..inbox.hidden import hidden_kinds, recalled, shown
 from ..memory.pagefile import Page
 from ..memory.store import NoSuchPage, WikiError
 from .learn import MOST_NOTES, Journal, TooFast, Unavailable, WriteLimit, save, split
@@ -89,11 +89,10 @@ def build_server(state, journal: Journal, limit: WriteLimit) -> MCPServer:
         """Claude is a cloud model: facts from sources in never_send (Messages, by default) stay home."""
         return shown(page, hidden_kinds(state.privacy.settings.never_send))
 
-    def visible_pages(found: list[Page], words: list[str]) -> list[Page]:
-        """The pages Claude may be given for a search: as shown, and only if what was asked is still in them."""
-        hidden = hidden_kinds(state.privacy.settings.never_send)
-        pages = [shown(page, hidden) for page in found]
-        return [page for page in pages if not hidden or matches(page, words)]
+    def recall_for_claude(question: str) -> list[Page]:
+        """The pages a question is about, as Claude may see them: scored on what is visible, so a page only a hidden
+        fact matched neither comes back nor takes the place of one that matches in the open."""
+        return recalled(state.memory, question, hidden_kinds(state.privacy.settings.never_send))
 
     def brain():
         if state.brain is None:
@@ -120,7 +119,7 @@ def build_server(state, journal: Journal, limit: WriteLimit) -> MCPServer:
         if not query:
             raise ToolError("Say what to look for.")
         words = meaningful_words(query)
-        found = visible_pages(recall(state.memory, query), words)
+        found = recall_for_claude(query)
         return "\n\n".join(describe(page, words) for page in found) or "Nothing about that."
 
     @mcp.tool(title="List June's pages", annotations=reading)
@@ -185,7 +184,7 @@ def build_server(state, journal: Journal, limit: WriteLimit) -> MCPServer:
         if len(question) > MOST_QUESTION:
             raise ToolError(f"Keep the question under {MOST_QUESTION:,} characters.")
         model = brain()
-        pages = visible_pages(recall(state.memory, question), meaningful_words(question))  # the answer goes to Claude
+        pages = recall_for_claude(question)  # the answer goes to Claude
         system = system_prompt(state.voice.system_prompt(), clock.today(), pages, state.settings.you.name, question)
         messages = [{"role": "system", "content": system + ASK_GUIDE}, {"role": "user", "content": question}]
         try:

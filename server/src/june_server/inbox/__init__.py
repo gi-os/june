@@ -93,6 +93,7 @@ class Inbox:
         # that started under an older number is dropped, and checking the number and writing are one step.
         self._guard = threading.RLock()
         self._gen = {"mail": 0, "messages": 0}
+        self._rewound: set[str] = set()  # accounts whose history was sent back to the start while a window ran
 
     # --- the store, made when first needed ---
 
@@ -333,6 +334,7 @@ class Inbox:
                     self.store.set_cursor(f"{key}:history", recent_since.isoformat())
 
             self._commit("mail", gen, done)
+            self._rewound.discard(account.id)  # the walk back starts from here anyway
             self._next_poll[key] = time.monotonic() + self.cfg.poll_seconds
         edge = dt.date.fromisoformat(self.store.cursor(f"{key}:history") or recent_since.isoformat())
         floor = today - dt.timedelta(days=365 * self.cfg.history_years)
@@ -340,6 +342,10 @@ class Inbox:
             earlier = max(edge - STEP, floor)
             self._phase["mail"], self._year["mail"] = "history", earlier.year
             self._mail_window(account, earlier, edge, gen)
+            if account.id in self._rewound:
+                # This window sent the history back to the start (see _promote): keep that, don't move on from it.
+                self._rewound.discard(account.id)
+                return True
             self._commit("mail", gen, lambda: self.store.set_cursor(f"{key}:history", earlier.isoformat()))
             if earlier > floor:
                 return True
@@ -393,6 +399,7 @@ class Inbox:
             for account in self.accounts.all():
                 self.store.set_cursor(f"mail:{account.id}:history", (clock.today() - dt.timedelta(days=self.cfg.recent_days)).isoformat())
                 self._next_poll.pop(f"mail:{account.id}", None)
+                self._rewound.add(account.id)
 
     def _mail_entry(self, account: Account, folder, prefix: str, fetched: Fetched, mail: mailparse.Mail) -> Entry:
         me = folder.role == "sent" or mail.from_addr == account.user.lower()
