@@ -8,7 +8,11 @@ The rules June follows are enforced here, not left to the caller:
 
 - a fact you set, or a summary you wrote, is never changed by June;
 - a fact is replaced, not edited: the old words move to the page's history;
-- ids are never reused, and titles are unique whatever their case.
+- ids are never reused, and titles are unique whatever their case;
+- every new fact and summary says where it came from (``origin``, see ``pagefile.py``).
+
+Another process may change the wiki too (``june memory review``). Each read and each change first looks
+at the commit the wiki is at, and reads the pages again if it moved.
 """
 
 from __future__ import annotations
@@ -25,7 +29,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from . import pagefile
-from .pagefile import FOLDERS, Fact, Image, Page, PageFormatError, Past, Source
+from .pagefile import FOLDERS, ORIGINS, Fact, Image, Page, PageFormatError, Past, Source
 
 try:  # one writer across processes too, where the system can lock a file
     import fcntl
@@ -126,6 +130,28 @@ def _now() -> dt.datetime:
     return dt.datetime.now().astimezone().replace(microsecond=0)
 
 
+def origin_for(by: str, source: Source | None, origin: str | None) -> str:
+    """Where a new fact came from. What you set is yours. A caller that knows says so. Otherwise a fact
+    from chat is your own words (``State.remember``: the remember tool in a chat turn, which the gate holds
+    back once the turn has read anything from outside), and anything else counts as outside."""
+    if by == "you":
+        return "yours"
+    if origin is not None:
+        if origin not in ORIGINS:
+            raise WikiError(f"origin must be one of {', '.join(ORIGINS)}")
+        return origin
+    return "yours" if source is not None and source.kind == "chat" else "outside"
+
+
+def least_trusted(origins) -> str:
+    """The origin of something made from several things: outside if any was (or had none), else your data
+    if any was, else yours. Nothing at all is outside."""
+    found = list(origins)
+    if not found or any(origin not in ("yours", "your_data") for origin in found):
+        return "outside"
+    return "your_data" if "your_data" in found else "yours"
+
+
 class WikiStore:
     def __init__(self, root: Path) -> None:
         self.root = Path(root)
@@ -135,6 +161,7 @@ class WikiStore:
         self._names: dict[str, str] = {}  # every title and alias, lowercased -> page id
         self._lock = threading.RLock()
         self._batch: dict | None = None
+        self._seen = ""  # the commit the pages in memory were read at
         self._open()
 
     # --- git ---
@@ -193,8 +220,35 @@ class WikiStore:
             journal.unlink()
         self._scan()
 
+    def _ref(self) -> str:
+        """The commit the wiki is at, read from git's files: cheap enough to ask before every read."""
+        git = self.root / ".git"
+        try:
+            head = (git / "HEAD").read_text().strip()
+            if not head.startswith("ref: "):
+                return head
+            ref = head[5:]
+            loose = git / ref
+            if loose.is_file():
+                return loose.read_text().strip()
+            for line in (git / "packed-refs").read_text().splitlines():
+                if line.endswith(" " + ref):
+                    return line.split(" ", 1)[0]
+        except OSError:
+            pass
+        return ""
+
+    def _fresh(self) -> None:
+        """Read the pages again if another process committed since they were read."""
+        if self._batch is not None or self._ref() == self._seen:
+            return  # inside a change, what is in memory is what is being written
+        with self._lock:  # waits for a change this process is making
+            if self._batch is None and self._ref() != self._seen:
+                self._scan()
+
     def _scan(self) -> None:
         self._pages, self._paths, self._names, self.broken = {}, {}, {}, {}
+        self._seen = self._ref()
         for folder in FOLDERS.values():
             for path in sorted((self.root / folder).glob("*.md")):
                 try:
@@ -253,6 +307,8 @@ class WikiStore:
             try:
                 if fcntl:
                     fcntl.flock(lock, fcntl.LOCK_EX)
+                if self._ref() != self._seen:
+                    self._scan()  # another process changed the wiki: build on what it wrote, not on an older copy
                 journal.write_text(message)
                 self._batch = {"by": by}
                 try:
@@ -273,6 +329,7 @@ class WikiStore:
                     ]
                     footer = "\n".join(f"{key}: {value}" for key, value in trailers if value)
                     self._git("commit", "--quiet", "-m", message + ("\n\n" + footer if footer else ""), by=by)
+                self._seen = self._ref()
             finally:
                 self._batch = None
                 journal.unlink(missing_ok=True)
@@ -303,16 +360,19 @@ class WikiStore:
     # --- reading ---
 
     def get(self, page_id: str) -> Page:
+        self._fresh()
         page = self._pages.get(page_id)
         if page is None:
             raise NoSuchPage(page_id)
         return copy.deepcopy(page)
 
     def pages(self) -> list[Page]:
+        self._fresh()
         return [copy.deepcopy(page) for page in self._pages.values()]
 
     def find(self, name: str) -> Page | None:
         """The page with this title or alias, whatever its case."""
+        self._fresh()
         page_id = self._names.get(name.strip().casefold())
         return self.get(page_id) if page_id else None
 
@@ -338,7 +398,11 @@ class WikiStore:
         """The fact ids on this page, current and replaced, so a new one is new."""
         return {fact.id for fact in page.facts} | {past.replaced_by for past in page.history if past.replaced_by}
 
-    def create(self, kind: str, title: str, *, summary: str = "", aliases: tuple[str, ...] | list[str] = (), by: str = "june", **commit) -> Page:
+    def create(
+        self, kind: str, title: str, *, summary: str = "", aliases: tuple[str, ...] | list[str] = (), by: str = "june",
+        origin: str | None = None, **commit,
+    ) -> Page:
+        """A new page. ``origin`` is where its summary came from (see ``origin_for``)."""
         with self.batch(f"Add {title}", by=by, **commit):
             for name in (title, *aliases):
                 self._free(name)
@@ -350,6 +414,7 @@ class WikiStore:
                 updated=_now(),
                 summary=summary,
                 summary_by=by,
+                summary_origin=origin_for(by, None, origin) if summary else None,
                 aliases=list(aliases),
             )
             self._write(page)
@@ -390,8 +455,10 @@ class WikiStore:
         by: str = "june",
         source: Source | None = None,
         image: Image | None = None,
+        origin: str | None = None,
         **commit,
     ) -> Fact:
+        """A new fact. ``origin`` says where it came from: see ``origin_for`` for what it is when left out."""
         # Read the page and change it as one step. Read before the lock and another writer's batch
         # can commit in between, and this write puts the older copy of the page back.
         with self._lock:
@@ -406,6 +473,7 @@ class WikiStore:
                     set_by=by,
                     source=source,
                     image=image,
+                    origin=origin_for(by, source, origin),
                 )
                 page.facts.append(fact)
                 self._write(page)
@@ -428,6 +496,7 @@ class WikiStore:
         date: dt.date | None = None,
         by: str = "june",
         source: Source | None = None,
+        origin: str | None = None,
         **commit,
     ) -> Fact:
         """A newer version of a fact. The old words move to the page's history."""
@@ -442,6 +511,7 @@ class WikiStore:
                 text=text,
                 set_by=by,
                 source=source,
+                origin=origin_for(by, source, origin),
             )
             page.facts[page.facts.index(old)] = new
             page.history.append(Past(date=new.date, text=old.text, replaced_by=new.id))
@@ -466,14 +536,42 @@ class WikiStore:
             page.history = kept
             self._write(page, keep_time=True)
 
-    def set_summary(self, page_id: str, summary: str, *, by: str = "june", **commit) -> Page:
+    def set_summary(self, page_id: str, summary: str, *, by: str = "june", origin: str | None = None, **commit) -> Page:
+        """``origin`` is where the words came from: for a summary June writes from the page's facts, the
+        least trusted of them (``least_trusted``). Left out, a summary June writes counts as outside."""
         page = self.get(page_id)
         if by == "june" and page.summary_by == "you":
             raise OwnersWord(f"{page.title}: you wrote this summary, so June leaves it alone")
         with self.batch(f"Rewrite the summary of {page.title}", by=by, **commit):
             page.summary, page.summary_by = summary, by
+            page.summary_origin = origin_for(by, None, origin)
             self._write(page)
             return copy.deepcopy(page)
+
+    def keep_fact(self, page_id: str, fact_id: str, *, by: str = "you", **commit) -> Fact:
+        """You looked at a fact in the review list and kept it. It still counts as where it came from; it is only
+        no longer held back. A fact from before June kept track is kept as outside."""
+        with self._lock:
+            page = self.get(page_id)
+            fact = next((fact for fact in page.facts if fact.id == fact_id), None)
+            if fact is None:
+                raise NoSuchFact(fact_id)
+            if fact.set_by == "you" or fact.kept:
+                return copy.deepcopy(fact)
+            with self.batch(f"Keep a fact on {page.title}", by=by, **commit):
+                fact.origin, fact.kept = fact.origin or "outside", True
+                self._write(page, keep_time=True)
+                return copy.deepcopy(fact)
+
+    def forget_fact(self, page_id: str, fact_id: str, *, by: str = "you", **commit) -> None:
+        """Take a fact out and leave no line of it in the page's history: for words that should never have been
+        kept, such as an order from someone's mail. Git still has it, as it has every change."""
+        with self._lock:
+            page = self.get(page_id)
+            fact = self._fact(page, fact_id, by)
+            with self.batch(f"Forget a fact on {page.title}", by=by, **commit):
+                page.facts.remove(fact)
+                self._write(page)
 
     def link(self, page_id: str, title: str, *, by: str = "june", **commit) -> None:
         """List another page under Links. The other page does not have to exist yet."""
@@ -558,7 +656,7 @@ class WikiStore:
             keep.merged_from += [drop.id, *drop.merged_from]
             keep.created = min(keep.created, drop.created)
             if not keep.summary and drop.summary:
-                keep.summary, keep.summary_by = drop.summary, drop.summary_by
+                keep.summary, keep.summary_by, keep.summary_origin = drop.summary, drop.summary_by, drop.summary_origin
             path = self._paths[drop_id]
             self._forget(drop_id)  # before the write, so the name is no longer taken
             path.unlink(missing_ok=True)

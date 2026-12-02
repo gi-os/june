@@ -33,7 +33,10 @@ class WikiMemory:
     # --- bringing pages in ---
 
     def seed(self, pages: list[models.Page], kinds: dict[str, str]) -> None:
-        """Fill an empty wiki with pages given in the API's shape (the sample data)."""
+        """Fill an empty wiki with pages given in the API's shape (the sample data).
+
+        The sample pages are invented and ship with June, like the skills that come with her, so what doesn't say
+        where it came from counts as yours."""
         with self.store.batch("Start with the sample pages"):
             for page in pages:
                 for fact in page.facts:
@@ -48,6 +51,7 @@ class WikiMemory:
                         created=min([fact.date for fact in page.facts], default=page.updated_at.date()),
                         updated=page.updated_at,
                         summary=page.summary,
+                        summary_origin="yours" if page.summary else None,
                         images=[image.id for image in page.images or []],
                         facts=[
                             pagefile.Fact(
@@ -57,6 +61,7 @@ class WikiMemory:
                                 set_by=fact.set_by,
                                 source=pagefile.Source(fact.source.kind, fact.source.id, fact.source.title) if fact.source else None,
                                 image=pagefile.Image(fact.image.id, fact.image.alt or "") if fact.image else None,
+                                origin=fact.origin or "yours",
                             )
                             for fact in page.facts
                         ],
@@ -103,6 +108,7 @@ class WikiMemory:
                     image=self._image(fact.image.id) if fact.image else None,
                     source=self._source(fact),
                     set_by=fact.set_by,
+                    origin=fact.origin,
                 )
                 for fact in page.facts
             ],

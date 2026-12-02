@@ -61,7 +61,7 @@ from .errors import ApiError
 from .importer import CALENDAR_PAGE, REMINDERS_PAGE, _LOOKS_LIKE_A_NAME, _local, _source_id, clean, clean_fact
 from .life import _event_line, _hhmm
 from .memory.pagefile import Page, Source as PageSource
-from .memory.store import ChangedSince, NoSuchPage, OwnersWord, UndoConflict, WikiError
+from .memory.store import ChangedSince, NoSuchPage, OwnersWord, UndoConflict, WikiError, least_trusted
 from .models import Change, Question
 
 log = logging.getLogger("june.worker")
@@ -421,6 +421,16 @@ class Group:
         """A fingerprint of everything the model was given: the items, and what was said with them (the
         calendar of the same day). If any of it changes, what was found from it may too."""
         return hashlib.sha256(json.dumps([self.ids, self.items, self.line, self.context], sort_keys=True, default=str).encode()).hexdigest()[:16]
+
+
+# Sources whose items you wrote yourself. A fact learned from one of them alone is your own data; a fact
+# learned with the day's calendar beside it (an invite someone else wrote) or from anything else is outside.
+OWN_SOURCES = ("reminders", "photos", "location", "notes")
+
+
+def learned_origin(group: Group) -> str:
+    """Where a fact the night model learned from ``group`` came from."""
+    return "your_data" if group.source in OWN_SOURCES and not group.context else "outside"
 
 
 def describe_item(source: str, item: dict) -> str:
@@ -1092,7 +1102,7 @@ class Worker:
             try:
                 written = importer.attach(
                     source, group.ids[0], page.id, fact, group.day, src, group.at,
-                    also=group.ids[1:MOST_MEMBERS], expect=group.expect, change=change, job="worker",
+                    also=group.ids[1:MOST_MEMBERS], expect=group.expect, origin=learned_origin(group), change=change, job="worker",
                 )
             except WikiError as problem:
                 log.info("Skipped a fact on %s: %s", page.title, problem)
@@ -1261,7 +1271,10 @@ class Worker:
             if len(line) < 12 or looks_broken(line) or not grounded(line, facts, [page.title]):
                 return f"no summary for {page.title}: the answer wasn't usable"
             try:
-                await asyncio.to_thread(self.state.mine.store.set_summary, page.id, line, change=self._change_id("summaries"), job="worker")
+                origin = least_trusted(fact.origin for fact in page.facts)  # written from all of them, so as trusted as the least
+                await asyncio.to_thread(
+                    self.state.mine.store.set_summary, page.id, line, origin=origin, change=self._change_id("summaries"), job="worker"
+                )
             except WikiError as problem:
                 return f"no summary for {page.title}: {problem}"
             await asyncio.to_thread(self._reindex)
@@ -1323,7 +1336,7 @@ class Worker:
                 continue
             try:
                 new = store.create(kind, name, change=change, job="worker")
-                importer.copy_fact(fact.id, new.id, fact.text, fact.date, fact.source, change=change, job="worker")
+                importer.copy_fact(fact.id, new.id, fact.text, fact.date, fact.source, origin=fact.origin, change=change, job="worker")
                 store.link(new.id, page.title, change=change, job="worker")
                 store.link(page.id, new.title, change=change, job="worker")
             except WikiError as problem:

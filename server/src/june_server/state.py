@@ -77,6 +77,7 @@ from .brain import (
     looks_broken,
     meaningful_words,
     recall,
+    recalled_outside,
     shielded,
     system_prompt,
     tidy,
@@ -786,6 +787,8 @@ class State:
         proposals: list[Proposal] = []
         # After outside content (a page, a tool server's answer) the turn starts tainted: see gate.py.
         turn: dict = {"tainted": "page" if outside else "tool" if fetched else False, "withheld": withheld, "brain": brain}
+        if recalled_outside(pages, fitting, text) and not self.gate.tainted(turn):
+            self.gate.taint(turn, "memory")  # what was recalled isn't all theirs: see brain.recalled_outside
         offered = await self._offered()
         draft = ""
 
@@ -889,6 +892,8 @@ class State:
             if name == "search_memory":
                 query = str(args.get("query", ""))
                 found = self.shield(recall(self.memory, query), turn.get("withheld", ()))
+                if recalled_outside(found, (), query) and not self.gate.tainted(turn):
+                    self.gate.taint(turn, "memory")
                 text = "\n\n".join(describe(page, meaningful_words(query)) for page in found) or "Nothing about that."
                 return text, ToolLine(summary=f"looked up {query.strip()[:60]}"), None, None
             if name == "remember":
@@ -907,6 +912,8 @@ class State:
                 if skill is None:
                     names = ", ".join(s.name for s in allowed) or "none yet"
                     return f"No skill by that name. You have: {names}.", None, None, None
+                if recalled_outside((), [skill]) and not self.gate.tainted(turn):
+                    self.gate.taint(turn, "memory")
                 return skill.instructions, ToolLine(summary=f"followed {skill.name}"), SkillChip(name=skill.name, event="used"), None
             if name == "save_skill":
                 wanted, description = str(args.get("name", "")), str(args.get("description", ""))
@@ -1993,6 +2000,8 @@ class State:
         messages = [{"role": "system", "content": system}, {"role": "user", "content": asked}]
         tools: list[ToolLine] = []
         turn: dict = {"run": run, "withheld": withheld}
+        if recalled_outside(pages, fitting_skills(known, asked), asked):
+            self.gate.taint(turn, "memory")
         offered = await self._offered()
         approvals = 0
 

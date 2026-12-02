@@ -201,7 +201,7 @@ def file_facts(mine, facts: list[tuple[str, str, str]], source: PageSource, chan
                 if any(old.text.casefold() == fact.casefold() for old in page.facts):
                     saved.skipped += 1
                     continue
-                store.add_fact(page.id, fact, source=source)
+                store.add_fact(page.id, fact, source=source, origin="outside")  # Claude's words, not the owner's
                 saved.facts += 1
                 saved.pages[page.title] = saved.pages.get(page.title, 0) + 1
     except (PageFormatError, WikiError) as problem:

@@ -15,11 +15,13 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
 from .. import clock
-from ..brain import ModelError, describe, looks_broken, meaningful_words, shielded, system_prompt, tidy
+from ..brain import _FROM, ModelError, describe, looks_broken, meaningful_words, shielded, system_prompt, tidy
 from ..importer import clean, clean_fact, take_out_secrets
 from ..inbox.hidden import recalled
 from ..memory.pagefile import Page
+from ..memory.review import counts_as, held, summary_counts_as, summary_held
 from ..memory.store import NoSuchPage, WikiError
+from ..redact import fence
 from .learn import MOST_NOTES, Journal, TooFast, Unavailable, WriteLimit, save, split
 
 log = logging.getLogger("june.connect")
@@ -66,18 +68,31 @@ caller_var: contextvars.ContextVar[Caller | None] = contextvars.ContextVar("june
 
 
 def _page_text(page: Page) -> str:
+    """A page in full for Claude. What the owner set or said is plain; the rest is fenced with where each line came
+    from, and a fact from outside that reads like an order waits in the owner's review list instead (see
+    ``memory/review.py``)."""
     lines = [f"# {page.title} ({page.kind})"]
     if page.aliases:
         lines.append("Also called: " + ", ".join(page.aliases))
-    if page.summary:
-        lines += ["", page.summary]
+    rest: list[str] = []
+    if page.summary and not summary_held(page):
+        if summary_counts_as(page) == "yours":
+            lines += ["", page.summary]
+        else:
+            rest.append(f"Summary ({_FROM[page.summary_origin]}): {page.summary}")
     lines += ["", "Facts:"]
-    for fact in sorted(page.facts, key=lambda fact: fact.date, reverse=True):
-        by = ", set by the owner" if fact.set_by == "you" else ""
+    shown = [fact for fact in sorted(page.facts, key=lambda fact: fact.date, reverse=True) if not held(fact)]
+    for fact in shown:
         source = f" [{fact.source.kind}: {fact.source.title}]" if fact.source else ""
-        lines.append(f"- {fact.date.isoformat()}: {fact.text}{source}{by}")
-    if not page.facts:
+        if counts_as(fact) == "yours":
+            by = ", set by the owner" if fact.set_by == "you" else ", the owner said so"
+            lines.append(f"- {fact.date.isoformat()}: {fact.text}{source}{by}")
+        else:
+            rest.append(f"- {fact.date.isoformat()} ({_FROM[fact.origin]}): {fact.text}{source}")
+    if not shown:
         lines.append("- none yet")
+    if rest:
+        lines.append(fence("\n".join(rest), "june memory"))
     if page.history:
         lines += ["", "No longer true:"] + [f"- {past.date.isoformat()}: {past.text}" for past in page.history]
     if linked := page.linked_titles():
