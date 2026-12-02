@@ -10,7 +10,7 @@ One step at a time (one model call), highest priority first. After every step it
 |---|---|---|
 | 1 | import | Reads newly imported items (photos, places, reminders today, mail and Messages when they come) and writes the facts and links they say into the wiki. |
 | 2 | day | Writes June's line for today's day page, and tomorrow's and yesterday's, before you open the app. |
-| 3 | tidy | Merges duplicate pages, writes empty summaries, makes pages for people and places that are named in a fact but have none, and asks one profile question when it would really help. |
+| 3 | tidy | Merges duplicate pages (when a model is clear they are the same), writes empty summaries, makes pages for people and places that are named in a fact but have none, and asks one profile question when it would really help. |
 | 4 | ahead | Looks at tomorrow, what to prepare and what's still open (a promise, a reply you wait for), and keeps the notes for check-ins to use. |
 | 5 | tasks | Starts a Desk task again that failed only because the model was down, once, and only if everything it had done was looking (reading, looking up, a safe command, a page): nothing that saved, wrote, clicked, typed or asked for approval. |
 
@@ -21,7 +21,8 @@ What it learns shows in Learned, one entry a day per kind ("Added 3 facts from y
 - **Only what the items say.** A fact from an item is refused if it has a number, or a capitalized word after its first, that is not in the item or in the name of a page. A new page is made only for a person or a place whose name is written in the item. A link needs one item that names both pages.
 - **Your words stay yours.** It never edits a fact you set or a summary you wrote, and never merges a page that holds either.
 - **Facts keep their source.** Facts made from an item are kept in the importer's books with the item (a group of photos with all of them), so changing or deleting the item, or forgetting its source in Setup, takes them out too. A fact is written only if its items are still as the model read them: an item forgotten or edited while the model was thinking writes nothing, and an edited one is read again.
-- **The phone sends everything again now and then.** What was read is kept with a fingerprint of the item, so the same item costs no model call: what the model found is put back. What you took back in Learned stays taken back until the item really changes. Forgetting a source forgets what the worker kept from it.
+- **The phone sends everything again now and then.** What the worker read is kept as a fingerprint of the item and of what the model was given with it (the same day's calendar), so an unchanged item costs no model call and its facts stay where they are. What you took back in Learned stays taken back until the item, or what was given with it, really changes. Forgetting a source forgets the fingerprints too.
+- **Nothing is merged on a guess.** Pages with a close name (same name but for case, spaces or punctuation, or a short name inside a longer one) are asked about: a model has to answer SAME. Names are compared in any script and accents and vowel signs count (José is not Jose, समीर is not समर).
 - **One question at a time**, at most one every three days, only about a person with four or more facts. It is kept until you answer, also over a restart. Your answer is written to the page as your own summary, or, if you have written a summary since, as a fact beside it.
 
 ## Chat first

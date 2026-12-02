@@ -29,7 +29,7 @@ from june_server.memory.store import OwnersWord, WikiError, WikiStore
 from june_server.models import IngestItem
 from june_server.state import State
 from june_server.uploads import Uploads
-from june_server.worker import Pace, Paused, grounded, in_window, merge_candidates, parse_json, safe_to_repeat
+from june_server.worker import Pace, Paused, grounded, in_window, merge_candidates, parse_json, safe_to_repeat, title_words
 from test_checkins import at, when  # noqa: F401 (fixture)
 from test_real_server import local, real_settings, send_items, start  # noqa: F401 (fixtures)
 
@@ -516,13 +516,18 @@ def _pages(state, *titles):
     return [state.mine.store.find(title) for title in titles]
 
 
-def test_pages_with_the_same_name_are_merged_without_asking(june, lm):
+def test_pages_with_nearly_the_same_name_are_merged_only_when_the_model_says_so(june, lm):
     june.importer.take(
         "calendar",
         [event(1, "Pick up the keys", 10, place="Cabin"), event(2, "Paint the door", 11, place="The cabin")],
     )
+    steps(june)  # the model says DIFFERENT unless told otherwise: nothing is merged on a guess, however close the names
+    assert len(asked(lm, "Are these two")) == 1
+    assert june.mine.store.find("The cabin").id != june.mine.store.find("Cabin").id
+    answering(lm, **{"Are these two": "SAME"})
+    june.worker._tidy_head = None
+    june.worker.kept["tried"] = {}  # ask again
     assert "tidy" in steps(june)
-    assert asked(lm, "Are these two") == []  # no model needed to see these are one place
     assert june.mine.store.find("The cabin").id == june.mine.store.find("Cabin").id  # the old name still finds it
     page = june.mine.store.find("Cabin")
     assert sorted(fact.text for fact in page.facts) == ["Paint the door at The cabin", "Pick up the keys at Cabin"]
@@ -543,6 +548,7 @@ def test_a_merge_can_be_undone_from_learned_and_the_facts_go_back_to_their_pages
         "calendar",
         [event(1, "Pick up the keys", 10, place="Cabin"), event(2, "Paint the door", 11, place="The cabin")],
     )
+    answering(lm, **{"Are these two": "SAME"})
     steps(june)
     (change,) = [c for night in june.recent_nights(7) for c in night.changes if c.id.startswith("chg_worker_merge")]
     june.undo(change.id)
@@ -1285,7 +1291,7 @@ def test_pages_that_may_be_one_are_found_with_the_surest_first():
         page("Calendar", "project"), page("The Calendar", "project"),
     ]
     found = [(kind, keep.title, drop.title) for kind, keep, drop in merge_candidates(pages)]
-    assert found[0] == ("sure", "Mac mini", "the mac-mini")  # the surest first, the one with more facts kept
+    assert found[0] == ("close", "Mac mini", "the mac-mini")  # the closest first, the one with more facts kept
     assert ("maybe", "Robin Vale", "Robin") in found
     assert not [pair for pair in found if "Mara" in pair]  # two pages it could be: no guess
     assert not [pair for pair in found if "Mini" in pair or "Calendar" in pair]  # another kind of page; the importer's own
@@ -1383,18 +1389,47 @@ def _entry(state, prefix):
     return [c for night in state.recent_nights(7) for c in night.changes if c.id.startswith(prefix)]
 
 
-def test_an_unchanged_item_sent_again_costs_no_model_call_and_its_facts_come_back(june, lm):
+def test_an_unchanged_item_sent_again_costs_nothing_and_its_facts_stay_where_they_are(june, lm):
     answering(lm, **{"New items from": finds(lm)})
     june.importer.take("reminders", [reminder(1, "Call Mara about the cabin")])
     step(june)
     assert len(asked(lm, "New items from")) == 1
+    commits = june.mine.store.head()
     june.importer.take("reminders", [reminder(1, "Call Mara about the cabin")])  # the app sends everything again
-    assert facts_on(june, "Mara") == []  # the importer put its own facts back and took the worker's out with them
-    assert step(june) == "import"
+    assert facts_on(june, "Mara") == ["Call about the cabin"]  # never taken out, so nothing to put back
+    steps(june)
     assert len(asked(lm, "New items from")) == 1  # read before: nothing to ask
     assert facts_on(june, "Mara") == ["Call about the cabin"]
     assert [c.text for c in _entry(june, "chg_worker_facts")] == ["Added 1 fact from your reminders."]  # not learned twice
-    assert june.worker.status()["queued"] == 0
+    assert june.worker.status()["queued"] == 0 and june.mine.store.head() != "" and commits
+    # So Remove in Learned still takes it out, after any number of syncs.
+    (entry,) = _entry(june, "chg_worker_facts")
+    june.undo(entry.id)
+    assert facts_on(june, "Mara") == []
+    assert june.mine.store.find("Mara").id not in june.mine.index.search("cabin", 5)  # and the search agrees
+
+
+def test_a_change_in_what_the_model_was_given_makes_it_read_again(june, lm, when):
+    when(18, 0)
+    june.importer.take("calendar", [event(1, "Bring the cabin keys", 10)])
+    june.importer.take("reminders", [reminder(1, "Call Mara", hour=9)])
+
+    def answer(body):
+        text = prompt_text(body)
+        if "New items from" not in text:
+            return "ok"
+        return finds(lm, fact="Bring the cabin keys" if "cabin keys" in text else "Bring the paperwork")
+
+    lm.answer = answer
+    step(june)
+    assert facts_on(june, "Mara") == ["Bring the cabin keys"]
+    june.importer.take("calendar", [event(1, "Bring the paperwork", 10)])  # the event that day is edited
+    june.importer.take("reminders", [reminder(1, "Call Mara", hour=9)])  # the reminder is sent again, unchanged
+    assert facts_on(june, "Mara") == ["Bring the cabin keys"]  # until it is looked at again
+    steps(june)
+    assert facts_on(june, "Mara") == ["Bring the paperwork"]  # the old fact went, the new one came
+    assert len(asked(lm, "New items from")) == 2
+    assert june.mine.index.search("paperwork", 5) and not june.mine.index.search("keys", 5)  # found, and no longer found
 
 
 def test_what_you_took_back_stays_taken_back_until_the_item_really_changes(june, lm):
@@ -1463,10 +1498,11 @@ def test_forgetting_a_source_leaves_nothing_the_worker_read_from_it(june, lm):
     answering(lm, **{"New items from": finds(lm, fact="Call about the cabin")})
     june.importer.take("reminders", [reminder(1, "Call Mara about the cabin")])
     step(june)
-    assert "cabin" in json.dumps(june.worker.kept)
+    assert "reminders:r1" in june.worker.kept["seen"] and facts_on(june, "Mara") == ["Call about the cabin"]
     june.importer.forget("reminders")
-    assert "cabin" not in json.dumps(june.worker.kept)
-    assert "cabin" not in (june.settings.server.data_dir / "worker" / "state.json").read_text()
+    assert facts_on(june, "Mara") == []
+    assert not june.worker.kept.get("seen")
+    assert "cabin" not in (june.settings.server.data_dir / "worker" / "state.json").read_text()  # not even a fingerprint is left
 
 
 # --- found in review ---
@@ -1503,7 +1539,10 @@ def test_names_that_differ_by_an_accent_or_script_are_not_the_same_name():
     assert pairs("José Silva", "Jos Silva") == []
     assert pairs("José Silva", "Jose Silva") == []
     assert pairs("田中 太郎", "佐藤 太郎") == []
-    assert pairs("José Silva", "josé  silva") == [("sure", "José Silva", "josé  silva")]
+    assert pairs("समीर", "समर") == []  # vowel signs are part of the word
+    assert pairs("समीर कुमार", "समर कुमार") == []
+    assert title_words("समीर") == ["समीर"] and title_words("Zoë Å") == ["zoë", "å"]
+    assert pairs("José Silva", "josé  silva") == [("close", "José Silva", "josé  silva")]  # still only asked about
 
 
 def test_a_question_still_waiting_comes_back_after_a_restart(real_settings, lm, when):

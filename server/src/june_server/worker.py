@@ -172,9 +172,18 @@ def grounded(fact: str, source_text: str, names: Iterable[str] = ()) -> bool:
 
 
 def title_words(title: str) -> list[str]:
-    """The words of a name, in any script: letters and digits, case ignored. Accents are kept (José is
-    not Jose), since two people may differ only by them."""
-    words = re.findall(r"[^\W_]+", unicodedata.normalize("NFC", title).casefold())
+    """The words of a name, in any script: letters, digits and the marks that belong to them (vowel signs, accents),
+    case ignored. Accents are kept (José is not Jose, समीर is not समर): two people may differ only by them."""
+    words: list[str] = []
+    word: list[str] = []
+    for char in unicodedata.normalize("NFC", title).casefold():
+        if char.isalnum() or unicodedata.category(char).startswith("M"):
+            word.append(char)
+        elif word:
+            words.append("".join(word))
+            word = []
+    if word:
+        words.append("".join(word))
     return words[1:] if len(words) > 1 and words[0] in ("the", "a", "an") else words
 
 
@@ -184,11 +193,12 @@ def has_yours(page: Page) -> bool:
 
 
 def merge_candidates(pages: Iterable[Page]) -> list[tuple[str, Page, Page]]:
-    """Pairs of pages that may be about one thing: ``(sure | maybe, keep, drop)``, surest first.
+    """Pairs of pages that may be about one thing: ``(close | maybe, keep, drop)``, closest first.
 
-    ``sure``: the same kind of page with the same name once case, spaces, punctuation and a leading
+    ``close``: the same kind of page with the same name once case, spaces, punctuation and a leading
     "the" are ignored ("Mac mini" and "the mac-mini"). ``maybe``: all the words of one name are in
-    the other's ("Robin" and "Robin Vale"), when there is only one page it could be; a model decides.
+    the other's ("Robin" and "Robin Vale"), when there is only one page it could be. Neither is merged
+    on its own: a model is asked, and only a clear yes merges them.
     """
     skip = {CALENDAR_PAGE.casefold(), REMINDERS_PAGE.casefold()}
     by_kind: dict[str, list[Page]] = {}
@@ -203,7 +213,7 @@ def merge_candidates(pages: Iterable[Page]) -> list[tuple[str, Page, Page]]:
             same.setdefault("".join(title_words(page.title)), []).append(page)
         for twins in same.values():
             twins.sort(key=lambda page: (-len(page.facts), page.created, page.title))
-            sure += [("sure", twins[0], other) for other in twins[1:]]
+            sure += [("close", twins[0], other) for other in twins[1:]]
         words = {page.id: set(title_words(page.title)) for page in group}
         where: dict[str, list[Page]] = {}
         for page in group:
@@ -384,8 +394,9 @@ class Group:
 
     @property
     def rev(self) -> str:
-        """A fingerprint of what was read: the same items, the same words."""
-        return hashlib.sha256(json.dumps([self.ids, self.items], sort_keys=True, default=str).encode()).hexdigest()[:16]
+        """A fingerprint of everything the model was given: the items, and what was said with them (the
+        calendar of the same day). If any of it changes, what was found from it may too."""
+        return hashlib.sha256(json.dumps([self.ids, self.items, self.line, self.context], sort_keys=True, default=str).encode()).hexdigest()[:16]
 
 
 def describe_item(source: str, item: dict) -> str:
@@ -729,7 +740,7 @@ class Worker:
             return f"Made a page for {record['names'][0]}." if len(record["names"]) == 1 else f"Made pages for {names_list(record['names'])}."
         return record["text"]  # a merge, an answer: written whole
 
-    def _learn(self, record_id: str, kind: str, *, undo: str = "Undo", names: Iterable[str] = (), keys: Iterable[str] = (), **counts) -> None:
+    def _learn(self, record_id: str, kind: str, *, undo: str = "Undo", names: Iterable[str] = (), **counts) -> None:
         """Show a change in Learned, adding to today's entry of that kind if there is one."""
         with self._kept_lock:
             record = self.changes.get(record_id)
@@ -747,7 +758,6 @@ class Worker:
                 if isinstance(value, int):
                     record["counts"][key] = record["counts"].get(key, 0) + value
             record["names"] += [name for name in names if name not in record["names"]]
-            record["keys"] = [*record.get("keys", []), *(key for key in keys if key not in record.get("keys", []))]
             record["text"] = self._words(record) if kind in ("facts", "summaries", "pages") else record.get("text", "")
             self._show(record)
             self._write("changes.json", list(self.changes.values()))
@@ -787,11 +797,6 @@ class Worker:
         if record["kind"] == "merge":
             self.state.importer.refile({fact_id: record["drop"] for fact_id in record["moved"]})
         record["undone"] = True
-        with self._kept_lock:  # what was undone isn't brought back when the phone sends the same item again
-            for key in record.get("keys", []):
-                if key in (self.kept.get("seen") or {}):
-                    self.kept["seen"][key]["undone"] = True
-            self._save()
         self._write("changes.json", list(self.changes.values()))
 
     # --- what to remember between steps ---
@@ -931,30 +936,31 @@ class Worker:
         return found, gone
 
     async def _import(self) -> str | None:
-        importer, restored = self.state.importer, 0
+        importer = self.state.importer
         while True:
             pick = self._pick()
             if pick is None:
-                return f"put back {plural(restored, 'fact')} that were read before" if restored else None
+                return None
             source, ids = pick
             items = await asyncio.to_thread(importer.items, source)
             withheld = self._withheld()
             found, done = self._groups(source, ids, items, "calendar" not in withheld)
             fresh: list[Group] = []
+            stale: list[str] = []
             for group in found:
                 seen = (self.kept.get("seen") or {}).get(group.key)
-                if seen is None or seen.get("rev") != group.rev:
-                    fresh.append(group)
+                if seen is not None and seen.get("rev") == group.rev:
+                    done += group.ids  # read before, and nothing it was given has changed: its facts are still there
                     continue
-                done += group.ids  # read before and unchanged (the phone sends everything again now and then)
-                if not seen.get("undone"):  # unless you took it back: then it stays taken back
-                    again = {"facts": [dict(entry, item=1) for entry in seen.get("entries", [])]}
-                    made, _, _ = await asyncio.to_thread(self._write_facts, source, [group], again, seen.get("names", []), self._change_id("restored", source))
-                    restored += made
+                fresh.append(group)
+                if seen is not None:
+                    stale += group.ids  # given something else now (the calendar of that day, say): what it found goes
+            if stale:
+                await asyncio.to_thread(importer.drop_derived, source, stale)
             if done:
                 self._unqueue(source, done)
             if fresh:
-                break  # something new for the model; what was only put back is not a step of its own
+                break  # something for the model; items already read cost no step
         groups = fresh
         text = "\n".join(group.text for group in groups)
         pages = [page for page in recall(self.state.mine, text, 8) if not (categories_of(page) & withheld)]
@@ -985,18 +991,13 @@ class Worker:
             self._unqueue(source, every_id)
             return f"{source}: the answer wasn't usable twice, so these {len(groups)} were dropped"
         self._bad_answers.pop(key, None)
-        facts, links, made = await asyncio.to_thread(self._write_facts, source, groups, parsed, names, None)
-        # What was read is kept with what it said, so the same items sent again cost no model call.
-        listed = parsed.get("facts") if isinstance(parsed.get("facts"), list) else []
+        facts, links, made = await asyncio.to_thread(self._write_facts, source, groups, parsed, names)
+        # What was read is kept as a fingerprint, so the same items sent again cost nothing: their facts
+        # stay where they are (and stay removed, if you removed them in Learned).
         with self._kept_lock:
             seen = self.kept.setdefault("seen", {})
-            for number, group in enumerate(groups, 1):
-                entries = [
-                    {"about": e.get("about"), "kind": e.get("kind"), "fact": e.get("fact")}
-                    for e in listed
-                    if isinstance(e, dict) and str(e.get("item")) == str(number)
-                ][:MOST_FACTS]
-                seen[group.key] = {"rev": group.rev, "members": group.ids[:MOST_MEMBERS], "entries": entries, "names": names}
+            for group in groups:
+                seen[group.key] = {"rev": group.rev, "members": group.ids[:MOST_MEMBERS]}
             while len(seen) > MOST_SEEN:
                 del seen[next(iter(seen))]
             self._save()
@@ -1012,18 +1013,18 @@ class Worker:
         self._unqueue(source, [item_id for group in still for item_id in group.ids])
         if facts or links:
             await asyncio.to_thread(self._reindex)
-            self._learn(self._change_id("facts", source), "facts", undo="Remove", source=source, facts=facts, links=links, keys=[g.key for g in groups])
+            self._learn(self._change_id("facts", source), "facts", undo="Remove", source=source, facts=facts, links=links)
         if made:
             self._learn(self._change_id("pages"), "pages", undo="Remove", names=made, pages=len(made))
         return f"read {plural(len(groups), 'item')} from {source}: {plural(facts, 'fact')}, {plural(links, 'link')}"
 
-    def _write_facts(self, source: str, groups: list[Group], parsed: dict, names: list[str], change: str | None) -> tuple[int, int, list[str]]:
+    def _write_facts(self, source: str, groups: list[Group], parsed: dict, names: list[str]) -> tuple[int, int, list[str]]:
         """Put what the model found into the wiki. Runs in a thread. Only what the items say gets in, and
         nothing from an item that has changed or gone since it was read (Setup forgot the source, an edit
-        came in while the model was thinking). ``change`` is for putting back what was read before."""
+        came in while the model was thinking)."""
         store, importer = self.state.mine.store, self.state.importer
-        pages_change = change or self._change_id("pages")
-        change = change or self._change_id("facts", source)
+        pages_change = self._change_id("pages")
+        change = self._change_id("facts", source)
         live = [group for group in groups if importer.unchanged(source, group.expect)]
         facts, links, made = 0, 0, []
         entries = parsed.get("facts") if isinstance(parsed.get("facts"), list) else []
@@ -1128,32 +1129,32 @@ class Worker:
         return "\n".join(f"- {fact.date.isoformat()}: {fact.text}" for fact in newest)
 
     async def _merge(self, pages: list[Page]) -> str | None:
+        """One pair of pages that may be the same, if a model is clear that they are. Nothing is merged on
+        a guess, however close the names: it is always asked."""
         withheld = self._withheld()
-        for sure, keep, drop in merge_candidates(pages):
-            stamp = f"{len(keep.facts)}.{len(drop.facts)}"
-            key = f"merge:{keep.id}:{drop.id}" + ("" if sure == "sure" else f":{stamp}")
+        for _, keep, drop in merge_candidates(pages):
+            key = f"merge:{keep.id}:{drop.id}:{len(keep.facts)}.{len(drop.facts)}"
             if self._tried(key):
                 continue
             if has_yours(keep) or has_yours(drop):
                 self._mark(key)  # your words are yours; June leaves these two alone
                 continue
-            if sure == "maybe":
-                if not (self._page_allowed(keep, withheld) and self._page_allowed(drop, withheld)):
-                    continue
-                messages = [
-                    {"role": "system", "content": "You keep a person's notes. You say whether two pages of them are about the same thing."},
-                    {
-                        "role": "user",
-                        "content": f"Are these two {keep.kind} pages about the same {keep.kind}? Answer SAME only if the facts make it clear. "
-                        "If you're in doubt, answer DIFFERENT. One word.\n\n"
-                        f"Page A: {keep.title}\n{self._facts_text(keep, 8)}\n\nPage B: {drop.title}\n{self._facts_text(drop, 8)}",
-                    },
-                ]
-                answer = await self._ask("merge", messages, uses=categories_of(keep) | categories_of(drop))
-                self._mark(key)
-                words = set(re.findall(r"[a-z]+", answer.casefold()))
-                if "same" not in words or "different" in words:
-                    return f"{drop.title} and {keep.title} are different pages"
+            if not (self._page_allowed(keep, withheld) and self._page_allowed(drop, withheld)):
+                continue
+            messages = [
+                {"role": "system", "content": "You keep a person's notes. You say whether two pages of them are about the same thing."},
+                {
+                    "role": "user",
+                    "content": f"Are these two {keep.kind} pages about the same {keep.kind}? Answer SAME only if the facts make it clear. "
+                    "If you're in doubt, answer DIFFERENT. One word.\n\n"
+                    f"Page A: {keep.title}\n{self._facts_text(keep, 8)}\n\nPage B: {drop.title}\n{self._facts_text(drop, 8)}",
+                },
+            ]
+            answer = await self._ask("merge", messages, uses=categories_of(keep) | categories_of(drop))
+            self._mark(key)
+            words = set(re.findall(r"[a-z]+", answer.casefold()))
+            if "same" not in words or "different" in words:
+                return f"{drop.title} and {keep.title} are different pages"
             return await asyncio.to_thread(self._do_merge, keep, drop, key)
         return None
 

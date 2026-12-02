@@ -39,6 +39,7 @@ from .models import IngestItem, iso
 
 log = logging.getLogger("june.import")
 
+DERIVED = "~"  # in the books, before the source: facts the background worker made from an item
 CALENDAR_PAGE = "Calendar"
 REMINDERS_PAGE = "Reminders"
 # Calendar invitees can be addresses or rooms; only names become people.
@@ -137,7 +138,10 @@ class Importer:
             before = store.head()
             with store.batch(f"Import {len(items)} {source} item{'s' if len(items) != 1 else ''} from the phone", sources=[source]):
                 for item in items:
-                    self._forget(source, item.id)
+                    # What the worker read from an item stays while the item is as it was (the phone sends
+                    # everything again now and then); it goes with a change or a delete.
+                    changed = item.deleted or before_update.get(item.id) != kept.get(item.id)
+                    self._forget(source, item.id, derived=changed)
                     if not item.deleted:
                         try:
                             self._bring_in(source, item)
@@ -231,9 +235,9 @@ class Importer:
     ) -> str | None:
         """A fact made from an item by someone other than the importer (the background worker).
 
-        It is kept like the importer's own, so sending the item again, or forgetting its source,
-        takes it out too. ``also`` are other items it came from (the photos of a group): changing or
-        deleting any of them takes it out. ``expect`` is each of those items as the worker read them:
+        It is kept with the item in the books, so changing or deleting the item, or forgetting its
+        source, takes it out (sending the same item again does not). ``also`` are other items it came
+        from (the photos of a group): changing or deleting any of them takes it out. ``expect`` is each of those items as the worker read them:
         if any has changed or gone since (Setup forgot the source, an edit came in), nothing is written
         and None is returned. ``commit`` is passed to the wiki (change, job). Returns the fact's id."""
         if at:
@@ -246,7 +250,7 @@ class Importer:
                     return None
             fact = self.wiki.store.add_fact(page_id, clean_fact(text), date=day, source=src, **commit)
             for kept_id in dict.fromkeys([item_id, *also]):
-                self._made.setdefault(f"{source}:{kept_id}", []).append([page_id, fact.id])
+                self._made.setdefault(f"{DERIVED}{source}:{kept_id}", []).append([page_id, fact.id])
             self._save(self._made_path, self._made)
             return fact.id
 
@@ -292,12 +296,12 @@ class Importer:
     def _forget_source(self, source: str) -> int:
         with self._lock:
             kept = self.items(source)
-            if not kept and not any(key.startswith((f"{source}:", f"group:{source}@")) for key in self._made):
+            if not kept and not any(key.startswith((f"{source}:", f"{DERIVED}{source}:", f"group:{source}@")) for key in self._made):
                 return 0
             store = self.wiki.store
             before = store.head()
             with store.batch(f"Forget {source}", sources=[source]):
-                for key in [key for key in self._made if key.startswith(f"{source}:")]:
+                for key in [key for key in self._made if key.startswith((f"{source}:", f"{DERIVED}{source}:"))]:
                     self._forget(source, key.split(":", 1)[1])
                 for key in [k for k in self._made.get("_counts", {}) if k.startswith(f"{source}@")]:
                     self._forget_group(key)
@@ -308,13 +312,28 @@ class Importer:
                 self.wiki.index.rebuild(store.pages(), store.head())
             return len(kept)
 
-    def _forget(self, source: str, item_id: str) -> None:
-        """Remove the facts an item made before, so sending it again doesn't double them."""
-        for page_id, fact_id in self._made.pop(f"{source}:{item_id}", []):
-            try:
-                self.wiki.store.remove_fact(page_id, fact_id)
-            except (NoSuchPage, NoSuchFact, OwnersWord):
-                continue  # gone already, or you made it yours
+    def _forget(self, source: str, item_id: str, derived: bool = True, own: bool = True) -> None:
+        """Remove the facts an item made before, so sending it again doesn't double them. ``own`` is the
+        importer's facts, ``derived`` what the background worker made from the item."""
+        keys = ([f"{source}:{item_id}"] if own else []) + ([f"{DERIVED}{source}:{item_id}"] if derived else [])
+        for key in keys:
+            for page_id, fact_id in self._made.pop(key, []):
+                try:
+                    self.wiki.store.remove_fact(page_id, fact_id)
+                except (NoSuchPage, NoSuchFact, OwnersWord):
+                    continue  # gone already, or you made it yours
+
+    def drop_derived(self, source: str, item_ids: Iterable[str]) -> None:
+        """Remove what the background worker made from these items, and nothing the importer made."""
+        with self._lock:
+            store = self.wiki.store
+            before = store.head()
+            with store.batch(f"Forget what June read from {source} items", sources=[source]):
+                for item_id in item_ids:
+                    self._forget(source, item_id, derived=True, own=False)
+            self._save(self._made_path, self._made)
+            if store.head() != before:
+                self.wiki.index.rebuild(store.pages(), store.head())
 
     def _page(self, kind: str, title: str, summary: str = ""):
         store = self.wiki.store
