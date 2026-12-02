@@ -539,3 +539,17 @@ def test_a_recap_is_not_made_when_everything_was_asked_for(real, now):
     tool(real, "save_skill", asked="Learn this: weekly review", name="weekly-review", description="Weekly review", instructions="Do it on Fridays.")
     now["now"] = at(21)
     assert state(real).activity.recap(now["now"].date()) is None
+
+
+def test_undo_of_a_skill_with_crlf_lines_works_while_nobody_edited_it(real, real_settings):
+    tool(real, "save_skill", name="crlf-notes", description="Trip notes", instructions="Check the dates\r\nList carryovers")
+    item = newest(real)
+    assert item["undo"] == {"label": "Remove"}
+    ok(undo(real, item), contract.ACTIVITY)
+    assert state(real).skills.get("crlf-notes") is None
+    # Still refused once the file really was edited, even by one byte.
+    tool(real, "save_skill", name="crlf-other", description="Other notes", instructions="Line one\r\nLine two")
+    item = newest(real)
+    path = real_settings.server.data_dir / "skills" / "crlf-other" / "SKILL.md"
+    path.write_bytes(path.read_bytes() + b"\n")
+    fails(undo(real, item), 409, "conflict")

@@ -16,7 +16,6 @@ from .activity import ActivityLog, Undo
 from .commands import MOST_FILE
 from .errors import ApiError
 from .memory.store import WikiError
-from .skills import render
 
 log = logging.getLogger("june.activity")
 
@@ -129,7 +128,7 @@ class Changes:
             undo=Undo(
                 "skill",
                 "Remove" if new else "Undo",
-                {"change_id": change_id, "name": skill.name, "after": _sha(render(skill))},
+                {"change_id": change_id, "name": skill.name, "after": self.state.skills.fingerprint(skill.name)},
             ),
         )
 
@@ -138,8 +137,8 @@ class Changes:
         if args["change_id"] in state.undone:
             return
         # Only while the skill is still what June wrote: a later edit would be thrown away with it.
-        current = state.skills.get(args["name"])
-        if current is None or _sha(render(current)) != args["after"]:
+        current = state.skills.fingerprint(args["name"])  # the file's own bytes: CRLF and all
+        if current is None or current != args["after"]:
             raise _conflict("That skill changed since June saved it")
         try:
             state.undo(args["change_id"])

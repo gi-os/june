@@ -20,6 +20,7 @@ key, a password or a private key.
 from __future__ import annotations
 
 import os
+import hashlib
 import re
 import shutil
 import subprocess
@@ -139,6 +140,14 @@ class SkillStore:
         if path.is_file():
             return parse(path.read_text(encoding="utf-8"))
         return self._read(self.bundled).get(name)
+
+    def fingerprint(self, name: str) -> str | None:
+        """A hash of June's own file for a skill, exactly as it is on disk (None when there is none), to tell
+        later whether it was changed. Read as bytes: ``get`` turns CRLF into LF."""
+        try:
+            return hashlib.sha256(self._path(name).read_bytes()).hexdigest()
+        except OSError:
+            return None
 
     # --- writing ---
 
