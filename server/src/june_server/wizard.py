@@ -1,0 +1,587 @@
+"""``june setup``: a guided setup that ends with the phone paired.
+
+Six steps, each with a default. Running it again is safe: every step shows the
+current value and keeps it when you press Enter, and each finished step is
+saved at once, so stopping halfway loses nothing.
+
+Nothing here prints an API key. The key is read with hidden input, saved alone
+to ``<data_dir>/secrets/anthropic_key`` (mode 600), and checked with one small
+call. Only its last four characters are ever shown.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
+
+import segno
+
+from . import tomlwrite
+from .checks import Tools, claude_key_works, healthy
+from .home import (
+    CLAUDE_KEY_FILE,
+    CLAUDE_MODELS,
+    LOCAL_MODELS_URL,
+    View,
+    in_container,
+    load_view,
+    resolve_config,
+    write_private,
+)
+from .pair_page import LOOPBACK, WILDCARD, base_address, pairing_link
+from .probe import models_at
+from .service import for_this_machine, job_for
+from .tomlwrite import DELETE
+from .voice import find_soul
+
+STEPS = 6
+WAIT_SECONDS = 600  # how long to wait for a phone to pair
+ATTEMPTS = 3  # how many times a step asks again after a problem
+TAILSCALE_APP = Path("/Applications/Tailscale.app/Contents/MacOS/Tailscale")
+
+
+class SetupError(Exception):
+    """Setup cannot go on. The message says why, in words for the person running it."""
+
+
+def real_tools() -> Tools:
+    """The tools for a real run: this machine's keyboard, service manager and network."""
+    return Tools(
+        service=for_this_machine(),
+        container=in_container(),
+        color=sys.stdout.isatty() and not _no_color(),
+    )
+
+
+def _no_color() -> bool:
+    return bool(os.environ.get("NO_COLOR"))
+
+
+def qr_lines(text: str, color: bool = False, border: int = 2) -> list[str]:
+    """A QR code for ``text`` as lines of block characters, two rows of the code per line.
+
+    With ``color`` it is black on white whatever the terminal's theme, which is
+    what a phone camera reads best.
+    """
+    matrix = segno.make(text, error="m", micro=False).matrix
+    size = len(matrix)
+
+    def dark(row: int, column: int) -> bool:
+        return 0 <= row < size and 0 <= column < size and bool(matrix[row][column])
+
+    lines = []
+    for row in range(-border, size + border, 2):
+        cells = []
+        for column in range(-border, size + border):
+            top, bottom = dark(row, column), dark(row + 1, column)
+            cells.append("█" if top and bottom else "▀" if top else "▄" if bottom else " ")
+        line = "".join(cells)
+        lines.append(f"\x1b[30;47m{line}\x1b[0m" if color else line)
+    return lines
+
+
+def normalize_models_url(text: str) -> str:
+    """``host:1234`` or ``http://host:1234`` as ``http://host:1234/v1``."""
+    text = text.strip().rstrip("/")
+    if "://" not in text:
+        text = "http://" + text
+    if not urlsplit(text).path:
+        text += "/v1"
+    return text
+
+
+def clean_public_url(text: str) -> str | None:
+    """An https address the phone can open, without a trailing slash, ``/v1`` or ``/pair``; None if it is not one."""
+    text = text.strip()
+    if "://" not in text:
+        text = "https://" + text
+    parts = urlsplit(text)
+    if parts.scheme != "https" or not parts.hostname:
+        return None
+    base = base_address(urlunsplit((parts.scheme, parts.netloc.lower(), parts.path, "", "")))
+    return base[: -len("/pair")] if base.endswith("/pair") else base
+
+
+def devices_in(folder: Path) -> dict:
+    """The paired devices by token hash, or nothing if the file is not there or not readable."""
+    try:
+        found = json.loads((folder / "devices.json").read_text())
+    except (OSError, ValueError):
+        return {}
+    return found if isinstance(found, dict) else {}
+
+
+class Wizard:
+    def __init__(self, path: Path, tools: Tools) -> None:
+        self.path = path
+        self.t = tools
+        self.view: View = load_view(path)
+        self.unchecked_public = False  # an address was set but June was not running to answer
+
+    # --- talking ---------------------------------------------------------------------------
+
+    def say(self, text: str = "") -> None:
+        self.t.say(text)
+
+    def title(self, number: int, text: str) -> None:
+        self.say()
+        self.say(f"{number} of {STEPS}: {text}")
+
+    def text(self, prompt: str, default: str = "") -> str:
+        shown = f"{prompt} [{default}]: " if default else f"{prompt}: "
+        return self.t.ask(shown).strip() or default
+
+    def yes(self, prompt: str, default: bool = True) -> bool:
+        hint = "[Y/n]" if default else "[y/N]"
+        while True:
+            answer = self.t.ask(f"{prompt} {hint}: ").strip().lower()
+            if not answer:
+                return default
+            if answer in ("y", "yes"):
+                return True
+            if answer in ("n", "no"):
+                return False
+            self.say("Please answer y or n.")
+
+    def choose(self, prompt: str, options: list[str], default: int = 1) -> int:
+        for number, option in enumerate(options, 1):
+            self.say(f"  {number}. {option}")
+        while True:
+            answer = self.t.ask(f"{prompt} [{default}]: ").strip()
+            if not answer:
+                return default
+            if answer.isdigit() and 1 <= int(answer) <= len(options):
+                return int(answer)
+            self.say(f"Enter a number from 1 to {len(options)}.")
+
+    def save(self, changes: dict) -> None:
+        try:
+            raw = tomlwrite.update_file(self.path, changes)
+        except ValueError as problem:
+            raise SetupError(str(problem)) from None
+        except OSError as problem:
+            hint = " In Docker, mount the config folder without :ro." if self.t.container else ""
+            raise SetupError(f"Could not write {self.path}: {problem.strerror or problem}.{hint}") from None
+        self.view = View(self.path, raw)
+
+    # --- the steps --------------------------------------------------------------------------
+
+    def run(self) -> None:
+        self.say("June setup")
+        self.say("Press Enter to keep the value in [brackets]. You can run this again any time.")
+        self.say(f"Settings file: {self.path}")
+        self.step_data()
+        self.step_name()
+        self.step_brain()
+        self.step_reach()
+        self.step_service()
+        self.step_pair()
+
+    # 1. Data folder
+
+    def folder(self, typed: str) -> Path:
+        chosen = Path(typed).expanduser()
+        return chosen if chosen.is_absolute() else self.view.base / chosen
+
+    def step_data(self) -> None:
+        self.title(1, "Where June keeps data")
+        self.say("Your wiki, photos and paired phones live here. Back this folder up.")
+        before = self.view.data_dir
+        current = str(self.view.raw.get("server", {}).get("data_dir") or before)
+        for _ in range(ATTEMPTS):
+            typed = self.text("Folder", current)
+            folder = self.folder(typed)
+            try:
+                folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+                scratch = folder / ".write-test"
+                scratch.write_text("")
+                scratch.unlink()
+                break
+            except OSError as problem:
+                self.say(f"Could not use {folder}: {problem.strerror or problem}.")
+        else:
+            raise SetupError("No folder June can write to.")
+        self.save({"server": {"data_dir": typed}})
+        if self.folder(typed).resolve() != before.resolve() and (before / "devices.json").is_file():
+            self.say(f"Your earlier data stays in {before}. Copy it over to keep it.")
+        self.ensure_soul()
+
+    def ensure_soul(self) -> None:
+        """June's personality file: found where the server will look, or downloaded."""
+        configured = str(self.view.raw.get("server", {}).get("soul_file", ""))
+        if find_soul(configured, start=self.view.base) is not None:
+            return
+        target = self.view.base / "SOUL.md"
+        try:
+            write_private(target, self.t.fetch_soul(), 0o644)
+        except (OSError, ValueError):
+            self.say("Could not download June's personality file (SOUL.md). June works without it.")
+            self.say("Run june doctor later to see how to add it.")
+            return
+        self.say(f"Saved June's personality file to {target}.")
+
+    # 2. Name
+
+    def step_name(self) -> None:
+        self.title(2, "Your name")
+        name = self.text("What should June call you? (Enter to skip)", self.view.name)
+        if name != self.view.name or "name" in self.view.raw.get("you", {}):
+            self.save({"you": {"name": name}})
+
+    # 3. Brain
+
+    def step_brain(self) -> None:
+        self.title(3, "June's brain")
+        self.say("June needs a language model to think with.")
+        options = [
+            "Claude (Anthropic API key). Easiest. Needs an account and a key from console.anthropic.com.",
+            "A model on this network (OpenAI-compatible, like LM Studio or Ollama).",
+        ]
+        default = 2 if self.view.provider == "local" else 1
+        if self.choose("Pick one", options, default) == 1:
+            done = self.brain_claude()
+        else:
+            done = self.brain_local()
+        if not done:
+            self.say("The brain is not set up yet. Run june setup again to finish it.")
+
+    def read_key(self) -> str:
+        try:
+            return self.view.new_key_file.read_text().strip()
+        except OSError:
+            return ""
+
+    def keep_key_file(self) -> bool:
+        """Make the saved key file private, so it can be kept. False if that cannot be done (it is not yours, say)."""
+        path = self.view.new_key_file
+        try:
+            if os.name == "posix" and path.stat().st_mode & 0o077:
+                os.chmod(path, 0o600)  # the server refuses a key file other people can read
+                self.say("Made the key file private (only you can read it).")
+        except OSError as problem:
+            self.say(f"The saved key file cannot be made private: {problem.strerror or 'not allowed'}.")
+            self.say("Paste a new key to replace it.")
+            return False
+        return True
+
+    def brain_claude(self) -> bool:
+        saved = self.read_key()
+        self.say("Your key is saved only on this machine, in a file only you can read.")
+        self.say("Your messages go to Anthropic when Claude answers. What you keep home in Settings never does.")
+        for _ in range(ATTEMPTS):
+            if saved:
+                self.say(f"A key is saved (…{saved[-4:]}). Press Enter to keep it.")
+            typed = self.t.ask_secret("Paste your API key (hidden): ").strip()
+            key = typed or saved
+            if not key:
+                self.say("No key entered.")
+                continue
+            if not typed and not self.keep_key_file():
+                saved = ""  # it cannot be kept; ask for a new key, which is written to a new file
+                continue
+            verdict = claude_key_works(key)
+            if verdict.ok:
+                self.say(f"Key works (…{key[-4:]})")
+                self.save_claude(key if typed else None)
+                return True
+            self.say(f"Could not use the key: {verdict.kind}.")
+            # A problem on the way (no network, Anthropic down) is not the key's fault: let it be saved.
+            if typed and verdict.kind in ("no network", "server error", "rate limited"):
+                if self.yes("Save it anyway?", False):
+                    self.save_claude(typed)
+                    return True
+            if not self.yes("Try again?", True):
+                break
+        return False
+
+    def save_claude(self, key: str | None) -> None:
+        claude = self.view.claude
+        path = self.view.new_key_file
+        if key is not None:
+            write_private(path, key + "\n")
+        # The file wins over the environment variable, so a key saved here is the one June uses.
+        changes = {
+            "api_key_file": str(self.view.raw.get("claude", {}).get("api_key_file") or "").strip() or CLAUDE_KEY_FILE,
+            **{name: claude[name] for name in CLAUDE_MODELS},
+        }
+        self.save({"brain": {"provider": "claude"}, "claude": changes})
+
+    def pick_model(self, label: str, models: list[str], default: str) -> str:
+        if not models:
+            return self.text(f"{label} (its id)", default)
+        wanted = models.index(default) + 1 if default in models else 1
+        while True:
+            answer = self.text(f"{label}, number or id", str(wanted))
+            if answer.isdigit() and 1 <= int(answer) <= len(models):
+                return models[int(answer) - 1]
+            if answer in models:
+                return answer
+            self.say(f"Pick a number from 1 to {len(models)}, or an id from the list.")
+
+    def brain_local(self) -> bool:
+        gpu = self.view.gpu
+        current = str(gpu.get("base_url") or LOCAL_MODELS_URL)
+        self.say("LM Studio serves on port 1234. Ollama is http://localhost:11434/v1.")
+        for _ in range(ATTEMPTS):
+            url = normalize_models_url(self.text("Model server address", current))
+            models = models_at(url, timeout=5.0)
+            if models is not None:
+                break
+            self.say(f"Could not reach the model server at {url}.")
+            current = url
+            if not self.yes("Try again?", True):
+                return False
+        else:
+            return False
+        self.say(f"Found {len(models)} model{'' if len(models) == 1 else 's'}:")
+        for number, model in enumerate(models[:30], 1):
+            self.say(f"  {number}. {model}")
+        if len(models) > 30:
+            self.say(f"  …and {len(models) - 30} more. You can type an id.")
+        main = self.pick_model("Main model", models, str(gpu.get("main_model", "")))
+        fast = self.pick_model("Fast model", models, str(gpu.get("fast_model") or main))
+        self.save({"brain": {"provider": "local"}, "machines": {"gpu": {"base_url": url, "main_model": main, "fast_model": fast}}})
+        return True
+
+    # 4. How the phone reaches June
+
+    def step_reach(self) -> None:
+        self.title(4, "How the phone reaches June")
+        self.say("The phone talks to June over the network. How should it get here?")
+        options = [
+            "Home network only. Works on your Wi-Fi at home. Nothing to install.",
+            "Tailscale. Works anywhere. Private and encrypted. Free for personal use.",
+            "Cloudflare tunnel. Works anywhere, on a web address you own. Needs a domain.",
+        ]
+        public = self.view.public_url
+        default = 1 if not public else 2 if self.is_tailscale(public) else 3
+        picked = self.choose("Pick one", options, default)
+        if picked == 2:
+            self.reach_tailscale()
+        elif picked == 3:
+            self.reach_cloudflare()
+        else:
+            self.reach_home()
+        self.check_public(first=True)
+
+    @staticmethod
+    def is_tailscale(address: str) -> bool:
+        return (urlsplit(address).hostname or "").endswith(".ts.net")
+
+    def reach_home(self) -> None:
+        self.say("The phone and this machine need to be on the same Wi-Fi.")
+        host = self.view.host
+        self.save({"server": {"host": host if host not in LOOPBACK | WILDCARD else "0.0.0.0", "public_url": DELETE}})
+
+    def tailscale_program(self) -> str | None:
+        found = self.t.which("tailscale")
+        if found:
+            return found
+        return str(TAILSCALE_APP) if TAILSCALE_APP.is_file() else None
+
+    def tailscale_address(self, program: str | None) -> tuple[str | None, str]:
+        """This machine's https address on the tailnet, or why there is none."""
+        if not program:
+            return None, "Tailscale is not installed on this machine."
+        result = self.t.run([program, "status", "--json"])
+        try:
+            status = json.loads(result.stdout)
+        except ValueError:
+            return None, "Tailscale is not running or not signed in."
+        if status.get("BackendState") != "Running":
+            return None, "Tailscale is not signed in."
+        name = str(status.get("Self", {}).get("DNSName", "")).rstrip(".")
+        if not name:
+            return None, "Tailscale has no name for this machine. Turn on MagicDNS in its admin page."
+        return f"https://{name}", ""
+
+    def reach_tailscale(self) -> None:
+        self.say("Tailscale joins your devices in a private network. Put it on this machine and on")
+        self.say("your iPhone (tailscale.com/download) and sign in to both.")
+        program = self.tailscale_program()
+        address, problem = self.tailscale_address(program)
+        existing = self.view.public_url if self.is_tailscale(self.view.public_url) else ""
+        if address is None:
+            self.say(problem)
+            typed = self.text("Your June address (https://...), or Enter to use the home network for now", existing)
+            address = clean_public_url(typed) if typed else None
+            if typed and address is None:
+                self.say("That address needs to start with https://. Using the home network for now.")
+            if address is None:
+                return self.reach_home()
+        else:
+            port = self.view.port
+            self.say(f"This machine is {address} on your tailnet.")
+            if self.yes(f"Let your devices open June there? (runs: tailscale serve --bg {port})", True):
+                ran = self.t.run([program, "serve", "--bg", str(port)])
+                if ran.returncode != 0:
+                    self.say("Could not turn that on. Tailscale may need HTTPS turned on for your tailnet.")
+                    self.say(f"Run this yourself, then run june setup again: tailscale serve --bg {port}")
+        self.save({"server": {"host": "127.0.0.1", "public_url": address}})
+
+    def reach_cloudflare(self) -> None:
+        port = self.view.port
+        self.say("A Cloudflare tunnel gives June a web address on a domain you own, with no open ports.")
+        self.say(f"Install cloudflared, then make a tunnel that points a name at http://localhost:{port}.")
+        self.say("Cloudflare's guide: search for Cloudflare Tunnel at developers.cloudflare.com")
+        if not self.t.which("cloudflared"):
+            self.say("cloudflared is not installed here. On a Mac: brew install cloudflared")
+        existing = "" if self.is_tailscale(self.view.public_url) else self.view.public_url
+        for _ in range(ATTEMPTS):
+            typed = self.text("Your tunnel address (https://...)", existing)
+            address = clean_public_url(typed) if typed else None
+            if address:
+                break
+            self.say("Enter an address that starts with https://.")
+        else:
+            self.say("Using the home network for now. Run june setup again when the tunnel is ready.")
+            return self.reach_home()
+        self.say("The API docs page is turned off, since this address is public.")
+        self.save({"server": {"host": "127.0.0.1", "public_url": address, "docs": False}})
+
+    def check_public(self, first: bool) -> None:
+        address = self.view.public_url
+        if not address:
+            return
+        if healthy(address, timeout=5.0):
+            self.say(f"{address} answers.")
+            self.unchecked_public = False
+        elif first:
+            self.say(f"{address} does not answer yet. That is normal until June is running.")
+            self.say("I will check again after it starts.")
+            self.unchecked_public = True
+        else:
+            self.say(f"{address} still does not answer. Run june doctor for help.")
+
+    # 5. Background
+
+    def wait_until_up(self) -> bool:
+        for _ in range(40):
+            if healthy(self.view.local_address, timeout=1.0):
+                return True
+            self.t.sleep(0.5)
+        return False
+
+    def step_service(self) -> None:
+        self.title(5, "Run in the background")
+        service = self.t.service
+        if service is None:
+            if self.t.container:
+                self.say("In Docker, compose keeps June running: docker compose up -d")
+            else:
+                self.say("This system cannot run June in the background by itself. Start it with: june serve")
+            return
+        self.say("June can start when you log in and start again if it stops.")
+        if not self.yes("Run June in the background?", True):
+            self.say("Start it any time with: june serve")
+            return
+        if service.installed():
+            self.say("Restarting June with the new settings.")
+        job = job_for(self.path, self.view.base)
+        if not service.install(job):
+            self.say("Could not start the background service. Try june serve, then run june doctor.")
+            return
+        if self.wait_until_up():
+            self.say("June is running.")
+        else:
+            self.say("June did not answer yet. See what it says: june logs")
+        self.say("Stop it with: june stop")
+        self.say("Start it again with: june start. It also starts at login.")
+        if note := service.note():
+            self.say(note)
+        if self.unchecked_public:
+            self.check_public(first=False)
+
+    # 6. Pair
+
+    def read_code(self) -> str | None:
+        try:
+            return self.view.pairing_code_file.read_text().strip() or None
+        except OSError:
+            return None
+
+    def step_pair(self) -> None:
+        self.title(6, "Pair your phone")
+        self.say("The June app needs to be on the phone first. See docs/setup.md if it is not.")
+        if not self.pair():
+            self.say("You can pair later with: " + ("docker compose run --rm june june pair" if self.t.container else "june pair"))
+            return
+        self.say()
+        self.say("All set. Run june doctor any time to check that everything works.")
+
+    def pair(self) -> bool:
+        """Show the pairing link and QR code, and wait until a phone pairs."""
+        view = self.view
+        code = self.read_code()
+        if code is None:
+            self.say("June is not running, so there is no pairing code yet.")
+            if self.t.container:
+                self.say("Start it with docker compose up -d, then run: docker compose run --rm june june pair")
+            else:
+                self.say("Start it with june start (or june serve), then run june pair.")
+            return False
+        host = view.host
+        if not view.public_url:
+            if host in LOOPBACK:
+                self.say("June only listens on this machine. Run june setup and pick another way to reach it.")
+                return False
+            if host in WILDCARD:
+                host = (None if self.t.container else self.t.lan_address()) or self.t.ask("This machine's name or address on your network: ").strip()
+                if not host:
+                    return False
+        known = set(devices_in(view.data_dir))
+        shown: str | None = None
+        try:
+            for _ in range(WAIT_SECONDS):
+                code = self.read_code() or code
+                if code != shown:
+                    link = pairing_link(code, view.public_url, host, view.port)
+                    if link is None:
+                        return False
+                    self.show_link(link, first=shown is None)
+                    shown = code
+                paired = {token: info for token, info in devices_in(view.data_dir).items() if token not in known}
+                if paired:
+                    name = str(next(iter(paired.values())).get("device_name") or "Your phone")
+                    self.say(f"Paired: {name}.")
+                    return True
+                self.t.sleep(1)
+        except KeyboardInterrupt:
+            self.say()
+            self.say("Stopped waiting.")
+            return False
+        self.say("No phone paired yet.")
+        return False
+
+    def show_link(self, link: str, first: bool) -> None:
+        self.say("Scan this with the iPhone camera, or open the link on the phone:" if first else "The pairing code changed. Use this one:")
+        self.say()
+        for line in qr_lines(link, self.t.color):
+            self.say("  " + line)
+        self.say()
+        self.say(f"  {link}")
+        self.say()
+        if first:
+            self.say("Waiting for the phone... (Ctrl+C to stop waiting)")
+
+
+def run(argv: list[str], tools: Tools | None = None) -> int:
+    """``june setup``."""
+    parser = argparse.ArgumentParser(prog="june setup", description="Set up June: data, brain, phone access, background service, pairing.")
+    parser.add_argument("--config", type=Path, help="settings file (default: found like the server finds it, else in ~/.june)")
+    args = parser.parse_args(argv)
+    tools = tools or real_tools()
+    path = resolve_config(args.config, create=True)
+    try:
+        Wizard(path, tools).run()
+    except (SetupError, ValueError) as problem:
+        print(f"june setup: {problem}", file=sys.stderr)
+        return 1
+    except (EOFError, KeyboardInterrupt):
+        print("\nStopped. What you finished is saved. Run june setup to go on.", file=sys.stderr)
+        return 1
+    return 0

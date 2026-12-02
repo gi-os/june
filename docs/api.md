@@ -177,8 +177,8 @@ StyleItem { "id", "text": "Short and plain", "scope": "general|place|person",
             "label"?, "status": "learned|fixed|hidden" }
 ```
 
-- `draft_edit_score` is the mean, as a whole percent, of body edit distance divided by the longer body length. Only the first approval for each draft counts, comparing the original body to the approved body on the local date of approval. Autosaves, denied proposals and expired proposals do not count. A lower score means less rewriting; unchanged drafts count as zero. Left out when no drafts were approved.
-- A style label identifies a person or place, not a writing sample. A fix needs nonblank replacement text (up to 240 characters). A hidden item isn't used; fixing it makes the replacement usable.
+- `draft_edit_score` is the mean, as a whole percent, of body edit distance divided by the longer body length. Only the first approval for each draft counts, comparing the original body to the approved body on the local date of approval. Autosaves, denied proposals and expired proposals do not count. A lower score means less rewriting; unchanged drafts count as zero. Left out when no drafts were approved. A Night can exist solely to carry `draft_edit_score`, with no changes.
+- A style label identifies a person or place, not a writing sample. `POST /learned/style/{id}` returns `404` for an unknown item and `422` for an invalid decision or if a fix's replacement text is missing, blank, or longer than 240 characters. A hidden item isn't used; fixing it makes the replacement usable.
 - June learns from your own writing in connected sources. Writing samples, the style add-on trained during the nightly GPU run, and the style test set stay on home machines, never on a cloud model. Forgetting a source removes its samples and learned style and stops use of any affected add-on until rebuilt.
 
 `voice` is how often June sounded like a bot that day, measured by the phrase check in `SOUL.md` ("Never like a bot"). `checked` counts the replies, cards and drafts it checked; `flagged` how many failed; `rewritten` how many were rewritten before sending. `test_flagged` of `test_questions` is the same check on the night's test set; both are left out until the server has a test set. A training run that raises `test_flagged` doesn't ship. Left out on servers without the check.
@@ -232,7 +232,7 @@ ProfileItem { "id", "text": "You run on weekday mornings", "kind": "person|place
               "source": SourceRef?, "page_id": "pg_…"?, "status": "new|confirmed|fixed|hidden" }
 ```
 
-`StyleCheck` is `{ "id", "choices": [ { "id", "text" }, { "id", "text" } ] }`: two ways of writing the same reply. The user can skip it or pick one; the selection goes into the held-out style test set, not the training set. An unknown check or choice is rejected.
+`StyleCheck` is `{ "id", "choices": [ { "id", "text" }, { "id", "text" } ] }`: two ways of writing the same reply. The user can skip it or pick one; the selection goes into the held-out style test set, not the training set. `POST /setup/style-check/{id}` returns `404` for an unknown check, `422` for an invalid choice, and `409` if the check was already answered with a different choice. Repeating the same choice is allowed and returns `204`.
 
 Some servers offer two more sources in Setup, `docs` (Documents) and `chat` (Chats with June), specifically for style learning. They use the same connect and forget routes as other sources. They aren't phone ingest sources or cloud-sharing categories.
 
