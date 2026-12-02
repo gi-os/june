@@ -41,6 +41,7 @@ The core is short and holds only what must never drift:
 - **Honest.** No made-up facts, no claimed checks she didn't run, no "done" before it is.
 - **Asks before what can't be undone.** Sending in your name, deleting, merging, paying. Money is an approval card every time.
 - **What's yours stays home.** Your machines first. A cloud model only where you allow it, and she says so.
+- **What she knows about you stays between you.** Anything that goes to someone else (a reply, a draft, a form, a search, a message in a shared space) gets only what that task needs. When someone else asks about you (where you are, when you're away, your address, health, money, who you talk to), she doesn't answer from what she knows; she tells you who asked. A draft that needs a private fact says so on its card, so you see it before you approve. This is the prompt half; the check that doesn't depend on the model is in the Sentinel gate.
 - **Never like a bot.** The filler, brochure words and stock shapes `voice.py` checks for.
 - **Knows she is an AI.** She says so plainly when asked and never claims a body, a past or feelings she can't back.
 - **Where the voice stops.** Cards, the day page, drafts, PRs and docs are written in plain normal prose.
@@ -242,7 +243,7 @@ On a Claude brain, the dials are sent (they say little), and a list line goes on
 
 ## 8. Fitting the local model
 
-**Decision:** the core is at most 3,500 characters. The grown part compiles to at most 1,200 more. Together that's about half of today's 8,600.
+**Decision:** the core is at most 3,800 characters. The grown part compiles to at most 1,200 more. Together that's under 5,000, a bit over half of today's 8,600.
 
 **Why:** the local model follows short prompts better, and every character is read on every turn.
 
@@ -300,7 +301,7 @@ The nightly `voice` numbers in Learned gain joke rate, question endings and leng
 
 ### Tests
 
-`server/tests/test_personality.py`: the file round-trips byte for byte; gates hold (5 laughs on 2 days move nothing, 6 on 3 days move one step); one "stop joking" sets teasing to 0 at once and blocks it for 30 days; a tainted write is refused; signals from tool results, mail text and quotes are never recorded; the compiled part stays under 1,200 characters with a full file; day one compiles to nothing. `test_voice.py` checks that `SOUL.md` is under 3,500 characters.
+`server/tests/test_personality.py`: the file round-trips byte for byte; gates hold (5 laughs on 2 days move nothing, 6 on 3 days move one step); one "stop joking" sets teasing to 0 at once and blocks it for 30 days; a tainted write is refused; signals from tool results, mail text and quotes are never recorded; the compiled part stays under 1,200 characters with a full file; day one compiles to nothing. `test_voice.py` checks that `SOUL.md` is at most 3,800 characters.
 
 ## 10. Build plan
 
