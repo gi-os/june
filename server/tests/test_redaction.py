@@ -52,6 +52,10 @@ SECRETS = [OTP, "204 518", "204518", RECOVERY, TEMP, "abc123def456ghi789jkl012",
         (f"Use code {OTP}. Your room is 1204.", f"Use code {CODE}. Your room is 1204."),
         (f"The door code is {OTP}. Meet me in room 1204.", f"The door code is {CODE}. Meet me in room 1204."),
         (f"Your code is {RECOVERY}! Room 1204 is on the fourth floor.", f"Your code is {CODE}! Room 1204 is on the fourth floor."),
+        # a domain, or a number, before the digits
+        (f"Your verification code for accounts.example.test is {OTP}.", f"Your verification code for accounts.example.test is {CODE}."),
+        (f"Your verification code for app2.example.test is {OTP}.", f"Your verification code for app2.example.test is {CODE}."),
+        (f"Your code (valid for 10 minutes) is {OTP}", f"Your code (valid for 10 minutes) is {CODE}"),
     ],
 )
 def test_codes_links_and_passwords_are_masked(text, expected):
@@ -65,6 +69,9 @@ def test_codes_links_and_passwords_are_masked(text, expected):
         "Dinner on 2026-12-05 at 19:30 with Robin",
         "Order 1234567 ships from https://shop.example.test/orders/1234",
         "Your code is Monday.",
+        "Shipping to:\nPostal code\n94107\nCity\nSan Francisco",
+        "Postal code: 94107 and ZIP code\n94107",
+        "Area code 415, promo code 2026",
         "Meet at the corner of 5th and Main",
         "",
     ],

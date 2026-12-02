@@ -24,11 +24,14 @@ PASSWORD = "[password removed]"
 _DIGITS = r"\d(?:[ -]?\d){3,9}(?!\d)"  # 4 to 10 digits, in groups ("482 913", "482-913")
 _NOT_A_DATE = r"(?!\d{4}-\d{2}-\d{2}\b)"
 
+# "Postal code", "ZIP code" and the like name a number that is no credential.
+_NOT_A_LABEL = "".join(f"(?<!{label} )" for label in ("postal", "zip", "post", "area", "country", "dialing", "promo", "discount", "coupon", "tracking", "source", "product", "item", "colour", "color"))
 # "verification code: 482913", "your code is G-482913", "PIN 4829", and a code on the next line. Between the word
-# and the digits there are at most 40 characters of one phrase: no sentence end and nothing from a marker.
-_GAP = r"[^\d.!?\[\]]{0,40}?"
+# and the digits there are at most 40 characters of one phrase: no sentence end (a full stop inside "example.test"
+# is not one), nothing from a marker, and only short numbers ("valid for 10 minutes").
+_GAP = r"(?:[^\d.!?\[\]]|\.(?!\s|$)|\d{1,3}(?!\d)){0,40}?"
 _CODE_AFTER = re.compile(
-    r"(?i)(\b(?:code|passcode|pin|otp|verification|one[- ]time)\b" + _GAP + r")(?:[A-Z]-)?" + _NOT_A_DATE + r"(" + _DIGITS + r")"
+    r"(?i)(\b(?:" + _NOT_A_LABEL + r"code|passcode|pin|otp|verification|one[- ]time)\b" + _GAP + r")(?:[A-Z]-)?" + _NOT_A_DATE + r"(" + _DIGITS + r")"
 )
 # "482913 is your verification code", "G-482913 is your Google code"
 _CODE_BEFORE = re.compile(
@@ -36,7 +39,7 @@ _CODE_BEFORE = re.compile(
 )
 # Codes with letters: "code is A7K2-9QXM"
 _CODE_WORDS = re.compile(
-    r"(?i)\b(code|passcode|otp|pin|recovery key|backup code)((?:\s*(?:is|are|:|=)\s*){1,3})([A-Z0-9]{3,10}(?:-[A-Z0-9]{3,10})*)\b"
+    r"(?i)\b(" + _NOT_A_LABEL + r"code|passcode|otp|pin|recovery key|backup code)((?:\s*(?:is|are|:|=)\s*){1,3})([A-Z0-9]{3,10}(?:-[A-Z0-9]{3,10})*)\b"
 )
 _PASSWORD = re.compile(r"(?i)\b((?:temporary |temp |new |initial |one[- ]time )?password\s*(?:is|:|=)\s*)(?!\[)(\S+)")
 _TOTP = re.compile(r"(?i)otpauth://\S+")

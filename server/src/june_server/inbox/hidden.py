@@ -45,13 +45,14 @@ def shown(page, hidden: set[str]):
     return visible
 
 
-_WORD = re.compile(r"\w+")
+_WORD = re.compile(r"[^\W_]+")  # letters and digits: the index splits at an underscore too
 MANY = 100  # pages looked at per word: the index's own top pages, before a page is judged by what is visible
 
 
 def _tokens(text: str) -> list[str]:
-    """Words the way the search index reads them: lower case, accents taken off."""
-    plain = "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c))
+    """Words the way the search index reads them: lower case, accents taken off, split at anything that is not a
+    letter or a digit. (Accents only: the index doesn't fold ligatures or full-width letters, so neither does this.)"""
+    plain = "".join(c for c in unicodedata.normalize("NFD", text) if not unicodedata.combining(c))
     return _WORD.findall(plain.lower())
 
 

@@ -15,6 +15,7 @@ from june_server import clock
 from june_server.inbox import _Stale, chatdb
 from june_server.inbox.accounts import Account
 from june_server.inbox.store import Entry, InboxStore
+from june_server.memory.pagefile import Source
 from test_mail import add_account
 from test_mcp import pair, said
 from test_messages import ROBIN, SAM, ChatDb, chat, fill as fill_texts, know_robin  # noqa: F401 (the fixture)
@@ -248,8 +249,6 @@ def test_a_message_deleted_on_the_oldest_day_of_the_recent_window_is_noticed(rig
 
 def hide(rig, title, kind, text, source_kind="message"):
     """A page with one fact from a source (Messages by default) that must not reach Claude."""
-    from june_server.memory.pagefile import Source
-
     store = rig.state.mine.store
     page = store.find(title) or store.create(kind, title, summary="")
     store.add_fact(page.id, text, source=Source(kind=source_kind, id=f"src_{title}".replace(" ", "_"), title="x"))
@@ -272,6 +271,17 @@ def test_a_search_without_accents_still_finds_the_page_with_them(rig):
     rig.state.mine.index.rebuild(rig.state.mine.store.pages(), rig.state.mine.store.head())
     token = pair(rig.client)
     assert "### José Alvarez" in said(rig.client, token, "search_memory", query="Jose river")
+
+
+def test_a_search_matches_the_way_the_index_does_for_underscores_and_look_alike_letters(rig):
+    hide(rig, "Deployment", "project", "Run deploy_backend.sh", source_kind="note")  # the index splits at the underscore
+    hide(rig, "Cabin", "place", "Cabin has finance plans")  # Messages: hidden
+    token = pair(rig.client)
+    rig.state.mine.store.add_fact(rig.state.mine.store.find("Cabin").id, "Plans for the \ufb01nal week", source=Source(kind="note", id="src_cabin_note", title="x"))
+    rig.state.mine.index.rebuild(rig.state.mine.store.pages(), rig.state.mine.store.head())
+    assert "### Deployment" in said(rig.client, token, "search_memory", query="backend")
+    # "fin" is only in a hidden fact ("finance"): a ligature in a visible one ("\ufb01nal") is not the same letters to the index
+    assert said(rig.client, token, "search_memory", query="fin") == "Nothing about that."
 
 
 def test_claude_is_not_told_what_messages_said_by_ask_june_a_search_or_a_removed_fact(rig, chat):
