@@ -101,7 +101,8 @@ final class CallAudio: @unchecked Sendable {
     // MARK: Speaking
 
     /// Queues one sentence. It is rendered by the synthesizer into the engine, behind what is already queued.
-    func speak(_ sentence: String) {
+    /// `onStart` gets the time (`systemUptime`) its first audio is handed to the speaker.
+    func speak(_ sentence: String, onStart: (@Sendable (TimeInterval) -> Void)? = nil) {
         let text = sentence.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         let gen = lock.withLock { () -> Int in synthesizing += 1; return generation }
@@ -110,6 +111,7 @@ final class CallAudio: @unchecked Sendable {
         // The synthesizer reports an empty buffer when the sentence is done.
         var converter: AVAudioConverter?
         var sourceFormat: AVAudioFormat?
+        var onStart = onStart
         synthesizer.write(utterance) { [weak self] buffer in
             guard let self, let pcm = buffer as? AVAudioPCMBuffer else { return }
             if pcm.frameLength == 0 {
@@ -121,7 +123,8 @@ final class CallAudio: @unchecked Sendable {
                 converter = AVAudioConverter(from: pcm.format, to: self.playFormat)
             }
             guard let converter, let out = Self.convert(pcm, with: converter, to: self.playFormat) else { return }
-            self.schedule(out, generation: gen)
+            self.schedule(out, generation: gen, onStart: onStart)
+            onStart = nil
         }
     }
 
@@ -135,7 +138,7 @@ final class CallAudio: @unchecked Sendable {
         }
     }
 
-    private func schedule(_ buffer: AVAudioPCMBuffer, generation gen: Int) {
+    private func schedule(_ buffer: AVAudioPCMBuffer, generation gen: Int, onStart: (@Sendable (TimeInterval) -> Void)? = nil) {
         let ok = lock.withLock { () -> Bool in
             guard generation == gen else { return false }
             scheduled += 1
@@ -149,6 +152,7 @@ final class CallAudio: @unchecked Sendable {
                 self.lock.withLock { if self.generation == gen { self.scheduled = max(0, self.scheduled - 1) } }
             }
             if !player.isPlaying { player.play() }
+            onStart?(ProcessInfo.processInfo.systemUptime)
         }
     }
 

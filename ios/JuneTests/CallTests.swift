@@ -189,3 +189,21 @@ struct TurnTakerLateFinishTests {
         #expect(isNew && third == "today?")
     }
 }
+
+/// What the debug readout shows for one turn.
+struct TurnTimingTests {
+
+    @Test func stepsRunFromWhatYouSaidToJunesVoice() {
+        let t = TurnTiming(turn: "t1", heard: 10, sent: 10.6, firstWords: 10.85, firstSpoken: 11.2, firstAudio: 11.3)
+        #expect(t.steps.map(\.name) == ["Wait", "Server", "Text", "Voice"])
+        #expect(t.lines == ["Wait 0.60 s", "Server 0.25 s", "Text 0.35 s", "Voice 0.10 s", "Total 1.30 s"])
+    }
+
+    @Test func aStepWithoutBothEndsIsLeftOut() {
+        let sentOnly = TurnTiming(turn: "t1", heard: 10, sent: 10.6)
+        #expect(sentOnly.lines == ["Wait 0.60 s"])
+        #expect(sentOnly.total == nil)
+        let noSend = TurnTiming(turn: "t2", heard: 10, firstWords: 11, firstSpoken: 11.5)
+        #expect(noSend.lines == ["Text 0.50 s"])
+    }
+}

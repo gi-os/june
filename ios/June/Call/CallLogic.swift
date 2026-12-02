@@ -13,7 +13,8 @@ struct TurnTaker: Equatable {
 
     private(set) var gathered = ""
     private(set) var volatile = ""
-    private var lastHeard: TimeInterval = 0
+    /// When new words were last heard: the end of what you said, as far as the recognizer knows.
+    private(set) var lastHeard: TimeInterval = 0
     /// Unfinished words already used for a turn, waiting for the recognizer's final version of them.
     private var usedEarly: [String] = []
 
@@ -137,5 +138,51 @@ struct SentenceSplitter: Equatable {
     private func emit(_ range: Range<String.Index>, into out: inout [String]) {
         let s = buffer[range].trimmingCharacters(in: .whitespacesAndNewlines)
         if s.contains(where: { $0.isLetter || $0.isNumber }) { out.append(s) }
+    }
+}
+
+/// When each step of one call turn happened on this phone, in `systemUptime` seconds, for the debug readout.
+/// The server logs its own steps for the same turn ("call t3: ..."), so the two can be put side by side.
+struct TurnTiming: Equatable, Sendable {
+    let turn: String
+    /// The recognizer's last new words for this turn.
+    var heard: TimeInterval?
+    /// `say` handed to the socket.
+    var sent: TimeInterval?
+    /// June's first `words` for this turn.
+    var firstWords: TimeInterval?
+    /// The first piece of the answer handed to the synthesizer.
+    var firstSpoken: TimeInterval?
+    /// The first audio of the answer handed to the speaker.
+    var firstAudio: TimeInterval?
+
+    /// Each step that has both ends, in order, in seconds: the turn ending, the server, the phone waiting for a
+    /// sentence, and the voice.
+    var steps: [(name: String, seconds: TimeInterval)] {
+        let marks: [(String, TimeInterval?)] = [("Wait", sent), ("Server", firstWords), ("Text", firstSpoken), ("Voice", firstAudio)]
+        var out: [(name: String, seconds: TimeInterval)] = []
+        var last = heard
+        for (name, mark) in marks {
+            if let last, let mark { out.append((name, mark - last)) }
+            last = mark
+        }
+        return out
+    }
+
+    /// From the last words heard to June's first audio.
+    var total: TimeInterval? {
+        guard let heard, let firstAudio else { return nil }
+        return firstAudio - heard
+    }
+
+    /// One line per step, then the total: "Wait 0.61 s".
+    var lines: [String] {
+        var out = steps.map { "\($0.name) \(Self.seconds($0.seconds))" }
+        if let total { out.append("Total \(Self.seconds(total))") }
+        return out
+    }
+
+    private static func seconds(_ value: TimeInterval) -> String {
+        String(format: "%.2f s", max(0, value))
     }
 }
