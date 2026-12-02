@@ -334,6 +334,7 @@ final class AppStore {
     /// server's answers can't land after a switch.
     func reload() {
         loadTask?.cancel()
+        checkInLoadTask?.cancel()
         loadTask = Task { await loadAll() }
     }
 
@@ -365,7 +366,7 @@ final class AppStore {
         let loadedSetup = try? await api.setup()   // older servers have no /setup; that is fine
         guard current() else { return }
         setup = loadedSetup
-        do { let v = try await api.chatMessages(before: nil, limit: 50); guard current() else { return }; messages = v } catch { if current() { fail(error) } }
+        do { let v = try await chatHistory(from: api); guard current() else { return }; messages = v } catch { if current() { fail(error) } }
         do { let v = try await api.map().boards; guard current() else { return }; boards = v } catch { if current() { fail(error) } }
         do { let v = try await api.nights(limit: 7); guard current() else { return }; nights = v } catch { if current() { fail(error) } }
         do { let v = try await api.agents(); guard current() else { return }; agents = v } catch { if current() { fail(error) } }
@@ -422,6 +423,10 @@ final class AppStore {
             if let screen = JuneTab(rawValue: action.target) { tab = screen } else { openPage(action.target) }
         case .link:
             openLink(action.target)
+            let checkInReplyPrefix = "act_checkin_reply_"
+            if action.target == "june://chat", action.id.hasPrefix(checkInReplyPrefix) {
+                loadCheckIn(String(action.id.dropFirst(checkInReplyPrefix.count)))
+            }
         case .draft:
             // The sheet loads the draft from the server (target is the draft id); the card's body is the fallback.
             clearDetailRoutes()
@@ -527,6 +532,30 @@ final class AppStore {
     }
 
     // MARK: Chat
+
+    private var checkInLoadTask: Task<Void, Never>?
+
+    private func chatHistory(from api: any JuneAPI) async throws -> [Message] {
+        try await api.chatMessages(before: nil, limit: 50)
+    }
+
+    private func loadCheckIn(_ id: String) {
+        checkInLoadTask?.cancel()
+        guard let api else { return }
+        let version = apiVersion
+        checkInLoadTask = Task {
+            await loadTask?.value
+            func current() -> Bool { !Task.isCancelled && version == apiVersion }
+            guard current(), !messages.contains(where: { $0.id == id }) else { return }
+            do {
+                let history = try await chatHistory(from: api)
+                guard current(), !messages.contains(where: { $0.id == id }),
+                      let checkIn = history.first(where: { $0.id == id && $0.role == .june }) else { return }
+                let index = messages.firstIndex { $0.createdAt > checkIn.createdAt } ?? messages.endIndex
+                messages.insert(checkIn, at: index)
+            } catch { if current() { fail(error) } }
+        }
+    }
 
     /// Starts sending if it can. Returns false, and the caller keeps the user's text and photos, when a
     /// reply is still coming or there's no connection. Text may be empty when there are photos.

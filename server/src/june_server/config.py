@@ -88,6 +88,29 @@ class ActionSettings:
 
 
 @dataclass(frozen=True)
+class CheckinSettings:
+    # June looks at your day by herself and speaks up, in the app only, when something is worth it.
+    enabled: bool = True
+    every_minutes: int = 30  # how often she looks
+    start: str = "08:00"  # she only speaks between these two times, in the server's timezone
+    end: str = "22:00"
+    most_per_day: int = 4
+    min_gap_minutes: int = 120  # at least this long between two check-ins
+
+
+def _time_of_day(value) -> str:
+    """"HH:MM", checked, so a typo stops the server at startup instead of silencing check-ins."""
+    text = str(value).strip()
+    try:
+        hour, minute = text.split(":")
+        if not (hour.isdigit() and minute.isdigit() and 0 <= int(hour) <= 23 and 0 <= int(minute) <= 59):
+            raise ValueError
+    except ValueError:
+        raise ValueError(f'[checkins] times look like "08:00", not {text!r}') from None
+    return f"{int(hour):02d}:{int(minute):02d}"
+
+
+@dataclass(frozen=True)
 class Settings:
     server: ServerSettings = field(default_factory=ServerSettings)
     you: YouSettings = field(default_factory=YouSettings)
@@ -96,6 +119,7 @@ class Settings:
     claude: ClaudeSettings = field(default_factory=ClaudeSettings)
     privacy: PrivacySettings = field(default_factory=PrivacySettings)
     actions: ActionSettings = field(default_factory=ActionSettings)
+    checkins: CheckinSettings = field(default_factory=CheckinSettings)
 
     # Not from the file: set by the command line, the environment or tests.
     pair_code: str | None = None  # fixed pairing code; None means a random one
@@ -153,5 +177,14 @@ def load_settings(path: Path | None = None) -> Settings:
         claude=_section(ClaudeSettings, raw.get("claude", {})),
         privacy=_section(PrivacySettings, raw.get("privacy", {})),
         actions=_section(ActionSettings, raw.get("actions", {}), daily_spending_cap=str),
+        checkins=_section(
+            CheckinSettings,
+            raw.get("checkins", {}),
+            every_minutes=int,
+            most_per_day=int,
+            min_gap_minutes=int,
+            start=_time_of_day,
+            end=_time_of_day,
+        ),
         source=path,
     )
