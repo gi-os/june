@@ -1,4 +1,4 @@
-"""docs/api.md v0.7, written out a second time for the tests.
+"""docs/api.md v0.6, written out a second time for the tests.
 
 This is on purpose not built from the server's models: the tests compare what
 the server sends with what the contract says, so a mistake in the models
@@ -12,7 +12,7 @@ import json
 import re
 from pathlib import Path
 
-VERSION = "0.7"
+VERSION = "0.6"
 
 API_DOC = Path(__file__).resolve().parents[2] / "docs" / "api.md"
 
@@ -526,15 +526,18 @@ def documented_endpoints() -> set[tuple[str, str]]:
     Path parameters are reduced to ``{}`` and query strings dropped, so
     ``/days?from=…`` becomes ``/days`` and ``/days/{date}`` becomes ``/days/{}``.
     """
-    row = re.compile(r"^\|\s*(GET|POST|PATCH|PUT|DELETE)\s*\|\s*`([^`]+)`", re.MULTILINE)
+    row = re.compile(r"^\|\s*(GET|POST|PATCH|PUT|DELETE)\s*\|\s*`([^`]+)`(.*)$", re.MULTILINE)
     found = set()
-    for method, path in row.findall(API_DOC.read_text()):
-        found.add((method, normal_path(path)))
+    for method, path, rest in row.findall(API_DOC.read_text()):
+        if "WebSocket" not in rest:  # a socket is listed with the routes, but isn't one
+            found.add((method, normal_path(path)))
     return found
 
 
 def documented_sockets() -> set[str]:
-    found = re.findall(r"`GET (/[^`]*)` upgrades to a WebSocket", API_DOC.read_text())
+    text = API_DOC.read_text()
+    found = re.findall(r"`GET (/[^`]*)` upgrades to a WebSocket", text)
+    found += re.findall(r"^\|\s*GET\s*\|\s*`([^`]+)`.*WebSocket", text, re.MULTILINE)
     return {normal_path(path) for path in found}
 
 

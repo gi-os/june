@@ -1,6 +1,6 @@
 # June API contract
 
-**Version 0.7** · the only shared surface between `ios/` and `server/`. Change it only in its own pull request labeled `contract`, and bump the version. Changes are listed at the end.
+**Version 0.6** · the only shared surface between `ios/` and `server/`. Change it only in its own pull request labeled `contract`, and bump the version. Changes are listed at the end.
 
 ## Basics
 
@@ -30,7 +30,7 @@ What an action's `target` means, by `kind`:
 | `kind` | `target` | The app |
 |---|---|---|
 | `open` | A wiki page id (`pg_…`) | Opens that page |
-| `link` | A URL. `june://<screen>` for a screen in the app, else `https://…` | `june://today`, `june://days`, `june://chat`, `june://map`, `june://learned` switch screens. `june://days/2026-11-30` opens a day, `june://map/<board id>` a board, `june://meetings/<meeting id>` a meeting. Other URLs open in the browser |
+| `link` | A URL. `june://<screen>` for a screen in the app, else `https://…` | `june://today`, `june://days`, `june://chat`, `june://map`, `june://learned`, `june://browser` switch screens. `june://days/2026-11-30` opens a day, `june://map/<board id>` a board, `june://meetings/<meeting id>` a meeting. Other URLs open in the browser |
 | `draft` | A draft id | Opens the draft (`GET /drafts/{id}`) for you to edit and send (see Drafts) |
 | `run` | A task id | Opens that task in Desk |
 | `approve` | A proposal id | Shows the proposal to approve or deny (see Actions) |
@@ -236,7 +236,7 @@ ProfileItem { "id", "text": "You run on weekday mornings", "kind": "person|place
 | `calendar` | `phone` | `reminders` | `phone` |
 | `contacts` | `phone` | | |
 
-- **Meeting services (new in 0.7).** The server's config can add notes services you already use for meetings (see Meetings). Each is a `Source` with `"kind": "meetings"`, `where: "server"`, an id that starts with `svc_` and the name the config gives it. A work account also has `"space": "work"`, which the app shows as a "Work" label. These ids are not in the table above and are not `never_send` categories; spaces decide where their content may go.
+- **Meeting services (new in 0.6).** The server's config can add notes services you already use for meetings (see Meetings). Each is a `Source` with `"kind": "meetings"`, `where: "server"`, an id that starts with `svc_` and the name the config gives it. A work account also has `"space": "work"`, which the app shows as a "Work" label. These ids are not in the table above and are not `never_send` categories; spaces decide where their content may go.
 
 - `/ingest` takes the six `phone` ids. For a source that is not connected it answers `409 conflict`.
 - The server's config can turn a source off for good (work accounts, for one). `POST /sources/{id}/connect` on it answers `409 conflict`, and the source stays `off` with a `detail` that says why.
@@ -331,7 +331,7 @@ Privacy { "cloud": "never|ask|allowed", "never_send": ["messages","health","mone
 Space   { "id": "work", "label": "Work", "cloud": "never|ask|allowed", "keep_action_items": false, "sources": ["svc_…"] }
 ```
 
-- **Spaces (new in 0.7).** A space keeps one part of your life apart, with its own rules. This version has one, `work`, listed when the server's config has a work meeting service. Its `cloud` replaces the top-level `cloud` for anything from the space, and defaults to `never`. `keep_action_items` (default `false`) lets the server save your own action items from the space's meetings; otherwise nothing from them is saved (see Meetings). `sources` lists the space's source ids.
+- **Spaces (new in 0.6).** A space keeps one part of your life apart, with its own rules. This version has one, `work`, listed when the server's config has a work meeting service. Its `cloud` replaces the top-level `cloud` for anything from the space, and defaults to `never`. `keep_action_items` (default `false`) lets the server save your own action items from the space's meetings; otherwise nothing from them is saved (see Meetings). `sources` lists the space's source ids.
 - `PATCH /settings/privacy` takes `"spaces": [ { "id": "work", "cloud"?, "keep_action_items"? } ]` and changes only the fields given. An unknown space id is `422`. `label` and `sources` are read-only.
 
 - Defaults: `cloud` is `ask`; `never_send` is `messages`, `health`, `money`, `location`.
@@ -366,7 +366,7 @@ Owed    { "text": "Send the quote", "due": "2026-12-04"?, "to": "Sam"? }
 - The server deletes the audio once the notes exist, unless you ask it to keep it. Recordings never go to a cloud agent (they are always in `never_send`).
 - June joining video calls by itself is not in this version.
 
-### Meetings from a notes service (new in 0.7)
+### Meetings from a notes service (new in 0.6)
 
 June can read meetings you already record in another notes service, instead of recording them again. The server connects to the service's MCP server as you, read only. June ships one generic connector and nothing for any particular service: the service's address and your sign-in live on your own server, in its config, never in the app or this repo.
 
@@ -375,7 +375,7 @@ June can read meetings you already record in another notes service, instead of r
 - **Links, not copies.** June keeps a link to each meeting (its id in the service, title, times and people), never the transcript. `notes` are read from the service when you open the meeting (`GET /meetings/{id}`), and may be left out of `GET /meetings`. Nothing from a work meeting goes into the wiki or the day page's entries.
 - **Recorder off.** A meeting the service records has `service`, and `recording` stays `none`: the app shows no record button, and `POST /meetings/{id}/recording` is `409 conflict`.
 - **Prep.** Before a meeting with people you met in the service's earlier meetings, June writes `prep` from those meetings: what was decided, what's still open, and the earlier meetings as `docs` (`SourceRef` kind `meeting`, with `url`).
-- **What you owe.** `notes.owed` holds only your own action items, with `due` (a date) and `to` (who it's for) when the service says. Today shows each open one as a `promise` card ("You owe Sam the quote by Friday"), with the meeting in `sources` and a `link` action to `june://meetings/<id>`. A meeting with decisions today also gets a card listing them.
+- **What you owe.** `notes.owed` holds only your own action items, with `due` (a date) and `to` (who it's for) when the service says. Today shows each open one as a `promise` card ("You owe Robin the quote by Friday"), with the meeting in `sources` and a `link` action to `june://meetings/<id>`. A meeting with decisions today also gets a card listing them.
 - **Saving.** For a work meeting, owed items are saved on the server only when the work space's `keep_action_items` is `true`; otherwise they are read from the service each time and nothing is kept. Home services' owed items are saved like the rest of your data.
 - **The cloud.** Work meetings never go to a cloud model unless the work space's `cloud` allows it (`never` by default). Under `ask`, the consent question names the space.
 - Check your company's rules before connecting a work account to a home server.
@@ -416,12 +416,33 @@ Speech stays on the phone: it turns what you say into text and speaks June's ans
 - A new `say` while June is answering stops that answer first, as if `interrupt` had come.
 - Calls use the fast local model. What's said in a call is kept in the chat history, your turns and June's, so June remembers it.
 
+## Browser (new in 0.5)
+
+June has its own web browser on the home server. You can watch it and take it over at any time.
+
+| Method | Path | Returns |
+|---|---|---|
+| GET | `/browser` | `{ "state": "idle|working|needs_you|yours", "url"?, "title"?, "note"? }` |
+| GET | `/browser/live` | WebSocket (below) |
+
+- `working`: June is using it. `needs_you`: June stopped and needs you to do something (a captcha, a one-time code, a check it can't do); `note` says what, in a few words. `yours`: you have it, and June waits until you hand it back.
+- `/browser/live` upgrades to a WebSocket. Send the same `Authorization` header with the handshake. If the device is forgotten while connected, the server closes the socket with code 1008.
+  - Down: `{"type":"frame","image":"<base64 JPEG>","width":1280,"height":800}` whenever the page changes, at most about ten a second; `{"type":"page","url","title"}`; `{"type":"state","state","note"?}`.
+  - Up: `{"type":"tap","x","y"}` and `{"type":"scroll","x","y","dx","dy"}` in frame pixels; `{"type":"text","text"}` types at the focus; `{"type":"key","key":"Enter|Tab|Backspace|Escape|ArrowUp|ArrowDown|ArrowLeft|ArrowRight"}`; `{"type":"go","url"}`; `{"type":"back"}`; `{"type":"hand_back"}`.
+  - Any input from you makes the state `yours`: June stops using the browser until `hand_back`, or until two minutes pass with no input from you.
+- When June needs you, the browser's state is `needs_you`, and a Today card (with a `link` action to `june://browser`) and a chat message say so.
+- Sign-ins use your password manager. Each one is a proposal (`kind: other`, "Sign in to example.com", with the account name, never the password) and happens only when you approve it. The password goes from the password manager into the page; June's model never sees it.
+
 ## Changes
 
-### 0.7
+### 0.6
 
 - **New: meetings from a notes service.** A notes service you already use is a source (`Source.kind` `meetings`, ids `svc_…`), connected by its own sign-in. Its meetings come in with `Meeting.service`, prep, and your own action items in `notes.owed`, shown on Today as `promise` cards that link to `june://meetings/<id>`. June's recorder stays off for them.
 - **New: spaces.** `Privacy.spaces` with a `work` space (`Source.space`, `Meeting.space`): its own `cloud` (default `never`) and `keep_action_items` (default `false`), set with `PATCH /settings/privacy`. No new endpoints; every new field is optional, so apps that ignore them keep working.
+
+### 0.5
+
+- **New: Browser.** `GET /browser` and the `/browser/live` WebSocket: watch June's browser, and take it over with taps, scrolls, typing and keys, then hand it back. `june://browser` opens it in the app. Nothing else changes.
 
 ### 0.4
 

@@ -31,7 +31,15 @@ services:
       - ./data:/srv/june/data
       # June's personality. Point the left side at SOUL.md in the repository.
       - ../../SOUL.md:/srv/june/SOUL.md:ro
+    # June's browser keeps each web page in Chromium's sandbox, which needs
+    # kernel calls Docker's default seccomp profile blocks. Give the container
+    # Playwright's profile (see docs/deploy.md, "The browser in Docker"):
+    # security_opt:
+    #   - seccomp=./chromium-seccomp.json
     environment:
       # Passed through from the shell or from a .env file next to this one.
       # Leave it unset to keep the cloud agent off. Never write the key here.
       - ANTHROPIC_API_KEY
+      # Set to 1 only if the browser can't start and you accept web pages
+      # running without Chromium's sandbox. The profile above is better.
+      - JUNE_BROWSER_NO_SANDBOX

@@ -1,4 +1,4 @@
-"""Meetings from a notes service you already use (contract 0.7), against a mock MCP notes server."""
+"""Meetings from a notes service you already use (contract 0.6), against a mock MCP notes server."""
 
 from __future__ import annotations
 

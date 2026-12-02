@@ -258,6 +258,13 @@ class Card(Model):
     created_at: IsoTime
 
 
+class BrowserStatus(Model):
+    state: Literal["idle", "working", "needs_you", "yours"]
+    url: str | None = None
+    title: str | None = None
+    note: str | None = None
+
+
 class Today(Model):
     date: dt.date
     greeting: str

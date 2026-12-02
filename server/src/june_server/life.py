@@ -127,6 +127,7 @@ class Life:
 
     def _cards(self, now: dt.datetime) -> list[Card]:
         cards: list[Card] = []
+        cards += list(self.state.today.cards.values())  # live ones: June needs you in the browser, a check-in
         cards += self._waiting_cards()
         cards += self._next_event_card(now)
         cards += self._agenda_card(now)
