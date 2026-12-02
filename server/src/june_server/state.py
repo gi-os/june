@@ -65,6 +65,7 @@ from .tasks import TaskStore
 from .today import TodayCards
 from .voice import Voice, chat_tidy, find_soul
 from .brain import (
+    APP_TOOL_NAMES,
     MOST_TOOL_ROUNDS,
     ModelError,
     TOOLS,
@@ -93,6 +94,9 @@ from .browser import (
     web_address,
     words_of,
 )
+from .app_tools import use_app_tool
+from .apps import Apps, SandboxRunner, sample_root
+from .sample_apps import money_data as sample_money, sample_apps
 from .checkins import Checkins
 from .claude import RAW, ClaudeBrain, prepared_image
 from .commands import Commands, list_files, read_file, write_file
@@ -212,6 +216,13 @@ class State:
         )
         self._command_count = 0
         self.mcp = McpHub(settings)  # other tool servers, connected the first time a message needs their tools
+        # Apps (contract 0.9): small programs June makes, run in her sandbox. The sample server has one Budget.
+        self._sample_apps_folder = None if self.real else sample_root()
+        self.apps = (
+            Apps(root=settings.server.data_dir / "apps", data=self.app_data, runner=SandboxRunner())
+            if self.real
+            else sample_apps(pathlib.Path(self._sample_apps_folder.name), self.app_data)
+        )
         self._skill_changes: dict[str, tuple[str, bool, str]] = {}  # change id -> (skill, was new, commit)
         self._cloud_sources: set[str] | None = None  # chat sources noted while Claude answered (read when first needed)
         self._wiki_lock = threading.Lock()
@@ -313,6 +324,13 @@ class State:
         # And keeps working while nobody is using the model: tidying memory, getting ready for the day.
         self.worker = Worker(self)
 
+    def app_data(self, kind: str) -> dict:
+        """What an app that may read ``kind`` is given. Only the kinds in ``apps.DATA_KINDS``; the same
+        numbers ``GET /money`` shows (a real server with nothing connected yet has none)."""
+        if kind != "money":
+            return {}
+        return sample_money() if not self.real else {"accounts": [], "transactions": []}
+
     # --- starting and stopping ---
 
     def start(self) -> None:
@@ -347,6 +365,8 @@ class State:
         await self.services.stop()
         await self.browser.stop()
         await self.mcp.stop()
+        if self._sample_apps_folder is not None:
+            self._sample_apps_folder.cleanup()  # the sample server's one app, made in a folder that goes away
         with self._wiki_lock:  # the search indexes are files: let go of them (they open again if something asks)
             wikis, self._wiki, self._mine, self._importer = (self._wiki, self._mine), None, None, None
         for wiki in wikis:
@@ -847,14 +867,14 @@ class State:
             self._asking = str(turn.get("asked", ""))
             self._asking_brain = turn.get("brain")
             self._asking_withheld = turn.get("withheld")
-        elif name in ("save_skill", "write_file", "remember") and turn.get("browsed"):
+        elif name in ("save_skill", "write_file", "remember", "make_app", "change_app") and turn.get("browsed"):
             return (
                 "You read a web page in this turn, so that waits: tell them what you'd save, and do it when they ask.",
                 None,
                 None,
                 None,
             )
-        elif name in ("save_skill", "write_file", "remember") and turn.get("fetched"):
+        elif name in ("save_skill", "write_file", "remember", "make_app", "change_app") and turn.get("fetched"):
             return (
                 "A tool from outside sent something back in this turn, so that waits: tell them what you'd save, and do it when they ask.",
                 None,
@@ -921,6 +941,8 @@ class State:
                 return said, line, None, None
             if name.startswith("browser_"):
                 return await self._browser_tool(name, args, approver, turn, read_before)
+            if name in APP_TOOL_NAMES:
+                return await use_app_tool(self, name, args, approver)
             if self.mcp.owns(name):
                 return await self._mcp_tool(name, args, approver, turn)
             if name == "list_files":

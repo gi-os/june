@@ -1,0 +1,59 @@
+# Apps
+
+Small apps June makes when you ask in chat ("make me a budget from my card spending"). June writes the app on the home server, it runs in her sandbox, and the phone draws it from a fixed set of blocks (contract 0.9, "Apps" in [docs/api.md](../../docs/api.md)).
+
+Code: [`apps.py`](../src/june_server/apps.py) (the store, the runner, the service), [`app_models.py`](../src/june_server/app_models.py) (the blocks and the form checks), [`app_tools.py`](../src/june_server/app_tools.py) (June's tools), [`routes/apps.py`](../src/june_server/routes/apps.py).
+
+## One app
+
+A folder in `<data_dir>/apps/app_xxxxxxxx/`, mode 700, files mode 600:
+
+| File | What |
+|---|---|
+| `app.py` | The code a model wrote. The only file the app can read. |
+| `app.json` | Title, pebble, the kinds of data it may read, times, the last summary, and the fingerprint of the data its view was made from. |
+| `state.json` | The app's own data (limits you set, a list you keep). It goes in on every run and comes back out; the server keeps it, the app never writes a file. |
+| `view.json` | The last good view. A run that fails keeps showing it, with `problem` set. |
+
+## A run
+
+The server starts `app.py` in the Seatbelt sandbox ([`sandbox.app_profile`](../src/june_server/sandbox.py)): no network, no write anywhere, no read outside its own folder and the Python install, no other program, no fork, about 10 seconds, and at most 500 KB of output. Nothing of the server's environment is passed on. On a machine where the sandbox can't run, nothing runs at all.
+
+```
+in:  {"state": {...}, "data": {"money": {...}}, "today": "2026-12-02", "action": "set_limit"?, "values": {...}?}
+out: {"blocks": [...], "state": {...}?, "summary": "$412 left this month"?, "message": "Saved"?}
+```
+
+Everything it prints is checked before anything is kept: each block against the contract (a bad one is dropped, at most 200, and a run where none fit fails), `state` an object under 256 KB. A run that fails keeps the last good view and the last state. An answer with a `proposal` is refused for now (`ActionResult.proposal` is there for later): an app never reaches outside itself.
+
+`data` holds only the kinds the app was made to read. Today that is `money` (`accounts` and `transactions`, the shapes of `GET /money`); a server with nothing connected yet gives it empty lists. Add a kind in `DATA_KINDS` and `State.app_data`, and nowhere else.
+
+An app runs again by itself when the data it reads changes or the day does (a fingerprint is compared on `GET /apps/{id}`), and always on `refresh`. A run that failed isn't tried again on every look, only on `refresh` or when the data changes.
+
+## Forms and actions
+
+A tap or form sends `POST /apps/{id}/actions/{action_id}`. The action must be one the last good view offers (a button, a list item or a form's submit): an unknown one is a 404. A form's values are checked against its fields before the app sees them, and a bad one is a `422` with `field`. The app gets only values that passed.
+
+## Making, changing, removing
+
+June's tools are `make_app`, `change_app`, `list_apps` and `remove_app` ([`brain.py`](../src/june_server/brain.py)). Making, changing and removing wait for your OK, the same way `run_command` does: a card in chat (a proposal that does it when approved), or an approval that pauses a Desk task. The card says what the app reads, a line about what it does, and how long the code is. It doesn't show the code: the code can only see what the card says it reads. What was approved is what is done, and an app that doesn't run once, or a change that doesn't, isn't kept (the old code, view and state stay).
+
+After a web page was read in the same turn, or a tool from outside answered, no app is made or changed until you ask, like `save_skill` and `write_file`.
+
+The bundled skill [`make-an-app`](../src/june_server/bundled_skills/make-an-app/SKILL.md) tells June the protocol and the blocks, and holds the budget to start from ([`bundled_apps/budget.py`](../src/june_server/bundled_apps/budget.py): spending by category this month against limits you set with a form). A test keeps the skill's copy and the file the same.
+
+## Privacy
+
+What an app reads and shows stays on this machine. A model gets back "made", "changed", "removed", or a short reason a run failed made of fixed words: the kind of built-in error and its line (`KeyError on line 12`), never the message, which could hold a number from the data, and never a class name the code chose. `list_apps` gives ids, titles and what each reads (the code only for one id), never the summary. So a cloud model can write an app's code, but never sees what the app shows, and `never_send` still wins. On a Claude server the same tools run; the tests check that nothing an app showed is in anything sent to Claude.
+
+## The sample server
+
+`GET /apps` on the sample server has one Budget with invented numbers, `app_5a3c0b01`. It is the bundled budget run in the server's own process (the code is in this repository and the numbers are made up); the sample runner refuses any other code.
+
+## Not covered
+
+- An app can load only what is inside the Python install it runs on. A standard module that needs a library outside it (a Homebrew one, say `_decimal` with Homebrew's Python) falls back to the pure Python version, or fails to import.
+- Memory is not capped on macOS (`RLIMIT_AS` isn't enforced there): an app that eats memory is stopped only by the 10 second limit.
+- The base Apple profile also opens read access to system files everyone can read (`/usr/lib`, `/usr/share`, `/System`); the account list is denied on top of it.
+- An app that fails or doesn't fail can still tell a cloud model a few bits through whether a change was kept. Each such try needs your OK.
+- Proposals from apps (spending, sending, booking) come later.

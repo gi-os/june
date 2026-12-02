@@ -74,6 +74,7 @@ The tests check every response against the contract with their own description o
 | `src/june_server/worker.py` | June keeps working while nobody is using the model: tidying memory, getting ready for the day |
 | `src/june_server/devices.py` | Pairing and device tokens |
 | `src/june_server/connect/` | June as an MCP server at `/mcp`, with the Claude app's sign-in under `/oauth` ([docs/mcp.md](../docs/mcp.md)) |
+| `src/june_server/apps.py` | Apps June makes, run in her sandbox and drawn on the phone from blocks ([docs/apps.md](docs/apps.md)) |
 | `src/june_server/probe.py` | Looks at the home machines for `/status` and `check` |
 | `src/june_server/uploads.py` | Uploaded images and their thumbnails |
 | `docs/memory.md` | Design of the wiki memory (phase 1) |

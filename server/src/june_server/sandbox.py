@@ -36,7 +36,7 @@ from pathlib import Path
 
 from .config import find_config
 
-__all__ = ["available", "main", "profile", "wrap"]
+__all__ = ["app_profile", "available", "main", "profile", "wrap", "wrap_app"]
 
 SANDBOX_EXEC = "/usr/bin/sandbox-exec"
 
@@ -125,6 +125,43 @@ def wrap(
         "CONFIG": real(config_file or find_config() or "/nonexistent/june-config"),
     }
     command = [SANDBOX_EXEC, "-p", profile(network=network)]
+    for name, value in params.items():
+        command += ["-D", f"{name}={value}"]
+    return [*command, *argv]
+
+
+def app_profile() -> str:
+    """The profile for an app's code: far stricter than ``profile``, which starts from "allow everything".
+
+    This one starts from "deny everything" and adds back only what a Python program needs to start
+    (Apple's ``bsd.sb`` base), to read its own folder and the Python install, and to run that one
+    interpreter. So the code cannot reach the network, write a file, read any other file or folder,
+    start another program or make a copy of itself. It takes its input on stdin and answers on stdout.
+    """
+    return "\n".join([
+        "(version 1)",
+        "(deny default)",
+        '(import "bsd.sb")',
+        "; no network, no writes (the app's state is returned, and the server keeps it)",
+        "(deny network*)",
+        "(deny file-write*)",
+        "; reads: its own folder and the Python install, and nothing else (the base profile also opens",
+        "; the account list, which a Python program has no need of)",
+        '(deny file-read* (literal "/private/etc/passwd") (literal "/private/etc/master.passwd"))',
+        '(allow file-read* (subpath (param "APP")) (subpath (param "PYTHON_HOME")))',
+        "; running Python, and no other program",
+        '(allow process-exec (literal (param "PYTHON")) (subpath (param "PYTHON_HOME")))',
+        "(deny process-fork)",
+        "(deny signal)",
+        "(allow signal (target self))",
+    ]) + "\n"
+
+
+def wrap_app(argv: list[str], *, folder: Path, python: Path, python_home: Path) -> list[str]:
+    """``argv`` (a Python program in ``folder``) inside ``app_profile``. Paths are resolved first."""
+    real = lambda path: str(Path(path).expanduser().resolve())  # noqa: E731
+    params = {"APP": real(folder), "PYTHON": real(python), "PYTHON_HOME": real(python_home)}
+    command = [SANDBOX_EXEC, "-p", app_profile()]
     for name, value in params.items():
         command += ["-D", f"{name}={value}"]
     return [*command, *argv]

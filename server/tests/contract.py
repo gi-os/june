@@ -12,7 +12,7 @@ import json
 import re
 from pathlib import Path
 
-VERSION = "0.8"
+VERSION = "0.9"
 
 API_DOC = Path(__file__).resolve().parents[2] / "docs" / "api.md"
 
@@ -256,7 +256,7 @@ _VIEWS = {
     "photos": {"type": text, "images": [IMAGE_REF]},
 }
 
-ERROR = {"error": {"code": code, "message": text}}
+ERROR = {"error": {"code": code, "message": text, "field": Opt(ident)}}
 
 # --- pairing and status -----------------------------------------------------
 
@@ -577,3 +577,59 @@ def parse_event(lines: list[str]) -> tuple[str, dict] | None:
     assert name, f"event without an `event:` name: {lines!r}"
     assert len(data) == 1, f"event {name!r} should have one JSON `data:` line, got {data!r}"
     return name, json.loads(data[0])
+
+
+# --- apps (new in 0.9) --------------------------------------------------------
+
+TONE = OneOf("neutral", "good", "warn", "bad")
+_FIELD = {
+    "id": ident,
+    "label": text,
+    "kind": OneOf("text", "number", "money", "date", "choice", "toggle"),
+    "choices": Opt([text]),
+    "value": Opt(text),
+    "required": Opt(boolean),
+}
+_BLOCKS = {
+    "heading": {"type": text, "text": text},
+    "text": {"type": text, "text": text, "style": Opt(OneOf("body", "caption"))},
+    "stats": {"type": text, "items": [{"label": text, "value": text, "detail": Opt(text), "tone": Opt(TONE)}]},
+    "progress": {"type": text, "label": text, "value": number, "max": number, "detail": Opt(text), "tone": Opt(TONE)},
+    "list": {
+        "type": text,
+        "items": [{"title": text, "detail": Opt(text), "value": Opt(text), "tone": Opt(TONE), "action_id": Opt(ident)}],
+        "empty": Opt(text),
+    },
+    "table": {"type": text, "columns": [text], "rows": [[text]]},
+    "chart": {"type": text, "kind": OneOf("bar", "line"), "points": [{"label": text, "value": number}], "unit": Opt(text)},
+    "form": {"type": text, "id": ident, "fields": [_FIELD], "submit": {"action_id": ident, "label": text}},
+    "buttons": {
+        "type": text,
+        "items": [{"action_id": ident, "label": text, "style": Opt(OneOf("primary", "plain", "destructive"))}],
+    },
+    "divider": {"type": text},
+}
+
+
+def block(value, path):
+    """A Block: the shape depends on its `type`. (A client skips a type it doesn't know; a server never sends one.)"""
+    assert isinstance(value, dict) and value.get("type") in _BLOCKS, f"{path}: unknown block {value!r}"
+    check(value, _BLOCKS[value["type"]], path)
+    if value["type"] == "stats":
+        assert 1 <= len(value["items"]) <= 3, f"{path}: stats holds 1 to 3 items"
+    if value["type"] == "progress":
+        assert value["max"] > 0, f"{path}: progress needs a max above zero"
+    if value["type"] == "form":
+        for index, field in enumerate(value["fields"]):
+            assert (field["kind"] == "choice") == ("choices" in field), f"{path}.fields[{index}]: choices go with the choice kind"
+
+
+def blocks(value, path):
+    assert isinstance(value, list) and len(value) <= 200, f"{path}: at most 200 blocks"
+    for index, item in enumerate(value):
+        block(item, f"{path}[{index}]")
+
+
+APP_SUMMARY = {"id": prefixed("app_"), "title": text, "pebble": PEBBLE, "summary": Opt(text), "updated_at": iso_time}
+APP_VIEW = {"id": prefixed("app_"), "title": text, "pebble": PEBBLE, "updated_at": iso_time, "blocks": blocks, "problem": Opt(text)}
+ACTION_RESULT = {"view": APP_VIEW, "message": Opt(text), "proposal": Opt(PROPOSAL)}
