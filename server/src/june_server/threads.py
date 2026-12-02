@@ -857,8 +857,14 @@ class Chat:
         agent = item.agent or state.default_agent()
         route = state.privacy.route(agent, item.text, len(item.images or []))
         record = self.threads.get(item.thread)
-        if record is not None and agent == "auto" and route.where != "local" and not state.on_claude and self._private(record):
-            return Route("local")
+        if record is not None and agent == "auto" and route.where != "local" and not state.on_claude:
+            if self._private(record):
+                return Route("local")
+            if record.card and not item.images:
+                # A cloud model never sees a card's words (``seed_for``), so a question that leans on the card ("its
+                # opening hours") is answered at home, where the card is in view. A photo needs the cloud to be seen:
+                # that may go, with the card's words left out.
+                return Route("local")
         return route
 
     async def _consent(self, route: Route, reply: Reply) -> bool:

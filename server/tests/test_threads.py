@@ -18,7 +18,7 @@ import contract
 from helpers import empty, fails, live, ok, until
 from june_server.config import GpuSettings
 from june_server.gate import Acting
-from june_server.models import Card, Message, SourceRef, Steer
+from june_server.models import Card, ImageRef, Message, SourceRef, Steer
 from june_server.privacy import Route
 from june_server.state import State
 from june_server.threads import MAIN, Reply, Waiting
@@ -650,9 +650,28 @@ def test_a_cloud_model_never_sees_a_cards_words(june):
     assert "12 Rue Example" in at_home[0].text
     in_the_cloud = state.chat.seed_for(thread["id"], frozenset({"location"}))
     assert "12 Rue Example" not in json.dumps([m.text for m in in_the_cloud]) and "stays at home" in in_the_cloud[0].text
-    # Nothing in it stays home by its sources, so auto may still pick the cloud (a photo search needs it): the card's
-    # words stay out of that prompt all the same.
-    assert state.chat._route(Waiting("msg_x", thread["id"], "search the web for a bread recipe", NOW, agent="auto")).where == "cloud"
+    # On auto, a question about the card stays home, where the card is in view. A photo needs the cloud to be seen, so
+    # that may go there, with the card's words left out all the same.
+    asked = "search the web for its opening hours"
+    assert state.chat._route(Waiting("msg_x", MAIN, asked, NOW, agent="auto")).where == "cloud"
+    assert state.chat._route(Waiting("msg_y", thread["id"], asked, NOW, agent="auto")) == Route("local")
+    photo = [ImageRef(id="img_1", width=10, height=10)]
+    assert state.chat._route(Waiting("msg_z", thread["id"], asked, NOW, images=photo, agent="auto")).where == "cloud"
+
+
+def test_a_question_that_leans_on_the_card_is_answered_where_the_card_is_in_view(june):
+    state = june.app.state.june
+    state.privacy.settings.cloud = "allowed"  # Claude would be picked in main, and isn't set up here
+    card = Card(
+        id="card_depot", kind="other", tag="Mail", pebble="sage", title="Your parcel waits at the Elm Street depot",
+        actions=[], sources=[SourceRef(kind="mail", id="src_mail_2", title="Parcel notice", at=NOW)], created_at=NOW,
+    )
+    june.portal.call(_put_card, state, card)
+    thread = june.post("/v1/chat/threads", json={"from": {"kind": "card", "id": "card_depot"}}).json()
+    june.brain.then("it opens at 8")
+    events = send(june, "search the web for its opening hours", thread=thread["id"], agent="auto")
+    assert events[-1][0] == "done" and events[-1][1]["text"] == "it opens at 8"
+    assert "Elm Street depot" in said(june.brain.prompts[-1])
 
 
 def test_a_note_about_what_stays_home_never_rides_along_to_claude(june):
