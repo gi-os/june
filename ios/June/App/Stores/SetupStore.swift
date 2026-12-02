@@ -39,13 +39,19 @@ final class SetupStore {
     }
 
     /// Setup state, questions and profile together.
-    func load(includeStyleCheck: Bool = false) async {
+    func load() async {
         isLoading = true
         defer { isLoading = false }
         await loadSetup()
         await loadQuestions()
         await loadProfile()
-        if includeStyleCheck { styleCheck = try? await client().styleCheck() }
+    }
+
+    func loadStyleCheck() async {
+        let version = app.apiVersion
+        let value = try? await client().styleCheck()
+        guard !Task.isCancelled, app.apiVersion == version else { return }
+        styleCheck = value
     }
 
     func answerStyleCheck(_ check: StyleCheck, choice: StyleCheck.Choice) async -> Bool {
@@ -64,7 +70,13 @@ final class SetupStore {
 
     /// Call again every few seconds while the stage is `reading` to keep progress fresh.
     func loadSetup() async {
-        do { let value = try await client().setup(); setup = value; app.setup = value } catch { fail(error) }
+        let version = app.apiVersion
+        do {
+            let value = try await client().setup()
+            guard !Task.isCancelled, app.apiVersion == version else { return }
+            setup = value
+            app.setup = value
+        } catch { fail(error) }
     }
 
     func loadQuestions() async {

@@ -11,6 +11,7 @@ struct SetupView: View {
     @State private var step: Step = .welcome
     @State private var questionTotal = 0
     @State private var visitedStyleCheck = false
+    @State private var checkingStyle = false
 
     private var displayedSteps: [Step] {
         Step.allCases.filter { $0 != .styleCheck || setup.styleCheck != nil || visitedStyleCheck }
@@ -34,7 +35,7 @@ struct SetupView: View {
                 footer
             }
         }
-        .task { await setup.load(includeStyleCheck: true) }
+        .task { await setup.load() }
         .alert("Could not finish", isPresented: Binding(get: { setup.errorMessage != nil },
                                                         set: { if !$0 { setup.errorMessage = nil } })) {
             Button("OK", role: .cancel) {}
@@ -88,7 +89,7 @@ struct SetupView: View {
                 Text(primaryTitle).frame(maxWidth: .infinity, minHeight: 44)
             }
             .buttonStyle(PillButtonStyle(fill: .clay, foreground: .white, height: 48))
-            .disabled((step == .reading && setup.isLoading) || setup.answeringStyleCheck)
+            .disabled((step == .reading && setup.isLoading) || checkingStyle || setup.answeringStyleCheck)
             if step != .welcome && step != .done {
                 Button { back() } label: {
                     Text("Back").frame(minHeight: 44).padding(.horizontal, 24)
@@ -97,7 +98,7 @@ struct SetupView: View {
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(.white)
                 .shadow(color: .black.opacity(0.35), radius: 3, y: 1)
-                .disabled(setup.answeringStyleCheck)
+                .disabled(checkingStyle || setup.answeringStyleCheck)
             }
         }
         .padding(.horizontal, 16)
@@ -146,11 +147,17 @@ struct SetupView: View {
     }
 
     private func advanceToStyleCheck() {
-        if setup.styleCheck != nil {
-            visitedStyleCheck = true
-            step = .styleCheck
-        } else {
-            step = .review
+        guard !checkingStyle else { return }
+        checkingStyle = true
+        Task {
+            await setup.loadStyleCheck()
+            checkingStyle = false
+            if setup.styleCheck != nil {
+                visitedStyleCheck = true
+                step = .styleCheck
+            } else {
+                step = .review
+            }
         }
     }
 

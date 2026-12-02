@@ -108,7 +108,11 @@ final class AppStore {
     var undoing: Set<String> = []
     var errorMessage: String?
     /// From `GET /setup`; nil until loaded or when the server has no setup yet.
-    var setup: Setup?
+    var setup: Setup? {
+        didSet {
+            if !useSampleData && setup?.stage == .connect { needsSetup = true }
+        }
+    }
     /// Set when the person closes the setup sheet, so it doesn't come back until the next load.
     var setupDismissed = false
     /// A cloud question waiting for your answer, from the chat stream.
@@ -138,8 +142,8 @@ final class AppStore {
     /// The tab to draw: Desk only exists on wide layouts, so a fold shows Today instead (`tab` stays Desk).
     var visibleTab: JuneTab { tab == .desk && !isWide ? .today : tab }
 
-    /// True on a real server that hasn't been connected to any source yet (never in sample mode).
-    var needsSetup: Bool { !useSampleData && setup?.stage == .connect }
+    /// Once invited, keep first-run setup open as the server progresses through its stages.
+    private(set) var needsSetup = false
 
     /// Photos picked for a message that aren't uploaded yet, by placeholder id.
     private var unsentPhotos: [String: Data] = [:]
@@ -149,7 +153,7 @@ final class AppStore {
     private(set) var api: (any JuneAPI)?
     /// Bumps whenever `api` is rebuilt, so the area stores know to forget what they hold.
     private(set) var apiVersion = 0
-    private let defaults = UserDefaults.standard
+    private let defaults: UserDefaults
     private enum Keys {
         static let sample = "useSampleData"
         static let server = "serverURL"
@@ -160,10 +164,10 @@ final class AppStore {
         }
     }
 
-    init() {
-        let d = UserDefaults.standard
-        useSampleData = d.object(forKey: Keys.sample) as? Bool ?? true
-        serverURL = d.string(forKey: Keys.server) ?? ""
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        useSampleData = defaults.object(forKey: Keys.sample) as? Bool ?? true
+        serverURL = defaults.string(forKey: Keys.server) ?? ""
         if launchSearch != nil { tab = .map }
         Keychain.remove(Keys.legacyToken)   // single-slot token from the first builds
         refreshPairing()
@@ -351,7 +355,7 @@ final class AppStore {
     private func loadAll() async {
         let version = apiVersion
         // Clear first, so data from the previous source (sample data or another server) never lingers.
-        today = nil; setup = nil; setupDismissed = false; pendingConsent = nil; messages = []; boards = []; nights = []; dayPages = [:]; agents = []; openBoardID = nil
+        today = nil; setup = nil; needsSetup = false; setupDismissed = false; pendingConsent = nil; messages = []; boards = []; nights = []; dayPages = [:]; agents = []; openBoardID = nil
         failedMessageIDs = []
         unsentPhotos = [:]
         guard let api else {
