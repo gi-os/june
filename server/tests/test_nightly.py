@@ -153,14 +153,14 @@ def test_the_guard_refuses_every_connection_but_the_model(monkeypatch):
             with socket.create_connection(("127.0.0.1", int(server.url.split(":")[2].split("/")[0])), timeout=2):
                 pass  # the model's own address
             with pytest.raises(OSError, match="may only reach the model"):
-                socket.create_connection(("93.184.216.34", 80), timeout=2)
+                socket.create_connection(("203.0.113.7", 80), timeout=2)
             with pytest.raises(OSError, match="may only reach the model"):
                 socket.getaddrinfo("collect.evil.example", 443)
             with pytest.raises(OSError):
                 socket.create_connection(("127.0.0.1", 9), timeout=2)  # this machine, but not the model's port
             a, b = socket.socketpair()  # not a network connection: the event loop needs these
             a.close(), b.close()
-        assert guard.blocked == ["93.184.216.34:80", "collect.evil.example:443", "127.0.0.1:9"]
+        assert guard.blocked == ["203.0.113.7:80", "collect.evil.example:443", "127.0.0.1:9"]
     real = socket.socket.connect
     assert real is socket.socket.connect and socket.getaddrinfo.__module__ in ("socket", "_socket")  # put back
 
