@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from uuid import uuid4
 
 from . import clock
-from .brain import ModelError, looks_broken, system_prompt, tidy
+from .brain import ModelError, looks_broken, scheduled, system_prompt, tidy
 from .life import _event_line, _hhmm
 from .models import Action, Card
 from .tasks import TERMINAL
@@ -468,6 +468,8 @@ class Checkins:
         def speaker(message) -> str:
             if message.role == "you":
                 return "them"
+            if scheduled(message):
+                return "a note from their schedule"
             return "earlier check-in" if message.id.startswith(MESSAGE_PREFIX) else "you"
 
         recent = [

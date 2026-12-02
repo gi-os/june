@@ -66,7 +66,7 @@ async def decide(proposal_id: str, body: ProposalDecision, request: Request, sta
 
 @router.get("/drafts/{draft_id}", response_model=Draft, **OUT)
 async def draft(draft_id: str, state: State = Depends(get_state)) -> Draft:
-    return state.styled_draft(state.drafts.get(draft_id))
+    return state.styled_draft(state.drafts.open(draft_id))  # looking at it keeps it
 
 
 @router.patch("/drafts/{draft_id}", response_model=Draft, **OUT)

@@ -29,7 +29,10 @@ EXECUTORS = {
     "_go",  # a Hand, carried out
 }
 # Common words count only on these owners: the command runner, the skill store, and State.remember.
-EXECUTOR_METHODS = {("commands", "run"), ("skills", "save"), ("state", "remember"), ("june", "remember"), ("self", "remember")}
+EXECUTOR_METHODS = {
+    ("commands", "run"), ("skills", "save"), ("agent_tools", "run"),
+    ("state", "remember"), ("june", "remember"), ("self", "remember"),
+}
 # The modules that define an executor may use their own. Keep this list short.
 ALLOWED = {
     "gate.py": EXECUTORS | {"run", "save", "remember"},

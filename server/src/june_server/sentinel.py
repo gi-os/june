@@ -107,7 +107,11 @@ KINDS: dict[str, Kind] = {
     "skill.write": Kind("allow", escalate=True, limit=(20, HOUR)),
     "memory.write": Kind("allow", escalate=True, limit=(300, HOUR)),
     "skill.install": Kind("ask", floor="ask"),  # a skill from outside, not one June wrote
-    "job.create": Kind("ask", limit=(20, HOUR)),  # something that will run later, unattended
+    # Something that will run later, unattended: a reminder, a scheduled Desk task (whose own steps still pass
+    # the gate when it runs). Allowed, as June does it today; agent_tools.py refuses it after outside text.
+    "job.create": Kind("allow", limit=(60, HOUR)),  # above the schedule's own cap of 20 waiting (schedule.MOST_BY_JUNE)
+    "job.cancel": Kind("allow", limit=(60, HOUR)),
+    "draft.write": Kind("allow", limit=(60, HOUR)),  # a draft only the owner can send
     "model.background": Kind("allow", limit=(120, HOUR)),  # a model call June starts herself (check-ins, jobs)
     # The web and the browser.
     "net.fetch": Kind("allow", limit=(300, HOUR)),

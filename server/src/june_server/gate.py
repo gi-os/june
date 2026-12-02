@@ -51,7 +51,28 @@ TOOL_KINDS: dict[str, tuple[str, ...]] = {
     "browser_sign_in": ("browser.signin",),
     "browser_pay": ("browser.checkout",),
     "browser_ask_for_help": ("owner.ask",),
+    # agent_tools.py: what the server already holds, and things for later.
+    "search_messages": ("mail.read", "messages.read"),
+    "read_message": ("mail.read", "messages.read"),
+    "calendar": ("calendar.read",),
+    "draft": ("draft.write",),
+    "remind_me": ("job.create",),
+    "schedule_task": ("job.create",),
+    "scheduled": ("memory.read", "job.cancel"),
 }
+
+
+def agent_kind(name: str, args: dict) -> tuple[str, str]:
+    """The kind an agent tool (``agent_tools.py``) passes the gate as, and its target for the log."""
+    if name in ("search_messages", "read_message"):
+        source = str(args.get("source") or args.get("id") or "").strip().lower()
+        return ("messages.read" if source.startswith(("messages", "chat_")) else "mail.read"), name
+    if name == "scheduled":
+        cancel = str(args.get("cancel") or "").strip()
+        return ("job.cancel", cancel) if cancel else ("memory.read", name)
+    if name in ("remind_me", "schedule_task"):
+        return "job.create", str(args.get("title") or args.get("text") or "")[:80]
+    return TOOL_KINDS.get(name, ("unknown",))[0], name
 # A tool from another tool server: ``mcp.trusted`` when the owner set it to run at once in the config.
 MCP_KINDS = ("mcp.call", "mcp.trusted")
 
@@ -144,6 +165,11 @@ def fill_login(backend, username: str, password: str, approved_url: str) -> Hand
 def fill_card(backend, card: dict, origin: str) -> Hand:
     """The card goes from the password manager into the checkout, and nowhere else (never the log)."""
     return Hand("fill the card", lambda: backend.fill_card(card, origin), str)
+
+
+def agent_tool(tools, name: str, arguments: dict, turn: dict) -> Hand:
+    """One of the agent tools (mail, calendar, drafts, things for later). Returns (what to tell the model, line)."""
+    return Hand(name, lambda: tools.run(name, arguments, turn))
 
 
 def mcp_call(hub, server: str, tool: str, arguments: dict) -> Hand:

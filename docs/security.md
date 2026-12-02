@@ -173,11 +173,14 @@ sentinel.record("command.run", command, "ok", ref=decision.id, approval="prop_7"
 | `_sign_in` | `browser.signin` | Checked again before the password is fetched |
 | `_pay`, any click with a price | `browser.checkout`, with `cost` | Only with `pay_with_saved_card`, and both caps set; otherwise checkout goes to the owner |
 | `browser_ask_for_help` | `owner.ask` | |
-| `_mcp_tool`, `_mcp_run` | `mcp.call`, or `mcp.trusted` for a tool the owner set to run at once | Results are redacted, fenced, and taint the turn |
+| `_mcp_tool`, `_mcp_run` | `mcp.call`, or `mcp.trusted` for a tool the owner set to run at once | Results are redacted, fenced, and taint the turn. After mail was read, even a trusted tool asks |
+| agent tools (`agent_tools.py`): `search_messages`, `read_message`, `calendar` | `mail.read`, `messages.read`, `calendar.read` | Reading mail or Messages taints the turn (`turn["read"]`) |
+| agent tools: `draft` | `draft.write` | A draft only the owner can send |
+| agent tools: `remind_me`, `schedule_task`, `scheduled` with `cancel` | `job.create`, `job.cancel` | Allowed, as today; `agent_tools.py` refuses them once the turn is tainted. A scheduled Desk task's own steps pass the gate when it runs |
 | `worker._ask`, `checkins._run` | `model.background` | Before each unattended model call |
 | `_work_on` (Desk) | none of its own | Stops at its next step while paused |
 
-Not wired yet (other people's files): `proposals.py` `_do` and `routes/proposals.py` `decide` (`record(..., approval=id, by=device name)`); `connect/tools.py` `remember`, `tell_june` (`memory.write`, tainted, source `mcp`); `mcp.connect`; downloads and uploads (`browser.download`, `browser.upload`); `worker` jobs (`job.create`); mail and Messages sends (`mail.send`, `message.send`).
+Not wired yet (other people's files): `proposals.py` `_do` and `routes/proposals.py` `decide` (`record(..., approval=id, by=device name)`); `connect/tools.py` `remember`, `tell_june` (`memory.write`, tainted, source `mcp`); `mcp.connect`; downloads and uploads (`browser.download`, `browser.upload`); `schedule.py` starting a Desk task (`model.background`; a paused June stops it at its first step); mail and Messages sends (`mail.send`, `message.send`).
 
 ### Contract change needed (to draft)
 

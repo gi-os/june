@@ -59,13 +59,15 @@ from .meetings import Meetings
 from .notes_service import MeetingServices
 from .onboarding import Onboarding
 from .privacy import PrivacyStore
-from .proposals import Drafts, Proposals
+from .proposals import DRAFT_CARD, Drafts, Proposals
 from .style import SOURCES as STYLE_SOURCES, GPUStyleModel, StyleModel, Writing, WritingStyle
 from .tasks import TaskStore
 from .today import TodayCards
 from .voice import Voice, chat_tidy, find_soul
 from .brain import (
+    AGENT_TOOL_NAMES,
     MOST_TOOL_ROUNDS,
+    SCHEDULED,
     ModelError,
     TOOLS,
     LocalModel,
@@ -92,6 +94,7 @@ from .browser import (
     web_address,
     words_of,
 )
+from .agent_tools import AgentTools
 from .checkins import Checkins
 from .claude import RAW, ClaudeBrain, prepared_image
 from .commands import Commands, list_files, read_file
@@ -104,6 +107,7 @@ from .passwords import Bitwarden, PasswordsUnavailable
 from .redact import fence
 from .sentinel import Sentinel
 from .memory.pagefile import Source as PageSource
+from .schedule import Schedule
 from .skills import SkillError, SkillStore
 from .uploads import Uploads
 from .worker import Worker, interactive
@@ -116,7 +120,7 @@ MOST_TASK_ROUNDS = 30  # a Desk task can take many more steps than a chat reply
 MOST_COMMAND = 2000  # longer than this can't be shown in full for approval
 MOST_CARRY_ON = 4000  # characters of a tool's result June is handed when she carries on after an OK
 BROWSER_CARD = "card_browser"
-STANDALONE = ("msg_checkin_", "msg_say_")  # ids of what June says by herself, not as an answer
+STANDALONE = ("msg_checkin_", "msg_say_", SCHEDULED)  # ids of what June says by herself, not as an answer
 
 
 def _write_atomically(path: pathlib.Path, text: str) -> None:
@@ -258,7 +262,13 @@ class State:
         if not self.real:
             for proposal, outcome in sample_life.proposals():
                 self.proposals.add(proposal, outcome)
-        self.drafts = Drafts([] if self.real else sample_life.drafts(), self.proposals)
+        self.drafts = Drafts(
+            [] if self.real else sample_life.drafts(),
+            self.proposals,
+            path=settings.server.data_dir / "drafts.json" if self.real else None,
+            on_evicted=lambda draft_id: self.today.remove(f"{DRAFT_CARD}{draft_id}"),  # a draft put away takes its card with it
+            sends=not self.real,  # nothing delivers on a real server yet: approving a send says "Not sent", never "Sent"
+        )
         if not self.real:
             for draft in sample_life.drafts():
                 self.voice.review(draft.text, "draft")
@@ -316,6 +326,9 @@ class State:
         self.checkins = Checkins(self)
         # And keeps working while nobody is using the model: tidying memory, getting ready for the day.
         self.worker = Worker(self)
+        # What June is asked to do later (reminders, tasks), and the tools that reach mail, Messages, the calendar and drafts.
+        self.schedule = Schedule(self)
+        self.agent_tools = AgentTools(self)
 
     # --- starting and stopping ---
 
@@ -326,6 +339,7 @@ class State:
         if self.real:
             self.inbox.start()
         self.checkins.start()
+        self.schedule.start()
         self.worker.start()
         if self.real and self.style_model is not None:
             self._style_job = asyncio.create_task(self._style_nights())
@@ -342,6 +356,7 @@ class State:
             style_job.cancel()
             await asyncio.gather(style_job, return_exceptions=True)
         await self.worker.stop()
+        await self.schedule.stop()
         await self.inbox.stop()
         await self.checkins.stop()
         await self.tasks.stop()
@@ -931,6 +946,13 @@ class State:
                 return said, line, None, None
             if name.startswith("browser_"):
                 return await self._browser_tool(name, args, approver, turn, read_before)
+            if name in AGENT_TOOL_NAMES:
+                kind, target = hands.agent_kind(name, args)
+                acted = await self.gate.act(kind, target, "", turn, hands.agent_tool(self.agent_tools, name, args, turn))
+                if not acted.ran:
+                    return self._held(acted, turn)
+                said, line = acted.value
+                return said, line, None, None
             if self.mcp.owns(name):
                 return await self._mcp_tool(name, args, approver, turn)
             if name == "list_files":
@@ -942,6 +964,7 @@ class State:
 
     # What the model is told when the gate holds a write back because the turn read outside text.
     _WAITS = {
+        "read": "You read mail, Messages or their calendar in this turn",
         "page": "You read a web page in this turn",
         "tool": "A tool from outside sent something back in this turn",
         "command": "A command's output came back in this turn",
@@ -950,7 +973,8 @@ class State:
     def _held(self, acted, turn: dict) -> tuple[str, None, None, None]:
         """A write the gate didn't let through: what to tell the model."""
         if acted.waiting and acted.decision.rule == "taint":
-            source = turn.get("tainted") if isinstance(turn.get("tainted"), str) else "page" if turn.get("browsed") else "tool" if turn.get("fetched") else ""
+            tainted = turn.get("tainted")
+            source = tainted if isinstance(tainted, str) else "read" if turn.get("read") else "page" if turn.get("browsed") else "tool" if turn.get("fetched") else ""
             said = self._WAITS.get(source, "You read something from outside in this turn")
             return f"{said}, so that waits: tell them what you'd save, and do it when they ask.", None, None, None
         if acted.waiting:
@@ -1727,7 +1751,8 @@ class State:
         shown = json.dumps(args, ensure_ascii=False, sort_keys=True)
         label = f"{tool} on {server.name}"[:60]
         kind = "mcp.call" if self.mcp.needs_ok(name) else "mcp.trusted"
-        decision = await self.gate.check(kind, f"{server.name}/{tool}", shown, turn=turn)
+        # After mail or Messages were read, even a tool that runs at once waits for their OK.
+        decision = await self.gate.check(kind, f"{server.name}/{tool}", shown, turn=turn, ask_anyway=bool((turn or {}).get("read")))
         if decision.denied:
             return self._not_done(decision.reason)
         approval = None
