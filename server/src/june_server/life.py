@@ -442,18 +442,20 @@ class Life:
             and self._saved_note(day, page_entries) is None  # tried once per set of entries
         )
 
-    async def write_note(self, day: dt.date) -> str | None:
-        """Ask the model for the day's line, check it, and keep it. None if it couldn't be had."""
+    async def write_note(self, day: dt.date, call=None) -> str | None:
+        """Ask the model for the day's line, check it, and keep it. None if it couldn't be had.
+
+        ``call`` is how to ask (the model's ``call`` by default; the background worker passes its own)."""
         entries = self._entries(day)
         if not entries or self.state.brain is None or day in self._writing:
             return None
         self._writing.add(day)
         try:
-            return await self._write_note(day, entries)
+            return await self._write_note(day, entries, call or self.state.brain.call)
         finally:
             self._writing.discard(day)
 
-    async def _write_note(self, day: dt.date, entries: list[DayEntry]) -> str | None:
+    async def _write_note(self, day: dt.date, entries: list[DayEntry], call) -> str | None:
         listing = "\n".join(f"- {e.time} {e.text}" for e in entries)
         prompt = [
             {"role": "system", "content": self.state.voice.system_prompt()},
@@ -467,7 +469,7 @@ class Life:
             },
         ]
         try:
-            answer = await self.state.brain.call(prompt)
+            answer = await call(prompt)
         except Exception:  # the model is optional here: the plain line stays
             return None
         note = " ".join((answer.get("content") or "").split()).strip('"')

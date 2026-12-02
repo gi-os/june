@@ -92,6 +92,7 @@ from .passwords import Bitwarden, PasswordsUnavailable
 from .memory.pagefile import Source as PageSource
 from .skills import SkillError, SkillStore
 from .uploads import Uploads
+from .worker import Worker, interactive
 
 _ASKS_FOR_ORDER = re.compile(r"\b(order|buy)\b", re.IGNORECASE)
 _ASKS_FOR_BOOKING = re.compile(r"\b(book|reserve)\b", re.IGNORECASE)
@@ -222,6 +223,8 @@ class State:
         self._asking = ""  # what they asked for in the turn now using the browser
         # June looks at your day by herself and speaks up when it's worth it (real servers with a model).
         self.checkins = Checkins(self)
+        # And keeps working while nobody is using the model: tidying memory, getting ready for the day.
+        self.worker = Worker(self)
 
     # --- starting and stopping ---
 
@@ -231,6 +234,7 @@ class State:
         if self.real:
             self.inbox.start()
         self.checkins.start()
+        self.worker.start()
 
     def close_streams(self) -> None:
         """Ask every open event stream to end. Safe to call from a signal handler."""
@@ -239,6 +243,7 @@ class State:
 
     async def stop(self) -> None:
         self.close_streams()
+        await self.worker.stop()
         await self.inbox.stop()
         await self.checkins.stop()
         await self.tasks.stop()
@@ -397,6 +402,7 @@ class State:
             model=self.settings.claude.default_model if cloud else self.settings.gpu.main_model,
         )
 
+    @interactive
     async def think(self, text: str, outside: bool = False) -> AsyncIterator[tuple[str, object]]:
         """June's answer from the local model, as it happens.
 
@@ -1205,6 +1211,7 @@ class State:
             self._fast = LocalModel(gpu.base_url, gpu.fast_model or gpu.main_model, effort="none")
         return self._fast
 
+    @interactive
     async def call_words(self, text: str, history: list | None = None):
         """June's spoken answer, in pieces as the fast model writes them.
 
@@ -1270,7 +1277,9 @@ class State:
         async def work(run) -> None:
             await self._work_on(run, brain, title, prompt)
 
-        return self.tasks.create_real(title, agent.id, agent.model, work)
+        task = self.tasks.create_real(title, agent.id, agent.model, work)
+        self.worker.task_started(task.id, agent.id, title, prompt)
+        return task
 
     async def _work_on(self, run, brain: LocalModel, title: str, prompt: str) -> None:
         """A Desk task: June's tool loop with room for many steps, pausing for approvals."""
@@ -1333,6 +1342,7 @@ class State:
                 last = await brain.call(messages, TOOLS, choice="none")
                 draft = tidy(last.get("content") or "")
         except ModelError:
+            self.worker.task_lost_model(run.task.id)  # the worker starts it again once the model is back
             run.emit("message", dump(self._task_message(run, "couldn't reach the model on the GPU box, so this stopped", tools)))
             run.emit("status", {"status": "failed"})
             return
