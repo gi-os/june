@@ -1100,3 +1100,13 @@ def test_a_chat_turn_stops_when_the_cloud_is_turned_off_in_the_middle(both, fake
     events = send(both, text="what's up with the mac mini", agent="claude")
     assert events[-1] == ("error", {"code": "unavailable", "message": "Your privacy settings changed, so this stopped."})
     assert len(fake_claude.calls) == 1  # no second request went to Claude
+
+
+def test_the_background_worker_leaves_out_facts_noted_at_home_on_a_claude_brain(on_claude):
+    state = june(on_claude)
+    state.remember("Maya", "person", "is moving to Lisbon", "tell me what you know")  # noted at home
+    state.remember("Dan", "person", "likes green tea", "what Dan likes", cloud=True)  # noted while Claude answered
+    pages = {page.title: page for page in state.mine.store.pages()}
+    withheld = set(state.withheld_for(state.brain))
+    assert not state.worker._page_allowed(pages["Maya"], withheld)  # the worker's tidying would send it to Claude
+    assert state.worker._page_allowed(pages["Dan"], withheld)
