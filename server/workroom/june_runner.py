@@ -33,6 +33,7 @@ import json
 import os
 import signal
 import sys
+import tempfile
 from pathlib import Path
 
 VERSION = 1
@@ -42,6 +43,8 @@ MAX_SECONDS = 3600
 MAX_LINE = 96 * 1024 * 1024  # a put of MAX_FILE in base64 fits
 MOST_STREAMS = 256
 CHUNK = 48 * 1024
+# From the runner's own environment, which the image sets: where Playwright's Chromium is.
+KEPT = ("PLAYWRIGHT_BROWSERS_PATH",)
 
 
 class Refused(Exception):
@@ -122,6 +125,9 @@ class Runner:
             "TERM": "dumb",
             "TMPDIR": os.environ.get("TMPDIR", "/tmp"),
         }
+        for name in KEPT:  # set by the image, needed by its programs
+            if name in os.environ:
+                env[name] = os.environ[name]
         for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
             env[name] = env[name.lower()] = proxy
         env["NO_PROXY"] = env["no_proxy"] = ""
@@ -195,11 +201,17 @@ class Runner:
         if not isinstance(mode, int) or not 0 <= mode <= 0o777:
             raise Refused("Give the mode as a number")
         path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_name(f".{path.name}.part")
-        with open(temporary, "wb", opener=lambda name, flags: os.open(name, flags | os.O_NOFOLLOW, 0o600)) as file:
-            file.write(data)
-        os.chmod(temporary, mode)
-        os.replace(temporary, path)
+        # A new staging file each time (created, never opened over one already there), then one rename.
+        handle, temporary = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".part", dir=path.parent)
+        try:
+            with os.fdopen(handle, "wb") as file:
+                file.write(data)
+            os.chmod(temporary, mode)
+            os.replace(temporary, path)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(temporary)
+            raise
         return {"size": len(data)}
 
     def get(self, message: dict) -> dict:

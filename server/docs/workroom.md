@@ -29,7 +29,7 @@ home server (macOS or Linux)                      workroom (Linux, its own kerne
 
 The room is started with its back end's `run --interactive`. The runner inside ([`june_runner.py`](../workroom/june_runner.py), standard library only) reads requests from standard input and writes answers to standard output, one JSON object a line:
 
-- `run`: a command (a list of words) in a folder under `/work`, with a time limit. It runs in a new session, so the whole group is stopped at the limit. The last 1 MB of each output is kept. Commands get a clean environment: `PATH`, `HOME`, `LANG` and the proxy variables, nothing of the server's.
+- `run`: a command (a list of words) in a folder under `/work`, with a time limit. It runs in a new session, so the whole group is stopped at the limit. The last 1 MB of each output is kept. Commands get a clean environment: `PATH`, `HOME`, `LANG`, where Playwright's Chromium is, and the proxy variables, nothing of the server's.
 - `put` and `get`: files under `/work`, up to 64 MB. Paths can't leave the work folder, by their words or by a link.
 - streams: the runner listens on `127.0.0.1:3128` inside the room. Each connection there is carried over the same channel to the core, which hands it to the proxy. `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY` point there, so `curl`, `pip`, `git` and Chromium use it without being told.
 
@@ -57,7 +57,7 @@ Chosen at start-up, the first one installed here. `pick_backend("podman")` asks 
 |---|---|---|---|---|
 | `container` | Apple's `container` tool, macOS 26 or later, Apple silicon | Its own: one lightweight VM per container | Host-only (see below) | The best fit on a Mac. |
 | `lima` | Lima, any Mac | Its own: a Linux VM | None for the room | The room is a container (`nerdctl`) inside the VM. The VM sees no folder from the Mac and forwards no ports. |
-| `podman` | Podman, Linux | gVisor's when `runsc` is installed, else the server's | None | `--cap-drop ALL`, `no-new-privileges`, a process and memory cap, and no log of the channel. |
+| `podman` | Podman, Linux | gVisor's when `runsc` is installed, else the server's | None | `--cap-drop ALL`, `no-new-privileges`, a process and memory cap, no log of the channel, and none of the server's proxy settings (they can hold a password). |
 | `fake` | This machine | The server's | The server's | The runner as a plain program in a temporary folder. No walls at all: for tests. |
 
 What each one gives, plainly:
@@ -101,7 +101,7 @@ cd server && JUNE_WORKROOM_REAL=1 uv run pytest tests/test_workroom.py -k real
 [`deploy/workroom-check.sh`](../deploy/workroom-check.sh) runs from a root shell inside the room (`python -m june_server.workroom check` does that through the back end's `exec --user root`). It refuses to run as any other user, so it never probes the server's own network by mistake. It prints one line a check, names places and variable names but never what is in them, and exits 0 only when everything holds:
 
 1. **No folder from the server.** No mount of a host-sharing kind (virtiofs, 9p, NFS, SMB, FUSE and friends) and nothing mounted besides the root, the kernel's own file systems and the few files a container engine writes (`/etc/hosts`, `/etc/resolv.conf`).
-2. **No June files or secrets.** No `june.local.toml`, `claude.key`, `bw_session`, `devices.json`, chat log or SSH keys anywhere in the room; no container engine socket; no variable in any process whose name looks like a key, token or password.
+2. **No June files or secrets.** No `june.local.toml`, `claude.key`, `bw_session`, `devices.json`, chat log or SSH keys anywhere in the room; no container engine socket; no variable in any process whose name looks like a key, token or password; no proxy setting but the room's own.
 3. **No route out.** Connections to the room's own gateways, the usual home router addresses, the Mac as Lima and Apple's tool see it, link-local (cloud metadata), Tailscale (both ranges) and well-known public addresses all fail, on the usual ports. A host that answers "refused" counts as reachable. No name server answers from inside.
 4. **The proxy is the only way, and it is careful.** If the proxy is there, it refuses this machine, the home network, link-local and Tailscale addresses, and (when the host has internet) opens a public site.
 

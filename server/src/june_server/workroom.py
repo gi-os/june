@@ -231,7 +231,11 @@ class Lima(Backend):
 
 
 class Podman(Backend):
-    """Podman on Linux, with no network. With gVisor (``runsc``) the room gets a kernel of its own in user space."""
+    """Podman on Linux, with no network. With gVisor (``runsc``) the room gets a kernel of its own in user space.
+
+    ``--http-proxy=false``: Podman would otherwise copy this machine's proxy settings (which can hold a password)
+    into the room.
+    """
 
     name = "podman"
 
@@ -250,7 +254,7 @@ class Podman(Backend):
         runtime = ["--runtime", self.runsc] if self.runsc else []
         return [self.program, "run", "--interactive", "--rm", "--name", NAME, "--network", "none", *runtime,
                 "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "1024",
-                "--memory", "2g", "--log-driver", "none", IMAGE]  # fmt: skip
+                "--memory", "2g", "--log-driver", "none", "--http-proxy=false", IMAGE]  # fmt: skip
 
     def stop_command(self) -> list[str]:
         return [self.program, "stop", NAME]
@@ -647,12 +651,12 @@ async def _command_line(args) -> int:
         await room.start()
         if args.action == "check":
             result = await room.check()
-            sys.stdout.write(result.stdout.decode(errors="replace"))
-            sys.stderr.write(result.stderr.decode(errors="replace"))
+            sys.stdout.buffer.write(result.stdout)
+            sys.stderr.buffer.write(result.stderr)
             return 0 if result.ok else 1
         result = await room.run(args.command, timeout=args.timeout)
-        sys.stdout.write(result.stdout.decode(errors="replace"))
-        sys.stderr.write(result.stderr.decode(errors="replace"))
+        sys.stdout.buffer.write(result.stdout)
+        sys.stderr.buffer.write(result.stderr)
         return result.exit if result.exit is not None else 124
     finally:
         await room.stop()

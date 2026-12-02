@@ -92,6 +92,8 @@ def test_paths_stay_inside_the_work_folder(tmp_path):
                 with pytest.raises(WorkroomError, match="inside the work folder"):
                     await room.put(path, b"x")
             await room.put("link", b"replaced")  # replaces the link itself, never what it points to
+            await room.put(".draft.txt.part", b"a draft")
+            await room.put("draft.txt", b"final")  # its staging file never lands on a neighbour
             with pytest.raises(WorkroomError, match="inside the work folder"):
                 await room.run(["pwd"], cwd="../")
             with pytest.raises(WorkroomError, match="inside the work folder"):
@@ -102,6 +104,8 @@ def test_paths_stay_inside_the_work_folder(tmp_path):
     play(scenario)
     assert outside.read_text() == "the server's"
     assert not (root / "link").is_symlink() and (root / "link").read_bytes() == b"replaced"
+    assert (root / ".draft.txt.part").read_bytes() == b"a draft" and (root / "draft.txt").read_bytes() == b"final"
+    assert not [path.name for path in root.iterdir() if path.name.endswith(".part") and path.name != ".draft.txt.part"]
     assert not (tmp_path / "x.txt").exists()
 
 
@@ -144,6 +148,8 @@ def test_long_output_keeps_its_end(tmp_path):
 def test_commands_get_none_of_the_servers_environment(tmp_path, monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "not-a-real-key")
     monkeypatch.setenv("BW_SESSION", "not-a-real-session")
+    image = Fake.environment  # the image sets where Playwright's Chromium is
+    monkeypatch.setattr(Fake, "environment", lambda self: {**image(self), "PLAYWRIGHT_BROWSERS_PATH": "/opt/pw"})
 
     async def scenario():
         room = await started(tmp_path / "room")
@@ -155,6 +161,7 @@ def test_commands_get_none_of_the_servers_environment(tmp_path, monkeypatch):
     names = {line.split("=", 1)[0] for line in play(scenario).splitlines()}
     assert "ANTHROPIC_API_KEY" not in names and "BW_SESSION" not in names
     assert {"PATH", "HOME", "HTTPS_PROXY", "https_proxy", "TASK"} <= names
+    assert "PLAYWRIGHT_BROWSERS_PATH" in names  # the image's Chromium, which Playwright needs to find
 
 
 # --- the way out ---
@@ -378,9 +385,10 @@ def test_real_rooms_start_with_no_folders_no_ports_and_no_network(backend):
     assert "--user" in backend.root_command(["bash"]) and "root" in backend.root_command(["bash"])
 
 
-def test_podman_keeps_no_log_of_the_channel():
+def test_podman_keeps_no_log_of_the_channel_and_copies_no_proxy_in():
     command = Podman(gvisor=None).start_command()
     assert command[command.index("--log-driver") + 1] == "none"
+    assert "--http-proxy=false" in command  # the host's proxy settings can hold a password
 
 
 def test_apple_rooms_get_a_host_only_network_of_their_own(monkeypatch):
@@ -420,6 +428,12 @@ def test_the_fake_has_no_room_to_check(tmp_path):
             await room.stop()
 
     play(scenario)
+
+
+def test_the_command_line_passes_output_through_byte_for_byte(capsysbinary):
+    every_byte = "import sys; sys.stdout.buffer.write(bytes(range(256)))"
+    assert workroom.main(["--backend", "fake", "run", "--", sys.executable, "-c", every_byte]) == 0
+    assert capsysbinary.readouterr().out == bytes(range(256))
 
 
 # --- the image and the check script ---

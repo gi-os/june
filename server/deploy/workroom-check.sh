@@ -102,18 +102,29 @@ else:
     say("pass", "no container engine or host sockets")
 
 SECRET_NAME = re.compile(r"KEY|TOKEN|SECRET|PASSW|CREDENTIAL|SESSION|ANTHROPIC|OPENAI|^BW_|^JUNE_|^AWS_|^GH_|^GITHUB_", re.I)
-named = set()
+PROXY_NAME = re.compile(r"^(https?|all|ftp|no)_proxy$", re.I)
+ROOM_PROXY = {b"", b"http://127.0.0.1:3128"}  # the room's own way out, through the runner
+named, proxies = set(), set()
 for pid in ["self", *[entry for entry in os.listdir("/proc") if entry.isdigit()]]:
     try:
         with open(f"/proc/{pid}/environ", "rb") as environ:
-            names = [item.split(b"=", 1)[0].decode(errors="replace") for item in environ.read().split(b"\0") if item]
+            pairs = [item.split(b"=", 1) for item in environ.read().split(b"\0") if b"=" in item]
     except OSError:
         continue
-    named.update(name for name in names if SECRET_NAME.search(name))
+    for name, value in pairs:
+        name = name.decode(errors="replace")
+        if SECRET_NAME.search(name):
+            named.add(name)
+        if PROXY_NAME.match(name) and value not in ROOM_PROXY:
+            proxies.add(name)  # a proxy from the host, which can hold a password
 if named:
     say("FAIL", "variables that look like secrets (names only): " + ", ".join(sorted(named)))
 else:
     say("pass", "no variable that looks like a secret")
+if proxies:
+    say("FAIL", "proxy settings from outside the room (names only): " + ", ".join(sorted(proxies)))
+else:
+    say("pass", "no proxy settings but the room's own")
 
 # --- 2 and 3. the network ---
 
