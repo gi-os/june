@@ -103,6 +103,15 @@ class PrivacyCheckTest(unittest.TestCase):
         self.commit("person@sub." + "example.org\n")
         self.assertEqual(self.scan("HEAD^..HEAD").stdout, "sample file.txt:1: email\n")
 
+    def test_malformed_allowlist_fails_even_for_an_empty_commit_range(self):
+        self.allowlist.write_text("malformed entry\n", encoding="utf-8")
+        result = self.scan("HEAD..HEAD")
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(
+            result.stderr, "privacy-check: could not read the allowlist or inspect the Git range\n"
+        )
+
     def test_checks_commit_messages_and_new_or_renamed_paths_without_printing_values(self):
         filename = "ghp_" + "FAKECREDENTIAL"
         (self.repo / filename).touch()

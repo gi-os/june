@@ -18,3 +18,4 @@ commit and say `message` or `path`; added text findings use the path and line.
 Only add invented examples to `privacy-allow.txt`: write the reported kind,
 the SHA-256 digest of the exact match (without a trailing newline), and the
 Git path, separated by tabs. Do not whitelist real personal data or secrets.
+CI reads the base branch's allowlist, so land new exceptions in their own PR first.
