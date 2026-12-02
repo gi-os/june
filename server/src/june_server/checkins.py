@@ -56,9 +56,10 @@ class Checkin:
     at: dt.datetime
     text: str
     card: str
+    message_id: str | None = None
 
     def line(self) -> str:
-        return json.dumps({"at": self.at.isoformat(), "text": self.text, "card": self.card})
+        return json.dumps({"at": self.at.isoformat(), "text": self.text, "card": self.card, "message_id": self.message_id})
 
 
 def is_nothing(text: str) -> bool:
@@ -174,7 +175,7 @@ class Checkins:
             try:
                 saved = json.loads(line)
                 at = dt.datetime.fromisoformat(saved["at"])
-                found.append(Checkin(at if at.tzinfo else at.astimezone(), str(saved["text"]), str(saved["card"])))
+                found.append(Checkin(at if at.tzinfo else at.astimezone(), str(saved["text"]), str(saved["card"]), saved.get("message_id")))
             except (ValueError, KeyError, TypeError):
                 continue
         found.sort(key=lambda c: c.at)
@@ -207,6 +208,7 @@ class Checkins:
 
     def _card(self, entry: Checkin) -> Card:
         title, body = card_words(entry.text)
+        reply_id = f"act_checkin_reply_{entry.message_id}" if entry.message_id else "act_reply"
         return Card(
             id=entry.card,
             kind="other",
@@ -214,8 +216,7 @@ class Checkins:
             pebble="mist",
             title=title,
             body=body,
-            # The message is in the chat, and `june://chat` is a screen the app opens.
-            actions=[Action(id="act_reply", label="Reply", kind="link", target="june://chat")],
+            actions=[Action(id=reply_id, label="Reply", kind="link", target="june://chat")],
             sources=[],
             created_at=entry.at,
         )
@@ -299,8 +300,8 @@ class Checkins:
         if _same(said) in {_same(c.text) for c in self.today(now)}:
             return "repeat"
         self._number += 1
-        entry = Checkin(now, said, f"{CARD_PREFIX}{self._number}")
-        state._june_says(said)
+        message = state._june_says(said)
+        entry = Checkin(now, said, f"{CARD_PREFIX}{self._number}", message.id)
         self.entries.append(entry)
         state.today.put(self._card(entry))
         self._append(entry)

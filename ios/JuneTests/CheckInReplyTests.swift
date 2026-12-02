@@ -4,12 +4,14 @@ import Testing
 
 @MainActor
 struct CheckInReplyTests {
-    @Test func replyAddsNewRepliesWithoutReplacingHistoryOrDuplicatingFailedSends() async throws {
+    @Test func replyAddsOnlyTheLinkedCheckInWithoutReplacingHistory() async throws {
         let app = AppStore()
         app.useSampleData = true
         try await waitFor { app.dayPages[app.todayKey] != nil }
         let lastMessage = app.messages.popLast()
         let latest = try #require(lastMessage)
+        let otherIndex = try #require(app.messages.lastIndex { $0.role == .june })
+        let otherReply = app.messages.remove(at: otherIndex)
         let ownIndex = try #require(app.messages.lastIndex { $0.role == .you })
         let saved = app.messages[ownIndex]
         var failed = saved
@@ -21,13 +23,14 @@ struct CheckInReplyTests {
         app.messages.insert(older, at: 0)
         app.tab = .today
 
-        app.perform(Action(id: "act_reply", label: "Reply", kind: .link, target: "june://chat"))
+        app.perform(Action(id: "act_checkin_reply_\(latest.id)", label: "Reply", kind: .link, target: "june://chat"))
 
         #expect(app.tab == .chat)
         try await waitFor { app.messages.contains(latest) }
         #expect(app.messages.first == older)
         #expect(app.messages.contains(failed))
         #expect(!app.messages.contains(saved))
+        #expect(!app.messages.contains(otherReply))
         #expect(app.failedMessageIDs.contains(failed.id))
     }
 

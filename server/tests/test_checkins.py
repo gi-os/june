@@ -146,8 +146,8 @@ def test_an_answer_is_one_message_and_one_card(make, fake_model, when):
     (card,) = cards(client)
     assert card["id"] == "card_checkin_1" and card["pebble"] == "mist" and card["kind"] == "other"
     assert (card["title"], card["body"]) == ("Leave in ten minutes for the dentist", "It's at 15:00")  # normal case on a card
-    assert card["actions"] == [{"id": "act_reply", "label": "Reply", "kind": "link", "target": "june://chat"}]
-    assert saved(client) == [{"at": at(14).isoformat(), "text": message["text"], "card": "card_checkin_1"}]
+    assert card["actions"] == [{"id": f"act_checkin_reply_{message['id']}", "label": "Reply", "kind": "link", "target": "june://chat"}]
+    assert saved(client) == [{"at": at(14).isoformat(), "text": message["text"], "card": "card_checkin_1", "message_id": message["id"]}]
 
 
 def test_a_reply_goes_through_the_voice_check(make, fake_model):
@@ -333,6 +333,7 @@ def test_a_restart_brings_back_todays_cards_and_repeats_nothing(make, fake_model
     second = make(min_gap_minutes=0)
     assert [(card["id"], card["title"]) for card in cards(second)] == [("card_checkin_1", "Pay rent is due today")]
     assert len(chat(second)) == 1
+    assert cards(second)[0]["actions"][0]["id"] == f"act_checkin_reply_{chat(second)[0]['id']}"
     fake_model.replies += ["pay rent is due today", "the dentist moved to 16:00"]
     assert look(second) == "repeat"
     assert len(chat(second)) == 1 and len(cards(second)) == 1

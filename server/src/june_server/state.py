@@ -555,21 +555,21 @@ class State:
             )
         )
 
-    def _june_says(self, text: str) -> None:
+    def _june_says(self, text: str) -> Message:
         """A message from June in the chat, outside a reply (from a Desk task, say)."""
-        self.keep(
-            Message(
-                id=self._next_message_id(),
-                role="june",
-                text=text,
-                created_at=clock.now(),
-                where="local",
-                memory=[],
-                tools=[],
-                skills=[],
-                model=self.brain.model if self.brain else "",
-            )
+        message = Message(
+            id=self._next_message_id(),
+            role="june",
+            text=text,
+            created_at=clock.now(),
+            where="local",
+            memory=[],
+            tools=[],
+            skills=[],
+            model=self.brain.model if self.brain else "",
         )
+        self.keep(message)
+        return message
 
     async def _browser_tool(self, name: str, args: dict, approver=None):
         """One of June's browser tools. In chat a risky step becomes an approval card; in a Desk task, an approval."""

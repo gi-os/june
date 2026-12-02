@@ -334,7 +334,7 @@ final class AppStore {
     /// server's answers can't land after a switch.
     func reload() {
         loadTask?.cancel()
-        chatRefreshTask?.cancel()
+        checkInLoadTask?.cancel()
         loadTask = Task { await loadAll() }
     }
 
@@ -423,6 +423,10 @@ final class AppStore {
             if let screen = JuneTab(rawValue: action.target) { tab = screen } else { openPage(action.target) }
         case .link:
             openLink(action.target)
+            let checkInReplyPrefix = "act_checkin_reply_"
+            if action.target == "june://chat", action.id.hasPrefix(checkInReplyPrefix) {
+                loadCheckIn(String(action.id.dropFirst(checkInReplyPrefix.count)))
+            }
         case .draft:
             // The sheet loads the draft from the server (target is the draft id); the card's body is the fallback.
             clearDetailRoutes()
@@ -462,7 +466,6 @@ final class AppStore {
         case "june":
             guard let screen = url.host(), let tab = JuneTab(rawValue: screen.lowercased()) else { return }
             self.tab = tab
-            if tab == .chat { refreshChat() }
             let rest = url.pathComponents.filter { $0 != "/" }.first
             if tab == .days, let day = rest, DayKey.date(day) != nil { selectedDay = day }
             if tab == .map, let board = rest { openBoardID = board }
@@ -530,43 +533,28 @@ final class AppStore {
 
     // MARK: Chat
 
-    private var chatRefreshTask: Task<Void, Never>?
-    private var sendTask: Task<Void, Never>?
+    private var checkInLoadTask: Task<Void, Never>?
 
     private func chatHistory(from api: any JuneAPI) async throws -> [Message] {
         try await api.chatMessages(before: nil, limit: 50)
     }
 
-    private func refreshChat() {
-        chatRefreshTask?.cancel()
-        let version = apiVersion
-        chatRefreshTask = Task {
-            await loadTask?.value
-            await refreshChatHistory(version: version)
-        }
-    }
-
-    private func refreshChatHistory(version: Int) async {
+    private func loadCheckIn(_ id: String) {
+        checkInLoadTask?.cancel()
         guard let api else { return }
-        func current() -> Bool { !Task.isCancelled && version == apiVersion }
-        do {
-            while current() {
-                await sendTask?.value
-                guard current() else { return }
-                guard !isSending else { continue }
+        let version = apiVersion
+        checkInLoadTask = Task {
+            await loadTask?.value
+            func current() -> Bool { !Task.isCancelled && version == apiVersion }
+            guard current(), !messages.contains(where: { $0.id == id }) else { return }
+            do {
                 let history = try await chatHistory(from: api)
-                guard current() else { return }
-                // The stream may still deliver a reply that's already in history.
-                guard !isSending else { continue }
-                let loaded = Set(messages.map(\.id))
-                // Check-ins are June's messages. History can't match a sent question to its local ID.
-                let newReplies = history.filter { $0.role == .june && !loaded.contains($0.id) }
-                if !newReplies.isEmpty {
-                    messages = (messages + newReplies).sorted { $0.createdAt < $1.createdAt }
-                }
-                return
-            }
-        } catch { if current() { fail(error) } }
+                guard current(), !messages.contains(where: { $0.id == id }),
+                      let checkIn = history.first(where: { $0.id == id && $0.role == .june }) else { return }
+                let index = messages.firstIndex { $0.createdAt > checkIn.createdAt } ?? messages.endIndex
+                messages.insert(checkIn, at: index)
+            } catch { if current() { fail(error) } }
+        }
     }
 
     /// Starts sending if it can. Returns false, and the caller keeps the user's text and photos, when a
@@ -590,7 +578,7 @@ final class AppStore {
 
     private func start(_ text: String, images: [ImageRef], api: any JuneAPI) -> Bool {
         isSending = true
-        sendTask = Task { await send(text, images: images, api: api) }
+        Task { await send(text, images: images, api: api) }
         return true
     }
 
