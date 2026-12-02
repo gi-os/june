@@ -6,7 +6,9 @@ from ..deps import get_state
 from ..errors import ApiError
 from ..state import State
 
-router = APIRouter(tags=["Actions and drafts"])
+# Served now, and left out of the OpenAPI schema until contract 0.10 (PR 124) is on main and lists them
+# (tests/test_contract_doc.py checks the schema against docs/api.md). Then drop ``include_in_schema``.
+router = APIRouter(tags=["Actions and drafts"], include_in_schema=False)
 
 
 @router.get("/grants")

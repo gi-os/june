@@ -4,6 +4,7 @@ import json
 
 import pytest
 
+from june_server import state as state_module
 from june_server.skills import SkillError, SkillStore
 from test_chat import send
 from test_local_model import fake_model, model_chat  # noqa: F401 (fixtures)
@@ -56,7 +57,10 @@ def test_what_a_skill_may_not_be(tmp_path, change, why):
 # --- in chat ---
 
 
-def test_june_saves_a_skill_and_says_so(model_chat, fake_model):
+def test_june_saves_a_skill_and_says_so(model_chat, fake_model, monkeypatch):
+    # A clean turn: no pages in the prompt. The sample wiki's facts came from mail and texts, which taint a turn
+    # that recalls them, and then this waits for a card (tests/test_taint.py).
+    monkeypatch.setattr(state_module, "recall", lambda *args, **kwargs: [])
     fake_model.replies += [call("save_skill", **WEEKLY), "got it. saved how you like the weekly review"]
     events = send(model_chat, text="learn this: weekly review is three lines, done slipped next", agent="local")
     names = [name for name, _ in events]
@@ -121,7 +125,10 @@ def test_a_skill_with_a_secret_is_turned_down(model_chat, fake_model):
     assert fake_model.calls[-1]["messages"][-1]["content"].startswith("Not saved:")
 
 
-def test_june_remembers_a_fact(model_chat, fake_model):
+def test_june_remembers_a_fact(model_chat, fake_model, monkeypatch):
+    # A clean turn: no pages in the prompt. The sample wiki's facts came from mail and texts, which taint a turn
+    # that recalls them, and then this waits for a card (tests/test_taint.py).
+    monkeypatch.setattr(state_module, "recall", lambda *args, **kwargs: [])
     fake_model.replies += [call("remember", about="Robin Vale", kind="person", fact="Birthday is March 14."), "noted"]
     events = send(model_chat, text="robin's birthday is march 14", agent="local")
     assert dict(events)["tool"] == {"summary": "noted on Robin Vale"}
