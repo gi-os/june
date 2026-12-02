@@ -121,7 +121,11 @@ if [[ $mode == upload || $mode == doctor ]]; then
 fi
 
 if [[ $mode == doctor ]]; then
-  good "$(xcodebuild -version | head -1)"
+  if xcode_version=$(xcodebuild -version 2>/dev/null); then
+    good "${xcode_version%%$'\n'*}"
+  else
+    problem "Xcode could not run. Install full Xcode and complete its first-launch setup."
+  fi
   good "XcodeGen is installed"
   if (( problems )); then
     print -P "%B$problems thing(s) to fix before ios/release.sh can upload.%b" >&2
