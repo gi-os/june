@@ -31,6 +31,11 @@ SAFE = {
 }  # fmt: skip
 # These read files: their paths must stay inside the workspace.
 READS_FILES = {"cat", "du", "head", "ls", "tail", "wc"}
+# ``ps`` only in the plain forms that list processes. The BSD ``e`` option (``ps eww``, ``ps -e``) prints
+# each process's environment, which holds the server's own secrets.
+PS_ARGS = {"aux", "-A", "-a", "-x", "-ax", "-axu", "-u", "-l"}
+# Git options that write a file, read outside the repository, or run another program.
+_GIT_UNSAFE = ("--output", "--no-index", "--exec-path", "--upload-pack", "--receive-pack", "--ext-diff", "--textconv", "-O")
 # Local git, all undoable and none of it leaves the machine. Pushing, cloning,
 # remotes and config always ask.
 SAFE_GIT = {"status", "diff", "log", "show", "branch", "add", "commit", "restore", "switch", "checkout"}
@@ -42,13 +47,22 @@ class Commands:
         self.workspace = workspace
         self.git_commit_email = git_commit_email
 
+    def inside(self, path: Path) -> bool:
+        """True if ``path``, with every link followed, is the workspace or in it."""
+        try:
+            root, real = self.workspace.resolve(), path.resolve()
+        except (OSError, RuntimeError):  # a link loop, say
+            return False
+        return real == root or root in real.parents
+
     def folder(self, name: str = "") -> Path | None:
-        """A folder inside the workspace, or None if the name would leave it."""
+        """A folder inside the workspace, or None if the name would leave it (by its words, or by a link)."""
         if not name or name in (".", "./"):
             return self.workspace
         if name.startswith(("/", "~")) or ".." in Path(name).parts:
             return None
-        return self.workspace / name
+        path = self.workspace / name
+        return path if self.inside(path) else None
 
     @staticmethod
     def parts(command: str) -> list[str]:
@@ -75,7 +89,7 @@ class Commands:
             # One plain local subcommand, nothing that points git elsewhere.
             # Global options (-C, -c) would come before the subcommand, so requiring the
             # subcommand first rules them out; these two can still point it elsewhere.
-            if not args or args[0] not in SAFE_GIT or any(a.startswith(("--git-dir", "--work-tree")) for a in args):
+            if not args or args[0] not in SAFE_GIT or any(a.startswith(("--git-dir", "--work-tree", *_GIT_UNSAFE)) for a in args):
                 return False
             return not any(a.startswith(("/", "~")) or ".." in Path(a).parts for a in args[1:] if not a.startswith("-"))
         if program not in SAFE:
@@ -85,6 +99,8 @@ class Commands:
             return "-c" in args and args.index("-c") + 1 < len(args) and args[args.index("-c") + 1].isdigit() and 0 < int(args[args.index("-c") + 1]) <= 5 and not any(a in ("-f", "-i") for a in args)
         if program == "pmset":
             return args[:1] == ["-g"]
+        if program == "ps":
+            return all(arg in PS_ARGS for arg in args)
         if program in READS_FILES:
             for arg in args:
                 if arg.startswith("-"):
@@ -92,6 +108,12 @@ class Commands:
                 if arg.startswith(("/", "~")) or ".." in Path(arg).parts:
                     return False
         return True
+
+    def _leaves(self, argv: list[str], where: Path) -> bool:
+        """True if a file named in a read-only command leads out of the workspace by a link."""
+        if argv[0] not in READS_FILES and argv[0] != "git":
+            return False
+        return any(not self.inside(where / arg) for arg in argv[1:] if not arg.startswith("-"))
 
     def run(self, command: str, *, shell: bool, folder: str = "") -> tuple[int, str]:
         """Run in the workspace (or a folder in it). Returns the exit code and the output (the end of it, if long)."""
@@ -109,6 +131,8 @@ class Commands:
                     return code, "\n".join(o for o in outputs if o)
             return 0, "\n".join(o for o in outputs if o)
         argv = ["/bin/sh", "-c", command] if shell else shlex.split(command)
+        if not shell and self._leaves(argv, where):
+            return 2, "that path leaves the workspace"
         env = {
             "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
             "HOME": os.environ.get("HOME", ""),

@@ -97,3 +97,68 @@ def test_a_safe_chain_runs_part_by_part(tmp_path):
     assert commands.run("echo one && echo two", shell=False) == (0, "one\ntwo")
     code, output = commands.run("echo one && ls missing-folder && echo never", shell=False)
     assert code != 0 and output.startswith("one") and "never" not in output
+
+
+# --- a link in the workspace, and read-only commands that were not read-only ---
+
+
+@pytest.fixture
+def linked(tmp_path):
+    """A workspace with a link to a file outside it, and a link to a folder outside it."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.txt").write_text("outside-data")
+    workspace = tmp_path / "workspace"
+    (workspace / "notes").mkdir(parents=True)
+    (workspace / "notes" / "today.md").write_text("inside-data")
+    (workspace / "file-link").symlink_to(outside / "secret.txt")
+    (workspace / "folder-link").symlink_to(outside)
+    (workspace / "inside-link").symlink_to(workspace / "notes" / "today.md")
+    return workspace, outside
+
+
+def test_a_link_that_leaves_the_workspace_is_not_followed(linked):
+    from june_server.commands import list_files, read_file, write_file
+
+    workspace, outside = linked
+    assert read_file(workspace, "file-link") == "That path leaves the workspace."
+    assert read_file(workspace, "folder-link/secret.txt") == "That path leaves the workspace."
+    assert write_file(workspace, "file-link", "overwritten") == "That path leaves the workspace."
+    assert write_file(workspace, "folder-link/new.txt", "x") == "That path leaves the workspace."
+    assert (outside / "secret.txt").read_text() == "outside-data" and not (outside / "new.txt").exists()
+    assert list_files(workspace, "folder-link") == "That path leaves the workspace."
+    assert read_file(workspace, "inside-link") == "inside-data"  # a link that stays inside is fine
+
+
+def test_a_safe_command_does_not_read_through_a_link_that_leaves(linked):
+    workspace, _ = linked
+    commands = Commands(workspace)
+    assert commands.run("cat file-link", shell=False) == (2, "that path leaves the workspace")
+    assert commands.run("ls folder-link", shell=False) == (2, "that path leaves the workspace")
+    assert commands.run("cat folder-link/secret.txt", shell=False)[0] == 2
+    assert commands.run("cat inside-link", shell=False) == (0, "inside-data")
+    assert commands.folder("folder-link") is None and commands.folder("notes") == workspace / "notes"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git diff --output=copy.txt",  # writes a file anywhere
+        "git diff --output=/tmp/copy.txt",
+        "git log --output=copy.txt",
+        "git diff --no-index file-a file-b",  # reads any two files
+        "git log -Oorder.txt",
+        "git diff --ext-diff",
+        "ps eww -p 1",  # prints every process's environment
+        "ps -e",
+        "ps -eww",
+        "ps aux -E",
+    ],
+)
+def test_read_only_commands_that_write_or_leak_are_not_safe(tmp_path, command):
+    assert not Commands(tmp_path).is_safe(command)
+
+
+@pytest.mark.parametrize("command", ["ps", "ps aux", "ps -ax", "git status", "git diff", "git log -3", "git diff --stat"])
+def test_the_plain_forms_stay_safe(tmp_path, command):
+    assert Commands(tmp_path).is_safe(command)
