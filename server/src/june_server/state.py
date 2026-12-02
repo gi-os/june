@@ -558,10 +558,10 @@ class State:
             if kind == "text":
                 yield value
 
-    def keep_call_answer(self, text: str) -> None:
-        """What June said on a call, kept in the chat history next to your turn."""
+    def keep_call_answer(self, text: str) -> Message | None:
+        """What June said on a call, kept in the chat history next to your turn. None if there was nothing."""
         if not text:
-            return
+            return None
         self.keep(
             Message(
                 id=self._next_message_id(),
@@ -575,6 +575,7 @@ class State:
                 model=self.fast_brain.model if self.fast_brain else "",
             )
         )
+        return self.messages[-1]
 
     # --- Desk: real agents ---
 

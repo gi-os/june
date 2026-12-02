@@ -123,3 +123,16 @@ def test_each_turn_starts_with_the_last_ones_prompt(real_call, fake_model):
     # Each question goes in once.
     contents = [m["content"] for m in prompts[-1]]
     assert sum(c.endswith("third thing") for c in contents) == 1
+
+
+
+def test_an_empty_answer_adds_nothing_to_the_call(real_call, fake_model):
+    fake_model.replies += ["", "here now"]
+    with real_call.websocket_connect("/v1/call") as socket:
+        socket.receive_json()
+        socket.send_json({"type": "say", "id": "t1", "text": "you there"})
+        until_said(socket)
+        socket.send_json({"type": "say", "id": "t2", "text": "hello?"})
+        until_said(socket)
+    contents = [m["content"] for m in fake_model.calls[-1]["messages"]]
+    assert sum(c.endswith("you there") for c in contents) == 1  # the question once, not twice

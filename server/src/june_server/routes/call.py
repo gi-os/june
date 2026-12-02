@@ -75,15 +75,13 @@ async def call(socket: WebSocket) -> None:
                 await send({"type": "words", "turn": turn, "text": piece})
             said = chat_tidy("".join(spoken))
             await send({"type": "said", "turn": turn, "text": said, "interrupted": False})
-            if state.real:
-                state.keep_call_answer(said)
-                history.append(state.messages[-1])
+            if state.real and (kept := state.keep_call_answer(said)):
+                history.append(kept)
         except asyncio.CancelledError:
             said = "".join(spoken).strip()
             await send({"type": "said", "turn": turn, "text": said, "interrupted": True})
-            if state.real and said:
-                state.keep_call_answer(said + "…")
-                history.append(state.messages[-1])
+            if state.real and said and (kept := state.keep_call_answer(said + "…")):
+                history.append(kept)
             raise
         except ModelError:
             said = "".join(spoken).strip()
