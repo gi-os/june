@@ -6,7 +6,7 @@
 
 - Base URL: `http://<home-server>:8787/v1`, reached over Tailscale. Behind `tailscale serve` it is `https://<home-server>.<tailnet>.ts.net/v1`, with a path in front if June is served under one.
 - Auth: `Authorization: Bearer <device token>` on every route except `POST /pair`. The app gets the token once, when you pair the phone, and keeps it in the Keychain.
-- JSON, `snake_case` keys, ids are strings. Id prefixes: `src_` source refs, `img_` images, `pg_` wiki pages, `act_` actions, `prop_` proposals, `drf_` drafts, `mtg_` meetings, `acct_` accounts, `txn_` transactions, `cns_` consents, `prf_` profile items, `app_` apps, `con_` connectors, `atv_` activity items.
+- JSON, `snake_case` keys, ids are strings. Id prefixes: `src_` source refs, `img_` images, `pg_` wiki pages, `act_` actions, `prop_` proposals, `drf_` drafts, `mtg_` meetings, `acct_` accounts, `txn_` transactions, `cns_` consents, `prf_` profile items, `app_` apps, `con_` connectors, `atv_` activity items, `ptk_` phone tasks.
 - Times are ISO 8601 with a numeric offset and no fractional seconds: `2026-11-30T07:45:00-05:00`. Readers accept fractional seconds too. Dates (a day, no time) are `YYYY-MM-DD`. Every field below named `at`, `when`, `eta`, `*_at` or `starts_at`/`ends_at` is a time; `date` is a date.
 - Optional fields (marked `?`) are left out when empty, never sent as `null`. The one exception is `rating` in `POST /feedback`, where `null` clears a rating.
 - Status codes: `200` for any response with a body (including `POST /tasks`), `202` where this document says so (recording upload), `204` where this document says so.
@@ -512,6 +512,29 @@ Activity { "id": "atv_…", "at", "kind": "made|changed|removed|sent|filed|sched
 - **The recap.** Each evening, if June did anything on her own that day, a Today card sums it up ("Today I filed 12 emails and made a budget app"), with a `link` action to `june://activity`, and a `recap` notification.
 - Items keep for 90 days. What an item says follows the same privacy rules as cards.
 
+## On the phone (new in 0.9)
+
+Some things only the phone can do, like adding to your Reminders app. The server asks, and the app does them.
+
+| Method | Path | Body | Returns |
+|---|---|---|---|
+| GET | `/phone/tasks` | | `[PhoneTask]`, oldest first, waiting for this device |
+| POST | `/phone/tasks/{id}` | `{ "status": "done|failed", "external_id"?, "error"? }` | `204` |
+
+```jsonc
+PhoneTask { "id": "ptk_…", "kind": "reminder_add|reminder_done|reminder_remove", "created_at",
+            "reminder": { "title": "Buy milk", "list": "Groceries"?, "due": "2026-12-03" or "2026-12-03T09:00:00-05:00"?,
+                          "notes"?, "priority": "none|low|medium|high"?, "external_id"? } }
+```
+
+- Only a device with the `reminders` source on gets these, after you've given it access to Reminders.
+- The app picks tasks up when it opens, in a background refresh, and when a silent push arrives with `"june": { "tasks": true }`. It does each one with the phone's Reminders and reports back with `POST`, with `external_id` (the reminder's identifier) for `reminder_add`. Reporting the same task twice is a no-op.
+- `list` is a Reminders list by name. Without it, the default list is used. A list that doesn't exist is created.
+- `reminder_done` needs a reminder's `external_id`: one June added, or one of yours that came in through `/ingest`. `reminder_remove` works only on reminders June added. June never completes or removes your own reminders on her own, only when you ask (in chat, or with Done).
+- **Done, in June.** Reminders that are due or overdue show on Today as `reminder` cards, with the reminder in `sources` (`kind` `task`, `id` its `external_id`) and a `server` action "Done". Tapping Done marks it done in your Reminders app: the server answers with the card gone from Today and queues `reminder_done`, which the app does at once since it's open. The app can also show your Reminders lists itself (it reads them on the phone) with a checkbox per reminder. Ticking one there completes it on the phone directly and sends the change with `/ingest`, so no phone task is needed.
+- A task nobody picks up in 7 days fails. Its activity item (What June Did) says so.
+- Each add is in What June Did, with Undo (it removes the reminder). After June has read something from outside in a chat (mail, a page), adding to Reminders becomes a proposal (`kind` `reminder`) first.
+
 ## Call (phase 3, new in 0.4)
 
 `GET /call` upgrades to a WebSocket. Send the same `Authorization` header with the handshake; without a known token the server refuses before the upgrade.
@@ -555,6 +578,7 @@ June has its own web browser on the home server. You can watch it and take it ov
 - **New: connectors and suggestions.** Apps and services June uses as you through their own MCP server and sign-in (`Source.kind` `connector`, ids `con_…`, `GET /setup/connectors`). June suggests the ones she sees a use for (`suggested`, `why`), in Setup and on Today, and `june://connect/<source id>` opens the sign-in.
 - **New: notifications.** `PUT /devices/push` registers the phone for push, and `GET`/`PATCH /notifications` holds what June may notify about and quiet hours. Nothing that must stay home goes in a push.
 - **New: What June Did.** `GET /activity` lists every change June made, on her own or after you approved, with `POST /activity/{id}/undo` where it can be undone, and an evening recap card. `june://activity` opens it.
+- **New: on the phone.** `GET /phone/tasks` and `POST /phone/tasks/{id}`: the server asks the phone to add to your Reminders app (and to complete reminders, or remove what June added), and the app reports back. Due reminders show on Today with Done, and the app's Reminders list ticks them off.
 
 ### 0.8
 
