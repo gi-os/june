@@ -702,15 +702,15 @@ Access { "read": "all|some|none", "kinds": ["person", "project"]?, "write": true
 - `this_device` marks the device asking. `last_seen_at` is its last request, to the minute.
 - In `/devices/push` and `/devices/keys`, `push` and `keys` mean the calling device; they aren't ids. Device ids start with `dev_`.
 - Unpairing needs only an `app` token, since it only takes power away, and any `app` device can unpair any other. To unpair the calling device, use `DELETE /pair`. For a lost phone with no other device at hand, the server's command line lists and unpairs devices too.
-- New devices and unpairings go in the gate's log. A device not seen for 90 days gets a Today card offering to unpair it, with a `link` to `june://devices`.
+- New devices and unpairings go in the gate's log. A device not seen for 90 days, or an `mcp` or `read` device not seen for 30, gets a Today card offering to unpair it, with a `link` to `june://devices` and a `server` action Keep that asks again after the same time.
 
 | Scope | May use | Made by |
 |---|---|---|
-| `app` | Everything in this document. Only `app` devices approve | Pairing, by default |
+| `app` | Everything in this document, but not `/mcp`. Only `app` devices approve | Pairing, by default |
 | `mcp` | Only `/mcp` (see `docs/mcp.md`). Every `/v1` route answers `403 wrong_scope`, except `DELETE /pair` | Pairing with `"scope": "mcp"`, or Claude's own sign-in to June |
-| `read` | `GET` routes and the streams, and `DELETE /pair`. Anything else is `403 wrong_scope`, and `/call` and `/browser/live` refuse it | Pairing with `"scope": "read"` |
+| `read` | `GET` routes and the streams, and `DELETE /pair`. Anything else is `403 wrong_scope`, and `/call`, `/browser/live` and `/mcp` refuse it | Pairing with `"scope": "read"` |
 
-Tokens from before 0.10 are `app`.
+Tokens from before 0.10 are `app`. `/mcp` takes only `mcp` tokens, except a token from before 0.10 while signed only is off (see Moving to 0.10).
 
 ### Outside apps (new in 0.10)
 
@@ -772,7 +772,7 @@ AutonomyGroup { "id": "reminders", "label": "Reminders", "detail": "Add and comp
 - **Whatever started it.** The choices apply the same way to what you started and to what June starts on her own, from a schedule or (in a later version) an app's background note. A run nobody is watching does what Just do it and its grants allow. Anything else becomes a proposal and a `needs_you` notification, and the run waits for it or moves on.
 - **Just do it** still asks when the task has read outside text (a web page, a mail, a connector's answer) and the action could carry something out or leave something behind: typing, sending, a command, a connector call, an address June put together herself, or a write to her memory, skills or files. Everything June does on her own is in What June Did, with Undo where it can be undone.
 - **Money.** `per_day` and `per_purchase` cap all spending, approved or not. Past them is `403 over_limit`. Spending is never Just do it as a group: each purchase asks, or runs under a grant with a cap. This is looked at again once one-time cards exist, since each card is capped and locked to one shop. `just_do_it` is the most grants may spend in a day without asking you. Without it, a grant for money is refused (`422`). Amounts are in the server's one currency.
-- **Signed only.** When on, every approval must be signed, including from devices paired before 0.10. Turning it on needs an `app` device that signs (`409 conflict` otherwise), so you can't lock yourself out. Turning it off is a `policy.change`.
+- **Signed only.** When on, every approval must be signed, including from devices paired before 0.10. It is on for a new setup, and off on a server set up before 0.10 until you turn it on. Turning it on needs an `app` device that signs (`409 conflict` otherwise), so you can't lock yourself out. Turning it off is a `policy.change`.
 - June can never change these settings herself, and there is no group for that.
 - The server lists the groups and may add more later, so draw any group from its `label` and `detail`. The groups in this version, with how they start (the same as what June does in 0.9):
 
@@ -803,7 +803,7 @@ Nothing breaks the day a server moves to 0.10. Older apps keep working, and appr
 - **A device that pairs on a 0.10 server without keys** (an older app) can read and chat but can't approve (`403 signature_required`). Once its app is updated, it pairs again: `PUT /devices/keys` is only for devices paired before 0.10, and is `409 conflict` for others.
 - **The 0.10 app on an older server** sees no `contract` in `/status` and no `intent` on proposals. It approves the 0.9 way, with Face ID before any `cost`, and tells you that server can't check approvals.
 - Once every `app` device signs, June shows a Today card suggesting signed only, with a `link` to `june://settings/autonomy`.
-- A token paired for Claude Code before 0.10 stays `app` until it pairs again with `"scope": "mcp"`.
+- A token paired for Claude Code before 0.10 stays `app`, and keeps working on `/mcp` until you turn on signed only. Then Claude Code pairs again with `"scope": "mcp"`.
 
 ## Call (phase 3, new in 0.4)
 
@@ -853,9 +853,9 @@ The security version. A token says which device is asking; approving now also ta
 - **New: outside apps.** An app that signs in over MCP (the Claude app) is an `mcp` device with `via`, `returns_to` and `access`: what it may read and whether it may write. Letting one in is a `device.add` that always needs a Face ID signature, and its card sets `access`. What it reads follows `never_send` and spaces.
 - **New: the gate.** `GET /gate`, `POST /gate/pause`, `POST /gate/resume`, `GET /gate/audit`, and a `gate` event on `/today/stream`.
 - **New: autonomy.** `GET` and `PATCH /settings/autonomy`: Ask me, Just do it or Never per group, with floors, money caps and signed only. Settings that let June do more, privacy ones included, come back as a proposal to sign.
-- **Changed:** approving and pairing need Tailscale, `https` or this machine (before, only approving a `cost` did). `mail` joins the default `never_send`. From a notification, only `tap` proposals can be approved. New error codes `wrong_scope`, `signature_required`, `bad_signature`, `over_limit` (caps were `forbidden`), `expired` (was `conflict`) and `paused`, with the same statuses as before where one existed. Apps that show `message` for unknown codes need no change.
+- **Changed:** approving and pairing need Tailscale, `https` or this machine (before, only approving a `cost` did). `mail` joins the default `never_send`. From a notification, only `tap` proposals can be approved. `/mcp` takes only `mcp` tokens, and signed only is on for a new setup. New error codes `wrong_scope`, `signature_required`, `bad_signature`, `over_limit` (caps were `forbidden`), `expired` (was `conflict`) and `paused`, with the same statuses as before where one existed. Apps that show `message` for unknown codes need no change.
 - **New, optional:** `NotificationSettings.private` (on for a new setup), `fetches` on `PUT /devices/push` and `GET /notifications/{id}`, for pushes with no words; `read_outside` on proposals and pushes, which can't be approved from a notification; `pin` in the pairing link; `origin` on wiki facts; `grant_id` on activity; `approved_by` and `grant_options` on proposals; `contract` in `/status`; `june://devices`, `june://gate` and `june://settings/autonomy`.
-- **Moving over:** devices paired before 0.10 may approve unsigned until you turn on signed only. See Moving to 0.10.
+- **Moving over:** devices paired before 0.10 may approve unsigned, and their tokens work on `/mcp`, until you turn on signed only. See Moving to 0.10.
 
 ### 0.9
 
