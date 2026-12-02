@@ -33,7 +33,8 @@ from mcp.client.streamable_http import streamable_http_client
 from mcp.shared.auth import AuthorizationCodeResult, OAuthClientInformationFull, OAuthClientMetadata, OAuthToken
 
 from . import clock
-from .config import MeetingServiceSettings
+from .config import MeetingServiceSettings, Settings
+from .mcp_client import Link
 from .errors import ApiError, not_found
 from .models import ConnectResult, Meeting, Notes, Owed, Person, Prep, MeetingDoc, MeetingService, Source, SourceRef
 
@@ -44,6 +45,11 @@ WINDOW_AHEAD = dt.timedelta(days=14)
 REFRESH_SECONDS = 600
 SIGN_IN_WAIT = 15.0
 OWED_DAYS = 14  # owed items from meetings this recent show on Today
+CHECK_SECONDS = 20.0  # Connect checks the service answers, no longer
+READ_SECONDS = 180.0  # one whole refresh, every meeting's notes included
+EMPTY_READS = 3  # a past meeting whose notes stay empty this many times isn't asked again
+MOST_TITLE, MOST_TEXT, MOST_SUMMARY = 200, 500, 4000  # characters, as untrusted as a web page
+MOST_ENTRIES = 30  # decisions, action items or people of one meeting
 
 
 # --- reading what a service sends ------------------------------------------------
@@ -130,7 +136,7 @@ def _name(value) -> str | None:
         value = _pick(value, "name", "display_name", "full_name")
     if not isinstance(value, str) or "@" in value:
         return None
-    return value.strip() or None
+    return value.strip()[:MOST_TITLE] or None
 
 
 def _texts(value) -> list[str]:
@@ -138,21 +144,21 @@ def _texts(value) -> list[str]:
     for entry in value or []:
         text = entry if isinstance(entry, str) else _pick(entry, "text", "title", "description") if isinstance(entry, dict) else None
         if isinstance(text, str) and text.strip():
-            out.append(text.strip())
-    return out
+            out.append(text.strip()[:MOST_TEXT])
+    return out[:MOST_ENTRIES]
 
 
 def _items(value) -> list[Item]:
     out = []
     for entry in value or []:
         if isinstance(entry, str):
-            out.append(Item(entry.strip()))
+            out.append(Item(entry.strip()[:MOST_TEXT]))
         elif isinstance(entry, dict) and (text := _pick(entry, "text", "title", "description")):
             owner = _name(_pick(entry, "owner", "assignee", "assigned_to", "who"))
             to = _name(_pick(entry, "for", "to", "recipient"))
             mine = entry.get("is_mine") is True or entry.get("mine") is True
-            out.append(Item(str(text).strip(), owner or ("you" if mine else None), _date(_pick(entry, "due", "due_date", "due_at")), to))
-    return out
+            out.append(Item(str(text).strip()[:MOST_TEXT], owner or ("you" if mine else None), _date(_pick(entry, "due", "due_date", "due_at")), to))
+    return [item for item in out if item.text][:MOST_ENTRIES]
 
 
 def found(raw: dict) -> Found | None:
@@ -162,19 +168,19 @@ def found(raw: dict) -> Found | None:
     if ext_id is None or not isinstance(title, str) or starts_at is None:
         return None
     ends_at = _time(_pick(raw, "ends_at", "end_time", "end", "ended_at")) or starts_at + dt.timedelta(minutes=30)
-    people = [name for name in map(_name, _pick(raw, "attendees", "participants", "people") or []) if name]
+    people = [name for name in map(_name, _pick(raw, "attendees", "participants", "people") or []) if name][:MOST_ENTRIES]
     url = _pick(raw, "url", "link", "web_url")
     summary = _pick(raw, "summary", "overview")
     decisions = raw.get("decisions", raw.get("key_decisions"))
     items = _pick(raw, "action_items", "actions", "tasks", "next_steps")
     return Found(
         ext_id=str(ext_id),
-        title=title.strip(),
+        title=title.strip()[:MOST_TITLE],
         starts_at=starts_at,
         ends_at=ends_at,
         people=people,
         url=url if isinstance(url, str) and url.startswith("https://") else None,
-        summary=summary if isinstance(summary, str) else None,
+        summary=summary[:MOST_SUMMARY] if isinstance(summary, str) else None,
         decisions=_texts(decisions) if isinstance(decisions, list) else None,
         items=_items(items) if items is not None else ([] if "action_items" in raw else None),
     )
@@ -249,6 +255,7 @@ class TokenFile:
 class Service:
     settings: MeetingServiceSettings
     folder: Path
+    base: Settings
     callback_url: str = "http://127.0.0.1/connectors/callback"  # set to the phone's address at Connect
     status: str = "off"
     detail: str | None = None
@@ -257,21 +264,30 @@ class Service:
     _code: asyncio.Future | None = None
     _state: str | None = None
     signed_out: int = 0  # times signed out: a read that started before one is stale
+    empty: dict[str, int] = field(default_factory=dict)  # ext id -> reads that found no notes
+    _link: Link | None = None
 
     def __post_init__(self) -> None:
         self.tokens = TokenFile(self.folder / "connectors" / f"{self.settings.id}.json")
         self.turned_off = self.folder / "connectors" / f"{self.settings.id}.off"
-        if not self.turned_off.exists() and (self._token() or self.tokens.signed_in()):
+        if not self.turned_off.exists() and (self._configured() or self.tokens.signed_in()):
             self.status = "on"
 
-    def _token(self) -> str | None:
-        name = self.settings.token_env
-        return os.environ.get(name) or None if name else None
+    def _configured(self) -> bool:
+        """Signed in from the server's config (a headers file) rather than the service's page."""
+        return bool(self.settings.headers_file)
 
-    def _http(self) -> httpx2.AsyncClient:
-        if token := self._token():
-            return httpx2.AsyncClient(headers={"Authorization": f"Bearer {token}"}, timeout=30)
-        return httpx2.AsyncClient(auth=self._oauth(), timeout=30)
+    def link(self) -> Link:
+        """The connection, through main's MCP client (its timeouts and its private headers file)."""
+        if self._link is None:
+            self._link = Link(self.settings.tool_server(), self.base, auth=None if self._configured() else self._oauth())
+        return self._link
+
+    async def drop_link(self) -> None:
+        """Close the connection: the next call starts afresh (new sign-in, new address, no wait after a failure)."""
+        link, self._link = self._link, None
+        if link is not None:
+            await link.stop()
 
     def _oauth(self, redirect=None, callback=None) -> OAuthClientProvider:
         async def no_browser(_url: str) -> None:
@@ -284,8 +300,7 @@ class Service:
         return OAuthClientProvider(self.settings.url, metadata, self.tokens, redirect or no_browser, callback)
 
     async def call(self, tool: str, arguments: dict) -> object:
-        async with self._http() as http, Client(streamable_http_client(self.settings.url, http_client=http)) as client:
-            return payload(await client.call_tool(tool, arguments))
+        return payload(await self.link().result(tool, arguments))
 
     async def read_list(self, start: dt.date, end: dt.date) -> list[Found]:
         names = self.settings.list_args
@@ -301,7 +316,7 @@ class Service:
     # signing in with the service's own page (MCP OAuth)
 
     async def begin_sign_in(self) -> ConnectResult:
-        if self._token():
+        if self._configured():
             self.status = "on"
             return ConnectResult(next="done")
         loop = asyncio.get_running_loop()
@@ -343,7 +358,7 @@ class Service:
             self.status, self.detail = "on", None
 
     def finish_sign_in(self, code: str, state: str | None) -> bool:
-        if self._code is None or self._code.done() or (self._state and state != self._state):
+        if self._code is None or self._code.done() or not self._state or state != self._state:
             return False
         self._code.set_result(AuthorizationCodeResult(code=code, state=state))
         return True
@@ -355,7 +370,7 @@ class Service:
         _write_private(self.turned_off, "")  # stays off after a restart, even with a token in the config
         self.tokens.clear()
         self.found.clear()
-        self.status, self.detail = "off", ("Signed in from the server's config" if self._token() else None)
+        self.status, self.detail = "off", ("Signed in from the server's config" if self._configured() else None)
 
 
 # --- all of them ----------------------------------------------------------------------
@@ -370,11 +385,12 @@ class MeetingServices:
         self,
         services: tuple[MeetingServiceSettings, ...],
         folder: Path,
+        base: Settings,
         me: Callable[[], list[str]],
         keep_work_items: Callable[[], bool],
         work_allowed: bool = True,
     ) -> None:
-        self.services = {s.id: Service(s, folder) for s in services}
+        self.services = {s.id: Service(s, folder, base) for s in services}
         self._blocked = set() if work_allowed else {s.id for s in services if s.space == "work"}
         for source_id in self._blocked:
             self.services[source_id].status, self.services[source_id].detail = "off", "Work accounts are off in the server's config"
@@ -383,6 +399,7 @@ class MeetingServices:
         self._keep_work_items = keep_work_items
         self._index: dict[str, tuple[str, str]] = {}  # June's meeting id -> (source id, ext id)
         self._task: asyncio.Task | None = None
+        self._soon: set[asyncio.Task] = set()  # refreshes started by Connect
 
     def __contains__(self, source_id: str) -> bool:
         return source_id in self.services
@@ -415,14 +432,35 @@ class MeetingServices:
             raise ApiError(409, "conflict", f"{name} is a work account, and those are off in the server's config")
         service.callback_url = base + "/connectors/callback"
         service.turned_off.unlink(missing_ok=True)
-        if service.status == "on" and await self.refresh(source_id):
+        await service.drop_link()
+        if service.status == "on" and await self._answers(service):
+            self._refresh_soon(source_id)
             return ConnectResult(next="done")
         # Signed out, or the service turned June's sign-in down: sign in again.
+        await service.drop_link()
         result = await service.begin_sign_in()
-        if result.next == "done" and not await self.refresh(source_id):
-            service.status, service.detail = "error", f"{name} didn't let June in"
-            raise ApiError(503, "unavailable", f"Couldn't read meetings from {name}")
+        if result.next == "done":
+            if not await self._answers(service):
+                service.status, service.detail = "error", f"{name} didn't let June in"
+                raise ApiError(503, "unavailable", f"Couldn't read meetings from {name}")
+            self._refresh_soon(source_id)
         return result
+
+    async def _answers(self, service: Service) -> bool:
+        """Whether the service lists meetings for June now: one short call, so Connect never hangs."""
+        today = clock.now().date()
+        try:
+            await asyncio.wait_for(service.read_list(today, today + dt.timedelta(days=1)), CHECK_SECONDS)
+        except Exception as error:  # noqa: BLE001 - turned down, or down
+            log.warning("%s didn't answer June: %s", service.settings.name, type(error).__name__)
+            return False
+        return True
+
+    def _refresh_soon(self, source_id: str) -> None:
+        """The whole read (notes of every past meeting) goes on after Connect has answered."""
+        task = asyncio.create_task(self.refresh(source_id))
+        self._soon.add(task)
+        task.add_done_callback(self._soon.discard)
 
     def finish_sign_in(self, code: str, state: str | None) -> bool:
         return any(s.finish_sign_in(code, state) for s in self.services.values())
@@ -453,14 +491,20 @@ class MeetingServices:
             self._task = asyncio.create_task(self._keep_up())
 
     async def stop(self) -> None:
-        if self._task:
-            self._task.cancel()
-            self._task = None
+        for task in [self._task, *self._soon]:
+            if task:
+                task.cancel()
+        self._task = None
+        for service in self.services.values():
+            await service.drop_link()
 
     async def _keep_up(self) -> None:
         while True:
             for source_id in self.services:
-                await self.refresh(source_id)
+                try:
+                    await self.refresh(source_id)
+                except Exception as error:  # noqa: BLE001 - one bad round must not end keeping up
+                    log.warning("couldn't refresh %s: %s", self.services[source_id].settings.name, type(error).__name__)
             await asyncio.sleep(REFRESH_SECONDS)
 
     async def refresh(self, source_id: str) -> bool:
@@ -470,16 +514,7 @@ class MeetingServices:
             return False
         now, signed_out = clock.now(), service.signed_out
         try:
-            meetings = await service.read_list(now.date() - WINDOW_BACK, now.date() + WINDOW_AHEAD)
-            fresh: dict[str, Found] = {}
-            for meeting in meetings:
-                known = service.found.get(meeting.ext_id)
-                if not meeting.complete and meeting.starts_at <= now:
-                    # Past meetings' notes feed prep and what you owe. Recent ones are read
-                    # every time (notes still change); older ones once.
-                    settled = known and known.has_notes and known.starts_at < now - dt.timedelta(days=OWED_DAYS)
-                    meeting = known if settled else await self._notes_of(service, meeting, known)
-                fresh[meeting.ext_id] = meeting
+            fresh = await asyncio.wait_for(self._read(service, now), READ_SECONDS)
         except Exception as error:  # noqa: BLE001 - a service being down must not take June down
             log.warning("couldn't read meetings from %s: %s", service.settings.name, type(error).__name__)
             service.detail = f"Couldn't reach {service.settings.name}"
@@ -492,8 +527,30 @@ class MeetingServices:
         for ext_id in fresh:
             self._index[meeting_id(source_id, ext_id)] = (source_id, ext_id)
         service.detail = None
-        self._keep_owed(service, since=now - WINDOW_BACK)
+        try:
+            self._keep_owed(service, since=now - WINDOW_BACK)
+        except OSError as error:  # a full disk: what you owe still shows, it just isn't saved this time
+            log.warning("couldn't save what you owe from %s: %s", service.settings.name, type(error).__name__)
         return True
+
+    async def _read(self, service: Service, now: dt.datetime) -> dict[str, Found]:
+        meetings = await service.read_list(now.date() - WINDOW_BACK, now.date() + WINDOW_AHEAD)
+        fresh: dict[str, Found] = {}
+        for meeting in meetings:
+            ext_id, known = meeting.ext_id, service.found.get(meeting.ext_id)
+            if not meeting.complete and meeting.starts_at <= now:
+                # Past meetings' notes feed prep and what you owe. Recent ones are read every time
+                # (notes still change); older ones once, and one whose notes stay empty a few times.
+                old = meeting.starts_at < now - dt.timedelta(days=OWED_DAYS)
+                empty = service.empty.get(ext_id, 0) >= EMPTY_READS and meeting.starts_at < now - dt.timedelta(days=1)
+                if known and ((known.has_notes and old) or empty):
+                    meeting = known
+                else:
+                    meeting = await self._notes_of(service, meeting, known)
+                    service.empty[ext_id] = 0 if meeting.complete else service.empty.get(ext_id, 0) + 1
+            fresh[ext_id] = meeting
+        service.empty = {ext_id: count for ext_id, count in service.empty.items() if ext_id in fresh}
+        return fresh
 
     # your own action items
 

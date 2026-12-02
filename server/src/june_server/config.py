@@ -115,7 +115,7 @@ class MeetingServiceSettings:
     name: str  # shown in Setup, Days and Today
     url: str  # the service's MCP address
     space: str = "home"  # "work" keeps it in the work space
-    token_env: str = ""
+    headers_file: str = ""  # instead of signing in: a private file of "Name: value" lines, as for [[mcp.servers]]
     list_tool: str = "list_meetings"  # called with two ISO dates
     list_args: tuple[str, str] = ("start", "end")
     get_tool: str = "get_meeting"  # called with the service's meeting id
@@ -130,9 +130,25 @@ class MeetingServiceSettings:
         local = address.scheme == "http" and address.hostname in ("127.0.0.1", "localhost", "::1")
         if not (address.scheme == "https" and address.hostname) and not local:
             raise ValueError("meeting_services: url must be https (or http on this machine)")
-        # Only a variable meant for June: a typo must not send another key to the service.
-        if self.token_env and not re.fullmatch(r"JUNE_[A-Za-z0-9_]+", self.token_env):
-            raise ValueError("meeting_services: token_env must be a variable named JUNE_…")
+        if len(self.list_args) != 2 or not all(isinstance(name, str) and name for name in self.list_args):
+            raise ValueError("meeting_services: list_args names the two date arguments, like [\"start\", \"end\"]")
+        if len(self.id) > 24:
+            raise ValueError("meeting_services: id is at most 24 characters")
+
+    def tool_server(self) -> McpServerSettings:
+        """The service as main's MCP client takes it (never offered to a brain: see ``Settings``)."""
+        return McpServerSettings(name=self.id, url=self.url, headers_file=self.headers_file)
+
+
+def same_address(one: str, other: str) -> bool:
+    """Two MCP addresses that reach the same server."""
+    a, b = urlsplit(one), urlsplit(other)
+    ports = {"https": 443, "http": 80}
+    return (
+        (a.hostname or "").lower() == (b.hostname or "").lower()
+        and (a.port or ports.get(a.scheme)) == (b.port or ports.get(b.scheme))
+        and a.path.rstrip("/") == b.path.rstrip("/")
+    )
 
 
 @dataclass(frozen=True)
@@ -266,6 +282,16 @@ class Settings:
     sample_delay: float = 0.35  # seconds between sample stream events
     consent_seconds: float = 120.0  # how long a "may I use the cloud?" waits for you
     source: Path | None = None  # the config file that was loaded, if any
+
+    def __post_init__(self) -> None:
+        ids = [service.id for service in self.meeting_services]
+        if len(set(ids)) != len(ids):
+            raise ValueError("meeting_services: two services have the same id")
+        for service in self.meeting_services:
+            for server in self.mcp.servers:
+                # A notes service's tools must never reach a brain: its Work meetings follow the Work space's rules.
+                if server.url and same_address(server.url, service.url):
+                    raise ValueError(f"[[mcp.servers]] {server.name!r} is the notes service {service.id}: list it in one place only")
 
 
 def find_config(start: Path | None = None) -> Path | None:

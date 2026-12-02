@@ -1,0 +1,230 @@
+"""``june doctor``: check that June can work, and say what fixes each problem.
+
+One line per check: ``ok`` passed, ``!!`` failed (and the command that fixes it
+on the next line), ``--`` not set up or not needed. The exit status is 1 when
+anything failed.
+"""
+
+from __future__ import annotations
+
+import argparse
+import dataclasses
+from dataclasses import dataclass
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from . import CONTRACT_VERSION, __version__
+from .checks import Tools, chromium_installed, claude_answers, healthy, playwright_present
+from .config import KeyFileError, Settings, claude_key, claude_key_file, load_settings
+from .home import View, load_view, resolve_config
+from .probe import models_at
+from .voice import find_soul
+from .wizard import real_tools
+
+BROWSER_FIX = "june install-browser"
+BW_FIX = "brew install bitwarden-cli"
+
+
+@dataclass
+class Line:
+    what: str
+    state: str  # "ok", "fail" or "skip"
+    text: str
+    fix: str = ""
+
+
+def ok(what: str, text: str) -> Line:
+    return Line(what, "ok", text)
+
+
+def fail(what: str, text: str, fix: str) -> Line:
+    return Line(what, "fail", text, fix)
+
+
+def skip(what: str, text: str) -> Line:
+    return Line(what, "skip", text)
+
+
+# What to try for each kind of problem the Claude check can find.
+CLAUDE_FIXES = {
+    "invalid key": "june setup",
+    "not allowed": "june setup",
+    "no credit": "add credit at console.anthropic.com, then run june doctor",
+    "model not found": "june setup",
+    "rate limited": "wait a minute, then run june doctor",
+    "no network": "check the internet connection, then run june doctor",
+    "server error": "wait a few minutes, then run june doctor",
+    "unexpected reply": "run june doctor again, and if it keeps failing, june setup",
+}
+
+
+class Doctor:
+    def __init__(self, view: View, tools: Tools, settings: Settings) -> None:
+        self.view = view
+        self.t = tools
+        # The server's own settings, with the data folder made absolute the way the server will see it,
+        # so the key is read exactly as the server reads it (config.claude_key). It is never shown.
+        self.settings = settings
+
+    def data_folder(self) -> Line:
+        folder = self.view.data_dir
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / ".write-test").write_text("")
+            (folder / ".write-test").unlink()
+        except OSError as problem:
+            return fail("Data folder", f"{folder} cannot be written: {problem.strerror or problem}", "june setup")
+        return ok("Data folder", f"{folder} can be written")
+
+    @staticmethod
+    def loose(path: Path) -> int | None:
+        """The mode of a key file that other users can read, else None."""
+        try:
+            mode = path.stat().st_mode & 0o777
+        except OSError:
+            return None
+        return mode if mode & 0o077 else None
+
+    def brain(self) -> Line:
+        view, settings = self.view, self.settings
+        provider = view.provider
+        if provider == "local":
+            url = str(view.gpu.get("base_url", ""))
+            served = models_at(url, timeout=5.0) if url else None
+            if served is None:
+                return fail("Brain", f"the model server at {url or 'no address'} does not answer", "june setup")
+            model = str(view.gpu.get("main_model", ""))
+            if model and model not in served:
+                return fail("Brain", f"{model} is not on the model server", "june setup")
+            return ok("Brain", f"{model or 'the model server'} answers at {url}")
+        path = claude_key_file(settings)
+        if path is not None and self.loose(path) is not None:
+            return skip("Brain", "not checked until the key file is private (see Key file)")
+        try:
+            key = claude_key(settings)
+        except KeyFileError as problem:  # its words name the file, never its path or what is in it
+            return fail("Brain", str(problem), "june setup")
+        if provider == "claude" or key:
+            if not key:
+                return fail("Brain", "Claude has no API key", "june setup")
+            model = settings.claude.fast_model
+            verdict = claude_answers(key, model)
+            if verdict.ok:
+                return ok("Brain", f"Claude answers (…{key[-4:]}, {model})")
+            return fail("Brain", f"Claude did not answer: {verdict.kind}", CLAUDE_FIXES.get(verdict.kind, "june setup"))
+        return fail("Brain", "no brain is set up", "june setup")
+
+    def key_file(self) -> Line:
+        if self.view.provider == "local":
+            return skip("Key file", "not used with a model on this network")
+        path = claude_key_file(self.settings)
+        if path is None:
+            return skip("Key file", f"the key comes from ${self.settings.claude.api_key_env}, not a file")
+        if not path.exists():
+            return skip("Key file", f"no key file yet at {path}")
+        mode = self.loose(path)
+        if mode is not None:
+            return fail("Key file", f"{path} can be read by other users (mode {mode:o})", f"chmod 600 {path}")
+        return ok("Key file", f"{path} is private")
+
+    def service(self) -> Line:
+        view, service = self.view, self.t.service
+        up = healthy(view.local_address, timeout=2.0)
+        running = service.running() if service else False
+        if up:
+            how = "in the background" if running else "but not as a background service" if service else ""
+            return ok("Service", f"June answers at {view.local_address}" + (f", {how}" if how else ""))
+        if running:
+            return fail("Service", "started, but June does not answer", "june logs")
+        if self.t.container:
+            return fail("Service", "June does not answer", "docker compose up -d")
+        if service is None:
+            return fail("Service", "June does not answer", "june serve")
+        return fail("Service", "June is not running", "june start" if service.installed() else "june setup")
+
+    def public_address(self) -> Line:
+        address = self.view.public_url
+        if not address:
+            return skip("Public URL", "not set, so the phone can only reach June on the home network")
+        if healthy(address, timeout=5.0):
+            return ok("Public URL", f"{address} answers")
+        host = urlsplit(address).hostname or ""
+        fix = f"tailscale serve --bg {self.view.port}" if host.endswith(".ts.net") else "june setup"
+        return fail("Public URL", f"{address} does not answer", fix)
+
+    def browser(self) -> Line:
+        if not playwright_present():
+            return skip("Chromium", "this version of June has no browser yet")
+        if chromium_installed():
+            return ok("Chromium", "installed")
+        return fail("Chromium", "not installed, so June cannot browse", BROWSER_FIX)
+
+    def bitwarden(self) -> Line:
+        found = self.t.which("bw")
+        wanted = (self.view.data_dir / "secrets" / "bw_session").is_file()
+        if found:
+            return ok("Bitwarden", "bw is installed")
+        if wanted:
+            return fail("Bitwarden", "bw is not installed, and June's browser signs in with it", BW_FIX)
+        return skip("Bitwarden", f"bw is not installed. Only needed for sign-ins in June's browser: {BW_FIX}")
+
+    def soul(self) -> Line:
+        configured = str(self.view.raw.get("server", {}).get("soul_file", ""))
+        found = find_soul(configured, start=self.view.base)
+        if found is not None and found.is_file():
+            return ok("SOUL.md", str(found))
+        return fail("SOUL.md", "not found, so June has no personality", "june setup")
+
+    def lines(self) -> list[Line]:
+        return [
+            self.data_folder(),
+            self.brain(),
+            self.key_file(),
+            self.service(),
+            self.public_address(),
+            self.browser(),
+            self.bitwarden(),
+            self.soul(),
+        ]
+
+
+def show(line: Line, say) -> None:
+    mark = {"ok": "ok ", "fail": "!! ", "skip": "-- "}[line.state]
+    say(f"{mark} {line.what:<12} {line.text}")
+    if line.fix:
+        say(f"{'':<16}Fix: {line.fix}")
+
+
+def run(argv: list[str], tools: Tools | None = None) -> int:
+    """``june doctor``. Returns 1 if any check failed."""
+    parser = argparse.ArgumentParser(prog="june doctor", description="Check that June can work, and say how to fix what cannot.")
+    parser.add_argument("--config", type=Path, help="settings file (default: found like the server finds it, else in ~/.june)")
+    args = parser.parse_args(argv)
+    tools = tools or real_tools()
+    say = tools.say
+    say(f"June {__version__}, API contract v{CONTRACT_VERSION}")
+
+    path = resolve_config(args.config)
+    if path is None or not path.is_file():
+        show(fail("Config", "no settings file found", "june setup"), say)
+        say("1 thing to fix.")
+        return 1
+    try:
+        settings = load_settings(path)
+        view = load_view(path)
+        settings = dataclasses.replace(settings, server=dataclasses.replace(settings.server, data_dir=view.data_dir))
+    except (OSError, ValueError, TypeError) as problem:
+        show(fail("Config", f"cannot read {path}: {problem}", f"open {path} and fix the line it names"), say)
+        say("1 thing to fix.")
+        return 1
+    show(ok("Config", str(path)), say)
+
+    problems = 0
+    for line in Doctor(view, tools, settings).lines():
+        show(line, say)
+        problems += line.state == "fail"
+    if problems:
+        say(f"{problems} thing{'' if problems == 1 else 's'} to fix.")
+        return 1
+    say("Everything works.")
+    return 0
