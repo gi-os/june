@@ -47,6 +47,7 @@ Whatever is in `never_send` stays home, always. Recordings do too. On a cloud br
 - leaves out the wiki facts that came from those categories, and a page's summary when one of its facts was left out. A page with nothing left is left out whole, in the prompt, in her lookups and in what the app is told she used. A person page whose summary reads like a contact (a birthday, an employer) counts as contacts even if it was brought in before pages were marked, unless you wrote the summary. A fact June noted goes to Claude only if Claude was answering when she noted it (in chat or in a Desk task; kept across restarts, and for any age of chat);
 - leaves out the matching parts of check-ins and day lines (calendar, reminders, birthdays, photos, places, and Desk results from the model at home), and says nothing about them instead of saying "nothing";
 - reads only the conversation Claude took part in. What the model at home said, and the messages it answered, stay out. A chat can open with June's own message (a check-in): it is kept, with a short note in place of the turn the API wants first;
+- keeps a space home when its own `cloud` rule isn't `allowed` (the work space, once meetings come from a notes service): it is left out like a `never_send` category, and Claude is told it can't see it. On a Claude server `ask` keeps it home too, since nobody is asked there;
 - tells Claude what it can't see, so June says "can't see that one here" instead of guessing;
 - sends a picture only when you picked it for that message, once, and never recordings.
 

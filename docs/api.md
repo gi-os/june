@@ -1,6 +1,6 @@
 # June API contract
 
-**Version 0.5** · the only shared surface between `ios/` and `server/`. Change it only in its own pull request labeled `contract`, and bump the version. Changes are listed at the end.
+**Version 0.6** · the only shared surface between `ios/` and `server/`. Change it only in its own pull request labeled `contract`, and bump the version. Changes are listed at the end.
 
 ## Basics
 
@@ -30,7 +30,7 @@ What an action's `target` means, by `kind`:
 | `kind` | `target` | The app |
 |---|---|---|
 | `open` | A wiki page id (`pg_…`) | Opens that page |
-| `link` | A URL. `june://<screen>` for a screen in the app, else `https://…` | `june://today`, `june://days`, `june://chat`, `june://map`, `june://learned`, `june://browser` switch screens. `june://days/2026-11-30` opens a day, `june://map/<board id>` a board. Other URLs open in the browser |
+| `link` | A URL. `june://<screen>` for a screen in the app, else `https://…` | `june://today`, `june://days`, `june://chat`, `june://map`, `june://learned`, `june://browser` switch screens. `june://days/2026-11-30` opens a day, `june://map/<board id>` a board, `june://meetings/<meeting id>` a meeting. Other URLs open in the browser |
 | `draft` | A draft id | Opens the draft (`GET /drafts/{id}`) for you to edit and send (see Drafts) |
 | `run` | A task id | Opens that task in Desk |
 | `approve` | A proposal id | Shows the proposal to approve or deny (see Actions) |
@@ -214,7 +214,7 @@ Setup  { "stage": "connect|reading|review|done",
          "phases": [ { "id": "recent|history|ongoing|forgetting", "label": "Last 90 days", "status": "waiting|running|done" } ],
          "progress": { "items_read": 1840, "items_total": 52000?, "pages_made": 212, "eta_minutes": 95? } }
 Source { "id": "mail", "name": "Mail", "where": "server|phone|mac", "status": "off|connecting|on|error",
-         "detail": "Reading 2023"?, "items": 18400? }
+         "detail": "Reading 2023"?, "items": 18400?, "kind": "meetings"?, "space": "work"? }
 IngestItem  { "id": "stable id on the phone", "kind": "event|contact|photo|workout|visit|reminder", "at"?,
               "deleted": true?, "title"?, "text"?, "place"?, "people": ["…"]?, "image_id"?, "data": { }? }
 ProfileItem { "id", "text": "You run on weekday mornings", "kind": "person|place|routine|preference|project|other",
@@ -235,6 +235,8 @@ ProfileItem { "id", "text": "You run on weekday mornings", "kind": "person|place
 | `notes` | `mac` | `location` | `phone` |
 | `calendar` | `phone` | `reminders` | `phone` |
 | `contacts` | `phone` | | |
+
+- **Meeting services (new in 0.6).** The server's config can add notes services you already use for meetings (see Meetings). Each is a `Source` with `"kind": "meetings"`, `where: "server"`, an id that starts with `svc_` and the name the config gives it. A work account also has `"space": "work"`, which the app shows as a "Work" label. These ids are not in the table above and are not `never_send` categories; spaces decide where their content may go.
 
 - `/ingest` takes the six `phone` ids. For a source that is not connected it answers `409 conflict`.
 - The server's config can turn a source off for good (work accounts, for one). `POST /sources/{id}/connect` on it answers `409 conflict`, and the source stays `off` with a `detail` that says why.
@@ -324,8 +326,13 @@ The server keeps a record of what you change: wiki edits, draft edits, proposal 
 | DELETE | `/consents/{id}` | Takes back a remembered consent | `204` |
 
 ```jsonc
-Privacy { "cloud": "never|ask|allowed", "never_send": ["messages","health","money","location"], "remembered": [ { "id": "cns_…", "agent": "claude", "shares": ["…"], "at": "…" } ] }
+Privacy { "cloud": "never|ask|allowed", "never_send": ["messages","health","money","location"], "remembered": [ { "id": "cns_…", "agent": "claude", "shares": ["…"], "at": "…" } ],
+          "spaces": [Space]? }
+Space   { "id": "work", "label": "Work", "cloud": "never|ask|allowed", "keep_action_items": false, "sources": ["svc_…"] }
 ```
+
+- **Spaces (new in 0.6).** A space keeps one part of your life apart, with its own rules. This version has one, `work`, listed when the server's config has a work meeting service. Its `cloud` replaces the top-level `cloud` for anything from the space, and defaults to `never`. `keep_action_items` (default `false`) lets the server save your own action items from the space's meetings; otherwise nothing from them is saved (see Meetings). `sources` lists the space's source ids.
+- `PATCH /settings/privacy` takes `"spaces": [ { "id": "work", "cloud"?, "keep_action_items"? } ]` and changes only the fields given. An unknown space id is `422`. `label` and `sources` are read-only.
 
 - Defaults: `cloud` is `ask`; `never_send` is `messages`, `health`, `money`, `location`.
 - `never_send` takes the source ids (see Setup) and `money`; anything else is `422`. Recordings are always in it, and are not listed.
@@ -348,14 +355,30 @@ Privacy { "cloud": "never|ask|allowed", "never_send": ["messages","health","mone
 Meeting { "id", "title", "starts_at", "ends_at", "location"?,
           "people": [ { "name", "page_id"? } ],
           "prep": { "summary", "docs": [ { "title", "source": SourceRef } ], "open_items": ["…"] }?,
-          "notes": { "summary", "decisions": ["…"], "action_items": ["…"] }?,
-          "recording": "none|processing|done" }
+          "notes": { "summary", "decisions": ["…"], "action_items": ["…"], "owed": [Owed]? }?,
+          "recording": "none|processing|done",
+          "space": "work"?, "service": { "source_id": "svc_…", "name": "Notes", "url": "https://…"? }? }
+Owed    { "text": "Send the quote", "due": "2026-12-04"?, "to": "Sam"? }
 ```
 
 - Recording happens on the phone, with everyone's knowledge; the app says so on screen. Notes go to the wiki and the day page.
 - Upload is one request, up to 500 MB. The server does not split or resume uploads in this version. A failed upload is sent again from the start; a second recording while one is `processing` is `409 conflict`.
 - The server deletes the audio once the notes exist, unless you ask it to keep it. Recordings never go to a cloud agent (they are always in `never_send`).
 - June joining video calls by itself is not in this version.
+
+### Meetings from a notes service (new in 0.6)
+
+June can read meetings you already record in another notes service, instead of recording them again. The server connects to the service's MCP server as you, read only. June ships one generic connector and nothing for any particular service: the service's address and your sign-in live on your own server, in its config, never in the app or this repo.
+
+- **Connecting.** The service is a source (see Setup). `POST /sources/{id}/connect` answers `open_url` with the service's own sign-in page; after you sign in, it sends you back to the server's `<base>/connectors/callback` page (no `/v1`, no auth), which says to go back to June. It answers `done` when the server already holds a sign-in from its config. `DELETE /sources/{id}` signs out; with `forget=true` it also deletes the action items saved from it.
+- **The meetings.** `GET /meetings?date=` lists the service's meetings that day with June's own, each with `service` (the service's name, and a `url` back to the meeting in the service when it has one) and, for a work service, `"space": "work"`. Days shows them marked with the service's name.
+- **Links, not copies.** June keeps a link to each meeting (its id in the service, title, times and people), never the transcript. `notes` are read from the service when you open the meeting (`GET /meetings/{id}`), and may be left out of `GET /meetings`. Nothing from a work meeting goes into the wiki or the day page's entries.
+- **Recorder off.** A meeting the service records has `service`, and `recording` stays `none`: the app shows no record button, and `POST /meetings/{id}/recording` is `409 conflict`.
+- **Prep.** Before a meeting with people you met in the service's earlier meetings, June writes `prep` from those meetings: what was decided, what's still open, and the earlier meetings as `docs` (`SourceRef` kind `meeting`, with `url`).
+- **What you owe.** `notes.owed` holds only your own action items, with `due` (a date) and `to` (who it's for) when the service says. Today shows each open one as a `promise` card ("You owe Robin the quote by Friday"), with the meeting in `sources` and a `link` action to `june://meetings/<id>`. A meeting with decisions today also gets a card listing them.
+- **Saving.** For a work meeting, owed items are saved on the server only when the work space's `keep_action_items` is `true`; otherwise they are read from the service each time and nothing is kept. Home services' owed items are saved like the rest of your data.
+- **The cloud.** Work meetings never go to a cloud model unless the work space's `cloud` allows it (`never` by default). Under `ask`, the consent question names the space.
+- Check your company's rules before connecting a work account to a home server.
 
 ## Money (new in 0.3, read-only, shape may change)
 
@@ -411,6 +434,11 @@ June has its own web browser on the home server. You can watch it and take it ov
 - Sign-ins use your password manager. Each one is a proposal (`kind: other`, "Sign in to example.com", with the account name, never the password) and happens only when you approve it. The password goes from the password manager into the page; June's model never sees it.
 
 ## Changes
+
+### 0.6
+
+- **New: meetings from a notes service.** A notes service you already use is a source (`Source.kind` `meetings`, ids `svc_…`), connected by its own sign-in. Its meetings come in with `Meeting.service`, prep, and your own action items in `notes.owed`, shown on Today as `promise` cards that link to `june://meetings/<id>`. June's recorder stays off for them.
+- **New: spaces.** `Privacy.spaces` with a `work` space (`Source.space`, `Meeting.space`): its own `cloud` (default `never`) and `keep_action_items` (default `false`), set with `PATCH /settings/privacy`. No new endpoints; every new field is optional, so apps that ignore them keep working.
 
 ### 0.5
 

@@ -43,4 +43,5 @@ The human owner approves merges, deploys, and anything that touches their accoun
 
 - `ios/`: `cd ios && xcodegen && xcodebuild -scheme June -destination 'platform=iOS Simulator,name=iPhone 18 Pro' build`
 - `ios/` UI tests (sample mode, no server): `cd ios && xcodebuild test -scheme June -destination 'platform=iOS Simulator,name=iPhone 18 Pro'`
+- `ios/` accessibility audit, on a throwaway simulator: `ios/Scripts/ui-tests.sh "iPhone 18 Pro" -only-testing:JuneUITests/AccessibilityAuditTests` (also `"iPad Pro 13-inch (M5)"`). An audit that times out keeps running inside the simulator and slows the next one, so after a timeout run it again with this script or restart the simulator, not on the same one.
 - `server/`: `cd server && uv run pytest`

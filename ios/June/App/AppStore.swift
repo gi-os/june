@@ -40,6 +40,7 @@ enum DetailRoute: Equatable {
     case proposal(String)
     case draft(DraftRoute)
     case money
+    case browser
     case wiki(String)
     case task(String)
 }
@@ -51,6 +52,11 @@ final class AppStore {
     /// Start tab. `-JuneTab chat` as a launch argument opens another tab (for screenshots and UI tests).
     var tab: JuneTab = JuneTab(rawValue: UserDefaults.standard.string(forKey: "JuneTab") ?? "") ?? .today
     var showSettings = false
+    /// The first-run welcome, over the sample data a fresh install starts with. Closing it any way marks it seen.
+    /// `-JuneWelcomed YES` skips it (tests, screenshots) and `-JuneWelcomed NO` shows it again.
+    var showWelcome: Bool {
+        didSet { if !showWelcome { defaults.set(true, forKey: Keys.welcomed) } }
+    }
     /// The wiki page showing in a sheet. `-JuneWiki pg_mac_mini` opens one on launch.
     var wikiRoute: WikiRoute?
     /// Page to open shortly after launch (RootView opens it once the window is up).
@@ -60,6 +66,8 @@ final class AppStore {
     var showDeskNotice = false
     /// The money screen showing as a sheet or on the right page.
     var moneyRoute = UserDefaults.standard.bool(forKey: "JuneMoney")
+    /// June's browser showing as a sheet or on the right page.
+    var browserRoute = false
     /// The Desk task showing on the right page.
     var deskTaskID: String?
     /// True while the window is wide enough for the two-page spread. RootView keeps this up to date;
@@ -72,7 +80,11 @@ final class AppStore {
 
     // Settings (persisted)
     var useSampleData: Bool {
-        didSet { defaults.set(useSampleData, forKey: Keys.sample); rebuildAPI(); reload() }
+        didSet {
+            defaults.set(useSampleData, forKey: Keys.sample)
+            if !useSampleData { showWelcome = false }
+            rebuildAPI(); reload()
+        }
     }
     /// Saved as you type; takes effect through `applyServerAddress()`. Pairing status follows the
     /// address in the field, so Pair and Forget always act on the server you see.
@@ -121,6 +133,7 @@ final class AppStore {
         if let id = proposalRoute { return .proposal(id) }
         if let draft = draftRoute { return .draft(draft) }
         if moneyRoute { return .money }
+        if browserRoute { return .browser }
         if let page = wikiRoute { return .wiki(page.id) }
         if tab == .desk, let id = deskTaskID { return .task(id) }
         return nil
@@ -131,6 +144,7 @@ final class AppStore {
         if proposalRoute != nil { proposalRoute = nil; return }
         if draftRoute != nil { draftRoute = nil; return }
         if moneyRoute { moneyRoute = false; return }
+        if browserRoute { browserRoute = false; return }
         if wikiRoute != nil { wikiRoute = nil; return }
         deskTaskID = nil
     }
@@ -153,6 +167,7 @@ final class AppStore {
     private let defaults = UserDefaults.standard
     private enum Keys {
         static let sample = "useSampleData"
+        static let welcomed = "JuneWelcomed"
         static let server = "serverURL"
         static let legacyToken = "deviceToken"
         /// Tokens are stored per server, so a token is only ever sent to the server that issued it.
@@ -164,8 +179,10 @@ final class AppStore {
     init(sampleAPI: MockJuneAPI = MockJuneAPI()) {
         self.sampleAPI = sampleAPI
         let d = UserDefaults.standard
-        useSampleData = d.object(forKey: Keys.sample) as? Bool ?? true
+        let sample = d.object(forKey: Keys.sample) as? Bool ?? true
+        useSampleData = sample
         serverURL = d.string(forKey: Keys.server) ?? ""
+        showWelcome = sample && !d.bool(forKey: Keys.welcomed)
         if launchSearch != nil { tab = .map }
         Keychain.remove(Keys.legacyToken)   // single-slot token from the first builds
         refreshPairing()
@@ -200,6 +217,7 @@ final class AppStore {
     }
 
     private func rebuildAPI() {
+        resetForNewConnection()
         apiVersion += 1
         appliedServerURL = HTTPJuneAPI.normalizedAddress(serverURL)
         imageCache.removeAllObjects()
@@ -290,7 +308,9 @@ final class AppStore {
     /// Handles a link opened in the app. A pairing link opens Settings, which asks before pairing.
     func open(_ url: URL) {
         guard url.scheme?.lowercased() == "june" else { return }
+        if url.host()?.lowercased() == "browser" { openBrowser(); return }
         pairingNote = nil
+        showWelcome = false
         if let link = PairingLink(url: url) {
             pairingLink = link
             pairingLinkMessage = nil
@@ -344,7 +364,7 @@ final class AppStore {
     /// The data itself is cleared by `loadAll`.
     /// Doesn't touch `loadTask`: `reload()` already replaced it with the load for the new connection.
     func resetForNewConnection() {
-        proposalRoute = nil; draftRoute = nil; wikiRoute = nil; moneyRoute = false; deskTaskID = nil
+        proposalRoute = nil; draftRoute = nil; wikiRoute = nil; moneyRoute = false; browserRoute = false; deskTaskID = nil
         showDeskNotice = false
         ratings = [:]; undone = []; undoing = []
         openBoardID = nil
@@ -454,7 +474,15 @@ final class AppStore {
     /// On the spread the right page holds one thing at a time, so the newest pick wins: call this before setting a route.
     private func clearDetailRoutes() {
         guard isWide else { return }
-        proposalRoute = nil; draftRoute = nil; moneyRoute = false; wikiRoute = nil; deskTaskID = nil
+        proposalRoute = nil; draftRoute = nil; moneyRoute = false; browserRoute = false; wikiRoute = nil; deskTaskID = nil
+    }
+
+    /// Shows June's browser: a sheet on the phone, the right page on the spread. Settings closes first.
+    func openBrowser() {
+        if showSettings { applyServerAddress() }
+        clearDetailRoutes()
+        showSettings = false
+        browserRoute = true
     }
 
     func openPage(_ id: String) {
@@ -466,6 +494,7 @@ final class AppStore {
         guard let url = URL(string: target), let scheme = url.scheme?.lowercased() else { return }
         switch scheme {
         case "june":
+            if url.host()?.lowercased() == "browser" { openBrowser(); return }
             guard let screen = url.host(), let tab = JuneTab(rawValue: screen.lowercased()) else { return }
             self.tab = tab
             let rest = url.pathComponents.filter { $0 != "/" }.first
@@ -569,7 +598,7 @@ final class AppStore {
         let version = apiVersion
         checkInLoadTask = Task {
             await loadTask?.value
-            func current() -> Bool { !Task.isCancelled && version == apiVersion }
+            @MainActor func current() -> Bool { !Task.isCancelled && version == apiVersion }
             guard current() else { return }
             // The server stamps the card no later than the linked message.
             let earliest = cardDate ?? DayKey.calendar.startOfDay(for: DayKey.date(todayKey) ?? .now)

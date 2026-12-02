@@ -1048,3 +1048,36 @@ def test_a_cloud_model_gets_only_the_skills_that_shipped_or_that_claude_wrote(on
     fake_claude.replies += [{"tools": [{"id": "toolu_2", "name": "save_skill", "input": {"name": "tea-order", "description": "When they ask for tea", "instructions": "Make the tea strong"}}]}, "saved"]
     send(on_claude, text="remember how I like tea")
     assert "tea-order" in {skill.name for skill in state.skills_for({"messages"})}
+
+# --- spaces (contract 0.7): a space whose cloud isn't allowed keeps its content home, like never_send ----------
+
+
+def with_spaces(state, *spaces):
+    """The privacy settings as a server with meeting services has them: a ``spaces`` list beside the rest."""
+    settings = state.privacy.settings
+    state.privacy.settings = types.SimpleNamespace(
+        cloud=settings.cloud, never_send=list(settings.never_send), remembered=[],
+        spaces=[types.SimpleNamespace(id=name, cloud=cloud) for name, cloud in spaces],
+    )
+
+
+@pytest.mark.parametrize("rule, kept", [("never", True), ("ask", True), ("allowed", False)])
+def test_a_space_that_isnt_allowed_to_the_cloud_stays_home_from_claude(on_claude, fake_claude, rule, kept):
+    state = june(on_claude)
+    with_spaces(state, ("work", rule))
+    assert ("work" in state.withheld_for(state.cloud_brain())) is kept
+    fake_claude.replies.append("ok")
+    send(on_claude, text="what's on in my work meetings today")
+    system = fake_claude.calls[-1].body["system"]
+    assert ("work" in system.split("## What you can't see")[1].split("\n\n")[1]) is kept  # said, so June says so too
+    assert ("This message is about work, so say that." in system) is kept
+
+
+def test_a_space_stays_home_from_the_claude_agent_beside_a_model_at_home_too(both, fake_claude):
+    state = june(both)
+    with_spaces(state, ("work", "never"))
+    assert "work" in state.withheld_for(state.cloud_brain())  # picking Claude yourself doesn't open it
+    assert "work" not in state.withheld_for(state.local_brain)  # the model at home sees all of it
+    fake_claude.replies.append("NOTHING")
+    asked = state.checkins._context(clock.now(), [], state.withheld_for(state.cloud_brain()))
+    assert "Kept at home, so you can't see it:" in asked and "work" in asked.split("Kept at home")[1]
