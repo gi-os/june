@@ -496,7 +496,7 @@ Intent { "v": 1, "proposal_id": "prop_…", "revision": 2, "kind": "purchase", "
 | `command.run` | The folder it runs in | | The command line and every script it runs |
 | `mcp.call` | `<connector id>/<tool name>`, and `@<account id>` after it since 0.11 | The service | The arguments, as JSON |
 | `mcp.connect` | The connector id | The service | What it can do |
-| `device.add` | The new device's id | | Its name, scope and key fingerprints (a web device: its passkey's) |
+| `device.add` | The new device's id; for an outside app's sign-in, its name and client id | Where a sign-in returns to | Its name, scope and key fingerprints (a web device: its passkey's); for a sign-in, also where it returns to and its `access` |
 | `policy.change` | `autonomy`, `privacy` or `gate`, and since 0.11 an app or connector id (its mode, or resuming it) | | The change, as JSON |
 | `app.read`, `app.change` (0.11) | `<install id>/<tool>`, and `@<account id>` when it runs as an account | The host the account is bound to, or the tool server's origin | The arguments, as JSON, with the account by name |
 | `app.spend` (0.11) | The same | The same | The arguments, the amount, and the payee the package names |
@@ -538,7 +538,7 @@ The server keeps the intent it made and never takes one from the app. A repeat o
 
 1. The request came over Tailscale, `https` or this machine (else `403 forbidden`), with an `app` token (`403 wrong_scope`).
 2. `revision` is current (`409 conflict`), the proposal is `waiting` and not past `expires_at` (`409 expired`), and June isn't paused (`409 paused`). A `policy.change` or `device.add` can be approved while paused, since it only changes your own settings and devices.
-3. There is a signature (`403 signature_required`), unless this device may still approve unsigned (see Moving to 0.10). A `device.add` or `policy.change` always needs one once any device signs.
+3. There is a signature (`403 signature_required`), unless this device may still approve unsigned (see Moving to 0.10). A `device.add` or `policy.change` always needs one once any device signs, and an outside app's sign-in always needs one (see Outside apps).
 4. It verifies with the `signed_with` key of the device whose token made the request, and that key is enough for the tier: `auth` for `auth`, either for `tap` (`403 bad_signature`). A web device sends a passkey `assertion` instead of `signature`, checked as Web client says (new in 0.11).
 5. The grant is allowed for this kind (`422`), and the caps hold (`403 over_limit`).
 
@@ -926,13 +926,13 @@ PackageFile  { "path": "tools/server.py", "size": 4120, "sha256", "text": true, 
 - `POST /apps/install` with a catalog `package_id` makes the install proposal: `kind` `other`, `intent.kind` `app.install`, tier `auth`, target the package id. An unknown package is `404`, one already installed is `409 conflict` (updates come by themselves), and one that needs a workroom this server lacks is `409 conflict`.
 - Its content is the install card's text (name, publisher, version, what it reads, what it reaches, accounts, tools, schedule, the links it asks for, settings) and the package's digest, which pins every file. `GET /proposals/{id}/files` lists the files and `GET /proposals/{id}/files/{path}` returns one, so the app can show every line of an outside app (and of a catalog one, if you ask). A file that isn't text has `text: false` and isn't served.
 - **Choices on the card.** A switch for each link the app asks for, and each setting, are `details` with `editable: true` and `choices`. The app sets them with `PATCH /proposals/{id}` before you approve, so what you sign holds them. Each account kind also shows the "Allow changes" switch, off. That one isn't part of the proposal: the app sends it with each sign-in (see Accounts).
-- Outside apps start on the server's command line (`june app install`) or in chat, and their proposal is the same. An address that came from a page, a mail or a note is never installed from.
+- Packages from outside the catalog start on the server's command line (`june app install`) or in chat, and their proposal is the same. An address that came from a page, a mail or a note is never installed from.
 - After you approve: June builds it, checks the digest against the card, pins the tools' descriptions, and runs the view and the background part once. The proposal ends `done`, and each account kind shows "Sign in" (`POST /apps/{id}/accounts`). If a step fails, nothing is kept and the proposal ends `failed`, with `result` saying why. What June Did: `installed`, with Undo, which removes it.
 
 **Updates.**
 
 - A newer catalog version that reaches no further updates by itself: What June Did `updated`, with Undo, which rolls back. The last two versions are kept.
-- A version that reaches further (more kinds, hosts, accounts, scopes or tools, a tool that changes or spends where it only read, more runs, a changed skill), a tool whose description changed, and any update of an outside app is an `app.install` proposal with target the install id. Its content and card show only what's new, and `files` marks each file's `change`; `?old=true` returns a file's old text. The old version runs until you approve.
+- A version that reaches further (more kinds, hosts, accounts, scopes or tools, a tool that changes or spends where it only read, more runs, a changed skill), a tool whose description changed, and any update of a package from outside the catalog is an `app.install` proposal with target the install id. Its content and card show only what's new, and `files` marks each file's `change`; `?old=true` returns a file's old text. The old version runs until you approve.
 
 **Remove.** `DELETE /apps/{id}` (0.9) stops its parts and removes its data, its tokens (revoked at the service where it can be), its links, grants and jobs. What June Did: `removed`, with Undo for 7 days. Undo brings the app, its data and settings back, but each account must sign in again and links and grants are made again.
 
@@ -1196,16 +1196,19 @@ Every phone, tablet or program that holds a token, and what it may do.
 | GET | `/devices` | | `[Device]`, oldest first |
 | DELETE | `/devices/{id}` | | `204`. Its token stops working at once, its grants end, and its push token is dropped |
 | PUT | `/devices/keys` | `DeviceKeys` | `Device`, the calling one. For a device paired before 0.10 (see Moving to 0.10) |
+| PATCH | `/devices/{id}` | `{ "access": Access }` | `Device`. Narrows what an `mcp` device may do, at once. Anything wider is `422`: connect it again |
 
 ```jsonc
 Device { "id": "dev_…", "name": "iPhone", "scope": "app|mcp|read", "paired_at", "last_seen_at"?,
          "signs": true, "can_approve": true, "this_device": true?, "proposal_id": "prop_…"?,
+         "via": "pairing|sign_in"?, "returns_to": "https://claude.ai"?, "access": Access?,
          "client": "ios|web"?, "passkey": { "fingerprint": "<hex>", "provider": "Windows Hello"? }? }
+Access { "read": "all|some|none", "kinds": ["person", "project"]?, "write": true }
 ```
 
 - `signs`: the server has its keys (for a web device, its passkey). `can_approve`: it can approve now, as an `app` device that signs and was let in, or as a device paired before 0.10 while signed only is off. `proposal_id`: the `device.add` proposal it is waiting on, if any.
 - `this_device` marks the device asking. `last_seen_at` is its last request, within five minutes.
-- `client` and `passkey` are new in 0.11 (see Web client). Left out, `client` is `ios`.
+- `client` and `passkey` are new in 0.11 (see Web client). Left out on an `app` or `read` device, `client` is `ios`. An `mcp` device has none.
 - In `/devices/push` and `/devices/keys`, `push` and `keys` mean the calling device; they aren't ids. Device ids start with `dev_`.
 - Unpairing needs only an `app` token, since it only takes power away, and any `app` device can unpair any other. To unpair the calling device, use `DELETE /pair`. For a lost phone with no other device at hand, the server's command line lists and unpairs devices too.
 - New devices and unpairings go in the gate's log. A device not seen for 90 days gets a Today card offering to unpair it, with a `link` to `june://devices`.
@@ -1217,6 +1220,16 @@ Device { "id": "dev_…", "name": "iPhone", "scope": "app|mcp|read", "paired_at"
 | `read` | `GET` routes and the streams, and `DELETE /pair`. Anything else is `403 wrong_scope`, and `/call` and `/browser/live` refuse it | Pairing with `"scope": "read"` |
 
 Tokens from before 0.10 are `app`.
+
+### Outside apps (new in 0.10)
+
+An app that signs in to June to use her memory over MCP, such as the Claude app (see `docs/mcp.md`), is a device with scope `mcp` and `via: "sign_in"`. It is listed, narrowed and removed like any other device, and removing it ends its access and refresh tokens at once. `name` is the name the app gave itself, and `returns_to` is the origin its sign-in returns to.
+
+- **Letting one in.** Its sign-in puts a `device.add` proposal (tier `auth`) on your phone: `target` is its name and client id, `origin` is where it returns to, and the content adds its `access`. The card shows where it returns to next to the name, since any app can call itself Claude. It always needs a Face ID signature, from any device, even before signed only and before any device signs, since there is no pairing code behind it. Being `auth`, it is never approved from a notification. With no device that signs, it can't be approved, and the card says to update the app. Denying it, or letting it expire, fails the sign-in.
+- **What it may do.** `access.read` is which pages it can see through `search_memory`, `list_pages`, `read_page` and `ask_june`: `all`, `none`, or `some`, the page `kinds` listed (`person`, `place`, `project`, `device`). `access.write` is whether it may add facts with `remember` and `tell_june`. A tool outside its access isn't offered to it, and `ask_june` answers only from the pages it can see.
+- **The card sets it.** The proposal has two editable details: `read` (`all`, `none`, or kinds separated by commas, like `person,project`) and `write` (`yes` or `no`). They start with reading off and writing on. Change them with `PATCH /proposals/{id}` before approving. That makes a new revision, so what you sign is what it gets.
+- **No more than a cloud model.** What it reads goes to the company behind the app, so it never gets more than a cloud model in chat would: nothing from a `never_send` source, a space whose `cloud` isn't `allowed`, recordings or Money (see Privacy).
+- A device paired with `"scope": "mcp"` (Claude Code) has `via: "pairing"` and starts with `read: "all"` and `write: true`, since you were at the server with the code. Sign-ins from before 0.10 are listed with that same access. Both can be narrowed.
 
 ## Web client (new in 0.11)
 
@@ -1276,6 +1289,7 @@ The web client signs the same bytes the phone does (see Signed approvals). The W
 **What else.**
 
 - A web device is `app` (it approves once let in) or `read` (it only looks, like a screen on the wall). A `read` web device makes a passkey too, only to sign in again, and may use the `/web/…` routes for that; it never approves, so it needs no `device.add`. `mcp` doesn't pair from a browser.
+- Where this document asks for Face ID, a web device's `auth` assertion (user verified set) counts the same. So an `app` web device can let in a new device or an outside app's sign-in (see Outside apps).
 - It gets no pushes and no phone tasks in this version, and calls stay on the phone.
 - A passkey saved in a password manager that syncs (iCloud Keychain, Google Password Manager, 1Password) can approve from any device that opens that manager. `passkey.provider` says which, so you can tell.
 - The web client is static files from the server, with a strict content policy: no inline scripts, nothing from other sites.
@@ -1366,7 +1380,7 @@ A `job.change` on a job that acts always asks, whatever `jobs` says (see Jobs).
 
 Nothing breaks the day a server moves to 0.10. Older apps keep working, and approvals get stricter when you say so.
 
-- **A device paired before 0.10** (the server marks every device it had when it moved) may still approve without a signature, the 0.9 way, until you turn on signed only. That covers Desk's old approval route too. It doesn't cover `device.add` or `policy.change` once any device signs, so an old token can't let a new device in or loosen the rules behind a phone that signs. Its `approved_by.signed_with` is `none`. Those approvals now need Tailscale, `https` or this machine as well: plain `http` on the home network stops working for them.
+- **A device paired before 0.10** (the server marks every device it had when it moved) may still approve without a signature, the 0.9 way, until you turn on signed only. That covers Desk's old approval route too. It doesn't cover `device.add` or `policy.change` once any device signs, or an outside app's sign-in ever, so an old token can't let a new device in or loosen the rules behind a phone that signs. Its `approved_by.signed_with` is `none`. Those approvals now need Tailscale, `https` or this machine as well: plain `http` on the home network stops working for them.
 - **The 0.10 app on such a device** sends its keys once, with `PUT /devices/keys`. If no device signs yet, they're taken at once, and from then on that device must sign. (Until signed only is on, its token could approve anyway, so adding keys with it gives nothing away.) If a device that signs exists, the answer has `can_approve: false` and a `device.add` proposal for that device. Keys can't be replaced: a second `PUT` is `409 conflict`, and pairing again is the way. Once signed only is on, a device without keys must pair again.
 - **A device that pairs on a 0.10 server without keys** (an older app) can read and chat but can't approve (`403 signature_required`). Once its app is updated, it pairs again: `PUT /devices/keys` is only for devices paired before 0.10, and is `409 conflict` for others.
 - **The 0.10 app on an older server** sees no `contract` in `/status` and no `intent` on proposals. It approves the 0.9 way, with Face ID before any `cost`, and tells you that server can't check approvals.
@@ -1479,7 +1493,8 @@ The security version. A token says which device is asking; approving now also ta
 - **New: device keys.** `POST /pair` takes `keys`, two P-256 public keys from the Secure Enclave (`tap` and `auth`), and `scope`. It returns `device_id`, `scope` and `can_approve`. A new device waits for one that already signs to let it approve.
 - **New: signed approvals.** Proposals carry `intent` and `tier`. `POST /proposals/{id}` takes `signature`, `signed_with` and a grant, and `GET /proposals/{id}/content` returns what `intent.digest` covers. Signed approvals gives the exact bytes, the encodings and a test vector. Every proposal has `expires_at`. Desk approvals are proposals too (`proposal_id` on the `approval` event), and a new connector needs an `mcp.connect` approval.
 - **New: grants.** An approval can cover this task or last until a time, on one kind and target, with a cap for money: `GET /grants`, `DELETE /grants/{id}`. Intents and grants say what started the action (`trigger`: you, a schedule, or later an app's background note, with its `source`), so a grant can cover what June starts on her own, and Just do it applies there too.
-- **New: devices.** `GET /devices`, `DELETE /devices/{id}` and `PUT /devices/keys`, and token scopes `app`, `mcp` and `read`.
+- **New: devices.** `GET /devices`, `DELETE /devices/{id}`, `PATCH /devices/{id}` and `PUT /devices/keys`, and token scopes `app`, `mcp` and `read`.
+- **New: outside apps.** An app that signs in over MCP (the Claude app) is an `mcp` device with `via`, `returns_to` and `access`: what it may read and whether it may write. Letting one in is a `device.add` that always needs a Face ID signature, and its card sets `access`. What it reads follows `never_send` and spaces.
 - **New: the gate.** `GET /gate`, `POST /gate/pause`, `POST /gate/resume`, `GET /gate/audit`, and a `gate` event on `/today/stream`.
 - **New: autonomy.** `GET` and `PATCH /settings/autonomy`: Ask me, Just do it or Never per group, with floors, money caps and signed only. Settings that let June do more, privacy ones included, come back as a proposal to sign.
 - **Changed:** approving and pairing need Tailscale, `https` or this machine (before, only approving a `cost` did). `mail` joins the default `never_send`. From a notification, only `tap` proposals can be approved. New error codes `wrong_scope`, `signature_required`, `bad_signature`, `over_limit` (caps were `forbidden`), `expired` (was `conflict`) and `paused`, with the same statuses as before where one existed. Apps that show `message` for unknown codes need no change.
