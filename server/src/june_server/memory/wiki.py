@@ -153,13 +153,15 @@ class WikiMemory:
             if gone not in page.images:
                 raise not_found("Image")
         added_images = [ref.id for ref in self._uploads.refs(patch.add_image_ids, "add_image_ids") or []]
-        head = self.store.head()  # what the index should be at, if it is current
         fact_images = [
             self._uploads.refs([new.image_id], "add_facts.image_id")[0] if new.image_id else None
             for new in patch.add_facts or []
         ]
         try:
             with self.store.batch(f"Edit {page.title} in the app", by="you"):
+                # What the index should be at, if it is current. Read under the writers' lock: nothing else can
+                # commit between here and this edit's own commit.
+                head = self.store.head()
                 if patch.summary is not None and patch.summary != page.summary:
                     self.store.set_summary(page_id, patch.summary, by="you")
                 for gone in dict.fromkeys(patch.remove_fact_ids or []):

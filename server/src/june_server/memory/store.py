@@ -492,21 +492,28 @@ class WikiStore:
             if by == "june" and self._decisions(page_id).get(key) == "removed":
                 # Refused before any change starts: a refusal inside one would roll the whole change back.
                 raise Removed(f"{page.title}: you took these words out in the review list")
+            refused = False
             with self.batch(f"Add a fact to {page.title}", by=by, **commit):
                 page = self.get(page_id)  # as it is under the lock: another process may have changed it
-                fact = Fact(
-                    id=self._new_id("fact", self._fact_ids(page)),
-                    date=date or _now().date(),
-                    text=text,
-                    set_by=by,
-                    source=source,
-                    image=image,
-                    origin=origin_for(by, source, origin),
-                )
-                fact.kept = by == "june" and self._decisions(page_id).get(key) == "kept"
-                page.facts.append(fact)
-                self._write(page)
-                return copy.deepcopy(fact)
+                decided = self._decisions(page_id).get(key) if by == "june" else None
+                if decided == "removed":
+                    refused = True  # removed since the check above: nothing is written, and nothing rolls back
+                else:
+                    fact = Fact(
+                        id=self._new_id("fact", self._fact_ids(page)),
+                        date=date or _now().date(),
+                        text=text,
+                        set_by=by,
+                        source=source,
+                        image=image,
+                        origin=origin_for(by, source, origin),
+                    )
+                    fact.kept = decided == "kept"
+                    page.facts.append(fact)
+                    self._write(page)
+            if refused:
+                raise Removed(f"{page.title}: you took these words out in the review list")
+            return copy.deepcopy(fact)
 
     def _fact(self, page: Page, fact_id: str, by: str) -> Fact:
         fact = next((fact for fact in page.facts if fact.id == fact_id), None)

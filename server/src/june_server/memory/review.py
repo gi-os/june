@@ -74,6 +74,13 @@ def summary_counts_as(page: Page) -> str:
     return page.summary_origin or "outside"
 
 
+def title_counts_as(page: Page) -> str:
+    """A page's name is the owner's when the page holds anything of theirs: a fact they set or said, or a summary they
+    wrote. Otherwise it came from elsewhere too (a name in someone's mail, an invite's location)."""
+    mine = page.summary_by == "you" or any(counts_as(fact) == "yours" for fact in page.facts)
+    return "yours" if mine else "outside"
+
+
 def summary_held(page: Page) -> bool:
     """A summary June wrote from outside text that reads like an order is left out of recall too. It is not in the
     review list: it is rewritten from the facts that stay."""
