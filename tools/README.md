@@ -25,3 +25,7 @@ Only add invented examples to `privacy-allow.txt`: write the reported kind,
 the SHA-256 digest of the exact match (without a trailing newline), and the
 Git path, separated by tabs. Do not whitelist real personal data or secrets.
 CI reads the base branch's allowlist, so land new exceptions in their own PR first.
+
+## Releases
+
+`tools/release-check` is what you run before tagging a release. It only reads: it checks the tree, `main`, the tag and version numbers, the lock, the fixtures, the privacy scan and CI, then prints the commands that sign and push the tag. `tools/make-parts-list` writes a release's parts list (CycloneDX JSON) from `server/uv.lock` and checks an install against one. How they fit together: [docs/releases.md](../docs/releases.md).
