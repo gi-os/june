@@ -60,7 +60,9 @@ class Onboarding:
         uploads: Uploads,
         imported: Callable[[str], int] | None = None,
         pages_made: Callable[[], int] | None = None,
+        more_sources: Callable[[], list[Source]] | None = None,
     ) -> None:
+        self._more_sources = more_sources or list
         self._delay = settings.sample_delay
         self._uploads = uploads
         # A config file means a real home server: real sources, no invented ones.
@@ -185,7 +187,7 @@ class Onboarding:
 
     def setup(self) -> Setup:
         self._settle()
-        sources = list(self._sources.values())
+        sources = list(self._sources.values()) + self._more_sources()
         on = [source for source in sources if source.status == "on"]
         reading = bool(on) and time.monotonic() < self._reading_until
         if not on:

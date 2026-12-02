@@ -42,6 +42,8 @@ from .models import (
     dump,
 )
 from .meetings import Meetings
+from .pair_page import base_address
+from .notes_service import MeetingServices
 from .onboarding import Onboarding
 from .privacy import PrivacyStore
 from .proposals import Drafts, Proposals
@@ -130,13 +132,23 @@ class State:
             for draft in sample_life.drafts():
                 self.voice.review(draft.text, "draft")
             self.drafts.link("drf_landlord_reply", "prop_landlord_email")
+        self.privacy = PrivacyStore(settings.consent_seconds)
+        self.services = MeetingServices(
+            settings.meeting_services,
+            settings.server.data_dir,
+            (base_address(settings.server.public_url) or f"http://127.0.0.1:{settings.server.port}") + "/connectors/callback",
+            me=lambda: [settings.you.name.strip()],
+            keep_work_items=lambda: self.privacy.keeps_work_items(),
+            work_allowed=settings.privacy.work_accounts,
+        )
+        self.privacy.add_work_space(self.services.work_sources())
         self.onboarding = Onboarding(
             settings,
             uploads,
             imported=lambda source: len(self.importer.items(source)),
             pages_made=lambda: len(self.mine.store.pages()),
+            more_sources=self.services.sources,
         )
-        self.privacy = PrivacyStore(settings.consent_seconds)
         self.meetings = Meetings(settings.sample_delay, sample=not self.real)
         # Today, the day pages and the map from your own data (real servers only).
         self.life = Life(self)
@@ -151,6 +163,7 @@ class State:
     def start(self) -> None:
         """Begin the scripted background work. Needs a running event loop."""
         self.tasks.start()
+        self.services.start()
 
     def close_streams(self) -> None:
         """Ask every open event stream to end. Safe to call from a signal handler."""
@@ -163,6 +176,7 @@ class State:
         await self.today.stop()
         await self.proposals.stop()
         await self.meetings.stop()
+        await self.services.stop()
 
     # --- feedback ---
 

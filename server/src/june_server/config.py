@@ -88,6 +88,33 @@ class ActionSettings:
 
 
 @dataclass(frozen=True)
+class MeetingServiceSettings:
+    """A notes service you already use for meetings, read through its MCP server.
+
+    The address goes in ``config/june.local.toml``, never in the repo. Sign in
+    from Setup, or name an environment variable that holds a token.
+    """
+
+    id: str  # starts with svc_, for example "svc_notes"
+    name: str  # shown in Setup, Days and Today
+    url: str  # the service's MCP address
+    space: str = "home"  # "work" keeps it in the work space
+    token_env: str = ""
+    list_tool: str = "list_meetings"  # called with two ISO dates
+    list_args: tuple[str, str] = ("start", "end")
+    get_tool: str = "get_meeting"  # called with the service's meeting id
+    get_arg: str = "id"
+
+    def __post_init__(self) -> None:
+        if not re.fullmatch(r"svc_[a-z0-9_]+", self.id):
+            raise ValueError("meeting_services: id must look like svc_notes")
+        if self.space not in ("home", "work"):
+            raise ValueError("meeting_services: space must be home or work")
+        if not self.url.startswith(("https://", "http://127.0.0.1", "http://localhost")):
+            raise ValueError("meeting_services: url must be https")
+
+
+@dataclass(frozen=True)
 class Settings:
     server: ServerSettings = field(default_factory=ServerSettings)
     you: YouSettings = field(default_factory=YouSettings)
@@ -96,6 +123,7 @@ class Settings:
     claude: ClaudeSettings = field(default_factory=ClaudeSettings)
     privacy: PrivacySettings = field(default_factory=PrivacySettings)
     actions: ActionSettings = field(default_factory=ActionSettings)
+    meeting_services: tuple[MeetingServiceSettings, ...] = ()
 
     # Not from the file: set by the command line, the environment or tests.
     pair_code: str | None = None  # fixed pairing code; None means a random one
@@ -153,5 +181,8 @@ def load_settings(path: Path | None = None) -> Settings:
         claude=_section(ClaudeSettings, raw.get("claude", {})),
         privacy=_section(PrivacySettings, raw.get("privacy", {})),
         actions=_section(ActionSettings, raw.get("actions", {}), daily_spending_cap=str),
+        meeting_services=tuple(
+            _section(MeetingServiceSettings, table, list_args=tuple) for table in raw.get("meeting_services", [])
+        ),
         source=path,
     )

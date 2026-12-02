@@ -44,3 +44,20 @@ work_accounts = false
 # The most that approved proposals may spend in one day, as a decimal string
 # in the currency of the costs. Leave empty for no cap.
 daily_spending_cap = ""
+
+# A notes service you already use for meetings, read through its MCP server
+# (read only). June ships one generic connector; add one table per service.
+# Sign in from Setup in the app, or set token_env to the name of an environment
+# variable that holds a token. A work service needs work_accounts = true above,
+# and stays in the Work space: no cloud and no saved action items unless you
+# change that in the app.
+# [[meeting_services]]
+# id = "svc_notes"
+# name = "Notes"
+# url = "https://notes.example.com/mcp"
+# space = "work"
+# token_env = ""
+# list_tool = "list_meetings"   # called with two ISO dates
+# list_args = ["start", "end"]
+# get_tool = "get_meeting"      # called with the service's meeting id
+# get_arg = "id"

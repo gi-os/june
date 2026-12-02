@@ -25,12 +25,17 @@ def setup(state: State = Depends(get_state)) -> Setup:
 
 
 @router.post("/sources/{source_id}/connect", response_model=ConnectResult, **OUT)
-def connect(source_id: str, state: State = Depends(get_state)) -> ConnectResult:
+async def connect(source_id: str, state: State = Depends(get_state)) -> ConnectResult:
+    if source_id in state.services:
+        return await state.services.connect(source_id)
     return state.onboarding.connect(source_id)
 
 
 @router.delete("/sources/{source_id}", status_code=204, response_class=Response)
 def disconnect(source_id: str, forget: bool = False, state: State = Depends(get_state)) -> None:
+    if source_id in state.services:
+        state.services.disconnect(source_id, forget)
+        return
     state.onboarding.disconnect(source_id, forget)
     if forget:
         # Take out of your wiki what June learned only from this source.

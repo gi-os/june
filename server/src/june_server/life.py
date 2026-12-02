@@ -19,6 +19,7 @@ import math
 
 from . import clock
 from .voice import check
+from .notes_service import meeting_id
 from .models import (
     Action,
     Board,
@@ -132,6 +133,35 @@ class Life:
         cards += self._reminder_cards(now)
         cards += self._birthday_cards(now)
         cards += self._learned_cards(now)
+        cards += self._meeting_cards(now)
+        return cards
+
+    def _meeting_cards(self, now: dt.datetime) -> list[Card]:
+        """From a notes service: prep before a meeting, what was decided, and what you owe."""
+        services, cards = self.state.services, []
+        for service, meeting in services.upcoming(now, SOON)[:1]:
+            if meeting.prep:
+                cards.append(self._card(
+                    f"prep:{meeting.id}", kind="other", tag=f"Prep · {service.settings.name}", pebble="mist",
+                    title=f"{meeting.title} at {meeting.starts_at.astimezone():%H:%M}", body=meeting.prep.summary,
+                    actions=[Action(id="act_open", label="Open", kind="link", target=f"june://meetings/{meeting.id}")],
+                    sources=[doc.source for doc in meeting.prep.docs][:1],
+                ))
+        for service, found in services.recent(now):
+            ref = services._ref(service, found)
+            link = [Action(id="act_open", label="Open", kind="link", target=f"june://meetings/{meeting_id(service.settings.id, found.ext_id)}")]
+            if found.starts_at.astimezone().date() == now.date() and found.decisions:
+                cards.append(self._card(
+                    f"decided:{ref.id}", kind="other", tag=f"Decided · {service.settings.name}", pebble="sage",
+                    title=found.title, body="; ".join(found.decisions), actions=link, sources=[ref],
+                ))
+            for owed in services.owed(found):
+                due = f" by {owed.due:%A}" if owed.due and owed.due >= now.date() else f", due {owed.due:%b %-d}" if owed.due else ""
+                cards.append(self._card(
+                    f"owed:{ref.id}:{owed.text}", kind="promise", tag=f"You owe · {service.settings.name}", pebble="ochre",
+                    title=f"{owed.text}{due}", body=f"From {found.title}, {found.starts_at.astimezone():%b %-d}",
+                    actions=link, sources=[ref],
+                ))
         return cards
 
     def _card(self, key: str, **fields) -> Card:
