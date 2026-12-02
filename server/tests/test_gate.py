@@ -218,8 +218,10 @@ def test_an_approved_purchase_stops_if_june_was_paused_meanwhile(browsing):
     client.portal.call(june._use_tool, call("browser_open", url="https://shop.example/checkout"), "asked", None)
     _, _, _, proposal = client.portal.call(june._use_tool, call("browser_pay", ref="e2", amount="42.50", currency="USD"), "asked", None)
     june.gate.sentinel.pause("hold on", by="terminal")
-    done = approve(client, proposal)
-    assert done["status"] == "failed" and "June is paused" in done["result"]
+    # Since contract 0.10 approving while paused is refused at once (409 paused); Gate.do still checks again at run time.
+    refused = client.post(f"/v1/proposals/{proposal.id}", json={"decision": "approve", "revision": proposal.revision})
+    assert refused.status_code == 409 and refused.json()["error"]["code"] == "paused"
+    assert client.get(f"/v1/proposals/{proposal.id}").json()["status"] == "waiting"
     assert fake.cards_filled == [] and fake.clicked == []
 
 

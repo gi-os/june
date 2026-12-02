@@ -533,6 +533,7 @@ version = "0.5.0"
 source = { editable = "." }
 dependencies = [
     { name = "anthropic" },
+    { name = "cryptography" },
     { name = "fastapi" },
     { name = "httpx2" },
     { name = "mcp" },
@@ -553,6 +554,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "anthropic", specifier = ">=2.16.0" },
+    { name = "cryptography", specifier = ">=44" },
     { name = "fastapi", specifier = ">=0.115" },
     { name = "httpx2", specifier = ">=2" },
     { name = "mcp", specifier = ">=2.3.0" },

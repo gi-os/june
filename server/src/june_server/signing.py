@@ -1,0 +1,226 @@
+"""Who may approve, and how an approval is checked (contract 0.10, Signed approvals and Moving to 0.10).
+
+Two things live in ``<data_dir>/signing.json``, a small file the server writes the first time it runs
+with signed approvals:
+
+- ``paired_before``: the devices the server had at that moment. They may still approve without a
+  signature, the 0.9 way, until signed only is on. Devices paired later never may.
+- ``signed_only``: when on, every approval must be signed. ``set_signed_only`` flips it; turning it on
+  needs an ``app`` device that signs, so you can't lock yourself out. (Turning it off is a
+  ``policy.change`` the owner approves; the autonomy settings call this once that is approved.)
+
+``check`` is the signature check ``POST /proposals/{id}`` runs for a first approval, in the
+contract's order after the revision, expiry and pause checks: there is a signature (unless this
+device may still approve unsigned), the key is enough for the tier, and the signature verifies
+over the bytes the server rebuilds from its own intent.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import threading
+from collections.abc import Iterable
+from dataclasses import dataclass
+from pathlib import Path
+
+from . import clock, intents
+from .errors import ApiError
+from .home import write_private
+from .models import Proposal, ProposalDetail, iso
+
+log = logging.getLogger("june.signing")
+
+FILE = "signing.json"
+# Once any device signs, these always need a signature: an old token can't let a new device in or loosen the rules.
+ALWAYS_SIGNED = frozenset({"device.add", "policy.change"})
+
+
+class Moving:
+    """The switch and the mark for moving to signed approvals, kept in ``signing.json``."""
+
+    def __init__(self, data_dir: Path, current: Iterable[str] = ()) -> None:
+        self._path = data_dir / FILE
+        self._lock = threading.Lock()
+        self._before: set[str] = set()
+        self._signed_only = False
+        try:
+            found = json.loads(self._path.read_text(encoding="utf-8"))
+            self._before = {item for item in found.get("paired_before", []) if isinstance(item, str)}
+            self._signed_only = found.get("signed_only") is True
+        except FileNotFoundError:
+            # The first run with signed approvals: every device paired until now was paired the old way.
+            self._before = set(current)
+            self._save(moved_at=iso(clock.now()))
+        except (OSError, ValueError, AttributeError, TypeError):
+            # Unreadable: the strict reading. Nobody approves unsigned until the file is fixed.
+            log.warning("%s can't be read. Every approval must be signed until it is fixed.", self._path)
+            self._signed_only = True
+
+    def _save(self, moved_at: str | None = None) -> None:
+        saved: dict = {"signed_only": self._signed_only, "paired_before": sorted(self._before)}
+        try:
+            old = json.loads(self._path.read_text(encoding="utf-8"))
+            saved["moved_at"] = old.get("moved_at") or moved_at
+        except (OSError, ValueError, AttributeError):
+            saved["moved_at"] = moved_at or iso(clock.now())
+        try:
+            write_private(self._path, json.dumps(saved, indent=2))
+        except OSError as problem:
+            log.warning("Couldn't save %s: %s", self._path, problem.strerror)
+
+    @property
+    def signed_only(self) -> bool:
+        return self._signed_only
+
+    def paired_before(self, device_id: str) -> bool:
+        """Whether the server had this device when it moved to signed approvals."""
+        return device_id in self._before
+
+    def may_approve_unsigned(self, device_id: str) -> bool:
+        """A device paired before 0.10 may approve without a signature until signed only is on."""
+        return not self._signed_only and self.paired_before(device_id)
+
+    def set_signed_only(self, on: bool, devices=None) -> None:
+        """Turn signed only on or off. On needs an ``app`` device that signs (``409 conflict`` otherwise).
+        Off is a ``policy.change``: call this only once the owner approved it."""
+        if on and devices is not None and not devices.signers():
+            raise ApiError(409, "conflict", "Signed only needs a device that signs. Update June on your phone first.")
+        with self._lock:
+            self._signed_only = bool(on)
+            self._save()
+
+
+# --- checking an approval -------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Approval:
+    """A first approval that passed the checks: who, with which key, and what the grant is."""
+
+    device_id: str | None
+    name: str | None
+    signed_with: str  # tap, auth or none
+    signature: str | None = None
+    nonce: str | None = None
+    grant: str = "once"
+    grant_until: str | None = None
+    grant_cap: str | None = None
+
+
+def check(proposal: Proposal, body, device: dict | None, devices) -> Approval:
+    """Steps 3 and 4 of the contract's check, and the grant (step 5): raise the error that applies, or say
+    who approved and how. ``device`` is the calling device's record; ``devices`` the registry."""
+    intent = proposal.intent
+    if intent is None:  # every proposal gets one when it is made; this one predates signed approvals
+        raise ApiError(409, "conflict", "This proposal can't be approved any more. Ask again.")
+    grant = body.grant or "once"
+    name = (device or {}).get("device_name") or None
+    device_id = (device or {}).get("id")
+    if body.signature is None:
+        if device is None:
+            raise ApiError(403, "signature_required", "Approving needs a signature from a paired device.")
+        if must_sign(device, devices, intent.kind):
+            raise ApiError(403, "signature_required", _why_signed(device, devices, intent.kind))
+        if grant != "once" or body.grant_until is not None or body.grant_cap is not None:
+            raise ApiError(403, "signature_required", "A grant needs a signed approval.")
+        return Approval(device_id, name, "none")
+    if device is None or not device.get("keys"):
+        raise ApiError(403, "bad_signature", "This device has no keys to check a signature with. Pair it again.")
+    if not device.get("let_in"):
+        raise ApiError(403, "signature_required", "This device can't approve yet. Let it in from a device you already use.")
+    if body.signed_with not in ("tap", "auth"):
+        raise ApiError(403, "bad_signature", "Say which key signed: tap or auth.")
+    if intent.tier == "auth" and body.signed_with != "auth":
+        raise ApiError(403, "bad_signature", "This needs Face ID: sign it with the auth key.")
+    signed = intents.signed_bytes(intent, body.decision, grant, body.grant_until, body.grant_cap)
+    if not intents.verify(device["keys"][body.signed_with], body.signature, signed):
+        raise ApiError(403, "bad_signature", "The signature doesn't match this proposal. Look at it again.")
+    if problem := intents.grant_problem(intent.kind, grant, body.grant_until, body.grant_cap, clock.now()):
+        raise ApiError(422, "invalid_request", problem)
+    return Approval(
+        device_id, name, body.signed_with, signature=body.signature, nonce=intent.nonce, grant=grant,
+        grant_until=body.grant_until, grant_cap=body.grant_cap,
+    )
+
+
+def must_sign(device: dict, devices, kind: str) -> bool:
+    """Whether this device's approval of ``kind`` must be signed."""
+    if device.get("keys"):
+        return True  # a device that signs always signs
+    if kind in ALWAYS_SIGNED and devices.signers():
+        return True
+    return not devices.moving.may_approve_unsigned(device["id"])
+
+
+def _why_signed(device: dict, devices, kind: str) -> str:
+    if device.get("keys"):
+        return "Approvals from this device are signed. Update June on your phone."
+    if devices.moving.paired_before(device["id"]) and not devices.moving.signed_only:
+        return "This needs a signed approval from a device that signs."
+    return "This device can't sign approvals. Update June on your phone and pair it again."
+
+
+# --- letting a new device in ----------------------------------------------------------------------
+
+
+def let_in_content(record: dict) -> str:
+    keys = record.get("keys") or {}
+    lines = [
+        f"Device: {record['id']}",
+        f"Name: {record.get('device_name') or ''}",
+        f"Scope: {record.get('scope') or 'app'}",
+        f"Tap key: {intents.fingerprint(keys['tap'])}",
+        f"Auth key: {intents.fingerprint(keys['auth'])}",
+    ]
+    return "".join(f"{line}\n" for line in lines)
+
+
+def ask_to_let_in(proposals, devices, record: dict) -> Proposal:
+    """A ``device.add`` proposal (tier ``auth``) on the devices that sign. Approving lets the new device approve;
+    denying unpairs it."""
+    name = record.get("device_name") or "A new device"
+    short = intents.fingerprint(record["keys"]["auth"])[:8]
+    proposal = Proposal(
+        id=f"prop_dev_{record['id'].removeprefix('dev_')}",
+        kind="other",
+        title=f"Let {name} approve",
+        summary=f"{name} was just paired and wants to approve things for you. Check its key ends in {short} on that device.",
+        details=[
+            ProposalDetail(id="device", label="Device", value=name, editable=False),
+            ProposalDetail(id="key", label="Key", value=short, editable=False),
+        ],
+        revision=1,
+        can_undo=True,
+        status="waiting",
+    )
+    device_id = record["id"]
+
+    async def let_in() -> tuple[bool, str]:
+        if not devices.let_in(device_id):
+            return False, f"{name} isn't paired any more."
+        return True, f"{name} can approve now."
+
+    def turn_away() -> None:
+        devices.revoke_id(device_id)
+
+    added = proposals.add(
+        proposal, action=let_in, on_deny=turn_away,
+        intent=intents.parts("device.add", device_id, let_in_content(record)),
+    )
+    devices.wait_on(device_id, added.id)
+    return added
+
+
+def keys_from(body) -> dict | None:
+    """The keys in a pairing or ``PUT /devices/keys`` body, checked: two different P-256 points. 422 if not."""
+    if body is None:
+        return None
+    try:
+        intents.public_key(body.tap)
+        intents.public_key(body.auth)
+    except ValueError:
+        raise ApiError(422, "invalid_request", "keys: each is a P-256 public key, uncompressed, in base64url") from None
+    if body.tap == body.auth:
+        raise ApiError(422, "invalid_request", "keys: tap and auth are two different keys")
+    return {"tap": body.tap, "auth": body.auth}

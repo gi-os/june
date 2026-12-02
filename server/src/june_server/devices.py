@@ -19,6 +19,12 @@ happens again. They are also counted overall: twenty close the window, and the
 owner opens a new one. So a stranger can't lock the owner out for long.
 With a fixed code (development only) the window is always open, and twenty
 wrong codes overall turn pairing off until the server restarts.
+
+Since contract 0.10 a device also has a scope (``app``, ``mcp`` or ``read``) and, when its app
+makes them, two public keys (``tap`` and ``auth``) that sign its approvals. A new ``app`` device
+that signs can approve at once only if no device signs yet; otherwise it waits until one that does
+lets it in (``signing.py`` makes that ``device.add`` proposal). Who may still approve unsigned is
+in ``signing.py`` too.
 """
 
 from __future__ import annotations
@@ -41,6 +47,7 @@ from pathlib import Path
 from .errors import ApiError
 from .home import PAIRING_CODE_FILE, write_private
 from .models import iso
+from .signing import Moving
 
 log = logging.getLogger("june.pairing")
 
@@ -125,6 +132,30 @@ def window_hash(data_dir: Path, epoch: Callable[[], float] = time.time) -> str |
     return code_hash if epoch() < until else None
 
 
+def scope_of(record: dict) -> str:
+    """A device's scope. Tokens from before 0.10 are ``app``."""
+    return record.get("scope") or "app"
+
+
+def signs(record: dict | None) -> bool:
+    """Whether the server has this device's keys."""
+    return bool(record) and bool((record.get("keys") or {}).get("auth")) and bool((record.get("keys") or {}).get("tap"))
+
+
+def _public(record: dict) -> dict:
+    """What the rest of the server sees of a device: never its token's hash."""
+    return {
+        "id": record["id"],
+        "device_name": clean_name(record.get("device_name")),
+        "paired_at": record.get("paired_at") or "",
+        "last_seen": record.get("last_seen") or "",
+        "scope": scope_of(record),
+        "keys": dict(record["keys"]) if record.get("keys") else None,
+        "let_in": bool(record.get("let_in")),
+        "waiting_on": record.get("waiting_on"),
+    }
+
+
 class _Address:
     """What the server remembers about one address that sent wrong codes."""
 
@@ -162,6 +193,8 @@ class Devices:
                     f"{self._path} is damaged. Fix it, or delete it and pair your devices again."
                 ) from None
             self._stamp = self._stat()
+        # Who may still approve unsigned: the devices this server had when it moved to 0.10, marked once.
+        self.moving = Moving(data_dir, [record["id"] for record in self._devices.values()])
 
     @property
     def fixed(self) -> bool:
@@ -285,8 +318,13 @@ class Devices:
 
     # -- pairing --
 
-    def pair(self, code: str, device_name: str, address: str = "") -> str:
-        """Trade the pairing code for a new device token. ``address`` is where the request came from."""
+    def pair(
+        self, code: str, device_name: str, address: str = "", *, scope: str = "app", keys: dict | None = None,
+    ) -> str:
+        """Trade the pairing code for a new device token. ``address`` is where the request came from.
+
+        ``keys`` are the device's two public keys. An ``app`` device with keys can approve at once only when
+        no device that signs is paired yet; otherwise it waits to be let in (``let_in``)."""
         with self._changing():
             window = self._open_hash()
             if window is None:
@@ -301,12 +339,18 @@ class Devices:
                 raise _refused("That pairing code is not right")
             token = secrets.token_urlsafe(32)
             stamp = iso(self._moment())
-            self._devices[_digest(token)] = {
+            record = {
                 "id": f"dev_{secrets.token_hex(4)}",
                 "device_name": clean_name(device_name) or "Phone",
                 "paired_at": stamp,
                 "last_seen": stamp,
+                "scope": scope,
             }
+            if keys:
+                record["keys"] = {"tap": keys["tap"], "auth": keys["auth"]}
+                # The pairing code is the proof while no device signs: the first phone that signs approves at once.
+                record["let_in"] = scope == "app" and not self._signers()
+            self._devices[_digest(token)] = record
             self._save()
             self._addresses.pop(address or "unknown", None)
             self._window_wrong = 0
@@ -356,6 +400,91 @@ class Devices:
     def name_of(self, token: str) -> str | None:
         """The name a token's device was paired with."""
         return (self._devices.get(_digest(token)) or {}).get("device_name")
+
+    # -- scopes and keys (contract 0.10) --
+
+    def record(self, token: str | None) -> dict | None:
+        """A copy of the token's device: id, name, scope, keys and whether it was let in. None if unknown."""
+        if not token:
+            return None
+        with self._lock:
+            self._reload()
+            found = self._devices.get(_digest(token))
+            return _public(found) if found is not None else None
+
+    def id_of(self, token: str) -> str | None:
+        return (self.record(token) or {}).get("id")
+
+    def scope_of(self, token: str) -> str | None:
+        found = self.record(token)
+        return found["scope"] if found else None
+
+    def by_id(self, device_id: str) -> dict | None:
+        with self._lock:
+            self._reload()
+            found = next((record for record in self._devices.values() if record["id"] == device_id), None)
+            return _public(found) if found is not None else None
+
+    def records(self) -> list[dict]:
+        """Every paired device, oldest first, as ``record`` gives it."""
+        with self._lock:
+            self._reload()
+            found = [_public(record) for record in self._devices.values()]
+        return sorted(found, key=lambda item: item["paired_at"])
+
+    def _signers(self) -> list[dict]:
+        return [record for record in self._devices.values() if scope_of(record) == "app" and signs(record) and record.get("let_in")]
+
+    def signers(self) -> list[dict]:
+        """The ``app`` devices that sign and were let in: the ones that can let a new device in."""
+        with self._lock:
+            self._reload()
+            return [_public(record) for record in self._signers()]
+
+    def set_keys(self, token: str, keys: dict) -> dict:
+        """Keys for a device paired before 0.10 (``PUT /devices/keys``). Taken at once when no device signs yet;
+        otherwise the device waits to be let in. Keys are never replaced: pairing again is the way."""
+        with self._changing():
+            found = self._devices.get(_digest(token))
+            if found is None:
+                raise ApiError(401, "unauthorized", "Missing or unknown device token")
+            if found.get("keys"):
+                raise ApiError(409, "conflict", "This device already has keys. To change them, pair it again.")
+            if not self.moving.paired_before(found["id"]):
+                raise ApiError(409, "conflict", "Only a device paired before signed approvals can add keys. Pair it again.")
+            found["keys"] = {"tap": keys["tap"], "auth": keys["auth"]}
+            found["let_in"] = scope_of(found) == "app" and not self._signers()
+            self._save()
+            return _public(found)
+
+    def let_in(self, device_id: str) -> bool:
+        """A device that signs may approve now: one of yours that signs said so. False if it is gone."""
+        with self._changing():
+            for record in self._devices.values():
+                if record["id"] == device_id:
+                    record["let_in"] = True
+                    record.pop("waiting_on", None)
+                    self._save()
+                    return True
+        return False
+
+    def wait_on(self, device_id: str, proposal_id: str) -> None:
+        """Note the ``device.add`` proposal a device waits on, for ``GET /devices``."""
+        with self._changing():
+            for record in self._devices.values():
+                if record["id"] == device_id:
+                    record["waiting_on"] = proposal_id
+                    self._save()
+                    return
+
+    def can_approve(self, record: dict | None) -> bool:
+        """Whether a device can approve now: an ``app`` device that signs and was let in, or one paired before
+        0.10, without keys, while signed only is off."""
+        if not record or scope_of(record) != "app":
+            return False
+        if signs(record):
+            return bool(record.get("let_in"))
+        return self.moving.may_approve_unsigned(record["id"])
 
     def listing(self) -> list[dict]:
         """The paired devices, oldest first: id, name, paired_at and last_seen. Never a token or its hash."""

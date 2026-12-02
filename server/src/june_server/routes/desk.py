@@ -2,14 +2,15 @@
 
 from collections.abc import AsyncIterator
 
-from fastapi import APIRouter, Depends, Response
+from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import StreamingResponse
 
 from .. import sse
 from ..deps import OUT, SSE, get_state
 from ..errors import ApiError
-from ..models import Agent, DecisionBody, Task, TaskBody
+from ..models import Agent, DecisionBody, ProposalDecision, Task, TaskBody
 from ..state import State
+from .proposals import approver, first_check, vetting
 
 router = APIRouter(tags=["Desk"])
 
@@ -57,7 +58,24 @@ async def decide(
     task_id: str,
     approval_id: str,
     body: DecisionBody,
+    request: Request,
     state: State = Depends(get_state),
 ) -> None:
-    state.tasks.decide(task_id, approval_id, body.decision)
+    """For apps from before signed approvals. An approval here is the proposal on the approval event, decided
+    unsigned: only a device paired before 0.10 may, until signed only is on. Denying works for any device."""
+    proposal_id = state.tasks.proposal_of(task_id, approval_id)
+    if proposal_id is None or not state.proposals.has(proposal_id):
+        # An approval from before proposals (a task kept from an older server): unsigned rules all the same.
+        if body.decision == "approve":
+            device = first_check(request, "approve")
+            if device is None or not request.app.state.devices.can_approve(device) or device.get("keys"):
+                raise ApiError(403, "signature_required", "Approve this from an updated June app.")
+        state.tasks.decide(task_id, approval_id, body.decision)
+        state.signals["approvals"] += 1
+        return
+    unsigned = ProposalDecision(decision=body.decision, revision=state.proposals.get(proposal_id).revision)
+    device = first_check(request, body.decision)
+    state.proposals.decide(
+        proposal_id, unsigned.decision, unsigned.revision, by=approver(request), vet=vetting(request, state, unsigned, device),
+    )
     state.signals["approvals"] += 1
