@@ -49,20 +49,25 @@ class Route:
 
 
 class PrivacyStore:
-    def __init__(self, consent_seconds: float) -> None:
-        self.settings = Privacy(cloud="ask", never_send=list(DEFAULT_NEVER_SEND), remembered=[])
+    def __init__(self, consent_seconds: float, on_claude: bool = False) -> None:
+        # A server that runs on Claude has no model at home: the cloud is always allowed, and
+        # never_send is what keeps things home. There is nothing to ask and nowhere else to go.
+        self.on_claude = on_claude
+        self.settings = Privacy(cloud="allowed" if on_claude else "ask", never_send=list(DEFAULT_NEVER_SEND), remembered=[])
         self.consent_seconds = consent_seconds
         self._asked: dict[str, tuple[asyncio.Future, list[str]]] = {}
 
     # --- settings ---
 
     def patch(self, patch: PrivacyPatch) -> Privacy:
+        if self.on_claude and patch.cloud == "never":
+            raise ApiError(409, "conflict", "June runs on Claude on this server")  # nothing else in the patch applies
         if patch.never_send is not None:
             unknown = [category for category in patch.never_send if category not in CATEGORIES]
             if unknown:
                 raise ApiError(422, "invalid_request", f"never_send: unknown category {unknown[0]}")
             self.settings.never_send = [category for category in CATEGORIES if category in patch.never_send]
-        if patch.cloud is not None and patch.cloud != self.settings.cloud:
+        if patch.cloud is not None and not self.on_claude and patch.cloud != self.settings.cloud:
             self.settings.cloud = patch.cloud
             self.settings.remembered = []  # a new rule replaces every "don't ask again"
         return self.settings
@@ -81,6 +86,9 @@ class PrivacyStore:
         return [category for category in self.settings.never_send if _TOUCHES[category].search(text)]
 
     def route(self, agent: str, text: str, images: int) -> Route:
+        if self.on_claude:
+            # Everything runs on Claude here. `local` stays "local" so chat can say there is no model at home.
+            return Route("local" if agent == "local" else "cloud")
         if agent == "local":
             return Route("local")
         if agent == CLOUD_AGENT:

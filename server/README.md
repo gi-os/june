@@ -126,7 +126,7 @@ Skills ([`skills.py`](src/june_server/skills.py)) are folders with a `SKILL.md` 
 
 ### Desk (phase 3)
 
-On a real server, a Desk task runs June's tool loop with room for 30 rounds. Each tool use is a `step`, a file June writes is a `change`, and the outcome is a `message`, then `done` (or `failed`, with a message, if the model can't be reached). A command that needs your OK pauses the task (`approval`, status `needs_you`) until you decide. The agents are `local` and `local_fast` (the GPU box's main and fast models); the Claude agents say not ready until the cloud agent is built. Tasks are kept in `data/tasks/`; one still running when June restarts is marked failed.
+On a real server, a Desk task runs June's tool loop with room for 30 rounds. Each tool use is a `step`, a file June writes is a `change`, and the outcome is a `message`, then `done` (or `failed`, with a message, if the model can't be reached). A command that needs your OK pauses the task (`approval`, status `needs_you`) until you decide. The agents are `local` and `local_fast` (the GPU box's main and fast models) and `claude` and `claude_hard` (Claude through the API, see [docs/claude.md](docs/claude.md)); each says whether it is ready. Tasks are kept in `data/tasks/`; one still running when June restarts is marked failed.
 
 Chat replies stream as the model writes them; the checked reply (voice fixes, a rewrite if needed) comes in `done`, and the app swaps it in.
 

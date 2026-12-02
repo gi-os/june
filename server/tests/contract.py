@@ -263,6 +263,7 @@ ERROR = {"error": {"code": code, "message": text}}
 PAIR = {"token": ident}
 STATUS = {
     "version": text,
+    "brain": {"where": OneOf("local", "cloud"), "model": text},
     "machines": [{"role": OneOf("gpu", "server", "mac"), "online": boolean, "detail": text}],
     "models": [{"id": ident, "where": OneOf("local", "cloud"), "ready": boolean}],
 }

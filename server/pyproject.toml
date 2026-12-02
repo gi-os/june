@@ -5,6 +5,7 @@ description = "June's backend: API, wiki memory, data import, nightly jobs"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
+    "anthropic>=2.16.0",
     "fastapi>=0.115",
     "mcp>=2.3.0",
     "pillow>=11",

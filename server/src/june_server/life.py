@@ -280,9 +280,10 @@ class Life:
 
     # --- the day pages ---
 
-    def _entries(self, day: dt.date) -> list[DayEntry]:
+    def _entries(self, day: dt.date, withheld: frozenset[str] = frozenset()) -> list[DayEntry]:
+        """The day's entries. ``withheld`` leaves out the entries of those categories (for a cloud model)."""
         entries = []
-        for moment, item in self._events_on(day):
+        for moment, item in [] if "calendar" in withheld else self._events_on(day):
             all_day = bool((item.get("data") or {}).get("all_day"))
             entries.append(
                 DayEntry(
@@ -292,13 +293,13 @@ class Life:
                     ink="sage",
                 )
             )
-        for moment, item in self._dated("reminders"):
+        for moment, item in [] if "reminders" in withheld else self._dated("reminders"):
             if moment.date() == day and (item.get("data") or {}).get("done"):
                 entries.append(
                     DayEntry(time=_hhmm(moment), text=f"Done: {(item.get('title') or '').strip()}", source=_source("task", "reminders", item, moment), ink="clay")
                 )
         by_place: dict[str, list[dt.datetime]] = {}
-        for moment, item in self._dated("photos"):
+        for moment, item in [] if "photos" in withheld else self._dated("photos"):
             if moment.date() == day:
                 by_place.setdefault((item.get("place") or "").strip(), []).append(moment)
         for place, moments in sorted(by_place.items(), key=lambda pair: pair[1][0]):
@@ -306,7 +307,7 @@ class Life:
             where = f" at {place}" if place else ""
             entries.append(DayEntry(time=_hhmm(moments[0]), text=f"Took {n} photo{'s' if n != 1 else ''}{where}", ink="lilac"))
         seen_places = set()
-        for moment, item in self._dated("location"):
+        for moment, item in [] if "location" in withheld else self._dated("location"):
             place = (item.get("place") or "").strip()
             if moment.date() == day and place and place not in seen_places:
                 seen_places.add(place)
@@ -426,14 +427,14 @@ class Life:
         return (
             day not in self._writing
             and bool(page_entries)
-            and self.state.brain is not None
+            and self.state.light_brain is not None
             and self._saved_note(day, page_entries) is None  # tried once per set of entries
         )
 
     async def write_note(self, day: dt.date) -> str | None:
         """Ask the model for the day's line, check it, and keep it. None if it couldn't be had."""
         entries = self._entries(day)
-        if not entries or self.state.brain is None or day in self._writing:
+        if not entries or self.state.light_brain is None or day in self._writing:
             return None
         self._writing.add(day)
         try:
@@ -442,7 +443,10 @@ class Life:
             self._writing.discard(day)
 
     async def _write_note(self, day: dt.date, entries: list[DayEntry]) -> str | None:
-        listing = "\n".join(f"- {e.time} {e.text}" for e in entries)
+        # A cloud model is shown only the entries that may leave home. The note is kept against all of them.
+        brain = self.state.light_brain
+        shown = self._entries(day, self.state.withheld_for(brain))
+        listing = "\n".join(f"- {e.time} {e.text}" for e in shown)
         prompt = [
             {"role": "system", "content": self.state.voice.system_prompt()},
             {
@@ -455,7 +459,7 @@ class Life:
             },
         ]
         try:
-            answer = await self.state.brain.call(prompt)
+            answer = await brain.call(prompt) if shown else {}
         except Exception:  # the model is optional here: the plain line stays
             return None
         note = " ".join((answer.get("content") or "").split()).strip('"')
