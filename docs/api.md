@@ -64,8 +64,8 @@ DeviceKeys { "tap": "<public key>", "auth": "<public key>" }
 - Each is the key's uncompressed point, `0x04 ‖ X ‖ Y` (65 bytes, what CryptoKit calls `x963Representation`), in base64url: 87 characters. A key's fingerprint, shown when a device is added, is the SHA-256 of those 65 bytes.
 - The private halves never leave the Secure Enclave and aren't in backups. A phone restored from a backup pairs again.
 - The server can't see how the app made its keys. It trusts the app you paired. Not in 0.10: an optional App Attest check may come later. It won't be required, since pairing already needs you at the server while it is open (ten minutes), and App Attest depends on Apple's service and on one build's app ID, which gets in the way of people building their own copy.
-- `keys` is optional, so older apps keep pairing. An `app` device without keys approves unsigned, the 0.9 way, until signed only is on (see Moving to 0.10). A device with keys signs every approval.
-- **New approvers.** If a device that signs is already paired, a new `app` device can't approve until one of them lets it: `POST /pair` answers `can_approve: false` and a `proposal_id`, a `device.add` proposal (tier `auth`) on the devices that sign. Approving it lets the new device approve. Denying it unpairs the new device. With no device that signs yet (the first phone, or only phones without keys), the pairing code is the proof, as before, and the new device can approve at once.
+- `keys` is optional, so older apps keep pairing. An `app` device without keys, once let in (below), approves unsigned, the 0.9 way, until signed only is on (see Moving to 0.10). A device with keys signs every approval.
+- **New approvers.** If a device that signs is already paired, a new `app` device can't approve until one of them lets it, whether or not it sends keys: `POST /pair` answers `can_approve: false` and a `proposal_id`, a `device.add` proposal (tier `auth`) on the devices that sign. Approving it lets the new device approve. Denying it unpairs the new device. With no device that signs yet (the first phone, or only phones without keys), the pairing code is the proof, as before, and the new device can approve at once.
 - `scope` is `app` unless the body says otherwise. Only `app` devices approve. See Devices for what each scope can do.
 
 ### Pairing link (new in 0.3.2)
@@ -538,7 +538,7 @@ The server keeps the intent it made and never takes one from the app. A repeat o
 
 1. The request came over Tailscale, `https` or this machine (else `403 forbidden`), with an `app` token (`403 wrong_scope`).
 2. `revision` is current (`409 conflict`), the proposal is `waiting` and not past `expires_at` (`409 expired`), and June isn't paused (`409 paused`). A `policy.change` or `device.add` can be approved while paused, since it only changes your own settings and devices.
-3. There is a signature (`403 signature_required`), unless this is an `app` device without keys and signed only is off (see Moving to 0.10). A web device is never that: it approves only with its passkey. A `device.add` or `policy.change` always needs one once any device signs, and an outside app's sign-in always needs one (see Outside apps).
+3. There is a signature (`403 signature_required`), unless this is an `app` device without keys and signed only is off (see Moving to 0.10). A web device is never that: it approves only with its passkey. A device that wasn't let in yet (see New approvers) can't approve either way (`403 signature_required`). A `device.add` or `policy.change` always needs one once any device signs, and an outside app's sign-in always needs one (see Outside apps).
 4. It verifies with the `signed_with` key of the device whose token made the request, and that key is enough for the tier: `auth` for `auth`, either for `tap` (`403 bad_signature`). A web device sends a passkey `assertion` instead of `signature`, checked as Web client says (new in 0.11).
 5. The grant is allowed for this kind (`422`), and the caps hold (`403 over_limit`).
 
@@ -1206,7 +1206,7 @@ Device { "id": "dev_…", "name": "iPhone", "scope": "app|mcp|read", "paired_at"
 Access { "read": "all|some|none", "kinds": ["person", "project"]?, "write": true }
 ```
 
-- `signs`: the server has its keys (for a web device, its passkey). `can_approve`: it can approve now, as an `app` device that signs and was let in, or as an `app` device without keys while signed only is off (never a web device). `proposal_id`: the `device.add` proposal it is waiting on, if any.
+- `signs`: the server has its keys (for a web device, its passkey). `can_approve`: it can approve now, as an `app` device that was let in and either signs or, while signed only is off, has no keys (never a web device). `proposal_id`: the `device.add` proposal it is waiting on, if any.
 - `this_device` marks the device asking. `last_seen_at` is its last request, within five minutes.
 - `client` and `passkey` are new in 0.11 (see Web client). Left out on an `app` or `read` device, `client` is `ios`. An `mcp` device has none.
 - In `/devices/push` and `/devices/keys`, `push` and `keys` mean the calling device; they aren't ids. Device ids start with `dev_`.
@@ -1381,7 +1381,7 @@ A `job.change` on a job that acts always asks, whatever `jobs` says (see Jobs).
 
 Nothing breaks the day a server moves to 0.10. Older apps keep working, and approvals get stricter when you say so.
 
-- **An `app` device without keys** (today's app, whenever it paired) may approve without a signature, the 0.9 way, until signed only is on. That covers Desk's old approval route too. It doesn't cover `device.add` or `policy.change` once any device signs, or an outside app's sign-in ever, so a token alone can't let a new device in or loosen the rules behind a phone that signs. Its `approved_by.signed_with` is `none`. Those approvals now need Tailscale, `https` or this machine as well: plain `http` on the home network stops working for them.
+- **An `app` device without keys** (today's app, whenever it paired) may approve without a signature, the 0.9 way, until signed only is on, once it was let in. One that pairs while a device that signs exists waits for a `device.add`, like any new `app` device. That covers Desk's old approval route too. It doesn't cover `device.add` or `policy.change` once any device signs, or an outside app's sign-in ever, so a token alone can't let a new device in or loosen the rules behind a phone that signs. Its `approved_by.signed_with` is `none`. Those approvals now need Tailscale, `https` or this machine as well: plain `http` on the home network stops working for them.
 - **The 0.10 app on such a device** sends its keys once, with `PUT /devices/keys`. If no device signs yet, they're taken at once, and from then on that device must sign. (Until signed only is on, its token could approve anyway, so adding keys with it gives nothing away.) If a device that signs exists, the answer has `can_approve: false` and a `device.add` proposal for that device. Keys can't be replaced: a second `PUT` is `409 conflict`, and pairing again is the way. Once signed only is on, a device without keys can't approve until it sends them.
 - **A device that pairs without keys** (today's app, on any server) is treated the same: it approves unsigned until signed only is on, and sends its keys with `PUT /devices/keys` once its app is updated.
 - **The 0.10 app on an older server** sees no `contract` in `/status` and no `intent` on proposals. It approves the 0.9 way, with Face ID before any `cost`, and tells you that server can't check approvals.
