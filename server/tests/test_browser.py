@@ -16,10 +16,12 @@ from june_server import state as state_module
 from june_server.app import create_app
 from june_server.browser import Backend, describe_page, origin_of, safe_for_password, web_address
 from june_server.config import GpuSettings
-from june_server.passwords import Account, Bitwarden, PasswordsUnavailable
+from june_server.passwords import Account, Bitwarden, Card, PasswordsUnavailable
 from test_local_model import fake_model  # noqa: F401 (fixture)
 
 SECRET = "not-a-real-password-7731"
+CARD_NUMBER = "".join(["4242"] * 4)  # a well-known test number, built here
+CARD = {"number": CARD_NUMBER, "name": "Sam Shopper", "exp_month": "3", "exp_year": "2029", "code": "123"}
 
 def control(name, **flags):
     return {"name": name, "submits": False, "search": False, "password": False, "link": False, "toggle": False, "href": "", **flags}
@@ -53,6 +55,8 @@ class FakeBackend(Backend):
         self.version = 0  # goes up when the page swaps an element for another with the same label
         self.fill_error: str | None = None
         self.click_error: str | None = None
+        self.cards_filled: list[tuple[dict, str]] = []
+        self.card_outcome = "filled"
 
     async def start(self, on_frame, on_page) -> None:
         self.on_frame, self.on_page = on_frame, on_page
@@ -139,6 +143,15 @@ class FakeBackend(Backend):
     async def press(self, key: str) -> None:
         self.inputs.append(("key", key))
 
+    async def fill_card(self, card: dict, origin: str) -> str:
+        if self.fill_error:
+            raise RuntimeError(self.fill_error.format(number=card["number"]))
+        if origin_of(self.url) != origin:
+            return "moved"
+        if self.card_outcome == "filled":
+            self.cards_filled.append((dict(card), origin))
+        return self.card_outcome
+
     async def fill_login(self, username: str, password: str, origin: str) -> str:
         if self.fill_error:
             raise RuntimeError(self.fill_error.format(password=password))  # an error that quotes its input
@@ -151,9 +164,16 @@ class FakeBackend(Backend):
 
 
 class FakeVault:
-    def __init__(self, accounts=None) -> None:
+    def __init__(self, accounts=None, cards=None) -> None:
         self.list = accounts if accounts is not None else [Account(id="itm_1", name="Shop", username="sam.shopper")]
+        self.saved_cards = cards if cards is not None else [Card(id="itm_card", name="Personal", brand="Visa", last4="4242")]
         self.asked: list[str] = []
+
+    def cards(self) -> list[Card]:
+        return self.saved_cards
+
+    def card(self, item_id: str) -> dict:
+        return dict(CARD)
 
     def accounts(self, domain: str) -> list[Account]:
         self.asked.append(domain)
@@ -808,3 +828,113 @@ def test_the_live_view_refuses_plain_http_from_the_network(settings):
         with pytest.raises(WebSocketDisconnect):
             with client.websocket_connect("/v1/browser/live"):
                 pass
+
+
+# --- paying with a card saved in Bitwarden ---
+
+
+def test_paying_is_one_ok_with_the_cost_and_the_card(browsing):
+    client, june, fake = browsing
+    tool(client, june, "browser_open", url="https://shop.example/checkout")
+    result, line, _, proposal = tool(client, june, "browser_pay", ref="e2", amount="42.50", currency="usd", why="Two lamps")
+    assert (proposal.kind, proposal.title, proposal.pays_from) == ("purchase", "Buy on shop.example", "Visa ending 4242")
+    assert (proposal.cost.amount, proposal.cost.currency) == ("42.50", "USD")
+    assert {d.label: d.value for d in proposal.details} == {"Page": "https://shop.example/checkout", "Button": "Place order"}
+    assert fake.cards_filled == [] and fake.clicked == []
+    done = approve(client, proposal)
+    assert done["status"] == "done" and done["result"] == "Placed the order on shop.example with Visa ending 4242. Look for the confirmation."
+    assert fake.cards_filled == [(CARD, "https://shop.example")] and fake.clicked == ["e2"]
+    seen = json.dumps([result, line.summary, done, client.get("/v1/chat/messages").json(), client.get("/v1/proposals").json()])
+    assert CARD_NUMBER not in seen
+
+
+def test_paying_needs_a_total_and_https(browsing):
+    client, june, fake = browsing
+    tool(client, june, "browser_open", url="https://shop.example/checkout")
+    result, _, _, proposal = tool(client, june, "browser_pay", ref="e2", amount="about 40", currency="USD")
+    assert proposal is None and "total" in result
+    fake.url = "http://shop.example/checkout"
+    result, _, _, proposal = tool(client, june, "browser_pay", ref="e2", amount="40.00", currency="USD")
+    assert proposal is None and "isn't https" in result
+
+
+def test_paying_stops_if_the_page_changed(browsing):
+    client, june, fake = browsing
+    tool(client, june, "browser_open", url="https://shop.example/checkout")
+    _, _, _, proposal = tool(client, june, "browser_pay", ref="e2", amount="42.50", currency="USD")
+    fake.version += 1
+    assert approve(client, proposal)["status"] == "failed" and fake.cards_filled == [] and fake.clicked == []
+
+
+def test_no_card_goes_to_a_form_that_sends_it_elsewhere(browsing):
+    client, june, fake = browsing
+    tool(client, june, "browser_open", url="https://shop.example/checkout")
+    _, _, _, proposal = tool(client, june, "browser_pay", ref="e2", amount="42.50", currency="USD")
+    fake.card_outcome = "unsafe"
+    done = approve(client, proposal)
+    assert done["status"] == "failed" and "somewhere else" in done["result"] and fake.clicked == []
+
+
+def test_a_failed_card_fill_never_quotes_the_card(browsing):
+    client, june, fake = browsing
+    tool(client, june, "browser_open", url="https://shop.example/checkout")
+    _, _, _, proposal = tool(client, june, "browser_pay", ref="e2", amount="42.50", currency="USD")
+    fake.fill_error = "fill failed while typing {number}"
+    done = approve(client, proposal)
+    assert done["status"] == "failed" and CARD_NUMBER not in json.dumps(done) and fake.clicked == []
+
+
+def test_several_cards_means_june_asks_which(browsing):
+    client, june, fake = browsing
+    june.passwords = FakeVault(cards=[Card("c1", "Personal", "Visa", "4242"), Card("c2", "Work", "Amex", "1005")])
+    tool(client, june, "browser_open", url="https://shop.example/checkout")
+    result, _, _, proposal = tool(client, june, "browser_pay", ref="e2", amount="9.99", currency="USD")
+    assert proposal is None and "Personal (Visa ending 4242); Work (Amex ending 1005)" in result
+    _, _, _, proposal = tool(client, june, "browser_pay", ref="e2", amount="9.99", currency="USD", card="1005")
+    assert proposal.pays_from == "Amex ending 1005"
+
+
+def test_a_desk_purchase_with_a_card_waits_for_the_card_in_chat(browsing):
+    client, june, fake = browsing
+    tool(client, june, "browser_open", url="https://shop.example/checkout")
+    pending = tool_soon(client, june, "browser_pay", yes, ref="e2", amount="9.99", currency="USD")
+    try:
+        proposal = until(lambda: [p for p in client.get("/v1/proposals").json() if p["id"].startswith("prop_web_")])[0]
+        assert proposal["pays_from"] == "Visa ending 4242" and not pending.done()
+        client.post(f"/v1/proposals/{proposal['id']}", json={"decision": "approve", "revision": 1})
+        result, *_ = pending.result(timeout=5)
+    finally:
+        pending.cancel()
+    assert fake.clicked == ["e2"] and "Page: Shop" in result
+
+
+def test_card_values_fit_common_checkouts():
+    from june_server.browser import card_values, payment_frame
+
+    assert card_values(CARD, "exp") == ["03/29"]
+    assert card_values(CARD, "exp_month") == ["03", "3"] and card_values(CARD, "exp_year") == ["2029", "29"]
+    assert payment_frame("https://js.stripe.com/v3/elements") and not payment_frame("https://stripe.com.other.example/x")
+    assert not payment_frame("http://js.stripe.com/v3/elements")
+
+
+def test_bitwarden_lists_cards_by_last_four_only(tmp_path):
+    script = tmp_path / "bw"
+    item = {"id": "itm_card", "type": 3, "name": "Personal", "card": {"brand": "Visa", "number": CARD_NUMBER, "code": "123", "expMonth": "3", "expYear": "2029", "cardholderName": "Sam Shopper"}}
+    login = {"id": "itm_1", "type": 1, "name": "Shop", "login": {"username": "sam.shopper", "password": SECRET}}
+    script.write_text(
+        "#!/bin/sh\n"
+        'case "$1" in\n'
+        "  sync) echo ok ;;\n"
+        "  list) echo '" + json.dumps([item, login]) + "' ;;\n"
+        "  get) echo '" + json.dumps(item) + "' ;;\n"
+        "esac\n"
+    )
+    script.chmod(script.stat().st_mode | stat.S_IXUSR)
+    session = tmp_path / "bw_session"
+    session.write_text("s")
+    session.chmod(0o600)
+    vault = Bitwarden(session, program=str(script))
+    cards = vault.cards()
+    assert cards == [Card(id="itm_card", name="Personal", brand="Visa", last4="4242")]
+    assert CARD_NUMBER not in repr(cards) and SECRET not in repr(cards)
+    assert vault.card("itm_card") == CARD

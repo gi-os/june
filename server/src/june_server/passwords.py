@@ -24,6 +24,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 SYNC_EVERY = 3600.0
+CARD_ITEM = 3  # Bitwarden's item type for a payment card
 
 
 @dataclass(frozen=True)
@@ -31,6 +32,20 @@ class Account:
     id: str
     name: str
     username: str
+
+
+@dataclass(frozen=True)
+class Card:
+    """A card saved in the vault, as June may know it: never the number, only its last four digits."""
+
+    id: str
+    name: str
+    brand: str
+    last4: str
+
+    @property
+    def shown(self) -> str:
+        return f"{self.brand or 'Card'} ending {self.last4}"
 
 
 class PasswordsUnavailable(Exception):
@@ -83,6 +98,35 @@ class Bitwarden:
             login = item.get("login") or {}
             found.append(Account(id=str(item.get("id", "")), name=str(item.get("name", ""))[:80], username=str(login.get("username") or "")[:120]))
         return [account for account in found if account.id]
+
+    def cards(self) -> list[Card]:
+        """The vault's saved cards: names, brands and last four digits only."""
+        self._sync()
+        found = []
+        for item in json.loads(self._run("list", "items") or "[]"):
+            if item.get("type") != CARD_ITEM:
+                continue
+            card = item.get("card") or {}
+            digits = "".join(ch for ch in str(card.get("number") or "") if ch.isdigit())
+            if len(digits) < 12 or not item.get("id"):
+                continue
+            found.append(Card(id=str(item["id"]), name=str(item.get("name", ""))[:60], brand=str(card.get("brand") or "")[:20], last4=digits[-4:]))
+        return found
+
+    def card(self, item_id: str) -> dict:
+        """The card itself, for filling a checkout: number, name, exp_month, exp_year, code.
+        Callers fill it into the page and drop it; it never goes to a model or a log."""
+        card = (json.loads(self._run("get", "item", item_id) or "{}")).get("card") or {}
+        number = "".join(ch for ch in str(card.get("number") or "") if ch.isdigit())
+        if len(number) < 12:
+            raise PasswordsUnavailable("That card has no number saved.")
+        return {
+            "number": number,
+            "name": str(card.get("cardholderName") or ""),
+            "exp_month": str(card.get("expMonth") or "").strip(),
+            "exp_year": str(card.get("expYear") or "").strip(),
+            "code": str(card.get("code") or "").strip(),
+        }
 
     def password(self, account_id: str) -> str:
         """The password itself, for filling. Callers fill it and drop it."""

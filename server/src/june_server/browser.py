@@ -126,6 +126,31 @@ _USER_FIELDS = (
 )
 _PASSWORD_FIELD = "input[type=password]:visible"
 
+# Where a checkout keeps each card field, best guess first.
+_CARD_FIELDS = {
+    "number": (
+        "input[autocomplete='cc-number']", "input[name*='cardnumber' i]", "input[name*='card_number' i]",
+        "input[name*='card-number' i]", "input[id*='cardnumber' i]", "input[id*='card-number' i]",
+        "input[aria-label*='card number' i]", "input[placeholder*='card number' i]",
+    ),
+    "name": ("input[autocomplete='cc-name']", "input[name*='cardholder' i]", "input[name*='nameoncard' i]", "input[name*='ccname' i]"),
+    "exp": (
+        "input[autocomplete='cc-exp']", "input[name*='expiry' i]", "input[name*='exp-date' i]", "input[name*='expdate' i]",
+        "input[placeholder*='MM / YY' i]", "input[placeholder*='MM/YY' i]",
+    ),
+    "exp_month": ("select[autocomplete='cc-exp-month']", "input[autocomplete='cc-exp-month']", "select[name*='month' i]", "input[name*='exp_month' i]"),
+    "exp_year": ("select[autocomplete='cc-exp-year']", "input[autocomplete='cc-exp-year']", "select[name*='year' i]", "input[name*='exp_year' i]"),
+    "code": (
+        "input[autocomplete='cc-csc']", "input[name*='cvc' i]", "input[name*='cvv' i]", "input[name*='csc' i]",
+        "input[name*='securitycode' i]", "input[name*='security_code' i]",
+    ),
+}
+# Payment processors whose card fields live in their own frames inside a checkout.
+PAYMENT_FRAMES = (
+    "stripe.com", "braintreegateway.com", "adyen.com", "shopifycs.com", "pci.shopifyinc.com",
+    "checkout.com", "squareup.com", "paypal.com",
+)
+
 
 class BrowserBusy(Exception):
     """You have the browser right now."""
@@ -156,6 +181,7 @@ class Backend:
     async def type_text(self, text: str) -> None: ...
     async def press(self, key: str) -> None: ...
     async def fill_login(self, username: str, password: str, origin: str) -> str: ...
+    async def fill_card(self, card: dict, origin: str) -> str: ...
 
 
 class PlaywrightBackend(Backend):
@@ -432,6 +458,45 @@ class PlaywrightBackend(Backend):
         await self.settle()
         return "signed_in"
 
+    async def fill_card(self, card: dict, origin: str) -> str:
+        """Fill a checkout's card fields: "filled", "no_form", "moved" or "unsafe".
+
+        The card goes straight from here into the fields: on the top page only if its form posts to the same
+        https origin, and in frames only from known payment processors. Nothing is submitted here."""
+        page = self._page
+        if origin_of(page.url) != origin:
+            return "moved"
+        if not page.url.startswith("https://"):
+            return "unsafe"
+        frames = [page.main_frame] + [frame for frame in page.frames if frame is not page.main_frame and payment_frame(frame.url)]
+        filled: set[str] = set()
+        for frame in frames:
+            for key, selectors in _CARD_FIELDS.items():
+                if key in filled or not card_values(card, key)[0]:
+                    continue
+                field = await self._first([selector + ":visible" for selector in selectors], within=frame)
+                if field is None:
+                    continue
+                if frame is page.main_frame and not safe_for_password(page.url, await field.evaluate(_FORM_ACTION)):
+                    return "unsafe"
+                if self._page is not page or origin_of(page.url) != origin:
+                    return "moved"
+                if await field.evaluate("el => el.tagName") == "SELECT":
+                    for value in card_values(card, key):
+                        try:
+                            await field.select_option(value, timeout=3_000)
+                            break
+                        except Exception:
+                            continue
+                    else:
+                        continue
+                else:
+                    await field.fill(card_values(card, key)[0], timeout=10_000)
+                filled.add(key)
+        if "number" not in filled:
+            return "no_form"
+        return "filled" if self._page is page and origin_of(page.url) == origin else "moved"
+
 
 # Where the password field's form sends it ("" when it has no form or no action).
 _FORM_ACTION = "el => (el.form && el.form.getAttribute('action')) ? el.form.action : ''"
@@ -456,6 +521,27 @@ def origin_of(url: str) -> str:
         return ""
     default = {"https": 443, "http": 80}.get(parts.scheme)
     return f"{parts.scheme}://{parts.hostname.lower()}" + (f":{port}" if port and port != default else "")
+
+
+def payment_frame(url: str) -> bool:
+    """A frame a known payment processor serves over https, like the card box on a Stripe checkout."""
+    parts = urlsplit(url)
+    host = (parts.hostname or "").lower()
+    return parts.scheme == "https" and any(host == name or host.endswith("." + name) for name in PAYMENT_FRAMES)
+
+
+def card_values(card: dict, key: str) -> list[str]:
+    """What to put in a card field, in the forms checkouts accept (first one that fits wins)."""
+    month = card.get("exp_month", "").lstrip("0") or "0"
+    year = card.get("exp_year", "")
+    full_year = year if len(year) == 4 else ("20" + year[-2:] if year else "")
+    if key == "exp":
+        return [f"{int(month):02d}/{full_year[-2:]}"]
+    if key == "exp_month":
+        return [f"{int(month):02d}", month]
+    if key == "exp_year":
+        return [full_year, full_year[-2:]]
+    return [card.get(key, "")]
 
 
 def domain_of(url: str) -> str:

@@ -664,6 +664,8 @@ class State:
             return await page(f"went back to {domain_of(backend.url) or 'the last page'}")
         if name == "browser_sign_in":
             return await self._sign_in(backend, str(args.get("account", "")).strip().lower(), approver)
+        if name == "browser_pay":
+            return await self._pay(backend, args, approver)
         if name not in ("browser_click", "browser_type"):
             return f"There's no tool called {name}.", None, None, None
         ref = str(args.get("ref", "")).strip()
@@ -857,8 +859,100 @@ class State:
             proposal,
         )
 
+    async def _pay(self, backend, args: dict, approver):
+        """Place an order with a card saved in Bitwarden. One approval, with the cost and the card, covers
+        filling the card and pressing the button; June's model never sees the card itself."""
+        ref = str(args.get("ref", "")).strip()
+        info = await backend.element(ref)
+        if info is None:
+            return f"There's no {ref or 'ref'} on this page now. Read it again for fresh refs.", None, None, None
+        label = info.get("name") or ref
+        amount, currency = str(args.get("amount", "")).strip(), str(args.get("currency", "")).strip().upper()
+        if not re.fullmatch(r"\d{1,7}(?:\.\d{1,2})?", amount) or not re.fullmatch(r"[A-Z]{3}", currency):
+            return "Read the total on the page, and give it as amount (like 42.50) and currency (like USD).", None, None, None
+        url, domain, origin = backend.url, domain_of(backend.url), origin_of(backend.url)
+        if not origin.startswith("https://"):
+            return "That page isn't https, so their card can't go in. Don't pay here.", None, None, None
+        try:
+            cards = await asyncio.to_thread(self.passwords.cards)
+        except PasswordsUnavailable as problem:
+            return f"{problem} Tell them.", None, None, None
+        wanted = str(args.get("card", "")).strip().lower()
+        if wanted:
+            cards = [c for c in cards if wanted in c.name.lower() or wanted == c.last4 or wanted in c.brand.lower()]
+        if not cards:
+            return "There's no matching card saved in their password manager. Tell them.", None, None, None
+        if len(cards) > 1:
+            names = "; ".join(f"{c.name} ({c.shown})" if c.name else c.shown for c in cards[:8])
+            return f"They have more than one card: {names}. Ask which, or call browser_pay again with card.", None, None, None
+        card = cards[0]
+        pin = await backend.mark(ref)
+        if pin is None:
+            return "That's gone from the page. Read it again for fresh refs.", None, None, None
+        fingerprint = await backend.marked_print(pin)
+
+        async def pay() -> tuple[bool, str]:
+            browser = await self.browser.approved()
+            if browser.url != url or await browser.marked_print(pin) != fingerprint:
+                return False, "The page changed, so nothing was paid. Ask June again."
+            try:
+                details = await asyncio.to_thread(self.passwords.card, card.id)
+            except PasswordsUnavailable as problem:
+                return False, str(problem)
+            try:
+                outcome = await browser.fill_card(details, origin)
+            except Exception as problem:
+                log.warning("A card fill failed: %s", type(problem).__name__)  # never its words: they can quote the card
+                outcome = "failed"
+            finally:
+                del details  # filled and dropped
+            if outcome == "unsafe":
+                return False, f"The checkout on {domain} would send the card somewhere else, so June didn't put it in."
+            if outcome == "moved":
+                return False, f"The page left {origin}, so June didn't put the card in."
+            if outcome != "filled":
+                return False, "June couldn't find the card fields. Finish it in the browser."
+            if await browser.marked_print(pin) != fingerprint:
+                return False, "The page changed after the card went in, so June didn't place the order. Check the browser."
+            try:
+                placed = await browser.click_marked(pin)
+            except Exception:
+                placed = False
+            if not placed:
+                return False, "The card went in, but the order button didn't work. Finish it in the browser."
+            return True, f"Placed the order on {domain} with {card.shown}. Look for the confirmation."
+
+        details = [
+            ProposalDetail(id="page", label="Page", value=url[:300], editable=False),
+            ProposalDetail(id="button", label="Button", value=label[:120], editable=False),
+        ]
+        cost = Money(amount=amount, currency=currency)
+        title = f"Buy on {domain}"
+        in_task = approver is not None
+        proposal = self._browser_proposal(
+            title, str(args.get("why", "")).strip() or "June wants to place this order", details, pay,
+            cost=cost, pays_from=card.shown, carry_on=not in_task, expires_in=BROWSER_HELP_WAIT if in_task else None,
+        )
+        if in_task:
+            self._june_says(f"A Desk task needs your OK to spend {amount} {currency}.", proposals=[proposal])
+            outcome = await self._wait_for_proposal(proposal.id, BROWSER_HELP_WAIT)
+            if outcome == "waiting":
+                self.proposals.expire(proposal.id)
+                outcome = "expired"
+            if outcome != "done":
+                return f"It didn't happen ({outcome}). Stop, and say so in your summary.", ToolLine(summary=f"didn't buy on {domain}"), None, None
+            return describe_page(await backend.read()), ToolLine(summary=f"bought on {domain}"), None, None
+        return (
+            "Waiting for their OK on the card in this chat (with Face ID). When they approve, the card goes in, "
+            "the order is placed, and you'll carry on from there.",
+            ToolLine(summary=f"asked to buy on {domain}"),
+            None,
+            proposal,
+        )
+
     def _browser_proposal(
-        self, title: str, summary: str, details: list, action, cost=None, carry_on: bool = True, expires_in: float | None = None
+        self, title: str, summary: str, details: list, action, cost=None, carry_on: bool = True, expires_in: float | None = None,
+        pays_from: str | None = None,
     ) -> Proposal:
         self._browser_asks += 1
         proposal = Proposal(
@@ -869,6 +963,7 @@ class State:
             details=details,
             revision=1,
             cost=cost,
+            pays_from=pays_from,
             can_undo=False,
             expires_at=clock.now() + dt.timedelta(seconds=expires_in) if expires_in else None,
             status="waiting",
