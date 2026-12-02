@@ -5,9 +5,10 @@ you use another pre-push hook, have it run `tools/pre-push` with the same
 arguments and input. The hook checks commits not already tracked on the
 destination remote. Fetch that remote before pushing if its tracking refs
 are stale. GitHub Actions checks the pull request's base-to-head range
-using the base branch's workflow, checker and allowlist. The separate
-test workflow runs the proposed checker and also scans the pull request
-that first introduces it, when no trusted copy is available yet.
+using the base branch's workflow, checker and allowlist. The pull request
+workflow also scans that range for branches that don't trigger the trusted
+workflow, using the proposed checker only when no base copy exists yet.
+It runs the proposed checker's tests separately.
 
 Run the same check manually with `tools/privacy-check origin/main..HEAD`.
 It checks every commit's author, committer and message, plus added text and
