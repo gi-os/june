@@ -6,7 +6,7 @@ import pytest
 
 from june_server import cli, selftest
 from june_server.checks import Verdict
-from june_server.selftest import BROKEN, CARRIED_ON, COMMAND, OK, OUTSIDE, Line, Probe, ScriptedModel
+from june_server.selftest import BROKEN, CARRIED_ON, COMMAND, OK, OUTSIDE, SEEN, Line, Probe, ScriptedModel
 from june_server.state import State
 from test_local_model import fake_model  # noqa: F401 (fixture)
 
@@ -195,6 +195,18 @@ def test_claude_is_asked_and_its_key_never_shown(tmp_path):
     assert "!!  Model    Claude did not answer: no credit" in out and key not in out and key[-4:] not in out
 
 
+def test_claude_is_asked_with_the_chat_model_however_the_provider_is_written(tmp_path):
+    keyfile = tmp_path / "anthropic_key"
+    keyfile.write_text("test-key-selftest-zq9x")
+    keyfile.chmod(0o600)
+    # "Claude", with a model server set too: the server reads it as Claude, so the self-test must as well.
+    config(tmp_path, provider="Claude", extra=f'\n[claude]\napi_key_file = "{keyfile}"\ndefault_model = "chat-model"\nfast_model = "call-model"\n')
+    asked, looked = [], []
+    code, out = run(tmp_path, claude_answers=lambda k, model: asked.append(model) or Verdict(True), models_at=lambda *a: looked.append(a))
+    assert code == OK and asked == ["chat-model"] and looked == []
+    assert "ok  Model    Claude answers (chat-model)" in out
+
+
 # --- the turn -----------------------------------------------------------------------------------------------------
 
 
@@ -204,7 +216,8 @@ def test_the_scripted_model_takes_the_same_turn_every_time():
     assert model.reply({"messages": [{"role": "user", "content": "hi"}]}) == "ok"  # a title, a summary
     first = model.reply({"tools": tools, "messages": [{"role": "user", "content": "hi"}]})
     assert first["tool_calls"][0]["function"]["name"] == "list_files"
-    second = model.reply({"tools": tools, "messages": [{"role": "tool", "content": "(empty)"}]})
+    assert model.reply({"tools": tools, "messages": [{"role": "tool", "content": "No folder ."}]}) == "I can't see my workspace."
+    second = model.reply({"tools": tools, "messages": [{"role": "tool", "content": f"{SEEN}\n"}]})
     assert json.loads(second["tool_calls"][0]["function"]["arguments"])["command"] == COMMAND
     assert model.reply({"tools": tools, "messages": [{"role": "tool"}, {"role": "tool"}]}) == "The card is up."
     model.approved = True
@@ -266,6 +279,13 @@ def test_the_turn_catches_a_june_that_never_raises_the_card(monkeypatch):
     line, steps = turn()
     assert line == Line("Turn", "fail", "June did not raise an approval card for the command")
     assert steps == ["started", "paired", "tool"]
+
+
+def test_the_turn_catches_a_listing_that_does_not_show_the_workspace(monkeypatch):
+    monkeypatch.setattr("june_server.state.list_files", lambda *args, **kwargs: "No folder .")
+    line, steps = turn()
+    assert line == Line("Turn", "fail", "June's workspace listing did not show the file the self-test put there")
+    assert steps == ["started", "paired"]
 
 
 def test_the_turn_catches_a_june_that_cannot_be_built(monkeypatch):
