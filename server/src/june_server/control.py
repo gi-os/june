@@ -8,7 +8,8 @@ import sys
 from pathlib import Path
 
 from .checks import Tools, healthy, playwright_present
-from .devices import Devices, DevicesFileError
+from .config import LOCAL_CONFIG
+from .devices import Devices, DevicesFileError, data_folder
 from .home import DEFAULT_PORT, View, load_view, resolve_config
 from .wizard import Wizard, devices_in, real_tools
 
@@ -53,11 +54,8 @@ def devices_command(argv: list[str], tools: Tools) -> int:
     except ValueError as problem:
         say(f"june devices: {problem}")
         return 1
-    if view is None:
-        say("There are no settings yet. Run june setup first.")
-        return 1
     try:
-        devices = Devices(view.data_dir)
+        devices = Devices(data_folder(view) if view else Path.cwd() / "data")  # no settings: the built-in default folder
     except DevicesFileError as problem:
         say(f"june devices: {problem}")
         return 1
@@ -103,8 +101,10 @@ def run(command: str, argv: list[str], tools: Tools | None = None) -> int:
 
     if command == "pair":
         if view is None:
-            say("There are no settings yet. Run june setup first.")
-            return 1
+            # No settings anywhere: June runs on its built-in defaults, with its data in ./data. That works for
+            # trying it out, so open pairing for it and show the code.
+            say("No settings found, so this uses June's defaults (data in ./data on this machine).")
+            return 0 if Wizard(Path.cwd() / LOCAL_CONFIG, tools).pair() else 1  # a file that is not there reads as empty
         return 0 if Wizard(view.path, tools).pair() else 1
 
     address = view.local_address if view else f"http://127.0.0.1:{DEFAULT_PORT}"
@@ -127,7 +127,7 @@ def run(command: str, argv: list[str], tools: Tools | None = None) -> int:
         say(f"Background service: {state}")
         say(f"Answers at {address}: {'yes' if healthy(address, timeout=2.0) else 'no'}")
         if view:
-            say(f"Paired phones: {len(devices_in(view.data_dir))}")
+            say(f"Paired phones: {len(devices_in(data_folder(view)))}")
         return 0
     if not service.installed():
         say("June is not set up as a background service. Run june setup.")

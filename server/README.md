@@ -13,7 +13,7 @@ cd server
 uv run june-server
 ```
 
-It listens on `http://127.0.0.1:8787/v1`. Pairing is closed: run `june pair` to open it for ten minutes and get a six-digit code. Interactive docs are at `/docs`.
+It listens on `http://127.0.0.1:8787/v1`. Pairing is closed: in another window run `uv run june pair` (from the same folder, with or without a config) to open it for ten minutes and get a six-digit code. Interactive docs are at `/docs`.
 
 Pair once to get a token, then send it with every request:
 
@@ -178,10 +178,10 @@ Pairing is closed unless you open it.
 - **The code is never logged.** It is not printed when the server starts either, since a server in the background writes that to a log. It is shown on the terminal of `june pair` and kept in the file above only while a window is open.
 - Outside a window, `POST /v1/pair` answers `401` with `invalid_code` and a message that says pairing is closed.
 - **Wrong codes** are counted for each address: five from one address pause that address for a minute, twice as long each time it happens again, up to an hour. They are also counted overall: twenty close the window, and you open a new one. So a stranger can't keep you out. Behind `tailscale serve` or a tunnel every request comes from the same address, so there the per-address count is the overall count.
-- **Devices:** each paired phone has an id (`dev_…`), its name, when it paired and when it was last seen (written at most every five minutes). `june devices` lists them. `june devices revoke <id>` removes one, and its token stops working at once. Both read `devices.json`, so they work with or without the server running. `DELETE /v1/pair` still forgets the token that calls it.
+- **Devices:** each paired phone has an id (`dev_…`), its name, when it paired and when it was last seen (written at most every five minutes). `june devices` lists them. `june devices revoke <id>` removes one, and its token stops working at once. Both read `devices.json`, so they work with or without the server running. A relative `data_dir` is the folder with `config/` in it, as for the background service; if only the folder you are in has a `data/`, that one is used, as for a server started by hand from here. `DELETE /v1/pair` still forgets the token that calls it.
 - With a fixed code (`--pair-code`, development only) the window is always open, and twenty wrong codes in all turn pairing off until the server restarts.
 - **Pairing link** (contract 0.3.2, [`pair_page.py`](src/june_server/pair_page.py)): with `[server] public_url` set, `june pair` shows `<public_url>/pair#code=<code>`. `GET /pair` (outside `/v1`, no token) is a small page that reads the code after `#` in the browser and opens the app with `june://pair`. The code never reaches the server or its logs. Without `public_url`, a server listening on a specific address gives a `june://pair` link instead. See [deploy.md](docs/deploy.md) for `tailscale serve`.
-- **Who can reach the server:** `june setup` writes `host = "127.0.0.1"` when the phone comes through `tailscale serve` or a tunnel. In Docker, the compose example publishes the port on `127.0.0.1` only (its comments say how to widen it), drops all capabilities and sets `no-new-privileges`, and the Dockerfile's base image is pinned by digest.
+- **Who can reach the server:** `june setup` writes `host = "127.0.0.1"` when the phone comes through `tailscale serve` or a tunnel. In Docker, the compose example publishes the port on `127.0.0.1` only (its comments say how to widen it; the setup wizard in Docker says so too if you pick the home network), drops all capabilities and sets `no-new-privileges`, and the Dockerfile's base image is pinned by digest.
 - A damaged `devices.json` stops the server at startup with one line saying so.
 
 ## Choices the contract leaves to the server

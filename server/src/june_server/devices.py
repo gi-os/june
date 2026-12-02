@@ -23,7 +23,9 @@ wrong codes overall turn pairing off until the server restarts.
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
+import fcntl
 import hashlib
 import json
 import logging
@@ -31,7 +33,8 @@ import os
 import secrets
 import threading
 import time
-from collections.abc import Callable
+import unicodedata
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -49,6 +52,7 @@ PAUSE_SECONDS = 60
 MAX_PAUSE_SECONDS = 60 * 60
 LAST_SEEN_EVERY = 5 * 60  # `last_seen` is written at most this often per device
 MAX_ADDRESSES = 1000  # how many addresses are remembered at once
+MAX_NAME = 60  # longest device name kept
 
 CLOSED = "Pairing is closed. On the machine that runs June, run june pair, then try again."
 PAUSED = "Too many wrong codes from here. Wait a little, then try again."
@@ -64,6 +68,27 @@ def _new_code() -> str:
 
 def _digest(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
+
+
+def clean_name(name: object) -> str:
+    """A device name that is safe to print on a terminal: no control characters, one line, not too long."""
+    text = "".join(" " if unicodedata.category(char)[0] in "CZ" else char for char in str(name or ""))
+    return " ".join(text.split())[:MAX_NAME]
+
+
+def data_folder(view) -> Path:
+    """The data folder a command should use, given the settings it read (a ``home.View``).
+
+    A relative ``data_dir`` means the folder with ``config/`` in it for the background service and for
+    ``june setup``, but the folder the server was started in for a server run by hand. If the first does
+    not exist and the second does, the server was run by hand from here, so use that one.
+    """
+    configured = view.data_dir
+    raw = Path(str(view.raw.get("server", {}).get("data_dir", "data"))).expanduser()
+    here = Path.cwd() / raw
+    if raw.is_absolute() or configured.exists() or not here.is_dir():
+        return configured
+    return here
 
 
 def _refused(message: str) -> ApiError:
@@ -166,10 +191,24 @@ class Devices:
             record.setdefault("id", f"dev_{digest[:8]}")  # an id for a phone paired before ids existed
         return found
 
-    def _reload(self) -> None:
+    @contextlib.contextmanager
+    def _changing(self) -> Iterator[None]:
+        """Hold the lock for changing ``devices.json``, in this process and in others (``june devices revoke``),
+        and start from what is on disk, so one process never saves over another's change."""
+        with self._lock:
+            self._dir.mkdir(parents=True, exist_ok=True)
+            with open(self._dir / "devices.lock", "a") as handle:
+                fcntl.flock(handle, fcntl.LOCK_EX)
+                try:
+                    self._reload(force=True)
+                    yield
+                finally:
+                    fcntl.flock(handle, fcntl.LOCK_UN)
+
+    def _reload(self, force: bool = False) -> None:
         """Pick up a change made by ``june devices revoke`` while the server runs."""
         stamp = self._stat()
-        if stamp == self._stamp:
+        if stamp == self._stamp and not force:
             return
         try:
             self._devices = self._read() if stamp else {}
@@ -241,8 +280,7 @@ class Devices:
 
     def pair(self, code: str, device_name: str, address: str = "") -> str:
         """Trade the pairing code for a new device token. ``address`` is where the request came from."""
-        with self._lock:
-            self._reload()
+        with self._changing():
             window = self._open_hash()
             if window is None:
                 raise _refused(CLOSED)
@@ -258,7 +296,7 @@ class Devices:
             stamp = iso(self._moment())
             self._devices[_digest(token)] = {
                 "id": f"dev_{secrets.token_hex(4)}",
-                "device_name": device_name,
+                "device_name": clean_name(device_name) or "Phone",
                 "paired_at": stamp,
                 "last_seen": stamp,
             }
@@ -277,8 +315,7 @@ class Devices:
 
     def revoke(self, token: str) -> None:
         """Forget a token. It stops working at once."""
-        with self._lock:
-            self._reload()
+        with self._changing():
             if self._devices.pop(_digest(token), None) is not None:
                 self._save()
 
@@ -299,10 +336,10 @@ class Devices:
             last = 0.0
         if self._epoch() - last < LAST_SEEN_EVERY:
             return
-        with self._lock:
+        with self._changing():
             current = self._devices.get(digest)
             if current is None:
-                return
+                return  # removed meanwhile, here or by `june devices revoke`: do not bring it back
             current["last_seen"] = iso(self._moment())
             try:
                 self._save()
@@ -320,7 +357,7 @@ class Devices:
             found = [
                 {
                     "id": record["id"],
-                    "device_name": record.get("device_name") or "",
+                    "device_name": clean_name(record.get("device_name")),
                     "paired_at": record.get("paired_at") or "",
                     "last_seen": record.get("last_seen") or "",
                 }
@@ -330,11 +367,10 @@ class Devices:
 
     def revoke_id(self, device_id: str) -> dict | None:
         """Remove the device with this id. Its token stops working at once. None if there is no such device."""
-        with self._lock:
-            self._reload()
+        with self._changing():
             for digest, record in self._devices.items():
                 if record["id"] == device_id:
                     del self._devices[digest]
                     self._save()
-                    return record
+                    return {**record, "device_name": clean_name(record.get("device_name"))}
         return None

@@ -22,11 +22,12 @@ import segno
 
 from . import tomlwrite
 from .checks import Tools, claude_key_works, healthy
-from .devices import close_window, open_window
+from .devices import clean_name, close_window, data_folder, open_window
 from .home import (
     CLAUDE_KEY_FILE,
     CLAUDE_MODELS,
     LOCAL_MODELS_URL,
+    PAIRING_CODE_FILE,
     View,
     in_container,
     load_view,
@@ -501,51 +502,62 @@ class Wizard:
 
     def read_code(self) -> str | None:
         try:
-            return self.view.pairing_code_file.read_text().strip() or None
+            return (data_folder(self.view) / PAIRING_CODE_FILE).read_text().strip() or None
         except OSError:
             return None
 
     def step_pair(self) -> None:
         self.title(6, "Pair your phone")
         self.say("The June app needs to be on the phone first. See docs/setup.md if it is not.")
+        if self.t.container:
+            # Setup runs in a one-off container, and June is started after it. Nothing could answer a phone yet.
+            self.say("Start June, then open pairing and scan the code:")
+            self.say("  docker compose up -d")
+            self.say("  docker compose run --rm june june pair")
+            self.say()
+            self.say("All set. Run june doctor any time to check that everything works.")
+            return
         if not self.pair():
-            self.say("You can pair later with: " + ("docker compose run --rm june june pair" if self.t.container else "june pair"))
+            self.say("You can pair later with: june pair")
             return
         self.say()
         self.say("All set. Run june doctor any time to check that everything works.")
 
     def pair(self) -> bool:
-        """Open pairing for ten minutes, show the link and QR code, and wait until a phone pairs."""
+        """Open pairing for ten minutes, show the code (and a link and QR code when a phone can use one), and wait."""
         view = self.view
+        folder = data_folder(view)
         if not self.t.container and not healthy(view.local_address, timeout=2.0):
             self.say("June is not running, so a phone can't pair yet.")
             self.say("Start it with june start (or june serve), then run june pair.")
             return False
-        host = view.host
+        host: str | None = view.host
         if not view.public_url:
             if host in LOOPBACK:
-                self.say("June only listens on this machine. Run june setup and pick another way to reach it.")
-                return False
-            if host in WILDCARD:
-                host = (None if self.t.container else self.t.lan_address()) or self.t.ask("This machine's name or address on your network: ").strip()
-                if not host:
-                    return False
-        known = set(devices_in(view.data_dir))
-        window = open_window(view.data_dir, WAIT_SECONDS)
+                self.say("June only listens on this machine, so there is no link for a phone.")
+                self.say("Run june setup and pick another way to reach it. Here is the code for a client on this machine:")
+                host = None
+            elif host in WILDCARD:
+                if self.t.container:
+                    self.say("In Docker, compose publishes June on this machine only. For a phone on your network, publish the")
+                    self.say("port on your network address in compose.yaml (see the comments there), or use Tailscale or a tunnel.")
+                    host = self.t.ask("This machine's name or address on your network: ").strip() or None
+                else:
+                    host = self.t.lan_address() or self.t.ask("This machine's name or address on your network: ").strip() or None
+        known = set(devices_in(folder))
+        window = open_window(folder, WAIT_SECONDS)
         code = window.code
         shown: str | None = None
         try:
             for _ in range(WAIT_SECONDS):
                 code = self.read_code() or code
                 if code != shown:
-                    link = pairing_link(code, view.public_url, host, view.port)
-                    if link is None:
-                        return False
+                    link = pairing_link(code, view.public_url, host, view.port) if host is not None else None
                     self.show_link(link, first=shown is None, code=code)
                     shown = code
-                paired = {token: info for token, info in devices_in(view.data_dir).items() if token not in known}
+                paired = {token: info for token, info in devices_in(folder).items() if token not in known}
                 if paired:
-                    name = str(next(iter(paired.values())).get("device_name") or "Your phone")
+                    name = clean_name(next(iter(paired.values())).get("device_name")) or "Your phone"
                     self.say(f"Paired: {name}. Pairing is closed again.")
                     return True
                 self.t.sleep(1)
@@ -554,17 +566,20 @@ class Wizard:
             self.say("Stopped waiting. Pairing is closed.")
             return False
         finally:
-            close_window(view.data_dir)  # the code does not stay on disk after this command
+            close_window(folder)  # the code does not stay on disk after this command
         self.say("No phone paired yet. Pairing is closed. Run june pair to open it again.")
         return False
 
-    def show_link(self, link: str, first: bool, code: str = "") -> None:
-        self.say("Pairing is open for 10 minutes. Scan this with the iPhone camera, or open the link on the phone:" if first else "The pairing code changed. Use this one:")
-        self.say()
-        for line in qr_lines(link, self.t.color):
-            self.say("  " + line)
-        self.say()
-        self.say(f"  {link}")
+    def show_link(self, link: str | None, first: bool, code: str = "") -> None:
+        if link is None:
+            self.say("Pairing is open for 10 minutes." if first else "The pairing code changed. Use this one:")
+        else:
+            self.say("Pairing is open for 10 minutes. Scan this with the iPhone camera, or open the link on the phone:" if first else "The pairing code changed. Use this one:")
+            self.say()
+            for line in qr_lines(link, self.t.color):
+                self.say("  " + line)
+            self.say()
+            self.say(f"  {link}")
         if code:
             self.say(f"  Code: {code}")
         self.say()

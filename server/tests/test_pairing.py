@@ -410,3 +410,31 @@ def test_status(client, settings):
     ids = {model["id"] for model in body["models"]}
     # Model names come from config, never from code.
     assert {settings.gpu.main_model, settings.claude.default_model, settings.claude.hard_model} <= ids
+
+
+def test_a_slow_last_seen_write_cannot_bring_back_a_removed_device(tmp_path):
+    server = Devices(tmp_path, epoch=Clock())
+    token = server.pair(registry_code(tmp_path), "iPhone", "owner-address")
+    digest = devices._digest(token)
+    stale = dict(server._devices[digest])  # what the server held before `june devices revoke` ran
+    (one,) = Devices(tmp_path).listing()
+    assert Devices(tmp_path).revoke_id(one["id"])
+    server._seen(digest, stale)  # the server notes the device was used, with the old registry still in memory
+    assert Devices(tmp_path).listing() == []
+    assert not server.knows(token)
+
+
+def test_device_names_are_made_safe_to_print(tmp_path):
+    registry = Devices(tmp_path)
+    nasty = "Sam\x1b[2J\x1b[1;1H\nFake row\r\x07 " + "x" * 200
+    registry.pair(registry_code(tmp_path), nasty, "owner-address")
+    (one,) = registry.listing()
+    assert not any(ord(char) < 32 or ord(char) == 127 for char in one["device_name"])
+    assert len(one["device_name"]) <= devices.MAX_NAME and one["device_name"].startswith("Sam")
+    # An old file with a bad name is cleaned when listed, too.
+    saved = json.loads((tmp_path / "devices.json").read_text())
+    for record in saved.values():
+        record["device_name"] = "Old\x1b[31m phone"
+    (tmp_path / "devices.json").write_text(json.dumps(saved))
+    assert "\x1b" not in Devices(tmp_path).listing()[0]["device_name"]
+    assert devices.clean_name(None) == "" and registry.pair(registry_code(tmp_path), "\x1b\x07", "owner-address")

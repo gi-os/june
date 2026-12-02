@@ -22,8 +22,9 @@ import dataclasses
 
 from conftest import PAIR_CODE
 from june_server import devices
+from june_server.devices import Devices
 from fake_anthropic import fake_claude  # noqa: F401 (fixture)
-from june_server import checks, doctor, home, tomlwrite, wizard
+from june_server import checks, control, doctor, home, tomlwrite, wizard
 from june_server.checks import Tools, Verdict
 from june_server.config import CheckinSettings, WorkerSettings, claude_key, load_settings
 from test_chat import send
@@ -711,10 +712,12 @@ def test_without_a_background_service_it_says_how_to_start(setup, running_june, 
 
 
 def test_in_docker_there_is_no_background_step(setup, running_june, claude):
-    script = Script(["", "", "", "", PHONE], [KEY])  # data, name, brain, phone access, this machine's address
+    script = Script(["", "", "", ""], [KEY])  # data, name, brain, phone access
     run_wizard(setup, script, None, container=True)
     assert "In Docker, compose keeps June running: docker compose up -d" in script.out
-    assert "No phone paired yet." in script.out and "docker compose run --rm june june pair" in script.out
+    # June is started after this one-off container ends, so pairing is left for after that, not waited for.
+    assert "docker compose run --rm june june pair" in script.out and script.slept == 0
+    assert not (setup.data / "pairing.json").exists()
 
 
 def test_a_service_that_does_not_start_is_reported(setup, running_june, claude):
@@ -1333,3 +1336,48 @@ def test_the_docs_show_the_install_line_and_link_to_the_setup_guide():
     assert "docs/setup.md" in readme
     deploy = (REPO / "server" / "docs" / "deploy.md").read_text()
     assert "docker compose run --rm june june setup" in deploy
+
+
+# --- june pair, without a link, without settings, and in the right folder ------------------------------------------------
+
+
+def test_pairing_on_a_machine_that_listens_only_on_itself_shows_the_code_alone(setup, running_june, monkeypatch):
+    setup.seed(f'[server]\nhost = "127.0.0.1"\nport = {running_june.port}\n')
+    script = Script()
+    setup.pair_when_asked(script)
+    assert control.run("pair", ["--config", str(setup.config)], script.tools()) == 0
+    assert f"Code: {PAIR_CODE}" in script.out and "no link for a phone" in script.out
+    assert "june://" not in script.out and "Paired: Test phone." in script.out
+
+
+def test_pairing_without_any_settings_uses_the_default_folder(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("JUNE_HOME", str(tmp_path / "nowhere"))
+    monkeypatch.delenv("JUNE_CONFIG", raising=False)
+    monkeypatch.setattr(wizard, "healthy", lambda address, timeout=3.0: True)
+    script = Script()
+
+    def pair(count):
+        if count == 1:
+            # The server, started here with the defaults, accepts the code that was shown.
+            Devices(tmp_path / "data").pair(PAIR_CODE, "Laptop", "here")
+
+    script.on_sleep = pair
+    monkeypatch.setattr(wizard, "devices_in", lambda folder: {} if not script.slept else json.loads((folder / "devices.json").read_text()))
+    assert control.run("pair", [], script.tools()) == 0
+    assert "No settings found" in script.out and f"Code: {PAIR_CODE}" in script.out
+    assert (tmp_path / "data" / "devices.json").is_file()
+
+
+def test_commands_use_the_folder_a_server_started_by_hand_uses(tmp_path, monkeypatch):
+    """The example config has a relative data_dir. Started from a folder below the config's, the server keeps its
+    data in that folder, and `june pair` and `june devices` must look there, not next to the config."""
+    root = tmp_path / "repo"
+    (root / "config").mkdir(parents=True)
+    (root / "config" / "june.local.toml").write_text('[server]\ndata_dir = "data"\n')
+    (root / "server" / "data").mkdir(parents=True)
+    monkeypatch.chdir(root / "server")
+    view = home.load_view(root / "config" / "june.local.toml")
+    assert devices.data_folder(view) == root / "server" / "data"
+    (root / "data").mkdir()  # now there is one next to the config too: that one wins, as for the background service
+    assert devices.data_folder(view) == root / "data"
