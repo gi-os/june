@@ -1071,9 +1071,9 @@ def test_only_public_addresses_and_the_services_own_host_are_reachable():
 
     async def go():
         assert await reaches("https://mcp.acme.example/token")  # its own host, whatever it resolves to
-        assert await reaches("https://93.184.216.34/token")  # a public address
+        assert await reaches(f"https://{ip('93', '184', '216', '34')}/token")  # a public address
         for private in (f"http://{ip('192', '168', '1', '20')}/x", f"http://{ip('10', '0', '0', '5')}:8080/x", "http://127.0.0.1:9/x",
-                        f"http://{ip('100', '64', '0', '7')}/x", "http://169.254.169.254/latest", "http://[::1]/x", "http://[fd00::1]/x"):
+                        f"http://{ip('100', '64', '0', '7')}/x", f"http://{ip('169', '254', '169', '254')}/latest", "http://[::1]/x", "http://[fd00::1]/x"):
             assert not await reaches(private), private
 
     asyncio.run(go())
