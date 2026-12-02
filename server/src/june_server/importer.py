@@ -27,6 +27,7 @@ import json
 import logging
 import re
 import threading
+from collections.abc import Callable
 from pathlib import Path
 
 from . import clock
@@ -92,6 +93,8 @@ class Importer:
         self._made_path = data_dir / "mine" / "made.json"
         # item key -> [[page_id, fact_id], ...]: the facts each item made
         self._made: dict[str, list[list[str]]] = self._load(self._made_path, {})
+        # Called with (source, ids of the items kept) after each batch, for the background worker's queue.
+        self.on_taken: Callable[[str, list[str]], None] | None = None
 
     # --- files ---
 
@@ -147,7 +150,16 @@ class Importer:
             self._save(self._made_path, self._made)
             if store.head() != before:
                 self.wiki.index.rebuild(store.pages(), store.head())
-            return len(store.changed_since(before)) if store.head() != before else 0
+            changed = len(store.changed_since(before)) if store.head() != before else 0
+        self._taken(source, [item.id for item in items if not item.deleted])
+        return changed
+
+    def _taken(self, source: str, ids: list[str]) -> None:
+        if self.on_taken is not None and ids:
+            try:
+                self.on_taken(source, ids)
+            except Exception as problem:  # the queue is a bonus: it never fails an import
+                log.warning("Couldn't queue %d %s items for the worker: %s", len(ids), source, problem)
 
     def _put_back(self, source: str, item_id: str, previous: dict | None, kept: dict) -> None:
         """The version of an item the wiki had before a refused update."""
@@ -198,6 +210,44 @@ class Importer:
                 self.wiki.store.remove_fact(page_id, fact_id)
             except (NoSuchPage, NoSuchFact, OwnersWord):
                 continue
+
+    def attach(self, source: str, item_id: str, page_id: str, text: str, day: dt.date | None, src: Source, at, **commit) -> str:
+        """A fact made from an item by someone other than the importer (the background worker).
+
+        It is kept like the importer's own, so sending the item again, or forgetting its source,
+        takes it out too. Returns the fact's id. ``commit`` is passed to the wiki (change, job)."""
+        if at:
+            self.wiki.index.remember_source(src.id, src.kind, src.title, iso(at))
+        src = Source(kind=src.kind, id=src.id, title=clean(src.title, 80) or src.kind.title())
+        with self._lock:
+            fact = self.wiki.store.add_fact(page_id, clean_fact(text), date=day, source=src, **commit)
+            self._made.setdefault(f"{source}:{item_id}", []).append([page_id, fact.id])
+            self._save(self._made_path, self._made)
+            return fact.id
+
+    def copy_fact(self, fact_id: str, page_id: str, text: str, day: dt.date | None, src: Source, **commit) -> str:
+        """The same fact on another page (a person named in it, say). It's kept with the items the first
+        one came from, so it goes when they do. Returns the new fact's id."""
+        with self._lock:
+            fact = self.wiki.store.add_fact(page_id, clean_fact(text), date=day, source=src, **commit)
+            for made in self._made.values():
+                if isinstance(made, list) and any(isinstance(entry, list) and entry[1:] == [fact_id] for entry in made):
+                    made.append([page_id, fact.id])
+            self._save(self._made_path, self._made)
+            return fact.id
+
+    def refile(self, moved: dict[str, str]) -> None:
+        """Facts moved to another page (a merge, or its undo): ``{fact id: the page it is on now}``."""
+        with self._lock:
+            changed = False
+            for made in self._made.values():
+                if not isinstance(made, list):
+                    continue
+                for entry in made:
+                    if isinstance(entry, list) and len(entry) == 2 and moved.get(entry[1], entry[0]) != entry[0]:
+                        entry[0], changed = moved[entry[1]], True
+            if changed:
+                self._save(self._made_path, self._made)
 
     def forget(self, source: str) -> int:
         """Remove everything a source brought in: its items and the facts they made. Returns how many items."""

@@ -406,6 +406,8 @@ class Checkins:
                 words = f"Desk task “{task.title}” {'finished' if task.status == 'done' else 'failed'} {_ago(now - task.updated_at)}"
                 finished.append(words + (f". Its result: {result[:300]}" if result else ""))
         section("Desk tasks done since you last looked:", finished[:5])
+        if notes := state.worker.ahead_notes(now):
+            section("Things you worked out ahead of time, in the background:", notes)
         browser = state.browser.status()
         said = {"idle": "not in use", "working": "June is using it", "needs_you": "June needs them in it", "yours": "they have it"}
         parts.append(f"Your browser on the home server: {said.get(browser['state'], browser['state'])}.")

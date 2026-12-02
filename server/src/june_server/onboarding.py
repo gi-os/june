@@ -221,6 +221,11 @@ class Onboarding:
     def open_questions(self) -> list[Question]:
         return [question for question in self._questions if question.id not in self.answers]
 
+    def ask(self, question: Question) -> None:
+        """A new question for you, from June (the background worker). The same id is not asked twice."""
+        if all(known.id != question.id for known in self._questions):
+            self._questions.append(question)
+
     def answer(self, question_id: str, answer: str) -> None:
         question = next((question for question in self._questions if question.id == question_id), None)
         if question is None:

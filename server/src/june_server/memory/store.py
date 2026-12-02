@@ -59,6 +59,65 @@ class UndoConflict(WikiError):
     """The change cannot be undone cleanly because later changes built on it."""
 
 
+# A conflict block as git writes it with ``merge.conflictStyle=diff3``.
+_CLASH = re.compile(r"<<<<<<< [^\n]*\n(?P<ours>.*?)\|\|\|\|\|\|\| [^\n]*\n(?P<base>.*?)=======\n(?P<theirs>.*?)>>>>>>> [^\n]*\n", re.DOTALL)
+
+
+def _header_lines(text: str) -> dict[str, str] | None:
+    """The ``key: value`` lines of a block, if every line is a page header line."""
+    found = {}
+    for line in text.splitlines():
+        key, separator, _ = line.partition(": ")
+        if not separator or key not in pagefile._HEADER_KEYS:
+            return None
+        found[key] = line
+    return found
+
+
+def _settle_header(ours: dict[str, str], base: dict[str, str], theirs: dict[str, str]) -> str:
+    """Header lines, a key at a time: ``updated`` keeps the later time; a key nobody changed since keeps
+    what the undo wants; a key only the later edits changed keeps their value. A key both changed,
+    differently, is a real clash (ValueError)."""
+    lines = []
+    for key in pagefile._HEADER_KEYS:
+        o, b, t = ours.get(key), base.get(key), theirs.get(key)
+        if key == "updated" or t == b or o == t:
+            chosen = o
+        elif o == b:
+            chosen = t
+        else:
+            raise ValueError(f"{key} changed on both sides")
+        if chosen is not None:
+            lines.append(chosen + "\n")
+    return "".join(lines)
+
+
+def _settle(text: str) -> str | None:
+    """A page file a revert stopped on, with the clashes that are only page header lines settled; None if
+    any other clash is left (a fact added right after the one being taken back, say: later changes built
+    on it), or the page would not read back as itself.
+
+    Every edit of a page changes its ``updated:`` line, so any two edits of a page clash there, whatever
+    they are about.
+    """
+
+    def settle(found: re.Match) -> str:
+        headers = [_header_lines(found[name]) for name in ("ours", "base", "theirs")]
+        if any(header is None for header in headers):
+            raise ValueError("a clash in more than the header")
+        return _settle_header(*headers)
+
+    if not _CLASH.search(text):
+        return None  # no clash to settle: the file is unmerged for another reason (it was deleted, say)
+    try:
+        settled = _CLASH.sub(settle, text)
+        if re.search(r"^(<<<<<<<|=======|>>>>>>>)", settled, re.MULTILINE):
+            return None
+        return settled if pagefile.render(pagefile.parse(settled)) == settled else None
+    except (ValueError, pagefile.PageFormatError):
+        return None
+
+
 def _now() -> dt.datetime:
     return dt.datetime.now().astimezone().replace(microsecond=0)
 
@@ -97,7 +156,18 @@ class WikiStore:
         }
         try:
             return subprocess.run(
-                ["git", "-c", "core.hooksPath=" + os.devnull, "-c", "commit.gpgsign=false", "-C", str(self.root), *args],
+                [
+                    "git",
+                    "-c",
+                    "core.hooksPath=" + os.devnull,
+                    "-c",
+                    "commit.gpgsign=false",
+                    "-c",
+                    "merge.conflictStyle=diff3",
+                    "-C",
+                    str(self.root),
+                    *args,
+                ],
                 env=env,
                 capture_output=True,
                 text=True,
@@ -425,6 +495,52 @@ class WikiStore:
                 self._write(other)
             return copy.deepcopy(page)
 
+    def merge(self, keep_id: str, drop_id: str, *, by: str = "june", **commit) -> Page:
+        """Fold one page into another, as one change.
+
+        The facts, history, links and images of ``drop_id`` come across, its title and aliases stay
+        as aliases of ``keep_id`` (so links to it still work), a line in History says so, and its
+        file goes. Undoing the change brings both pages back as they were.
+
+        June refuses when either page holds your words: a fact you set, or a summary you wrote.
+        """
+        if keep_id == drop_id:
+            raise WikiError("A page can't be merged into itself")
+        keep, drop = self.get(keep_id), self.get(drop_id)
+        if keep.kind != drop.kind:
+            raise WikiError(f"{keep.title} and {drop.title} are different kinds of page")
+        if by == "june":
+            for page in (keep, drop):
+                if page.summary and page.summary_by == "you":
+                    raise OwnersWord(f"{page.title}: you wrote this summary, so June leaves it alone")
+                if any(fact.set_by == "you" for fact in page.facts):
+                    raise OwnersWord(f"{page.title}: it holds facts you set, so June leaves it alone")
+        taken = self._fact_ids(keep)
+        if any(fact.id in taken for fact in drop.facts):
+            raise WikiError(f"{keep.title} and {drop.title} share a fact id")
+        with self.batch(f"Merge {drop.title} into {keep.title}", by=by, **commit):
+            keep.facts += drop.facts
+            keep.history += [*drop.history, Past(date=_now().date(), text=f'Merged with "{drop.title}".')]
+            names = {keep.title.casefold(), *(alias.casefold() for alias in keep.aliases)}
+            for name in (drop.title, *drop.aliases):
+                if name.casefold() not in names:
+                    keep.aliases.append(name)
+                    names.add(name.casefold())
+            skip = {keep.title.casefold(), drop.title.casefold()}
+            for title in drop.links:
+                if title.casefold() not in skip and title not in keep.links:
+                    keep.links.append(title)
+            keep.images += [image for image in drop.images if image not in keep.images]
+            keep.merged_from += [drop.id, *drop.merged_from]
+            keep.created = min(keep.created, drop.created)
+            if not keep.summary and drop.summary:
+                keep.summary, keep.summary_by = drop.summary, drop.summary_by
+            path = self._paths[drop_id]
+            self._forget(drop_id)  # before the write, so the name is no longer taken
+            path.unlink(missing_ok=True)
+            self._write(keep)
+            return copy.deepcopy(keep)
+
     # --- undoing ---
 
     def commits_of(self, change: str) -> list[str]:
@@ -441,8 +557,26 @@ class WikiStore:
         before = self.head()
         with self.batch(f"Undo {change}", by=by, undoes=change):
             for sha in commits:
-                if self._run("revert", "--no-commit", sha).returncode != 0:
+                if self._run("revert", "--no-commit", sha).returncode != 0 and not self._settled():
                     # Later changes built on this one. The batch puts everything back.
                     raise UndoConflict(f"{change} cannot be undone cleanly: later changes built on it")
             self._scan()
         return self.changed_since(before)
+
+    def _settled(self) -> bool:
+        """After a revert stopped on conflicts: whether they were only page header lines (see ``_settle``),
+        now settled so the undo can go on."""
+        names = self._git("diff", "--name-only", "--diff-filter=U", check=False).split()
+        if not names:
+            return False
+        for name in names:
+            try:
+                settled = _settle((self.root / name).read_text(encoding="utf-8"))
+            except OSError:
+                return False
+            if settled is None:
+                return False
+            (self.root / name).write_text(settled, encoding="utf-8")
+        self._git("add", "--", *names)
+        self._git("revert", "--quit", check=False)
+        return True
