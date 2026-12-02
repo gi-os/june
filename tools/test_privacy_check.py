@@ -30,11 +30,14 @@ class PrivacyCheckTest(unittest.TestCase):
             ["git", *args], cwd=self.repo, capture_output=True, text=True, check=True, **kwargs
         ).stdout.strip()
 
-    def commit(self, text, author=NOREPLY, committer=NOREPLY):
+    def commit(self, text, author=NOREPLY, committer=NOREPLY, *, message="sample"):
         (self.repo / "sample file.txt").write_text(text, encoding="utf-8")
         self.git("add", "sample file.txt")
+        self.commit_staged(message, author, committer)
+
+    def commit_staged(self, message, author=NOREPLY, committer=NOREPLY):
         self.git(
-            "commit", "-qm", "sample", env={
+            "commit", "-qm", message, env={
                 **os.environ,
                 "GIT_AUTHOR_NAME": "Sample Author",
                 "GIT_AUTHOR_EMAIL": author,
@@ -99,6 +102,26 @@ class PrivacyCheckTest(unittest.TestCase):
         self.assertEqual(self.scan("HEAD^..HEAD").returncode, 0)
         self.commit("person@sub." + "example.org\n")
         self.assertEqual(self.scan("HEAD^..HEAD").stdout, "sample file.txt:1: email\n")
+
+    def test_checks_commit_messages_and_new_or_renamed_paths_without_printing_values(self):
+        filename = "ghp_" + "FAKECREDENTIAL"
+        (self.repo / filename).touch()
+        self.git("add", filename)
+        self.commit_staged("sample message\n\ncontact " + "sample" + "@mail.invalid")
+        commit = self.git("rev-parse", "HEAD")
+        result = self.scan("HEAD^..HEAD")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(
+            result.stdout.splitlines(),
+            [f"commit {commit}:message:3: email", f"commit {commit}:path: token"],
+        )
+        self.assertEqual(result.stderr, "")
+
+        self.git("mv", filename, filename + "-renamed")
+        self.commit_staged("rename sample file")
+        commit = self.git("rev-parse", "HEAD")
+        result = self.scan("HEAD^..HEAD")
+        self.assertEqual((result.returncode, result.stdout), (1, f"commit {commit}:path: token\n"))
 
     def test_new_ref_checks_only_commits_not_tracked_on_the_remote(self):
         self.commit("already published\n", author="someone@example.org")

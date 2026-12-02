@@ -92,12 +92,31 @@ def added_lines(commit):
             number += 1
 
 
+def added_paths(commit):
+    return git(
+        "diff-tree", "--root", "--diff-merges=first-parent", "--no-commit-id",
+        "--no-renames", "--diff-filter=A", "--name-only", "-r", "-z", commit, "--",
+    ).split("\0")
+
+
 def check_commit(commit, allowlist):
     found = False
-    author, committer = git("show", "--no-patch", "--format=%ae%n%ce", commit, "--").splitlines()
+    author, committer, message = git(
+        "show", "--no-patch", "--format=%ae%x00%ce%x00%B", commit, "--",
+    ).split("\0", 2)
     for role, email in (("author", author), ("committer", committer)):
         if not NOREPLY.fullmatch(email) and email.lower() not in BOT_EMAILS:
             print(f"commit {commit}:0: {role}-email")
+            found = True
+
+    for number, line in enumerate(message.split("\n"), 1):
+        for kind, _ in matches(line):
+            print(f"commit {commit}:message:{number}: {kind}")
+            found = True
+
+    for path in added_paths(commit):
+        for kind, _ in matches(path):
+            print(f"commit {commit}:path: {kind}")
             found = True
 
     for filename, number, line in added_lines(commit):

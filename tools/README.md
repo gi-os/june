@@ -10,9 +10,10 @@ test workflow runs the proposed checker and also scans the pull request
 that first introduces it, when no trusted copy is available yet.
 
 Run the same check manually with `tools/privacy-check origin/main..HEAD`.
-It checks every commit's author and committer and the text added by each
-commit, even if a later commit removes it. Commit metadata findings use the
-commit SHA and line 0; other findings use the path and line in the commit.
+It checks every commit's author, committer and message, plus added text and
+new or renamed paths, even if a later commit removes them. Identity findings
+use the commit SHA and line 0. Message and filename findings identify the
+commit and say `message` or `path`; added text findings use the path and line.
 
 Only add invented examples to `privacy-allow.txt`: write the reported kind,
 the SHA-256 digest of the exact match (without a trailing newline), and the
