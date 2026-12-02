@@ -14,7 +14,7 @@ struct RootView: View {
     /// layout (the spread shows them on the right page), in the same order as `AppStore.detail`.
     private enum RootSheet: Identifiable, Equatable {
         case welcome, setup, settings
-        case proposal(String), draft(DraftRoute), money, wiki(WikiRoute)
+        case proposal(String), draft(DraftRoute), money, browser, wiki(WikiRoute)
 
         var id: String {
             switch self {
@@ -24,6 +24,7 @@ struct RootView: View {
             case .proposal(let id): "proposal:\(id)"
             case .draft(let route): "draft:\(route.id)"
             case .money: "money"
+            case .browser: "browser"
             case .wiki(let route): "wiki:\(route.id)"
             }
         }
@@ -37,6 +38,7 @@ struct RootView: View {
         if let id = store.proposalRoute { return .proposal(id) }
         if let draft = store.draftRoute { return .draft(draft) }
         if store.moneyRoute { return .money }
+        if store.browserRoute { return .browser }
         if let page = store.wikiRoute { return .wiki(page) }
         return nil
     }
@@ -50,6 +52,7 @@ struct RootView: View {
         case .proposal: store.proposalRoute = nil
         case .draft: store.draftRoute = nil
         case .money: store.moneyRoute = false
+        case .browser: store.browserRoute = false
         case .wiki: store.wikiRoute = nil
         }
     }
@@ -63,6 +66,7 @@ struct RootView: View {
         case .proposal(let id): ProposalSheet(proposalID: id)
         case .draft(let route): DraftSheet(draftID: route.id, fallbackText: route.text)
         case .money: MoneyView()
+        case .browser: BrowserView()
         case .wiki(let route): WikiPageView(pageID: route.id)
         }
     }
