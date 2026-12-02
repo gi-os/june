@@ -208,10 +208,18 @@ def run(argv: list[str], ask: Callable[[str], str] | None = None, say: Callable[
 
 def _decide(store, item: Waiting, action: str, index=None, pending: HeldFacts | None = None) -> None:
     if item.pending is not None:
-        if action == "keep" and not _file_pending(store, item.pending, index):
-            return  # nothing safe left to file: it stays on the list
-        if pending is not None:
-            pending.take(item.fact.id)
+        if pending is None:
+            return
+        # Take it off the list first: if its mail was forgotten since the list was read, there is nothing to file.
+        entry = pending.take(item.fact.id, declined=action != "keep")
+        if entry is not None and action == "keep":
+            try:
+                filed = _file_pending(store, entry, index)
+            except BaseException:
+                pending.put_back(entry)
+                raise
+            if not filed:
+                pending.put_back(entry)  # nothing safe left to file: it stays on the list
         return
     if action == "keep":
         store.keep_fact(item.page_id, item.fact.id, change=f"chg_review_{item.fact.id}")
@@ -228,8 +236,9 @@ def _file_pending(store, entry: dict, index) -> bool:
         return False
     source = Source(**entry["source"])
     day = dt.date.fromisoformat(entry["day"]) if entry["day"] else None
-    with store.batch(f"Keep a fact on {entry['page']}", by="you", change=f"chg_review_{entry['id']}"):
-        page = store.find(entry["page"]) or store.create(entry["kind"], entry["page"], origin=SUMMARY_ORIGIN)
+    title = re.sub(r"[\[\]]", "", entry["page"]).strip() or "Mail"  # a page title can't hold brackets
+    with store.batch(f"Keep a fact on {title}", by="you", change=f"chg_review_{entry['id']}"):
+        page = store.find(title) or store.create(entry["kind"], title, origin=SUMMARY_ORIGIN)
         same = next((fact for fact in page.facts if fact.text.casefold() == text.casefold()), None)
         if same is None:
             same = store.add_fact(page.id, text, date=day, source=source, origin=THREAD_ORIGIN, by="june")

@@ -400,6 +400,7 @@ class Inbox:
                     def keep() -> None:
                         if sent_to:
                             self.store.note_wrote_to(sent_to)
+                            self._reread_held()
                         self.store.add(entries)
 
                     self._commit("mail", gen, keep)
@@ -407,6 +408,13 @@ class Inbox:
                     self._commit("mail", gen, self._promote)
         finally:
             session.close()
+
+    def _reread_held(self) -> None:
+        """Having written to a sender (found in older mail) ends the wait for their other threads: they are read again."""
+        for key in {item["key"] for item in self.held.all()}:
+            thread = self.store.thread(key)
+            if thread is not None and not self.store.first_time(key):
+                self.store.reread(key)
 
     def _promote(self) -> None:
         """Having written to a sender can make an earlier newsletter of theirs worth reading. Its text was never
@@ -583,7 +591,7 @@ class Inbox:
             by_source: dict[str, dict[str, list[tuple]]] = {}
             for thread, verdict in read:
                 if verdict is not None:
-                    facts = self._facts(thread, verdict, owner)
+                    facts = self.held.allowed(thread.key, self._facts(thread, verdict, owner))  # not what the owner removed
                     if thread.source == "mail" and self.store.first_time(thread.key):
                         # Someone the owner never wrote to: nothing goes into the wiki until the owner keeps it.
                         self.held.hold(thread.key, facts[: learn.MOST_FIRST_TIME_FACTS])

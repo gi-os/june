@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from fake_imap import address as address_of
 from fake_imap import make_mail
 from inbox_rig import rig as shared_rig
 from inbox_rig import when
@@ -143,3 +144,64 @@ def test_forgetting_the_mail_source_clears_the_waiting_facts(rig):
     assert held(rig).all()
     rig.client.delete("/v1/sources/mail", params={"forget": "true"})
     assert held(rig).all() == []
+
+
+def test_a_removed_fact_does_not_come_back_when_the_owner_replies(rig):
+    box = rig.box = rig.mailbox()
+    dinner(rig, box)
+    add_account(rig)
+    rig.cycle()
+    removed = held(rig).all()[0]
+    decide(rig, removed["id"], "remove")
+    rig.brain.carry = True  # the model starts from its notes, which still hold the removed fact
+    box.add("Sent Messages", when(hours=3), make_mail("owner", "robin", "Re: Saturday dinner?", "Yes.", when(hours=3), "d2", reply_to="d1"))
+    rig.cycle()
+    assert removed["text"] not in rig.facts(removed["page"])
+    assert removed["text"] not in [item["text"] for item in held(rig).all()]
+
+
+def test_a_fact_already_handled_is_not_filed_from_an_old_list(rig):
+    box = rig.box = rig.mailbox()
+    dinner(rig, box)
+    add_account(rig)
+    rig.cycle()
+    first = held(rig).all()[0]
+    waiting = review.waiting(rig.state.mine.store.pages(), held(rig).all())
+    item = next(item for item in waiting if item.fact.id == first["id"])
+    rig.client.delete("/v1/sources/mail", params={"forget": "true"})  # forgotten while the list was open
+    review._decide(rig.state.mine.store, item, "keep", rig.state.mine.index, held(rig))
+    assert pages(rig) == []
+
+
+def test_a_sender_name_with_brackets_can_still_be_kept(rig):
+    box = rig.box = rig.mailbox()
+    box.add("INBOX", when(days=1), make_mail("robin", "owner", "Hello", "Hi there.", when(days=1), "b1", name="Robin [Vale]"))
+    rig.brain.when("Hello", facts=[{"about": "Robin [Vale]", "kind": "person", "fact": "Robin writes from the old neighborhood."}])
+    add_account(rig)
+    rig.cycle()
+    first = held(rig).all()[0]
+    decide(rig, first["id"], "keep")
+    assert held(rig).all() == [] and any(page.facts for page in rig.state.mine.store.pages())
+
+
+def test_older_sent_mail_ends_the_wait_for_that_sender(rig):
+    box = rig.box = rig.mailbox()
+    dinner(rig, box)
+    add_account(rig)
+    rig.cycle()
+    assert held(rig).all()
+    rig.brain.carry = True
+    key = held(rig).all()[0]["key"]
+    rig.inbox.store.note_wrote_to([address_of("robin")])
+    rig.inbox._reread_held()
+    rig.cycle(refresh=False)
+    assert held(rig).all() == [] and len(rig.facts("Robin Vale")) == 2
+    assert key
+
+
+def test_the_held_file_is_private(rig):
+    box = rig.box = rig.mailbox()
+    dinner(rig, box)
+    add_account(rig)
+    rig.cycle()
+    assert held_path(rig.state.settings.server.data_dir / "mine").stat().st_mode & 0o077 == 0

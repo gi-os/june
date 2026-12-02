@@ -407,6 +407,11 @@ class InboxStore:
             self._db.execute("UPDATE threads SET learned = ? WHERE key = ?", (version, key))
             self._db.execute("UPDATE messages SET body = '' WHERE thread = ?", (key,))
 
+    def reread(self, key: str) -> None:
+        """Have the thread read again, as if it had grown (what was noted from it before is the model's start)."""
+        with self._lock, self._db:
+            self._db.execute("UPDATE threads SET learned = '' WHERE key = ?", (key,))
+
     def count(self, source: str) -> int:
         with self._lock:
             return self._db.execute("SELECT COUNT(*) FROM threads WHERE source = ? AND kind != 'bulk'", (source,)).fetchone()[0]
