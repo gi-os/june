@@ -101,6 +101,7 @@ KINDS: dict[str, Kind] = {
     "owner.ask": Kind("allow", reads=True),  # June asks the owner for help; nothing leaves June
     # Commands and files.
     "command.run": Kind("ask", limit=(60, HOUR)),
+    "command.local": Kind("allow", limit=(300, HOUR)),  # a safe line that changes the workspace (local git): not while paused
     "file.write": Kind("allow", escalate=True, limit=(300, HOUR)),
     # What June writes down about itself and the owner. These feed later prompts, so a
     # poisoned one steers June later; strict mode asks first.
@@ -134,7 +135,9 @@ KINDS: dict[str, Kind] = {
     "calendar.write": Kind("ask", limit=(30, HOUR)),
     # Other servers and secrets.
     "mcp.call": Kind("ask", limit=(300, HOUR)),
-    "mcp.trusted": Kind("allow", limit=(300, HOUR)),  # a tool the owner set to run at once in the config
+    # A tool the owner set to run at once in the config. Once the turn has read outside text, what June sends it
+    # is something she composed, and the tool's server is outside: it asks.
+    "mcp.trusted": Kind("allow", escalate=True, limit=(300, HOUR)),
     "mcp.connect": Kind("ask", floor="ask"),
     "secret.read": Kind("ask", floor="ask", limit=(20, HOUR)),
     # June may never change her own rules or settings.
@@ -274,8 +277,8 @@ class Sentinel:
         self.audit_path = self.data_dir / "audit.jsonl"
         self.policy_path = self.data_dir / "sentinel.json"
         self.pause_path = self.data_dir / "paused.json"
-        self._config_cap = _money(cap) if cap else None
-        self._config_per_purchase = _money(per_purchase) if per_purchase else None
+        self._config_cap = self._config_amount("daily_spending_cap", cap)
+        self._config_per_purchase = self._config_amount("per_purchase_cap", per_purchase)
         self._external_spent = external_spent
         self._now = now
         self._monotonic = monotonic
@@ -291,6 +294,18 @@ class Sentinel:
         self._mark: tuple[tuple[int, int] | None, dict | None] = (None, None)  # the pause file as last read
         self._load_policy(force=True)
         self._start_audit()
+
+    @staticmethod
+    def _config_amount(name: str, value: str) -> Decimal | None:
+        """A cap from the config. Empty is no cap; one that isn't an amount ("50 EUR") is a cap of 0, which
+        refuses every purchase until it is fixed: never no cap at all."""
+        if value is None or str(value).strip() == "":
+            return None
+        amount = _money(value)
+        if amount is None or amount < 0:
+            log.warning("[actions] %s is not an amount, so June buys nothing until it is fixed", name)
+            return Decimal(0)
+        return amount
 
     @classmethod
     def from_settings(cls, settings, external_spent: Callable[[], Decimal] | None = None) -> Sentinel:
@@ -346,23 +361,31 @@ class Sentinel:
                 raise ValueError(f"{name} must be a {kind.__name__}")
             return value
 
+        # Every entry must be read as written. Skipping one could leave June looser than the owner meant
+        # ("Deny" for "deny", "paused": true), so an entry that can't be read is a policy that can't be read.
         policy = _Policy()
-        if isinstance(raw.get("paused"), dict):
-            policy.paused = raw["paused"]
-        policy.profile = raw.get("profile") if raw.get("profile") in PROFILES else "default"
+        paused = raw.get("paused")
+        if isinstance(paused, dict):
+            policy.paused = paused
+        elif paused not in (None, False, ""):
+            policy.paused = {"since": "", "by": "owner", "reason": str(paused) if isinstance(paused, str) else ""}
+        profile = raw.get("profile")
+        if profile is not None and profile not in PROFILES:
+            raise ValueError(f"profile must be one of {', '.join(PROFILES)}")
+        policy.profile = profile or "default"
         for kind, verdict in table("verdicts", dict).items():
-            if verdict in ORDER and isinstance(kind, str):
-                policy.verdicts[kind_name(kind)] = verdict
-            else:
-                log.warning("sentinel.json: ignoring verdict for %r", kind)
+            if verdict not in ORDER or not isinstance(kind, str) or kind_name(kind) == "unknown":
+                raise ValueError(f"verdicts: {kind!r} must be allow, ask or deny")
+            policy.verdicts[kind_name(kind)] = verdict
         for rule in table("rules", list):
-            if isinstance(rule, dict) and rule.get("verdict") in ORDER and isinstance(rule.get("kind"), str):
-                policy.rules.append({"kind": rule["kind"], "target": str(rule.get("target") or "*"), "verdict": rule["verdict"]})
+            if not (isinstance(rule, dict) and rule.get("verdict") in ORDER and isinstance(rule.get("kind"), str)):
+                raise ValueError("rules: each needs a kind, a target and a verdict of allow, ask or deny")
+            policy.rules.append({"kind": rule["kind"], "target": str(rule.get("target") or "*"), "verdict": rule["verdict"]})
         for kind, spec in table("limits", dict).items():
             try:
                 policy.limits[kind_name(kind)] = (int(spec["max"]), int(spec["per"]))
             except (KeyError, TypeError, ValueError):
-                log.warning("sentinel.json: ignoring limit for %r", kind)
+                raise ValueError(f"limits: {kind!r} needs a whole max and per") from None
         for name, field_name in (("daily_spending_cap", "cap"), ("per_purchase_cap", "per_purchase")):
             value = raw.get(name)
             if value is None or value == "":
@@ -554,19 +577,18 @@ class Sentinel:
             cap, per_purchase = self._caps()
             return cap is not None and per_purchase is not None
 
-    def recheck(self, kind: str, *, cost: Any = None, hold: bool = False) -> str:
+    def recheck(self, kind: str, target: str = "", *, cost: Any = None, hold: bool = False) -> str:
         """Checked again at the moment an action runs, after its first check (and maybe an approval that
         waited): why it must not run now, or "". Looks at the pause and the caps; writes nothing to the log.
 
         ``hold`` keeps a cost that passes counted until ``release``: two approved purchases running at once
         can't both fit under a cap that holds only one."""
-        spec = KINDS.get(kind_name(kind), UNKNOWN)
+        name = kind_name(kind)
         with self._lock:
             self._load_policy()
-            pause = self._current_pause()
-            if pause is not None and not spec.reads:
-                why = clean_text(pause.get("reason") or "", 120)
-                return "June is paused. Reading still works." + (f" {why}" if why else "")
+            verdict, reason, _rule, spec = self._decide(name, str(target or ""), None, False)  # pause, policy, rules, floors
+            if verdict == "deny":
+                return reason
             if spec.spends:
                 problem = self._spending_problem(cost, own_only=True)
                 amount = _money(cost) if cost not in (None, "") else None
@@ -574,6 +596,17 @@ class Sentinel:
                     self._holding.append(amount)
                 return problem
         return ""
+
+    def begin(self, kind: str, target: str = "", *, ref: int | None = None, approval: str | None = None) -> None:
+        """A line saying an approved action is starting, written before it runs. Raises ``AuditError`` when
+        the log can't be written: then the action must not run (fail closed)."""
+        entry: dict[str, Any] = {"ev": "start", "kind": kind_name(kind), "target": clean_target(target)}
+        if ref:
+            entry["ref"] = ref
+        if approval:
+            entry["approval"] = clean_text(approval, 60)
+        with self._lock:
+            self._append(entry)
 
     def release(self, cost: Any) -> None:
         """A held cost is done with: recorded as spent, or not spent at all."""
@@ -668,13 +701,12 @@ class Sentinel:
         if amount is not None and amount >= 0:
             entry["spent"] = str(amount)
         with self._lock:
+            if amount is not None and amount >= 0:  # counted even if the line below can't be written
+                self._spent.append((self._now().date().isoformat(), amount))
             try:
                 self._append(entry)
             except AuditError as problem:
                 log.warning("audit write failed: %s", problem)
-                return
-            if amount is not None and amount >= 0:
-                self._spent.append((self._now().date().isoformat(), amount))
 
     async def guard(
         self,
