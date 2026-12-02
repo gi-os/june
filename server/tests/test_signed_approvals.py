@@ -137,6 +137,7 @@ def test_tiers_never_go_below_the_contracts_list():
                  "mcp.connect", "device.add", "policy.change"):
         assert intents.tier_for(kind) == "auth", kind
     assert intents.tier_for("browser.click") == "tap"
+    assert intents.tier_for("command.workspace") == "auth" and intents.tier_for("command.local") == "auth"  # every command kind
     assert intents.tier_for("browser.click", amount="1.00") == "auth"  # anything that spends
     assert intents.tier_for("browser.click", at_least="tap") == "tap" and intents.tier_for("browser.click", at_least="auth") == "auth"
     assert intents.grant_options("device.add") == ["once"] and intents.grant_options("mcp.call") == ["once", "task", "until"]
@@ -434,7 +435,7 @@ def test_content_changed_after_approval_fails_and_nothing_runs(tmp_path):
     store.add(proposal, action=run, intent=intents.parts("command.run", ".", lambda: intents.command_content("sh tidy.sh", "", workspace)))
     assert "rm -f old.log" in store.content("prop_cmd")  # the script itself is part of what is signed
     heard_no: list[str] = []
-    store._on_deny["prop_cmd"] = lambda: heard_no.append("no")
+    store._on_changed["prop_cmd"] = lambda: heard_no.append("no")
 
     async def main():
         store.decide("prop_cmd", "approve", 1, vet=lambda _p: signing.Approval("dev_1", "Phone", "auth", signature="s", nonce=proposal.intent.nonce))
@@ -586,6 +587,27 @@ def test_keys_added_after_a_let_in_was_approved_stop_it(server):
     assert june.proposals.get(asked).status == "failed"
     assert devices.record(tablet.token)["let_in"] is False
     assert devices.let_in(tablet.id, None) is False  # and the store itself refuses keys it wasn't shown
+
+
+def test_a_desk_approval_for_any_command_kind_needs_face_id_and_covers_the_workspace(server, tmp_path):
+    june = server.app.state.june
+    task_id = next(task.id for task in june.tasks.all() if task.status == "needs_you")
+    run = june.tasks.get(task_id)
+    data = {"id": "apr_git_1", "title": "Commit the notes", "command": "git commit -am notes", "explain": "Local git"}
+    june._desk_proposal(run, data, kind="command.workspace")
+    made = june.proposals.get(data["proposal_id"])
+    assert (made.tier, made.intent.kind) == ("auth", "command.workspace")
+    assert "Command: git commit -am notes" in june.proposals.content(made.id)
+
+
+def test_an_answer_and_an_expiry_at_the_same_moment_keep_the_answer(server):
+    phone = pair(server, "iPhone", Phone())
+    stranger = pair(server, "Unknown", Phone())
+    asked = stranger.paired["proposal_id"]
+    assert ok(phone.post(f"/v1/proposals/{asked}", {"decision": "deny", "revision": 1}), contract.PROPOSAL)["status"] == "denied"
+    server.app.state.june.proposals.expire(asked)  # a PUT /devices/keys racing the no: it can't overwrite it
+    assert phone.proposal(asked)["status"] == "denied"
+    fails(stranger.get("/v1/today"), 401, "unauthorized")
 
 
 def test_saying_no_to_a_new_device_unpairs_it(server):

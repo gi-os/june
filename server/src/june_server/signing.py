@@ -265,9 +265,7 @@ def ask_to_let_in(proposals, devices, record: dict) -> Proposal:
         return True, f"{name} can approve now."
 
     def turn_away() -> None:
-        # Only a no from you unpairs it. If it changed before it ran (keys added), it stays, to be asked again.
-        if proposals.get(proposal.id).status == "denied":
-            devices.revoke_id(device_id)
+        devices.revoke_id(device_id)  # only on your no; if its keys changed before it ran, it stays, to be asked again
 
     added = proposals.add(
         proposal, action=let_in, on_deny=turn_away,

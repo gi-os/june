@@ -1016,7 +1016,7 @@ class State:
         does a no, or the command changing between your approval and its run."""
         approval_id, task_id = data["id"], run.task.id
         command = str(data.get("command") or "")
-        if kind == "command.run":
+        if kind.startswith("command."):  # every command kind (run, workspace, local git): the script and the workspace
             commands = getattr(self, "commands", None)
             base = commands.folder(folder) if commands is not None and self.real else None
             room = commands.workspace if commands is not None and self.real else None
@@ -1030,7 +1030,7 @@ class State:
             kind="other",
             title=str(data.get("title") or "Approve a step")[:120],
             summary=str(data.get("explain") or "")[:200] or "A step in a Desk task",
-            details=[ProposalDetail(id="command", label="Command" if kind == "command.run" else "Step", value=command or kind, editable=False)],
+            details=[ProposalDetail(id="command", label="Command" if kind.startswith("command.") else "Step", value=command or kind, editable=False)],
             revision=1,
             can_undo=False,
             status="waiting",
@@ -1046,7 +1046,9 @@ class State:
             except ApiError:
                 pass  # answered already on the old route
 
-        self.proposals.add(proposal, action=answered, on_deny=said_no, intent=intents.parts(kind, target, write, task=task_id))
+        self.proposals.add(
+            proposal, action=answered, on_deny=said_no, on_changed=said_no, intent=intents.parts(kind, target, write, task=task_id),
+        )
         data["proposal_id"] = proposal.id
 
     async def _run_command(
@@ -1105,7 +1107,7 @@ class State:
         base = self.commands.folder(folder)
         self.proposals.add(
             proposal, action=run,
-            intent=intents.parts("command.run", folder or ".", lambda: intents.command_content(command, folder, base, self.commands.workspace)),
+            intent=intents.parts(decision.kind, folder or ".", lambda: intents.command_content(command, folder, base, self.commands.workspace)),
         )
         return (
             "Waiting for their OK: the card is in this chat, and it runs when they approve. Tell them in a few words what it does.",

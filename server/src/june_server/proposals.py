@@ -100,6 +100,7 @@ class Proposals:
         self._approvals: dict[str, dict] = {}  # the approval as saved: device, key, signature, grant
         self._nonces: dict[str, None] = {}  # nonces of signatures already accepted, oldest first
         self._on_deny: dict[str, Callable[[], None]] = {}
+        self._on_changed: dict[str, Callable[[], None]] = {}
         if path is not None:
             self._load()
 
@@ -213,11 +214,12 @@ class Proposals:
         *,
         intent: Parts | None = None,
         on_deny: Callable[[], None] | None = None,
+        on_changed: Callable[[], None] | None = None,
     ) -> Proposal:
         """Keep a proposal. ``resume`` is a small JSON dict naming what could rebuild the action after a restart (saved, not used yet).
 
         ``intent`` says what the action is, for the intent the phone signs (``intents.parts``). Without it the
-        proposal's own title, details and cost are its content. ``on_deny`` runs when the owner says no, or when
+        proposal's own title, details and cost are its content. ``on_deny`` runs when the owner says no; ``on_changed`` when
         the approved action can't run because what it would do changed."""
         # Nothing waits for ever: a day at most, an hour if it spends money.
         latest = clock.now() + (LIFETIME_WITH_COST if proposal.cost else LIFETIME)
@@ -228,6 +230,8 @@ class Proposals:
         self._sign_up(proposal)
         if on_deny is not None:
             self._on_deny[proposal.id] = on_deny
+        if on_changed is not None:
+            self._on_changed[proposal.id] = on_changed
         with self._lock:
             self._items[proposal.id] = proposal
         self._outcomes[proposal.id] = outcome
@@ -297,11 +301,14 @@ class Proposals:
         return [proposal for proposal in found if status is None or proposal.status == status]
 
     def expire(self, proposal_id: str) -> None:
-        """Withdraw a proposal that is still waiting. It will never run."""
-        proposal = self._items.get(proposal_id)
-        if proposal is not None and proposal.status == "waiting":
+        """Withdraw a proposal that is still waiting. It will never run. Under the lock, so it can never overwrite an
+        answer given at the same moment."""
+        with self._lock:
+            proposal = self._items.get(proposal_id)
+            if proposal is None or proposal.status != "waiting":
+                return
             proposal.status = "expired"
-            self._changed(proposal)
+        self._changed(proposal)
 
     def spent_today(self) -> Decimal:
         """What today's approvals add up to."""
@@ -426,9 +433,11 @@ class Proposals:
         job.add_done_callback(self._jobs.discard)
         return proposal
 
-    def _said_no(self, proposal_id: str) -> None:
-        """Run what follows a no: the owner said no, or it can't run as approved."""
-        turn_away = self._on_deny.pop(proposal_id, None)
+    def _said_no(self, proposal_id: str, changed: bool = False) -> None:
+        """Run what follows a no: ``on_deny`` when the owner said no, ``on_changed`` when it can't run as approved."""
+        turn_away = (self._on_changed if changed else self._on_deny).pop(proposal_id, None)
+        self._on_deny.pop(proposal_id, None)
+        self._on_changed.pop(proposal_id, None)
         if turn_away is not None:
             try:
                 turn_away()
@@ -453,7 +462,7 @@ class Proposals:
             proposal.status = "failed"
             proposal.result = CHANGED
             self._changed(proposal)
-            self._said_no(proposal.id)  # whoever waits on the answer hears no
+            self._said_no(proposal.id, changed=True)  # whoever waits on the answer hears no
             return
         action = self._actions.get(proposal.id)
         if action is not None:

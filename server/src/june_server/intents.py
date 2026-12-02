@@ -156,9 +156,9 @@ def verify(key: str, signature: str, message: bytes) -> bool:
 
 
 def tier_for(kind: str, amount: str | None = None, at_least: str | None = None) -> str:
-    """Which key must sign: ``auth`` for the kinds in AUTH and anything that spends; ``tap`` otherwise.
-    ``at_least`` can raise it to ``auth``, never lower it."""
-    if kind in AUTH or amount or at_least == "auth":
+    """Which key must sign: ``auth`` for the kinds in AUTH, every command kind (``command.*``) and anything that
+    spends; ``tap`` otherwise. ``at_least`` can raise it to ``auth``, never lower it."""
+    if kind in AUTH or kind.startswith("command.") or amount or at_least == "auth":
         return "auth"
     return "tap"
 
