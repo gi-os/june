@@ -13,6 +13,7 @@ pretending to connect, and there are no invented questions or profile items.
 from __future__ import annotations
 
 import json
+import logging
 import time
 
 from pydantic import ValidationError
@@ -35,6 +36,8 @@ from .models import (
     Source,
 )
 from .uploads import Uploads
+
+log = logging.getLogger("june.setup")
 
 # The server's config can turn a source off for good: source id -> its switch.
 CONFIG_SWITCH = {"mail": "mail", "calendar": "calendar", "messages": "messages", "notes": "notes", "photos": "photos_metadata"}
@@ -144,15 +147,22 @@ class Onboarding:
         source = self._source(source_id)
         if source_id in self._blocked:
             raise ApiError(409, "conflict", f"{source.name} is turned off in the server's config")
+        reads = self._reads(source_id)
         if self._style_source(source_id):
             if self._style_connect is not None:
-                self._style_connect(source_id)
-            self._turn_on(source)
-            source.detail = None
-            return ConnectResult(next="done")
+                try:
+                    self._style_connect(source_id)
+                except ApiError as error:
+                    if not reads or error.status != 409:
+                        raise
+                    log.warning("Could not import writing for %s", source_id)
+            if not reads:
+                self._turn_on(source)
+                source.detail = None
+                return ConnectResult(next="done")
         if source_id in self._not_built:
             raise ApiError(409, "conflict", f"June can't read {source.name} yet")
-        if self._reads(source_id):
+        if reads:
             self._refresh(source)
             if source.status == "on" and source_id != "mail":  # mail can always take another account
                 return ConnectResult(next="done")

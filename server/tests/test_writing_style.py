@@ -73,12 +73,14 @@ def test_style_export_connection_retries_and_accepts_a_readable_export(settings,
 
     with monkeypatch.context() as patch:
         patch.setattr(Path, "open", denied)
-        assert client.post(path, json={}).status_code == 409
+        response = client.post(path, json={})
+        assert response.status_code == 200
+        assert response.json()["next"] == "open_url"
         assert not style.enabled("mail")
         assert style.count("mail") == 0
         assert not WritingStyle(settings.server.data_dir).enabled("mail")
         sources = client.get("/v1/setup").json()["sources"]
-        assert next(source for source in sources if source["id"] == "mail")["status"] == "off"
+        assert next(source for source in sources if source["id"] == "mail")["status"] == "connecting"
 
     real_chmod = os.fchmod
 
@@ -88,13 +90,29 @@ def test_style_export_connection_retries_and_accepts_a_readable_export(settings,
         return real_chmod(fd, mode)
 
     monkeypatch.setattr(os, "fchmod", not_owner)
-    assert client.post(path, json={}).json() == {"next": "done"}
+    assert client.post(path, json={}).json()["next"] == "open_url"
     assert style.count("mail") == 1
+    client.app.state.june.inbox.links.clear()
     sources = client.get("/v1/setup").json()["sources"]
     assert next(source for source in sources if source["id"] == "mail")["status"] == "on"
     assert WritingStyle(settings.server.data_dir).enabled("mail")
     style.read_exports()
     assert style.count("mail") == 1
+
+
+def test_retained_mail_writing_does_not_replace_account_sign_in(settings, tmp_path):
+    settings = replace(settings, source=tmp_path / "june.local.toml")
+    write_export(settings, "mail", {"id": "sent", "text": "See you there.", "authored_by_you": True})
+    style = WritingStyle(settings.server.data_dir)
+    style.connect("mail")
+    (settings.server.data_dir / "style" / "mail.jsonl").unlink()
+    client = paired(settings)
+
+    result = client.post("/v1/sources/mail/connect", json={}).json()
+    assert result["next"] == "open_url"
+    assert "/connect/mail#t=" in result["url"]
+    assert client.get("/connect/mail").status_code == 200
+    assert client.app.state.june.style.count("mail") == 1
 
 
 def test_claude_brain_is_never_used_to_learn_writing(settings, tmp_path, monkeypatch):
@@ -276,8 +294,8 @@ def test_private_style_learning_matching_review_and_forget(settings, tmp_path, m
     monkeypatch.setattr("socket.create_connection", unexpected_connection)
     assert client.patch("/v1/settings/privacy", json={"cloud": "allowed"}).status_code == 200
     assert client.get("/v1/setup/style-check").status_code == 204
-    for source in ("mail", "docs"):
-        assert client.post(f"/v1/sources/{source}/connect", json={}).json() == {"next": "done"}
+    assert client.post("/v1/sources/mail/connect", json={}).json()["next"] == "open_url"
+    assert client.post("/v1/sources/docs/connect", json={}).json() == {"next": "done"}
     check = client.get("/v1/setup/style-check").json()
     assert check["id"] == CHECK.id and len(check["choices"]) == 2
     answer = f"/v1/setup/style-check/{check['id']}"
