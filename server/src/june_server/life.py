@@ -249,7 +249,8 @@ class Life:
                     body=body,
                     # The reminder's own id on the phone (its ``external_id``), so Done knows which one it is (docs/api.md, "On the phone").
                     sources=[SourceRef(kind="task", id=str(item.get("id")), title=(item.get("title") or "Reminder")[:80], at=moment)],
-                    actions=[Action(id=REMINDER_DONE, label="Done", kind="server", target="")],
+                    # Only where a phone can be asked to tick it off: one that sent it and does tasks.
+                    actions=[Action(id=REMINDER_DONE, label="Done", kind="server", target="")] if self.state.phone.owner_of(str(item.get("id"))) else [],
                 )
             )
         undated = [item for _, item in self._open_reminders() if not (item.get("data") or {}).get("due")]

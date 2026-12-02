@@ -4,8 +4,10 @@ The server can't reach the phone's Reminders, so it asks. A task waits here unti
 (``GET /phone/tasks``), does it with the phone's own Reminders, and reports back (``POST /phone/tasks/{id}``).
 Contract 0.9, "On the phone".
 
-- **Per device.** A task belongs to one paired device: the one most recently seen sending Reminders
-  (``/ingest`` or connecting the source). Two phones on one iCloud would add the same reminder twice, so one gets it.
+- **Per device.** A task belongs to one paired device, and only that device is given it, whoever is newest later. A new
+  add goes to the newest paired device that sent Reminders (``/ingest``) *and* has asked for tasks (``GET /phone/tasks``):
+  two phones on one iCloud would add the same reminder twice, so one gets it, and an app that never asks can't be given
+  work it won't do. Completing a reminder goes to the phone that sent it, whose identifier only it can resolve.
 - **Reporting twice is a no-op.** A finished task isn't changed by a later report.
 - **A task nobody picks up in 7 days fails** (``sweep``). It is kept a week more, so the report can still find it.
 - **What June added.** A reminder's ``external_id``, reported by the phone, is kept (``added``): only those can be
@@ -38,6 +40,7 @@ KEEP = dt.timedelta(days=7)  # a finished task is kept this long
 SAME_ADD = dt.timedelta(minutes=10)  # the same add twice in a row is one add
 MOST_TASKS = 500
 MOST_ADDED = 500
+MOST_OWNED = 5000  # reminders whose phone is remembered
 EXPIRED = "The phone didn't pick this up in 7 days."
 
 
@@ -48,7 +51,9 @@ class PhoneTasks:
         self._lock = threading.RLock()
         self._tasks: list[dict] = []
         self._devices: list[str] = []  # who sends Reminders, least recently seen first
-        self._added: dict[str, str] = {}  # external id of a reminder June added -> its title
+        self._polled: dict[str, str] = {}  # device -> when it last asked for tasks: an app that does is one that does them
+        self._owners: dict[str, str] = {}  # a reminder's id on the phone -> the device that sent it (only it can resolve it)
+        self._added: dict[str, dict] = {}  # external id of a reminder June added -> {"title", "device"}
         self.devices = None  # the paired devices (set by the app): a task is asked of one that still is paired
         self.on_queued: Callable[[str], None] | None = None
         self.on_failed: Callable[[dict], None] | None = None
@@ -72,7 +77,12 @@ class PhoneTasks:
                 skipped += 1
         self._devices = [d for d in saved.get("devices", []) if isinstance(d, str)] if isinstance(saved.get("devices"), list) else []
         added = saved.get("added")
-        self._added = {str(k): str(v) for k, v in added.items()} if isinstance(added, dict) else {}
+        self._added = {
+            str(k): v for k, v in added.items() if isinstance(v, dict) and isinstance(v.get("title"), str) and isinstance(v.get("device"), str)
+        } if isinstance(added, dict) else {}
+        for name in ("polled", "owners"):
+            kept = saved.get(name)
+            setattr(self, f"_{name}", {str(k): str(v) for k, v in kept.items()} if isinstance(kept, dict) else {})
         if skipped:
             log.warning("Left out %s phone tasks that couldn't be read", skipped)
 
@@ -92,14 +102,17 @@ class PhoneTasks:
             return
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
-            _write_private(self._path, json.dumps({"tasks": self._tasks, "devices": self._devices, "added": self._added}))
+            _write_private(
+                self._path,
+                json.dumps({"tasks": self._tasks, "devices": self._devices, "added": self._added, "polled": self._polled, "owners": self._owners}),
+            )
         except OSError as problem:
             log.warning("Couldn't keep the phone tasks: %s", problem.strerror)
 
     # --- who is there to ask ---
 
     def note_device(self, key: str | None) -> None:
-        """A device sent Reminders: it is the one that gets the tasks now."""
+        """A device sent Reminders (a batch, even an empty one, after it was allowed to read them)."""
         if not key:
             return
         with self._lock:
@@ -107,10 +120,45 @@ class PhoneTasks:
                 self._devices = [d for d in self._devices if d != key] + [key]
                 self._save()
 
+    def note_items(self, key: str | None, kept: list[str], gone: list[str]) -> None:
+        """These reminders came from this device (and these were deleted there): its identifiers mean something only to it."""
+        if not key:
+            return
+        with self._lock:
+            for item_id in kept:
+                self._owners[item_id] = key
+            for item_id in gone:
+                self._owners.pop(item_id, None)
+            for old in list(self._owners)[: max(len(self._owners) - MOST_OWNED, 0)]:
+                self._owners.pop(old)
+            self._save()
+
+    def polled(self, key: str) -> None:
+        """The device asked for its tasks: its app does tasks. (An older app never asks.)"""
+        with self._lock:
+            if key not in self._polled:
+                self._polled[key] = clock.now().isoformat(timespec="seconds")
+                self._save()
+
+    def eligible(self, key: str | None) -> bool:
+        """Paired, sends Reminders, and asks for tasks."""
+        return bool(key) and key in self._devices and key in self._polled and (self.devices is None or self.devices.has_key(key))
+
     def device(self) -> str | None:
-        """The device to ask: the latest that sent Reminders and is still paired. Kept across a restart; disconnecting
-        Reminders forgets it."""
-        return next((d for d in reversed(self._devices) if self.devices is None or self.devices.has_key(d)), None)
+        """The device a new add goes to: the newest that is eligible. Kept across a restart; disconnecting Reminders forgets them."""
+        return next((d for d in reversed(self._devices) if self.eligible(d)), None)
+
+    def owner_of(self, item_id: str) -> str | None:
+        """The device to ask about a reminder: the one that sent it, if it can still be asked. With one phone that ever sent
+        Reminders there is no doubt, so that one, even for what was sent before owners were kept. None otherwise."""
+        owner = self._owners.get(item_id) or (self._devices[0] if len(self._devices) == 1 else None)
+        return owner if self.eligible(owner) else None
+
+    def state_of(self) -> str:
+        """none: no phone sent Reminders. old_app: one did, but its app doesn't ask for tasks. ready: one can be asked."""
+        if self.device() is not None:
+            return "ready"
+        return "old_app" if any(d in self._devices and (self.devices is None or self.devices.has_key(d)) for d in self._devices) else "none"
 
     def on(self) -> bool:
         return self.device() is not None
@@ -119,19 +167,24 @@ class PhoneTasks:
         """Reminders was disconnected: what was waiting for it is not wanted any more."""
         with self._lock:
             self._tasks = [t for t in self._tasks if t["status"] != "pending"]
-            self._devices = []
+            self._devices, self._owners = [], {}
             self._save()
 
     # --- queueing ---
 
-    def queue(self, kind: str, reminder: dict, *, key: str | None = None) -> dict | None:
-        """Ask the phone to do one thing. None when no phone has Reminders on. ``key`` marks the same add as one add."""
-        device = self.device()
-        if device is None:
-            return None
+    def queue(self, kind: str, reminder: dict, *, device: str | None = None, key: str | None = None) -> dict | None:
+        """Ask one phone to do one thing. An add goes to the newest eligible device. A completion goes to ``device``, the
+        phone that sent the reminder, and a removal to the phone that added it. None when there is no phone to ask."""
         reminder = {k: v for k, v in reminder.items() if v not in (None, "")}
-        if kind == "reminder_remove" and reminder.get("external_id") not in self._added:
-            raise ApiError(409, "conflict", "June can only take away a reminder June added.")
+        if kind == "reminder_remove":
+            added = self._added.get(reminder.get("external_id", ""))
+            if added is None:
+                raise ApiError(409, "conflict", "June can only take away a reminder June added.")
+            device = added["device"]
+        elif kind == "reminder_add":
+            device = self.device()
+        if device is None or not self.eligible(device):
+            return None
         now = clock.now()
         with self._lock:
             if kind == "reminder_add":
@@ -184,7 +237,8 @@ class PhoneTasks:
                 if external_id:
                     task["external_id"] = external_id[:200]
                     if task["kind"] == "reminder_add":
-                        self._added[external_id[:200]] = task["reminder"]["title"]
+                        self._added[external_id[:200]] = {"title": task["reminder"]["title"], "device": device}
+                        self._owners[external_id[:200]] = device  # and the one that added it is the one that can tick it off
                         for old in list(self._added)[: max(len(self._added) - MOST_ADDED, 0)]:
                             self._added.pop(old)
             else:
@@ -236,7 +290,7 @@ class PhoneTasks:
                     task["status"], task["finished_at"] = "cancelled", clock.now().isoformat(timespec="seconds")
                     task["undone"] = True
                     undone += 1
-                elif task["status"] == "done" and task.get("external_id") and self.device() is not None:
+                elif task["status"] == "done" and task.get("external_id"):
                     if self.queue("reminder_remove", {"title": task["reminder"]["title"], "external_id": task["external_id"]}) is not None:
                         task["undone"] = True
                         undone += 1

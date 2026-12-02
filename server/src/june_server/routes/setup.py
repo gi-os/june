@@ -40,10 +40,7 @@ async def connect(source_id: str, request: Request, state: State = Depends(get_s
     base = base_address(state.settings.server.public_url) or str(request.base_url).rstrip("/")
     if source_id in state.services:
         return await state.services.connect(source_id, base)
-    result = await run_in_threadpool(state.onboarding.connect, source_id, base)  # it may wait on files: off the event loop
-    if source_id == "reminders":
-        state.phone.note_device(_device(request, state))  # the phone that connects Reminders is the one June asks
-    return result
+    return await run_in_threadpool(state.onboarding.connect, source_id, base)  # it may wait on files: off the event loop
 
 
 @router.delete("/sources/{source_id}", status_code=204, response_class=Response)
@@ -65,7 +62,10 @@ def disconnect(source_id: str, forget: bool = False, state: State = Depends(get_
 def ingest(body: IngestBody, request: Request, state: State = Depends(get_state)) -> IngestResult:
     accepted, refused, taken = state.onboarding.ingest(body)
     if body.source == "reminders":
-        state.phone.note_device(_device(request, state))
+        # A batch is the phone saying it was allowed to read Reminders (connecting alone says nothing: it may have said no).
+        key = _device(request, state)
+        state.phone.note_device(key)
+        state.phone.note_items(key, [i.id for i in taken if not i.deleted], [i.id for i in taken if i.deleted])
     # What was kept goes into your wiki: people, places and dated facts.
     safe_take(state.importer, body.source, taken)
     return IngestResult(accepted=accepted, refused=refused or None)

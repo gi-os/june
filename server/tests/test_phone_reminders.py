@@ -20,8 +20,9 @@ from inbox_rig import rig  # noqa: F401 (fixture)
 from june_server import clock
 from june_server.config import GpuSettings
 from june_server.models import Proposal
-from test_agent_tools import call, line_of, use, june
-from test_claude import claude_settings, on_claude  # noqa: F401 (fixtures)
+from test_agent_tools import call, home, line_of, use, june  # noqa: F401 (home: fixture)
+from test_chat import send
+from test_claude import add_page, claude_settings, on_claude  # noqa: F401 (fixtures)
 from fake_anthropic import fake_claude  # noqa: F401 (fixture)
 from test_local_model import fake_model  # noqa: F401 (fixture)
 from test_real_server import frozen, local, real, real_settings, send_items, start  # noqa: F401 (fixtures)
@@ -31,9 +32,16 @@ GROCERIES = {"items": [{"title": "Milk", "list": "Groceries"}, {"title": "Eggs",
 
 
 def with_reminders(client, *items):
-    """Reminders connected and sent from this phone: the one June asks."""
+    """Reminders connected and sent from this phone, whose app asks for its tasks: the one June asks."""
     send_items(client, "reminders", *items)
+    client.get("/v1/phone/tasks")  # an app that does tasks asks for them when it opens
     return client.app.state.june
+
+
+def pair_second(client):
+    """Another paired phone: its headers, and its key."""
+    token = client.post("/v1/pair", json={"code": PAIR_CODE, "device_name": "Second phone"}).json()["token"]
+    return {"Authorization": f"Bearer {token}"}, client.app.state.devices.key_of(token)
 
 
 def my_key(client):
@@ -84,19 +92,74 @@ def test_the_app_asks_for_its_tasks_and_reports_each_one_once(phone):
     assert phone.post(f"/v1/phone/tasks/{waiting[2]['id']}", json={"status": "maybe"}).status_code == 422
 
 
-def test_a_task_belongs_to_one_device_and_only_one_with_reminders_on(phone):
+def test_a_task_stays_with_the_phone_it_was_given_to_and_a_new_phone_only_gets_new_ones(phone):
     state = june(phone)
-    other = phone.post("/v1/pair", json={"code": PAIR_CODE, "device_name": "Second phone"}).json()["token"]
+    second, _ = pair_second(phone)
     use(phone, state, "add_to_reminders", items=[{"title": "Milk"}])
-    assert [t["reminder"]["title"] for t in tasks(phone)] == ["Milk"]
-    assert tasks(phone, Authorization=f"Bearer {other}") == []  # it never sent Reminders: nothing is asked of it
+    assert tasks(phone, **second) == []  # it never sent Reminders: nothing is given to it
     task_id = tasks(phone)[0]["id"]
-    fails(phone.post(f"/v1/phone/tasks/{task_id}", json={"status": "done"}, headers={"Authorization": f"Bearer {other}"}), 404, "not_found")
-    # The second phone sends Reminders: it is the one that gets the tasks from now on.
-    phone.post("/v1/ingest", json={"source": "reminders", "items": []}, headers={"Authorization": f"Bearer {other}"})
+    fails(phone.post(f"/v1/phone/tasks/{task_id}", json={"status": "done"}, headers=second), 404, "not_found")
+    # The second phone sends Reminders and asks for tasks: new adds go to it, and the first keeps what it was given.
+    phone.post("/v1/ingest", json={"source": "reminders", "items": []}, headers=second)
+    assert tasks(phone, **second) == []
     use(phone, state, "add_to_reminders", items=[{"title": "Eggs"}])
-    assert [t["reminder"]["title"] for t in tasks(phone, Authorization=f"Bearer {other}")] == ["Eggs"]
-    assert [t["reminder"]["title"] for t in tasks(phone)] == []  # the first one's task isn't asked of it any more either
+    assert [t["reminder"]["title"] for t in tasks(phone, **second)] == ["Eggs"]
+    assert [t["reminder"]["title"] for t in tasks(phone)] == ["Milk"]  # still there for the one it was queued for
+    report(phone, task_id)
+    assert tasks(phone) == []
+
+
+def test_an_app_that_never_asks_for_tasks_is_given_none_and_gets_no_done_button(real):
+    state = june(real)
+    send_items(real, "reminders", {"id": "r1", "kind": "reminder", "at": local(8), "title": "Pay rent", "data": {"due": True}})  # no poll
+    said = use(real, state, "add_to_reminders", **GROCERIES)
+    assert said.startswith("Their June app on the phone doesn't pick up tasks yet") and "remind_me" in said
+    assert "ticked off" in use(real, state, "complete_reminder", title="Pay rent")
+    assert tasks_waiting(real) == []
+    cards = [c for c in real.get("/v1/today").json()["cards"] if c["kind"] == "reminder"]
+    assert [(c["title"], c.get("actions", [])) for c in cards] == [("Pay rent", [])]  # nothing to press: the phone wouldn't do it
+    fails(real.post(f"/v1/cards/{cards[0]['id']}/actions/act_reminder_done"), 404, "not_found")
+    tasks(real)  # the app that does tasks asks, and from then on it is asked
+    assert use(real, state, "add_to_reminders", **GROCERIES).startswith("Asked their phone to add 3")
+    assert due_card(real)["actions"][0]["id"] == "act_reminder_done"
+
+
+def tasks_waiting(client):
+    return client.app.state.june.phone._tasks
+
+
+def test_a_phone_that_only_connected_may_have_said_no_and_is_not_asked(real):
+    state = june(real)
+    assert real.post("/v1/sources/reminders/connect", json={}).status_code == 200  # connected; no batch: access may be denied
+    real.get("/v1/phone/tasks")
+    assert use(real, state, "add_to_reminders", **GROCERIES).startswith("Reminders isn't connected on their phone yet")
+    real.post("/v1/ingest", json={"source": "reminders", "items": []})  # an empty batch: allowed, and nothing to read
+    assert use(real, state, "add_to_reminders", **GROCERIES).startswith("Asked their phone to add 3")
+
+
+def test_a_completion_goes_to_the_phone_that_sent_the_reminder_and_stays_open_if_it_cant_be_asked(phone):
+    state = june(phone)
+    second, second_key = pair_second(phone)
+    phone.post("/v1/ingest", json={"source": "reminders", "items": [{"id": "r9", "kind": "reminder", "title": "Water plants"}]}, headers=second)
+    phone.get("/v1/phone/tasks", headers=second)
+    assert state.phone.device() == second_key  # the newest: new adds go there
+    card = due_card(phone)  # Pay rent came from the first phone, which still does tasks
+    ok(phone.post(f"/v1/cards/{card['id']}/actions/act_reminder_done"), contract.CARD)
+    assert [(t["kind"], t["reminder"]["external_id"]) for t in tasks(phone)] == [("reminder_done", "r1")]  # to the first phone
+    assert tasks(phone, **second) == []  # and not to the one that can't resolve that id
+    # The reminder on the second phone is ticked off there.
+    assert use(phone, state, "complete_reminder", title="Water plants").startswith("Asked their phone to tick off")
+    assert [(t["kind"], t["reminder"]["external_id"]) for t in tasks(phone, **second)] == [("reminder_done", "r9")]
+    # A reminder whose phone was taken away can't be asked about: it stays open, and says so.
+    send_items(phone, "reminders", {"id": "r5", "kind": "reminder", "at": local(8), "title": "Call the clinic", "data": {"due": True}})
+    assert state.phone.owner_of("r5") is not None
+    assert phone.delete("/v1/pair").status_code == 204  # the first phone is forgotten
+    assert state.phone.owner_of("r5") is None
+    said = use(phone, state, "complete_reminder", title="Call the clinic")
+    assert said.startswith("The phone that has that reminder can't be asked right now, so it wasn't ticked off.")
+    cards = [c for c in phone.get("/v1/today", headers=second).json()["cards"] if c["kind"] == "reminder" and c["title"] == "Call the clinic"]
+    assert len(cards) == 1 and cards[0].get("actions", []) == []  # still open, and nothing to press
+    fails(phone.post(f"/v1/cards/{cards[0]['id']}/actions/act_reminder_done", headers=second), 404, "not_found")
 
 
 def test_nothing_is_asked_without_reminders_connected_and_disconnecting_clears_what_waits(real):
@@ -235,14 +298,18 @@ def test_in_a_desk_task_after_a_read_adding_waits_for_the_approval(phone):
         asked.append((command, why))
         return "approve" if len(asked) == 2 else "deny"
 
+    items = {"items": [{"title": "Milk", "list": "Groceries", "notes": "Oat, not soy"}, *GROCERIES["items"][1:]]}
+
     def run(turn):
-        return phone.portal.call(state._use_tool, call("add_to_reminders", **GROCERIES), "asked", approver, turn)
+        return phone.portal.call(state._use_tool, call("add_to_reminders", **items), "asked", approver, turn)
 
     said, *_ = run({"read": True})
     assert said == "They said no. Don't add them." and tasks(phone) == []
     said, *_ = run({"read": True})
     assert said.startswith("Asked their phone to add 3") and len(tasks(phone)) == 3
     assert asked[0][1] == "Add to Reminders" and "Milk" in asked[0][0] and "Groceries" in asked[0][0]
+    assert "Notes: Oat, not soy" in asked[0][0]  # what they approve is all of what is saved, notes too
+    assert [t["reminder"].get("notes") for t in tasks(phone)] == ["Oat, not soy", None, None]
 
 
 def test_remind_me_stays_junes_own_nudge_and_the_two_tools_say_which_is_which(phone):
@@ -345,12 +412,15 @@ def test_a_due_reminder_is_a_card_with_done_which_ticks_it_off_on_the_phone(phon
     assert due_card(phone)["title"] == "Pay rent"
 
 
-def test_done_needs_a_phone_that_has_reminders_on(phone):
+def test_done_needs_a_phone_that_can_be_asked(phone):
     card = due_card(phone)
     june(phone).phone.forget()
-    fails(phone.post(f"/v1/cards/{card['id']}/actions/act_reminder_done"), 409, "conflict")
-    assert due_card(phone)["title"] == "Pay rent"  # still there: nothing was ticked
+    after = [c for c in phone.get("/v1/today").json()["cards"] if c["kind"] == "reminder"]
+    assert [(c["title"], c.get("actions", [])) for c in after] == [("Pay rent", [])]  # still there, with nothing to press
+    fails(phone.post(f"/v1/cards/{card['id']}/actions/act_reminder_done"), 404, "not_found")
     fails(phone.post("/v1/cards/card_nope/actions/act_reminder_done"), 404, "not_found")
+    with pytest.raises(Exception, match="can't be asked right now"):
+        june(phone).reminder_done("r1")  # and asked another way it says no too
 
 
 def test_june_completes_a_reminder_of_yours_only_when_you_ask(phone):
@@ -375,7 +445,8 @@ def test_june_completes_a_reminder_of_yours_only_when_you_ask(phone):
 
 def test_claude_can_add_but_cant_see_or_tick_off_reminders_kept_home(on_claude):
     state = june(on_claude)
-    send_items(on_claude, "reminders", {"id": "r2", "kind": "reminder", "title": f"Marigold-7731 prescription"})
+    send_items(on_claude, "reminders", {"id": "r2", "kind": "reminder", "title": "Marigold-7731 prescription"})
+    on_claude.get("/v1/phone/tasks")
     turn = {"withheld": state.withheld_for(state.cloud_brain())}
     assert use(on_claude, state, "add_to_reminders", turn, items=[{"title": "Milk"}]).startswith("Asked their phone to add 1")
     on_claude.patch("/v1/settings/privacy", json={"never_send": ["messages", "health", "money", "location", "reminders"]})
@@ -383,3 +454,38 @@ def test_claude_can_add_but_cant_see_or_tick_off_reminders_kept_home(on_claude):
     said = use(on_claude, state, "complete_reminder", turn, title="prescription")
     assert "Marigold" not in said and "can't see it here" in said and [t["reminder"]["title"] for t in tasks(on_claude)] == ["Milk"]
     assert use(on_claude, state, "complete_reminder", {"withheld": frozenset()}, title="prescription").startswith("Asked their phone to tick off")
+
+
+# --- after Devin's review ---------------------------------------------------------------------------------------------------
+
+
+def test_a_reminder_is_matched_by_whole_words_not_pieces_of_words(real):
+    state = with_reminders(real, {"id": "r7", "kind": "reminder", "title": "Repay rental deposit"}, {"id": "r8", "kind": "reminder", "title": "Buy milk powder"})
+    assert use(real, state, "complete_reminder", title="Pay rent").startswith("No open reminder matches")  # "pay" and "rent" are inside other words
+    assert use(real, state, "complete_reminder", title="mil").startswith("No open reminder matches")
+    assert tasks(real) == []
+    assert use(real, state, "complete_reminder", title="milk").startswith("Asked their phone to tick off Buy milk powder")  # a whole word does
+    assert [t["reminder"]["external_id"] for t in tasks(real)] == ["r8"]
+
+
+def test_notes_of_mail_in_the_wiki_gate_adding_like_what_was_read(home, fake_model):
+    state = with_reminders(home)
+    add_page(home, "Dana", [("Dana wrote that the lease needs a form", "mail")])
+    add_page(home, "Cedar", [("Cedar sells desks", None)])  # a note of your own
+    turn: dict = {}
+    use(home, state, "search_memory", turn, query="Cedar")
+    assert not turn.get("recalled")
+    assert use(home, state, "add_to_reminders", turn, items=[{"title": "Order a desk"}]).startswith("Asked their phone to add 1")
+    turn = {}
+    use(home, state, "search_memory", turn, query="Dana")  # what mail said, as notes
+    said, line, _, proposal = line_of(home, state, "add_to_reminders", turn, items=[{"title": "Send the form"}])
+    assert isinstance(proposal, Proposal) and "waits for their OK" in said and [t["reminder"]["title"] for t in tasks(home)] == ["Order a desk"]
+    assert use(home, state, "remember", turn, about="Dana", fact="Dana prefers email").startswith("Saved on")  # remembering isn't gated by it
+    # In a chat turn the pages recalled into the prompt count too, with no lookup at all.
+    fake_model.replies += [
+        {"tool_calls": [{"id": "call_1", "type": "function", "function": {"name": "add_to_reminders", "arguments": json.dumps({"items": [{"title": "Send Dana the form"}]})}}]},
+        "i put it on a card for you to approve",
+    ]
+    events = send(home, text="what did Dana write? and put send her the form in my reminders", agent="local")
+    done = events[-1][1]
+    assert [p["kind"] for p in done["proposals"]] == ["reminder"] and [t["reminder"]["title"] for t in tasks(home)] == ["Order a desk"]

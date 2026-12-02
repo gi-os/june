@@ -20,9 +20,8 @@ def device_key(request: Request, state: State) -> str:
 @router.get("/phone/tasks", response_model=list[PhoneTask], **OUT)
 def tasks(request: Request, state: State = Depends(get_state)) -> list[dict]:
     key = device_key(request, state)
-    if state.phone.device() != key:
-        return []  # only the device that has Reminders on is asked
-    return state.phone.waiting(key)
+    state.phone.polled(key)  # an app that asks for its tasks is one that does them (see PhoneTasks.eligible)
+    return state.phone.waiting(key)  # what was given to this device, whoever is newest now
 
 
 @router.post("/phone/tasks/{task_id}", status_code=204, response_class=Response)

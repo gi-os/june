@@ -122,6 +122,15 @@ BROWSER_CARD = "card_browser"
 STANDALONE = ("msg_checkin_", "msg_say_", SCHEDULED)  # ids of what June says by herself, not as an answer
 
 
+OUTSIDE_KINDS = ("mail", "message", "meeting")  # what a wiki fact came from, when someone else wrote it
+
+
+def from_outside(pages) -> bool:
+    """Whether any of these wiki pages holds a fact that came from mail, Messages or a meeting: notes of what other people
+    wrote. They gate what a turn may do outward (adding to Reminders asks first), though not what it may remember."""
+    return any(fact.source is not None and fact.source.kind in OUTSIDE_KINDS for page in pages for fact in page.facts)
+
+
 def _write_atomically(path: pathlib.Path, text: str) -> None:
     """Write a file so that it is always whole: the new text goes to a scratch file beside it, is flushed to
     disk, and then replaces the old one in one step. A crash leaves the old file or the new one, never half."""
@@ -458,8 +467,9 @@ class State:
         if item is None:
             raise not_found("Reminder")
         title = (item.get("title") or "A reminder").strip()
-        if self.phone.queue("reminder_done", {"title": title, "external_id": item_id}) is None:
-            raise ApiError(409, "conflict", "No phone has Reminders on, so it can't be ticked off there.")
+        device = self.phone.owner_of(item_id)  # only the phone that sent a reminder can resolve its id
+        if device is None or self.phone.queue("reminder_done", {"title": title, "external_id": item_id}, device=device) is None:
+            raise ApiError(409, "conflict", "The phone that has this reminder can't be asked right now, so it wasn't ticked off.")
         self.importer.mark_done("reminders", item_id)  # the phone's next batch has the last word
         if card is not None:
             self.today.hide(card.id)
@@ -845,7 +855,7 @@ class State:
             prompt[-1] = {"role": "user", "content": "(They sent a picture with no words. It stays at home, so you can't see it.)"}
         tools: list[ToolLine] = []
         proposals: list[Proposal] = []
-        turn: dict = {"browsed": outside, "fetched": fetched, "withheld": withheld, "brain": brain}  # after outside content a turn saves no skills and writes no files
+        turn: dict = {"browsed": outside, "fetched": fetched, "withheld": withheld, "brain": brain, "recalled": from_outside(pages)}  # after outside content a turn saves no skills and writes no files
         offered = await self._offered()
         draft = ""
 
@@ -962,6 +972,8 @@ class State:
             if name == "search_memory":
                 query = str(args.get("query", ""))
                 found = self.shield(recall(self.memory, query), turn.get("withheld", ()))
+                if from_outside(found):
+                    turn["recalled"] = True  # what mail or Messages said, as notes: still not the owner's own words
                 text = "\n\n".join(describe(page, meaningful_words(query)) for page in found) or "Nothing about that."
                 return text, ToolLine(summary=f"looked up {query.strip()[:60]}"), None, None
             if name == "remember":
@@ -1882,7 +1894,7 @@ class State:
         )
         messages = [{"role": "system", "content": system}, {"role": "user", "content": asked}]
         tools: list[ToolLine] = []
-        turn: dict = {"run": run, "withheld": withheld}
+        turn: dict = {"run": run, "withheld": withheld, "recalled": from_outside(pages)}
         offered = await self._offered()
         approvals = 0
 

@@ -490,11 +490,12 @@ class AgentTools:
     async def add_to_reminders(self, args: dict, turn: dict, approver=None):
         state = self.state
         reminders = self._reminders_to_add(args)
-        if not state.phone.on():
-            return "Reminders isn't connected on their phone yet, so nothing was added. Tell them it's under Setup, and offer remind_me.", None
+        if (problem := self._no_phone()) is not None:
+            return problem, None
         titles = ", ".join(r["title"] for r in reminders)
         line = ToolLine(summary=f"added {len(reminders)} to Reminders: {titles}"[:70])
-        if not self._read_outside(turn):
+        # Not only what was read in this turn: notes the wiki holds of mail and Messages are other people's words too.
+        if not (self._read_outside(turn) or turn.get("recalled")):
             tasks = self._queue_adds(reminders)
             if not tasks:
                 return "Reminders isn't connected on their phone yet, so nothing was added.", None
@@ -505,7 +506,10 @@ class AgentTools:
             )
         # After mail, Messages, the calendar, a page or a tool's answer was read in this turn, what to add may have come from
         # it: they say yes first, on a card (or in the task).
-        asked = "\n".join(f"- {self._what(r)}" + (f" → {r['list']}" if r.get("list") else "") for r in reminders)
+        asked = "\n".join(
+            f"- {self._what(r)}" + (f" → {r['list']}" if r.get("list") else "") + (f". Notes: {r['notes']}" if r.get("notes") else "")
+            for r in reminders
+        )  # all of what would be saved, notes too: what they approve is what is added
         if approver is not None:
             decision = await approver(
                 f"Add to Reminders:\n{asked}", "Add to Reminders",
@@ -533,7 +537,7 @@ class AgentTools:
 
         state.proposals.add(proposal, outcome="Added", action=run)
         return (
-            "You read something from outside in this turn, so adding to Reminders waits for their OK on the card in this chat. "
+            "Something from outside (mail, Messages, a page, or notes of them) is in this turn, so adding to Reminders waits for their OK on the card in this chat. "
             "Tell them in a few words what it will add.",
             line,
             proposal,
@@ -545,6 +549,18 @@ class AgentTools:
             if item.get("kind") == "reminder" and not (item.get("data") or {}).get("done") and (item.get("title") or "").strip()
         ]
 
+    def _no_phone(self) -> str | None:
+        """Why nothing can be asked of a phone now, in words for the model, or None when one can."""
+        found = self.state.phone.state_of()
+        if found == "ready":
+            return None
+        if found == "old_app":
+            return (
+                "Their June app on the phone doesn't pick up tasks yet, so nothing was added. Tell them it needs the update, "
+                "and offer remind_me."
+            )
+        return "Reminders isn't connected on their phone yet, so nothing was added. Tell them it's under Setup, and offer remind_me."
+
     def complete_reminder(self, args: dict, withheld: frozenset[str], turn: dict):
         state = self.state
         if self._read_outside(turn):
@@ -552,21 +568,24 @@ class AgentTools:
             return "You read something from outside in this turn, so that waits: tell them which you'd tick off, and do it when they ask.", None
         if "reminders" in withheld:
             return HOME_ONLY, None
-        if not state.phone.on():
-            return "Reminders isn't connected on their phone, so there's nothing to tick off.", None
+        if (problem := self._no_phone()) is not None:
+            return problem.replace("so nothing was added", "so nothing was ticked off").replace("offer remind_me", "say so"), None
         asked = str(args.get("title") or "").strip()
         if not asked:
             return "Say which reminder, by its title.", None
         words = [w for w in re.findall(r"[\w'-]+", asked.casefold()) if len(w) > 1]
         open_ones = self._open_reminders()
         exact = [i for i in open_ones if i["title"].strip().casefold() == asked.casefold()]
-        found = exact or [i for i in open_ones if words and all(w in i["title"].casefold() for w in words)]
+        # Whole words only: "pay" and "rent" are in "Repay rental deposit" but it is not "Pay rent".
+        found = exact or [i for i in open_ones if words and set(words) <= set(re.findall(r"[\w'-]+", i["title"].casefold()))]
         if not found:
             return "No open reminder matches that. Ask them which one they mean.", None
         if len(found) > 1:
             names = "; ".join(clean(i["title"], 80) for i in found[:6])
             return f"More than one matches: {names}. Ask them which.", None
         item = found[0]
+        if state.phone.owner_of(item["id"]) is None:
+            return "The phone that has that reminder can't be asked right now, so it wasn't ticked off. Tell them in a few words.", None
         state.reminder_done(item["id"])
         title = clean(item["title"], 80)
         return f"Asked their phone to tick off {title}. Tell them in a few words.", ToolLine(summary=f"ticked off {title}"[:70])
