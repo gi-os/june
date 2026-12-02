@@ -198,9 +198,21 @@ def build_server(state, journal: Journal, limit: WriteLimit) -> MCPServer:
         pages = [page for page in state.memory.store.pages() if kind is None or page.kind == kind]
         pages = [page for page in map(viewer(), pages) if page is not None]
         pages.sort(key=lambda page: page.title.casefold())
-        lines = [f"- {page.title} ({page.kind}): {page.summary[:100]}".rstrip(": ") for page in pages[:MOST_LISTED]]
+        # A summary the owner wrote is plain. One June wrote from elsewhere is fenced with where it came from, and one
+        # that reads like an order is left out, as in recall (see memory/review.py).
+        lines, fenced = [], []
+        for page in pages[:MOST_LISTED]:
+            if not page.summary or summary_held(page):
+                lines.append(f"- {page.title} ({page.kind})")
+            elif summary_counts_as(page) == "yours":
+                lines.append(f"- {page.title} ({page.kind}): {page.summary[:100]}")
+            else:
+                lines.append(f"- {page.title} ({page.kind})")
+                fenced.append(f"- {page.title} ({_FROM[page.summary_origin]}): {page.summary[:100]}")
         if len(pages) > MOST_LISTED:
             lines.append(f"…and {len(pages) - MOST_LISTED} more. Narrow it with kind, or use search_memory.")
+        if fenced:
+            lines += ["", "Summaries June wrote from elsewhere:", fence("\n".join(fenced), "june memory")]
         return "\n".join(lines) or "No pages yet."
 
     @mcp.tool(title="Read a page", annotations=reading)

@@ -195,7 +195,12 @@ def check(page: Page) -> None:
         if fact.source and fact.source.kind not in SOURCE_KINDS:
             raise PageFormatError(f"Unknown kind of source: {fact.source.kind!r}")
         tail = " " + fact.text
-        if _YOU.search(tail) or _ORIGIN.search(tail) or _TAGS.search(tail) or _SOURCE.search(tail) or _IMAGE.search(tail) or _FACT_ID.search(tail):
+        # An origin or tags part is read only from the very end of a line, before the id. Words that end like one are
+        # fine whenever something else is written after them (a source, an image, "(you)", the fact's own origin or
+        # tags), as on pages written before origins existed.
+        last = fact.set_by == "june" and fact.origin is None and fact.source is None and fact.image is None
+        bare = last and fact.categories is None
+        if _YOU.search(tail) or (last and _ORIGIN.search(tail)) or (bare and _TAGS.search(tail)) or _SOURCE.search(tail) or _IMAGE.search(tail) or _FACT_ID.search(tail):
             raise PageFormatError(f"A fact cannot end in something that reads as its own label: {fact.text!r}")
         if fact.source:
             one_line("A source title", fact.source.title)

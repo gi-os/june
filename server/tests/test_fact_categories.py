@@ -108,7 +108,7 @@ def test_tags_are_written_and_read_back_and_an_old_page_loads_untagged():
 
 def test_a_fact_cannot_end_in_something_that_reads_as_its_tags():
     page = pagefile.parse(OLD_PAGE)
-    page.facts[0].text = "Ends like {tags: health}"
+    page.facts[0].text, page.facts[0].origin = "Ends like {tags: health}", None  # nothing written after the words
     try:
         pagefile.render(page)
     except pagefile.PageFormatError:
