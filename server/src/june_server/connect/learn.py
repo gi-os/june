@@ -177,10 +177,14 @@ class Saved:
         return said + (f" {self.skipped} were already there." if self.skipped else "")
 
 
+def _source_id(title: str, day: dt.date) -> str:
+    return "src_" + hashlib.sha256(f"claude:{title}:{day}".encode()).hexdigest()[:16]
+
+
 def source_for(label: str, day: dt.date) -> PageSource:
     """The source every fact from Claude carries, so it shows where it came from."""
     title = clean(label if "claude" in label.lower() else f"Claude: {label}", 60) or "Claude"
-    return PageSource(kind="chat", id="src_" + hashlib.sha256(f"claude:{title}:{day}".encode()).hexdigest()[:16], title=title)
+    return PageSource(kind="chat", id=_source_id(title, day), title=title)
 
 
 def file_facts(mine, facts: list[tuple[str, str, str]], source: PageSource, change: str) -> Saved:
@@ -232,9 +236,29 @@ class Journal:
         self.state = state
         self._path = folder / "changes.json"
         self._lock = threading.Lock()  # a save and a removal can run on different threads
+        self._legacy_marked = False
         for record in self._read():
             if not record.get("undone"):
                 self._show(record)
+
+    def mark_legacy_writes(self) -> None:
+        """Make what Claude wrote before facts were marked as Claude's to read back readable again, once per start.
+
+        Claude's writes are marked as they are made (see ``save``), but an earlier write has no mark. Each source
+        from Claude has an id made from its title and its day (``source_for``), and a fact is filed on the day of
+        its source, so a chat fact whose source id is exactly that is Claude's: it is checked, not guessed from the
+        title. A chat fact from June's own chat has another kind of id and is never marked."""
+        with self._lock:
+            if self._legacy_marked:
+                return
+            self._legacy_marked = True
+        for page in self.state.mine.store.pages():
+            for fact in page.facts:
+                source = fact.source
+                if source is None or source.kind != "chat" or source.id in self.state.cloud_chat_sources():
+                    continue
+                if source.id == _source_id(source.title, fact.date):
+                    self.state._note_cloud_source(source.id)
 
     def _read(self) -> list[dict]:
         try:
@@ -284,6 +308,7 @@ def new_change_id() -> str:
 async def save(state, journal: Journal, label: str, facts: list[tuple[str, str, str]]) -> Saved:
     """File facts from Claude in the owner's wiki, off the event loop, and show them in Learned."""
     source = source_for(label, clock.today())
+    state._note_cloud_source(source.id)  # Claude wrote these facts, so they are Claude's to read back (see state.cloud_chat_sources)
     saved = await asyncio.to_thread(file_facts, state.mine, facts, source, new_change_id())
     if saved.change:
         journal.record(saved, source.title)
