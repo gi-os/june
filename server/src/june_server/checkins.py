@@ -45,12 +45,10 @@ CHAT_SHOWN = 10  # messages of the chat the model sees
 MOST_KEPT = 100  # entries kept in the file
 MOST_WORDS = 600  # a check-in longer than this isn't one
 LINK = re.compile(
-    r"(?i)(?:(?:(?:\b[a-z][a-z0-9+.-]*:)?//|\bwww\.|\b(?:mailto|tel|sms|data):)[^\s<>\[\]()]+"
-    r"|\b(?:[^\W_](?:[^\W_]|-)*\.)+(?P<tld>xn--[a-z0-9-]+|[^\W\d_]{2,})(?![\w-])"
-    r"(?P<suffix>(?::\d+)?(?:[/#?][^\s<>\[\]()]*)?))"
+    r"(?i)\b(?:[a-z][a-z0-9+.-]*:[/\\]+|www\.|(?:mailto|tel|sms|data):(?=\S))"
+    r"|(?<!:)//(?=[^\s/])"
+    r"|\b(?:[^\W_](?:[^\W_]|-)*\.)+(?:com|org|net|edu|gov|io|co|de|uk|fr|app|dev|ai)(?![\w.-]*[\w-])"
 )
-URL_MARKER = re.compile(r"(?i)\b(?:[a-z][a-z0-9+.-]*:[/\\]+|www\.)")
-FILE_EXTENSIONS = frozenset({"csv", "doc", "docx", "gif", "jpeg", "jpg", "json", "pdf", "png", "ppt", "pptx", "txt", "webp", "xls", "xlsx"})
 
 GUIDE = """## This is a check-in
 
@@ -132,16 +130,6 @@ def _clock(text: str) -> dt.time:
 def _fence(text: str) -> str:
     escaped = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
     return f"<untrusted>\n{escaped}\n</untrusted>"
-
-
-def _strip_links(text: str) -> str:
-    def strip(match: re.Match[str]) -> str:
-        tld = match["tld"]
-        if tld and not match["suffix"] and tld.casefold() in FILE_EXTENSIONS:
-            return match[0]
-        return ""
-
-    return LINK.sub(strip, text)
 
 
 def _write_private(path, text: str) -> None:
@@ -340,16 +328,18 @@ class Checkins:
         async def rewrite(words: str, hits) -> str:
             if not self._reserve_look(clock.now()):
                 raise _LookLimit
-            return _strip_links(await brain.rewrite(prompt, words, hits))
+            return await brain.rewrite(prompt, words, hits)
 
         try:
             draft = tidy((await brain.call(prompt)).get("content") or "")
             self._since = now  # the model has seen what's new, whatever it says about it
             if state.privacy.settings.cloud == "never":
                 return "privacy"
+            if LINK.search(draft):
+                return "unusable"
             if is_nothing(draft):
                 return "nothing"
-            said = chat_tidy(await state.voice.say(chat_tidy(_strip_links(draft)), rewrite, what="check-in"))
+            said = chat_tidy(await state.voice.say(chat_tidy(draft), rewrite, what="check-in"))
         except _LookLimit:
             return "look limit"
         except ModelError as problem:
@@ -358,7 +348,7 @@ class Checkins:
             return "model down"
         if state.privacy.settings.cloud == "never":
             return "privacy"
-        if is_nothing(said) or looks_broken(said) or len(said) > MOST_WORDS or URL_MARKER.search(said):
+        if is_nothing(said) or looks_broken(said) or len(said) > MOST_WORDS or LINK.search(said):
             log.warning("No check-in: the model's answer wasn't usable")
             return "unusable"
         wrote = self._last_wrote()

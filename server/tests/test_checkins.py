@@ -171,36 +171,22 @@ def test_a_checkin_requiring_a_rewrite_is_dropped_if_budget_is_spent(make, fake_
     assert chat(client) == [] and cards(client) == []
 
 
-@pytest.mark.parametrize("replies", [
-    ["the dentist is at 15:00 https://example.com/"],
-    ["the dentist is at 15:00 www.example.com"],
-    ["the dentist is at 15:00 example.com"],
-    ["the dentist is at 15:00 example.de"],
-    ["the dentist is at 15:00 example.de/appointments"],
-    ["great question, the dentist is at 15:00", "the dentist is at 15:00 https://example.com/"],
-    ["great question, the dentist is at 15:00", "the dentist is at 15:00 example.de"],
-])
-def test_a_check_in_strips_links_before_posting(make, fake_model, replies):
+@pytest.mark.parametrize("link", ["example.com", "foo.de", "example.de/appointments", "https://x.y", "www.x.y", "https:/"])
+@pytest.mark.parametrize("rewrite", [False, True])
+def test_a_check_in_with_a_link_is_not_posted(make, fake_model, link, rewrite):
     client = make()
-    fake_model.replies.extend(replies)
-    assert look(client) == "posted"
-    assert chat(client)[0]["text"] == "the dentist is at 15:00"
-    assert saved(client)[0]["text"] == "the dentist is at 15:00"
-    assert cards(client)[0]["title"] == "The dentist is at 15:00"
-
-
-@pytest.mark.parametrize("answer", ["https://example.com/", "call the dentist at https:/", "example.com"])
-def test_a_check_in_with_no_usable_link_free_output_is_dropped(make, fake_model, answer):
-    client = make()
-    fake_model.replies.append(answer)
+    if rewrite:
+        fake_model.replies.append("great question, you can book the dentist today")
+    fake_model.replies.append(f"open {link} to book the dentist today")
     assert look(client) == "unusable"
-    assert chat(client) == [] and cards(client) == []
+    assert chat(client) == [] and cards(client) == [] and saved(client) == []
+    assert len(fake_model.calls) == 1 + int(rewrite)
 
 
-@pytest.mark.parametrize("filename", ["backup.xlsx", "backup.final.xlsx", "notes.txt"])
+@pytest.mark.parametrize("filename", ["meeting.ics", "README.md", "notes.txt?", "backup.xlsx", "backup.final.xlsx"])
 def test_a_check_in_preserves_a_filename(make, fake_model, filename):
     client = make()
-    fake_model.replies.append(f"your export is in {filename} example.de")
+    fake_model.replies.append(f"your export is in {filename}")
     assert look(client) == "posted"
     assert chat(client)[0]["text"] == f"your export is in {filename}"
     assert cards(client)[0]["title"] == f"Your export is in {filename}"
