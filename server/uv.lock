@@ -534,6 +534,7 @@ source = { editable = "." }
 dependencies = [
     { name = "anthropic" },
     { name = "fastapi" },
+    { name = "httpx2" },
     { name = "mcp" },
     { name = "pillow" },
     { name = "pillow-heif" },
@@ -544,7 +545,6 @@ dependencies = [
 
 [package.dev-dependencies]
 dev = [
-    { name = "httpx2" },
     { name = "pytest" },
     { name = "pytest-timeout" },
 ]
@@ -553,6 +553,7 @@ dev = [
 requires-dist = [
     { name = "anthropic", specifier = ">=2.16.0" },
     { name = "fastapi", specifier = ">=0.115" },
+    { name = "httpx2", specifier = ">=2" },
     { name = "mcp", specifier = ">=2.3.0" },
     { name = "pillow", specifier = ">=11" },
     { name = "pillow-heif", specifier = ">=0.20" },
@@ -563,7 +564,6 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "httpx2", specifier = ">=2" },
     { name = "pytest", specifier = ">=8" },
     { name = "pytest-timeout", specifier = ">=2" },
 ]

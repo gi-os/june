@@ -63,3 +63,19 @@ start = "08:00"            # she only speaks between these times (the server's t
 end = "22:00"
 most_per_day = 4
 min_gap_minutes = 120      # at least this long between two check-ins
+
+# June can use tools from other tool servers (MCP). See docs/mcp-client.md.
+# A program she starts, or a server she reaches over https (headers_file is a private file of "Name: value" lines).
+# approve = "all" (the default): every call waits for your OK. "none": none does.
+# run_at_once lists read-only tools that never wait.
+#
+# [[mcp.servers]]
+# name = "files"
+# command = "files-tool-server"
+# args = ["--read-only", "notes"]
+# run_at_once = ["read_file", "list_files"]
+#
+# [[mcp.servers]]
+# name = "calendar"
+# url = "https://tools.example.com/mcp"
+# headers_file = "calendar.headers"
