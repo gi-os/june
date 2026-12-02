@@ -1,0 +1,11 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "page_id": {"type": "string"},
+    "title": {"type": "string"},
+    "date": {"type": "string", "format": "date"}
+  },
+  "required": ["page_id", "title", "date"],
+  "additionalProperties": false
+}

@@ -146,3 +146,7 @@ class Devices:
 
     def knows(self, token: str) -> bool:
         return _digest(token) in self._devices
+
+    def name_of(self, token: str) -> str | None:
+        """The name a token's device was paired with."""
+        return (self._devices.get(_digest(token)) or {}).get("device_name")

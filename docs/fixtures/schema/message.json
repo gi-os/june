@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "id": {"type": "string"},
+    "role": {"type": "string", "enum": ["you", "june"]},
+    "text": {"type": "string"},
+    "created_at": {"type": "string", "format": "date-time"},
+    "memory": {"type": "array", "items": {"$ref": "memory-ref.json"}},
+    "tools": {"type": "array", "items": {"$ref": "tool-summary.json"}},
+    "skills": {"type": "array", "items": {"$ref": "skill-event.json"}},
+    "model": {"type": "string"}
+  },
+  "required": ["id", "role", "text", "created_at", "memory", "tools", "skills", "model"],
+  "additionalProperties": false
+}

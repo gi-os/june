@@ -19,6 +19,8 @@ import shlex
 import subprocess
 from pathlib import Path
 
+from .config import DEFAULT_GIT_COMMIT_EMAIL
+
 TIMEOUT_SECONDS = 60
 MOST_OUTPUT = 4000
 
@@ -36,8 +38,9 @@ _SHELL_MARKS = set(";|&<>`$\n\\(){}*?")
 
 
 class Commands:
-    def __init__(self, workspace: Path) -> None:
+    def __init__(self, workspace: Path, *, git_commit_email: str = DEFAULT_GIT_COMMIT_EMAIL) -> None:
         self.workspace = workspace
+        self.git_commit_email = git_commit_email
 
     def folder(self, name: str = "") -> Path | None:
         """A folder inside the workspace, or None if the name would leave it."""
@@ -110,11 +113,10 @@ class Commands:
             "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
             "HOME": os.environ.get("HOME", ""),
             "LANG": "en_US.UTF-8",
-            # June commits as itself, and never as anyone's address.
             "GIT_AUTHOR_NAME": "June",
-            "GIT_AUTHOR_EMAIL": "june",
+            "GIT_AUTHOR_EMAIL": self.git_commit_email,
             "GIT_COMMITTER_NAME": "June",
-            "GIT_COMMITTER_EMAIL": "june",
+            "GIT_COMMITTER_EMAIL": self.git_commit_email,
             "GIT_TERMINAL_PROMPT": "0",
         }
         try:
