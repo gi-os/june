@@ -1,6 +1,6 @@
 # June API contract
 
-**Version 0.5** · the only shared surface between `ios/` and `server/`. Change it only in its own pull request labeled `contract`, and bump the version. Changes are listed at the end.
+**Version 0.6** · the only shared surface between `ios/` and `server/`. Change it only in its own pull request labeled `contract`, and bump the version. Changes are listed at the end.
 
 ## Basics
 
@@ -42,7 +42,7 @@ What an action's `target` means, by `kind`:
 |---|---|---|---|
 | POST | `/pair` | `{ "code": "123456", "device_name": "iPhone" }` (code shown by the server; no auth) | `{ "token": "…" }` |
 | DELETE | `/pair` | (auth: the token to revoke) | `204`. The token stops working at once. The app calls this from "Forget this phone" before deleting its own copy |
-| GET | `/status` | | `{ "version", "machines": [ { "role": "gpu|server|mac", "online": true, "detail": "…" } ], "models": [ { "id", "where": "local|cloud", "ready": true } ] }` |
+| GET | `/status` | | `{ "version", "brain": { "where": "local|cloud", "model" }, "machines": [ { "role": "gpu|server|mac", "online": true, "detail": "…" } ], "models": [ { "id", "where": "local|cloud", "ready": true } ] }` |
 
 `version` is the server's own version, not this contract's. After 5 wrong pairing codes the server stops accepting that code and shows a new one; with a fixed code set for development, it stops accepting pairing until it restarts.
 
@@ -120,7 +120,7 @@ Stream events: `delta {"text"}` · `memory {MemoryRef}` · `tool {"summary"}` ·
 
 - `done` carries June's finished reply. Your own message isn't in the stream; it appears, with its id, in `GET /chat/messages`.
 - `model` is an empty string on your own messages.
-- `agent` takes `auto`, `local` or `claude` (see Desk for every agent id). Left out, it is `local`: a 0.2 app never sends anything to the cloud. Only `auto` lets the server choose.
+- `agent` takes `auto`, `local` or `claude` (see Desk for every agent id). Left out, it is the server's brain (`/status` `brain`). On a server with a model at home that is `local`, so a 0.2 app never sends anything to the cloud there. On a server that runs on Claude it is `claude`. Only `auto` lets the server choose.
 - `agent: "claude"` while `cloud` is `never` is `409 conflict`, and the message is not stored.
 - If you say no to a consent question, or two minutes pass, June answers with the local model and the message says `where: "local"`.
 
@@ -328,6 +328,7 @@ Privacy { "cloud": "never|ask|allowed", "never_send": ["messages","health","mone
 ```
 
 - Defaults: `cloud` is `ask`; `never_send` is `messages`, `health`, `money`, `location`.
+- **A server that runs on Claude** (`/status` `brain.where` is `cloud`) has no model at home, so `cloud` is `allowed` and can't be set to `never` (`409 conflict`). No consent questions are asked. `never_send` still wins: content in those categories never goes to the cloud, and June answers without it.
 - `never_send` takes the source ids (see Setup) and `money`; anything else is `422`. Recordings are always in it, and are not listed.
 - `remembered` is read-only: `PATCH` ignores it. Use `DELETE /consents/{id}` to take one back; an unknown id is `404`.
 - With `agent: "auto"`, the server picks local or cloud per message. It stays local when the message touches anything in `never_send`, or when `cloud` is `never`.
@@ -411,6 +412,12 @@ June has its own web browser on the home server. You can watch it and take it ov
 - Sign-ins use your password manager. Each one is a proposal (`kind: other`, "Sign in to example.com", with the account name, never the password) and happens only when you approve it. The password goes from the password manager into the page; June's model never sees it.
 
 ## Changes
+
+### 0.6
+
+- **New: June on Claude.** A server can run on Claude through the API instead of a model at home. `GET /status` says which with `brain` (`where`, `model`).
+- **Changed:** chat without an `agent` uses the server's brain. On a server with a model at home nothing changes. On a Claude server, `cloud` is always `allowed` (`PATCH /privacy` to `never` is `409`), and `never_send` still applies.
+- Apps that ignore `brain` keep working. They should show that a Claude server's messages run in the cloud: `where` already says so.
 
 ### 0.5
 
