@@ -29,6 +29,7 @@ struct TodayView: View {
                 .padding(.top, 6)
             }
             .scrollIndicators(.hidden)
+            .scrollEdgeEffectHidden(true, for: .bottom)
         }
         .safeAreaBar(edge: .bottom, spacing: 0) {
             AskBar(placeholder: "Ask anything", text: $ask,

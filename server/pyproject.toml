@@ -1,8 +1,9 @@
 [project]
 name = "june-server"
-version = "0.5.0"
+version = "0.6.0"
 description = "June's backend: API, wiki memory, data import, nightly jobs"
 readme = "README.md"
+license = "Apache-2.0"
 requires-python = ">=3.12"
 dependencies = [
     "anthropic>=2.16.0",
