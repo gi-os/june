@@ -2,7 +2,7 @@
 
 Every ``[checkins] every_minutes`` a background loop gathers what's current (your
 calendar, reminders, what's waiting for your OK, Desk tasks that finished, the
-browser, the last of the chat) and asks the local model one question, with no
+browser, the last of the chat) and asks the main local model one question, with no
 tools: is there one thing worth telling them right now? The answer is either
 ``NOTHING`` or the words to send.
 
@@ -167,7 +167,7 @@ class Checkins:
     @property
     def active(self) -> bool:
         """A real server, with a model, and the setting on."""
-        return self.settings.enabled and self.state.real and self.state.fast_brain is not None
+        return self.settings.enabled and self.state.real and self.state.brain is not None
 
     # --- starting and stopping ---
 
@@ -308,7 +308,7 @@ class Checkins:
 
     async def _run(self) -> str:
         state = self.state
-        brain = state.fast_brain
+        brain = state.brain
         if brain is None:
             return "no model"
         now = clock.now()
@@ -360,7 +360,7 @@ class Checkins:
         if _same(said) in {_same(c.text) for c in self.today(posted_at)}:
             return "repeat"
         self._number += 1
-        message = state._june_says(said, message_id=f"{MESSAGE_PREFIX}{uuid4().hex}", model=brain.model)
+        message = state._june_says(said, message_id=f"{MESSAGE_PREFIX}{uuid4().hex}")
         entry = Checkin(posted_at, said, f"{CARD_PREFIX}{self._number}", message.id)
         self.entries.append(entry)
         state.today.put(self._card(entry))

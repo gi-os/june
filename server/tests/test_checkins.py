@@ -113,14 +113,13 @@ def test_nothing_posts_nothing(make, fake_model, answer):
     assert len(fake_model.calls) == 1
 
 
-def test_a_look_uses_only_the_fast_local_model_with_no_tools(make, fake_model, monkeypatch):
+def test_a_look_uses_only_the_main_local_model_with_no_tools(make, fake_model):
     client = make()
-    monkeypatch.setattr(june(client), "brain", None)
     june(client).privacy.settings.cloud = "allowed"
     fake_model.replies.append("NOTHING")
     look(client)
     (request,) = fake_model.calls
-    assert request["model"] == "fast-model" and request["stream"] is False
+    assert request["model"] == "big-model" and request["stream"] is False
     assert "tools" not in request
     system, question = request["messages"]
     assert (system["role"], question["role"]) == ("system", "user")
@@ -143,7 +142,7 @@ def test_an_answer_is_one_message_and_one_card(make, fake_model, when):
 
     (message,) = chat(client)
     contract.check(message, contract.MESSAGE)
-    assert (message["role"], message["where"], message["model"]) == ("june", "local", "fast-model")
+    assert (message["role"], message["where"], message["model"]) == ("june", "local", "big-model")
     assert message["text"] == "leave in ten minutes for the dentist. it's at 15:00"  # no full stop at the end
 
     (card,) = cards(client)
@@ -366,7 +365,7 @@ def test_a_recent_chat_skips_the_look(make, fake_model, when):
 def test_a_check_in_is_dropped_if_quiet_hours_start_while_thinking(make, fake_model, when, monkeypatch):
     client = make()
     when(21, 59)
-    model = june(client).fast_brain
+    model = june(client).brain
     real_call = model.call
 
     async def call(*args, **kwargs):
@@ -384,7 +383,7 @@ def test_a_check_in_is_dropped_if_quiet_hours_start_while_thinking(make, fake_mo
 def test_a_chat_that_starts_while_the_model_thinks_wins(make, fake_model):
     client = make()
     state = june(client)
-    model = state.fast_brain
+    model = state.brain
     real_call = model.call
 
     async def call(*args, **kwargs):

@@ -601,7 +601,7 @@ class State:
         )
 
     def _june_says(
-        self, text: str, proposals: list[Proposal] | None = None, *, message_id: str | None = None, model: str | None = None,
+        self, text: str, proposals: list[Proposal] | None = None, *, message_id: str | None = None,
     ) -> Message:
         """A message from June in the chat, outside a reply (from a Desk task, say)."""
         message = Message(
@@ -614,7 +614,7 @@ class State:
             tools=[],
             skills=[],
             proposals=proposals or None,
-            model=model if model is not None else self.brain.model if self.brain else "",
+            model=self.brain.model if self.brain else "",
         )
         self.keep(message)
         return message
