@@ -181,8 +181,8 @@ class Checkins:
 
     @property
     def active(self) -> bool:
-        """A real server, with a model, and the setting on."""
-        return self.settings.enabled and self.state.real and self.state.light_brain is not None
+        """A real server, with a model (or Claude, whose key may be fixed after the server starts), and the setting on."""
+        return self.settings.enabled and self.state.real and (self.state.light_brain is not None or self.state.on_claude)
 
     # --- starting and stopping ---
 
@@ -386,6 +386,10 @@ class Checkins:
         log.info("Checked in (%s today)", len(self.today(posted_at)))
         return "posted"
 
+    def _said_in_the_cloud(self, entry: Checkin) -> bool:
+        message = next((m for m in self.state.messages if m.id == entry.message_id), None)
+        return message is not None and message.where == "cloud"
+
     # --- what the model is shown ---
 
     def _desk_results(self, now: dt.datetime, cloud: bool = False) -> tuple[list[str], dict[str, dt.datetime]]:
@@ -456,7 +460,8 @@ class Checkins:
             parts.append("Kept at home, so you can't see it: " + ", ".join(sorted(withheld)) + ". Don't guess at any of it.")
         wrote = self._last_wrote()
         parts.append(f"They last wrote to you {_ago(now - wrote)}." if wrote else "They haven't written to you yet.")
-        section("What you already told them in check-ins today:", [f"{c.at.astimezone(local):%H:%M} {c.text}" for c in self.today(now)])
+        told = [c for c in self.today(now) if not cloud or self._said_in_the_cloud(c)]  # a local one may hold what stays home
+        section("What you already told them in check-ins today:", [f"{c.at.astimezone(local):%H:%M} {c.text}" for c in told])
 
         def speaker(message) -> str:
             if message.role == "you":

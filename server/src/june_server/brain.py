@@ -347,19 +347,33 @@ SOURCE_CATEGORY = {
 }
 
 
-def shielded(pages: Iterable[Page], withheld: Iterable[str]) -> list[Page]:
+def shielded(
+    pages: Iterable[Page],
+    withheld: Iterable[str],
+    *,
+    visit_facts: Iterable[str] = (),
+    contact_pages: Iterable[str] = (),
+) -> list[Page]:
     """The pages a cloud model may see: with what came from a withheld category taken out.
 
-    A fact is dropped when its source is in a withheld category. A page that lost a fact also
-    loses its summary, since the summary may have been written from it, and a page with no fact
-    left is dropped whole. Pages that lost nothing come through as they are."""
-    withheld = set(withheld)
+    A fact is dropped when its source is in a withheld category. Visits are stored as notes, so
+    ``visit_facts`` names them for the location category; ``contact_pages`` names the pages whose
+    summary came from contacts. A page that lost a fact, or whose summary came from a withheld
+    category, also loses its summary (it may have been written from what was dropped), and a page
+    with no fact left is dropped whole. Pages that lost nothing come through as they are."""
+    withheld, visits, contacts = set(withheld), set(visit_facts), set(contact_pages)
     if not withheld:
         return list(pages)
     kept = []
     for page in pages:
-        facts = [f for f in page.facts if not (f.source and SOURCE_CATEGORY.get(f.source.kind) in withheld)]
-        if len(facts) == len(page.facts):
+        facts = [
+            f
+            for f in page.facts
+            if not (f.source and SOURCE_CATEGORY.get(f.source.kind) in withheld)
+            and not ("location" in withheld and f.id in visits)
+        ]
+        lost = len(facts) != len(page.facts) or ("contacts" in withheld and page.id in contacts)
+        if not lost:
             kept.append(page)
         elif facts:
             kept.append(dataclasses.replace(page, summary="", facts=facts, history=[]))

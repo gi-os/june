@@ -93,6 +93,16 @@ class Importer:
         # item key -> [[page_id, fact_id], ...]: the facts each item made
         self._made: dict[str, list[list[str]]] = self._load(self._made_path, {})
 
+    def contact_pages(self) -> frozenset[str]:
+        """The pages whose summary June wrote from your contacts (a birthday, an employer)."""
+        return frozenset(self._made.get("_contacts", []))
+
+    def visit_facts(self) -> frozenset[str]:
+        """The facts that came from your location history. They are stored as notes, so this is how they're told apart."""
+        return frozenset(
+            fact_id for key, made in self._made.items() if key.startswith("group:location@") for _, fact_id in made
+        )
+
     # --- files ---
 
     @staticmethod
@@ -268,6 +278,10 @@ class Importer:
         # June keeps the summary it wrote up to date; one you wrote stays as it is.
         if page.summary != summary and page.summary_by != "you":
             self.wiki.store.set_summary(page.id, summary)
+        if page.summary_by != "you":
+            kept = self._made.setdefault("_contacts", [])  # pages whose summary came from your contacts
+            if page.id not in kept:
+                kept.append(page.id)
 
     def _event(self, key: str, title: str, item: IngestItem) -> None:
         if not title:

@@ -101,6 +101,7 @@ _ASKS_FOR_BOOKING = re.compile(r"\b(book|reserve)\b", re.IGNORECASE)
 MOST_TASK_ROUNDS = 30  # a Desk task can take many more steps than a chat reply
 MOST_COMMAND = 2000  # longer than this can't be shown in full for approval
 BROWSER_CARD = "card_browser"
+STANDALONE = ("msg_checkin_", "msg_say_")  # ids of what June says by herself, not as an answer
 BROWSER_HELP_WAIT = 15 * 60.0  # how long a Desk task waits for you in the browser, or for a purchase card
 BROWSER_WAIT_STEP = 1.0
 BROWSER_STEP_TIMEOUT = 45.0  # a browser step that takes longer is a page that won't let go
@@ -215,7 +216,10 @@ class State:
             imported=lambda source: len(self.importer.items(source)),
             pages_made=lambda: len(self.mine.store.pages()),
         )
-        self.privacy = PrivacyStore(settings.consent_seconds, on_claude=self.on_claude)
+        # What you chose to keep home is kept across a restart (on a real server): it must not reset to the defaults.
+        self.privacy = PrivacyStore(
+            settings.consent_seconds, on_claude=self.on_claude, path=settings.server.data_dir / "privacy.json" if self.real else None
+        )
         self.meetings = Meetings(settings.sample_delay, sample=not self.real)
         # Today, the day pages and the map from your own data (real servers only).
         self.life = Life(self)
@@ -370,6 +374,12 @@ class State:
         """Who answers a chat message that names no agent: the server's brain."""
         return "claude" if self.on_claude else "local"
 
+    def shield(self, pages, withheld) -> list:
+        """The pages a model may see: all of them at home, and for a cloud model without what stays home."""
+        if not withheld:
+            return list(pages)
+        return shielded(pages, withheld, visit_facts=self.importer.visit_facts(), contact_pages=self.importer.contact_pages())
+
     def withheld_for(self, brain) -> frozenset[str]:
         """What must stay home when ``brain`` answers: nothing for a model at home; for Claude, whatever
         is in never_send, and recordings always."""
@@ -389,7 +399,8 @@ class State:
             if message.role == "you":
                 asked = message
             elif message.where == "cloud":
-                if asked is not None:
+                # A check-in or a note from a Desk task answers nothing: it never makes the message before it Claude's to read.
+                if asked is not None and not message.id.startswith(STANDALONE):
                     kept.append(asked)
                 kept.append(message)
                 asked = None
@@ -502,13 +513,16 @@ class State:
         if history and history[-1].role == "you" and history[-1].text == text:
             history = history[:-1]  # the message being answered goes last, once
         history = self.history_for(brain, history)
+        touched = [*self.privacy.touches(text)] if withheld else []
+        if images and "photos" in withheld:
+            touched.append("photos")  # a picture is a photo: it stays home, and June says she can't see it
         known = self.skills.all()
         fitting = fitting_skills(known, text)
         pages = recall(self.memory, text) if text.strip() else []
         for skill in fitting:
             # A skill's steps say what to look at ("from my reminders"): bring those pages too.
             pages += [page for page in recall(self.memory, skill.instructions, 2) if page.id not in {p.id for p in pages}]
-        pages = shielded(pages, withheld)  # nothing from a withheld category goes to a cloud model
+        pages = self.shield(pages, withheld)  # nothing from a withheld category goes to a cloud model
         memory = [MemoryRef(page_id=page.id, title=page.title, date=page.updated.date()) for page in pages]
         for ref in memory:
             yield "memory", ref
@@ -525,12 +539,12 @@ class State:
                 "role": "system",
                 "content": system_prompt(
                     soul, clock.today(), pages, self.settings.you.name, text, skills=known,
-                    withheld=withheld, touched=self.privacy.touches(text) if withheld else (),
+                    withheld=withheld, touched=touched,
                 ),
             },
             *conversation(history, text),
         ]
-        if images and brain.where == "cloud":
+        if images and brain.where == "cloud" and "photos" not in withheld:
             shown = []
             for ref in images:
                 try:
@@ -630,7 +644,7 @@ class State:
         try:
             if name == "search_memory":
                 query = str(args.get("query", ""))
-                found = shielded(recall(self.memory, query), turn.get("withheld", ()))
+                found = self.shield(recall(self.memory, query), turn.get("withheld", ()))
                 text = "\n\n".join(describe(page, meaningful_words(query)) for page in found) or "Nothing about that."
                 return text, ToolLine(summary=f"looked up {query.strip()[:60]}"), None, None
             if name == "remember":
@@ -757,7 +771,7 @@ class State:
         """A message from June in the chat, outside a reply (from a Desk task, say). ``brain`` is the model that wrote it."""
         brain = brain or self.brain
         message = Message(
-            id=message_id or self._next_message_id(),
+            id=message_id or "msg_say_" + self._next_message_id().removeprefix("msg_"),
             role="june",
             text=text,
             created_at=clock.now(),
@@ -1331,7 +1345,7 @@ class State:
         if past and past[-1].role == "you" and past[-1].text == text:
             past = past[:-1]  # this turn goes last, once, with its notes
         past = self.history_for(brain, past)
-        pages = shielded(recall(self.memory, text), withheld)
+        pages = self.shield(recall(self.memory, text), withheld)
         # The instructions stay the same from turn to turn, so the model server can reuse what it already read
         # (prompt caching); what changes each turn, the notes, goes with the question.
         system = system_prompt(self.voice.system_prompt(), clock.today(), [], self.settings.you.name, withheld=withheld)
@@ -1376,7 +1390,8 @@ class State:
             return sample.agents(self.settings)
         gpu, claude = self.settings.gpu, self.settings.claude
         local = bool(gpu.base_url) and not self.on_claude
-        cloud = self.claude_brain(claude.default_model) is not None
+        # With the cloud turned off in your privacy settings a Claude agent isn't offered. (A Claude server has no other model.)
+        cloud = self.claude_brain(claude.default_model) is not None and (self.on_claude or self.privacy.settings.cloud != "never")
         return [
             Agent(id="local", name="June", model=gpu.main_model, where="local", ready=local),
             Agent(id="local_fast", name="June (fast)", model=gpu.fast_model, where="local", ready=local and bool(gpu.fast_model)),
@@ -1405,7 +1420,7 @@ class State:
         """A Desk task: June's tool loop with room for many steps, pausing for approvals."""
         asked = f"{title}\n\n{prompt}".strip()
         withheld = self.withheld_for(brain)
-        pages = shielded(recall(self.memory, asked), withheld)
+        pages = self.shield(recall(self.memory, asked), withheld)
         known = self.skills.all()
         system = system_prompt(
             self.voice.system_prompt(), clock.today(), pages, self.settings.you.name, asked, skills=known,
