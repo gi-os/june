@@ -8,10 +8,12 @@ piece in phase 1.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import datetime as dt
 import hashlib
 import json
 import logging
+import pathlib
 import re
 import secrets
 import threading
@@ -107,6 +109,23 @@ PURCHASE = re.compile(
 MOST_SEND = 1000  # longer than this can't be shown in full on an approval card
 
 log = logging.getLogger("june.state")
+
+
+@contextlib.asynccontextmanager
+async def _waiting_on_them(limit: asyncio.Timeout):
+    """Waiting for a person isn't a page hanging: a browser step's time limit stops meanwhile, then starts over."""
+    paused = not limit.expired()
+    if paused:
+        limit.reschedule(None)
+    try:
+        yield
+    finally:
+        if paused and not limit.expired():
+            limit.reschedule(asyncio.get_running_loop().time() + BROWSER_STEP_TIMEOUT)
+
+
+def _in_a_container() -> bool:
+    return pathlib.Path("/.dockerenv").exists() or pathlib.Path("/run/.containerenv").exists()
 
 
 class State:
@@ -653,10 +672,20 @@ class State:
             return "They have the browser right now. Don't use it until they hand it back.", None, None, None
         except Exception as problem:
             log.warning("The browser didn't start: %s", problem)
+            if _in_a_container():
+                log.warning("In Docker, Chromium's sandbox needs the seccomp profile in server/docs/deploy.md")
             return "The browser couldn't start on the home server. Tell them it needs setting up.", None, None, None
         try:
-            async with asyncio.timeout(BROWSER_STEP_TIMEOUT):
-                return await self._browse(name, args, backend, approver, read_before)
+            async with asyncio.timeout(BROWSER_STEP_TIMEOUT) as limit:
+                hold = partial(_waiting_on_them, limit)
+                patient = None
+                if approver is not None:
+
+                    async def patient(*asked, **more):
+                        async with hold():
+                            return await approver(*asked, **more)
+
+                return await self._browse(name, args, backend, patient, read_before, hold)
         except TimeoutError:
             # A page that never lets go (a busy loop): start the browser fresh rather than hang.
             log.warning("A browser step took too long; restarting the browser")
@@ -669,7 +698,7 @@ class State:
         finally:
             self.browser.done()
 
-    async def _browse(self, name: str, args: dict, backend, approver, read_before: bool = False):
+    async def _browse(self, name: str, args: dict, backend, approver, read_before: bool = False, hold=None):
         async def page(line: str):
             return describe_page(await backend.read()), ToolLine(summary=line[:70]), None, None
 
@@ -718,7 +747,9 @@ class State:
             # waits for their OK, with Enter only if that's part of it.
             if len(text) > MOST_SEND:
                 return f"That's too long to ask about ({len(text)} characters). Shorten it to {MOST_SEND} or less.", None, None, None
-            return await self._ask_first(backend, ref, label, why, approver, text=text, submit=submit, goes_to=origin_of(info.get("sends_to") or "") if submit else "")
+            return await self._ask_first(
+                backend, ref, label, why, approver, text=text, submit=submit, goes_to=origin_of(info.get("sends_to") or "") if submit else "", hold=hold
+            )
         # Only somewhere-to-go links and show-or-hide toggles go at once. Any other control can change
         # something, whatever the page calls it, so it waits for their OK.
         href = web_address(info.get("href") or "") if info.get("link") else None
@@ -744,15 +775,30 @@ class State:
                         None,
                     )
                 cost = Money(amount=amount, currency=currency)
-            return await self._ask_first(backend, ref, label, why, approver, cost=cost, goes_to=info.get("href") or origin_of(info.get("sends_to") or ""))
+            return await self._ask_first(
+                backend, ref, label, why, approver, cost=cost, goes_to=info.get("href") or origin_of(info.get("sends_to") or ""), hold=hold
+            )
         await backend.click_ref(ref)
         return await page(f"clicked {label}")
 
     async def _ask_first(
-        self, backend, ref: str, label: str, why: str, approver, text: str | None = None, submit: bool = False, cost=None, goes_to: str = ""
+        self,
+        backend,
+        ref: str,
+        label: str,
+        why: str,
+        approver,
+        text: str | None = None,
+        submit: bool = False,
+        cost=None,
+        goes_to: str = "",
+        hold=None,
     ):
         """A click or a send that waits for their OK. The OK is for this very element on this very page:
         if the page changes or reloads in between, nothing happens."""
+        if len(goes_to) > MOST_SEND:
+            # Whatever the card can't show could be carrying data off the page.
+            return f"That goes to an address too long to show them ({len(goes_to)} characters), so June won't do it.", None, None, None
         url, domain = backend.url, domain_of(backend.url)
         pin = await backend.mark(ref)
         if pin is None:
@@ -772,7 +818,7 @@ class State:
             details.append(ProposalDetail(id="button", label="Button", value=label[:120], editable=False))
         if goes_to:
             # Where it really goes, which the page's own label can't change.
-            details.append(ProposalDetail(id="goes_to", label="Goes to", value=goes_to[:300], editable=False))
+            details.append(ProposalDetail(id="goes_to", label="Goes to", value=goes_to, editable=False))
 
         fingerprint = await backend.marked_print(pin)
 
@@ -797,6 +843,8 @@ class State:
         if approver is not None and cost is None:
             explain = f"In June's browser, on {url[:200]}. It only happens if you approve."
             asked = f"{title}:\n{text}" if typing else title  # what's approved is exactly what's typed
+            if goes_to:
+                asked += f"\nGoes to: {goes_to}"
             if await approver(asked, why or title, explain=explain) != "approve":
                 return "They said no. Don't do it.", ToolLine(summary=f"skipped {label[:50]}"), None, None
             ok, said = await act()
@@ -809,7 +857,8 @@ class State:
         if in_task:
             # Spending goes through the card in chat, with the spending checks; the task waits for it.
             self._june_says(f"A Desk task needs your OK to spend {cost.amount} {cost.currency}.", proposals=[proposal])
-            outcome = await self._wait_for_proposal(proposal.id, BROWSER_HELP_WAIT)
+            async with hold() if hold else contextlib.nullcontext():
+                outcome = await self._wait_for_proposal(proposal.id, BROWSER_HELP_WAIT)
             if outcome == "waiting":
                 self.proposals.expire(proposal.id)  # never runs after the task stopped waiting
                 outcome = "expired"
@@ -826,8 +875,11 @@ class State:
 
     async def _ask_to_open(self, backend, url: str, why: str, approver):
         """Opening an address after a page was read: their OK first, with the whole address on the card."""
+        if len(url) > MOST_SEND:
+            # Whatever the card can't show could be carrying data off the page.
+            return f"That address is too long to show them in full ({len(url)} characters), so June won't open it.", None, None, None
         title = f"Open a page on {domain_of(url)}"
-        details = [ProposalDetail(id="address", label="Address", value=url[:1000], editable=False)]
+        details = [ProposalDetail(id="address", label="Address", value=url, editable=False)]
 
         async def open_it() -> tuple[bool, str]:
             browser = await self.browser.approved()
