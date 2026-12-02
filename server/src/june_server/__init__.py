@@ -4,4 +4,4 @@
 __version__ = "0.6.0"
 
 # The version of docs/api.md this code implements.
-CONTRACT_VERSION = "0.5"
+CONTRACT_VERSION = "0.6"
