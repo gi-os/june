@@ -569,7 +569,7 @@ final class AppStore {
         let version = apiVersion
         checkInLoadTask = Task {
             await loadTask?.value
-            func current() -> Bool { !Task.isCancelled && version == apiVersion }
+            @MainActor func current() -> Bool { !Task.isCancelled && version == apiVersion }
             guard current() else { return }
             // The server stamps the card no later than the linked message.
             let earliest = cardDate ?? DayKey.calendar.startOfDay(for: DayKey.date(todayKey) ?? .now)
