@@ -141,7 +141,8 @@ final class AccessibilityAuditTests: XCTestCase {
         visible = scroll.isEmpty ? visible : scroll
         var bottom = visible.maxY
         let tabs = app.tabBars.firstMatch
-        if tabs.exists { bottom = min(bottom, tabs.frame.minY) }
+        // Like the ask bar below, the tab bar's glass reaches a little above its frame.
+        if tabs.exists { bottom = min(bottom, tabs.frame.minY - 12) }
         // The ask bar, composer and search field float above the list.
         let field = app.textFields.firstMatch
         if field.exists, field.frame.minY > visible.midY { bottom = min(bottom, field.frame.minY - 12) }
@@ -203,6 +204,8 @@ final class AccessibilityAuditTests: XCTestCase {
                     }
                     if self.ignored.contains(where: { $0.screen == screen && label.contains($0.label) }) { return true }
                     if partial, !onScreen.contains(label) { return true }
+                    // Two elements can share a label (two Promise cards), so the one reported is judged by where it is.
+                    if partial, let frame = issue.element?.frame, !frame.isEmpty, !area.contains(frame) { return true }
                     let key = Found(type: issue.auditType.rawValue, label: label)
                     found.insert(key)
                     guard let reports, reports.contains(key) else { return true }
