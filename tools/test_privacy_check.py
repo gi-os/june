@@ -208,6 +208,7 @@ class PrivacyCheckTest(unittest.TestCase):
         self.commit("safe\n")
         self.assertEqual(self.scan("HEAD", "--remote", "origin").returncode, 0)
         self.commit("ghp_" + "FAKECREDENTIAL\n")
+        self.git("update-ref", "refs/remotes/other/topic", "HEAD")
         result = self.scan("HEAD", "--remote", "origin")
         self.assertEqual((result.returncode, result.stdout), (1, "sample file.txt:1: token\n"))
 
@@ -216,14 +217,22 @@ class PrivacyCheckTest(unittest.TestCase):
         self.git("init", "-q", "--bare", str(remote))
         self.git("remote", "add", "origin", str(remote))
         self.commit("already published\n", author="someone@example.org")
+        published = self.git("rev-parse", "HEAD")
         self.git("push", "-q", "origin", "main")
         shutil.copytree(TOOLS, self.repo / "tools")
         subprocess.run(["tools/install-hooks"], cwd=self.repo, capture_output=True, check=True)
         self.git("switch", "-qc", "topic")
         self.commit("safe\n")
         self.git("push", "-q", "origin", "topic")
-        self.git("push", "-q", str(remote), "HEAD:direct-topic")
+        direct = subprocess.run(
+            ["git", "push", "-q", str(remote), "HEAD:direct-topic"],
+            cwd=self.repo, capture_output=True, text=True,
+        )
+        self.assertEqual((direct.returncode, direct.stdout), (
+            1, f"commit {published}:0: author-email\n",
+        ))
         self.commit("ghp_" + "FAKECREDENTIAL\n")
+        self.git("update-ref", "refs/remotes/other/topic", "HEAD")
         result = subprocess.run(
             ["git", "push", "-q", "origin", "HEAD:new-topic"],
             cwd=self.repo, capture_output=True, text=True,

@@ -5,10 +5,11 @@ you use another pre-push hook, have it run `tools/pre-push` with the same
 arguments and input. The installer leaves shared hooks directories alone
 and stores its own copy of the checker and allowlist in Git's metadata, so
 it works when you switch to an older branch. Reinstall to update the copy.
-The hook checks commits not already tracked on the
-destination remote. Fetch that remote before pushing if its tracking refs
-are stale. GitHub Actions checks the pull request's base-to-head range
-using the base branch's workflow, checker and allowlist. The pull request
+The hook excludes only tracking refs for a named destination remote.
+Fetch it before pushing if its tracking refs are stale. A new ref pushed
+directly to a URL instead checks its full history. GitHub Actions checks
+the pull request's base-to-head range using the base branch's workflow,
+checker and allowlist. The pull request
 workflow also scans that range for branches that don't trigger the trusted
 workflow, using the proposed checker only when no base copy exists yet.
 It runs the proposed checker's tests separately on GitHub's merge result,

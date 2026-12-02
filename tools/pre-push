@@ -12,17 +12,6 @@ if [ ! -x "$checker" ]; then
     checker=tools/privacy-check
 fi
 
-if [ "$remote" = "$url" ]; then
-    while IFS= read -r candidate; do
-        if git remote get-url --push --all "$candidate" | grep -Fqx -- "$url"; then
-            remote=$candidate
-            break
-        fi
-    done <<EOF
-$(git remote)
-EOF
-fi
-
 while read -r local_ref local_oid remote_ref remote_oid; do
     case "$local_oid" in
         *[!0]*) ;;
@@ -35,5 +24,9 @@ while read -r local_ref local_oid remote_ref remote_oid; do
         *[!0]*) range="$remote_oid..$tip" ;;
         *) range="$tip" ;;
     esac
-    "$checker" "$range" --remote "$remote"
+    if [ "$remote" = "$url" ]; then
+        "$checker" "$range"
+    else
+        "$checker" "$range" --remote="$remote"
+    fi
 done
