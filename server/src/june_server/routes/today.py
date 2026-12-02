@@ -28,8 +28,11 @@ def today(state: State = Depends(get_state)) -> Today:
 
 @router.get("/today/stream", response_class=StreamingResponse, responses=SSE)
 async def today_stream(state: State = Depends(get_state)) -> StreamingResponse:
+    # On a real server the first batch is Today as GET /today has it, "Waiting on you" cards and all.
+    first = state.life.today().cards if state.real else None
+
     async def stream() -> AsyncIterator[str]:
-        async for item in state.today.follow():
+        async for item in state.today.follow(first):
             yield sse.KEEP_ALIVE if item is None else sse.event(*item)
 
     return sse.response(stream())

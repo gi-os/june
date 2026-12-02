@@ -149,6 +149,19 @@ class _LookLimit(Exception):
     pass
 
 
+# The privacy category a proposal belongs to, for what a cloud model may be told about waiting approvals.
+PROPOSAL_CATEGORY = {
+    "email": "mail",
+    "message": "messages",
+    "calendar": "calendar",
+    "booking": "calendar",
+    "reminder": "reminders",
+    "purchase": "money",
+    "payment": "money",
+    "order": "money",
+}
+
+
 class Checkins:
     def __init__(self, state) -> None:
         self.state = state
@@ -168,8 +181,8 @@ class Checkins:
 
     @property
     def active(self) -> bool:
-        """A real server, with a model, and the setting on."""
-        return self.settings.enabled and self.state.real and self.state.brain is not None
+        """A real server, with a model (or Claude, whose key may be fixed after the server starts), and the setting on."""
+        return self.settings.enabled and self.state.real and (self.state.light_brain is not None or self.state.on_claude)
 
     # --- starting and stopping ---
 
@@ -310,7 +323,7 @@ class Checkins:
 
     async def _run(self) -> str:
         state = self.state
-        brain = state.brain
+        brain = state.light_brain
         if brain is None:
             return "no model"
         now = clock.now()
@@ -320,10 +333,16 @@ class Checkins:
             return reason
         if not self._reserve_look(now):
             return "look limit"
-        desk_lines, desk_shown = self._desk_results(now)
+        withheld = state.withheld_for(brain)  # what a cloud model must not be shown
+        desk_lines, desk_shown = self._desk_results(now, bool(withheld))
         prompt = [
-            {"role": "system", "content": system_prompt(state.voice.system_prompt(), clock.today(), [], state.settings.you.name) + "\n\n" + GUIDE},
-            {"role": "user", "content": self._context(now, desk_lines)},
+            {
+                "role": "system",
+                "content": system_prompt(state.voice.system_prompt(), clock.today(), [], state.settings.you.name, withheld=withheld)
+                + "\n\n"
+                + GUIDE,
+            },
+            {"role": "user", "content": self._context(now, desk_lines, withheld)},
         ]
 
         async def rewrite(words: str, hits) -> str:
@@ -359,7 +378,7 @@ class Checkins:
         if _same(said) in {_same(c.text) for c in self.today(posted_at)}:
             return "repeat"
         self._number += 1
-        message = state._june_says(said, message_id=f"{MESSAGE_PREFIX}{uuid4().hex}")
+        message = state._june_says(said, message_id=f"{MESSAGE_PREFIX}{uuid4().hex}", brain=brain)
         entry = Checkin(posted_at, said, f"{CARD_PREFIX}{self._number}", message.id)
         self.entries.append(entry)
         state.today.put(self._card(entry))
@@ -367,14 +386,20 @@ class Checkins:
         log.info("Checked in (%s today)", len(self.today(posted_at)))
         return "posted"
 
+    def _said_in_the_cloud(self, entry: Checkin) -> bool:
+        message = next((m for m in self.state.messages if m.id == entry.message_id), None)
+        return message is not None and message.where == "cloud"
+
     # --- what the model is shown ---
 
-    def _desk_results(self, now: dt.datetime) -> tuple[list[str], dict[str, dt.datetime]]:
+    def _desk_results(self, now: dt.datetime, cloud: bool = False) -> tuple[list[str], dict[str, dt.datetime]]:
         since = max(self._desk_start or now - LOOKBACK, now - MOST_LOOKBACK)
         tasks = self.state.tasks
         finished = sorted(
             (task for task in tasks.all() if task.status in TERMINAL and task.updated_at > since
-             and self._desk_seen.get(task.id) != task.updated_at),
+             and self._desk_seen.get(task.id) != task.updated_at
+             # a task the model at home did may hold anything: only what Claude already saw goes to a cloud model
+             and not (cloud and not task.agent_id.startswith("claude"))),
             key=lambda task: task.updated_at,
         )
         lines, shown = [], {}
@@ -385,10 +410,13 @@ class Checkins:
             shown[task.id] = task.updated_at
         return lines, shown
 
-    def _context(self, now: dt.datetime, desk_lines: list[str]) -> str:
+    def _context(self, now: dt.datetime, desk_lines: list[str], withheld: frozenset[str] = frozenset()) -> str:
+        """What the model is shown. For a cloud model, whatever is in a withheld category is left out
+        altogether: not "nothing", which would read as "you have nothing on", but absent."""
         state = self.state
         life = state.life
         local = now.tzinfo
+        cloud = bool(withheld)
         today, tomorrow = now.date(), now.date() + dt.timedelta(days=1)
         parts = [f"Now: {clock.weekday(today)}, {now:%B} {now.day}, {_hhmm(now)}."]
 
@@ -399,35 +427,43 @@ class Checkins:
             all_day = bool((item.get("data") or {}).get("all_day"))
             return _event_line(item, moment) + (f" ({_in(moment - now)})" if soon and not all_day else "")
 
-        section(
-            "Rest of today on their calendar:",
-            [event(m, item, True) for m, item in life._events_on(today) if m >= now or (item.get("data") or {}).get("all_day")][:6],
-        )
-        section(
-            "Early tomorrow on their calendar:",
-            [event(m, item, False) for m, item in life._events_on(tomorrow) if m.hour < 12 or (item.get("data") or {}).get("all_day")][:4],
-        )
+        if "calendar" not in withheld:
+            section(
+                "Rest of today on their calendar:",
+                [event(m, item, True) for m, item in life._events_on(today) if m >= now or (item.get("data") or {}).get("all_day")][:6],
+            )
+            section(
+                "Early tomorrow on their calendar:",
+                [event(m, item, False) for m, item in life._events_on(tomorrow) if m.hour < 12 or (item.get("data") or {}).get("all_day")][:4],
+            )
 
         def due(moment: dt.datetime, item: dict) -> str:
             late = (today - moment.date()).days
             when = f"at {_hhmm(moment)}" if late == 0 else "yesterday" if late == 1 else f"{late} days ago"
             return f"{(item.get('title') or 'Reminder').strip()} (due {'today ' if late == 0 else ''}{when})"
 
-        section("Reminders due or overdue:", [due(m, item) for m, item in life._due_reminders(now)][:6])
-        section("Birthdays soon:", [card.title for card in life._birthday_cards(now)][:4])
+        if "reminders" not in withheld:
+            section("Reminders due or overdue:", [due(m, item) for m, item in life._due_reminders(now)][:6])
+        if "contacts" not in withheld:
+            section("Birthdays soon:", [card.title for card in life._birthday_cards(now)][:4])
         section(
             "Waiting for their OK:",
-            [f"{p.title}: {p.summary}"[:160] for p in state.proposals.all("waiting")][:5],
+            [f"{p.title}: {p.summary}"[:160] for p in state.proposals.all("waiting") if PROPOSAL_CATEGORY.get(p.kind) not in withheld][:5],
         )
         section("Desk tasks done since you last looked:", desk_lines)
+        if notes := state.worker.ahead_notes(now):
+            section("Things you worked out ahead of time, in the background:", notes)
         browser = state.browser.status()
         said = {"idle": "not in use", "working": "June is using it", "needs_you": "June needs them in it", "yours": "they have it"}
         parts.append(f"Your browser on the home server: {said.get(browser['state'], browser['state'])}.")
         if browser.get("note"):
             parts.append("Browser note:\n" + _fence(browser["note"]))
+        if cloud:
+            parts.append("Kept at home, so you can't see it: " + ", ".join(sorted(withheld)) + ". Don't guess at any of it.")
         wrote = self._last_wrote()
         parts.append(f"They last wrote to you {_ago(now - wrote)}." if wrote else "They haven't written to you yet.")
-        section("What you already told them in check-ins today:", [f"{c.at.astimezone(local):%H:%M} {c.text}" for c in self.today(now)])
+        told = [c for c in self.today(now) if not cloud or self._said_in_the_cloud(c)]  # a local one may hold what stays home
+        section("What you already told them in check-ins today:", [f"{c.at.astimezone(local):%H:%M} {c.text}" for c in told])
 
         def speaker(message) -> str:
             if message.role == "you":
@@ -436,7 +472,7 @@ class Checkins:
 
         recent = [
             f"{speaker(m)} ({_hhmm(m.created_at.astimezone(local))}): {m.text.strip()[:300]}"
-            for m in state.messages[-CHAT_SHOWN:]
+            for m in state.history_for(state.light_brain, state.messages)[-CHAT_SHOWN:]
             if m.text.strip()
         ]
         section("The last of your chat, newest last:", recent)

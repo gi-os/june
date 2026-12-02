@@ -110,6 +110,10 @@ final class AppStore {
     var failedMessageIDs: Set<String> = []
     var isSending = false
     var agent: SendMessageRequest.Agent = .auto
+    /// Where June's default model runs, from `/status`. Nil until known, and on servers older than 0.7 (at home).
+    var brain: ServerStatus.Brain?
+    /// True when the server runs on Claude: everything June does goes through the cloud.
+    var runsInTheCloud: Bool { brain?.where == .cloud }
     /// From `GET /agents`. The Chat chip and the Call screen take their labels from the one in use.
     var agents: [Agent] = []
     /// The board the Map draws in full. Nil means the first board.
@@ -374,7 +378,7 @@ final class AppStore {
     private func loadAll() async {
         let version = apiVersion
         // Clear first, so data from the previous source (sample data or another server) never lingers.
-        today = nil; setup = nil; setupDismissed = false; pendingConsent = nil; messages = []; boards = []; nights = []; dayPages = [:]; agents = []; openBoardID = nil
+        today = nil; setup = nil; brain = nil; setupDismissed = false; pendingConsent = nil; messages = []; boards = []; nights = []; dayPages = [:]; agents = []; openBoardID = nil
         failedMessageIDs = []
         unsentPhotos = [:]
         guard let api else {
@@ -385,6 +389,9 @@ final class AppStore {
         // After each await, stop if a newer connection replaced this one.
         func current() -> Bool { !Task.isCancelled && version == apiVersion }
         do { let v = try await api.today(); guard current() else { return }; today = v } catch { if current() { fail(error) } }
+        let loadedStatus = try? await api.status()   // where June runs; without it, assume at home
+        guard current() else { return }
+        brain = loadedStatus?.brain
         let loadedSetup = try? await api.setup()   // older servers have no /setup; that is fine
         guard current() else { return }
         setup = loadedSetup
@@ -568,6 +575,16 @@ final class AppStore {
 
     private func chatHistory(from api: any JuneAPI, before: String? = nil) async throws -> [Message] {
         try await api.chatMessages(before: before, limit: 50)
+    }
+
+    /// Learned again, each time it opens: Claude (through its connection) or June's own work can teach her while
+    /// the app is open. A failure keeps what's shown.
+    func refreshNights() async {
+        guard let api else { return }
+        let version = apiVersion
+        await loadTask?.value
+        guard version == apiVersion, let loaded = try? await api.nights(limit: 7), version == apiVersion else { return }
+        nights = loaded
     }
 
     func refreshChatCheckIns() async {
