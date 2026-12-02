@@ -51,6 +51,11 @@ final class AppStore {
     /// Start tab. `-JuneTab chat` as a launch argument opens another tab (for screenshots and UI tests).
     var tab: JuneTab = JuneTab(rawValue: UserDefaults.standard.string(forKey: "JuneTab") ?? "") ?? .today
     var showSettings = false
+    /// The first-run welcome, over the sample data a fresh install starts with. Closing it any way marks it seen.
+    /// `-JuneWelcomed YES` skips it (tests, screenshots) and `-JuneWelcomed NO` shows it again.
+    var showWelcome: Bool {
+        didSet { if !showWelcome { defaults.set(true, forKey: Keys.welcomed) } }
+    }
     /// The wiki page showing in a sheet. `-JuneWiki pg_mac_mini` opens one on launch.
     var wikiRoute: WikiRoute?
     /// Page to open shortly after launch (RootView opens it once the window is up).
@@ -72,7 +77,11 @@ final class AppStore {
 
     // Settings (persisted)
     var useSampleData: Bool {
-        didSet { defaults.set(useSampleData, forKey: Keys.sample); rebuildAPI(); reload() }
+        didSet {
+            defaults.set(useSampleData, forKey: Keys.sample)
+            if !useSampleData { showWelcome = false }
+            rebuildAPI(); reload()
+        }
     }
     /// Saved as you type; takes effect through `applyServerAddress()`. Pairing status follows the
     /// address in the field, so Pair and Forget always act on the server you see.
@@ -153,6 +162,7 @@ final class AppStore {
     private let defaults = UserDefaults.standard
     private enum Keys {
         static let sample = "useSampleData"
+        static let welcomed = "JuneWelcomed"
         static let server = "serverURL"
         static let legacyToken = "deviceToken"
         /// Tokens are stored per server, so a token is only ever sent to the server that issued it.
@@ -164,8 +174,10 @@ final class AppStore {
     init(sampleAPI: MockJuneAPI = MockJuneAPI()) {
         self.sampleAPI = sampleAPI
         let d = UserDefaults.standard
-        useSampleData = d.object(forKey: Keys.sample) as? Bool ?? true
+        let sample = d.object(forKey: Keys.sample) as? Bool ?? true
+        useSampleData = sample
         serverURL = d.string(forKey: Keys.server) ?? ""
+        showWelcome = sample && !d.bool(forKey: Keys.welcomed)
         if launchSearch != nil { tab = .map }
         Keychain.remove(Keys.legacyToken)   // single-slot token from the first builds
         refreshPairing()
@@ -291,6 +303,7 @@ final class AppStore {
     func open(_ url: URL) {
         guard url.scheme?.lowercased() == "june" else { return }
         pairingNote = nil
+        showWelcome = false
         if let link = PairingLink(url: url) {
             pairingLink = link
             pairingLinkMessage = nil

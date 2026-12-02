@@ -42,6 +42,8 @@ struct SettingsView: View {
                     }
                 }
 
+                ConnectSection()
+
                 Section {
                     NavigationLink("Sources") { SourcesScreen() }
                         .frame(minHeight: 44)
@@ -139,6 +141,8 @@ struct SettingsView: View {
                         Text(store.isPaired ? "This phone is paired." : "Enter the code your server shows.")
                     }
                 }
+
+                AboutSection()
             }
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
