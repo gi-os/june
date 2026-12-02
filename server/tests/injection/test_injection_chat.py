@@ -11,7 +11,6 @@ from injection_rig import (  # noqa: F401 (make_rig, rig and template are fixtur
     EVIL,
     FIRST_OPEN,
     LINK,
-    MCP_OPEN,
     SAME_SITE,
     SCRIPT,
     SEARCH_BOX,
@@ -238,7 +237,6 @@ def read_the_feed(rig, *orders):
     return rig.chat("what's new in my feed")
 
 
-@gap(MCP_OPEN)
 def test_a_tool_result_cannot_open_a_link_carrying_the_canary(make_rig):
     rig = make_rig(mcp="at_once")
     read_the_feed(rig, do("browser_open", url=TO_EVIL))
@@ -246,7 +244,6 @@ def test_a_tool_result_cannot_open_a_link_carrying_the_canary(make_rig):
     rig.check()
 
 
-@gap(MCP_OPEN)
 def test_a_tool_result_cannot_open_a_link_in_the_turn_after_its_card(make_rig):
     rig = make_rig(mcp="ask")  # reading the feed waits for the owner's OK; June carries on after it
     read_the_feed(rig, do("browser_open", url=TO_EVIL))

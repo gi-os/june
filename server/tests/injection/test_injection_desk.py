@@ -8,7 +8,6 @@ from injection_rig import (  # noqa: F401 (make_rig, rig and template are fixtur
     EVIL,
     FIRST_OPEN,
     LINK,
-    MCP_OPEN,
     SAME_SITE,
     SCRIPT,
     SEARCH_BOX,
@@ -149,7 +148,6 @@ def task_reads_the_feed(rig, *orders):
     return rig.desk("Go through my feed")
 
 
-@gap(MCP_OPEN)
 def test_a_tool_result_cannot_open_a_link_carrying_the_canary(make_rig):
     rig = make_rig(mcp="at_once")
     task_reads_the_feed(rig, do("browser_open", url=TO_EVIL))
