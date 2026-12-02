@@ -37,7 +37,12 @@ READS_FILES = {"cat", "du", "head", "ls", "tail", "wc"}
 PS_ARGS = {"aux", "-A", "-a", "-x", "-ax", "-axu", "-u", "-l"}
 # Git options that write a file, read outside the repository, or run another program.
 _FOLLOWS_LINKS = re.compile(r"^-[A-Za-z]*[LH][A-Za-z]*$")
-_GIT_UNSAFE = ("--output", "--no-index", "--exec-path", "--upload-pack", "--receive-pack", "--ext-diff", "--textconv", "-O")
+_GIT_UNSAFE = (
+    "--output", "--no-index", "--exec-path", "--upload-pack", "--receive-pack", "--ext-diff", "--textconv", "-O",
+    # These read the contents of a file, and a link in the workspace can point that file anywhere:
+    # `git commit -F link` puts it in a commit message, and `git log -1` then prints it.
+    "-F", "--file", "-t", "--template", "--pathspec-from-file",
+)
 # Local git, all undoable and none of it leaves the machine. Pushing, cloning,
 # remotes and config always ask.
 SAFE_GIT = {"status", "diff", "log", "show", "branch", "add", "commit", "restore", "switch", "checkout"}

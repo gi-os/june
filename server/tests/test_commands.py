@@ -149,6 +149,10 @@ def test_a_safe_command_does_not_read_through_a_link_that_leaves(linked):
         "git diff --no-index file-a file-b",  # reads any two files
         "git log -Oorder.txt",
         "git diff --ext-diff",
+        "git commit --allow-empty -F file-link",  # a link can make that file any file at all
+        "git commit --allow-empty --file=file-link",
+        "git commit -t file-link -m x",
+        "git add --pathspec-from-file=file-link",
         "ps eww -p 1",  # prints every process's environment
         "ps -e",
         "ps -eww",
@@ -193,3 +197,13 @@ def test_dash_names_after_double_dash_are_checked_and_following_options_ask(link
         assert commands.is_safe(command), command
     listing = commands.run("ls -R", shell=False)[1]
     assert "folder-link" in listing and "secret.txt" not in listing  # a link to a folder is listed, not walked into
+
+
+def test_commit_with_a_message_file_does_not_read_through_a_link(linked):
+    import subprocess
+
+    workspace, outside = linked
+    subprocess.run(["git", "init", "-q", str(workspace)], check=True)
+    commands = Commands(workspace)
+    assert not commands.is_safe("git commit --allow-empty -F file-link")
+    assert commands.is_safe('git commit --allow-empty -m "plain message"')  # an ordinary commit stays fine
