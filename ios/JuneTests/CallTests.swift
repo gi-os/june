@@ -293,3 +293,34 @@ struct TurnTimingTests {
         #expect(noSend.lines == ["Text 0.50 s"])
     }
 }
+
+/// June speaks with the best voice installed.
+struct VoicePickTests {
+    private let compact = VoicePick.Voice(id: "compact.samantha", name: "Samantha", language: "en-US", quality: 1)
+    private let enhanced = VoicePick.Voice(id: "enhanced.samantha", name: "Samantha", language: "en-US", quality: 2)
+    private let premium = VoicePick.Voice(id: "premium.ava", name: "Ava", language: "en-US", quality: 3)
+    private let british = VoicePick.Voice(id: "premium.serena", name: "Serena", language: "en-GB", quality: 3)
+
+    @Test func premiumThenEnhancedThenCompact() {
+        #expect(VoicePick.best(of: [compact, enhanced, premium], language: "en-US", defaultName: "Samantha") == premium)
+        #expect(VoicePick.best(of: [compact, enhanced], language: "en-US", defaultName: "Samantha") == enhanced)
+        #expect(VoicePick.best(of: [compact], language: "en-US", defaultName: "Samantha") == compact)
+    }
+
+    @Test func theLanguageComesFirst() {
+        #expect(VoicePick.best(of: [compact, british], language: "en-US", defaultName: "Samantha") == compact)
+        #expect(VoicePick.best(of: [british], language: "en-IE", defaultName: nil) == british)
+        #expect(VoicePick.best(of: [british], language: "fr-FR", defaultName: nil) == nil)
+    }
+
+    @Test func theDefaultVoiceWinsATie() {
+        let zoe = VoicePick.Voice(id: "enhanced.zoe", name: "Zoe", language: "en-US", quality: 2)
+        #expect(VoicePick.best(of: [zoe, enhanced], language: "en-US", defaultName: "Samantha") == enhanced)
+        #expect(VoicePick.best(of: [zoe, enhanced], language: "en-US", defaultName: "Zoe") == zoe)
+    }
+
+    @Test func noveltyVoicesAreNeverPicked() {
+        let bells = VoicePick.Voice(id: "novelty.bells", name: "Bells", language: "en-US", quality: 3, novelty: true)
+        #expect(VoicePick.best(of: [bells, compact], language: "en-US", defaultName: nil) == compact)
+    }
+}

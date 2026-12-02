@@ -37,8 +37,19 @@ final class CallAudio: @unchecked Sendable {
     private var synthesizing = 0     // sentences handed to the synthesizer and not finished
     private var scheduled = 0        // buffers on the player that haven't played yet
     private let synthesizer = AVSpeechSynthesizer()
-    private let voice = AVSpeechSynthesisVoice(language: Locale.current.identifier.replacingOccurrences(of: "_", with: "-"))
-        ?? AVSpeechSynthesisVoice(language: "en-US")
+    private let voice = CallAudio.bestVoice()
+
+    /// The best voice installed for this phone's language: premium or enhanced when there is one (Settings >
+    /// Accessibility > Read & Speak > Voices downloads them), else the system default.
+    static func bestVoice() -> AVSpeechSynthesisVoice? {
+        let fallback = AVSpeechSynthesisVoice(language: Locale.current.identifier.replacingOccurrences(of: "_", with: "-"))
+            ?? AVSpeechSynthesisVoice(language: "en-US")
+        let voices = AVSpeechSynthesisVoice.speechVoices().map {
+            VoicePick.Voice(id: $0.identifier, name: $0.name, language: $0.language, quality: $0.quality.rawValue, novelty: !$0.voiceTraits.isEmpty)
+        }
+        guard let pick = VoicePick.best(of: voices, language: fallback?.language ?? "en-US", defaultName: fallback?.name) else { return fallback }
+        return AVSpeechSynthesisVoice(identifier: pick.id) ?? fallback
+    }
 
     private var engine = AVAudioEngine()
     private let player = AVAudioPlayerNode()
@@ -72,6 +83,14 @@ final class CallAudio: @unchecked Sendable {
             lock.withLock { running = true; paused = false }
             observe()
         }
+        warmVoice()
+    }
+
+    /// Has the synthesizer load the voice now, while you talk, so June's first sentence doesn't wait for it.
+    private func warmVoice() {
+        let utterance = AVSpeechUtterance(string: "Hi.")
+        utterance.voice = voice
+        synthesizer.write(utterance) { _ in }   // rendered and dropped: nothing is played
     }
 
     func stop() {

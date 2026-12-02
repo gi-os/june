@@ -235,3 +235,33 @@ struct TurnTiming: Equatable, Sendable {
         String(format: "%.2f s", max(0, value))
     }
 }
+
+/// Picks June's voice from the ones on this phone: the best quality there is for the language (premium, then
+/// enhanced, then the compact default), and among those the system's default voice when it comes in that quality.
+/// Novelty voices and Personal Voice are never picked. Pure, so it can be tested without the voices installed.
+enum VoicePick {
+    struct Voice: Equatable {
+        let id: String
+        let name: String
+        /// "en-US"
+        let language: String
+        /// 1 default (compact), 2 enhanced, 3 premium, as `AVSpeechSynthesisVoiceQuality` numbers them.
+        let quality: Int
+        var novelty = false
+    }
+
+    /// The voice to use for `language`, or nil when none fits. `defaultName` is the system's own pick.
+    static func best(of voices: [Voice], language: String, defaultName: String?) -> Voice? {
+        let usable = voices.filter { !$0.novelty }
+        var pool = usable.filter { $0.language == language }
+        if pool.isEmpty {
+            let base = language.split(separator: "-").first.map(String.init) ?? language
+            pool = usable.filter { $0.language == base || $0.language.hasPrefix(base + "-") }
+        }
+        return pool.min { a, b in
+            if a.quality != b.quality { return a.quality > b.quality }
+            if (a.name == defaultName) != (b.name == defaultName) { return a.name == defaultName }
+            return a.id < b.id
+        }
+    }
+}
