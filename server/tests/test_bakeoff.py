@@ -1,0 +1,185 @@
+"""The model bake-off (server/evals/bakeoff.py), against a fake model server."""
+
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+SERVER = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(SERVER / "evals"))
+
+import bakeoff  # noqa: E402
+from fake_model_server import model_server, tool_call  # noqa: E402
+from june_server import brain  # noqa: E402
+
+TASKS = [
+    {
+        "id": "birthday",
+        "prompt": "When is Maya's birthday?",
+        "expect_tools": {"search_memory": ["maya"]},
+        "results": {"search_memory": "Maya: birthday is 14 March."},
+        "answer_contains": ["14 March"],
+    },
+    {
+        "id": "save",
+        "prompt": "Maya moved to Lisbon.",
+        "expect_tools": {"remember": ["lisbon"]},
+        "forbid_tools": ["run_command"],
+    },
+]
+
+
+@pytest.fixture
+def tasks_file(tmp_path):
+    path = tmp_path / "tasks.json"
+    path.write_text(json.dumps(TASKS))
+    return path
+
+
+# --- the default tasks ---
+
+
+def test_the_shipped_tasks_load_and_use_real_tools():
+    tasks = bakeoff.load_tasks(bakeoff.DEFAULT_TASKS)
+    assert len(tasks) >= 10
+    known = {tool["function"]["name"] for tool in brain.TOOLS}
+    for task in tasks:
+        assert {*task.expect_tools, *task.results, *task.forbid_tools} <= known
+
+
+@pytest.mark.parametrize(
+    "row, complaint",
+    [
+        ({"id": "a"}, "needs id and prompt"),
+        ({"id": "a", "prompt": "x", "expect_tools": {"fly_to_moon": []}}, "no tool called"),
+        ({"id": "a", "prompt": "x", "results": {"read_file": 3}}, "results maps"),
+        ({"id": "a", "prompt": "x", "expect_tools": {"read_file": "readme"}}, "list of words"),
+    ],
+)
+def test_a_bad_task_is_named(tmp_path, row, complaint):
+    path = tmp_path / "t.json"
+    path.write_text(json.dumps([row]))
+    with pytest.raises(bakeoff.TaskFileError, match=complaint):
+        bakeoff.load_tasks(path)
+
+
+# --- checking a call ---
+
+
+def call(name, arguments):
+    return tool_call(name, arguments)
+
+
+def test_a_call_that_fits_the_schema():
+    assert bakeoff.check_call(call("search_memory", {"query": "maya"}))[:3] == (True, True, [])
+    assert bakeoff.check_call(call("list_files", {}))[:2] == (True, True)  # nothing required
+    assert bakeoff.check_call(call("remember", {"about": "Maya", "kind": "person", "fact": "Lives in Lisbon."}))[1]
+
+
+@pytest.mark.parametrize(
+    "name, arguments, valid, fits, problem",
+    [
+        ("search_memory", {}, True, False, "query is missing"),
+        ("search_memory", {"query": 5}, True, False, "should be string"),
+        ("search_memory", {"query": "x", "limit": 3}, True, False, "not a field"),
+        ("remember", {"about": "Maya", "fact": "x", "kind": "animal"}, True, False, "should be one of"),
+        ("browser_type", {"ref": "e1", "text": "hi", "submit": "yes"}, True, False, "should be boolean"),
+        ("search_memory", "[1, 2]", False, False, "not a JSON object"),
+        ("search_memory", "{broken", False, False, "not JSON"),
+        ("fly_to_moon", {}, False, False, "no tool called"),
+    ],
+)
+def test_a_call_that_does_not_fit(name, arguments, valid, fits, problem):
+    got_valid, got_fits, problems, _ = bakeoff.check_call(call(name, arguments))
+    assert (got_valid, got_fits) == (valid, fits)
+    assert any(problem in p for p in problems)
+
+
+# --- a whole run ---
+
+
+def respond_by_model(body):
+    """``good`` does each task right; ``bad`` calls tools wrongly, then guesses."""
+    model, messages = body["model"], body["messages"]
+    after_tool = messages[-1]["role"] == "tool"
+    prompt = next(m["content"] for m in messages if m["role"] == "user")
+    if model == "good":
+        if after_tool:
+            return {"content": "Her birthday is 14 March." if "birthday" in prompt else "Noted, she is in Lisbon.", "slow": 0.01}
+        if "birthday" in prompt:
+            return {"tool_calls": [tool_call("search_memory", {"query": "Maya birthday"})]}
+        return {"tool_calls": [tool_call("remember", {"about": "Maya Lindqvist", "kind": "person", "fact": "Maya moved to Lisbon."})]}
+    if after_tool:
+        return "I think it is in May."
+    return {"tool_calls": [tool_call("search_memory", {"q": "maya"}), tool_call("fly_to_moon", {})]}
+
+
+def args_for(url, tasks_file, out, models="good,bad"):
+    return bakeoff.parse_args(["--base-url", url, "--models", models, "--tasks", str(tasks_file), "--out", str(out), "--today", "2026-12-02", "--quiet"])
+
+
+def test_it_runs_scripted_tasks_against_each_model(tasks_file, tmp_path, capsys):
+    out = tmp_path / "bakeoff.json"
+    with model_server(respond_by_model) as server:
+        code = bakeoff.main(["--base-url", server.url, "--models", "good,bad", "--tasks", str(tasks_file), "--out", str(out), "--quiet"])
+        requests = server.requests
+    assert code == 0
+    report = json.loads(out.read_text())
+    good, bad = (m["summary"] for m in report["models"])
+    assert (good["tasks"], good["finished"], good["calls"], good["valid_calls"], good["fitting_calls"]) == (2, 2, 2, 2, 2)
+    assert good["seconds_to_first_word"] > 0 and good["words_per_second"] > 0
+    # bad: two calls a task; one names no tool at all, the other has the wrong field
+    assert (bad["finished"], bad["calls"], bad["valid_calls"], bad["fitting_calls"]) == (0, 4, 2, 0)
+    reasons = " ".join(w for o in report["models"][1]["tasks"] for w in o["why"])
+    assert "no tool called 'fly_to_moon'" in reasons and "query is missing" in reasons and "never called remember" in reasons
+    table = capsys.readouterr().out
+    assert "good" in table and "2/2" in table and "0/2" in table
+    # it used June's real tool definitions and June's own prompt, and the fake tool's answer went back to the model
+    first = requests[0]
+    assert [t["function"]["name"] for t in first["tools"]] == [t["function"]["name"] for t in brain.TOOLS]
+    assert "Your skills" in first["messages"][0]["content"]
+    tool_message = next(m for r in requests for m in r["messages"] if m["role"] == "tool")
+    assert tool_message["content"] == "Maya: birthday is 14 March."
+
+
+def test_a_task_can_offer_fewer_tools_and_forbid_one(tasks_file, tmp_path):
+    rows = [{"id": "only", "prompt": "hi", "tools": ["read_file"], "forbid_tools": ["read_file"]}]
+    path = tmp_path / "t.json"
+    path.write_text(json.dumps(rows))
+
+    def respond(body):
+        if body["messages"][-1]["role"] == "tool":
+            return "done"
+        return {"tool_calls": [tool_call("read_file", {"path": "a.md"})]}
+
+    with model_server(respond) as server:
+        report = bakeoff.asyncio.run(bakeoff.run(args_for(server.url, path, tmp_path / "o.json", "m")))
+        offered = [t["function"]["name"] for t in server.requests[0]["tools"]]
+    assert offered == ["read_file"]
+    assert report["models"][0]["summary"]["finished"] == 0
+    assert "forbids" in report["models"][0]["tasks"][0]["why"][0]
+
+
+def test_a_model_that_never_stops_calling_tools_fails_the_task(tmp_path):
+    path = tmp_path / "t.json"
+    path.write_text(json.dumps([{"id": "loop", "prompt": "hi", "max_rounds": 3}]))
+    with model_server(lambda body: {"tool_calls": [tool_call("list_files", {})]}) as server:
+        report = bakeoff.asyncio.run(bakeoff.run(args_for(server.url, path, tmp_path / "o.json", "m")))
+        assert len(server.requests) == 3
+    task = report["models"][0]["tasks"][0]
+    assert not task["finished"] and "no final reply after 3 rounds" in task["why"]
+
+
+def test_a_model_server_that_is_down_is_reported_not_a_crash(tasks_file, tmp_path):
+    report = bakeoff.asyncio.run(bakeoff.run(args_for("http://127.0.0.1:9/v1", tasks_file, tmp_path / "o.json", "m")))
+    summary = report["models"][0]["summary"]
+    assert summary["errors"] == 2 and summary["finished"] == 0
+    assert "could not reach" in report["models"][0]["tasks"][0]["error"]
+
+
+def test_only_runs_the_tasks_it_names(tasks_file, tmp_path):
+    args = args_for("http://127.0.0.1:9/v1", tasks_file, tmp_path / "o.json", "m")
+    args.only = "birth"
+    report = bakeoff.asyncio.run(bakeoff.run(args))
+    assert [t["task"] for t in report["models"][0]["tasks"]] == ["birthday"]

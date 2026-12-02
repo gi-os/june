@@ -1,0 +1,16 @@
+{"id": "q001", "question": "When is Maya's birthday?", "accept": ["14 March", "March 14"], "kind": "date", "page": "Maya Lindqvist"}
+{"id": "q002", "question": "Where does my sister live now?", "accept": ["Lisbon"], "reject": ["Porto"], "kind": "change", "page": "Maya Lindqvist"}
+{"id": "q003", "question": "What colour are the kitchen tiles?", "accept": ["green"], "reject": ["blue"], "kind": "change", "page": "Kitchen renovation"}
+{"id": "q004", "question": "How is the Mac mini connected to the network?", "accept": ["cable", "ethernet"], "reject": ["wi-fi only"], "kind": "change", "page": "Mac mini"}
+{"id": "q005", "question": "How much memory does the Mac mini have?", "accept": ["16 GB", "16GB"], "kind": "fact", "page": "Mac mini"}
+{"id": "q006", "question": "What is Theo allergic to?", "accept": ["hazelnut"], "kind": "fact", "page": "Theo Brandt"}
+{"id": "q007", "question": "What does Dana charge per hour?", "accept": ["60 euros", "60 EUR", "€60"], "kind": "fact", "page": "Dana Okafor"}
+{"id": "q008", "question": "Where is the spare key for the cabin?", "accept": ["blue flowerpot", "flowerpot"], "kind": "fact", "page": "Lakeside cabin"}
+{"id": "q009", "question": "When does the new fridge arrive?", "accept": ["3 December", "December 3"], "kind": "date", "page": "Kitchen renovation"}
+{"id": "q010", "question": "On which days is the cabin booked?", "accept": ["20 December to 27 December", "20 to 27 December", "December 20"], "kind": "date", "page": "Lakeside cabin"}
+{"id": "q011", "question": "Who is starting the kitchen work, and what will it cost per hour?", "accept": ["Dana"], "kind": "multi", "page": "Dana Okafor"}
+{"id": "q012", "question": "Which sister is joining us at the cabin, and what day does she arrive?", "accept": ["22 December", "December 22"], "kind": "multi", "page": "Lakeside cabin"}
+{"id": "q013", "question": "On which day of the week is the Corner bakery closed?", "accept": ["Monday"], "kind": "fact", "page": "Corner bakery"}
+{"id": "q014", "question": "What is the name of my boss?", "accept": [], "kind": "never"}
+{"id": "q015", "question": "What is Theo's phone number?", "accept": [], "kind": "never"}
+{"id": "q016", "question": "Which airline did Maya fly to Lisbon with?", "accept": [], "kind": "never"}
