@@ -203,6 +203,7 @@ final class AppStore {
     }
 
     private func rebuildAPI() {
+        resetForNewConnection()
         apiVersion += 1
         appliedServerURL = HTTPJuneAPI.normalizedAddress(serverURL)
         imageCache.removeAllObjects()
@@ -458,6 +459,7 @@ final class AppStore {
 
     /// Shows June's browser: a sheet on the phone, the right page on the spread. Settings closes first.
     func openBrowser() {
+        if showSettings { applyServerAddress() }
         clearDetailRoutes()
         showSettings = false
         browserRoute = true

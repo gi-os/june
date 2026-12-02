@@ -423,8 +423,23 @@ struct BrowserRoutingTests {
 
     @Test func aNewConnectionClosesIt() {
         let app = store()
+        let originalAddress = app.serverURL
+        defer { app.serverURL = originalAddress }
         app.openBrowser()
-        app.resetForNewConnection()
+        app.serverURL = "https://browser-reset.example"
+        app.applyServerAddress()
         #expect(!app.browserRoute)
+    }
+
+    @Test func openingFromSettingsAppliesTheEditedServerBeforeRouting() {
+        let app = store()
+        let originalAddress = app.serverURL
+        defer { app.serverURL = originalAddress }
+        app.showSettings = true
+        app.serverURL = "https://browser-settings.example"
+        app.openBrowser()
+        #expect(app.activeServer == "https://browser-settings.example")
+        #expect(!app.showSettings)
+        #expect(app.browserRoute)
     }
 }
