@@ -107,6 +107,20 @@ min_gap_minutes = 120      # at least this long between two check-ins
 # url = "https://tools.example.com/mcp"
 # headers_file = "calendar.headers"
 
+# Apps and services June can sign in to as you (Notion, Todoist, ...), with their own sign-in page.
+# A short built-in list is there already; June suggests the ones she sees a use for. See docs/connectors.md.
+# [connectors]
+# off = ["con_atlassian"]    # never suggested, never connected
+# suggest = true             # June may suggest one
+#
+# [[connectors.add]]
+# id = "con_example"         # con_, then letters and digits
+# name = "Example"
+# does = "Read and add pages"
+# url = "https://mcp.example.com/mcp"
+# domains = ["example.com"]  # mail from these means you use it
+# words = ["Example"]        # names you would say in chat
+
 [worker]
 # June keeps working in the background while nobody is using her model: tidying memory,
 # getting ready for the day, looking ahead. Chat, calls and Desk tasks always go first.

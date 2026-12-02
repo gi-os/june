@@ -22,14 +22,14 @@ def today(state: State = Depends(get_state)) -> Today:
         date=moment.date(),
         greeting=sample.greeting(moment),
         summary=sample.SUMMARY,
-        cards=[*state.connectors.cards(), *state.today.cards.values()],
+        cards=[*state.today.cards.values(), *state.connectors.cards()],
     )
 
 
 @router.get("/today/stream", response_class=StreamingResponse, responses=SSE)
 async def today_stream(state: State = Depends(get_state)) -> StreamingResponse:
     # On a real server the first batch is Today as GET /today has it, "Waiting on you" cards and all.
-    first = state.life.today().cards if state.real else [*state.connectors.cards(), *state.today.cards.values()]
+    first = state.life.today().cards if state.real else [*state.today.cards.values(), *state.connectors.cards()]
 
     async def stream() -> AsyncIterator[str]:
         async for item in state.today.follow(first):

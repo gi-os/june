@@ -105,12 +105,17 @@ class McpSignIn:
         """A call needed a new sign-in and nobody is there to do it: the call fails."""
         raise RuntimeError("signed out")
 
+    async def _nobody_to_sign_in(self) -> AuthorizationCodeResult:
+        raise RuntimeError("signed out")  # the SDK wants a handler for the code too, even when the page was never opened
+
     def _oauth(self, redirect=None, callback=None) -> OAuthClientProvider:
         metadata = OAuthClientMetadata(
             client_name="June", redirect_uris=[self.callback_url], grant_types=["authorization_code", "refresh_token"],
             response_types=["code"], token_endpoint_auth_method="none",
         )
-        return OAuthClientProvider(self.settings.url, metadata, self.tokens, redirect or self._asked_to_sign_in, callback)
+        return OAuthClientProvider(
+            self.settings.url, metadata, self.tokens, redirect or self._asked_to_sign_in, callback or self._nobody_to_sign_in
+        )
 
     async def begin_sign_in(self) -> ConnectResult:
         """Start the sign-in and answer with the service's page to open, or ``done`` if the tokens June
@@ -154,6 +159,8 @@ class McpSignIn:
         raise ApiError(503, "unavailable", f"Couldn't reach {self.settings.name}'s sign-in")
 
     def _signed_in(self, task: asyncio.Task) -> None:
+        if task is not self._sign_in:
+            return  # started again, or cancelled on purpose: whoever did that has said how things stand
         if task.cancelled() or task.exception() is not None:
             self.status, self.detail = "error", "Sign-in didn't finish"
         else:
@@ -167,5 +174,6 @@ class McpSignIn:
         return True
 
     def cancel_sign_in(self) -> None:
-        if self._sign_in:
-            self._sign_in.cancel()
+        task, self._sign_in = self._sign_in, None
+        if task is not None:
+            task.cancel()

@@ -95,7 +95,7 @@ def size(value, path):
     assert value > 0, f"{path}: expected a size in pixels, got {value!r}"
 
 
-_SCREEN = re.compile(r"^june://(today|days|chat|map|learned|days/\d{4}-\d{2}-\d{2}|map/[^/]+|meetings/mtg_[^/]+)$")
+_SCREEN = re.compile(r"^june://(today|days|chat|map|learned|days/\d{4}-\d{2}-\d{2}|map/[^/]+|meetings/mtg_[^/]+|connect/[a-z0-9_]+)$")
 
 
 def action(value, path):

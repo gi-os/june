@@ -116,7 +116,9 @@ class Suggestions:
                 del self._open[key]
             if gone:
                 self._keep()
-            return sorted(self._open, key=lambda key: self._open[key].get("at", ""), reverse=True)
+            # Newest first; two in the same second, the one opened later first.
+            ranked = sorted(((self._open[key].get("at", ""), n, key) for n, key in enumerate(self._open)), reverse=True)
+            return [key for _, _, key in ranked]
 
     def why(self, entry_id: str) -> str | None:
         with self._lock:

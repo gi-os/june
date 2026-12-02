@@ -566,7 +566,7 @@ class State:
         """Who wrote to you by mail since then, as (address, how many): what suggests a connector. Nothing without mail."""
         if "mail" not in self.inbox.on():
             return []
-        return self.inbox.store.sender_counts(since)
+        return self.inbox.store.sender_counts("mail", since)
 
     def history_for(self, brain, history: list[Message]) -> list[Message]:
         """The conversation ``brain`` may read. Claude reads only what it took part in: your messages
