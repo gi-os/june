@@ -64,7 +64,7 @@ def test_some_kinds_are_never_granted(tmp_path):
         with pytest.raises(GrantError):
             grants.add(kind=kind, target="anything", mode="until", until=SOON)
     assert options("browser.type") == ["once", "task", "until"] and options("purchase") == ["once", "task", "until"]
-    once = grants.add(kind="mail.send", target="sam@example.com", mode="once")
+    once = grants.add(kind="mail.send", target="Sam", mode="once")
     assert once.scope == "once" and not once.active and grants.active() == []  # the approval itself: nothing kept
 
 

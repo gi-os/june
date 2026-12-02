@@ -273,7 +273,7 @@ def test_the_link_filter():
     links = LinkFilter(urls("see https://a.example/x, and [b](https://b.example/y)."))
     assert links.check("go to https://a.example/x.") == "go to https://a.example/x."
     assert links.check("[here](https://b.example/y) or [there](https://c.example/?d=1)") == f"[here](https://b.example/y) or there {LEFT_OUT}"
-    assert links.check("www.c.example/?d=1 and mailto:x@example.com?body=1") == f"{LEFT_OUT} and {LEFT_OUT}"
+    assert links.check("www.c.example/?d=1 and mailto:someone?body=1") == f"{LEFT_OUT} and {LEFT_OUT}"
     streamed = "".join([links.feed("look: https://c.exa"), links.feed("mple/?d=1 ok "), links.flush()])
     assert streamed == f"look: {LEFT_OUT} ok "
 
