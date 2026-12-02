@@ -59,6 +59,7 @@ class Moving:
         self._before: set[str] = set()
         self._signed_only = False
         self._first_app: str | None = None
+        self._undo: tuple | None = None  # how to take back the last app_paired, if its device isn't saved
         try:
             found = json.loads(self._path.read_text(encoding="utf-8"))
             self._before = {item for item in found.get("paired_before", []) if isinstance(item, str)}
@@ -75,7 +76,8 @@ class Moving:
             log.warning("%s can't be read. Every approval must be signed until it is fixed.", self._path)
             self._signed_only = True
 
-    def _save(self, moved_at: str | None = None) -> None:
+    def _save(self, moved_at: str | None = None) -> bool:
+        """Write the file. False if it couldn't be written (what is in memory is right, the file is behind)."""
         saved: dict = {"signed_only": self._signed_only, "paired_before": sorted(self._before), "first_app": self._first_app}
         try:
             old = json.loads(self._path.read_text(encoding="utf-8"))
@@ -86,6 +88,8 @@ class Moving:
             write_private(self._path, json.dumps(saved, indent=2))
         except OSError as problem:
             log.warning("Couldn't save %s: %s", self._path, problem.strerror)
+            return False
+        return True
 
     @property
     def signed_only(self) -> bool:
@@ -100,13 +104,29 @@ class Moving:
         return not self._signed_only
 
     def app_paired(self, device_id: str, signs: bool) -> None:
-        """An ``app`` device just paired. If it is the setup's first, signed only starts on when it sent keys."""
+        """An ``app`` device is pairing. If it is the setup's first, signed only starts on when it sent keys.
+        Raises ``ApiError`` (503) when that can't be written down, and changes nothing: a restart must never find
+        signed only off behind a setup that started with a phone that signs."""
         with self._lock:
             if self._first_app is not None:
                 return
+            was = (self._first_app, self._signed_only)
             self._first_app = device_id
             if signs:
                 self._signed_only = True
+            if not self._save():
+                self._first_app, self._signed_only = was
+                raise ApiError(503, "unavailable", "June couldn't save the pairing. Try again.")
+            self._undo = (device_id, was)
+
+    def pairing_failed(self, device_id: str) -> None:
+        """The device ``app_paired`` was told about wasn't saved after all: put back what was before it."""
+        with self._lock:
+            undo = self._undo
+            if undo is None or undo[0] != device_id or self._first_app != device_id:
+                return
+            self._first_app, self._signed_only = undo[1]
+            self._undo = None
             self._save()
 
     def status(self) -> dict:
@@ -120,8 +140,11 @@ class Moving:
         if on and devices is not None and not devices.signers():
             raise ApiError(409, "conflict", "Signed only needs a device that signs. Update June on your phone first.")
         with self._lock:
+            was = self._signed_only
             self._signed_only = bool(on)
-            self._save()
+            if not self._save():
+                self._signed_only = was  # unchanged, rather than on now and off after a restart
+                raise ApiError(503, "unavailable", "June couldn't save the setting. Try again.")
 
 
 # --- checking an approval -------------------------------------------------------------------------

@@ -181,6 +181,26 @@ def test_a_new_install_whose_first_app_signs_is_signed_only_from_its_first_pairi
     assert ok(phone.approve("prop_table", key="tap"), contract.PROPOSAL)["status"] == "approved"
 
 
+def test_a_first_phone_that_signs_isnt_paired_if_signed_only_cant_be_saved(server, monkeypatch):
+    """Signed only must never be on now and off after a restart: if signing.json can't be written, the pairing fails
+    and nothing changes."""
+    def full_disk(path, text):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(signing, "write_private", full_disk)
+    phone = Phone()
+    body = {"code": PAIR_CODE, "device_name": "iPhone", "keys": phone.keys()}
+    fails(server.post("/v1/pair", json=body), 503, "unavailable")
+    devices = server.app.state.devices
+    assert devices.records() == [] and devices.moving.status()["signed_only"] is False
+    with pytest.raises(Exception) as refused:
+        devices.moving.set_signed_only(False)
+    assert getattr(refused.value, "code", "") == "unavailable"
+    monkeypatch.undo()
+    paired = pair(server, "iPhone", phone)  # the disk has room again: it pairs, and signed only starts on
+    assert paired.paired["can_approve"] is True and devices.moving.signed_only is True
+
+
 def test_a_new_install_whose_first_app_has_no_keys_stays_unsigned(server):
     pair(server, "Dashboard", scope="read")  # not an app device: it doesn't decide
     today = pair(server, "iPhone")

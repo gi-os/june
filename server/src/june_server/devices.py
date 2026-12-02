@@ -351,10 +351,17 @@ class Devices:
             # The pairing code is the proof while no device signs. Once one does, a new app device waits for it to
             # let it in, keys or not: leaving the keys out mustn't skip that step.
             record["let_in"] = scope == "app" and not self._signers()
-            self._devices[_digest(token)] = record
-            self._save()
             if scope == "app":
-                self.moving.app_paired(record["id"], signs=bool(keys))  # the first one decides whether signed only starts on
+                # The first one decides whether signed only starts on. Written first: if it can't be, nothing is paired.
+                self.moving.app_paired(record["id"], signs=bool(keys))
+            self._devices[_digest(token)] = record
+            try:
+                self._save()
+            except OSError:
+                self._devices.pop(_digest(token), None)
+                if scope == "app":
+                    self.moving.pairing_failed(record["id"])
+                raise
             self._addresses.pop(address or "unknown", None)
             self._window_wrong = 0
             if self._fixed is None:
