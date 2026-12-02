@@ -68,3 +68,7 @@ To put the app out for other people, see [docs/app-store.md](docs/app-store.md):
 ## Paintings
 
 The app's backgrounds are Claude Monet paintings in the public domain, from Wikimedia Commons: *The Water Lilies, Setting Sun*; *Impression, Sunrise*; *Water Lilies*; *Japanese Footbridge, Giverny (1895)*.
+
+## License
+
+The code is under the [Apache License 2.0](LICENSE). The docs, the README files and [SOUL.md](SOUL.md) are under [CC BY 4.0](LICENSE-docs). The Monet paintings above are in the public domain. Copyright 2026 The June authors.
