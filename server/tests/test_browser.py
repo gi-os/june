@@ -469,6 +469,21 @@ def test_desk_sign_in_waits_for_manual_submission_without_reading(browsing, monk
         pending.cancel()
 
 
+def test_username_first_sign_in_hands_off_until_the_password_step(browsing, monkeypatch):
+    client, june, fake = browsing
+    tool(client, june, "browser_open", url="https://shop.example/login")
+
+    async def no_form(*_):
+        return "no_form"
+
+    monkeypatch.setattr(fake, "fill_login", no_form)
+    _, _, _, proposal = tool(client, june, "browser_sign_in")
+    assert approve(client, proposal)["status"] == "failed"
+    status = client.get("/v1/browser").json()
+    assert status["state"] == "needs_you" and "until the password field appears" in status["note"]
+    assert fake.logins == []
+
+
 def test_credential_document_stays_private_until_navigation(tmp_path):
     async def check():
         backend = PlaywrightBackend(tmp_path / "profile")
