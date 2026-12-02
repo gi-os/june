@@ -335,7 +335,7 @@ The first run, and connecting more later. June reads your history in stages: the
 | Method | Path | Body | Returns |
 |---|---|---|---|
 | GET | `/setup` | | `Setup` |
-| POST | `/sources/{id}/connect` | `{}` | `{ "next": "done|open_url|on_phone|on_mac", "url"? }` |
+| POST | `/sources/{id}/connect` | `{}`, or `{ "allow_changes": true }` for a connector (new in 0.11) | `{ "next": "done|open_url|on_phone|on_mac", "url"? }` |
 | DELETE | `/sources/{id}` | `?forget=true` also deletes what June learned from it | `204` once the source is off |
 | POST | `/ingest` | `{ "source": "calendar|contacts|photos|health|location|reminders", "items": [IngestItem] }`, up to 500 items | `{ "accepted": 480, "refused": [ { "id", "reason" } ]? }` |
 | GET | `/setup/questions` | | `[ { "id", "text", "choices": ["…"]? } ]` |
@@ -399,19 +399,20 @@ Builds on Connectors in Setup (0.9). A connector can be signed in more than once
 
 | Method | Path | Body | Returns |
 |---|---|---|---|
-| POST | `/sources/{id}/accounts` | `{ "label"?, "mode"? }` | `{ "account": ConnectorAccount, "next": "open_url", "url" }` |
+| POST | `/sources/{id}/accounts` | `{ "label"?, "allow_changes"? }` | `{ "account": ConnectorAccount, "next": "open_url", "url" }` |
 | PATCH | `/sources/{id}/accounts/{account}` | `{ "label"?, "mode"? }` | `{ "account": ConnectorAccount, "proposal": Proposal?, "next": "open_url"?, "url"? }` |
 | DELETE | `/sources/{id}/accounts/{account}` | | `204` |
 | PATCH | `/sources/{id}` | `{ "mode" }` | `{ "source": Source, "proposal": Proposal? }` |
 | POST | `/oauth/callback` | `{ "state", "code"?, "error"? }` | `204` |
 
 ```jsonc
-ConnectorAccount { "id": "main", "label": "Work", "mode": "read_only|ask", "status": "on|connecting|needs_sign_in|error", "detail"? }
+ConnectorAccount { "id": "main", "label": "Work", "mode": "read_only|ask", "status": "on|connecting|needs_sign_in|error", "detail"?,
+                   "token_can_write": true? }
 ```
 
 **Several accounts.**
 
-- `POST /sources/{id}/connect` (0.9) signs in the first account, `main`. `POST /sources/{id}/accounts` adds another (your work and your home Notion), each with its own sign-in, `label` and `mode`. Account ids are short and unique within the connector.
+- `POST /sources/{id}/connect` (0.9) signs in the first account, `main`. `POST /sources/{id}/accounts` adds another (your work and your home Notion), each with its own sign-in, `label` and mode. Account ids are short and unique within the connector.
 - June sees each tool once, with an `account` argument that lists the accounts by label. In the gate a call's target is `<connector id>/<tool>@<account id>` (see the table in Signed approvals), so a grant covers one tool on one account.
 - `DELETE /sources/{id}/accounts/{account}` signs that one out and ends its grants. `DELETE /sources/{id}` (0.9) signs them all out.
 - A connector with one account is shown as before, and `accounts` may be left out for it.
@@ -420,8 +421,10 @@ ConnectorAccount { "id": "main", "label": "Work", "mode": "read_only|ask", "stat
 
 - In `read_only`, a connector's tools that change things aren't offered to June at all, and its sign-in asks only for read scopes where the service has them. A tool counts as reading only when the service marks it read-only and its name has no word that changes things (send, post, create, update, delete, pay, invite and the like). Anything else changes things.
 - In `ask`, June may use every tool. Each call that changes something is a proposal unless Just do it for `connectors` (see Autonomy) or a grant covers it, as in 0.10.
-- New connectors start `read_only`. A connector's `mode` is the default for its new accounts. When the connector and an account differ, the stricter wins.
-- A change toward `read_only` applies at once. Toward `ask` it lets June do more, so it comes back as `proposal`, a `policy.change` (tier `auth`, target the connector id), and applies once you approve it. If the account then needs write scopes, it turns `needs_sign_in` and the answer to `PATCH` has `next: open_url` and the sign-in `url`.
+- **A new account starts read only.** Its sign-in has one switch, "Allow changes", off by default: `allow_changes` on `POST /sources/{id}/connect` and `POST /sources/{id}/accounts`. Off, the account is `read_only` and signs in with read scopes alone. On, it is `ask` and signs in once with both sets of scopes, and each change still asks. The `mcp.connect` approval (0.10) shows which.
+- A connector's own `mode` starts at `ask`, so in practice each account's mode decides. Set the connector to `read_only` to keep all its accounts to reading. When the two differ, the stricter wins.
+- `token_can_write` says the account's token can write even in `read_only`: the service has no read-only scopes, or the key was typed in. Read only then only hides the change tools from June, and the sign-in card says so ("This service can't give June a read-only key").
+- A change toward `read_only` applies at once. Toward `ask` it lets June do more, so it comes back as `proposal`, a `policy.change` (tier `auth`, target the connector id), and applies once you approve it. If the account then needs write scopes, it turns `needs_sign_in` and the answer to `PATCH` has `next: open_url` and the sign-in `url`. Moving an account to `read_only` takes the change tools away at once, and its next token refresh asks for read scopes alone.
 
 **Sign-in with a metadata document.** The current MCP spec has a client name itself with an address instead of registering with each service: its `client_id` is an `https` address of a small public document that says who it is and where sign-ins may come back to. The service reads that document, so it must be public, but a home server isn't. June uses one of two:
 
@@ -800,7 +803,7 @@ Transaction { "id", "name", "amount": Money, "date", "account_id", "category"? }
 
 ## Buying (new in 0.11)
 
-How a purchase says what pays, and how June checks what was charged. Spending still asks every time, or runs under a grant with a cap (see Grants and Autonomy).
+How a purchase says what pays, and how June checks what was charged. Spending still asks every time, or runs under a grant for one shop with a cap (see Grants and Autonomy). Whether a purchase with a one-time card may ever be Just do it is still open: 0.10 says it gets looked at again once one-time cards exist, and this version doesn't change the rule.
 
 ```jsonc
 Payment { "method": "one_time_card|by_hand|saved_card", "merchant": "Café Rouge", "limit": Money?, "issuer": "…"?,
@@ -878,7 +881,7 @@ An app comes from June (she writes it, as in 0.9), from the catalog (reviewed pa
 | GET | `/apps/catalog` | | `[CatalogEntry]` |
 | POST | `/apps/install` | `{ "package_id", "version"? }` | `Proposal` (`app.install`) |
 | PATCH | `/apps/{id}` | `{ "mode"?, "paused"?, "notes_muted"?, "settings": { "<field id>": "…" }? }` | `{ "app": AppView, "proposal": Proposal? }` |
-| POST | `/apps/{id}/accounts` | `{ "kind", "label"? }` | `{ "account": AppAccount, "next": "done|open_url|enter_key", "url"? }` |
+| POST | `/apps/{id}/accounts` | `{ "kind", "label"?, "allow_changes"? }` | `{ "account": AppAccount, "next": "done|open_url|enter_key", "url"? }` |
 | PUT | `/apps/{id}/accounts/{account}/key` | `{ "key" }` | `204` |
 | PATCH | `/apps/{id}/accounts/{account}` | `{ "label"?, "mode"? }` | `{ "account": AppAccount, "proposal": Proposal?, "next": "open_url"?, "url"? }` |
 | DELETE | `/apps/{id}/accounts/{account}` | | `204` |
@@ -899,7 +902,7 @@ AppAbout     { "package_id": "example.library", "publisher": "Example Labs", "ve
                "accounts": [AppAccount], "tools": [AppTool], "schedule": "Every 6 hours, 7 am to 9 pm"?,
                "links": [NoteLink], "grants": [Grant], "settings": [Field]? }
 AppAccount   { "id": "card-1", "kind": "card", "label": "Home", "mode": "read_only|ask",
-               "status": "on|connecting|needs_sign_in|error", "detail"? }
+               "status": "on|connecting|needs_sign_in|error", "detail"?, "token_can_write": true? }
 AppTool      { "name": "renew_loan", "does": "Renew a loan", "class": "read|change", "spends": { "payee": "City Library" }?,
                "sends_as_you": true?, "undo": "cancel_hold"?, "held": true? }
 CatalogEntry { "package_id", "name", "publisher", "version", "does", "pebble": Pebble, "reviewed", "license", "source_url",
@@ -922,7 +925,7 @@ PackageFile  { "path": "tools/server.py", "size": 4120, "sha256", "text": true, 
 
 - `POST /apps/install` with a catalog `package_id` makes the install proposal: `kind` `other`, `intent.kind` `app.install`, tier `auth`, target the package id. An unknown package is `404`, one already installed is `409 conflict` (updates come by themselves), and one that needs a workroom this server lacks is `409 conflict`.
 - Its content is the install card's text (name, publisher, version, what it reads, what it reaches, accounts, tools, schedule, the links it asks for, settings) and the package's digest, which pins every file. `GET /proposals/{id}/files` lists the files and `GET /proposals/{id}/files/{path}` returns one, so the app can show every line of an outside app (and of a catalog one, if you ask). A file that isn't text has `text: false` and isn't served.
-- **Choices on the card.** The mode for each account kind (`ask` selected), a switch for each link the app asks for, and each setting are `details` with `editable: true` and `choices`. The app sets them with `PATCH /proposals/{id}` before you approve, so what you sign holds them.
+- **Choices on the card.** A switch for each link the app asks for, and each setting, are `details` with `editable: true` and `choices`. The app sets them with `PATCH /proposals/{id}` before you approve, so what you sign holds them. Each account kind also shows the "Allow changes" switch, off. That one isn't part of the proposal: the app sends it with each sign-in (see Accounts).
 - Outside apps start on the server's command line (`june app install`) or in chat, and their proposal is the same. An address that came from a page, a mail or a note is never installed from.
 - After you approve: June builds it, checks the digest against the card, pins the tools' descriptions, and runs the view and the background part once. The proposal ends `done`, and each account kind shows "Sign in" (`POST /apps/{id}/accounts`). If a step fails, nothing is kept and the proposal ends `failed`, with `result` saying why. What June Did: `installed`, with Undo, which removes it.
 
@@ -935,7 +938,8 @@ PackageFile  { "path": "tools/server.py", "size": 4120, "sha256", "text": true, 
 
 **Modes and settings.**
 
-- `mode` is the app's, and each account has its own. `read_only` offers June only the read tools, and signs in with read scopes. `ask`, the default, offers the tools that change things too, and each call asks unless a grant covers it. The stricter of the app's mode and the account's wins.
+- `mode` is the app's, and each account has its own. `read_only` offers June only the read tools, and signs in with read scopes. `ask` offers the tools that change things too, and each call asks unless a grant covers it. The stricter of the app's mode and the account's wins.
+- **A new account starts `read_only`**, unless you turn on "Allow changes" when you sign it in (see Accounts). An app's own mode starts at `ask`, so in practice each account's mode decides.
 - Toward `read_only`, pausing and muting apply at once. Toward `ask` lets June do more, so it comes back as `proposal`, a `policy.change` (tier `auth`, target the app id); the account may then need to sign in again for write scopes (`next: open_url`). Resuming an app June paused (a key sent somewhere it shouldn't go, say) is a `policy.change` too. Resuming your own pause applies at once.
 - `settings` are the plain choices the app asks for (a branch, a city), as form `Field`s, never secrets. `PATCH` sends them as strings, like a form. A bad value is `422` with `field`.
 - `notes_muted`: see Notes from apps.
@@ -943,7 +947,8 @@ PackageFile  { "path": "tools/server.py", "size": 4120, "sha256", "text": true, 
 **Accounts.**
 
 - An account kind with `many` can be added more than once ("Home", "Sam's card"). Account ids are short and unique within the app.
-- `POST /apps/{id}/accounts` answers like `POST /sources/{id}/connect`: `open_url` with the service's sign-in for `oauth` (see Connectors for how it comes back), or `enter_key` for a `key` account. The app then sends the key once with `PUT …/key`, over Tailscale, `https` or this machine (`403 forbidden` otherwise). It goes to the server's key store, and no route ever returns it.
+- `POST /apps/{id}/accounts` answers like `POST /sources/{id}/connect`: `open_url` with the service's sign-in for `oauth` (see Connectors for how it comes back), or `enter_key` for a `key` account. `allow_changes` is the sign-in's one switch, off by default. Off, the account is `read_only` and signs in with the package's read scopes alone. On, it is `ask` with both sets of scopes, and each change still asks.
+- `token_can_write` says the account's token can write even in `read_only`: a `key` account, a service with no read scopes, or a package that lists none. Read only then only hides the change tools from June, and the sign-in card says so ("This service can't give June a read-only key"). The app then sends the key once with `PUT …/key`, over Tailscale, `https` or this machine (`403 forbidden` otherwise). It goes to the server's key store, and no route ever returns it.
 - `DELETE` signs the account out, revokes its token where the service can, and ends its grants and links.
 
 **Tools and the gate.**
@@ -1389,7 +1394,7 @@ Nothing breaks the day a server moves to 0.11. Every new field is optional, ever
 **On the server.**
 
 - The sign-in a connector had before 0.11 becomes its account `main`. Grants on `<connector id>/<tool>` keep working, as grants on `<connector id>/<tool>@main`.
-- Connectors already on keep their mode as `ask`: they could change things before. New ones start `read_only`.
+- A connector signed in before 0.11 keeps working as it did: its account `main` is `ask`. A new sign-in starts `read_only`, unless you allow changes.
 - `send_mail` starts off, even on a server that sent mail before 0.11. A `mail.send` proposal approved while it's off ends `failed`, with a `result` that says sending is off, and a Today card links to `june://settings/autonomy`.
 - `mail.send` grants made under 0.10 end, since each send now asks. The server puts a card on Today that says so.
 - Old check-ins and suggestion cards still on Today get `stream` the next time they change.
@@ -1450,7 +1455,7 @@ The version where June works alongside you and acts for you: side threads, apps 
 
 - **New: threads, queue and steer.** `thread` on messages, `/chat/threads`, `/chat/queue`, `/chat/steer`, `/tasks/{id}/steer` and `GET /chat/messages/{id}/reply`, with `queued` and `steer` stream events. Main stays the one conversation.
 - **New: profile and instructions.** `GET` and `PATCH /settings/pinned`: two short texts of yours that June always has in view. Changes from anywhere but your own hand are `pinned.write` proposals.
-- **New: app packages.** Apps with tools, a background part and a skill; the catalog (`GET /apps/catalog`), installs and updates as `app.install` proposals with their files (`/proposals/{id}/files`), `PATCH /apps/{id}`, app accounts, modes, `AppView.about`, and four new app statuses.
+- **New: app packages.** Apps with tools, a background part and a skill; the catalog (`GET /apps/catalog`), installs and updates as `app.install` proposals with their files (`/proposals/{id}/files`), `PATCH /apps/{id}`, app accounts (read only unless you turn on "Allow changes" at sign-in), modes, `AppView.about`, and four new app statuses.
 - **New: notes from apps.** Notes in the stream, `GET /apps/{id}/notes`, links (`/apps/{id}/links`), acting on a note through the gate, and the `apps` notification kind. Intents, grants, the log and What June Did use `trigger` `app`.
 - **New: narrower grants.** `grant_cap_each`, `grant_uses` and `grant_open` (and `grant_can_open` on proposals), signed with the rest.
 - **New: the stream.** `Card.stream`, with Keep and Not now (`act_keep`, `act_not_now`) and `checked`. Check-ins, the recap, suggestions, notes and follow-ups are stream cards, each with the sources it rests on. Check-ins are no longer messages in main.
@@ -1461,7 +1466,7 @@ The version where June works alongside you and acts for you: side threads, apps 
 - **New: Drafts folder and the send switch.** `POST /drafts/{id}/save`; `send_mail` in Autonomy, off by default; each mail send is `once` only.
 - **New: web client.** A browser pairs as a `web` device, signs in with a passkey (`/web/…`), and approves with a passkey `assertion` over the same signed bytes.
 - **New: meetings recorded in parts.** `POST /meetings`, resumable uploads, `progress`, `notes.items` that point to where each thing was said, and `GET /meetings/{id}/transcript`. The audio is always deleted once the notes are written.
-- **New: connector depth.** Several accounts per connector, `read_only` mode (the default for new ones), and sign-in with a client ID metadata document, with `POST /oauth/callback`.
+- **New: connector depth.** Several accounts per connector, `read_only` mode (where a new account starts, unless you turn on "Allow changes" at sign-in), and sign-in with a client ID metadata document, with `POST /oauth/callback`.
 - **New: the box.** `/status` says which machine is `asleep` and what to do, and each model's `role` and `speed`.
 - **New: Siri, widgets and Live Activities.** `GET /glance`, `/live/{activity id}`, `live_start_token`, and `june://call`.
 - **Changed:** pairing is closed unless you open a window, with per-address pauses and no new code shown (the text under Pairing and status was out of date). Gate kinds `app.*`, `calendar.write` content, `mail.draft`, `pinned.write`, `job.change` and `research.run`; `policy.change` targets an app or connector too. Autonomy groups `drafts`, `stays_home`, `send_mail` and `money.saved_card`. `never_send` takes app ids. `SourceRef` kinds `app` and `activity`. Activity kinds `installed`, `updated` and `paid`. New error code `switched_off`. More `june://` links.
