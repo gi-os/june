@@ -14,7 +14,7 @@ WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", 
 def test_today(client):
     body = ok(client.get("/v1/today"), contract.TODAY)
     assert body["date"] == TODAY.isoformat()
-    assert len(body["cards"]) == 9
+    assert len([card for card in body["cards"] if not card["id"].startswith("card_con_")]) == 9  # the connectors' cards have their own tests
     # The sample shows a card with a body and one without.
     assert any("body" in card for card in body["cards"])
     assert any("body" not in card for card in body["cards"])
