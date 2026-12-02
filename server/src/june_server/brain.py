@@ -336,8 +336,9 @@ def shielded(
     A fact is dropped when its source is in a withheld category. Visits are stored as notes, so
     ``visit_facts`` names them for the location category; ``contact_pages`` names the pages whose
     summary came from contacts. A page that lost a fact, or whose summary came from a withheld
-    category, also loses its summary (it may have been written from what was dropped), and a page
-    with no fact left is dropped whole. Pages that lost nothing come through as they are."""
+    category, also loses its summary (it may have been written from what was dropped), unless you
+    wrote that summary yourself. A page with nothing left is dropped whole. Pages that lost nothing
+    come through as they are."""
     withheld, visits, contacts = set(withheld), set(visit_facts), set(contact_pages)
     if not withheld:
         return list(pages)
@@ -349,11 +350,12 @@ def shielded(
             if not (f.source and SOURCE_CATEGORY.get(f.source.kind) in withheld)
             and not ("location" in withheld and f.id in visits)
         ]
-        lost = len(facts) != len(page.facts) or ("contacts" in withheld and page.id in contacts)
+        mine = page.summary_by == "you"  # a summary you wrote yourself isn't from a contact or from a dropped fact
+        lost = len(facts) != len(page.facts) or ("contacts" in withheld and page.id in contacts and not mine)
         if not lost:
             kept.append(page)
-        elif facts:
-            kept.append(dataclasses.replace(page, summary="", facts=facts, history=[]))
+        elif facts or (mine and page.summary):
+            kept.append(dataclasses.replace(page, summary=page.summary if mine else "", facts=facts, history=[]))
     return kept
 
 
