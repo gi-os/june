@@ -22,9 +22,17 @@ import subprocess
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlsplit
 
 SYNC_EVERY = 3600.0
 CARD_ITEM = 3  # Bitwarden's item type for a payment card
+
+
+def _host(uri: str) -> str:
+    uri = str(uri or "").strip()
+    if uri and "://" not in uri:
+        uri = "https://" + uri
+    return (urlsplit(uri).hostname or "").lower().removeprefix("www.")
 
 
 @dataclass(frozen=True)
@@ -93,9 +101,14 @@ class Bitwarden:
         tokens): names and user names only. Bitwarden applies each login's own match rule."""
         self._sync()
         items = json.loads(self._run("list", "items", "--url", site) or "[]")
+        page = _host(site)
         found = []
         for item in items:
             login = item.get("login") or {}
+            # Only logins saved for this very site: Bitwarden's default rule would also offer one saved
+            # for a parent domain on any of its subdomains, which someone else may run.
+            if not any(_host(entry.get("uri", "")) == page for entry in login.get("uris") or []):
+                continue
             found.append(Account(id=str(item.get("id", "")), name=str(item.get("name", ""))[:80], username=str(login.get("username") or "")[:120]))
         return [account for account in found if account.id]
 

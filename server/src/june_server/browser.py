@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import os
 import re
 import secrets
 import time
@@ -36,10 +37,14 @@ IDLE_STOP = 15 * 60.0
 WORKING_FOR = 5.0  # June still counts as working this long after a tool, so a turn doesn't flicker
 MOST_TEXT = 6000  # characters of a page's text June reads at once
 MOST_ELEMENTS = 120
+MOST_PAGES = 4  # open pages at once: a page that opens dozens of popups gets no more
 WAIT_STEP = 1.0  # how often a waiting Desk task looks whether you handed the browser back
 KEYS = {"Enter", "Tab", "Backspace", "Escape", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"}
 
 # Clicks that buy, send, book or delete need your OK first.
+# Links that sign out, close or cancel something are risky to follow too.
+LEAVING = re.compile(r"\b(log ?out|sign ?out|close (?:my |your )?account|cancel|unsubscribe|deactivate)\b", re.IGNORECASE)
+
 RISKY = re.compile(
     r"\b(buy|purchase|pay|place (?:your )?order|order now|send|submit|confirm|delete|remove|"
     r"unsubscribe|transfer|book|reserve|subscribe|sign up|post|publish|cancel (?:my |your )?(?:order|subscription|account))\b",
@@ -68,7 +73,8 @@ el => {
   const link = !!href && !href.startsWith('#') && !/^javascript:/i.test(href) && !el.hasAttribute('onclick');
   const toggle = ['tab', 'checkbox', 'radio', 'switch'].includes(el.getAttribute('role') || '') ||
     el.hasAttribute('aria-expanded') || tag === 'summary' || (tag === 'input' && ['checkbox', 'radio'].includes(type));
-  return {name, submits, search, password: type === 'password', field, link, toggle, href: link ? el.href : ''};
+  const sendsTo = (submits && form) ? (el.getAttribute('formaction') ? el.formAction : form.action) || '' : '';
+  return {name, submits, search, password: type === 'password', field, link, toggle, href: link ? el.href : '', sends_to: String(sendsTo)};
 }
 """
 
@@ -169,6 +175,7 @@ class Backend:
     async def back(self) -> None: ...
     async def settle(self) -> None: ...
     async def read(self) -> dict: ...
+    async def all_text(self) -> str: ...
     async def element(self, ref: str) -> dict | None: ...
     async def mark(self, ref: str) -> str | None: ...
     async def click_ref(self, ref: str) -> None: ...
@@ -216,11 +223,16 @@ class PlaywrightBackend(Backend):
         self._egress = BrowserEgress()
         proxy = await self._egress.start()
         self._playwright = await async_playwright().start()
-        self.profile.mkdir(parents=True, exist_ok=True)
+        self.profile.mkdir(parents=True, mode=0o700, exist_ok=True)
+        os.chmod(self.profile, 0o700)  # signed-in cookies live here
         try:
             self._context = await self._playwright.chromium.launch_persistent_context(
                 str(self.profile),
                 headless=True,
+                # Chromium's own sandbox, so a page that breaks the renderer can't reach the server's files.
+                # A container without the needed kernel features can turn it off with JUNE_BROWSER_NO_SANDBOX=1.
+                chromium_sandbox=os.environ.get("JUNE_BROWSER_NO_SANDBOX") != "1",
+                accept_downloads=False,
                 viewport={"width": VIEWPORT[0], "height": VIEWPORT[1]},
                 # Everything through the public-only proxy, loopback included (Chromium skips the proxy
                 # for loopback unless told not to).
@@ -235,7 +247,11 @@ class PlaywrightBackend(Backend):
         await self._use(self._context.pages[0] if self._context.pages else await self._context.new_page())
 
     async def _use(self, page) -> None:
-        """Follow the newest page (a link that opens a new tab, say)."""
+        """Follow the newest page (a link that opens a new tab, say). A page can't open more than a few."""
+        if self._context is not None and len(self._context.pages) > MOST_PAGES:
+            with contextlib.suppress(Exception):
+                await page.close()
+            return
         self._page = page
         page.on("framenavigated", lambda frame: frame == page.main_frame and self._navigated(page))
         page.on("close", lambda _closed: asyncio.ensure_future(self._closed(page)))
@@ -332,6 +348,10 @@ class PlaywrightBackend(Backend):
         page = await self._page.evaluate(_READ_PAGE.replace("LIMIT", str(MOST_ELEMENTS)))
         page["title"] = page.get("title") or await self.page_title()
         return page
+
+    async def all_text(self) -> str:
+        """The whole page's text, scrolled or not: for checking an approved total."""
+        return await self._page.evaluate("() => document.body ? document.body.innerText : ''")
 
     def _ref(self, ref: str):
         return self._page.locator(f'[data-june-ref="{ref}"]').first
@@ -454,8 +474,40 @@ class PlaywrightBackend(Backend):
         if not safe_for_password(self._page.url, await secret.evaluate(_FORM_ACTION)):
             return "unsafe"
         await secret.fill(password)
-        await secret.press("Enter")
-        await self.settle()
+        box = await secret.element_handle()
+
+        async def still_waiting() -> bool:
+            """The very box we filled is still on the page with the password in: nothing was sent."""
+            try:
+                return bool(await box.evaluate("el => el.isConnected && el.value.length > 0"))
+            except Exception:
+                return False  # the page went away: it was sent
+
+        sent: list[str] = []
+
+        def watch(request) -> None:
+            if request.method != "GET":
+                sent.append(request.method)
+
+        page.on("request", watch)
+        try:
+            await secret.press("Enter")
+            await self.settle()
+        finally:
+            page.remove_listener("request", watch)
+        # Only if Enter sent nothing at all: a site that turned the sign-in down in place gets no second try.
+        if self._page is page and not sent and await still_waiting():
+            # This form only sends on its button.
+            form = secret.locator("xpath=ancestor::form[1]")
+            button = await self._first(
+                ("button[type=submit]:visible", "button:not([type]):visible", "input[type=submit]:visible"), within=form
+            ) if await form.count() else None
+            if button is None:
+                return "filled"
+            await button.click(timeout=10_000)
+            await self.settle()
+            if self._page is page and await still_waiting():
+                return "filled"
         return "signed_in"
 
     async def fill_card(self, card: dict, origin: str) -> str:
@@ -498,16 +550,31 @@ class PlaywrightBackend(Backend):
         return "filled" if self._page is page and origin_of(page.url) == origin else "moved"
 
 
-# Where the password field's form sends it ("" when it has no form or no action).
-_FORM_ACTION = "el => (el.form && el.form.getAttribute('action')) ? el.form.action : ''"
+# Where the field's form sends it, and how: "" when it has no form or no action. A submit button's own
+# formaction and formmethod win over the form's, so they count too.
+_FORM_ACTION = """
+el => {
+  const form = el.form;
+  if (!form) return '';
+  const buttons = [...form.querySelectorAll('button:not([type]), button[type=submit], input[type=submit], input[type=image]')];
+  // An explicit GET puts what's typed in the address. No method at all usually means a script sends it.
+  if ((form.getAttribute('method') || '').toLowerCase() === 'get' ||
+      buttons.some(b => (b.getAttribute('formmethod') || '').toLowerCase() === 'get')) return 'not-post:';
+  const targets = buttons.filter(b => b.hasAttribute('formaction')).map(b => b.formAction);
+  return [form.getAttribute('action') ? form.action : '', ...targets].join(' ');
+}
+"""
 
 
 def safe_for_password(page_url: str, form_action: str) -> bool:
-    """A password goes only into an https page whose form sends it back to that same origin."""
+    """A password or card goes only into an https page whose form posts it back to that same origin:
+    the form's action and every submit button's own formaction."""
     page = urlsplit(page_url)
     if page.scheme != "https" or not page.hostname or page.username or page.password:
         return False
-    return not form_action or origin_of(form_action) == origin_of(page_url)
+    if form_action.startswith("not-post:"):
+        return False  # a GET form would put it in the address
+    return all(origin_of(target) == origin_of(page_url) for target in form_action.split())
 
 
 def origin_of(url: str) -> str:
@@ -542,6 +609,29 @@ def card_values(card: dict, key: str) -> list[str]:
     if key == "exp_year":
         return [full_year, full_year[-2:]]
     return [card.get(key, "")]
+
+def words_of(text: str) -> str:
+    """Labels and addresses split into words: buy_now, buyNow and /place-order all read as words."""
+    return re.sub(r"[_\W]+|(?<=[a-z])(?=[A-Z])", " ", text)
+
+
+def risky(text: str) -> bool:
+    words = words_of(text)
+    return bool(RISKY.search(words) or LEAVING.search(words))
+
+
+def same_site_plain(current: str, url: str) -> bool:
+    """A move within the same site that carries nothing: same host, no query, no fragment, no user info."""
+    here, there = urlsplit(current), urlsplit(url)
+    return bool(here.hostname) and here.hostname == there.hostname and not (there.query or there.fragment or there.username or there.password)
+
+
+def shows_total(text: str, amount: str) -> bool:
+    """Whether a page still shows the total that was approved (42.50, 42,50 or 1,042.50 style)."""
+    whole, _, cents = amount.partition(".")
+    grouped = f"{int(whole):,}"
+    forms = {amount, f"{whole},{cents}" if cents else whole, f"{grouped}.{cents}" if cents else grouped}
+    return any(re.search(r"(?<![\d.,])" + re.escape(form) + r"(?![\d])", text) for form in forms)
 
 
 def domain_of(url: str) -> str:
@@ -794,6 +884,11 @@ class JuneBrowser:
             await asyncio.sleep(WAIT_STEP)
         return False
 
+    def stop_waiting(self) -> None:
+        """Nobody came: June stops waiting for help, and the browser is free again."""
+        if self.state == "needs_you":
+            self._set("idle")
+
     def ask_for_help(self, note: str) -> str:
         note = " ".join(note.split())[:140] or "Take a look at the browser"
         if self._idle_later:
@@ -814,10 +909,12 @@ def describe_page(page: dict) -> str:
     text = (page.get("text") or "").strip()
     if len(text) > MOST_TEXT:
         text = text[:MOST_TEXT] + "\n… (more below: scroll and read again)"
+    address = urlsplit(page.get("url", ""))
     lines = [
         UNTRUSTED,
         f"Page: {page.get('title') or '(no title)'}",
-        f"Address: {page.get('url', '')}",
+        # Never the part after "?" or "#": sites put tokens, reset codes and sometimes typed values there.
+        f"Address: {address.scheme}://{address.netloc}{address.path}" if address.scheme else "Address: (none)",
     ]
     if page.get("scrolled"):
         lines.append("(Scrolled down: this is from the top of the screen on.)")
