@@ -642,6 +642,9 @@ class Worker:
         brain = brain or (self.state.light_brain if light else self.state.brain)
         if brain is None:
             raise Paused("paused")
+        # A small job on a model of its own (the fast model on a Claude server): when only that one fails, it says
+        # so for itself and doesn't back the whole worker off, which would hold up the jobs for the default model.
+        separate = light and getattr(brain, "model", None) != getattr(self.state.brain, "model", None)
         cloud = self._cloud()
         if cloud and (self._withheld() & set(uses)):
             raise Paused("withheld")
@@ -661,8 +664,9 @@ class Worker:
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await call
         if not done:
-            self.pace.bad(self.mono())
-            raise Paused("backing off")
+            if not separate:
+                self.pace.bad(self.mono())
+            raise Paused("small jobs" if separate else "backing off")
         if call.cancelled():
             raise Paused("busy")
         problem = call.exception()
@@ -671,8 +675,9 @@ class Worker:
                 log.warning("The model failed on %s: %s", kind, problem)
             else:
                 log.debug("No answer for %s: %s", kind, problem)
-            self.pace.bad(self.mono())
-            raise Paused("backing off")
+            if not separate:
+                self.pace.bad(self.mono())
+            raise Paused("small jobs" if separate else "backing off")
         answer = tidy(call.result())
         size = sent + tokens_of(answer)
         self.pace.good(self.mono() - began, size, self.mono())
@@ -1132,8 +1137,11 @@ class Worker:
                 return None
             note = await life.write_note(day, call=functools.partial(self._call, brain=brain), brain=brain)
             if self._stop is not None:
+                stop, self._stop = self._stop, None
+                if stop.why == "small jobs":
+                    return None  # the fast model alone didn't answer: this day waits its own turn, the other jobs go on
                 self._noted.pop(day, None)  # no answer: look again when the model is back
-                raise self._stop
+                raise stop
             return f"wrote the line for {day}" if note else f"no line for {day}"
         return None
 
