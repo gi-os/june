@@ -5,9 +5,9 @@
 
 FROM python:3.12-slim
 
-# git: the wiki is a git repository, and the server runs the git command.
+# git: the wiki is a git repository, and the server runs the git command. libatomic1: Playwright's driver.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends git \
+    && apt-get install -y --no-install-recommends git libatomic1 \
     && rm -rf /var/lib/apt/lists/* \
     && pip install --no-cache-dir uv
 
@@ -17,6 +17,12 @@ COPY pyproject.toml uv.lock README.md ./
 COPY src ./src
 RUN uv sync --frozen --no-dev --no-cache
 ENV PATH="/opt/june/server/.venv/bin:$PATH"
+
+# June's browser: a headless Chromium and the system libraries it needs, where the june user can read it.
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/playwright
+RUN playwright install --with-deps --only-shell chromium \
+    && chmod -R a+rX "$PLAYWRIGHT_BROWSERS_PATH" \
+    && rm -rf /var/lib/apt/lists/*
 
 # The server runs here as an ordinary user. It finds config/june.local.toml in
 # this folder, and keeps its data in data/. Both are mounted from the host.
