@@ -737,14 +737,13 @@ class State:
     @interactive
     @_one_turn_at_a_time
     async def think(
-        self, text: str, brain=None, images: list[ImageRef] | None = None, outside: bool = False, fetched: bool = False, asked: str = ""
+        self, text: str, brain=None, images: list[ImageRef] | None = None, outside: bool = False, fetched: bool = False, request: str | None = None
     ) -> AsyncIterator[tuple[str, object]]:
         """June's answer from a model (the server's own, unless ``brain`` says another), as it happens.
 
         ``images`` are the pictures picked for this message. Only a cloud model is shown them, and only these.
         ``outside`` means the turn follows something from the web, and ``fetched`` that its message holds what a
-        tool server or a command sent back: either way it can't make June save skills or write files, like a web page.
-        ``asked`` is what they asked for, when ``text`` is June's own note to carry on with it (see ``_carry_on``).
+        tool server sent back: either way it can't make June save skills or write files, like a web page.
 
         Yields ``("memory", MemoryRef)``, ``("tool", ToolLine)`` and ``("skill", SkillChip)``
         while it works, then ``("done", Message)``: the reply, checked for bot habits.
@@ -806,8 +805,8 @@ class State:
         turn: dict = {"browsed": outside, "fetched": fetched, "withheld": withheld, "brain": brain}  # after outside content a turn saves no skills and writes no files
         offered = await self._offered()
         draft = ""
-        if asked:
-            turn["asked"] = asked  # a card raised now names what they asked for, never June's note or what came back
+        if request:  # ``text`` is June's own note to carry on (see _carry_on): a card raised now names what they asked for
+            turn["asked"] = request
 
         def check() -> None:
             if self._tightened(brain, withheld):  # asked again before each cloud call and each tool, not once at the start
@@ -835,12 +834,11 @@ class State:
                 check()
                 result, line, chip, proposal = await self._use_tool(call, text, turn=turn)
                 prompt.append({"role": "tool", "tool_call_id": call.get("id", ""), "content": result})
-                if proposal:
-                    self._wake_after(proposal.id, turn)  # before anything goes out, so no answer can come first
                 if line:
                     tools.append(line)
                     yield "tool", line
                 if proposal:
+                    self._wake_after(proposal.id, turn)  # (a command wakes June from its own action whenever it's answered)
                     proposals.append(proposal)
                     yield "proposal", proposal
                 if chip and (chip.event == "new" or chip.name not in shown):
@@ -1739,7 +1737,7 @@ class State:
                 if self._tightened(brain or self.brain, was):
                     return
             try:
-                async for kind, value in self.think(text, brain=brain, outside=not (fetched or said_no), fetched=bool(fetched), asked=asked):
+                async for kind, value in self.think(text, brain=brain, outside=not (fetched or said_no), fetched=bool(fetched), request=asked):
                     if kind == "done":
                         self.keep(value.model_copy(update={"id": "msg_say_" + value.id.removeprefix("msg_")}))
             except Exception as problem:  # the model is down, or anything else: June still says how it went
