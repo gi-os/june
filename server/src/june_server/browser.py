@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import os
 import re
 import secrets
 import time
@@ -36,10 +37,14 @@ IDLE_STOP = 15 * 60.0
 WORKING_FOR = 5.0  # June still counts as working this long after a tool, so a turn doesn't flicker
 MOST_TEXT = 6000  # characters of a page's text June reads at once
 MOST_ELEMENTS = 120
+MOST_PAGES = 4  # open pages at once: a page that opens dozens of popups gets no more
 WAIT_STEP = 1.0  # how often a waiting Desk task looks whether you handed the browser back
 KEYS = {"Enter", "Tab", "Backspace", "Escape", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"}
 
 # Clicks that buy, send, book or delete need your OK first.
+# Links that sign out, close or cancel something are risky to follow too.
+LEAVING = re.compile(r"\b(log ?out|sign ?out|close (?:my |your )?account|cancel|unsubscribe|deactivate)\b", re.IGNORECASE)
+
 RISKY = re.compile(
     r"\b(buy|purchase|pay|place (?:your )?order|order now|send|submit|confirm|delete|remove|"
     r"unsubscribe|transfer|book|reserve|subscribe|sign up|post|publish|cancel (?:my |your )?(?:order|subscription|account))\b",
@@ -68,7 +73,8 @@ el => {
   const link = !!href && !href.startsWith('#') && !/^javascript:/i.test(href) && !el.hasAttribute('onclick');
   const toggle = ['tab', 'checkbox', 'radio', 'switch'].includes(el.getAttribute('role') || '') ||
     el.hasAttribute('aria-expanded') || tag === 'summary' || (tag === 'input' && ['checkbox', 'radio'].includes(type));
-  return {name, submits, search, password: type === 'password', field, link, toggle, href: link ? el.href : ''};
+  const sendsTo = (submits && form) ? (el.getAttribute('formaction') ? el.formAction : form.action) || '' : '';
+  return {name, submits, search, password: type === 'password', field, link, toggle, href: link ? el.href : '', sends_to: String(sendsTo)};
 }
 """
 
@@ -190,11 +196,16 @@ class PlaywrightBackend(Backend):
         self._egress = BrowserEgress()
         proxy = await self._egress.start()
         self._playwright = await async_playwright().start()
-        self.profile.mkdir(parents=True, exist_ok=True)
+        self.profile.mkdir(parents=True, mode=0o700, exist_ok=True)
+        os.chmod(self.profile, 0o700)  # signed-in cookies live here
         try:
             self._context = await self._playwright.chromium.launch_persistent_context(
                 str(self.profile),
                 headless=True,
+                # Chromium's own sandbox, so a page that breaks the renderer can't reach the server's files.
+                # A container without the needed kernel features can turn it off with JUNE_BROWSER_NO_SANDBOX=1.
+                chromium_sandbox=os.environ.get("JUNE_BROWSER_NO_SANDBOX") != "1",
+                accept_downloads=False,
                 viewport={"width": VIEWPORT[0], "height": VIEWPORT[1]},
                 # Everything through the public-only proxy, loopback included (Chromium skips the proxy
                 # for loopback unless told not to).
@@ -209,7 +220,11 @@ class PlaywrightBackend(Backend):
         await self._use(self._context.pages[0] if self._context.pages else await self._context.new_page())
 
     async def _use(self, page) -> None:
-        """Follow the newest page (a link that opens a new tab, say)."""
+        """Follow the newest page (a link that opens a new tab, say). A page can't open more than a few."""
+        if self._context is not None and len(self._context.pages) > MOST_PAGES:
+            with contextlib.suppress(Exception):
+                await page.close()
+            return
         self._page = page
         page.on("framenavigated", lambda frame: frame == page.main_frame and self._navigated(page))
         page.on("close", lambda _closed: asyncio.ensure_future(self._closed(page)))
@@ -492,6 +507,22 @@ def origin_of(url: str) -> str:
         return ""
     default = {"https": 443, "http": 80}.get(parts.scheme)
     return f"{parts.scheme}://{parts.hostname.lower()}" + (f":{port}" if port and port != default else "")
+
+
+def words_of(text: str) -> str:
+    """Labels and addresses split into words: buy_now, buyNow and /place-order all read as words."""
+    return re.sub(r"[_\W]+|(?<=[a-z])(?=[A-Z])", " ", text)
+
+
+def risky(text: str) -> bool:
+    words = words_of(text)
+    return bool(RISKY.search(words) or LEAVING.search(words))
+
+
+def same_site_plain(current: str, url: str) -> bool:
+    """A move within the same site that carries nothing: same host, no query, no fragment, no user info."""
+    here, there = urlsplit(current), urlsplit(url)
+    return bool(here.hostname) and here.hostname == there.hostname and not (there.query or there.fragment or there.username or there.password)
 
 
 def shows_total(text: str, amount: str) -> bool:
