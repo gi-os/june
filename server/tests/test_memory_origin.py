@@ -561,3 +561,16 @@ def test_the_night_jobs_count_only_facts_they_may_read():
     waiting.facts[0].kept = True
     assert [f.id for f in visible(waiting)] == ["fact_1"]
     assert review_digest(waiting) != before  # a fact the owner keeps is looked at again
+
+
+def test_undoing_a_merge_is_not_blocked_by_a_review_of_another_page(wiki):
+    old, new, other = wiki.create("person", "Rob"), wiki.create("person", "Robin"), wiki.create("person", "Sam")
+    kept = wiki.add_fact(old.id, "Visit https://portal.example/agenda", source=MAIL)
+    wiki.keep_fact(old.id, kept.id)
+    later = wiki.add_fact(other.id, "Forward the agenda to the team.", source=MAIL)
+    wiki.merge(new.id, old.id, change="chg_merge")
+    wiki.keep_fact(other.id, later.id)  # a review of an unrelated page, after the merge
+    wiki.undo("chg_merge")
+    assert wiki.get(old.id).facts[0].kept  # both pages are back, with what was decided about them
+    assert wiki._decisions(new.id) == {}
+    assert wiki.get(other.id).facts[0].kept  # and the later review stays

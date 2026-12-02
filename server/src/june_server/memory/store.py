@@ -39,7 +39,7 @@ except ImportError:  # pragma: no cover
     fcntl = None
 
 JOURNAL = "june-writing"  # exists inside .git while a change is half made
-REVIEW_FILE = "review.json"  # in the wiki: what you decided in the review list (``memory/review.py``)
+REVIEW_FOLDER = "review"  # in the wiki, one file per page: what you decided in the review list (``memory/review.py``)
 
 
 class WikiError(Exception):
@@ -151,12 +151,12 @@ def origin_for(by: str, source: Source | None, origin: str | None) -> str:
     return "yours" if source is not None and source.kind == "chat" else "outside"
 
 
-def _decision_key(page_id: str, source: Source | None, text: str) -> str | None:
-    """What a review decision is about: these words, from this source, on this page. None for a fact with no source,
+def _decision_key(source: Source | None, text: str) -> str | None:
+    """What a review decision on a page is about: these words, from this source. None for a fact with no source,
     which no source can send again."""
     if source is None:
         return None
-    return f"{page_id}:{source.id}:{hashlib.sha256(text.encode()).hexdigest()[:16]}"
+    return f"{source.id}:{hashlib.sha256(text.encode()).hexdigest()[:16]}"
 
 
 def least_trusted(origins) -> str:
@@ -488,8 +488,8 @@ class WikiStore:
             page = self.get(page_id)
             if by == "june" and source is None:
                 raise WikiError("June needs a source for every fact it adds")
-            key = _decision_key(page_id, source, text) or ""
-            if by == "june" and self._decisions().get(key) == "removed":
+            key = _decision_key(source, text) or ""
+            if by == "june" and self._decisions(page_id).get(key) == "removed":
                 # Refused before any change starts: a refusal inside one would roll the whole change back.
                 raise Removed(f"{page.title}: you took these words out in the review list")
             with self.batch(f"Add a fact to {page.title}", by=by, **commit):
@@ -503,7 +503,7 @@ class WikiStore:
                     image=image,
                     origin=origin_for(by, source, origin),
                 )
-                fact.kept = by == "june" and self._decisions().get(key) == "kept"
+                fact.kept = by == "june" and self._decisions(page_id).get(key) == "kept"
                 page.facts.append(fact)
                 self._write(page)
                 return copy.deepcopy(fact)
@@ -586,32 +586,39 @@ class WikiStore:
             self._write(page)
             return copy.deepcopy(page)
 
-    def _decisions(self) -> dict[str, str]:
-        """What you decided in the review list, by page, source and words."""
+    def _review_file(self, page_id: str) -> Path:
+        return self.root / REVIEW_FOLDER / f"{page_id}.json"
+
+    def _decisions(self, page_id: str) -> dict[str, str]:
+        """What you decided in the review list about one page's facts, by source and words. One file per page, so
+        undoing a change to one page never runs into a review of another."""
         try:
-            found = json.loads((self.root / REVIEW_FILE).read_text(encoding="utf-8"))
+            found = json.loads(self._review_file(page_id).read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return {}
         return {str(key): str(value) for key, value in found.items()} if isinstance(found, dict) else {}
 
+    def _write_decisions(self, page_id: str, found: dict[str, str]) -> None:
+        path = self._review_file(page_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(found, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+
     def _decide(self, page_id: str, fact: Fact, decision: str) -> None:
         """Keep a review decision in the wiki, inside the change it belongs to, so a source that sends the same
         words again (the phone resends the calendar) gets the same answer, and undoing the change undoes it."""
-        key = _decision_key(page_id, fact.source, fact.text)
+        key = _decision_key(fact.source, fact.text)
         if key is None:
             return
-        found = self._decisions()
+        found = self._decisions(page_id)
         found[key] = decision
-        (self.root / REVIEW_FILE).write_text(json.dumps(found, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+        self._write_decisions(page_id, found)
 
     def _move_decisions(self, from_page: str, to_page: str) -> None:
         """A merge moves facts to another page: what you decided about them goes with them (and comes back with an undo,
-        since it is in the same commit)."""
-        found = self._decisions()
-        moved = {to_page + key[len(from_page):]: value for key, value in found.items() if key.startswith(from_page + ":")}
+        since it is in the same commit). Only the two pages' files change."""
+        moved = self._decisions(from_page)
         if moved:
-            found.update(moved)
-            (self.root / REVIEW_FILE).write_text(json.dumps(found, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+            self._write_decisions(to_page, {**self._decisions(to_page), **moved})
 
     def keep_fact(self, page_id: str, fact_id: str, *, by: str = "you", **commit) -> Fact:
         """You looked at a fact in the review list and kept it. It still counts as where it came from; it is only
