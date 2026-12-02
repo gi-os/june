@@ -372,6 +372,9 @@ def test_one_app_asking_again_and_again_cannot_flood_the_phone(client):
     asked = [p for p in client.get("/v1/proposals").json() if p["title"].startswith("Connect ")]
     assert len(asked) == MOST_ASKED_PER_HOUR
     assert client.get(started[-1].headers["location"] + "/status").json()["status"] == "waiting"  # the refused ones left it alone
+    # Another app still gets in: one app spending its share blocks only itself.
+    other = authorize(client, register(client, name="Claude")["client_id"], challenge, state="other")
+    assert other.headers["location"].startswith("/oauth/approve/")
 
 
 def test_a_flood_of_sign_ins_cannot_flood_the_phone(client):
