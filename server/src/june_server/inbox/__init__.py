@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import functools
+from functools import partial
 import hashlib
 import imaplib
 import json
@@ -52,6 +53,8 @@ LEAVES = {"mail": "mail", "messages": "message"}
 STEP = dt.timedelta(days=30)  # how far back one step of the history goes
 ASK_SECONDS = 60  # between tries after the model could not be reached
 LOOK_SECONDS = 25  # most a chat tool waits on a mail server or the Messages database to read a thread again
+LOOK_SOCKET = 10.0  # most one call waits for the mail server in such a read: under LOOK_SECONDS, so it ends by itself
+LOOK_AT_ONCE = 2  # threads read again at one time: a server that hangs can't pile up more
 LOOK_AT = 12  # messages of a mail thread read again: the newest
 LOOK_BACK = dt.timedelta(days=14)  # how far back from its last text a chat is read again
 
@@ -92,6 +95,7 @@ class Inbox:
         self._task: asyncio.Task | None = None
         self._wake: asyncio.Event | None = None
         self._model_down_until = 0.0
+        self._looking = 0  # threads being read again for a chat tool (see ``open``)
         # Turning a source off or forgetting it must win over work already under way (a poll in a thread, a
         # thread being read by the model). Each source has a number that goes up when that happens; work
         # that started under an older number is dropped, and checking the number and writing are one step.
@@ -648,14 +652,22 @@ class Inbox:
         return thread, kept, False
 
     async def _again(self, thread: Thread, rows: list[dict]) -> list[dict] | None:
+        if self._looking >= LOOK_AT_ONCE:
+            return None  # reads under way haven't ended: no more threads, and no more sockets
+        self._looking += 1
+        opened: list = []  # the mail sessions this read opened, so a read that runs out of time can drop them
         try:
             work = self._again_messages if thread.source == "messages" else self._again_mail
-            return await asyncio.wait_for(asyncio.to_thread(work, thread, rows), LOOK_SECONDS)
+            return await asyncio.wait_for(asyncio.to_thread(work, thread, rows, opened), LOOK_SECONDS)
         except (asyncio.TimeoutError, chatdb.ChatDbError, MailError, OSError, imaplib.IMAP4.error) as problem:
             log.info("Couldn't read a thread again (%s)", type(problem).__name__)  # never the words of it, or of the server
             return None
+        finally:
+            self._looking -= 1
+            for session in opened:  # the read ended or ran out of time: the connection goes now, and a call stuck on it with it
+                session.abort()
 
-    def _again_messages(self, thread: Thread, rows: list[dict]) -> list[dict]:
+    def _again_messages(self, thread: Thread, rows: list[dict], opened: list) -> list[dict]:
         chat = thread.key.removeprefix("messages:")
         edge = dt.timedelta(seconds=1)
         since = max(thread.first_at, thread.last_at - LOOK_BACK) - edge  # a chat of years: only the end of it is wanted
@@ -663,7 +675,7 @@ class Inbox:
         entries = [self._text_entry(text) for text in found]
         return [{"at": e.at, "sender": e.sender, "me": e.me, "text": redact(e.body)} for e in entries]
 
-    def _again_mail(self, thread: Thread, rows: list[dict]) -> list[dict]:
+    def _again_mail(self, thread: Thread, rows: list[dict], opened: list) -> list[dict]:
         wanted: dict[tuple[str, str], dict[int, tuple[str, bool]]] = {}  # (account, folder) -> uid -> (validity it was kept under, written by you)
         for row in rows[-LOOK_AT:]:  # only the newest are wanted
             head, _, uid = row["id"].rpartition(":")
@@ -676,7 +688,9 @@ class Inbox:
             account = accounts.get(account_id)
             if account is None:
                 continue
-            session = sign_in(account, self.connect_mail)
+            connect = partial(tls_connection, timeout=LOOK_SOCKET) if self.connect_mail is tls_connection else self.connect_mail
+            session = sign_in(account, connect, LOOK_SOCKET)
+            opened.append(session)
             try:
                 validity = session.open(folder)
                 same = [uid for uid, (kept, _) in uids.items() if kept == validity]  # a folder rebuilt since: the numbers mean nothing

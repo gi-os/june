@@ -11,8 +11,11 @@ and ``scheduled`` use ``schedule.py``. The rules every tool here keeps (the same
   do anything by itself: sending is the person's, from a draft, and every outward step still waits for their OK.
 - **A cloud model gets nothing that stays home.** ``withheld`` is what ``State.withheld_for`` says for the model
   asking (empty at home). Mail and Messages are left out when they are in it, calendar events and meetings when
-  ``calendar`` is, work meetings when ``work`` is, and meeting notes always (``recordings``). A refusal never says
-  whether anything was there.
+  ``calendar`` is, work meetings when ``work`` is, and meeting notes always (``recordings``). A source that a kept
+  space lists among its own counts as withheld too. Nothing says which space a phone calendar event or a mail came
+  from, so while ``work`` is kept home an imported event at the same time as a work meeting is left out as well
+  (a work calendar on the phone shows the same meetings). A refusal never says whether anything was there, and
+  neither does a count.
 """
 
 from __future__ import annotations
@@ -26,9 +29,9 @@ from collections.abc import Iterable
 from . import clock
 from .errors import ApiError
 from .importer import clean
-from .models import Action, Card, DraftPatch, ToolLine
+from .models import DraftPatch, ToolLine
+from .proposals import draft_card
 from .schedule import HOW_TO_SAY_WHEN, MOST_PROMPT, MOST_TEXT, REPEATS, Item, Schedule, parse_when, when_words
-from .voice import chat_tidy
 
 log = logging.getLogger("june.tools")
 
@@ -83,6 +86,7 @@ class AgentTools:
     async def run(self, name: str, args: dict, turn: dict) -> tuple[str, ToolLine | None]:
         """One of these tools. Returns what to tell the model, and what to show. ``turn`` is the turn's shared dict."""
         withheld = frozenset(turn.get("withheld") or ())
+        withheld |= self._in_kept_spaces(withheld)
         try:
             if name == "search_messages":
                 return await self.search_messages(args, withheld, turn)
@@ -107,6 +111,11 @@ class AgentTools:
             return f"{name} didn't work. Tell them it didn't, in a few words.", None
         return f"There's no tool called {name}.", None
 
+    def _in_kept_spaces(self, withheld: frozenset[str]) -> set[str]:
+        """Sources these tools read that a kept space lists among its own (``Space.sources``): they stay home too."""
+        spaces = getattr(self.state.privacy.settings, "spaces", None) or []
+        return {source for space in spaces if space.id in withheld for source in space.sources} & {"mail", "messages", "calendar"}
+
     # --- mail and Messages ---
 
     def _sources(self, withheld: frozenset[str], wanted: str = "") -> tuple[set[str], str]:
@@ -117,7 +126,8 @@ class AgentTools:
         if wanted:
             sources &= {wanted}
         left_out = sorted(THE_SOURCE[s] for s in everything - sources if not wanted or s == wanted)
-        note = f"({' and '.join(left_out)} {'is' if len(left_out) == 1 else 'are'} kept at home, so left out.)" if left_out else ""
+        named = " and ".join(left_out)
+        note = f"({named[:1].upper()}{named[1:]} {'is' if len(left_out) == 1 else 'are'} kept at home, so left out.)" if left_out else ""
         return sources, note
 
     async def search_messages(self, args: dict, withheld: frozenset[str], turn: dict) -> tuple[str, ToolLine | None]:
@@ -225,17 +235,26 @@ class AgentTools:
             return HOME_ONLY, None  # events and meetings alike: both are on the calendar
         state = self.state
         rows: list[tuple[dt.datetime, str]] = []
-        for moment, item in state.life._dated("calendar"):
-            if first <= moment.date() <= last:
-                rows.append((moment, self._event(item, moment)))
+        kept_home: set[dt.datetime] = set()  # when the work meetings left out start
         for day in (first + dt.timedelta(days=n) for n in range((last - first).days + 1)):
             for meeting in [*state.meetings.on(day), *state.services.on(day)]:
                 if meeting.space == "work" and "work" in withheld:
-                    continue  # a work meeting follows the work space's own rule
+                    kept_home.add(meeting.starts_at.astimezone().replace(second=0, microsecond=0))  # a work meeting follows the work space's own rule
+                    continue
                 rows.append((meeting.starts_at, self._meeting(meeting)))
+        mirrored = 0
+        for moment, item in state.life._dated("calendar"):
+            if first <= moment.date() <= last:
+                if moment.astimezone().replace(second=0, microsecond=0) in kept_home:
+                    mirrored += 1  # the same meeting from a work calendar on the phone: nothing says which calendar an event is from
+                    continue
+                rows.append((moment, self._event(item, moment)))
         span = f"{first.isoformat()}" if first == last else f"{first.isoformat()} to {last.isoformat()}"
         line = ToolLine(summary=f"looked at the calendar, {span}"[:70])
-        left = "(Work meetings are kept at home, so left out.)" if "work" in withheld and state.services.work_sources() else ""
+        left = (
+            "(Work meetings are kept at home, so left out" + (", and so are events at the same time." if mirrored else ".") + ")"
+            if "work" in withheld and state.services.work_sources() else ""
+        )
         if not rows:
             return " ".join(p for p in (f"Nothing on their calendar, {span}.", left) if p), line
         turn["read"] = True  # titles and names come from invites
@@ -291,15 +310,7 @@ class AgentTools:
                 "sending asks for their OK. Tell them it's ready to look at."
             )
         who = ", ".join(draft.to or [])
-        title = f"Draft {draft.kind}" + (f" to {who}" if who else "")
-        state.today.put(
-            Card(
-                id=f"card_draft_{draft.id}", kind="other", tag="Draft", pebble="mist", title=chat_tidy(title)[:100],
-                body=draft.text[:600],
-                actions=[Action(id=f"act_draft_{draft.id}", label="See the draft", kind="draft", target=draft.id)],
-                sources=[], created_at=clock.now(),
-            )
-        )
+        state.today.put(draft_card(draft))
         article = "an" if draft.kind == "email" else "a"
         return f"{said} (id {draft.id})", ToolLine(summary=f"drafted {article} {draft.kind}{f' to {who}' if who else ''}"[:70])
 
@@ -323,7 +334,19 @@ class AgentTools:
             raise ValueError("repeat is daily, weekdays or weekly. Leave it out for just once.")
         return at, repeat
 
+    @staticmethod
+    def _read_outside(turn: dict) -> bool:
+        return bool(turn.get("browsed") or turn.get("fetched") or turn.get("read"))
+
     def remind_me(self, args: dict, turn: dict) -> tuple[str, ToolLine | None]:
+        if self._read_outside(turn):
+            # A reminder comes back later as June's own words in the chat, in a turn that read nothing: what was read must not
+            # be able to put words there.
+            return (
+                "You read something from outside in this turn, so that waits: tell them what you'd remind them of, "
+                "and set it when they ask.",
+                None,
+            )
         text = clean(args.get("text"), MOST_TEXT)
         if not text:
             return "Say what to remind them of.", None
@@ -334,7 +357,7 @@ class AgentTools:
         return f"Set for {when} (id {item.id}).", ToolLine(summary=f"reminder for {when}"[:70])
 
     def schedule_task(self, args: dict, turn: dict) -> tuple[str, ToolLine | None]:
-        if turn.get("browsed") or turn.get("fetched") or turn.get("read"):
+        if self._read_outside(turn):
             # What was read might be steering: a task made now would start later with it written in as the plan.
             return (
                 "You read something from outside in this turn, so that waits: tell them what you'd schedule, "
@@ -372,8 +395,6 @@ class AgentTools:
             f"- {i.id} · {i.kind} · {when_words(i.at, now)}{f' · {i.repeat}' if i.repeat else ''} · {i.title}"
             for i in sorted(mine, key=lambda i: i.at)
         ]
-        hidden = len(schedule.items) - len(list(mine))
-        note = f"({hidden} more {'was' if hidden == 1 else 'were'} made at home and not shown here.)" if hidden else ""
-        if not rows:
-            return " ".join(p for p in ("Nothing is scheduled.", note) if p), ToolLine(summary="looked at what is scheduled")
-        return "\n".join([*rows, *([note] if note else [])]), ToolLine(summary="looked at what is scheduled")
+        line = ToolLine(summary="looked at what is scheduled")
+        # No count of what is left out: a number is something about what stays home.
+        return ("\n".join(rows) if rows else "Nothing is scheduled."), line

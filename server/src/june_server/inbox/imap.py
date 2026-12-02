@@ -45,8 +45,8 @@ def imap_date(day: dt.date) -> str:
     return f"{day.day:02d}-{MONTHS[day.month - 1]}-{day.year}"
 
 
-def tls_connection(host: str, port: int) -> imaplib.IMAP4:
-    return imaplib.IMAP4_SSL(host, port, ssl_context=ssl.create_default_context(), timeout=TIMEOUT)
+def tls_connection(host: str, port: int, timeout: float = TIMEOUT) -> imaplib.IMAP4:
+    return imaplib.IMAP4_SSL(host, port, ssl_context=ssl.create_default_context(), timeout=timeout)
 
 
 @dataclass
@@ -145,13 +145,30 @@ class Session:
         except Exception:  # already gone
             pass
 
+    def abort(self) -> None:
+        """Drop the connection now, without saying goodbye to a server that isn't answering. A read blocked on it ends."""
+        try:
+            self._client.shutdown()
+        except Exception:  # already gone
+            pass
 
-def sign_in(account: Account, connect: Callable[[str, int], imaplib.IMAP4] = tls_connection) -> Session:
-    """Connect and sign in. Raises ``MailError`` with a message that is safe to show."""
+    def set_timeout(self, seconds: float) -> None:
+        """No call waits longer than this for the server."""
+        try:
+            self._client.sock.settimeout(seconds)
+        except (AttributeError, OSError):
+            pass
+
+
+def sign_in(account: Account, connect: Callable[[str, int], imaplib.IMAP4] = tls_connection, timeout: float | None = None) -> Session:
+    """Connect and sign in. Raises ``MailError`` with a message that is safe to show. With ``timeout``, no call
+    (the sign-in included) waits longer than that for the server."""
     try:
         client = connect(account.host, account.port)
     except (OSError, ssl.SSLError, imaplib.IMAP4.error) as problem:
         raise MailError(f"Could not reach {account.name}.") from problem
+    if timeout:
+        Session(client).set_timeout(timeout)
     try:
         client.login(account.user, account.password)
     except imaplib.IMAP4.error as problem:
@@ -161,6 +178,7 @@ def sign_in(account: Account, connect: Callable[[str, int], imaplib.IMAP4] = tls
             pass
         raise MailError(f"Could not sign in to {account.name}. Check the app password.", "sign_in") from problem
     except (OSError, ssl.SSLError) as problem:
+        Session(client).abort()  # a server that stopped answering: the connection is closed, not left open
         raise MailError(f"Could not reach {account.name}.") from problem
     return Session(client)
 

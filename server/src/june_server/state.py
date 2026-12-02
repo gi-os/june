@@ -59,7 +59,7 @@ from .meetings import Meetings
 from .notes_service import MeetingServices
 from .onboarding import Onboarding
 from .privacy import PrivacyStore
-from .proposals import Drafts, Proposals
+from .proposals import DRAFT_CARD, Drafts, Proposals
 from .style import SOURCES as STYLE_SOURCES, GPUStyleModel, StyleModel, Writing, WritingStyle
 from .tasks import TaskStore
 from .today import TodayCards
@@ -67,6 +67,7 @@ from .voice import Voice, chat_tidy, find_soul
 from .brain import (
     AGENT_TOOL_NAMES,
     MOST_TOOL_ROUNDS,
+    SCHEDULED,
     ModelError,
     TOOLS,
     LocalModel,
@@ -117,7 +118,7 @@ MOST_TASK_ROUNDS = 30  # a Desk task can take many more steps than a chat reply
 MOST_COMMAND = 2000  # longer than this can't be shown in full for approval
 MOST_CARRY_ON = 4000  # characters of a tool's result June is handed when she carries on after an OK
 BROWSER_CARD = "card_browser"
-STANDALONE = ("msg_checkin_", "msg_say_")  # ids of what June says by herself, not as an answer
+STANDALONE = ("msg_checkin_", "msg_say_", SCHEDULED)  # ids of what June says by herself, not as an answer
 
 
 def _write_atomically(path: pathlib.Path, text: str) -> None:
@@ -261,6 +262,7 @@ class State:
             [] if self.real else sample_life.drafts(),
             self.proposals,
             path=settings.server.data_dir / "drafts.json" if self.real else None,
+            on_evicted=lambda draft_id: self.today.remove(f"{DRAFT_CARD}{draft_id}"),  # a draft put away takes its card with it
         )
         if not self.real:
             for draft in sample_life.drafts():

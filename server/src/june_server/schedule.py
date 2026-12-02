@@ -12,7 +12,11 @@ looks at it every half minute. It reuses what is there for the rest:
 The list is kept in ``<data_dir>/schedule.json`` so it survives a restart. A repeat is daily, on weekdays or
 weekly, never more often. A time that passed while the server was off fires once when it is back (a reminder up to
 a day late, a task up to two hours late) and is then set for its next time; older ones are dropped and said so.
-Anything that fires says in the chat that it was scheduled, so nothing starts out of the blue.
+Anything that fires says in the chat that it was scheduled, so nothing starts out of the blue. Those chat messages
+have their own id prefix (``SCHEDULED``): later prompts show them as notes, not as June speaking freely.
+
+Times are the clock on the wall of the Mac's own zone, worked out for each day (``at_wall``), so a daily 09:00 stays
+09:00 across a change of summer time and a date typed in March for April gets April's offset.
 """
 
 from __future__ import annotations
@@ -28,20 +32,23 @@ import secrets
 from types import SimpleNamespace
 
 from . import clock
+from .brain import SCHEDULED
 from .checkins import _write_private
 from .errors import ApiError
 from .models import Action, Card
+from .proposals import DRAFT_CARD, draft_card
 
 log = logging.getLogger("june.schedule")
 
 REPEATS = ("daily", "weekdays", "weekly")
 MOST_ITEMS = 30
+MOST_BY_JUNE = 20  # of those, what June makes: the rest is kept for the ones you make yourself
 MOST_AHEAD = dt.timedelta(days=366)
 POLL = 30.0  # seconds between looks at what is due
 LATE = {"reminder": dt.timedelta(days=1), "task": dt.timedelta(hours=2)}  # how late one may still fire
 RETRY = dt.timedelta(minutes=5)  # a task that couldn't start (no model right now) is tried again after this
 CARD_PREFIX = "card_reminder_"
-DRAFT_CARD_PREFIX = "card_draft_"
+TRIES = 3  # a task that can't start is tried this many times, RETRY apart, and then said
 MOST_TEXT = 200
 MOST_PROMPT = 4000
 
@@ -53,16 +60,26 @@ _UNIT = {"m": "minutes", "h": "hours", "d": "days"}
 HOW_TO_SAY_WHEN = "Say when as a date and time like 2026-12-03 09:00, a time like 09:00, or like in 30 minutes."
 
 
+def at_wall(day: dt.date, wall: dt.time) -> dt.datetime:
+    """``wall`` on ``day`` in the Mac's own zone, with the offset that day has (summer time or not)."""
+    return dt.datetime.combine(day, wall.replace(second=0, microsecond=0, tzinfo=None)).astimezone()
+
+
+def wall_of(moment: dt.datetime) -> dt.time:
+    """The clock on the wall at ``moment``, in the Mac's own zone."""
+    return moment.astimezone().time().replace(second=0, microsecond=0)
+
+
 def parse_when(text: str, now: dt.datetime) -> dt.datetime | None:
-    """A time from words a model can write, in the server's timezone. A time of day with no date is the next
-    time it is that o'clock; a date with no time is nine in the morning. None when it isn't one of these."""
+    """A time from words a model can write, in the Mac's own zone. A time of day with no date is the next time
+    it is that o'clock; a date with no time is nine in the morning. None when it isn't one of these."""
     said = " ".join(str(text or "").split())
     if not said:
         return None
     relative = _RELATIVE.match(said)
     if relative:
         unit = _UNIT[relative[2][0].lower()]
-        return (now + dt.timedelta(**{unit: int(relative[1])})).replace(second=0, microsecond=0)
+        return (now + dt.timedelta(**{unit: int(relative[1])})).replace(second=0, microsecond=0).astimezone()
     clock_time = _CLOCK.match(said)
     if clock_time:
         hour, minute, half = int(clock_time[1]), int(clock_time[2] or 0), (clock_time[3] or "").lower()
@@ -72,28 +89,31 @@ def parse_when(text: str, now: dt.datetime) -> dt.datetime | None:
             hour = hour % 12 + (12 if half == "pm" else 0)
         if hour > 23 or minute > 59:
             return None
-        moment = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
-        return moment if moment > now else moment + dt.timedelta(days=1)
+        today = now.astimezone().date()
+        moment = at_wall(today, dt.time(hour, minute))
+        return moment if moment > now else at_wall(today + dt.timedelta(days=1), dt.time(hour, minute))
     try:
         if _DAY.match(said):  # a day alone (Python would read it as midnight)
-            moment = dt.datetime.combine(dt.date.fromisoformat(said), dt.time(9, 0))
-        else:
-            moment = dt.datetime.fromisoformat(said.replace("Z", "+00:00"))
+            return at_wall(dt.date.fromisoformat(said), dt.time(9, 0))
+        moment = dt.datetime.fromisoformat(said.replace("Z", "+00:00"))
     except ValueError:
         return None
-    return moment.astimezone(now.tzinfo) if moment.tzinfo else moment.replace(tzinfo=now.tzinfo)
+    if moment.tzinfo:  # said with an offset: that moment, whatever the zone
+        return moment.astimezone()
+    return at_wall(moment.date(), moment.time())  # said as the clock on the wall: the offset of that day
 
 
-def next_time(at: dt.datetime, repeat: str, after: dt.datetime) -> dt.datetime:
-    """The first time of a repeat that is later than ``after``, at the same hour as ``at`` (the clock on the wall, so
-    a change of summer time doesn't move it)."""
+def next_time(at: dt.datetime, repeat: str, after: dt.datetime, wall: dt.time | None = None) -> dt.datetime:
+    """The first time of a repeat that is later than ``after``, on the same clock on the wall as ``at`` (or ``wall``),
+    worked out day by day, so a change of summer time doesn't move it."""
+    wall = wall or wall_of(at)
     moment = at
     while moment <= after:
-        day = moment.date() + dt.timedelta(days=7 if repeat == "weekly" else 1)
+        day = moment.astimezone().date() + dt.timedelta(days=7 if repeat == "weekly" else 1)
         if repeat == "weekdays":
             while day.weekday() >= 5:
                 day += dt.timedelta(days=1)
-        moment = dt.datetime.combine(day, at.time(), tzinfo=at.tzinfo)
+        moment = at_wall(day, wall)
     return moment
 
 
@@ -110,31 +130,44 @@ class Item:
     model: str = ""
     made: dt.datetime | None = None
     tries: int = 0
+    retry_at: dt.datetime | None = None  # a task that couldn't start waits for this; ``at`` (the schedule's own time) never moves for it
+    by: str = "june"  # who made it: june, or you (a later screen in the app)
+    wall: str = ""  # a repeat's clock on the wall, "09:00", kept so one shifted by summer time once doesn't stay shifted
+
+    def wall_time(self) -> dt.time | None:
+        try:
+            return dt.time.fromisoformat(self.wall) if self.wall else None
+        except ValueError:
+            return None
 
     def line(self) -> dict:
         data = dataclasses.asdict(self)
-        data["at"] = self.at.isoformat()
-        data["made"] = self.made.isoformat() if self.made else None
+        for name in ("at", "made", "retry_at"):
+            data[name] = getattr(self, name).isoformat() if getattr(self, name) else None
         return data
 
     @classmethod
     def read(cls, saved: dict) -> Item:
-        at = dt.datetime.fromisoformat(saved["at"])
-        made = saved.get("made")
+        """An item from the file. Raises ValueError, KeyError or TypeError for one that isn't whole."""
+        if saved["kind"] not in ("reminder", "task"):
+            raise ValueError("kind")
+        when = lambda text: (lambda t: t if t.tzinfo else t.astimezone())(dt.datetime.fromisoformat(text)) if text else None  # noqa: E731
         return cls(
-            id=str(saved["id"]), kind=saved["kind"], title=str(saved["title"]), at=at if at.tzinfo else at.astimezone(),
+            id=str(saved["id"]), kind=saved["kind"], title=str(saved["title"]), at=when(saved["at"]),
             repeat=saved.get("repeat") if saved.get("repeat") in REPEATS else "", prompt=str(saved.get("prompt") or ""),
             agent=str(saved.get("agent") or ""), where="cloud" if saved.get("where") == "cloud" else "local",
-            model=str(saved.get("model") or ""), made=dt.datetime.fromisoformat(made) if made else None, tries=int(saved.get("tries") or 0),
+            model=str(saved.get("model") or ""), made=when(saved.get("made")), tries=int(saved.get("tries") or 0),
+            retry_at=when(saved.get("retry_at")), by="you" if saved.get("by") == "you" else "june", wall=str(saved.get("wall") or ""),
         )
 
 
 def when_words(moment: dt.datetime, now: dt.datetime) -> str:
     """A time for the person to read: "today at 14:30", "tomorrow at 09:00", "Thu Dec 3 at 09:00"."""
+    moment, today = moment.astimezone(), now.astimezone().date()
     day = moment.date()
-    if day == now.date():
+    if day == today:
         name = "today"
-    elif day == now.date() + dt.timedelta(days=1):
+    elif day == today + dt.timedelta(days=1):
         name = "tomorrow"
     else:
         name = f"{clock.weekday(day)[:3]} {moment:%b} {moment.day}"
@@ -178,19 +211,34 @@ class Schedule:
 
     # --- kept on disk ---
 
+    @staticmethod
+    def _whole(entry) -> bool:
+        """Whether a reminder shown today, as kept in the file, has everything its card needs."""
+        try:
+            return all(isinstance(entry[k], str) for k in ("id", "title", "at", "card")) and bool(dt.datetime.fromisoformat(entry["at"]))
+        except (KeyError, TypeError, ValueError):
+            return False
+
     def _load(self) -> None:
         try:
             saved = json.loads(self._path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return
-        for entry in saved.get("items", []) if isinstance(saved, dict) else []:
+        if not isinstance(saved, dict):
+            return
+        skipped = 0
+        for entry in saved.get("items") if isinstance(saved.get("items"), list) else []:
             try:
                 self.items.append(Item.read(entry))
-            except (ValueError, KeyError, TypeError):
-                continue
-        for entry in saved.get("fired", []) if isinstance(saved, dict) else []:
-            if isinstance(entry, dict) and isinstance(entry.get("id"), str) and isinstance(entry.get("title"), str):
+            except (ValueError, KeyError, TypeError, AttributeError):
+                skipped += 1
+        for entry in saved.get("fired") if isinstance(saved.get("fired"), list) else []:
+            if self._whole(entry):
                 self.fired.append(entry)
+            else:
+                skipped += 1
+        if skipped:
+            log.warning("Left out %s entries of the schedule that couldn't be read", skipped)  # the rest still run
 
     def _save(self) -> None:
         if not self.state.real:
@@ -205,10 +253,14 @@ class Schedule:
 
     def add(self, item: Item) -> Item:
         now = clock.now()
+        if item.by == "june" and sum(1 for i in self.items if i.by == "june") >= MOST_BY_JUNE:
+            raise ApiError(409, "conflict", f"{MOST_BY_JUNE} things June scheduled are waiting already. Cancel one first.")
         if len(self.items) >= MOST_ITEMS:
             raise ApiError(409, "conflict", f"{MOST_ITEMS} things are scheduled already. Cancel one first.")
         if item.at > now + MOST_AHEAD:
             raise ApiError(422, "invalid_request", "That is more than a year away.")
+        if item.repeat and not item.wall:
+            item.wall = f"{wall_of(item.at):%H:%M}"
         item.made = now
         self.items.append(item)
         self._save()
@@ -235,9 +287,9 @@ class Schedule:
         )
 
     def _sync_cards(self, now: dt.datetime | None = None) -> None:
-        """Today has the reminders that came today, and no other day's (and no old draft cards)."""
-        today = (now or clock.now()).date()
-        self.fired = [e for e in self.fired if dt.datetime.fromisoformat(e["at"]).astimezone().date() == today]
+        """Today has the reminders that came today and the drafts June wrote today, and no other day's."""
+        today = (now or clock.now()).astimezone().date()
+        self.fired = [e for e in self.fired if self._whole(e) and dt.datetime.fromisoformat(e["at"]).astimezone().date() == today]
         cards = self.state.today.cards
         keep = {e["card"] for e in self.fired}
         for card_id in [c for c in cards if (c.startswith(CARD_PREFIX) and c not in keep) or self._old_draft_card(cards[c], today)]:
@@ -245,12 +297,19 @@ class Schedule:
         for entry in self.fired:
             if entry["card"] not in cards:
                 self.state.today.put(self._card(entry))
+        for draft in self.state.drafts.all():  # drafts are kept across a restart, and so is the way to them
+            if draft.updated_at.astimezone().date() == today and draft_card(draft).id not in cards:
+                self.state.today.put(draft_card(draft))
 
     @staticmethod
     def _old_draft_card(card: Card, today: dt.date) -> bool:
-        return card.id.startswith(DRAFT_CARD_PREFIX) and card.created_at.astimezone().date() != today
+        return card.id.startswith(DRAFT_CARD) and card.created_at.astimezone().date() != today
 
     # --- the loop's step ---
+
+    @staticmethod
+    def _due(item: Item, now: dt.datetime) -> bool:
+        return item.at <= now and (item.retry_at is None or item.retry_at <= now)
 
     async def tick(self, now: dt.datetime | None = None) -> list[str]:
         """Do what is due. Returns the ids that fired (for tests and the log)."""
@@ -258,32 +317,54 @@ class Schedule:
             now = now or clock.now()
             self._sync_cards(now)
             done: list[str] = []
-            for item in sorted((i for i in self.items if i.at <= now), key=lambda i: i.at):
+            for item in sorted((i for i in self.items if self._due(i, now)), key=lambda i: i.at):
                 if item not in self.items:  # cancelled while an earlier one was starting
                     continue
-                if now - item.at > LATE[item.kind]:
-                    self._missed(item, now)
-                    continue
-                if await self._fire(item, now):
-                    done.append(item.id)
-                    self._after(item, now)
-                elif item.tries >= 3:
-                    self._give_up(item, now)
-                else:
-                    item.tries += 1
-                    item.at = now + RETRY
-                    self._save()
+                try:
+                    if await self._step(item, now):
+                        done.append(item.id)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as problem:  # one that can't be done never keeps the others from theirs
+                    log.warning("A scheduled %s failed (%s)", item.kind, type(problem).__name__)
+                    if item in self.items:
+                        self._failed(item, now)
             return done
 
+    async def _step(self, item: Item, now: dt.datetime) -> bool:
+        if now - item.at > LATE[item.kind]:
+            self._missed(item, now)
+            return False
+        if item.kind == "reminder":
+            self._remind(item, now)
+            self._after(item, now)
+            return True
+        return await self._start(item, now)
+
     def _after(self, item: Item, now: dt.datetime) -> None:
+        """It was done: a repeat is set for its next time, anything else goes. Saved at once."""
+        item.tries, item.retry_at = 0, None
         if item.repeat:
-            item.at, item.tries = next_time(item.at, item.repeat, now), 0
-        else:
+            item.at = next_time(item.at, item.repeat, now, item.wall_time())
+        elif item in self.items:
             self.items.remove(item)
         self._save()
 
+    def _failed(self, item: Item, now: dt.datetime) -> None:
+        """It couldn't be done now: tried again after a while, then said. The time it was set for stays as it was, so
+        a repeat doesn't drift and the limit on how late it may be keeps counting from the right time."""
+        if item.tries >= TRIES:
+            self._say(item, f"couldn't start {item.title[:100]}. the model wasn't ready")
+            self._after(item, now)
+            return
+        item.tries += 1
+        item.retry_at = now + RETRY
+        self._save()
+
     def _say(self, item: Item, text: str) -> None:
-        self.state._june_says(text, brain=SimpleNamespace(where=item.where, model=item.model or "june"))
+        self.state._june_says(
+            text, message_id=f"{SCHEDULED}{secrets.token_hex(4)}", brain=SimpleNamespace(where=item.where, model=item.model or "june")
+        )
 
     def _missed(self, item: Item, now: dt.datetime) -> None:
         """It was due while the server was off, and too long ago to be worth saying now."""
@@ -291,21 +372,21 @@ class Schedule:
         log.info("A scheduled %s was too late to run", item.kind)
         self._after(item, now)
 
-    def _give_up(self, item: Item, now: dt.datetime) -> None:
-        self._say(item, f"couldn't start {item.title[:100]}. the model wasn't ready")
-        self._after(item, now)
-
-    async def _fire(self, item: Item, now: dt.datetime) -> bool:
-        if item.kind == "reminder":
-            self._remind(item, now)
-            return True
+    async def _start(self, item: Item, now: dt.datetime) -> bool:
         agent = next((a for a in self.state.agents() if a.id == item.agent), None)
         if agent is None or not agent.ready:
-            return False  # no model right now (or the cloud was turned off): tried again soon, and then said
+            self._failed(item, now)  # no model right now (or the cloud was turned off)
+            return False
+        before = dataclasses.replace(item)
+        self._after(item, now)  # set for its next time (or taken off) and saved BEFORE it starts: a stop in between can't start it twice
         try:
             self.state.start_task(item.title, agent, item.prompt)
         except ApiError as problem:
             log.info("A scheduled task didn't start: %s", problem.message)
+            self.items = [before if i.id == before.id else i for i in self.items]  # put back as it was
+            if not any(i.id == before.id for i in self.items):
+                self.items.append(before)
+            self._failed(before, now)
             return False
         self._say(item, f"started a task you scheduled: {item.title[:100]}")
         return True
