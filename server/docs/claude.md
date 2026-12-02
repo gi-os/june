@@ -44,7 +44,7 @@ A relative path is under `data_dir`. June refuses a key file that other users ca
 
 Whatever is in `never_send` stays home, always. Recordings do too. On a cloud brain June:
 
-- leaves out the wiki facts that came from those categories, and a page's summary when one of its facts was left out. A page with nothing left is left out whole, in the prompt, in her lookups and in what the app is told she used. A person page whose summary reads like a contact (a birthday, an employer) counts as contacts even if it was brought in before pages were marked, unless you wrote the summary. A fact June noted in a chat goes to Claude only if that chat was with Claude;
+- leaves out the wiki facts that came from those categories, and a page's summary when one of its facts was left out. A page with nothing left is left out whole, in the prompt, in her lookups and in what the app is told she used. A person page whose summary reads like a contact (a birthday, an employer) counts as contacts even if it was brought in before pages were marked, unless you wrote the summary. A fact June noted goes to Claude only if Claude was answering when she noted it (in chat or in a Desk task; kept across restarts, and for any age of chat);
 - leaves out the matching parts of check-ins and day lines (calendar, reminders, birthdays, photos, places, and Desk results from the model at home), and says nothing about them instead of saying "nothing";
 - reads only the conversation Claude took part in. What the model at home said, and the messages it answered, stay out. A chat can open with June's own message (a check-in): it is kept, with a short note in place of the turn the API wants first;
 - tells Claude what it can't see, so June says "can't see that one here" instead of guessing;
@@ -52,7 +52,7 @@ Whatever is in `never_send` stays home, always. Recordings do too. On a cloud br
 
 What you type goes to Claude when the message goes there: that is the question `auto` asks.
 
-A line for a day is kept against what Claude was allowed to see, so it is written again when that changes. A Desk task on Claude that waits for an OK stops, with a plain message, if your settings get stricter meanwhile (the cloud turned off, or more kept home). On a Claude server the saved `cloud` setting from a model at home is left as it was, so going back to a model at home doesn't turn a "never" into "allowed".
+A line for a day is kept against what Claude was allowed to see, so it is written again when that changes. What is private is decided for the model that will be sent to, in one lookup: a key file that goes away halfway sends nothing. A Desk task on Claude that waits for an OK stops, with a plain message, if your settings get stricter meanwhile (the cloud turned off, or more kept home). On a Claude server the saved `cloud` setting from a model at home is left as it was, so going back to a model at home doesn't turn a "never" into "allowed".
 
 ## How it talks to Claude
 

@@ -353,7 +353,7 @@ def shielded(
     *,
     visit_facts: Iterable[str] = (),
     contact_pages: Iterable[str] = (),
-    chats: Iterable[str] | None = None,
+    cloud_sources: Iterable[str] | None = None,
 ) -> list[Page]:
     """The pages a cloud model may see: with what came from a withheld category taken out.
 
@@ -364,10 +364,10 @@ def shielded(
     wrote that summary yourself. A page with nothing left is dropped whole. Pages that lost nothing
     come through as they are.
 
-    ``chats`` (when given) names the chats the cloud model took part in, by the start of your message
-    (a fact's source title): a fact remembered in any other chat stays home."""
+    ``cloud_sources`` (when given) names the chat sources noted while a cloud model answered: a fact noted
+    in any other chat stays home."""
     withheld, visits, contacts = set(withheld), set(visit_facts), set(contact_pages)
-    cloud_chats = None if chats is None else set(chats)
+    cloud_chats = None if cloud_sources is None else set(cloud_sources)
     if not withheld:
         return list(pages)
     kept = []
@@ -377,7 +377,7 @@ def shielded(
             for f in page.facts
             if not (f.source and SOURCE_CATEGORY.get(f.source.kind) in withheld)
             and not ("location" in withheld and f.id in visits)
-            and not (cloud_chats is not None and f.source and f.source.kind == "chat" and f.source.title not in cloud_chats)
+            and not (cloud_chats is not None and f.source and f.source.kind == "chat" and f.source.id not in cloud_chats)
         ]
         mine = page.summary_by == "you"  # a summary you wrote yourself isn't from a contact or from a dropped fact
         lost = len(facts) != len(page.facts) or ("contacts" in withheld and page.id in contacts and not mine)

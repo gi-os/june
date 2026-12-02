@@ -176,6 +176,7 @@ class State:
         )
         self._command_count = 0
         self._skill_changes: dict[str, tuple[str, bool, str]] = {}  # change id -> (skill, was new, commit)
+        self._cloud_sources: set[str] | None = None  # chat sources noted while Claude answered (read when first needed)
         self._wiki_lock = threading.Lock()
         self.boards: dict[str, Board] = {} if self.real else {board.id: board for board in sample.boards()}
         self.nights: list[Night] = [] if self.real else sample.nights()
@@ -384,13 +385,14 @@ class State:
             return list(pages)
         return shielded(
             pages, withheld, visit_facts=self.importer.visit_facts(), contact_pages=self.importer.contact_pages(),
-            chats=self.chats_with_claude(),
+            cloud_sources=self.cloud_chat_sources(),
         )
 
     def withheld_for(self, brain) -> frozenset[str]:
         """What must stay home when ``brain`` answers: nothing for a model at home; for Claude, whatever
-        is in never_send, and recordings always."""
-        if getattr(brain, "where", "local") != "cloud":
+        is in never_send, and recordings always. Decide from the brain that will send, and no brain on a
+        Claude server (a key that went away) counts as Claude: never as the model at home."""
+        if getattr(brain, "where", "cloud" if self.on_claude else "local") != "cloud":
             return frozenset()
         return frozenset([*self.privacy.settings.never_send, "recordings"])
 
@@ -398,7 +400,7 @@ class State:
         """The conversation ``brain`` may read. Claude reads only what it took part in: your messages
         that it answered, and what it said. What the model at home said may hold what never leaves
         home, so it stays out, and so do the messages it answered."""
-        if getattr(brain, "where", "local") != "cloud":
+        if getattr(brain, "where", "cloud" if self.on_claude else "local") != "cloud":
             return history
         return self._with_claude(history)
 
@@ -419,11 +421,26 @@ class State:
                 asked = None
         return kept
 
-    def chats_with_claude(self) -> frozenset[str]:
-        """The start of each of your messages that Claude answered. A fact remembered from one of those is
-        Claude's to know; one from a chat with the model at home may hold what never leaves home.
-        (A wiki fact keeps the start of the message it came from as its source title.)"""
-        return frozenset(m.text[:80] for m in self._with_claude(self.messages) if m.role == "you")
+    def cloud_chat_sources(self) -> frozenset[str]:
+        """The sources of the facts June noted while Claude answered (in chat or in a Desk task). Those are
+        Claude's to know; a fact noted while the model at home answered may hold what never leaves home."""
+        if self._cloud_sources is None:
+            try:
+                self._cloud_sources = set(json.loads((self.settings.server.data_dir / "cloud_chat_sources.json").read_text()))
+            except (OSError, ValueError, TypeError):
+                self._cloud_sources = set()
+        return frozenset(self._cloud_sources)
+
+    def _note_cloud_source(self, source_id: str) -> None:
+        if source_id in self.cloud_chat_sources():
+            return
+        self._cloud_sources.add(source_id)
+        path = self.settings.server.data_dir / "cloud_chat_sources.json"
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(sorted(self._cloud_sources)))
+        except OSError as problem:
+            log.warning("Couldn't keep which facts Claude noted: %s", problem.strerror)
 
     def model_down(self, brain, problem: Exception) -> str:
         """What the app is told when the model can't answer."""
@@ -672,7 +689,7 @@ class State:
                 kind = args.get("kind") if args.get("kind") in ("person", "place", "project", "device") else "project"
                 if not about or not fact:
                     return "Say what it's about and the fact.", None, None, None
-                self.remember(about, kind, fact, asked)
+                self.remember(about, kind, fact, asked, cloud=bool(turn.get("withheld")))
                 return f"Saved on {about}.", ToolLine(summary=f"noted on {about[:60]}"), None, None
             if name == "read_skill":
                 skill = self.skills.get(str(args.get("name", "")).strip().lower())
@@ -1547,15 +1564,18 @@ class State:
             model=run.model,
         )
 
-    def remember(self, about: str, kind: str, fact: str, said: str) -> None:
-        """A fact from chat, on its page in your own wiki."""
+    def remember(self, about: str, kind: str, fact: str, said: str, cloud: bool = False) -> None:
+        """A fact from chat, on its page in your own wiki. ``cloud`` says Claude was answering: the fact
+        is then Claude's to know later (see ``cloud_chat_sources``)."""
         store = self.mine.store
         about, fact = clean(about, 80), clean_fact(fact)
         if not about or not fact:
             return
         page = store.find(about) or store.create(kind, about)
-        source = PageSource(kind="chat", id="src_" + hashlib.sha256(f"chat:{said}:{fact}".encode()).hexdigest()[:16], title=said[:80] or fact[:80])
+        source = PageSource(kind="chat", id="src_" + hashlib.sha256(f"chat:{said}:{fact}".encode()).hexdigest()[:16], title=" ".join(said.split())[:80].strip() or fact[:80])  # one line, as a source title must be
         self.mine.index.remember_source(source.id, source.kind, source.title, iso(clock.now()))
+        if cloud:
+            self._note_cloud_source(source.id)  # before the fact exists: it is never there without its mark
         store.add_fact(page.id, fact, source=source)
         self.mine.index.rebuild(store.pages(), store.head())
 
