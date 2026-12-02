@@ -289,6 +289,27 @@ final class AccessibilityAuditTests: XCTestCase {
         try audit(app, screen: "Proposal")
     }
 
+    /// The apps list, opened from Map's Apps entry.
+    @MainActor
+    func testAppsList() throws {
+        let app = launch(["-JuneTab", "map", "-JuneApp", "list"])
+        XCTAssertTrue(app.descendants(matching: .any)["app-app_budget"].waitForExistence(timeout: 15))
+        expandSheet(app)
+        ignoresHiddenScreen = true
+        try audit(app, screen: "Apps list")
+    }
+
+    /// The sample Budget app: stats, progress, a chart, a form, lists, a table and buttons.
+    @MainActor
+    func testBudgetApp() throws {
+        let app = launch(["-JuneTab", "map", "-JuneApp", "app_budget"])
+        let last = app.buttons["Clear Expenses"].firstMatch
+        XCTAssertTrue(app.descendants(matching: .any)["stat-Spent"].waitForExistence(timeout: 15))
+        expandSheet(app)
+        ignoresHiddenScreen = true
+        try audit(app, screen: "Budget app", stops: [.start, .end], endMarker: last)
+    }
+
     @MainActor
     func testWikiPage() throws {
         let app = launch(["-JuneTab", "map", "-JuneWiki", "pg_mac_mini"])

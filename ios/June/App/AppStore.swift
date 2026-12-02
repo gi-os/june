@@ -33,6 +33,11 @@ enum JuneTab: String, CaseIterable, Identifiable {
 }
 
 struct WikiRoute: Identifiable, Hashable { let id: String }
+/// The Apps screen: the list, or one app that a link opened.
+struct AppsRoute: Identifiable, Hashable {
+    var app: String?
+    var id: String { app ?? "" }
+}
 struct DraftRoute: Identifiable, Hashable { let id: String; var text: String }
 
 /// What the right page of the spread shows (and what a phone shows as a sheet).
@@ -41,6 +46,7 @@ enum DetailRoute: Equatable {
     case draft(DraftRoute)
     case money
     case browser
+    case apps(AppsRoute)
     case wiki(String)
     case task(String)
 }
@@ -72,6 +78,9 @@ final class AppStore {
     var moneyRoute = UserDefaults.standard.bool(forKey: "JuneMoney")
     /// June's browser showing as a sheet or on the right page.
     var browserRoute = false
+    /// The apps June made, showing as a sheet or on the right page. `-JuneApp app_budget` opens one on launch.
+    var appsRoute: AppsRoute?
+    let launchAppID = UserDefaults.standard.string(forKey: "JuneApp")
     /// The Desk task showing on the right page.
     var deskTaskID: String?
     /// True while the window is wide enough for the two-page spread. RootView keeps this up to date;
@@ -146,6 +155,7 @@ final class AppStore {
         if let draft = draftRoute { return .draft(draft) }
         if moneyRoute { return .money }
         if browserRoute { return .browser }
+        if let route = appsRoute { return .apps(route) }
         if let page = wikiRoute { return .wiki(page.id) }
         if tab == .desk, let id = deskTaskID { return .task(id) }
         return nil
@@ -157,6 +167,7 @@ final class AppStore {
         if draftRoute != nil { draftRoute = nil; return }
         if moneyRoute { moneyRoute = false; return }
         if browserRoute { browserRoute = false; return }
+        if appsRoute != nil { appsRoute = nil; return }
         if wikiRoute != nil { wikiRoute = nil; return }
         deskTaskID = nil
     }
@@ -325,6 +336,7 @@ final class AppStore {
             return
         }
         if url.host()?.lowercased() == "browser" { openBrowser(); return }
+        if url.host()?.lowercased() == "apps" { openLink(url.absoluteString); return }
         pairingNote = nil
         showWelcome = false
         if let link = PairingLink(url: url) {
@@ -381,6 +393,7 @@ final class AppStore {
     /// Doesn't touch `loadTask`: `reload()` already replaced it with the load for the new connection.
     func resetForNewConnection() {
         proposalRoute = nil; draftRoute = nil; wikiRoute = nil; moneyRoute = false; browserRoute = false; deskTaskID = nil; meetingRoute = nil
+        appsRoute = nil
         showDeskNotice = false
         ratings = [:]; undone = []; undoing = []
         openBoardID = nil
@@ -493,7 +506,20 @@ final class AppStore {
     /// On the spread the right page holds one thing at a time, so the newest pick wins: call this before setting a route.
     private func clearDetailRoutes() {
         guard isWide else { return }
-        proposalRoute = nil; draftRoute = nil; moneyRoute = false; browserRoute = false; wikiRoute = nil; deskTaskID = nil
+        proposalRoute = nil; draftRoute = nil; moneyRoute = false; browserRoute = false; appsRoute = nil; wikiRoute = nil; deskTaskID = nil
+    }
+
+    /// Shows the apps June made, or one of them: a sheet on the phone, the right page on the spread.
+    func openApps(_ id: String? = nil) {
+        if showSettings { applyServerAddress() }
+        clearDetailRoutes()
+        showSettings = false
+        appsRoute = AppsRoute(app: id)
+    }
+
+    /// App ids are plain words like `app_budget`; a link with anything else in it opens the list.
+    static func isAppID(_ text: String) -> Bool {
+        !text.isEmpty && text.count <= 64 && text.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-") }
     }
 
     /// Shows June's browser: a sheet on the phone, the right page on the spread. Settings closes first.
@@ -516,6 +542,10 @@ final class AppStore {
             guard let screen = url.host()?.lowercased() else { return }
             if screen == "browser" { openBrowser(); return }
             let rest = url.pathComponents.filter { $0 != "/" }.first
+            if screen == "apps" {
+                openApps(rest.flatMap { Self.isAppID($0) ? $0 : nil })
+                return
+            }
             if screen == "meetings" {
                 if let rest { meetingRoute = rest }
                 return
