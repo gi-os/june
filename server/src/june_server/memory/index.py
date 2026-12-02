@@ -31,6 +31,17 @@ CREATE TABLE sources (id TEXT PRIMARY KEY, kind TEXT NOT NULL, title TEXT NOT NU
 _WORD = re.compile(r"\w+")
 
 
+def fts_query(query: str) -> str | None:
+    """The full-text query for words typed by a person: every word, quoted, joined with AND, and the last one
+    may be unfinished (a prefix). None if there are no words. One place, so a check made on other text (see
+    ``inbox/hidden.py``) can use the very same rules."""
+    words = _WORD.findall(query)
+    if not words:
+        return None
+    # Each word quoted, so nothing typed can be read as a search operator.
+    return " AND ".join([*(f'"{word}"' for word in words[:-1]), f'"{words[-1]}"*'])
+
+
 class WikiIndex:
     def __init__(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -39,6 +50,11 @@ class WikiIndex:
         with self._lock, self._db:
             if self._meta("schema") != SCHEMA:
                 self._start_over()
+
+    def close(self) -> None:
+        """Let go of the file. The index can't be used after this."""
+        with self._lock:
+            self._db.close()
 
     def _meta(self, key: str) -> str | None:
         try:
@@ -112,11 +128,9 @@ class WikiIndex:
         The last word may be unfinished ("ether" finds Ethernet), for search as
         you type. None means the query had no words in it.
         """
-        words = _WORD.findall(query)
-        if not words:
+        wanted = fts_query(query)
+        if wanted is None:
             return None
-        # Each word quoted, so nothing typed can be read as a search operator.
-        wanted = " AND ".join([*(f'"{word}"' for word in words[:-1]), f'"{words[-1]}"*'])
         with self._lock:
             rows = self._db.execute(
                 """

@@ -15,6 +15,7 @@ only when allowed (a home service, or the work space's ``keep_action_items``).
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import datetime as dt
 import hashlib
 import json
@@ -73,6 +74,17 @@ class Found:
     @property
     def has_notes(self) -> bool:
         return self.summary is not None or self.decisions is not None or self.items is not None
+
+    @property
+    def complete(self) -> bool:
+        return self.decisions is not None and self.items is not None
+
+    def with_notes(self, detail: Found | None) -> Found:
+        """This meeting with what the service's detail added (a list may leave some out)."""
+        if detail is None:
+            return self
+        added = {name: getattr(detail, name) for name in ("url", "summary", "decisions", "items") if getattr(detail, name) is not None}
+        return dataclasses.replace(self, **added)
 
 
 def _pick(raw: dict, *names: str):
@@ -237,17 +249,19 @@ class TokenFile:
 class Service:
     settings: MeetingServiceSettings
     folder: Path
-    callback_url: str
+    callback_url: str = "http://127.0.0.1/connectors/callback"  # set to the phone's address at Connect
     status: str = "off"
     detail: str | None = None
     found: dict[str, Found] = field(default_factory=dict)  # ext id -> meeting
     _sign_in: asyncio.Task | None = None
     _code: asyncio.Future | None = None
     _state: str | None = None
+    signed_out: int = 0  # times signed out: a read that started before one is stale
 
     def __post_init__(self) -> None:
         self.tokens = TokenFile(self.folder / "connectors" / f"{self.settings.id}.json")
-        if self._token() or self.tokens.signed_in():
+        self.turned_off = self.folder / "connectors" / f"{self.settings.id}.off"
+        if not self.turned_off.exists() and (self._token() or self.tokens.signed_in()):
             self.status = "on"
 
     def _token(self) -> str | None:
@@ -337,6 +351,8 @@ class Service:
     def sign_out(self) -> None:
         if self._sign_in:
             self._sign_in.cancel()
+        self.signed_out += 1
+        _write_private(self.turned_off, "")  # stays off after a restart, even with a token in the config
         self.tokens.clear()
         self.found.clear()
         self.status, self.detail = "off", ("Signed in from the server's config" if self._token() else None)
@@ -354,12 +370,11 @@ class MeetingServices:
         self,
         services: tuple[MeetingServiceSettings, ...],
         folder: Path,
-        callback_url: str,
         me: Callable[[], list[str]],
         keep_work_items: Callable[[], bool],
         work_allowed: bool = True,
     ) -> None:
-        self.services = {s.id: Service(s, folder, callback_url) for s in services}
+        self.services = {s.id: Service(s, folder) for s in services}
         self._blocked = set() if work_allowed else {s.id for s in services if s.space == "work"}
         for source_id in self._blocked:
             self.services[source_id].status, self.services[source_id].detail = "off", "Work accounts are off in the server's config"
@@ -392,17 +407,21 @@ class MeetingServices:
     def work_sources(self) -> list[str]:
         return [s.settings.id for s in self.services.values() if s.settings.space == "work"]
 
-    async def connect(self, source_id: str) -> ConnectResult:
+    async def connect(self, source_id: str, base: str) -> ConnectResult:
+        """``base`` is an address the phone reaches this server at; the sign-in page comes back there."""
         service = self._service(source_id)
+        name = service.settings.name
         if source_id in self._blocked:
-            raise ApiError(409, "conflict", f"{service.settings.name} is a work account, and those are off in the server's config")
-        if service.status == "on":
-            await self.refresh(source_id)
-            if service.status == "on":
-                return ConnectResult(next="done")
+            raise ApiError(409, "conflict", f"{name} is a work account, and those are off in the server's config")
+        service.callback_url = base + "/connectors/callback"
+        service.turned_off.unlink(missing_ok=True)
+        if service.status == "on" and await self.refresh(source_id):
+            return ConnectResult(next="done")
+        # Signed out, or the service turned June's sign-in down: sign in again.
         result = await service.begin_sign_in()
-        if result.next == "done":
-            await self.refresh(source_id)
+        if result.next == "done" and not await self.refresh(source_id):
+            service.status, service.detail = "error", f"{name} didn't let June in"
+            raise ApiError(503, "unavailable", f"Couldn't read meetings from {name}")
         return result
 
     def finish_sign_in(self, code: str, state: str | None) -> bool:
@@ -411,10 +430,11 @@ class MeetingServices:
     async def _notes_of(self, service: Service, meeting: Found, known: Found | None) -> Found:
         """The meeting with its notes; what June had before if the service can't say now."""
         try:
-            return await service.read_one(meeting.ext_id) or meeting
+            detail = await service.read_one(meeting.ext_id)
         except Exception as error:  # noqa: BLE001 - one meeting must not stop the rest
             log.warning("couldn't read a meeting's notes from %s: %s", service.settings.name, type(error).__name__)
             return known or meeting
+        return meeting.with_notes(detail)
 
     def _forget_index(self, source_id: str) -> None:
         self._index = {june_id: where for june_id, where in self._index.items() if where[0] != source_id}
@@ -443,34 +463,37 @@ class MeetingServices:
                 await self.refresh(source_id)
             await asyncio.sleep(REFRESH_SECONDS)
 
-    async def refresh(self, source_id: str) -> None:
-        """Read the service's meetings around today, with notes for the past ones."""
+    async def refresh(self, source_id: str) -> bool:
+        """Read the service's meetings around today, with notes for the past ones. False if it couldn't."""
         service = self.services[source_id]
         if service.status != "on":
-            return
-        now = clock.now()
+            return False
+        now, signed_out = clock.now(), service.signed_out
         try:
             meetings = await service.read_list(now.date() - WINDOW_BACK, now.date() + WINDOW_AHEAD)
             fresh: dict[str, Found] = {}
             for meeting in meetings:
                 known = service.found.get(meeting.ext_id)
-                if not meeting.has_notes and meeting.starts_at <= now:
+                if not meeting.complete and meeting.starts_at <= now:
                     # Past meetings' notes feed prep and what you owe. Recent ones are read
                     # every time (notes still change); older ones once.
                     settled = known and known.has_notes and known.starts_at < now - dt.timedelta(days=OWED_DAYS)
                     meeting = known if settled else await self._notes_of(service, meeting, known)
                 fresh[meeting.ext_id] = meeting
-            # A meeting gone from the service is gone here too.
-            service.found = fresh
-            self._forget_index(source_id)
-            for ext_id in fresh:
-                self._index[meeting_id(source_id, ext_id)] = (source_id, ext_id)
-            service.detail = None
         except Exception as error:  # noqa: BLE001 - a service being down must not take June down
             log.warning("couldn't read meetings from %s: %s", service.settings.name, type(error).__name__)
             service.detail = f"Couldn't reach {service.settings.name}"
-            return
+            return False
+        if service.signed_out != signed_out or service.status != "on":
+            return False  # signed out while reading: keep nothing of it
+        # A meeting gone from the service is gone here too.
+        service.found = fresh
+        self._forget_index(source_id)
+        for ext_id in fresh:
+            self._index[meeting_id(source_id, ext_id)] = (source_id, ext_id)
+        service.detail = None
         self._keep_owed(service, since=now - WINDOW_BACK)
+        return True
 
     # your own action items
 
@@ -480,6 +503,12 @@ class MeetingServices:
 
     def _keeps(self, service: Service) -> bool:
         return service.settings.space != "work" or self._keep_work_items()
+
+    def drop_unkept(self) -> None:
+        """Delete saved action items you no longer allow June to keep, signed in or not."""
+        for service in self.services.values():
+            if not self._keeps(service):
+                self._owed_file(service.settings.id).unlink(missing_ok=True)
 
     def _owed_file(self, source_id: str) -> Path:
         return self._folder / "connectors" / f"{source_id}.owed.json"
@@ -564,7 +593,9 @@ class MeetingServices:
             raise not_found("Meeting")
         try:
             fresh = await service.read_one(ext_id)
-            if fresh:
+            if fresh and ext_id in service.found:
+                service.found[ext_id] = service.found[ext_id].with_notes(fresh)
+            elif fresh:
                 service.found[ext_id] = fresh
         except Exception as error:  # noqa: BLE001 - show what June last read
             log.warning("couldn't read a meeting from %s: %s", service.settings.name, type(error).__name__)

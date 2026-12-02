@@ -51,6 +51,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     errors.install(app)
     app.include_router(pair_page.router)
     app.include_router(connector_page.router)
+    app.include_router(app.state.june.inbox.router())  # the page where a mail account is added
     app.include_router(routes.open_router)
     app.include_router(routes.router)
     app.include_router(routes.socket_router)

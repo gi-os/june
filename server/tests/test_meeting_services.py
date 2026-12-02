@@ -297,3 +297,101 @@ def test_the_token_variable_must_be_june_s(name):
 
 def test_any_june_variable_name_is_fine():
     MeetingServiceSettings(id="svc_notes", name="Notes", url="https://notes.example.com/mcp", token_env="JUNE_notes_token")
+
+
+def again(real):
+    """The same server, restarted."""
+    client = TestClient(create_app(real), client=("127.0.0.1", 50000))
+    client.__enter__()
+    client.headers["Authorization"] = "Bearer " + client.post("/v1/pair", json={"code": PAIR_CODE, "device_name": "Phone"}).json()["token"]
+    return client
+
+
+def notes_source(client) -> dict:
+    return next(s for s in client.get("/v1/setup").json()["sources"] if s["id"] == "svc_notes")
+
+
+def test_keeping_your_action_items_outlasts_a_restart(june):
+    june.patch("/v1/settings/privacy", json={"spaces": [{"id": "work", "keep_action_items": True, "cloud": "ask"}]})
+    june.post("/v1/sources/svc_notes/connect", json={})
+    owed_file = june.data_dir / "connectors" / "svc_notes.owed.json"
+    assert owed_file.exists()
+    restarted = again(june.app.state.june.settings)
+    try:
+        work = next(s for s in restarted.get("/v1/settings/privacy").json()["spaces"] if s["id"] == "work")
+        assert work["keep_action_items"] is True and work["cloud"] == "ask"
+        restarted.post("/v1/sources/svc_notes/connect", json={})
+        assert owed_file.exists()
+    finally:
+        restarted.__exit__(None, None, None)
+
+
+def test_sign_in_comes_back_to_the_address_the_phone_used(june):
+    june.post("/v1/sources/svc_notes/connect", json={})
+    assert june.app.state.june.services.services["svc_notes"].callback_url == "http://testserver/connectors/callback"
+
+
+def test_a_turned_down_token_asks_again_instead_of_saying_done(june, monkeypatch):
+    monkeypatch.setenv(TOKEN_ENV, "not-the-token")
+    fails(june.post("/v1/sources/svc_notes/connect", json={}), 503, "unavailable")
+    assert notes_source(june)["status"] == "error"
+    monkeypatch.setenv(TOKEN_ENV, "test-token")
+    assert june.post("/v1/sources/svc_notes/connect", json={}).json() == {"next": "done"}
+    assert notes_source(june)["status"] == "on"
+
+
+def test_turned_off_stays_off_after_a_restart(june):
+    assert june.delete("/v1/sources/svc_notes").status_code == 204
+    restarted = again(june.app.state.june.settings)
+    try:
+        assert notes_source(restarted)["status"] == "off"
+        assert all(m.get("service") is None for m in restarted.get("/v1/meetings", params={"date": day(-1)}).json())
+        assert restarted.post("/v1/sources/svc_notes/connect", json={}).json() == {"next": "done"}
+        assert notes_source(restarted)["status"] == "on"
+    finally:
+        restarted.__exit__(None, None, None)
+
+
+def test_a_list_with_only_summaries_still_gets_decisions_and_action_items(june, monkeypatch):
+    from june_server.notes_service import Service
+
+    listing = Service.read_list
+
+    async def summaries_only(self, start, end):
+        meetings = await listing(self, start, end)
+        for meeting in meetings:
+            meeting.summary = meeting.summary or "A summary"
+            meeting.decisions = meeting.items = None
+        return meetings
+
+    monkeypatch.setattr(Service, "read_list", summaries_only)
+    june.post("/v1/sources/svc_notes/connect", json={})
+    assert [c for c in june.get("/v1/today").json()["cards"] if "quote" in c["title"]]
+
+
+def test_signing_out_during_a_read_keeps_nothing_of_it(june, monkeypatch):
+    from june_server.notes_service import Service
+
+    june.patch("/v1/settings/privacy", json={"spaces": [{"id": "work", "keep_action_items": True}]})
+    services = june.app.state.june.services
+    listing = Service.read_list
+
+    async def signed_out_meanwhile(self, start, end):
+        meetings = await listing(self, start, end)
+        services.disconnect("svc_notes", forget=True)
+        self.status = "on"  # even if something turned it back on before the read ended
+        return meetings
+
+    monkeypatch.setattr(Service, "read_list", signed_out_meanwhile)
+    june.post("/v1/sources/svc_notes/connect", json={})
+    assert not (june.data_dir / "connectors" / "svc_notes.owed.json").exists()
+
+
+def test_not_keeping_action_items_deletes_them_even_when_signed_out(june):
+    june.patch("/v1/settings/privacy", json={"spaces": [{"id": "work", "keep_action_items": True}]})
+    june.post("/v1/sources/svc_notes/connect", json={})
+    owed_file = june.data_dir / "connectors" / "svc_notes.owed.json"
+    assert owed_file.exists()
+    assert june.delete("/v1/sources/svc_notes").status_code == 204
+    june.patch("/v1/settings/privacy", json={"spaces": [{"id": "work", "keep_action_items": False}]})
+    assert not owed_file.exists()

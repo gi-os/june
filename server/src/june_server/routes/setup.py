@@ -1,8 +1,9 @@
 """Setup: sources, items from the phone, first-run questions, profile review."""
 
-from fastapi import APIRouter, Depends, Response
+from fastapi import APIRouter, Depends, Request, Response
 
 from ..importer import safe_take
+from ..pair_page import base_address
 from ..deps import OUT, get_state
 from ..models import (
     AnswerBody,
@@ -25,10 +26,12 @@ def setup(state: State = Depends(get_state)) -> Setup:
 
 
 @router.post("/sources/{source_id}/connect", response_model=ConnectResult, **OUT)
-async def connect(source_id: str, state: State = Depends(get_state)) -> ConnectResult:
+async def connect(source_id: str, request: Request, state: State = Depends(get_state)) -> ConnectResult:
+    # Where a sign-in page lives: the address the phone reached the server at.
+    base = base_address(state.settings.server.public_url) or str(request.base_url).rstrip("/")
     if source_id in state.services:
-        return await state.services.connect(source_id)
-    return state.onboarding.connect(source_id)
+        return await state.services.connect(source_id, base)
+    return state.onboarding.connect(source_id, base)
 
 
 @router.delete("/sources/{source_id}", status_code=204, response_class=Response)
@@ -40,6 +43,7 @@ def disconnect(source_id: str, forget: bool = False, state: State = Depends(get_
     if forget:
         # Take out of your wiki what June learned only from this source.
         state.importer.forget(source_id)
+        state.inbox.forget(source_id)
 
 
 @router.post("/ingest", response_model=IngestResult, **OUT)
