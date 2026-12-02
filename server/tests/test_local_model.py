@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 
 from conftest import PAIR_CODE
 from june_server.app import create_app
-from june_server.brain import BROWSER_TOOL_NAMES, recall
+from june_server.brain import AGENT_TOOL_NAMES, BROWSER_TOOL_NAMES, recall
 from june_server.config import GpuSettings, YouSettings
 from test_chat import send
 
@@ -108,7 +108,7 @@ def test_the_prompt_is_soul_today_and_the_conversation(model_chat, fake_model):
     send(model_chat, text="what's for dinner", agent="local")
     request = fake_model.calls[-1]
     assert request["model"] == "test-model" and request["stream"] is True  # streamed, as written
-    assert {tool["function"]["name"] for tool in request["tools"]} == {"search_memory", "remember", "run_command", "read_file", "write_file", "list_files", "read_skill", "save_skill"} | BROWSER_TOOL_NAMES
+    assert {tool["function"]["name"] for tool in request["tools"]} == {"search_memory", "remember", "run_command", "read_file", "write_file", "list_files", "read_skill", "save_skill"} | BROWSER_TOOL_NAMES | AGENT_TOOL_NAMES
     system, *turns = request["messages"]
     assert system["role"] == "system"
     assert "I'm June" in system["content"]  # SOUL.md
