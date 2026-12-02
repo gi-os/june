@@ -256,6 +256,7 @@ class State:
         self.services = MeetingServices(
             settings.meeting_services,
             settings.server.data_dir,
+            settings,
             me=lambda: [settings.you.name.strip()],
             keep_work_items=lambda: self.privacy.keeps_work_items(),
             work_allowed=settings.privacy.work_accounts,

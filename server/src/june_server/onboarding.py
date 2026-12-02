@@ -215,8 +215,8 @@ class Onboarding:
         for source in sources:
             if self._reads(source.id):
                 self._refresh(source)
-        sources += self._more_sources()
         on = [source for source in sources if source.status == "on"]
+        sources += self._more_sources()  # listed, but a notes service isn't what Setup reads
         reading = bool(on) and (time.monotonic() < self._reading_until or (self._reader is not None and self._reader.phase() == "recent"))
         if not on:
             stage, states = "connect", ("waiting", "waiting", "waiting")

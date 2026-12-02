@@ -90,9 +90,10 @@ def render(result) -> str:
 class Link:
     """One tool server: a task that owns its connection, a kept list of its tools, and its calls."""
 
-    def __init__(self, settings: McpServerSettings, base: Settings) -> None:
+    def __init__(self, settings: McpServerSettings, base: Settings, auth: httpx2.Auth | None = None) -> None:
         self.settings = settings
         self._base = base
+        self._auth = auth  # a sign-in the server asks for (OAuth), next to or instead of headers_file
         self._lock = asyncio.Lock()
         self._runner: asyncio.Task | None = None
         self._stop = asyncio.Event()
@@ -110,7 +111,7 @@ class Link:
             errors = open(os.devnull, "w")  # what the program prints stays out of June's logs
             closing.append(errors.close)
             return stdio_client(StdioServerParameters(command=server.command, args=list(server.args)), errlog=errors)
-        http = httpx2.AsyncClient(headers=mcp_headers(self._base, server), timeout=CALL_SECONDS)
+        http = httpx2.AsyncClient(headers=mcp_headers(self._base, server), auth=self._auth, timeout=CALL_SECONDS)
         closing.append(http.aclose)
         return streamable_http_client(server.url, http_client=http)
 
@@ -212,15 +213,19 @@ class Link:
         self._tools, self._listed = found, time.monotonic()
         return found
 
-    async def call(self, tool: str, arguments: dict) -> tuple[str, bool]:
-        """What the tool sent back as text, and whether it said it failed."""
+    async def result(self, tool: str, arguments: dict):
+        """What the tool sent back, as the SDK has it. Raises ``McpUnavailable``."""
         client = await self.client()
         try:
-            result = await asyncio.wait_for(client.call_tool(tool, arguments, read_timeout_seconds=CALL_SECONDS), CALL_SECONDS + 5)
+            return await asyncio.wait_for(client.call_tool(tool, arguments, read_timeout_seconds=CALL_SECONDS), CALL_SECONDS + 5)
         except Exception as problem:
             self._fail(problem)
             await self._close()
             raise McpUnavailable(self._why) from None
+
+    async def call(self, tool: str, arguments: dict) -> tuple[str, bool]:
+        """What the tool sent back as text, and whether it said it failed."""
+        result = await self.result(tool, arguments)
         return render(result), bool(getattr(result, "is_error", False))
 
 
