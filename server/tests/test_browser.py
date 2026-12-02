@@ -318,6 +318,15 @@ def test_checkout_hands_off_even_if_the_submit_label_is_generic(browsing, path, 
     assert client.get("/v1/browser").json()["state"] == "needs_you"
 
 
+def test_order_summary_keeps_plain_tracking_links_navigable(browsing, monkeypatch):
+    client, june, fake = browsing
+    href = "https://shop.example/tracking"
+    monkeypatch.setitem(CONTROLS, "e8", {"name": "Track delivery", "checkout": True, "href": href})
+    tool(client, june, "browser_open", url="https://shop.example/checkout/receipt")
+    _, _, _, proposal = tool(client, june, "browser_click", ref="e8")
+    assert fake.url == href and proposal is None and fake.clicked == []
+
+
 def test_purchase_words_in_a_link_url_do_not_require_a_total(browsing, monkeypatch):
     client, june, fake = browsing
     monkeypatch.setitem(CONTROLS, "e8", {
