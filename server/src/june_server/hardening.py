@@ -16,7 +16,9 @@ What it looks for, and why:
 - the data folder is not inside a folder that a sync service copies off the machine;
 - the server is not running as root;
 - the disk is encrypted (macOS FileVault);
-- settings that matter when the server is reachable from the internet.
+- settings that matter when the server is reachable from the internet;
+- with the zones on (``server/docs/zones.md``): that Keys and the Messages reader run as accounts of
+  their own, from code this account cannot change, and that no copy of a secret they hold is still here.
 
 ``fix=True`` repairs what is safe to repair (modes), and says what it did.
 """
@@ -31,7 +33,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-__all__ = ["Finding", "check_all", "check_permissions", "check_settings", "check_system", "render"]
+__all__ = ["Finding", "check_all", "check_permissions", "check_settings", "check_system", "check_zones", "render"]
 
 Level = Literal["ok", "warn", "fail"]
 
@@ -276,10 +278,49 @@ def check_settings(settings) -> list[Finding]:
     return found
 
 
+def check_zones(settings) -> list[Finding]:
+    """The split between Core, Keys and the Messages reader, when it is on: each runs as an account of its
+    own, from code this account cannot change, and no copy of what Keys holds is left here. Nothing when
+    it is off (``june doctor`` says so on its Zones line). Whether they answer is the doctor's line too."""
+    from .config import claude_key_file
+    from .zones import keys_state, load, reader_state, same_account
+
+    zones = load(settings)
+    found: list[Finding] = []
+    restart = {"Keys": "sudo launchctl kickstart -k system/io.github.gi-os.june-keys", "Messages reader": "sudo launchctl kickstart -k system/io.github.gi-os.june-reader"}
+    states = ([keys_state(zones)] if zones.keys_on else []) + ([reader_state(zones)] if zones.messages_on else [])
+    for state in states:
+        if not state.answered:
+            continue
+        if same_account(state):
+            found.append(Finding("fail", f"{state.name} runs as the server's own account, so it fences off nothing.", fix="sh server/deploy/dedicated-user.sh --zones (see server/docs/zones.md)"))
+            continue
+        # The program it runs, and its folder: if this account could change them, it could take it over.
+        open_to_us = [p for p in (state.status or {}).get("program") or [] if isinstance(p, str) and os.access(p, os.W_OK)]
+        if open_to_us:
+            found.append(Finding("fail", f"The server's account can change the {state.name} program, so it could take it over.", _shown(open_to_us[0]), "Install it where only root can write: sh server/deploy/dedicated-user.sh --zones"))
+            continue
+        found.append(Finding("ok", f"{state.name} runs under an account of its own."))
+        if state.name == "Keys":
+            status = state.status or {}
+            if status.get("records") != "checked":
+                found.append(Finding("warn", "Keys can't read the gate's audit log, so it takes the gate's records at the server's word.", fix="sh server/deploy/dedicated-user.sh --zones sets the read rule on audit.jsonl"))
+            if not status.get("caps"):
+                found.append(Finding("warn", "Keys has no spending caps of its own, so it gives out no card.", fix="Set daily_cap and per_purchase_cap under [card] in keys.toml, then restart Keys: " + restart["Keys"]))
+    if zones.keys_on:
+        left = [settings.server.data_dir / "secrets" / "bw_session"]
+        if zones.claude_key and (key_file := claude_key_file(settings)) is not None:
+            left.append(key_file)
+        for path in left:
+            if path.exists():
+                found.append(Finding("fail", "Keys holds this secret, but a copy is still in the server's folder.", _shown(path), f"rm {_shown(path)}"))
+    return found
+
+
 def check_all(settings, *, fix: bool = False) -> list[Finding]:
     """Everything above, for one ``june doctor`` section."""
     data_dir = settings.server.data_dir
-    return [*check_permissions(data_dir, config_file=settings.source, fix=fix), *check_system(), *check_settings(settings)]
+    return [*check_permissions(data_dir, config_file=settings.source, fix=fix), *check_system(), *check_settings(settings), *check_zones(settings)]
 
 
 def render(findings: list[Finding]) -> str:

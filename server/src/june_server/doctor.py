@@ -9,13 +9,16 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import io
+import json
 import platform
+import urllib.error
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import CONTRACT_VERSION, __version__, hardening, sandbox
-from .checks import Tools, chromium_installed, claude_answers, healthy, playwright_present
+from . import CONTRACT_VERSION, __version__, hardening, sandbox, zones
+from .checks import ANTHROPIC_VERSION, Tools, _kind_of, chromium_installed, claude_answers, healthy, playwright_present
 from .config import KeyFileError, Settings, claude_key, claude_key_file, load_settings
 from .home import View, load_view, resolve_config
 from .probe import models_at
@@ -103,7 +106,7 @@ class Doctor:
                 return fail("Brain", f"{model} is not on the model server", "june setup")
             return ok("Brain", f"{model or 'the model server'} answers at {url}")
         path = claude_key_file(settings)
-        if path is not None and self.loose(path) is not None:
+        if path is not None and self.loose(path) is not None and zones.held_claude_key(settings) is None:
             return skip("Brain", "not checked until the key file is private (see Key file)")
         try:
             key = claude_key(settings)
@@ -113,15 +116,36 @@ class Doctor:
             if not key:
                 return fail("Brain", "Claude has no API key", "june setup")
             model = settings.claude.fast_model
+            if isinstance(key, zones.HeldKey):
+                return self._claude_through_keys(key, model)
             verdict = claude_answers(key, model)
             if verdict.ok:
                 return ok("Brain", f"Claude answers (…{key[-4:]}, {model})")
             return fail("Brain", f"Claude did not answer: {verdict.kind}", CLAUDE_FIXES.get(verdict.kind, "june setup"))
         return fail("Brain", "no brain is set up", "june setup")
 
+    def _claude_through_keys(self, key, model: str) -> Line:
+        try:
+            answered, status, body = zones.claude_answers_through_keys(key, model, ANTHROPIC_VERSION)
+        except zones.KeysError as problem:
+            return fail("Brain", str(problem), "sudo launchctl kickstart -k system/io.github.gi-os.june-keys")
+        if answered:
+            return ok("Brain", f"Claude answers through Keys ({model})")
+        try:
+            said = json.loads(body).get("error")
+        except (ValueError, AttributeError):
+            said = None
+        if isinstance(said, str):  # Keys' own no, in its words
+            return fail("Brain", f"Keys: {said}", "see server/docs/zones.md")
+        problem = urllib.error.HTTPError("", status, "", {}, io.BytesIO(body))  # type: ignore[arg-type]
+        kind = _kind_of(problem)
+        return fail("Brain", f"Claude did not answer: {kind}", CLAUDE_FIXES.get(kind, "june setup"))
+
     def key_file(self) -> Line:
         if self.view.provider == "local":
             return skip("Key file", "not used with a model on this network")
+        if zones.held_claude_key(self.settings) is not None:
+            return skip("Key file", "Keys holds the Claude key, under its own account")
         path = claude_key_file(self.settings)
         if path is None:
             return skip("Key file", f"the key comes from ${self.settings.claude.api_key_env}, not a file")
@@ -165,6 +189,8 @@ class Doctor:
         return fail("Chromium", "not installed, so June cannot browse", BROWSER_FIX)
 
     def bitwarden(self) -> Line:
+        if zones.load(self.settings).keys_on:
+            return skip("Bitwarden", "Keys uses it, under its own account")
         found = self.t.which("bw")
         wanted = (self.view.data_dir / "secrets" / "bw_session").is_file()
         if found:
@@ -193,6 +219,24 @@ class Doctor:
             return warn("Sandbox", "no sandbox here, so commands June runs are not fenced in", "sudo apt install bubblewrap (or your system's package for it)")
         return warn("Sandbox", "the macOS sandbox does not run here (inside another sandbox?), so commands June runs are not fenced in")
 
+    def split(self) -> Line:
+        """Whether June's secrets and her Messages reader are out of the server's own account (zones.md)."""
+        split = zones.load(self.settings)
+        if not split.on:
+            return skip("Zones", "off: secrets and Messages are read in the server's own account (server/docs/zones.md)")
+        parts = []
+        if split.keys_on:
+            state = zones.keys_state(split)
+            if not state.answered:
+                return fail("Zones", "Keys does not answer, so sign-ins, checkouts and a Claude key it holds stop", "sudo launchctl kickstart -k system/io.github.gi-os.june-keys")
+            parts.append("Keys holds the secrets")
+        if split.messages_on:
+            state = zones.reader_state(split)
+            if not state.answered:
+                return fail("Zones", "the Messages reader does not answer", "sudo launchctl kickstart -k system/io.github.gi-os.june-reader")
+            parts.append("the reader has Messages")
+        return ok("Zones", "on: " + " and ".join(parts))
+
     def hardening(self) -> list[Line]:
         """File modes, links out of the workspace, synced folders, disk encryption and risky settings (hardening.py)."""
         found = hardening.check_all(self.settings)
@@ -217,6 +261,7 @@ class Doctor:
             self.bitwarden(),
             self.soul(),
             self.command_sandbox(),
+            self.split(),
             *self.hardening(),
         ]
 
