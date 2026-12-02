@@ -1,7 +1,6 @@
 """Setup: sources, items from the phone, first-run questions, profile review."""
 
 from fastapi import APIRouter, Depends, Request, Response
-from starlette.concurrency import run_in_threadpool
 
 from ..importer import safe_take
 from ..pair_page import base_address
@@ -28,11 +27,11 @@ def setup(state: State = Depends(get_state)) -> Setup:
 
 @router.post("/sources/{source_id}/connect", response_model=ConnectResult, **OUT)
 async def connect(source_id: str, request: Request, state: State = Depends(get_state)) -> ConnectResult:
-    if source_id in state.services:
-        return await state.services.connect(source_id)
     # Where a sign-in page lives: the address the phone reached the server at.
     base = base_address(state.settings.server.public_url) or str(request.base_url).rstrip("/")
-    return await run_in_threadpool(state.onboarding.connect, source_id, base)
+    if source_id in state.services:
+        return await state.services.connect(source_id, base)
+    return state.onboarding.connect(source_id, base)
 
 
 @router.delete("/sources/{source_id}", status_code=204, response_class=Response)

@@ -12,9 +12,13 @@ message). The real one comes with the real models.
 from __future__ import annotations
 
 import asyncio
+import json
+import os
 import re
 import secrets
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from . import clock
 from .errors import ApiError, not_found
@@ -49,17 +53,36 @@ class Route:
 
 
 class PrivacyStore:
-    def __init__(self, consent_seconds: float) -> None:
+    def __init__(self, consent_seconds: float, spaces_file: Path | None = None) -> None:
         self.settings = Privacy(cloud="ask", never_send=list(DEFAULT_NEVER_SEND), remembered=[])
         self.consent_seconds = consent_seconds
+        self._spaces_file = spaces_file  # the spaces' rules, kept across restarts
+        self.on_change: Callable[[], None] = lambda: None
         self._asked: dict[str, tuple[asyncio.Future, list[str]]] = {}
 
     # --- settings ---
 
     def add_work_space(self, sources: list[str]) -> None:
         """A work meeting service keeps its own rules: no cloud and nothing kept, unless you change them."""
-        if sources:
-            self.settings.spaces = [Space(id="work", label="Work", cloud="never", keep_action_items=False, sources=sources)]
+        if not sources:
+            return
+        rules = {"cloud": "never", "keep_action_items": False}
+        try:
+            saved = json.loads(self._spaces_file.read_text()).get("work", {}) if self._spaces_file else {}
+            Space(id="work", label="Work", sources=sources, **{**rules, **{k: saved[k] for k in rules if k in saved}})
+            rules.update({k: saved[k] for k in rules if k in saved})
+        except (OSError, ValueError, AttributeError, TypeError):
+            pass  # no file yet, or one June can't read: the defaults
+        self.settings.spaces = [Space(id="work", label="Work", sources=sources, **rules)]
+
+    def _save_spaces(self) -> None:
+        if self._spaces_file is None:
+            return
+        rules = {space.id: {"cloud": space.cloud, "keep_action_items": space.keep_action_items} for space in self.settings.spaces or []}
+        self._spaces_file.parent.mkdir(parents=True, exist_ok=True)
+        partial = self._spaces_file.with_suffix(".partial")
+        partial.write_text(json.dumps(rules))
+        os.replace(partial, self._spaces_file)
 
     def work(self) -> Space | None:
         return next((space for space in self.settings.spaces or [] if space.id == "work"), None)
@@ -79,6 +102,9 @@ class PrivacyStore:
                 space.cloud = change.cloud
             if change.keep_action_items is not None:
                 space.keep_action_items = change.keep_action_items
+        if patch.spaces:
+            self._save_spaces()
+            self.on_change()
         if patch.never_send is not None:
             unknown = [category for category in patch.never_send if category not in CATEGORIES]
             if unknown:

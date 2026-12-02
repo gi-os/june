@@ -50,7 +50,6 @@ from .models import (
     dump,
 )
 from .meetings import Meetings
-from .pair_page import base_address
 from .notes_service import MeetingServices
 from .onboarding import Onboarding
 from .privacy import PrivacyStore
@@ -196,16 +195,16 @@ class State:
             for draft in sample_life.drafts():
                 self.voice.review(draft.text, "draft")
             self.drafts.link("drf_landlord_reply", "prop_landlord_email")
-        self.privacy = PrivacyStore(settings.consent_seconds)
+        self.privacy = PrivacyStore(settings.consent_seconds, settings.server.data_dir / "spaces.json")
         self.services = MeetingServices(
             settings.meeting_services,
             settings.server.data_dir,
-            (base_address(settings.server.public_url) or f"http://127.0.0.1:{settings.server.port}") + "/connectors/callback",
             me=lambda: [settings.you.name.strip()],
             keep_work_items=lambda: self.privacy.keeps_work_items(),
             work_allowed=settings.privacy.work_accounts,
         )
         self.privacy.add_work_space(self.services.work_sources())
+        self.privacy.on_change = self.services.drop_unkept
         # Mail and Messages, read for real on a home server (see inbox/).
         self.inbox = Inbox(self)
         self.onboarding = Onboarding(

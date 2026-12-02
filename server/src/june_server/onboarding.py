@@ -215,7 +215,7 @@ class Onboarding:
         for source in sources:
             if self._reads(source.id):
                 self._refresh(source)
-        sources.extend(self._more_sources())
+        sources += self._more_sources()
         on = [source for source in sources if source.status == "on"]
         reading = bool(on) and (time.monotonic() < self._reading_until or (self._reader is not None and self._reader.phase() == "recent"))
         if not on:
