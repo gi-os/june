@@ -318,21 +318,24 @@ class WikiStore:
         image: Image | None = None,
         **commit,
     ) -> Fact:
-        page = self.get(page_id)
-        if by == "june" and source is None:
-            raise WikiError("June needs a source for every fact it adds")
-        with self.batch(f"Add a fact to {page.title}", by=by, **commit):
-            fact = Fact(
-                id=self._new_id("fact", self._fact_ids(page)),
-                date=date or _now().date(),
-                text=text,
-                set_by=by,
-                source=source,
-                image=image,
-            )
-            page.facts.append(fact)
-            self._write(page)
-            return copy.deepcopy(fact)
+        # Read the page and change it as one step. Read before the lock and another writer's batch
+        # can commit in between, and this write puts the older copy of the page back.
+        with self._lock:
+            page = self.get(page_id)
+            if by == "june" and source is None:
+                raise WikiError("June needs a source for every fact it adds")
+            with self.batch(f"Add a fact to {page.title}", by=by, **commit):
+                fact = Fact(
+                    id=self._new_id("fact", self._fact_ids(page)),
+                    date=date or _now().date(),
+                    text=text,
+                    set_by=by,
+                    source=source,
+                    image=image,
+                )
+                page.facts.append(fact)
+                self._write(page)
+                return copy.deepcopy(fact)
 
     def _fact(self, page: Page, fact_id: str, by: str) -> Fact:
         fact = next((fact for fact in page.facts if fact.id == fact_id), None)

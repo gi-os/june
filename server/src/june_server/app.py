@@ -8,6 +8,7 @@ from fastapi import FastAPI
 
 from . import CONTRACT_VERSION, __version__, errors, pair_page, routes
 from .config import Settings, load_settings
+from .connect import Connect
 from .devices import Devices
 from .probe import Probes
 from .state import State
@@ -20,7 +21,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         app.state.june.start()
-        yield
+        async with app.state.connect.running():
+            yield
         await app.state.june.stop()
 
     docs = settings.server.docs
@@ -38,6 +40,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.probes = Probes(settings)
     app.state.uploads = Uploads(settings.server.data_dir)
     app.state.june = State(settings, app.state.uploads)
+    # June as an MCP server at /mcp (outside /v1), with its own sign-in under /oauth.
+    app.state.connect = Connect(settings, app.state.june, app.state.devices)
 
     @app.get("/healthz", include_in_schema=False)
     def healthz() -> dict:
@@ -49,4 +53,5 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(routes.open_router)
     app.include_router(routes.router)
     app.include_router(routes.socket_router)
+    app.router.routes.extend(app.state.connect.routes())
     return app
