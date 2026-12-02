@@ -19,6 +19,8 @@ from __future__ import annotations
 
 import copy
 import datetime as dt
+import hashlib
+import json
 import os
 import re
 import secrets
@@ -37,6 +39,7 @@ except ImportError:  # pragma: no cover
     fcntl = None
 
 JOURNAL = "june-writing"  # exists inside .git while a change is half made
+REVIEW_FILE = "review.json"  # in the wiki: what you decided in the review list (``memory/review.py``)
 
 
 class WikiError(Exception):
@@ -65,6 +68,11 @@ class ChangedSince(WikiError):
 
 class UndoConflict(WikiError):
     """The change cannot be undone cleanly because later changes built on it."""
+
+
+class Removed(WikiError):
+    """You took these words out in the review list: the same words from the same source on the same page stay out,
+    however often their source sends them again."""
 
 
 # A conflict block as git writes it with ``merge.conflictStyle=diff3``.
@@ -143,6 +151,14 @@ def origin_for(by: str, source: Source | None, origin: str | None) -> str:
     return "yours" if source is not None and source.kind == "chat" else "outside"
 
 
+def _decision_key(page_id: str, fact: Fact) -> str | None:
+    """What a review decision is about: these words, from this source, on this page. None for a fact with no source,
+    which no source can send again."""
+    if fact.source is None:
+        return None
+    return f"{page_id}:{fact.source.id}:{hashlib.sha256(fact.text.encode()).hexdigest()[:16]}"
+
+
 def least_trusted(origins) -> str:
     """The origin of something made from several things: outside if any was (or had none), else your data
     if any was, else yours. Nothing at all is outside."""
@@ -212,13 +228,18 @@ class WikiStore:
             self._git("init", "--quiet", "--initial-branch=main")
             self._git("commit", "--quiet", "--allow-empty", "-m", "Start the wiki")
         journal = self.root / ".git" / JOURNAL
-        if journal.exists():
-            # A change was cut short. Its half-written files are thrown away;
-            # whoever was making it will make it again.
-            self._git("reset", "--quiet", "--hard")
-            self._git("clean", "--quiet", "-fd")
-            journal.unlink()
-        self._scan()
+        # Under the writers' lock: another process (the server, while `june memory` opens the wiki) may be in the
+        # middle of a change, and its journal is then no sign of a crash. Once the lock is ours, it is.
+        with open(self.root / ".git" / "june.lock", "w") as lock:
+            if fcntl:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+            if journal.exists():
+                # A change was cut short. Its half-written files are thrown away;
+                # whoever was making it will make it again.
+                self._git("reset", "--quiet", "--hard")
+                self._git("clean", "--quiet", "-fd")
+                journal.unlink()
+            self._scan()
 
     def _ref(self) -> str:
         """The commit the wiki is at, read from git's files: cheap enough to ask before every read."""
@@ -442,7 +463,9 @@ class WikiStore:
         if wanted == page.images:
             return page
         with self.batch(f"Change the images on {page.title}", by=by, **commit):
-            page.images = wanted
+            page = self.get(page_id)  # as it is under the lock: another process may have changed it
+            kept = [image for image in page.images if image not in remove]
+            page.images = kept + [image for image in add if image not in kept]
             self._write(page)
             return copy.deepcopy(page)
 
@@ -466,6 +489,7 @@ class WikiStore:
             if by == "june" and source is None:
                 raise WikiError("June needs a source for every fact it adds")
             with self.batch(f"Add a fact to {page.title}", by=by, **commit):
+                page = self.get(page_id)  # as it is under the lock: another process may have changed it
                 fact = Fact(
                     id=self._new_id("fact", self._fact_ids(page)),
                     date=date or _now().date(),
@@ -475,6 +499,10 @@ class WikiStore:
                     image=image,
                     origin=origin_for(by, source, origin),
                 )
+                decided = self._decisions().get(_decision_key(page_id, fact) or "")
+                if decided == "removed" and by == "june":
+                    raise Removed(f"{page.title}: you took these words out in the review list")
+                fact.kept = decided == "kept" and by == "june"
                 page.facts.append(fact)
                 self._write(page)
                 return copy.deepcopy(fact)
@@ -505,6 +533,8 @@ class WikiStore:
         if by == "june" and source is None:
             raise WikiError("June needs a source for every fact it adds")
         with self.batch(f"Update a fact on {page.title}", by=by, **commit):
+            page = self.get(page_id)
+            old = self._fact(page, fact_id, by)
             new = Fact(
                 id=self._new_id("fact", self._fact_ids(page)),
                 date=date or _now().date(),
@@ -522,6 +552,8 @@ class WikiStore:
         page = self.get(page_id)
         fact = self._fact(page, fact_id, by)
         with self.batch(f"Remove a fact from {page.title}", by=by, **commit):
+            page = self.get(page_id)
+            fact = self._fact(page, fact_id, by)
             page.facts.remove(fact)
             page.history.append(Past(date=_now().date(), text=fact.text))
             self._write(page)
@@ -533,6 +565,8 @@ class WikiStore:
         if len(kept) == len(page.history):
             return
         with self.batch(f"Forget old words on {page.title}", **commit):
+            page = self.get(page_id)
+            kept = [past for past in page.history if past.replaced_by or past.text not in texts]
             page.history = kept
             self._write(page, keep_time=True)
 
@@ -543,10 +577,31 @@ class WikiStore:
         if by == "june" and page.summary_by == "you":
             raise OwnersWord(f"{page.title}: you wrote this summary, so June leaves it alone")
         with self.batch(f"Rewrite the summary of {page.title}", by=by, **commit):
+            page = self.get(page_id)
+            if by == "june" and page.summary_by == "you":
+                raise OwnersWord(f"{page.title}: you wrote this summary, so June leaves it alone")
             page.summary, page.summary_by = summary, by
             page.summary_origin = origin_for(by, None, origin)
             self._write(page)
             return copy.deepcopy(page)
+
+    def _decisions(self) -> dict[str, str]:
+        """What you decided in the review list, by page, source and words."""
+        try:
+            found = json.loads((self.root / REVIEW_FILE).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return {str(key): str(value) for key, value in found.items()} if isinstance(found, dict) else {}
+
+    def _decide(self, page_id: str, fact: Fact, decision: str) -> None:
+        """Keep a review decision in the wiki, inside the change it belongs to, so a source that sends the same
+        words again (the phone resends the calendar) gets the same answer, and undoing the change undoes it."""
+        key = _decision_key(page_id, fact)
+        if key is None:
+            return
+        found = self._decisions()
+        found[key] = decision
+        (self.root / REVIEW_FILE).write_text(json.dumps(found, indent=1, sort_keys=True) + "\n", encoding="utf-8")
 
     def keep_fact(self, page_id: str, fact_id: str, *, by: str = "you", **commit) -> Fact:
         """You looked at a fact in the review list and kept it. It still counts as where it came from; it is only
@@ -559,7 +614,12 @@ class WikiStore:
             if fact.set_by == "you" or fact.kept:
                 return copy.deepcopy(fact)
             with self.batch(f"Keep a fact on {page.title}", by=by, **commit):
+                page = self.get(page_id)
+                fact = next((fact for fact in page.facts if fact.id == fact_id), None)
+                if fact is None:
+                    raise NoSuchFact(fact_id)
                 fact.origin, fact.kept = fact.origin or "outside", True
+                self._decide(page_id, fact, "kept")
                 self._write(page, keep_time=True)
                 return copy.deepcopy(fact)
 
@@ -570,7 +630,10 @@ class WikiStore:
             page = self.get(page_id)
             fact = self._fact(page, fact_id, by)
             with self.batch(f"Forget a fact on {page.title}", by=by, **commit):
+                page = self.get(page_id)
+                fact = self._fact(page, fact_id, by)
                 page.facts.remove(fact)
+                self._decide(page_id, fact, "removed")
                 self._write(page)
 
     def link(self, page_id: str, title: str, *, by: str = "june", **commit) -> None:
@@ -579,6 +642,9 @@ class WikiStore:
         if title in page.linked_titles():
             return
         with self.batch(f"Link {page.title} to {title}", by=by, **commit):
+            page = self.get(page_id)
+            if title in page.linked_titles():
+                return
             page.links.append(title)
             self._write(page)
 
@@ -591,6 +657,8 @@ class WikiStore:
             return page
         with self.batch(f"Rename {old} to {title}", by=by, **commit):
             self._free(title, page_id)
+            page = self.get(page_id)
+            old = page.title
             page.aliases = [alias for alias in page.aliases if alias.casefold() != title.casefold()]
             if old.casefold() != title.casefold():
                 page.aliases.append(old)

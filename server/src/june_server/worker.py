@@ -61,6 +61,7 @@ from .errors import ApiError
 from .importer import CALENDAR_PAGE, REMINDERS_PAGE, _LOOKS_LIKE_A_NAME, _local, _source_id, clean, clean_fact
 from .life import _event_line, _hhmm
 from .memory.pagefile import Page, Source as PageSource
+from .memory.review import held
 from .memory.store import ChangedSince, NoSuchPage, OwnersWord, UndoConflict, WikiError, least_trusted
 from .models import Change, Question
 
@@ -1183,7 +1184,7 @@ class Worker:
 
     @staticmethod
     def _facts_text(page: Page, most: int = 12) -> str:
-        newest = sorted(page.facts, key=lambda fact: fact.date, reverse=True)[:most]
+        newest = sorted((fact for fact in page.facts if not held(fact)), key=lambda fact: fact.date, reverse=True)[:most]  # see memory/review.py
         return "\n".join(f"- {fact.date.isoformat()}: {fact.text}" for fact in newest)
 
     async def _merge(self, pages: list[Page]) -> str | None:
@@ -1293,7 +1294,11 @@ class Worker:
             return None
         lines: list[tuple[Page, object]] = []
         for page in todo:
-            lines += [(page, fact) for fact in sorted(page.facts, key=lambda fact: fact.date, reverse=True)[:3] if fact.source is not None and fact.set_by == "june"]
+            lines += [
+                (page, fact)
+                for fact in sorted(page.facts, key=lambda fact: fact.date, reverse=True)[:3]
+                if fact.source is not None and fact.set_by == "june" and not held(fact)
+            ]
         keys = [f"mentions:{page.id}:{len(page.facts)}" for page in todo]
         if not lines:
             self._mark(*keys)
