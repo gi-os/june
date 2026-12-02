@@ -1,6 +1,6 @@
 # June keeps herself working
 
-**Status: design.** Only `june selftest` (point 2) is built so far. The rest is a plan, with the build order at the end.
+**Status: design.** Two parts are built, each in its own pull request: `june selftest` (point 2, #159) and the brain watch (the model box, below, #172). The rest is a plan, with the build order at the end.
 
 What the owner wants: June should just work. Things will break, and when they do she fixes herself, goes back to what worked, learns from it and says so in one message. The owner must never be out for the day, find June down, and have to go home and open a coding agent to ask why.
 
@@ -14,7 +14,8 @@ This page covers a Mac that runs June from a git checkout with the updater (`ser
 | **An update starts but misbehaves** (turns fail, an approved command never wakes June again) | Not at all. `/healthz` says only that the process is up. | Stays broken until a later merge happens to fix it. This is the failure the owner has had since last night. |
 | **Too many updates** | Not at all. | `main` took well over a hundred merges in a day, and the updater installs every one, so June restarts every 10 minutes. Each restart expires waiting approvals, marks running ones failed and drops open streams (`proposals.py`). The updater also runs the full test suite (about 1,600 tests) on the home server each time. |
 | **A crash loop** (bad config value, unreadable `devices.json`, port taken, missing package) | Nothing counts the restarts. The log grows. | launchd's `KeepAlive` restarts June every 10 seconds, forever. |
-| **The server is up, the model box is down** (asleep, model unloaded, out of memory) | `june doctor` (Brain line) and `/v1/status`, if someone looks. Chat shows an `unavailable` error. | Chat fails each time. Check-ins and background work skip quietly. Nobody is told. |
+| **The server is up, the model box is down** (off the network, asleep, the model server stopped) | `june doctor` (Brain line) and `/v1/status`, only if someone looks. `/healthz` stays green and the log shows no errors. | Each message waits up to 2 minutes for the model, then an open chat shows `unavailable`. With the app closed, nothing shows at all, and the message is never answered later. Check-ins and background work skip quietly. Nobody is told. See the worked case below. |
+| **The model box is up, but cold or switching models** | Not at all. `june doctor` says the Brain is fine. | Many model servers keep one model loaded at a time. A request for the other one waits while it loads: about 30 s for a small model and about a minute for a large one, measured at home. The chat stream sends nothing in that time, so it looks like no answer. See the worked case below. |
 | **The server is up, turns hang** (a lock never released, a wake that never comes, a stuck tool) | Not at all. `/healthz` still answers. Each model request has a 120-second limit and each command 60 seconds, but nothing watches a whole turn. | The chat waits forever. |
 | **A state file can't be read** | A warning in the log, at best. | It depends on the file. An unreadable `devices.json` stops the server, so it crash-loops. An unreadable `proposals.json` starts empty, and the next save writes over it: the history is lost and the daily spending total resets. Bad lines in `chat.jsonl` and bad entries in `schedule.json` are skipped. |
 | **A full disk** | `june doctor` only when not even a tiny file can be written. Nothing watches free space. | Saves fail one by one: an approval that can't be saved is refused, the chat log can't be appended, wiki commits fail. |
@@ -24,6 +25,25 @@ This page covers a Mac that runs June from a git checkout with the updater (`ser
 | **June breaks herself** | Not at all. | Code: she edits a clone in her workspace and opens a pull request, which is safe until it is merged, and then it is the first row. But an approved command runs in a shell as the same user (until #127's sandbox), so an approved `git` or `sed` on the running copy works. A commit in the running copy makes `update.sh` stop updating for good ("has changes of its own"), said once in a log nobody reads. Config: a bad value stops the server at start, which is a crash loop. |
 | **A reboot or power cut** | Not at all. | June runs as a LaunchAgent, which starts only when someone logs in. With FileVault on, the Mac waits at the unlock screen after a power cut, and nothing runs (June, Tailscale, ssh) until someone at home types the password. macOS can't unlock FileVault unattended, except for one planned restart (`sudo fdesetup authrestart`). Without `pmset autorestart 1` the Mac stays off. The GPU box needs the same: power on after a cut, the model server as a service, the model loaded at start. |
 | **The machine is overloaded** | Not at all. | Turns slow down and hit the 120-second model limit. The updater's tests time out, so the updater stays on the old version (today it tries again every 10 minutes; with #134 it never retries that release). |
+
+### Worked case: the model box went away
+
+What happened once at home: the model box dropped off the network overnight and stayed away about 13 hours. The server stayed up, `/healthz` answered and the log had no errors, so nothing looked wrong from outside. Three messages sent in that time got no reply, and nothing said why while the app was closed. When the box came back, `june doctor` said the Brain was fine, yet a five-letter message took 65 seconds to answer: the model server had the fast model loaded, and unloaded it to load the main one.
+
+The brain watch (`server/src/june_server/brain_watch.py`, #172) has the server watch the box itself:
+
+| Case | How it is noticed | What June does | What the owner sees |
+|---|---|---|---|
+| **The box is gone** | Every minute the server asks the model server for its models (`GET /models`, which loads nothing). No answer for 3 minutes counts. | Says so once, with the time the box last answered. The outage is kept in `<data_dir>/brain.json`, so a restart in the middle brings the card back and says nothing twice. | A Today card, "June can't think right now", and one line in chat: "i can't think right now: the model box hasn't answered since 4:02 am. i'll answer what you send once it's back". A push once #119 lands. |
+| **A message while it's gone** | Once the owner has been told, the chat looks at the box before the turn (3 seconds at most). Before that, a request with no first word after 10 seconds makes the chat look. | Ends the turn at once instead of waiting 2 minutes, and keeps the message to answer later. | "The model box hasn't answered since 4:02 am. June will answer this when it's back." within seconds. |
+| **The box is back** | The next look answers. | Loads the chat model with a one-token request, takes the card down, says so, then answers what was missed: oldest first, the last 3 at most, none older than a day, one at a time, each once. | "the model box is back. it was gone from 4:02 am to 5:17 pm. answering the 2 messages i missed", then each answer as its own message, starting `late reply to your 3:04 pm message: "…"`. |
+| **Up, but slow to start** (a model loading, or the box switching models) | Each request June sends is timed to its first streamed piece, with the model it asked for. A first piece over 15 seconds right after the other model is a slow switch, kept for a week. | After 4 seconds with no first piece, the chat stream says why. It never sends a request just to keep a model warm: with one model loaded at a time, the two models would fight. Opening the chat loads the chat model, but only if the box last served the other one and nothing has used that one for 2 minutes (no call going on). | A line under the reply June is writing, "loading the model, about a minute" (or "waiting for the model box"), gone when the answer comes. `june doctor` and `june selftest` say "the first answer after a switch of models took up to 56 s (4 times in 7 days): the model server is unloading one model to load the other", with the fix: keep both models loaded on the model server, or set `fast_model` to the same model as `main_model`. |
+
+Notes:
+
+- The wait line goes out as a `tool` event, which every app already shows while a reply is written and drops when `done` replaces it, so no app change is needed. A `status` event of its own would be cleaner, and needs a `contract` pull request.
+- On `main`, only calls and the "June (fast)" Desk agent use `fast_model`. Check-ins, the day page and background work use the main model (`light_brain`). 0.11 (#139) gives the fast model the check-ins (`role: fast`), which would make the box switch at every check-in. Whoever builds that should keep a check-in on the model the chat uses while a chat is active, or ask the owner to keep both loaded.
+- With 0.11's queue, a late answer should become a turn in main's queue behind what the owner sends, rather than running next to it. The box's `since` and `fix` in `/status` can come from the watch, and `first_word_s` from its timings.
 
 ## The design in short
 
@@ -53,7 +73,7 @@ What it watches:
 | June's job | `june selftest` 2 minutes after any restart, then every 30 minutes | exit 1 |
 | Turns | a heartbeat file the server writes every 30 s (`<data_dir>/run/heartbeat.json`: pid, version, open turns and the oldest one's start, waiting wakes) | a turn open over 15 minutes, or no heartbeat for 2 minutes while `/healthz` answers |
 | Disk | every 5 minutes, the data folder's volume | under 5 GB or 5% free |
-| The model box | every 5 minutes, `/v1/models` | no answer for 30 minutes |
+| The model box | the server watches it itself (the worked case above). The watchdog reads `brain.json` only while June is down | June can't say so herself: she's down too |
 | Load | every minute | above 4 per core for 10 minutes: self-tests and updates wait |
 
 What it may do, and nothing else: restart June's service, go back to the last good version, start safe mode, the repairs in point 6, run `june doctor` and `june selftest`, write an incident record, send the one message (point 4), and pause updates. It never runs a command that came from June or from the network, never edits code, and never deletes data.
@@ -237,6 +257,7 @@ Most pain prevented first. Each step is one pull request.
 | # | Step | Files | Waits for |
 |---|---|---|---|
 | 1 | **`june selftest`** (the companion pull request) | `server/src/june_server/selftest.py`, `cli.py`, `server/tests/test_selftest.py` | Nothing. Its turn check passes once the wake fix lands. |
+| 1b | **The brain watch** (built): the model box gone and back, a slow first word, what was missed answered late | `brain_watch.py`, a hook in `brain.py`, 5 lines in `state.py`, `routes/chat.py`, `doctor.py`, `selftest.py`, `server/tests/test_brain_watch.py` | Nothing. The push waits for #119. |
 | 2 | **The updater runs the self-test after restart and goes back on failure.** It doesn't restart with a turn open or an approval waiting, and updates only in the update window. | `server/deploy/update.sh`, `server/tests/test_signed_updates.py`, `server/docs/deploy.md` | #134 (it owns `update.sh`), step 1, and the wake fix |
 | 3 | **Watchdog, first version:** crash-loop ladder back to the updater's last good commit, heartbeat, incidents, the repeat rule, the message (a chat message on the next start, then a push) | `server/watchdog/june_watchdog.py`, `server/deploy/watchdog.example.plist`, `server/deploy/install-watchdog.sh`, a heartbeat in `state.py`, `server/tests/test_watchdog.py` | Step 1. The push waits for #119. |
 | 4 | **Release folders, snapshots, safe mode:** the updater switches folders, `STATE_VERSION`, `june-server --safe`, the state-compat test, drills 3 and 5 | `update.sh`, `cli.py`, `app.py`, `server/tests/test_state_compat.py`, `server/tests/drills/` | Step 2. `"mode": "safe"` in `/status` needs a `contract` pull request. |
@@ -255,6 +276,7 @@ The recommendation is listed first in each.
 6. **Safe mode's chat?** The local model with no tools. The alternative is Claude, when the config uses Claude.
 7. **Going back across a state change loses what happened since the switch** (minutes). Accept it. The alternative is that no release may change a state format without the two-release plan.
 8. **An incident with no test?** June drafts an issue on a card for the owner to approve. The alternative is that incident records never leave home.
+9. **Answer what was missed while the model box was gone?** Yes: the last 3 messages, none older than a day, each marked late. The alternative is one line saying how many were missed, and the owner asks again.
 
 ## What you can do today, by hand
 
