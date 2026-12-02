@@ -132,6 +132,24 @@ class PrivacyCheckTest(unittest.TestCase):
         result = self.scan("HEAD^..HEAD")
         self.assertEqual((result.returncode, result.stdout), (1, f"commit {commit}:path: token\n"))
 
+    def test_does_not_print_escaped_sensitive_filenames(self):
+        filename = "sámple" + "@mail.invalid"
+        (self.repo / filename).write_text("ghp_" + "FAKECREDENTIAL\n", encoding="utf-8")
+        self.git("add", filename)
+        self.commit_staged("add sample file")
+        commit = self.git("rev-parse", "HEAD")
+        result = self.scan("HEAD^..HEAD")
+        self.assertEqual((result.returncode, result.stdout), (
+            1, f"commit {commit}:path: email\n[redacted path]:1: token\n",
+        ))
+
+    def test_scans_added_lines_in_files_git_treats_as_binary(self):
+        (self.repo / ".gitattributes").write_text("*.txt -diff\n", encoding="utf-8")
+        self.git("add", ".gitattributes")
+        self.commit("ghp_" + "FAKECREDENTIAL\n")
+        result = self.scan("HEAD^..HEAD")
+        self.assertEqual((result.returncode, result.stdout), (1, "sample file.txt:1: token\n"))
+
     def test_detects_tailscale_hostnames_but_not_documentation_placeholders(self):
         host = "sample-device.sample-tailnet" + ".ts.net"
         self.commit(
