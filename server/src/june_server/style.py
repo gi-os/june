@@ -24,6 +24,7 @@ EXPORTS = ("mail", "notes", "docs")
 SOURCES = (*EXPORTS, "chat")
 SOURCE_SHARES = {"mail": "mail", "chat": "messages", "notes": "notes"}
 MAX_EXAMPLES = 24
+MAX_SAMPLE_TEXT = 32000
 DROP_SAMPLE = {"card", "api_key", "private_key", "password"}
 
 TRAITS = {
@@ -44,7 +45,7 @@ CHECK = StyleCheck(id="style_check_1", choices=(
 class Writing(BaseModel):
     id: str = Field(min_length=1, max_length=240)
     authored_by_you: Literal[True]
-    text: str = Field(min_length=1, max_length=32000)
+    text: str = Field(min_length=1, max_length=MAX_SAMPLE_TEXT)
     person: str | None = Field(default=None, max_length=240)
     person_label: str | None = Field(default=None, max_length=80)
     thread: str | None = Field(default=None, max_length=240)
@@ -59,7 +60,7 @@ def clean_sample(writing: Writing) -> Writing | None:
             if DROP_SAMPLE.intersection(scan.kinds):
                 return None
             if field == "text" or scan.changed:
-                cleaned[field] = scan.text
+                cleaned[field] = scan.text[:MAX_SAMPLE_TEXT] if field == "text" else scan.text
     if not cleaned["text"].strip() or not cleaned.get("id", writing.id):
         return None
     return writing.model_copy(update=cleaned)
@@ -177,11 +178,16 @@ class WritingStyle:
 
     def _clean_saved_samples(self) -> None:
         samples = self._data["samples"]
-        clean = {
-            source: {writing.id: writing.model_dump(exclude_none=True) for value in records.values()
-                     if (writing := clean_sample(Writing.model_validate(value))) is not None}
-            for source, records in samples.items()
-        }
+        clean = {}
+        for source, records in samples.items():
+            cleaned = clean[source] = {}
+            for value in records.values():
+                try:
+                    writing = clean_sample(Writing.model_validate(value))
+                except ValidationError:
+                    continue
+                if writing is not None:
+                    cleaned[writing.id] = writing.model_dump(exclude_none=True)
         if clean != samples:
             self._data["samples"] = clean
             self._save()

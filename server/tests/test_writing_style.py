@@ -143,6 +143,25 @@ def test_style_redacts_stored_samples_and_model_input(settings):
     assert stub.training == [["Your verification code is [code removed]."]]
 
 
+def test_style_reload_keeps_bounded_normalized_text_and_skips_invalid_samples(settings):
+    data_dir = settings.server.data_dir
+    write_export(settings, "mail", {"id": "keep", "text": "ﬃ" * 32000, "authored_by_you": True})
+    style = WritingStyle(data_dir)
+    style.connect("mail")
+    path = data_dir / "style" / "state.json"
+    state = json.loads(path.read_text())
+    samples = state["samples"]["mail"]
+    assert samples["keep"]["text"] == ("ffi" * 32000)[:32000]
+
+    samples["too-long"] = {"id": "too-long", "text": "a" * 32001, "authored_by_you": True}
+    samples["bad-record"] = None
+    path.write_text(json.dumps(state))
+    restarted = WritingStyle(data_dir)
+    assert restarted.enabled("mail")
+    assert restarted.count("mail") == 1
+    assert list(json.loads(path.read_text())["samples"]["mail"]) == ["keep"]
+
+
 def test_failed_connect_does_not_keep_or_train_on_imported_writing(settings, monkeypatch):
     data_dir = settings.server.data_dir
     style = WritingStyle(data_dir)
