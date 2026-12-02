@@ -57,13 +57,27 @@ def _invalid(message: str) -> ApiError:
     return ApiError(422, "invalid_request", message)
 
 
+def _private_dir(path: Path) -> None:
+    """A folder only this user can open: recordings and what was said in them are nobody else's."""
+    path.mkdir(parents=True, exist_ok=True, mode=0o700)
+    os.chmod(path, 0o700)
+
+
+def _create(path: Path):
+    """A new file for writing that only this user can read, whatever the umask."""
+    return os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb")
+
+
 class _Record:
     """One recorded meeting: what the app sees, and what only the server needs."""
 
     def __init__(self, meeting: Meeting) -> None:
         self.meeting = meeting
-        self.transcript: list[TranscriptSegment] = []
-        self.upload: dict | None = None  # id, content_type, started_at, touched_at, done, parts (once done), sha256
+        self.transcript: list[TranscriptSegment] = []  # the words of the recording the notes were written from
+        # The words of a recording still on its way to notes. They replace ``transcript`` only when its notes are
+        # written, so a replacement that is cancelled or fails never takes the last meeting's words away.
+        self.pending: list[TranscriptSegment] | None = None
+        self.upload: dict | None = None  # id, started_at, touched_at, done, and parts and sha256 once done
         self.retry_until: dt.datetime | None = None  # a failed recording can be tried again until then
         self.job: asyncio.Task | None = None
 
@@ -71,10 +85,15 @@ class _Record:
     def stage(self) -> str | None:
         return self.meeting.progress.stage if self.meeting.progress else None
 
+    @property
+    def words(self) -> list[TranscriptSegment]:
+        return self.pending if self.pending is not None else self.transcript
+
     def dump(self) -> dict:
         return {
             "meeting": self.meeting.model_dump(mode="json", by_alias=True, exclude_none=True),
             "transcript": [segment.model_dump(mode="json", exclude_none=True) for segment in self.transcript],
+            "pending": None if self.pending is None else [segment.model_dump(mode="json", exclude_none=True) for segment in self.pending],
             "upload": self.upload,
             "retry_until": self.retry_until.isoformat() if self.retry_until else None,
         }
@@ -83,6 +102,8 @@ class _Record:
     def load(cls, data: dict) -> _Record:
         record = cls(Meeting.model_validate(data["meeting"]))
         record.transcript = [TranscriptSegment.model_validate(segment) for segment in data.get("transcript", [])]
+        if data.get("pending") is not None:
+            record.pending = [TranscriptSegment.model_validate(segment) for segment in data["pending"]]
         record.upload = data.get("upload")
         record.retry_until = dt.datetime.fromisoformat(data["retry_until"]) if data.get("retry_until") else None
         return record
@@ -109,6 +130,8 @@ class Meetings:
         self._temp = None if folder is not None else tempfile.TemporaryDirectory(prefix="june-meetings-")
         self.folder = folder if folder is not None else Path(self._temp.name)
         self._persist = folder is not None
+        if self._persist:
+            _private_dir(self.folder)
         self._records: dict[str, _Record] = {}
         self.transcriber: Transcriber | None = FakeTranscriber() if sample else transcriber_from(self.settings)
         self.writer: NotesWriter | None = SampleNotes() if sample else None  # None: a model at home, found when it's needed
@@ -134,10 +157,11 @@ class Meetings:
         if not self._persist:
             return
         folder = self._dir(record.meeting.id)
-        folder.mkdir(parents=True, exist_ok=True)
+        _private_dir(folder)
         path = folder / "meeting.json"
         temp = path.with_suffix(".tmp")
-        temp.write_text(json.dumps(record.dump()), encoding="utf-8")
+        with _create(temp) as out:
+            out.write(json.dumps(record.dump()).encode("utf-8"))
         os.replace(temp, path)
 
     # --- reading ---
@@ -182,9 +206,9 @@ class Meetings:
         record = self._records.get(meeting_id)
         if record is None:
             self.get(meeting_id)  # a 404 for a meeting that isn't there
-        if record is None or not record.transcript:
+        if record is None or not record.words:
             raise not_found("Transcript")
-        return Transcript(meeting_id=meeting_id, segments=[segment.model_copy() for segment in record.transcript])
+        return Transcript(meeting_id=meeting_id, segments=[segment.model_copy() for segment in record.words])
 
     def knows(self, meeting_id: str) -> bool:
         return meeting_id in self._records
@@ -256,18 +280,24 @@ class Meetings:
             raise _invalid(f"Recordings are {RECORDING_TYPE}")
         if self._busy(record):
             raise ApiError(409, "conflict", "A recording of this meeting is already being sent or read")
-        self._forget_audio(record)  # a new recording replaces what a failed one left
-        now = clock.now()
-        record.upload = {"id": "upl_" + secrets.token_hex(8), "content_type": RECORDING_TYPE, "started_at": now.isoformat(), "touched_at": now.isoformat(), "done": False}
+        self._forget_audio(record)  # a new recording replaces what a failed one left; the last notes stay until it has its own
+        record.upload = self._new_upload()
         record.retry_until = None
-        record.transcript = []
-        record.meeting.notes = None
         self._progress(record, "uploading")
         self._save(record)
         return self._upload_view(record)
 
+    @staticmethod
+    def _new_upload(**more) -> dict:
+        now = clock.now().isoformat()
+        return {"id": "upl_" + secrets.token_hex(8), "started_at": now, "touched_at": now, "done": False, **more}
+
+    def _parts_dir(self, record: _Record) -> Path:
+        assert record.upload is not None
+        return self._dir(record.meeting.id) / f"parts-{record.upload['id']}"  # one folder for each upload, so a late request of an old one can't touch the new one
+
     def _parts(self, record: _Record) -> dict[int, Path]:
-        folder = self._dir(record.meeting.id) / "parts"
+        folder = self._parts_dir(record)
         return {int(path.name): path for path in sorted(folder.iterdir()) if path.name.isdigit()} if folder.is_dir() else {}
 
     def _upload_view(self, record: _Record) -> Upload:
@@ -290,31 +320,38 @@ class Meetings:
             self.get(meeting_id)  # 404 for no such meeting
             raise not_found("Upload")
         self._expire(record)
-        if record.upload is None or record.upload["id"] != upload_id:
+        if record.upload is None or record.upload["id"] != upload_id or record.upload.get("single"):
             raise not_found("Upload")
         if unfinished and record.upload.get("done"):
             raise ApiError(409, "conflict", "This upload is finished")
         return record
+
+    @staticmethod
+    def _still(record: _Record, up: dict) -> bool:
+        """Whether ``up`` is still the upload of its meeting: it wasn't deleted, expired or replaced while a request waited."""
+        return record.upload is up
 
     def upload(self, meeting_id: str, upload_id: str) -> Upload:
         return self._upload_view(self._open(meeting_id, upload_id, unfinished=False))
 
     async def put_part(self, meeting_id: str, upload_id: str, number: int, chunks: AsyncIterator[bytes], declared: int | None) -> Upload:
         record = self._open(meeting_id, upload_id)
-        assert record.upload is not None
+        up = record.upload
+        assert up is not None
         if number < 1 or number > self.max_parts:
             raise _invalid(f"Parts are numbered from 1 to {self.max_parts}")
         if declared is not None and declared > self.part_size:
             raise _invalid(f"Parts are at most {self.part_size} bytes")
-        began = dt.datetime.fromisoformat(record.upload["started_at"])
+        began = dt.datetime.fromisoformat(up["started_at"])
         if clock.now() - began > dt.timedelta(hours=self.settings.max_hours):
             raise _invalid(f"A recording can go on for up to {self.settings.max_hours} hours")
-        folder = self._dir(meeting_id) / "parts"
-        folder.mkdir(parents=True, exist_ok=True)
-        temp = folder / f"{number:06d}.tmp"
+        folder = self._parts_dir(record)
+        _private_dir(self._dir(meeting_id))
+        _private_dir(folder)
+        temp = folder / f"{number:06d}.{secrets.token_hex(4)}.tmp"  # this request's own scratch file
         size = 0
         try:
-            with temp.open("wb") as out:
+            with _create(temp) as out:
                 async for chunk in chunks:
                     size += len(chunk)
                     if size > self.part_size:
@@ -322,16 +359,17 @@ class Meetings:
                     out.write(chunk)
             if not size:
                 raise _invalid("This part is empty")
+            if not self._still(record, up) or up.get("done"):  # it was finished, deleted or replaced while this came in
+                raise ApiError(409, "conflict", "This upload is finished or was deleted")
             others = sum(path.stat().st_size for n, path in self._parts(record).items() if n != number)
             if others + size > self.max_bytes:
                 raise _invalid(f"Recordings can be up to {self.settings.max_megabytes} MB")
-            if record.upload is None or record.upload.get("done"):  # it was finished or deleted while this came in
-                raise ApiError(409, "conflict", "This upload is finished")
             os.replace(temp, folder / f"{number:06d}")
-        except BaseException:
+        except FileNotFoundError:
+            raise ApiError(409, "conflict", "This upload was deleted") from None
+        finally:
             temp.unlink(missing_ok=True)
-            raise
-        record.upload["touched_at"] = clock.now().isoformat()
+        up["touched_at"] = clock.now().isoformat()
         self._save(record)
         return self._upload_view(record)
 
@@ -357,25 +395,36 @@ class Meetings:
             if present[n].stat().st_size != self.part_size:
                 raise _invalid(f"Part {n} is not {self.part_size} bytes, and only the last may be smaller. Send it again")
         up["done"] = True  # nothing else may arrive while the parts are joined
+        joined = self._dir(meeting_id) / f"join-{upload_id}.tmp"
         try:
-            await asyncio.to_thread(self._join, [present[n] for n in range(1, parts + 1)], self._audio(record), wanted)
+            await asyncio.to_thread(self._join, [present[n] for n in range(1, parts + 1)], joined, wanted)
+            if not self._still(record, up):  # deleted while the parts were being joined
+                raise ApiError(409, "conflict", "This upload was deleted")
+            os.replace(joined, self._audio(record))
         except ValueError as problem:
             up["done"] = False
             raise _invalid(str(problem)) from None
+        except OSError:
+            up["done"] = False
+            if not self._still(record, up):  # the parts were deleted under the join
+                raise ApiError(409, "conflict", "This upload was deleted") from None
+            raise
         except BaseException:
             up["done"] = False
             raise
+        finally:
+            joined.unlink(missing_ok=True)
         up["parts"], up["sha256"] = parts, wanted
-        shutil.rmtree(self._dir(meeting_id) / "parts", ignore_errors=True)
-        self._begin(record)
+        folder = self._parts_dir(record)
+        self._begin(record)  # saved first: the joined audio is the checkpoint, and only then do the parts go
+        shutil.rmtree(folder, ignore_errors=True)
 
     @staticmethod
-    def _join(parts: list[Path], audio: Path, sha256: str) -> None:
-        """The parts, one after the other, as one file. Raises ``ValueError`` and leaves the parts when it isn't what was said."""
+    def _join(parts: list[Path], joined: Path, sha256: str) -> None:
+        """The parts, one after the other, as one file. Raises ``ValueError`` (and leaves the parts) when it isn't what was said."""
         digest = hashlib.sha256()
-        temp = audio.with_suffix(".tmp")
         try:
-            with temp.open("wb") as out:
+            with _create(joined) as out:
                 for path in parts:
                     with path.open("rb") as source:
                         while block := source.read(1024 * 1024):
@@ -383,10 +432,10 @@ class Meetings:
                             out.write(block)
             if digest.hexdigest() != sha256:
                 raise ValueError("The recording doesn't match its checksum, so something was lost or changed on the way. Send the parts again and finish again")
-            _check_audio(temp)
-            os.replace(temp, audio)
-        finally:
-            temp.unlink(missing_ok=True)
+            _check_audio(joined)
+        except BaseException:
+            joined.unlink(missing_ok=True)
+            raise
 
     def cancel_upload(self, meeting_id: str, upload_id: str) -> None:
         record = self._open(meeting_id, upload_id, unfinished=False)
@@ -401,16 +450,18 @@ class Meetings:
         self._expire(record)
         if self._busy(record):
             raise ApiError(409, "conflict", "A recording of this meeting is already being read")
-        self._forget_audio(record)
-        folder = self._dir(meeting_id)
-        folder.mkdir(parents=True, exist_ok=True)
-        temp = folder / "audio.tmp"
         too_big = _invalid("Recordings can be up to 500 MB")
         if declared is not None and declared > MAX_RECORDING_BYTES:
             raise too_big
+        self._forget_audio(record)
+        up = record.upload = self._new_upload(single=True)  # one at a time, as for parts; nobody can name it
+        record.retry_until = None
+        self._progress(record, "uploading")
+        _private_dir(self._dir(meeting_id))
+        temp = self._dir(meeting_id) / f"recording-{up['id']}.tmp"
         size = 0
         try:
-            with temp.open("wb") as out:
+            with _create(temp) as out:
                 async for chunk in chunks:
                     size += len(chunk)
                     if size > MAX_RECORDING_BYTES:
@@ -422,12 +473,16 @@ class Meetings:
                 _check_audio(temp)
             except ValueError as problem:
                 raise _invalid(str(problem)) from None
+            if not self._still(record, up):
+                raise ApiError(409, "conflict", "This recording was cancelled")
             os.replace(temp, self._audio(record))
+        except BaseException:
+            if self._still(record, up):
+                self._drop_upload(record)
+            raise
         finally:
             temp.unlink(missing_ok=True)
-        record.transcript = []
-        record.meeting.notes = None
-        record.retry_until = None
+        up["done"] = True
         self._begin(record)
 
     # --- from audio to notes ---
@@ -441,17 +496,25 @@ class Meetings:
             meeting.progress = None
         else:
             meeting.progress = MeetingProgress(stage=stage, percent=percent, detail=detail)  # type: ignore[arg-type]
-        meeting.recording = "done" if stage == "done" else "processing" if stage else ("done" if meeting.notes else "none")
+        # What an older app sees: processing while it works, and nothing to wait for once it has stopped (done, or failed,
+        # when its record button comes back and a new recording replaces the failed one).
+        working = stage in ("uploading", "transcribing", "writing")
+        meeting.recording = "processing" if working else ("done" if meeting.notes else "none")
 
     def _percent(self, record: _Record, percent: int) -> None:
         if record.meeting.progress is not None:
             record.meeting.progress.percent = max(0, min(100, percent))
 
-    def _begin(self, record: _Record) -> None:
-        """The audio is here: say so, and start turning it into notes."""
-        now = clock.now().replace(microsecond=0)
-        record.meeting.ends_at = max(record.meeting.starts_at, now)
-        self._progress(record, "transcribing" if not record.transcript else "writing")
+    def _begin(self, record: _Record, *, fresh: bool = True) -> None:
+        """Start turning the audio (or, on a retry, whatever is left of the work) into notes.
+
+        ``fresh`` is a new recording: the meeting ends when it arrived, and nothing of an earlier try counts. A retry
+        leaves the end time alone."""
+        if fresh:
+            record.pending = None
+            now = clock.now().replace(microsecond=0)
+            record.meeting.ends_at = max(record.meeting.starts_at, now)
+        self._progress(record, "writing" if record.pending is not None else "transcribing")
         self._save(record)
         self._run(record)
 
@@ -470,9 +533,9 @@ class Meetings:
         self._expire(record)
         if record.stage != "failed" or (record.job is not None and not record.job.done()):
             raise ApiError(409, "conflict", "This recording hasn't failed")
-        if not record.transcript and not self._audio(record).exists():
+        if record.pending is None and not self._audio(record).exists():
             raise ApiError(409, "conflict", "The recording was deleted. Record again")
-        self._begin(record)
+        self._begin(record, fresh=False)
 
     async def _hold(self, record: _Record, stage: str) -> None:
         """Waits until the gate lets a background model job start: not while June is paused or held."""
@@ -505,7 +568,7 @@ class Meetings:
 
     async def _process(self, record: _Record) -> None:
         try:
-            if not record.transcript:
+            if record.pending is None:
                 if self.transcriber is None:
                     raise TranscribeError("No transcription address is set in the config yet")
                 audio = self._audio(record)
@@ -515,13 +578,15 @@ class Meetings:
                 if self._sample:
                     await asyncio.sleep(self._delay * 2)
                 segments = await self.transcriber.transcribe(audio, RECORDING_TYPE, lambda percent: self._percent(record, percent))
-                record.transcript = segments
+                record.pending = segments
                 if segments:
                     record.meeting.ends_at = max(record.meeting.ends_at, record.meeting.starts_at + dt.timedelta(seconds=segments[-1].until_s))
-            self._forget_audio(record)  # the words are kept, so the sound isn't needed again
+                self._progress(record, "writing", 0)
+                self._save(record)  # the words are saved first ...
+            self._forget_audio(record)  # ... and only then does the sound go: it isn't needed again
             self._progress(record, "writing", 0)
-            self._save(record)
-            notes = await self._notes_writer(record).write(record.transcript, lambda percent: self._percent(record, percent))
+            notes = await self._notes_writer(record).write(record.pending, lambda percent: self._percent(record, percent))
+            record.transcript, record.pending = record.pending, None
             record.meeting.notes = notes
             record.retry_until = None
             record.upload = None
@@ -544,22 +609,23 @@ class Meetings:
             record.retry_until = clock.now() + KEEP
         else:
             self._forget_audio(record)
-            record.retry_until = clock.now() + KEEP if record.transcript else None
+            record.retry_until = clock.now() + KEEP if record.pending is not None else None
         self._progress(record, "failed", None, detail)
-        record.meeting.recording = "processing" if record.retry_until else "none"  # an older app can record again once there is nothing to retry
         self._save(record)
 
     # --- deleting ---
 
     def _forget_audio(self, record: _Record) -> None:
-        """Delete the sound: the joined file and any parts."""
+        """Delete the sound: the joined file, any parts, and the scratch files of requests still coming in."""
         folder = self._dir(record.meeting.id)
         self._audio(record).unlink(missing_ok=True)
-        (folder / "audio.tmp").unlink(missing_ok=True)
-        shutil.rmtree(folder / "parts", ignore_errors=True)
+        for path in folder.glob("*.tmp") if folder.is_dir() else []:
+            path.unlink(missing_ok=True)
+        for path in folder.glob("parts-*") if folder.is_dir() else []:
+            shutil.rmtree(path, ignore_errors=True)
 
     def _drop_upload(self, record: _Record) -> None:
-        """The upload is over without notes: its sound goes, and the meeting is as it was before."""
+        """The upload is over without notes: its sound goes, and the meeting is as it was before (with its last notes, if it had any)."""
         self._forget_audio(record)
         record.upload = None
         record.retry_until = None
@@ -574,8 +640,6 @@ class Meetings:
         if record.retry_until is not None and record.retry_until < now and (record.job is None or record.job.done()):
             self._forget_audio(record)  # a failed recording is kept for a day, then deleted
             record.retry_until = None
-            if record.stage == "failed":
-                record.meeting.recording = "none"
             self._save(record)
 
     def sweep(self) -> None:
@@ -601,9 +665,9 @@ class Meetings:
                 at = f" ({item.at_s // 60}:{item.at_s % 60:02d})" if item.at_s is not None else ""
                 lines.append(f"- {item.kind}{at}: {item.text}")
         record = self._records.get(meeting_id)
-        if record and record.transcript:
+        if record and record.words:
             lines.append("Transcript:")
-            lines += [f"[{segment.at_s // 60}:{segment.at_s % 60:02d}] {(segment.who + ': ') if segment.who else ''}{segment.text}" for segment in record.transcript]
+            lines += [f"[{segment.at_s // 60}:{segment.at_s % 60:02d}] {(segment.who + ': ') if segment.who else ''}{segment.text}" for segment in record.words]
         return fence("\n".join(lines), "meeting")
 
     # --- starting and stopping ---
@@ -612,10 +676,20 @@ class Meetings:
         """Pick up what a restart interrupted, and delete what has run out. Needs a running event loop."""
         self.sweep()
         for record in self._records.values():
+            self._tidy(record)
             if record.stage in ("transcribing", "writing") and record.job is None:
                 self._run(record)
         if self._sweeper is None:
             self._sweeper = asyncio.create_task(self._sweep_forever())
+
+    def _tidy(self, record: _Record) -> None:
+        """Delete what a stop left behind after its successor was saved: the audio once the words are, the parts once the audio is."""
+        if record.pending is not None or record.stage == "writing":
+            self._forget_audio(record)
+        elif self._audio(record).exists():
+            folder = self._dir(record.meeting.id)
+            for path in folder.glob("parts-*"):
+                shutil.rmtree(path, ignore_errors=True)
 
     async def _sweep_forever(self) -> None:
         while True:

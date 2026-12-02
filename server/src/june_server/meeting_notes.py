@@ -54,17 +54,35 @@ def _numbered(segments: list[tuple[int, TranscriptSegment]]) -> str:
     return "\n".join(f"[{number}] {(segment.who + ': ') if segment.who else ''}{segment.text}" for number, segment in segments)
 
 
+def _pieces(text: str, size: int) -> list[str]:
+    """``text`` cut into pieces of at most ``size`` characters, at the end of a sentence or a space when it can."""
+    pieces: list[str] = []
+    while len(text) > size:
+        cut = size
+        for marks in ((". ", "? ", "! ", "\n"), (" ",)):  # a sentence end if there is one, else a space
+            if ends := [at + len(mark) for mark in marks if (at := text.rfind(mark, 0, size)) > 0]:
+                cut = max(ends)
+                break
+        pieces.append(text[:cut].strip())
+        text = text[cut:].lstrip()
+    return [*pieces, text] if text else pieces
+
+
 def chunks(segments: list[TranscriptSegment], size: int = CHUNK_CHARS) -> list[list[tuple[int, TranscriptSegment]]]:
-    """The segments, numbered from 0 and cut into runs of about ``size`` characters."""
+    """The segments, numbered from 0 and cut into runs of about ``size`` characters. A segment longer than a run
+    (a transcription server that gave back plain text) is cut at sentence ends and its pieces keep its number,
+    time and speaker, so what rests on them still points at that segment."""
     runs: list[list[tuple[int, TranscriptSegment]]] = [[]]
     used = 0
     for number, segment in enumerate(segments):
-        cost = len(segment.text) + 12
-        if runs[-1] and used + cost > size:
-            runs.append([])
-            used = 0
-        runs[-1].append((number, segment))
-        used += cost
+        for piece in _pieces(segment.text, size - 12) or [segment.text]:
+            part = segment if piece == segment.text else segment.model_copy(update={"text": piece})
+            cost = len(piece) + 12
+            if runs[-1] and used + cost > size:
+                runs.append([])
+                used = 0
+            runs[-1].append((number, part))
+            used += cost
     return [run for run in runs if run]
 
 

@@ -10,6 +10,9 @@ import datetime as dt
 import hashlib
 import http.server
 import json
+import os
+import re
+import stat
 import threading
 
 import pytest
@@ -125,7 +128,8 @@ class Home:
 
     def files(self, meeting_id: str) -> list[str]:
         """Everything kept for the meeting except its JSON: no audio, no parts."""
-        return sorted(str(path.relative_to(self.folder / meeting_id)) for path in (self.folder / meeting_id).rglob("*") if path.is_file() and path.name != "meeting.json")
+        found = (str(path.relative_to(self.folder / meeting_id)) for path in (self.folder / meeting_id).rglob("*") if path.is_file() and path.name != "meeting.json")
+        return sorted(re.sub(r"^parts-upl_[0-9a-f]+/", "parts/", name) for name in found)
 
 
 @pytest.fixture
@@ -324,7 +328,7 @@ def test_a_transcription_that_failed_keeps_the_audio_for_a_day_and_can_be_retrie
     home.meetings.transcriber = FakeTranscriber(error=TranscribeError("Could not reach the transcription server"))
     home.send(meeting, audio())
     failed = home.finished(meeting, "failed")
-    assert failed["progress"] == {"stage": "failed", "detail": "Could not reach the transcription server"} and failed["recording"] == "processing"
+    assert failed["progress"] == {"stage": "failed", "detail": "Could not reach the transcription server"} and failed["recording"] == "none"
     assert home.files(meeting) == ["audio.mp4"]  # kept, so a retry can try again
     fails(home.client.get(f"/v1/meetings/{meeting}/transcript"), 404, "not_found")
 
@@ -385,7 +389,7 @@ def test_notes_that_fail_keep_the_words_and_not_the_audio(home):
     home.brain.answer = ModelError("down")
     home.send(meeting, audio())
     failed = home.finished(meeting, "failed")
-    assert "model at home" in failed["progress"]["detail"] and failed["recording"] == "processing"
+    assert "model at home" in failed["progress"]["detail"] and failed["recording"] == "none"
     assert home.files(meeting) == []  # the sound isn't needed once the words are saved
     assert len(ok(home.client.get(f"/v1/meetings/{meeting}/transcript"), contract.TRANSCRIPT)["segments"]) == 4
     home.brain.answer = {"summary": "Fine.", "items": []}
@@ -538,6 +542,8 @@ class FakeWhisper(http.server.BaseHTTPRequestHandler):
         FakeWhisper.seen.append((self.path, {key.lower(): value for key, value in self.headers.items()}, body))
         self.send_response(FakeWhisper.status)
         self.send_header("Content-Type", "application/json")
+        if FakeWhisper.status in (301, 302, 303, 307, 308):
+            self.send_header("Location", "http://127.0.0.1:9/elsewhere")
         self.end_headers()
         self.wfile.write(FakeWhisper.answer)
 
@@ -570,15 +576,15 @@ def test_the_openai_compatible_back_end_sends_the_file_and_reads_the_segments(wh
     assert heard and heard[-1] == 100 and heard == sorted(heard)
 
 
-def test_the_back_end_tells_a_bad_file_from_a_box_that_is_down(whisper, tmp_path):
+def test_the_back_end_never_calls_an_answer_final_so_the_recording_is_kept(whisper, tmp_path):
     path = tmp_path / "audio.mp4"
     path.write_bytes(audio())
     speak = transcribe.OpenAITranscriber(whisper, "small")
-    for status, permanent in ((415, True), (500, False)):
+    for status in (400, 413, 415, 422, 500):  # whatever it said, the recording is kept for a day: a setting or a retry may fix it
         FakeWhisper.status = status
         with pytest.raises(TranscribeError) as problem:
             asyncio.run(speak.transcribe(path, "audio/mp4"))
-        assert problem.value.permanent is permanent and str(status) in str(problem.value)
+        assert problem.value.permanent is False and str(status) in str(problem.value)
     with pytest.raises(TranscribeError) as down:
         asyncio.run(transcribe.OpenAITranscriber("http://127.0.0.1:9/v1", "small", timeout=2).transcribe(path, "audio/mp4"))
     assert not down.value.permanent
@@ -598,20 +604,68 @@ def test_plain_text_with_no_segments_is_one_segment():
     [
         ("http://127.0.0.1:8080/v1", True), ("http://localhost:8080/v1", True), ("http://[::1]:8080/v1", True),
         (f"http://{ip(192, 168, 1, 20)}:8080/v1", True), (f"http://{ip(10, 0, 0, 4)}/v1", True), (f"http://{ip(100, 101, 102, 103)}:8080/v1", True),
-        ("http://gpu-box:8080/v1", True), ("http://gpu-box." + "local/v1", True), ("https://gpu.tail1234.ts" + ".net/v1", True),
-        ("https://api.openai.com/v1", False), (f"http://{ip(8, 8, 8, 8)}/v1", False), ("https://stt.example.com/v1", False),
+        ("https://api.openai.com/v1", False), (f"http://{ip(8, 8, 8, 8)}/v1", False),
         ("ftp://box/v1", False), ("not a url", False),
     ],
 )
-def test_recordings_only_go_to_an_address_on_the_home_network(url, local):
+def test_recordings_only_go_to_an_address_on_the_home_network(url, local, monkeypatch):
+    # No network in a test: a name that isn't an address is answered from this table.
+    table = {"localhost": ["127.0.0.1"], "api.openai.com": [ip(104, 18, 1, 1)]}
+    monkeypatch.setattr(transcribe.socket, "getaddrinfo", lambda host, port, *rest, **kw: [(0, 0, 0, "", (a, port)) for a in table.get(host, [host])])
     assert transcribe.is_home_address(url) is local
 
 
-def test_an_address_outside_the_home_network_is_refused_and_nothing_is_sent(tmp_path):
+def test_a_name_counts_only_for_where_it_points(monkeypatch):
+    """A name that looks like a home name but points at the internet is refused; so is one that points at both."""
+    table = {
+        "gpu-box": [ip(192, 168, 1, 20)],
+        "gpu-box." + "local": [ip(192, 168, 1, 20)],
+        "fake-home." + "local": [ip(104, 18, 1, 1)],  # looks like home, isn't
+        "both": [ip(192, 168, 1, 20), ip(104, 18, 1, 1)],
+        "away": [],
+    }
+
+    def lookup(host, port, *rest, **kw):
+        if host not in table or not table[host]:
+            raise OSError("no such name")
+        return [(0, 0, 0, "", (a, port)) for a in table[host]]
+
+    monkeypatch.setattr(transcribe.socket, "getaddrinfo", lookup)
+    assert transcribe.is_home_address("http://gpu-box:8080/v1") and transcribe.is_home_address("http://gpu-box." + "local/v1")
+    assert not transcribe.is_home_address("http://fake-home." + "local/v1")
+    assert not transcribe.is_home_address("http://both/v1") and not transcribe.is_home_address("http://away/v1")
+
+
+def test_an_address_outside_the_home_network_is_refused_and_nothing_is_sent(tmp_path, monkeypatch):
     path = tmp_path / "audio.mp4"
     path.write_bytes(audio())
+    monkeypatch.setattr(transcribe.socket, "getaddrinfo", lambda host, port, *rest, **kw: [(0, 0, 0, "", (ip(104, 18, 1, 1), port))])
     with pytest.raises(TranscribeError, match="stay at home"):
         asyncio.run(transcribe.OpenAITranscriber("https://api.openai.com/v1", "whisper-1").transcribe(path, "audio/mp4"))
+
+
+def test_the_request_goes_to_the_address_that_was_checked(whisper, tmp_path, monkeypatch):
+    """The name is looked up once; the request goes to that address with the name as the Host."""
+    path = tmp_path / "audio.mp4"
+    path.write_bytes(audio())
+    port = whisper.rsplit(":", 1)[1].split("/")[0]
+    real = transcribe.socket.getaddrinfo
+    monkeypatch.setattr(transcribe.socket, "getaddrinfo", lambda host, p, *rest, **kw: real("127.0.0.1", p, *rest, **kw) if host == "gpu-box" else real(host, p, *rest, **kw))
+    found = asyncio.run(transcribe.OpenAITranscriber(f"http://gpu-box:{port}/v1", "small").transcribe(path, "audio/mp4"))
+    assert found and FakeWhisper.seen[0][1]["host"] == f"gpu-box:{port}"
+
+
+def test_a_recording_never_goes_through_a_proxy_or_a_redirect(whisper, tmp_path, monkeypatch):
+    path = tmp_path / "audio.mp4"
+    path.write_bytes(audio())
+    monkeypatch.setenv("http_proxy", "http://127.0.0.1:9")  # nothing listens there: a request that used it would fail
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:9")
+    monkeypatch.setenv("no_proxy", "")
+    assert asyncio.run(transcribe.OpenAITranscriber(whisper, "small").transcribe(path, "audio/mp4"))
+    FakeWhisper.status = 307  # "send it there instead"
+    with pytest.raises(TranscribeError, match="307"):
+        asyncio.run(transcribe.OpenAITranscriber(whisper, "small").transcribe(path, "audio/mp4"))
+    assert len(FakeWhisper.seen) == 2  # the second answer was not followed
 
 
 def test_the_config_names_the_back_end():
@@ -629,3 +683,215 @@ def test_the_meetings_block_of_the_config(tmp_path):
     assert (settings.transcribe_url, settings.transcribe_model, settings.part_size, settings.max_hours, settings.max_megabytes) == (
         "http://gpu-box:8080/v1", "small", 1048576, 3, 1024,
     )
+
+
+# --- a replacement recording, stale requests, checkpoints (review of the first version) ---------------------------------
+
+
+def recorded(home, title="Kept") -> tuple[str, dict]:
+    meeting = home.new(title=title)["id"]
+    home.send(meeting, audio())
+    return meeting, home.finished(meeting)
+
+
+def test_a_replacement_that_is_cancelled_expires_or_fails_leaves_the_last_notes_and_words(home, monkeypatch):
+    meeting, done = recorded(home)
+    words = ok(home.client.get(f"/v1/meetings/{meeting}/transcript"), contract.TRANSCRIPT)
+
+    def unchanged():
+        assert home.get(meeting)["notes"] == done["notes"] and home.get(meeting)["recording"] == "done"
+        assert ok(home.client.get(f"/v1/meetings/{meeting}/transcript"), contract.TRANSCRIPT) == words
+
+    upload = home.start(meeting)  # a second recording starts: the notes are still there while it is sent
+    assert home.get(meeting)["notes"] == done["notes"] and home.get(meeting)["progress"] == {"stage": "uploading"}
+    empty(home.client.delete(f"/v1/meetings/{meeting}/uploads/{upload}"))
+    unchanged()
+    assert "progress" not in home.get(meeting)
+
+    upload = home.start(meeting)  # one nobody finishes
+    with monkeypatch.context() as later:
+        then = clock.now() + dt.timedelta(hours=25)
+        later.setattr(clock, "now", lambda: then)
+        fails(home.client.get(f"/v1/meetings/{meeting}/uploads/{upload}"), 404, "not_found")
+        unchanged()
+
+    home.meetings.transcriber = FakeTranscriber(error=TranscribeError("Could not reach the transcription server"))
+    home.send(meeting, audio())  # one that fails
+    failed = home.finished(meeting, "failed")
+    assert failed["notes"] == done["notes"] and failed["recording"] == "done"
+    assert ok(home.client.get(f"/v1/meetings/{meeting}/transcript"), contract.TRANSCRIPT) == words
+    # And when its notes are written, they replace the old ones, the words too.
+    home.meetings.transcriber = FakeTranscriber([WORDS[0]])
+    home.brain.answer = {"summary": "A new one.", "items": []}
+    assert home.client.post(f"/v1/meetings/{meeting}/recording/retry", json={}).status_code == 202
+    assert home.finished(meeting)["notes"]["summary"] == "A new one."
+    assert len(ok(home.client.get(f"/v1/meetings/{meeting}/transcript"), contract.TRANSCRIPT)["segments"]) == 1
+
+
+def test_a_request_of_a_cancelled_upload_cannot_touch_the_next_one(home):
+    meeting = home.new()["id"]
+    meetings = home.meetings
+
+    async def scenario():
+        old = meetings.start_upload(meeting, "audio/mp4").id
+        gate = asyncio.Event()
+
+        async def slow():
+            yield bytes(PART // 2)
+            await gate.wait()  # the connection is slow: meanwhile the upload is cancelled and another started
+            yield bytes(PART // 2)
+
+        stale = asyncio.ensure_future(meetings.put_part(meeting, old, 1, slow(), None))
+        await asyncio.sleep(0.05)
+        meetings.cancel_upload(meeting, old)
+        new = meetings.start_upload(meeting, "audio/mp4").id
+        await meetings.put_part(meeting, new, 1, aiter_of(bytes(PART)), PART)
+        gate.set()
+        with pytest.raises(ApiError) as problem:
+            await stale
+        assert problem.value.status == 409
+        again = meetings.upload(meeting, new)
+        return again.parts, again.bytes
+
+    async def aiter_of(data):
+        yield data
+
+    # (aiter_of is used before it is defined in the scenario's source, so give the scenario the real one)
+    async def aiter_of(data):  # noqa: F811
+        yield data
+
+    assert home.client.portal.call(scenario) == ([1], PART)
+    assert home.files(meeting) == ["parts/000001"]
+
+
+def test_finishing_an_upload_that_was_cancelled_while_its_parts_were_joined_changes_nothing(home, monkeypatch):
+    meeting = home.new()["id"]
+    meetings = home.meetings
+    data = audio(2500)
+    release = threading.Event()
+    real_join = type(meetings)._join
+
+    def slow_join(parts, joined, sha256):
+        release.wait(5)
+        return real_join(parts, joined, sha256)
+
+    monkeypatch.setattr(type(meetings), "_join", staticmethod(slow_join))
+
+    async def scenario():
+        old = meetings.start_upload(meeting, "audio/mp4").id
+        for number, part in enumerate(cut(data), 1):
+            await meetings.put_part(meeting, old, number, one(part), len(part))
+        finishing = asyncio.ensure_future(meetings.finish(meeting, old, 3, sha(data)))
+        await asyncio.sleep(0.05)  # the join is waiting in its thread
+        meetings.cancel_upload(meeting, old)
+        new = meetings.start_upload(meeting, "audio/mp4").id
+        await meetings.put_part(meeting, new, 1, one(bytes(PART)), PART)
+        release.set()
+        with pytest.raises(ApiError) as problem:
+            await finishing
+        assert problem.value.status == 409
+        return meetings.upload(meeting, new).parts
+
+    async def one(data):
+        yield data
+
+    assert home.client.portal.call(scenario) == [1]
+    assert home.files(meeting) == ["parts/000001"] and home.get(meeting)["progress"] == {"stage": "uploading"}
+    assert home.meetings.transcriber.calls == []
+
+
+def test_a_restart_clears_what_was_left_after_its_successor_was_saved(home):
+    from june_server.meetings import Meetings
+
+    meeting = home.new()["id"]
+    home.state.gate.sentinel.pause("test")  # the job waits, with the audio joined and the parts gone
+    home.send(meeting, audio())
+    until(lambda: home.get(meeting)["progress"].get("detail"))
+    folder = home.folder / meeting
+    assert home.files(meeting) == ["audio.mp4"]
+    # The server stopped after the audio was joined but before the parts were deleted:
+    (folder / "parts-upl_00000000000000aa").mkdir()
+    (folder / "parts-upl_00000000000000aa" / "000001").write_bytes(b"left")
+    home.state.gate.sentinel.resume()
+    home.finished(meeting)
+    assert home.files(meeting) == []
+    # ... or after the words were saved but before the audio was deleted:
+    record = home.meetings._records[meeting]
+    record.pending = list(record.transcript)
+    record.meeting.progress = type(record.meeting.progress)(stage="writing")
+    (folder / "audio.mp4").write_bytes(audio())
+    home.meetings._save(record)
+
+    async def restart():
+        fresh = Meetings(0, sample=False, folder=home.folder, settings=home.meetings.settings, state=home.state)
+        fresh.start()
+        for _ in range(100):
+            if fresh.get(meeting).progress and fresh.get(meeting).progress.stage == "done":
+                break
+            await asyncio.sleep(0.02)
+        await fresh.stop()
+
+    home.client.portal.call(restart)
+    assert home.files(meeting) == [] and home.get(meeting)["notes"]["items"]
+
+
+def test_a_retry_keeps_the_end_of_the_meeting(home, monkeypatch):
+    meeting = home.new(starts_at="2026-12-01T09:00:00+00:00")["id"]
+    home.brain.answer = ModelError("down")
+    home.send(meeting, audio())
+    failed = home.finished(meeting, "failed")
+    ends = failed["ends_at"]
+    then = clock.now() + dt.timedelta(hours=5)
+    monkeypatch.setattr(clock, "now", lambda: then)
+    home.brain.answer = {"summary": "Fine.", "items": []}
+    assert home.client.post(f"/v1/meetings/{meeting}/recording/retry", json={}).status_code == 202
+    assert home.finished(meeting)["ends_at"] == ends  # not the time of the retry
+
+
+def test_text_with_no_segments_is_cut_into_runs_that_keep_its_number_and_time(home):
+    from june_server.meeting_notes import CHUNK_CHARS, chunks
+
+    long = " ".join(f"Sentence number {n} is here." for n in range(3000))
+    runs = chunks([TranscriptSegment(at_s=0, until_s=900, text=long)])
+    assert len(runs) > 5 and all(sum(len(part.text) + 12 for _, part in run) <= CHUNK_CHARS for run in runs)
+    assert {number for run in runs for number, _ in run} == {0} and {part.at_s for run in runs for _, part in run} == {0}
+    assert " ".join(part.text for run in runs for _, part in run) == long  # nothing lost or repeated, cut at sentence ends
+    assert all(part.text.endswith(".") for run in runs for _, part in run)
+    # The notes then take several model calls, each with a piece.
+    home.meetings.transcriber = FakeTranscriber([TranscriptSegment(at_s=0, until_s=900, text=long)])
+    meeting = home.new()["id"]
+    home.brain.answer = {"summary": "A long talk.", "items": [{"kind": "point", "text": "One", "segment": 0, "quote": "Sentence number 5 is here."}]}
+    home.send(meeting, audio())
+    done = home.finished(meeting)
+    assert len([call for call in home.brain.prompts if call[0]["content"].startswith("You write notes")]) == len(runs)
+    assert done["notes"]["items"][0]["at_s"] == 0 and len(done["notes"]["items"]) == len(runs)
+
+
+def test_what_is_kept_is_private_to_this_user(home):
+    old = os.umask(0o022)  # the usual one: files would be readable by everyone
+    try:
+        meeting = home.new()["id"]
+        upload = home.start(meeting)
+        ok(home.put(meeting, upload, 1, bytes(PART)), contract.UPLOAD)
+        modes = {path.name: stat.S_IMODE(path.stat().st_mode) for path in [home.folder, home.folder / meeting, *(home.folder / meeting).rglob("*")]}
+        assert modes[home.folder.name] == 0o700 and modes[meeting] == 0o700
+        assert all(mode in (0o600, 0o700) for mode in modes.values()), modes
+        home.state.gate.sentinel.pause("test")  # keeps the joined audio around to look at
+        data = audio(PART)
+        ok(home.put(meeting, upload, 1, data), contract.UPLOAD)
+        assert home.done(meeting, upload, data, parts=1).status_code == 202
+        until(lambda: (home.folder / meeting / "audio.mp4").exists())
+        assert stat.S_IMODE((home.folder / meeting / "audio.mp4").stat().st_mode) == 0o600
+        assert stat.S_IMODE((home.folder / meeting / "meeting.json").stat().st_mode) == 0o600
+    finally:
+        os.umask(old)
+        home.state.gate.sentinel.resume()
+
+
+def test_a_meeting_june_recorded_stays_off_the_calendar_a_cloud_model_reads(home):
+    meeting = home.new(title="Quarterly planning")
+    today = dt.date.today().isoformat()
+    tools = home.state.agent_tools
+    assert "Quarterly planning" in tools.calendar({"from": today}, frozenset(), {})[0]  # at home it is there
+    said = tools.calendar({"from": today}, frozenset({"recordings"}), {})[0]
+    assert "Quarterly planning" not in said and meeting["id"] not in said

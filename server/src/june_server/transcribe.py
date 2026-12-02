@@ -7,8 +7,9 @@ One small interface, ``Transcriber``, and two back ends:
 - ``FakeTranscriber`` gives back words it was told to, for tests and for the sample server.
 
 There is no cloud back end. Recordings are always on the never-send list (see ``privacy.py``), so an address
-outside the owner's own network is refused (``is_home_address``). The audio is sent from the file, a piece
-at a time, so a long recording is never held in memory.
+outside the owner's own network is refused: the name is looked up (``home_address``) and every address must be
+a home one, the request goes to the address that was checked, uses no proxy and follows no redirect. The audio is
+sent from the file, a piece at a time, so a long recording is never held in memory.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ import asyncio
 import ipaddress
 import json
 import secrets
+import socket
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -30,7 +32,6 @@ from .models import TranscriptSegment
 
 CHUNK = 1024 * 1024
 CALL_LIMIT = 4 * 60 * 60  # seconds: a long recording on a slow box takes a while
-HOME_SUFFIXES = (".local", ".lan", ".home", ".internal", ".ts.net", ".localdomain")
 
 
 class TranscribeError(Exception):
@@ -53,18 +54,43 @@ class Transcriber(Protocol):
 # --- only at home -------------------------------------------------------------------------------
 
 
-def is_home_address(url: str) -> bool:
-    """Whether ``url`` is a machine on the owner's own network: this machine, a private or Tailscale address,
-    or a name that isn't on the public internet (no dot, or ending in local, lan, home, internal or ts.net). A guess from the name alone, and it errs on the side of refusing."""
+def _is_home_ip(text: str) -> bool:
+    try:
+        address = ipaddress.ip_address(text.split("%")[0])  # an IPv6 address may carry a zone: fe80::1%en0
+    except ValueError:
+        return False
+    return address.is_loopback or address.is_private or address.is_link_local or address in ipaddress.ip_network("100.64.0.0/10")
+
+
+def home_address(url: str) -> str | None:
+    """The IP address ``url`` really points at, when every address its host resolves to is on the owner's own
+    network (this machine, a private or Tailscale address), else None. The name is looked up, so a name that
+    merely ends like a home name (or whose DNS someone else controls) can't send a recording anywhere else."""
     parts = urllib.parse.urlsplit(url)
     if parts.scheme not in ("http", "https") or not parts.hostname:
-        return False
-    host = parts.hostname.lower().rstrip(".")
+        return None
     try:
-        address = ipaddress.ip_address(host)
-    except ValueError:
-        return "." not in host or host.endswith(HOME_SUFFIXES)
-    return address.is_loopback or address.is_private or address.is_link_local or address in ipaddress.ip_network("100.64.0.0/10")
+        found = {item[4][0] for item in socket.getaddrinfo(parts.hostname, parts.port or (443 if parts.scheme == "https" else 80), type=socket.SOCK_STREAM)}
+    except (OSError, UnicodeError, ValueError):
+        return None
+    if not found or not all(_is_home_ip(address) for address in found):
+        return None
+    return sorted(found)[0]
+
+
+def is_home_address(url: str) -> bool:
+    return home_address(url) is not None
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A recording is sent to the address in the config and nowhere else: an answer that points elsewhere is an error."""
+
+    def redirect_request(self, *args, **kwargs):  # noqa: ANN002
+        return None
+
+
+# No proxy from the environment (a recording must not pass through one), and no redirects.
+_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
 
 
 # --- the OpenAI-compatible back end ---------------------------------------------------------------
@@ -114,11 +140,18 @@ class OpenAITranscriber:
     async def transcribe(
         self, audio: Path, content_type: str, on_progress: Callable[[int], None] | None = None
     ) -> list[TranscriptSegment]:
-        if not is_home_address(self.base_url):
-            raise TranscribeError("Recordings stay at home: the transcription address must be on your own network")
         return await asyncio.to_thread(self._send, audio, content_type, on_progress)
 
     def _send(self, audio: Path, content_type: str, on_progress: Callable[[int], None] | None) -> list[TranscriptSegment]:
+        ip = home_address(self.base_url)
+        if ip is None:
+            raise TranscribeError("Recordings stay at home: the transcription address must be on your own network")
+        url, host = self.base_url, None
+        parts = urllib.parse.urlsplit(self.base_url)
+        if parts.scheme == "http":  # the request goes to the address that was checked, not to a second lookup of the name
+            shown = f"[{ip}]" if ":" in ip else ip
+            url = urllib.parse.urlunsplit(parts._replace(netloc=f"{shown}:{parts.port}" if parts.port else shown))
+            host = parts.netloc.rpartition("@")[2]
         boundary = "june" + secrets.token_hex(16)
         fields = b"".join(
             f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode()
@@ -127,17 +160,22 @@ class OpenAITranscriber:
         head = fields + f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="meeting.m4a"\r\nContent-Type: {content_type}\r\n\r\n'.encode()
         body = _Body(head, audio, f"\r\n--{boundary}--\r\n".encode(), on_progress)
         request = urllib.request.Request(
-            f"{self.base_url}/audio/transcriptions",
+            f"{url}/audio/transcriptions",
             data=body,  # type: ignore[arg-type]  # a file-like body, with its length below
-            headers={"Content-Type": f"multipart/form-data; boundary={boundary}", "Content-Length": str(body.length), "Accept": "application/json"},
+            headers={
+                "Content-Type": f"multipart/form-data; boundary={boundary}", "Content-Length": str(body.length), "Accept": "application/json",
+                **({"Host": host} if host else {}),
+            },
             method="POST",
         )
         try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+            with _OPENER.open(request, timeout=self.timeout) as response:
                 answer = response.read(50_000_000)
         except urllib.error.HTTPError as problem:
-            # The box said no to this audio (400, 415, 422): trying again won't change that. A busy or broken box (5xx) may recover.
-            raise TranscribeError(f"The transcription server said {problem.code}", permanent=problem.code in (400, 413, 415, 422)) from None
+            # Whatever the box said (too big, can't read it, busy), the recording is kept for a day: a change in the box's
+            # settings or a retry can still fix it, and a recording can't be made again.
+            size = " (is the recording more than it accepts?)" if problem.code == 413 else ""
+            raise TranscribeError(f"The transcription server said {problem.code}{size}") from None
         except (urllib.error.URLError, OSError, TimeoutError) as problem:
             raise TranscribeError(f"Could not reach the transcription server: {problem}") from None
         finally:
