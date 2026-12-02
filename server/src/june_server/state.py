@@ -814,9 +814,9 @@ class State:
             for call in calls:
                 check()
                 result, line, chip, proposal = await self._use_tool(call, text, turn=turn)
-                if proposal:
-                    self._wake_after(proposal.id, turn)
                 prompt.append({"role": "tool", "tool_call_id": call.get("id", ""), "content": result})
+                if proposal:
+                    self._wake_after(proposal.id, turn)  # before anything goes out, so no answer can come first
                 if line:
                     tools.append(line)
                     yield "tool", line
