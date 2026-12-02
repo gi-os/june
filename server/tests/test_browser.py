@@ -1,5 +1,6 @@
 """June's browser (contract 0.5), with a fake browser and a fake password manager."""
 
+import asyncio
 import dataclasses
 import json
 import os
@@ -14,7 +15,7 @@ from helpers import until
 from june_server import browser as browser_module
 from june_server import state as state_module
 from june_server.app import create_app
-from june_server.browser import Backend, describe_page, domain_of, safe_for_password, web_address
+from june_server.browser import Backend, PlaywrightBackend, describe_page, domain_of, https_origin, safe_for_password, web_address
 from june_server.config import GpuSettings
 from june_server.passwords import Account, Bitwarden, PasswordsUnavailable
 from test_local_model import fake_model  # noqa: F401 (fixture)
@@ -22,12 +23,13 @@ from test_local_model import fake_model  # noqa: F401 (fixture)
 SECRET = "not-a-real-password-7731"
 
 CONTROLS = {
-    "e1": {"name": "Help", "submits": False, "search": False, "password": False},
+    "e1": {"name": "Help", "submits": False, "search": False, "password": False, "href": "https://shop.example/help"},
     "e2": {"name": "Place order", "submits": True, "search": False, "password": False},
     "e3": {"name": "Search", "submits": False, "search": True, "password": False},
     "e4": {"name": "Message", "submits": False, "search": False, "password": False},
     "e5": {"name": "Continue", "submits": True, "search": False, "password": False},
     "e6": {"name": "Password", "submits": False, "search": False, "password": True},
+    "e7": {"name": "Next", "submits": False, "search": False, "password": False},
 }
 
 
@@ -85,8 +87,8 @@ class FakeBackend(Backend):
     async def element(self, ref: str):
         return dict(CONTROLS[ref]) if ref in CONTROLS else None
 
-    async def mark(self, ref: str):
-        if ref not in CONTROLS:
+    async def mark(self, ref: str, info: dict):
+        if CONTROLS.get(ref) != info:
             return None
         pin = f"{len(self.pins) + 1:016x}"
         self.pins[pin] = ref
@@ -101,10 +103,10 @@ class FakeBackend(Backend):
         self.clicked.append(self.pins[pin])
         return True
 
-    async def submit_marked(self, pin: str, text: str) -> bool:
+    async def type_marked(self, pin: str, text: str, submit: bool) -> bool:
         if pin not in self.pins:
             return False
-        self.typed.append((self.pins[pin], text, True))
+        self.typed.append((self.pins[pin], text, submit))
         return True
 
     async def type_ref(self, ref: str, text: str, submit: bool) -> None:
@@ -122,13 +124,13 @@ class FakeBackend(Backend):
     async def press(self, key: str) -> None:
         self.inputs.append(("key", key))
 
-    async def fill_login(self, username: str, password: str, domain: str) -> str:
+    async def fill_login(self, username: str, password: str, approved_url: str) -> str:
         if self.moves_to:
             self.url = self.moves_to  # the user name step went to another site
-        if domain_of(self.url) != domain:
+        if https_origin(self.url) != https_origin(approved_url):
             return "moved"
         self.logins.append((username, password))
-        return "signed_in"
+        return "requested"
 
 
 class FakeVault:
@@ -239,11 +241,12 @@ def test_only_web_addresses_open():
     assert web_address("") is None
 
 
-def test_a_plain_click_happens_at_once(browsing):
+def test_a_plain_link_navigates_without_a_click_handler(browsing):
     client, june, fake = browsing
     tool(client, june, "browser_open", url="https://shop.example")
     result, line, _, proposal = tool(client, june, "browser_click", ref="e1")
-    assert fake.clicked == ["e1"] and proposal is None and line.summary == "clicked Help"
+    assert fake.url == "https://shop.example/help" and fake.clicked == []
+    assert proposal is None and line.summary == "opened shop.example"
 
 
 def test_a_stale_ref_is_refused(browsing):
@@ -252,18 +255,22 @@ def test_a_stale_ref_is_refused(browsing):
     assert "Read it again" in result and fake.clicked == []
 
 
-def test_a_search_goes_at_once(browsing):
+def test_search_submissions_also_need_approval(browsing):
     client, june, fake = browsing
     tool(client, june, "browser_open", url="https://shop.example")
-    result, line, _, proposal = tool(client, june, "browser_type", ref="e3", text="desk lamp", submit=True)
-    assert fake.typed == [("e3", "desk lamp", True)] and proposal is None and "Page: Shop" in result
+    _, _, _, proposal = tool(client, june, "browser_type", ref="e3", text="desk lamp", submit=True)
+    assert fake.typed == []
+    assert approve(client, proposal)["status"] == "done"
+    assert fake.typed == [("e3", "desk lamp", True)]
 
 
-def test_typing_without_enter_goes_at_once(browsing):
+def test_typing_without_enter_waits_for_approval(browsing):
     client, june, fake = browsing
     tool(client, june, "browser_open", url="https://shop.example")
-    result, _, _, proposal = tool(client, june, "browser_type", ref="e4", text="hello")
-    assert fake.typed == [("e4", "hello", False)] and proposal is None
+    _, _, _, proposal = tool(client, june, "browser_type", ref="e4", text="hello")
+    assert fake.typed == []
+    assert approve(client, proposal)["status"] == "done"
+    assert fake.typed == [("e4", "hello", False)]
 
 
 def test_enter_anywhere_else_waits_for_your_ok(browsing):
@@ -291,6 +298,14 @@ def test_a_button_that_sends_a_form_waits_whatever_it_says(browsing):
     tool(client, june, "browser_open", url="https://shop.example/form")
     _, _, _, proposal = tool(client, june, "browser_click", ref="e5")
     assert fake.clicked == [] and proposal.title == "Click “Continue” on shop.example"
+
+
+def test_unknown_button_requires_approval_even_outside_a_form(browsing):
+    client, june, fake = browsing
+    tool(client, june, "browser_open", url="https://shop.example")
+    _, _, _, proposal = tool(client, june, "browser_click", ref="e7")
+    assert fake.clicked == []
+    assert approve(client, proposal)["status"] == "done" and fake.clicked == ["e7"]
 
 
 def test_a_purchase_needs_its_cost(browsing):
@@ -366,7 +381,7 @@ def test_a_sign_in_waits_for_your_ok_and_never_shows_the_password(browsing):
     client, june, fake = browsing
     tool(client, june, "browser_open", url="https://www.shop.example/login")
     result, line, _, proposal = tool(client, june, "browser_sign_in")
-    assert june.passwords.asked == ["shop.example"] and fake.logins == []
+    assert june.passwords.asked == ["https://www.shop.example/login"] and fake.logins == []
     assert proposal.title == "Sign in to shop.example"
     assert {d.label: d.value for d in proposal.details} == {"Account": "Shop (sam.shopper)"}
     done = approve(client, proposal)
@@ -375,13 +390,52 @@ def test_a_sign_in_waits_for_your_ok_and_never_shows_the_password(browsing):
     assert SECRET not in seen
 
 
-def test_a_sign_in_stops_if_the_browser_left_the_site(browsing):
+def test_desk_sign_in_does_not_read_the_filled_page(browsing, monkeypatch):
+    client, june, fake = browsing
+    tool(client, june, "browser_open", url="https://shop.example/login")
+
+    async def unexpected_read():
+        pytest.fail("A sign-in result must not inspect the filled page")
+
+    monkeypatch.setattr(fake, "read", unexpected_read)
+    result, *_ = tool(client, june, "browser_sign_in", yes)
+    assert result == "Requested sign-in on shop.example; the site hasn't confirmed it."
+
+
+def test_credential_document_stays_private_until_navigation(tmp_path):
+    async def check():
+        backend = PlaywrightBackend(tmp_path / "profile")
+        try:
+            await backend.start(lambda *_: None, lambda: None)
+        except Exception as error:
+            if "Executable doesn't exist" in str(error):
+                pytest.skip("Playwright Chromium is not installed")
+            raise
+        try:
+            page = backend._page
+            await page.set_content("<p>Private sign-in page</p><button>Next</button>")
+            await backend.read()
+            backend._private_documents[page] = await page.evaluate_handle("document")
+            assert "Private sign-in page" not in describe_page(await backend.read())
+            assert await backend.element("e1") is None
+            await page.set_content("<p>Same document</p>")
+            assert "Same document" not in describe_page(await backend.read())
+            await page.goto("data:text/html,<p>New document</p>")
+            assert "New document" in describe_page(await backend.read())
+        finally:
+            await backend.stop()
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("url", ["https://other.example/login", "https://shop.example:8443/login", "https://shop.example/new-login"])
+def test_a_sign_in_stops_if_the_browser_left_the_approved_page(browsing, url):
     client, june, fake = browsing
     tool(client, june, "browser_open", url="https://shop.example/login")
     _, _, _, proposal = tool(client, june, "browser_sign_in")
-    fake.url = "https://shop.example.evil.example/login"
+    fake.url = url
     done = approve(client, proposal)
-    assert done["status"] == "failed" and "left shop.example" in done["result"] and fake.logins == []
+    assert done["status"] == "failed" and "left the approved page" in done["result"] and fake.logins == []
 
 
 def test_no_password_goes_to_a_site_the_user_name_step_moved_to(browsing):
@@ -401,8 +455,10 @@ def test_a_password_only_goes_to_an_https_page(browsing):
 
 
 def test_a_password_only_goes_to_a_form_on_the_same_site():
-    assert safe_for_password("https://shop.example/login", "")
-    assert safe_for_password("https://www.shop.example/login", "https://shop.example/session")
+    assert safe_for_password("https://shop.example/login", "https://shop.example/session")
+    assert not safe_for_password("https://shop.example/login", "")
+    assert not safe_for_password("https://www.shop.example/login", "https://shop.example/session")
+    assert not safe_for_password("https://shop.example/login", "https://shop.example:8443/session")
     assert not safe_for_password("https://shop.example/login", "https://collect.other.example/steal")
     assert not safe_for_password("https://shop.example/login", "http://shop.example/session")
     assert not safe_for_password("http://shop.example/login", "")
@@ -556,7 +612,7 @@ def test_after_your_ok_in_chat_june_carries_on(real_browsing):
     said = until(lambda: [m for m in client.get("/v1/chat/messages").json() if m["role"] == "june"])
     assert said[-1]["text"] == "signed in. your order shipped tuesday"
     asked = model.calls[-1]["messages"][-1]["content"]
-    assert asked.startswith("(They approved it, and it's done: Sent the sign-in to shop.example.")
+    assert asked.startswith("(They approved it, and it's done: Requested sign-in on shop.example;")
     assert SECRET not in json.dumps(model.calls)
 
 
@@ -572,7 +628,8 @@ def bw(tmp_path):
         'if [ "$BW_SESSION" != "good-session" ]; then echo "Vault is locked. secret-ish detail" >&2; exit 1; fi\n'
         'case "$1" in\n'
         "  sync) echo 'Syncing complete.' ;;\n"
-        '  list) echo \'[{"id":"itm_1","name":"Shop","login":{"username":"sam.shopper","password":"' + SECRET + '"}}]\' ;;\n'
+        '  list) [ "$2 $3 $4" = "items --url https://shop.example/login" ] || exit 2; '
+        'echo \'[{"id":"itm_1","name":"Shop","login":{"username":"sam.shopper","password":"' + SECRET + '"}}]\' ;;\n'
         '  get) echo \'{"id":"itm_1","login":{"username":"sam.shopper","password":"' + SECRET + '"}}\' ;;\n'
         "esac\n"
     )
@@ -585,7 +642,7 @@ def test_bitwarden_lists_accounts_without_passwords(bw):
     vault, session = bw
     session.write_text("good-session\n")
     session.chmod(0o600)
-    accounts = vault.accounts("shop.example")
+    accounts = vault.accounts("https://shop.example/login?session=example#fragment")
     assert accounts == [Account(id="itm_1", name="Shop", username="sam.shopper")]
     assert SECRET not in repr(accounts)
     assert vault.password("itm_1") == SECRET

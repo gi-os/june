@@ -22,10 +22,11 @@ import asyncio
 import contextlib
 import logging
 import re
-import secrets
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlsplit
 
 log = logging.getLogger("june.browser")
@@ -52,7 +53,7 @@ _DESCRIBE = """
 el => {
   const tag = el.tagName.toLowerCase();
   const type = (el.getAttribute('type') || '').toLowerCase();
-  const field = tag === 'input' || tag === 'textarea' || tag === 'select';
+  const field = tag === 'input' || tag === 'textarea' || tag === 'select' || el.isContentEditable;
   const label = (el.labels && el.labels[0]) ? el.labels[0].innerText : '';
   const pressable = tag === 'input' && ['submit', 'button', 'reset', 'image'].includes(type);
   const name = (el.getAttribute('aria-label') || label || el.getAttribute('placeholder') ||
@@ -61,10 +62,10 @@ el => {
   const form = el.form || el.closest('form');
   const submits = !!form && ((tag === 'button' && (type === '' || type === 'submit')) ||
     (tag === 'input' && ['submit', 'image'].includes(type)));
-  const hint = [type, el.getAttribute('role'), el.getAttribute('name'), el.id, el.getAttribute('aria-label'),
-    form ? form.getAttribute('role') : '', form ? form.getAttribute('action') : ''].join(' ').toLowerCase();
-  const search = type === 'search' || /\\bsearch/.test(hint) || el.getAttribute('name') === 'q';
-  return {name, submits, search, password: type === 'password', field};
+  const href = tag === 'a' && !el.hasAttribute('download') && /^https?:$/.test(el.protocol) &&
+    !el.username && !el.password ? el.href : '';
+  const action = form && (el.hasAttribute('formaction') ? el.formAction : form.action);
+  return {name, submits, password: type === 'password', field, href, action};
 }
 """
 
@@ -94,12 +95,14 @@ _READ_PAGE = """
   const walker = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_TEXT);
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     const parent = node.parentElement;
-    if (!parent || !node.textContent.trim() || ['SCRIPT', 'STYLE', 'NOSCRIPT'].includes(parent.tagName)) continue;
+    if (!parent || !node.textContent.trim() ||
+        parent.closest('script, style, noscript, input, textarea, select, [contenteditable]:not([contenteditable=false])')) continue;
     const r = parent.getBoundingClientRect();
     if (r.bottom < 0 || r.width === 0 || r.height === 0) continue;
     parts.push(node.textContent.replace(/\\s+/g, ' ').trim());
   }
-  return {title: document.title, url: location.href, text: parts.join('\\n'), elements: seen, scrolled: window.scrollY > 0};
+  return {title: document.title, url: location.origin + location.pathname, text: parts.join('\\n'),
+    elements: seen, scrolled: window.scrollY > 0};
 }
 """.replace("DESCRIBE", _DESCRIBE.strip())
 
@@ -121,6 +124,13 @@ class BrowserBusy(Exception):
     """You have the browser right now."""
 
 
+@dataclass(frozen=True)
+class ApprovalTarget:
+    page: Any
+    element: Any
+    info: dict
+
+
 class Backend:
     """What June's browser needs from a real browser. ``PlaywrightBackend`` is the real one."""
 
@@ -135,16 +145,14 @@ class Backend:
     async def settle(self) -> None: ...
     async def read(self) -> dict: ...
     async def element(self, ref: str) -> dict | None: ...
-    async def mark(self, ref: str) -> str | None: ...
-    async def click_ref(self, ref: str) -> None: ...
-    async def click_marked(self, mark: str) -> bool: ...
-    async def submit_marked(self, mark: str, text: str) -> bool: ...
-    async def type_ref(self, ref: str, text: str, submit: bool) -> None: ...
+    async def mark(self, ref: str, info: dict) -> ApprovalTarget | None: ...
+    async def click_marked(self, mark: ApprovalTarget) -> bool: ...
+    async def type_marked(self, mark: ApprovalTarget, text: str, submit: bool) -> bool: ...
     async def scroll(self, dx: float, dy: float, x: float | None = None, y: float | None = None) -> None: ...
     async def tap(self, x: float, y: float) -> None: ...
     async def type_text(self, text: str) -> None: ...
     async def press(self, key: str) -> None: ...
-    async def fill_login(self, username: str, password: str, domain: str) -> str: ...
+    async def fill_login(self, username: str, password: str, approved_url: str) -> str: ...
 
 
 class PlaywrightBackend(Backend):
@@ -159,6 +167,8 @@ class PlaywrightBackend(Backend):
         self._watching = False
         self._on_frame = None
         self._on_page = None
+        self._private_documents = {}
+        self._credential_revision = 0
 
     @property
     def url(self) -> str:
@@ -196,6 +206,7 @@ class PlaywrightBackend(Backend):
 
     async def _closed(self, page) -> None:
         """A page closed itself (a sign-in popup, say): go back to the newest one still open."""
+        self._private_documents.pop(page, None)
         if self._page is not page or self._context is None:
             return
         open_pages = [other for other in self._context.pages if not other.is_closed()]
@@ -240,6 +251,7 @@ class PlaywrightBackend(Backend):
         if self._playwright:
             await self._playwright.stop()
         self._context = self._page = self._playwright = None
+        self._private_documents.clear()
 
     async def goto(self, url: str) -> None:
         await self._page.goto(url, wait_until="domcontentloaded", timeout=30_000)
@@ -257,62 +269,76 @@ class PlaywrightBackend(Backend):
             await self._page.wait_for_load_state("networkidle", timeout=3_000)
 
     async def read(self) -> dict:
-        page = await self._page.evaluate(_READ_PAGE.replace("LIMIT", str(MOST_ELEMENTS)))
-        page["title"] = page.get("title") or await self.page_title()
-        return page
+        page = self._page
+        revision = self._credential_revision
+        if not await self._document_is_private(page):
+            result = await page.evaluate(_READ_PAGE.replace("LIMIT", str(MOST_ELEMENTS)))
+            if (self._page is page and not await self._document_is_private(page)
+                    and self._credential_revision == revision):
+                return result
+        return {"text": "The sign-in page is private. Ask the owner to finish or navigate away."}
+
+    async def _document_is_private(self, page) -> bool:
+        document = self._private_documents.get(page)
+        if document is None:
+            return False
+        try:
+            return await document.evaluate("original => original === document")
+        except Exception:
+            # A navigation may be in progress. Confirm the new document before reading.
+            try:
+                await page.wait_for_load_state("domcontentloaded", timeout=2_000)
+                await page.evaluate("document.readyState")
+            except Exception:
+                return True
+            if self._private_documents.get(page) is document:
+                self._private_documents.pop(page)
+            return page in self._private_documents
 
     def _ref(self, ref: str):
         return self._page.locator(f'[data-june-ref="{ref}"]').first
 
     async def element(self, ref: str) -> dict | None:
-        if not re.fullmatch(r"e\d{1,4}", ref):
+        page = self._page
+        if not re.fullmatch(r"e\d{1,4}", ref) or await self._document_is_private(page) or page is not self._page:
             return None
         locator = self._ref(ref)
         if await locator.count() == 0:
             return None
-        return await locator.evaluate(_DESCRIBE)
+        info = await locator.evaluate(_DESCRIBE)
+        return None if await self._document_is_private(page) else info
 
-    async def mark(self, ref: str) -> str | None:
-        """Pin this very element for an approval. Gone if the page reloads or changes it."""
-        if not re.fullmatch(r"e\d{1,4}", ref):
+    async def mark(self, ref: str, info: dict) -> ApprovalTarget | None:
+        page = self._page
+        if await self.element(ref) != info or page is not self._page:
             return None
-        locator = self._ref(ref)
-        if await locator.count() == 0:
+        target = await self._ref(ref).element_handle(timeout=2_000)
+        if target is None or await target.evaluate(_DESCRIBE) != info:
             return None
-        pin = secrets.token_hex(8)
-        await locator.evaluate("(el, pin) => el.setAttribute('data-june-approved', pin)", pin)
-        return pin
+        return ApprovalTarget(page, target, info)
 
-    def _marked(self, pin: str):
-        return self._page.locator(f'[data-june-approved="{pin}"]').first
+    async def _can_act(self, target: ApprovalTarget) -> bool:
+        return (target.page is self._page and not await self._document_is_private(target.page)
+                and await target.element.evaluate("el => el.isConnected")
+                and await target.element.evaluate(_DESCRIBE) == target.info)
 
-    async def click_ref(self, ref: str) -> None:
-        await self._ref(ref).click(timeout=10_000)
-        await self.settle()
-
-    async def click_marked(self, pin: str) -> bool:
-        target = self._marked(pin)
-        if not re.fullmatch(r"[0-9a-f]{16}", pin) or await target.count() == 0:
+    async def click_marked(self, target: ApprovalTarget) -> bool:
+        if not await self._can_act(target):
             return False
-        await target.click(timeout=10_000)
+        await target.element.click(timeout=2_000)
         await self.settle()
         return True
 
-    async def submit_marked(self, pin: str, text: str) -> bool:
-        target = self._marked(pin)
-        if not re.fullmatch(r"[0-9a-f]{16}", pin) or await target.count() == 0:
+    async def type_marked(self, target: ApprovalTarget, text: str, submit: bool) -> bool:
+        if not await self._can_act(target) or target.info["password"]:
             return False
-        await target.fill(text, timeout=10_000)
-        await target.press("Enter")
-        await self.settle()
-        return True
-
-    async def type_ref(self, ref: str, text: str, submit: bool) -> None:
-        field = self._ref(ref)
-        await field.fill(text, timeout=10_000)
+        await target.element.fill(text, timeout=2_000)
         if submit:
-            await field.press("Enter")
+            if not await self._can_act(target):
+                return False
+            await target.element.press("Enter", timeout=2_000)
             await self.settle()
+        return True
 
     async def scroll(self, dx, dy, x=None, y=None) -> None:
         # Where the wheel turns decides what scrolls. Without a place (June's scroll), the middle of
@@ -338,55 +364,81 @@ class PlaywrightBackend(Backend):
                 return locator
         return None
 
-    async def fill_login(self, username: str, password: str, domain: str) -> str:
-        """Fill the page's sign-in form: "signed_in", "no_form", "moved" or "unsafe" (not https, or a form
-        that sends the password to another site).
-
-        The password goes straight from here into the field, and only while the page is on ``domain``:
-        checked again right before each fill, since the user name step can move to another site.
-        Handles the two-step kind too (user name, Next, then the password)."""
+    async def fill_login(self, username: str, password: str, approved_url: str) -> str:
         page = self._page
-        if domain_of(page.url) != domain:
+        origin = https_origin(approved_url)
+        if origin is None or page.url != approved_url:
             return "moved"
         secret = await self._first((_PASSWORD_FIELD,))
         name = await self._first(_USER_FIELDS)
         if secret is None:
             if name is None or not username:
                 return "no_form"
+            if self._page is not page or page.url != approved_url:
+                return "moved"
             await name.fill(username)
             await name.press("Enter")
             try:
-                await self._page.locator(_PASSWORD_FIELD).first.wait_for(state="visible", timeout=10_000)
+                await page.locator(_PASSWORD_FIELD).first.wait_for(state="visible", timeout=10_000)
             except Exception:
-                return "moved" if domain_of(self._page.url) != domain else "no_form"
+                return "moved" if https_origin(page.url) != origin else "no_form"
+            if self._page is not page or https_origin(page.url) != origin:
+                return "moved"
             secret, name = await self._first((_PASSWORD_FIELD,)), None
             if secret is None:
                 return "no_form"
         if name is not None and username:
             await name.fill(username)
-        if self._page is not page or domain_of(self._page.url) != domain:
+        if self._page is not page or https_origin(page.url) != origin:
             return "moved"
-        if not safe_for_password(self._page.url, await secret.evaluate(_FORM_ACTION)):
+        field = await secret.element_handle(timeout=2_000)
+        if field is None:
+            return "no_form"
+        target = await field.evaluate_handle("el => ({doc: el.ownerDocument, form: el.form, url: location.href, action: el.form?.action})")
+        approved = await target.evaluate("target => ({url: target.url, action: target.action})")
+        if self._page is not page or https_origin(approved["url"]) != origin or page.url != approved["url"]:
+            return "moved"
+        if not approved.get("action") or not safe_for_password(approved["url"], approved["action"]):
             return "unsafe"
-        await secret.fill(password)
-        await secret.press("Enter")
-        await self.settle()
-        return "signed_in"
-
-
-# Where the password field's form sends it ("" when it has no form or no action).
-_FORM_ACTION = "el => (el.form && el.form.getAttribute('action')) ? el.form.action : ''"
+        self._private_documents[page] = await target.get_property("doc")
+        self._credential_revision += 1
+        if self._page is not page:
+            return "moved"
+        outcome = await field.evaluate(
+            """(el, {target, password}) => {
+                const matches = () => el.isConnected && el.type === 'password' && !el.disabled && !el.readOnly &&
+                    el.ownerDocument === target.doc && document === target.doc && location.href === target.url &&
+                    el.form === target.form && el.form.action === target.action && el.form.method === 'post';
+                if (!matches()) return 'unsafe';
+                const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+                setValue.call(el, password);
+                el.dispatchEvent(new InputEvent('input', {bubbles: true}));
+                el.dispatchEvent(new Event('change', {bubbles: true}));
+                if (!matches() || !el.form.checkValidity()) return 'filled';
+                HTMLFormElement.prototype.requestSubmit.call(el.form);
+                return 'requested';
+            }""",
+            {"target": target, "password": password},
+        )
+        if outcome == "requested":
+            await self.settle()
+        return outcome
 
 
 def safe_for_password(page_url: str, form_action: str) -> bool:
-    """A password goes only into an https page whose form sends it back to that same site."""
-    page = urlsplit(page_url)
-    if page.scheme != "https" or not page.hostname or page.username or page.password:
-        return False
-    if not form_action:
-        return True
-    action = urlsplit(form_action)
-    return action.scheme == "https" and domain_of(form_action) == domain_of(page_url)
+    """A password goes only into an HTTPS page whose form posts to the same origin."""
+    page = https_origin(page_url)
+    return page is not None and page == https_origin(form_action)
+
+
+def https_origin(url: str) -> tuple[str, int] | None:
+    try:
+        parsed = urlsplit(url)
+        if parsed.scheme == "https" and parsed.hostname and parsed.username is None and parsed.password is None:
+            return parsed.hostname, 443 if parsed.port is None else parsed.port
+    except ValueError:
+        pass
+    return None
 
 
 def domain_of(url: str) -> str:

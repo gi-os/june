@@ -66,7 +66,7 @@ from .brain import (
     system_prompt,
     tidy,
 )
-from .browser import RISKY, BrowserBusy, JuneBrowser, PlaywrightBackend, describe_page, domain_of, web_address
+from .browser import RISKY, BrowserBusy, JuneBrowser, PlaywrightBackend, describe_page, domain_of, https_origin, web_address
 from .commands import Commands, list_files, read_file, write_file
 from .importer import Importer, clean, clean_fact
 from .life import Life
@@ -625,14 +625,13 @@ class State:
             backend = await self.browser.use()
         except BrowserBusy:
             return "They have the browser right now. Don't use it until they hand it back.", None, None, None
-        except Exception as problem:
-            log.warning("The browser didn't start: %s", problem)
+        except Exception:
+            log.warning("The browser didn't start")
             return "The browser couldn't start on the home server. Tell them it needs setting up.", None, None, None
         try:
             return await self._browse(name, args, backend, approver)
-        except Exception as problem:
-            first = (str(problem).strip().splitlines() or [type(problem).__name__])[0][:200]
-            return f"That didn't work: {first}", None, None, None
+        except Exception:
+            return "That browser step didn't work. Check the live page before retrying.", None, None, None
         finally:
             self.browser.done()
 
@@ -668,46 +667,50 @@ class State:
             if info.get("password"):
                 return "That's a password field. Use browser_sign_in: never type a password.", None, None, None
             text, submit = str(args.get("text", "")), bool(args.get("submit"))
-            if submit and not info.get("search"):
-                # Enter can send a message or a form, so it waits for their OK like a Send button.
-                return await self._ask_first(backend, ref, label, why, approver, text=text)
-            await backend.type_ref(ref, text, submit)
-            if submit:
-                return await page(f"searched on {domain_of(backend.url)}")
-            return f"Typed into {label}.", ToolLine(summary=f"typed on {domain_of(backend.url)}"[:70]), None, None
-        spends = PURCHASE.search(label)
-        if spends or RISKY.search(label) or (info.get("submits") and not info.get("search")):
-            cost = None
-            if spends:
-                amount = str(args.get("amount", "")).strip()
-                currency = str(args.get("currency", "")).strip().upper()
-                if not re.fullmatch(r"\d{1,7}(?:\.\d{1,2})?", amount) or not re.fullmatch(r"[A-Z]{3}", currency):
-                    return (
-                        "This looks like it spends money. Read the total on the page, then call browser_click again "
-                        "with amount (like 42.50) and currency (like USD), so their card shows the cost.",
-                        None,
-                        None,
-                        None,
-                    )
-                cost = Money(amount=amount, currency=currency)
-            return await self._ask_first(backend, ref, label, why, approver, cost=cost)
-        await backend.click_ref(ref)
-        return await page(f"clicked {label}")
+            if len(text) > 1000:
+                return "That is too much text to show on an approval. Ask the owner to enter it in the live browser.", None, None, None
+            return await self._ask_first(backend, ref, info, why, approver, text=text, submit=submit)
+        href = info.get("href")
+        spends = PURCHASE.search(label) or (href and PURCHASE.search(href)) or args.get("amount") or args.get("currency")
+        if href and not spends and not RISKY.search(label) and not RISKY.search(href):
+            # Follow the URL without firing any page click handlers.
+            await backend.goto(href)
+            return await page(f"opened {domain_of(href)}")
+        cost = None
+        if spends:
+            amount = str(args.get("amount", "")).strip()
+            currency = str(args.get("currency", "")).strip().upper()
+            if not re.fullmatch(r"\d{1,7}(?:\.\d{1,2})?", amount) or not re.fullmatch(r"[A-Z]{3}", currency):
+                if re.search(r"\bcheck ?out\b", label, re.IGNORECASE):
+                    return "If checkout has not shown a total yet, use browser_ask_for_help so the owner can open checkout.", None, None, None
+                return (
+                    "This looks like it spends money. Read the total on the page, then call browser_click again "
+                    "with amount (like 42.50) and currency (like USD), so their card shows the cost.",
+                    None,
+                    None,
+                    None,
+                )
+            cost = Money(amount=amount, currency=currency)
+        return await self._ask_first(backend, ref, info, why, approver, cost=cost)
 
-    async def _ask_first(self, backend, ref: str, label: str, why: str, approver, text: str | None = None, cost=None):
+    async def _ask_first(self, backend, ref: str, info: dict, why: str, approver, text: str | None = None, submit=False, cost=None):
         """A click or a send that waits for their OK. The OK is for this very element on this very page:
         if the page changes or reloads in between, nothing happens."""
         url, domain = backend.url, domain_of(backend.url)
-        pin = await backend.mark(ref)
+        label = info.get("name") or ref
+        pin = await backend.mark(ref, info)
         if pin is None:
             return "That's gone from the page. Read it again for fresh refs.", None, None, None
-        sending = text is not None
-        title = f"Send on {domain}" if sending else f"Click \u201c{label[:60]}\u201d on {domain}"
+        typing = text is not None
+        if typing:
+            title = f"Send on {domain}" if submit else f"Type into {label[:60]} on {domain}"
+        else:
+            title = f"Click \u201c{label[:60]}\u201d on {domain}"
         details = [ProposalDetail(id="page", label="Page", value=url[:300], editable=False)]
-        if sending:
+        if typing:
             details += [
                 ProposalDetail(id="field", label="Field", value=label[:120], editable=False),
-                ProposalDetail(id="text", label="Text", value=text[:1000], editable=False),
+                ProposalDetail(id="text", label="Text", value=text, editable=False),
             ]
         else:
             details.append(ProposalDetail(id="button", label="Button", value=label[:120], editable=False))
@@ -716,14 +719,21 @@ class State:
             browser = await self.browser.approved()
             if browser.url != url:
                 return False, "The page changed, so nothing happened. Ask June again."
-            done = await (browser.submit_marked(pin, text) if sending else browser.click_marked(pin))
+            try:
+                done = await (browser.type_marked(pin, text, submit) if typing else browser.click_marked(pin))
+            except Exception:
+                return False, "The approved action didn't go through. Check the live page before retrying."
             if not done:
                 return False, "The page changed, so nothing happened. Ask June again."
-            return True, (f"Sent on {domain}." if sending else f"Clicked {label}.")
+            if typing:
+                return True, f"Sent on {domain}." if submit else f"Typed into {label}."
+            return True, f"Clicked {label}."
 
-        what = f"sent on {domain}" if sending else f"clicked {label[:50]}"
+        what = (f"sent on {domain}" if submit else f"typed on {domain}") if typing else f"clicked {label[:50]}"
         if approver is not None and cost is None:
             explain = f"In June's browser, on {url[:200]}. It only happens if you approve."
+            if typing:
+                explain += f"\n\nField: {label[:120]}\nText:\n{text}"
             if await approver(title, why or title, explain=explain) != "approve":
                 return "They said no. Don't do it.", ToolLine(summary=f"skipped {label[:50]}"), None, None
             ok, said = await act()
@@ -744,13 +754,14 @@ class State:
         )
 
     async def _sign_in(self, backend, wanted: str, approver):
-        domain = domain_of(backend.url)
+        url = backend.url
+        domain = domain_of(url)
         if not domain:
             return "Open the site's sign-in page first.", None, None, None
-        if not backend.url.startswith("https://"):
+        if https_origin(url) is None:
             return "That page isn't https, so their password can't go in. Don't sign in here.", None, None, None
         try:
-            accounts = await asyncio.to_thread(self.passwords.accounts, domain)
+            accounts = await asyncio.to_thread(self.passwords.accounts, url)
         except PasswordsUnavailable as problem:
             return f"{problem} Tell them.", None, None, None
         if wanted:
@@ -765,24 +776,29 @@ class State:
 
         async def sign_in() -> tuple[bool, str]:
             browser = await self.browser.approved()
-            if domain_of(browser.url) != domain:
-                return False, f"The browser left {domain}, so June didn't sign in."
+            if browser is not backend or browser.url != url:
+                return False, f"The browser left the approved page on {domain}, so June didn't sign in."
             try:
                 password = await asyncio.to_thread(self.passwords.password, account.id)
             except PasswordsUnavailable as problem:
                 return False, str(problem)
             try:
                 # Checked again inside, right before the password goes in: the page can move meanwhile.
-                outcome = await browser.fill_login(account.username, password, domain)
+                outcome = await browser.fill_login(account.username, password, url)
+            except Exception:
+                return False, "Couldn't complete the sign-in. Check the live browser."
             finally:
                 del password  # filled and dropped: never logged, never in a prompt
             if outcome == "moved":
                 return False, f"The page left {domain}, so June didn't put the password in."
             if outcome == "unsafe":
-                return False, f"The form on {domain} would send the password somewhere else, or not over https, so June didn't put it in."
-            if outcome != "signed_in":
+                return False, "June didn't fill the password. It requires an HTTPS form that posts to the same origin."
+            if outcome == "filled":
+                self.browser.ask_for_help("Check and submit the sign-in form.")
+                return False, "The password was filled, but June couldn't submit the form. Open the live browser to finish."
+            if outcome != "requested":
                 return False, "There was no sign-in form on the page."
-            return True, f"Sent the sign-in to {domain}."
+            return True, f"Requested sign-in on {domain}; the site hasn't confirmed it."
 
         title = f"Sign in to {domain}"
         if approver is not None:
@@ -790,7 +806,7 @@ class State:
             if decision != "approve":
                 return "They said no. Don't sign in.", ToolLine(summary=f"skipped signing in to {domain}"), None, None
             ok, said = await sign_in()
-            return (describe_page(await backend.read()) if ok else said), ToolLine(summary=f"signed in to {domain}"), None, None
+            return said, ToolLine(summary=f"{'requested sign-in on' if ok else 'could not sign in to'} {domain}"), None, None
         proposal = self._browser_proposal(
             title,
             "With your password manager. June never sees the password.",

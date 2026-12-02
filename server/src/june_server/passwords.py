@@ -22,6 +22,7 @@ import subprocess
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
 
 SYNC_EVERY = 3600.0
 
@@ -73,10 +74,14 @@ class Bitwarden:
             except PasswordsUnavailable:
                 pass  # an old copy of the vault is still worth trying
 
-    def accounts(self, domain: str) -> list[Account]:
+    def accounts(self, url: str) -> list[Account]:
         """The vault's logins for a site: names and user names only."""
         self._sync()
-        items = json.loads(self._run("list", "items", "--url", f"https://{domain}") or "[]")
+        page = urlsplit(url)
+        if page.username is not None or page.password is not None:
+            return []
+        lookup = urlunsplit((page.scheme, page.netloc, page.path, "", ""))
+        items = json.loads(self._run("list", "items", "--url", lookup) or "[]")
         found = []
         for item in items:
             login = item.get("login") or {}
