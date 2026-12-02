@@ -12,9 +12,12 @@ message). The real one comes with the real models.
 from __future__ import annotations
 
 import asyncio
+import json
+import logging
 import re
 import secrets
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from . import clock
 from .errors import ApiError, not_found
@@ -24,6 +27,8 @@ from .models import Privacy, PrivacyPatch, Remembered
 CATEGORIES = ("mail", "calendar", "contacts", "photos", "health", "location", "reminders", "messages", "notes", "money")
 DEFAULT_NEVER_SEND = ["messages", "health", "money", "location"]
 CLOUD_AGENT = "claude"
+
+log = logging.getLogger("june.privacy")
 
 # Stand-in tests. A message "needs the cloud" when it asks for the web.
 _NEEDS_WEB = re.compile(r"\b(search|look up|latest|news|online|the web)\b|https?://", re.IGNORECASE)
@@ -49,13 +54,42 @@ class Route:
 
 
 class PrivacyStore:
-    def __init__(self, consent_seconds: float, on_claude: bool = False) -> None:
+    def __init__(self, consent_seconds: float, on_claude: bool = False, path: Path | None = None) -> None:
         # A server that runs on Claude has no model at home: the cloud is always allowed, and
         # never_send is what keeps things home. There is nothing to ask and nowhere else to go.
         self.on_claude = on_claude
         self.settings = Privacy(cloud="allowed" if on_claude else "ask", never_send=list(DEFAULT_NEVER_SEND), remembered=[])
         self.consent_seconds = consent_seconds
         self._asked: dict[str, tuple[asyncio.Future, list[str]]] = {}
+        self._path = path  # where the settings are kept, so a restart doesn't reset them
+        if path is not None:
+            self._load()
+
+    # --- keeping them ---
+
+    def _load(self) -> None:
+        try:
+            saved = json.loads(self._path.read_text(encoding="utf-8"))
+            never = saved["never_send"]
+            if isinstance(never, list) and all(category in CATEGORIES for category in never):
+                self.settings.never_send = [category for category in CATEGORIES if category in never]
+            if not self.on_claude and saved.get("cloud") in ("never", "ask", "allowed"):
+                self.settings.cloud = saved["cloud"]
+            if not self.on_claude:
+                self.settings.remembered = [Remembered.model_validate(entry) for entry in saved.get("remembered", [])]
+        except (OSError, ValueError, KeyError, TypeError):
+            return  # nothing kept yet, or unreadable: the careful defaults stay
+
+    def _keep(self) -> None:
+        if self._path is None:
+            return
+        try:
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+            scratch = self._path.with_suffix(".tmp")
+            scratch.write_text(json.dumps(self.settings.model_dump(mode="json")), encoding="utf-8")
+            scratch.replace(self._path)
+        except OSError as problem:
+            log.warning("Couldn't keep the privacy settings: %s", problem.strerror)
 
     # --- settings ---
 
@@ -70,6 +104,7 @@ class PrivacyStore:
         if patch.cloud is not None and not self.on_claude and patch.cloud != self.settings.cloud:
             self.settings.cloud = patch.cloud
             self.settings.remembered = []  # a new rule replaces every "don't ask again"
+        self._keep()
         return self.settings
 
     def forget_remembered(self, consent_id: str) -> None:
@@ -78,6 +113,7 @@ class PrivacyStore:
         if len(kept) == len(self.settings.remembered):
             raise not_found("Consent")
         self.settings.remembered = kept
+        self._keep()
 
     # --- choosing where a message goes ---
 
@@ -97,7 +133,12 @@ class PrivacyStore:
                 raise ApiError(409, "conflict", "Cloud agents are turned off in your privacy settings")
             return Route("cloud")
         # auto: never-send wins over everything, including a remembered yes.
-        if self.settings.cloud == "never" or not _NEEDS_WEB.search(text) or self.touches(text):
+        if (
+            self.settings.cloud == "never"
+            or not _NEEDS_WEB.search(text)
+            or self.touches(text)
+            or (images and "photos" in self.settings.never_send)  # a picture is a photo
+        ):
             return Route("local")
         remembered = any(entry.agent == CLOUD_AGENT for entry in self.settings.remembered)
         if self.settings.cloud == "allowed" or remembered:
@@ -125,5 +166,6 @@ class PrivacyStore:
         answer, shares = asked
         if allow and remember:
             self.settings.remembered.append(Remembered(id=consent_id, agent=CLOUD_AGENT, shares=shares, at=clock.now()))
+            self._keep()
         if not answer.done():
             answer.set_result(allow)
