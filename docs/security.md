@@ -170,7 +170,7 @@ sentinel.record("command.run", command, "ok", ref=decision.id, approval="prop_7"
 | `_use_tool`: `save_skill` | `skill.write` | Asks once the turn is tainted |
 | `_use_tool`: `write_file` | `file.write` | Asks once the turn is tainted. Show the script on any approval that runs it (missing) |
 | `_use_tool`: `read_file`, `list_files` | `file.read`, `file.list` | |
-| `_run_command` | `command.safe` (a read), `command.local` (local git that changes the workspace: not while paused) or `command.run` | Checked again inside the card's action, after approval. An approved command's output is redacted, fenced and taints the turn |
+| `_run_command` | `command.safe` (a read), `command.workspace` (local git that changes the workspace: not while paused) or `command.run` | Checked again inside the card's action, after approval. An approved command's output is redacted, fenced and taints the turn |
 | browser open, back, a link on the page | `browser.navigate` | Asks for an address June composed once the turn is tainted, unless it is the page she is on |
 | browser click, type, submit, search | `browser.click`, `browser.type`, `browser.submit`, `browser.search` | Checked again inside `click_marked` and `type_marked` steps, after approval |
 | `_sign_in` | `browser.signin` | Checked again before the password is fetched |

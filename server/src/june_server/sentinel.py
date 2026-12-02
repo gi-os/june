@@ -101,7 +101,7 @@ KINDS: dict[str, Kind] = {
     "owner.ask": Kind("allow", reads=True),  # June asks the owner for help; nothing leaves June
     # Commands and files.
     "command.run": Kind("ask", limit=(60, HOUR)),
-    "command.local": Kind("allow", limit=(300, HOUR)),  # a safe line that changes the workspace (local git): not while paused
+    "command.workspace": Kind("allow", limit=(300, HOUR)),  # a safe line that changes the workspace (local git): not while paused
     "file.write": Kind("allow", escalate=True, limit=(300, HOUR)),
     # What June writes down about itself and the owner. These feed later prompts, so a
     # poisoned one steers June later; strict mode asks first.

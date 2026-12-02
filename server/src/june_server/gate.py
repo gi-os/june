@@ -39,7 +39,7 @@ TOOL_KINDS: dict[str, tuple[str, ...]] = {
     "remember": ("memory.write",),
     "read_skill": ("memory.read",),
     "save_skill": ("skill.write",),
-    "run_command": ("command.safe", "command.local", "command.run"),
+    "run_command": ("command.safe", "command.workspace", "command.run"),
     "read_file": ("file.read",),
     "write_file": ("file.write",),
     "list_files": ("file.list",),
@@ -114,15 +114,15 @@ GIT_WRITES = {"add", "commit", "restore", "switch", "checkout", "branch"}
 
 
 def safe_kind(line: str) -> str:
-    """For a line ``Commands.is_safe`` passed: ``command.local`` if a part of it changes the workspace, else
+    """For a line ``Commands.is_safe`` passed: ``command.workspace`` if a part of it changes the workspace, else
     ``command.safe`` (a read)."""
     for part in _commands.Commands.parts(line):
         try:
             words = shlex.split(part)
         except ValueError:
-            return "command.local"
+            return "command.workspace"
         if words[:1] == ["git"] and len(words) > 1 and words[1] in GIT_WRITES and not (words[1] == "branch" and len(words) == 2):
-            return "command.local"
+            return "command.workspace"
     return "command.safe"
 
 
