@@ -173,6 +173,24 @@ def test_a_missing_data_folder_is_june_broken(tmp_path):
 # --- the model ---------------------------------------------------------------------------------------------------
 
 
+def test_slow_switches_the_server_saw_are_a_note_with_the_fix_not_a_failure(tmp_path):
+    _, data = config(tmp_path)
+    at = __import__("datetime").datetime.now().astimezone().isoformat()
+    (data / "brain.json").write_text(json.dumps({"switches": [{"at": at, "from": "fast", "to": "test-model", "seconds": 56.2}]}))
+    code, out = run(tmp_path)
+    assert code == OK
+    assert "??  Models   the first answer after a switch of models took up to 56 s (once in 7 days)" in out
+    assert out.splitlines()[-3].endswith("Fix: keep both models loaded on the model server, or set fast_model to the same model as main_model in [machines.gpu]")
+
+
+def test_a_slow_first_answer_is_named(tmp_path):
+    path, _ = config(tmp_path)
+    found, said = probe()
+    found.complete = lambda url, model, timeout: found.sleep(30) or ""
+    assert selftest.run(["--config", str(path)], found) == OK
+    assert "ok  Model    test-model answers at http://127.0.0.1:9/v1 (30.0 s, slow: the model server was probably loading it)" in said
+
+
 def test_the_model_check_asks_for_one_short_answer(fake_model):  # noqa: F811
     assert selftest._complete(fake_model.url, "test-model", 5) == ""
     sent = fake_model.calls[-1]

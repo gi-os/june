@@ -15,6 +15,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from . import CONTRACT_VERSION, __version__, hardening, sandbox
+from .brain_watch import SWITCH_FIX, first_words, switch_note
 from .checks import Tools, chromium_installed, claude_answers, healthy, playwright_present
 from .config import KeyFileError, Settings, claude_key, claude_key_file, load_settings
 from .home import View, load_view, resolve_config
@@ -119,6 +120,19 @@ class Doctor:
             return fail("Brain", f"Claude did not answer: {verdict.kind}", CLAUDE_FIXES.get(verdict.kind, "june setup"))
         return fail("Brain", "no brain is set up", "june setup")
 
+    def model_speed(self) -> list[Line]:
+        """What the running server saw of the model server: how fast a first word comes, and whether switching
+        between the main and the fast model makes the next answer wait while one is unloaded and the other loaded."""
+        if self.view.provider != "local":
+            return []
+        note = switch_note(self.view.data_dir)
+        if note:
+            return [warn("Models", note, SWITCH_FIX)]
+        speeds = first_words(self.view.data_dir)
+        if speeds:
+            return [ok("Models", "first word in " + ", ".join(f"{seconds:.1f} s ({model})" for model, seconds in sorted(speeds.items())))]
+        return []
+
     def key_file(self) -> Line:
         if self.view.provider == "local":
             return skip("Key file", "not used with a model on this network")
@@ -210,6 +224,7 @@ class Doctor:
         return [
             self.data_folder(),
             self.brain(),
+            *self.model_speed(),
             self.key_file(),
             self.service(),
             self.public_address(),
