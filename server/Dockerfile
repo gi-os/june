@@ -18,6 +18,11 @@ COPY src ./src
 RUN uv sync --frozen --no-dev --no-cache
 ENV PATH="/opt/june/server/.venv/bin:$PATH"
 
+# June's browser: a headless Chromium and the system libraries it needs, where the june user can read it.
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/playwright
+RUN playwright install --with-deps --only-shell chromium \
+    && rm -rf /var/lib/apt/lists/*
+
 # The server runs here as an ordinary user. It finds config/june.local.toml in
 # this folder, and keeps its data in data/. Both are mounted from the host.
 RUN useradd --create-home --uid 1000 june \

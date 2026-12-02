@@ -47,6 +47,8 @@ class Bitwarden:
         if not self.program:
             raise PasswordsUnavailable("Bitwarden's command-line tool isn't installed on the home server.")
         try:
+            if self.session_file.stat().st_mode & 0o077:
+                raise PasswordsUnavailable("The Bitwarden session file can be read by other users. Make it private (chmod 600).")
             session = self.session_file.read_text().strip()
         except OSError:
             raise PasswordsUnavailable("Bitwarden is locked. Unlock it on the home server.") from None
