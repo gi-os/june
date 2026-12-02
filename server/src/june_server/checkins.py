@@ -44,11 +44,11 @@ MOST_LOOKBACK = dt.timedelta(hours=12)
 CHAT_SHOWN = 10  # messages of the chat the model sees
 MOST_KEPT = 100  # entries kept in the file
 MOST_WORDS = 600  # a check-in longer than this isn't one
-URL = re.compile(
-    r"(?i)(?:(?:\b[a-z][a-z0-9+.-]*:)?//[^\s<>\[\]()]+"
-    r"|\b(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}\b[^\s<>\[\]()]*)"
-)
+URL = re.compile(r"(?i)(?:(?:\b[a-z][a-z0-9+.-]*:)?//|\bwww\.)[^\s<>\[\]()]+")
 URL_MARKER = re.compile(r"(?i)\b(?:[a-z][a-z0-9+.-]*:[/\\]+|www\.)")
+BARE_LINK = re.compile(
+    r"(?i)\b(?:[a-z0-9-]+\.)+(?:(?:com|org|net|edu|gov|io|dev|app|co|me)\b|[a-z]{2,}(?=/[^\s]))"
+)
 
 GUIDE = """## This is a check-in
 
@@ -346,7 +346,10 @@ class Checkins:
             return "model down"
         if state.privacy.settings.cloud == "never":
             return "privacy"
-        if is_nothing(said) or looks_broken(said) or len(said) > MOST_WORDS or URL.search(said) or URL_MARKER.search(said):
+        if (
+            is_nothing(said) or looks_broken(said) or len(said) > MOST_WORDS
+            or URL.search(said) or URL_MARKER.search(said) or BARE_LINK.search(said)
+        ):
             log.warning("No check-in: the model's answer wasn't usable")
             return "unusable"
         wrote = self._last_wrote()
