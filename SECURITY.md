@@ -32,4 +32,4 @@ You will get an answer as soon as we can give one. June is run by a small team, 
 
 ## Supported versions
 
-June has no releases yet. Fixes go to `main`.
+Fixes go into the next release. A release is a signed tag `vX.Y.Z` (see [docs/releases.md](docs/releases.md)); run the newest one, which is what the home server's updater installs.
