@@ -196,3 +196,17 @@ def test_a_real_servers_stream_has_the_waiting_cards_today_has(real):
         assert decide(real, "prop_connect_two", "deny").status_code == 200
         gone = [next(events), next(events)]
     assert [name for name, _ in gone] == ["proposal", "remove"] and gone[1][1]["id"] == added[1][1]["id"]
+
+
+def test_every_today_card_action_follows_the_contract(real):
+    june = real.app.state.june
+    for n in range(10):  # more than Today shows, so a live one pushes another past the limit
+        real.portal.call(june.proposals.add, waiting(f"prop_many_{n}", f"Thing {n}"))
+    for card in june.life.all_cards():
+        for action in card.actions:
+            assert action.id.startswith("act_"), action
+            if action.kind == "open":
+                assert action.target.startswith("pg_"), action
+    hidden = june.life.all_cards()[-1]
+    assert hidden.id not in cards(real)  # past the limit, but still a card you can rate
+    assert real.post("/v1/feedback", json={"target_type": "card", "target_id": hidden.id, "rating": "up"}).status_code == 204

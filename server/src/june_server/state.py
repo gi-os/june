@@ -256,7 +256,8 @@ class State:
 
     def rate(self, target_type: str, target_id: str, rating: str | None) -> None:
         if target_type == "card":
-            known = {card.id for card in self.life.today().cards} if self.real else set(self.today.cards)
+            # Every card Today has, not only the first few it shows: a live one can push another past the limit.
+            known = {card.id for card in self.life.all_cards()} if self.real else set(self.today.cards)
         else:
             known = {message.id for message in self.messages}
         if target_id not in known:

@@ -114,6 +114,10 @@ class Life:
         greeting = f"Good {part}, {name}." if name else f"Good {part}."
         return Today(date=now.date(), greeting=greeting, summary=self._summary(now), cards=cards)
 
+    def all_cards(self) -> list[Card]:
+        """Every card Today has right now, past the few it shows."""
+        return self._cards(clock.now())
+
     def _summary(self, now: dt.datetime) -> str:
         left = [m for m, _ in self._events_on(now.date()) if m >= now]
         due = len(self._due_reminders(now))
@@ -193,7 +197,7 @@ class Life:
                 pebble="sage",
                 title=title,
                 body="\n".join(_event_line(item, m) for m, item in left[:6]),
-                actions=[Action(id="day", label="Day page", kind="link", target=f"june://days/{now.date()}")],
+                actions=[Action(id="act_day", label="Day page", kind="link", target=f"june://days/{now.date()}")],
                 sources=[_source("calendar", "calendar", item, m) for m, item in left[:5]],
             )
         ]
@@ -268,7 +272,7 @@ class Life:
                     tag="Birthday",
                     pebble="lilac",
                     title=f"{name}'s birthday is {when}",
-                    actions=[Action(id="page", label="Open", kind="open", target=page.id)] if page else [],
+                    actions=[Action(id="act_page", label="Open", kind="open", target=page.id)] if page else [],
                 )
             )
         return sorted(cards, key=lambda card: card.title)
@@ -286,7 +290,7 @@ class Life:
                 tag="Learned",
                 pebble="sage",
                 title=changes[0].text if len(changes) == 1 else f"{len(changes)} new things June learned",
-                actions=[Action(id="learned", label="See", kind="open", target="learned")],
+                actions=[Action(id="act_learned", label="See", kind="link", target="june://learned")],
             )
         ]
 
