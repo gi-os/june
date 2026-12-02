@@ -103,6 +103,9 @@ struct MockJuneAPI: JuneAPI {
     static let todayKey = "2026-11-30"
     var history: [Message]? = nil
     var draftState: MockState = .shared
+    /// Connecting a connector opens a sign-in page and waits for it, as a real server does. Off in sample mode, where a
+    /// connector is connected at once; tests of the sign-in turn it on.
+    var signInPages = false
 
     static func at(_ key: String, _ hour: Int, _ minute: Int = 0) -> Date {
         var c = DayKey.calendar.dateComponents([.year, .month, .day], from: DayKey.date(key) ?? .now)

@@ -377,6 +377,10 @@ struct HTTPJuneAPI: JuneAPI {
         return try await send(ConnectResponse.self, makeRequest("POST", "sources/\(id)/connect", body: Empty()))
     }
 
+    func connectors() async throws -> [Source] {
+        try await send([Source].self, makeRequest("GET", "setup/connectors"))
+    }
+
     func disconnectSource(id: String, forget: Bool) async throws {
         try await sendEmpty(makeRequest("DELETE", "sources/\(id)",
                                         query: forget ? [.init(name: "forget", value: "true")] : []))

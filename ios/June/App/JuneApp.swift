@@ -15,7 +15,10 @@ struct JuneApp: App {
     init() {
         let app = AppStore()
         _store = State(initialValue: app)
-        _setupStore = State(initialValue: SetupStore(app: app))
+        let setup = SetupStore(app: app)
+        _setupStore = State(initialValue: setup)
+        // A Today card's "Connect" (`june://connect/<id>`) starts that sign-in from wherever the person is.
+        app.onConnect = { [weak setup] id in Task { await setup?.connectLink(id) } }
         let actionsStore = ActionsStore(app: app)
         _actions = State(initialValue: actionsStore)
         let cards = LiveCardsStore(app: app)

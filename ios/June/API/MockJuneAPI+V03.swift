@@ -17,6 +17,7 @@ final class MockState: @unchecked Sendable {
                                                sources: [MockJuneAPI.sampleWorkSource.id])])
     private var proposalEvents: [Proposal] = []
     private var setup = MockState.seedSetup()
+    private var connectors = MockState.seedConnectors()
     private var questions = MockState.seedQuestions()
     private var profile = MockState.seedProfile()
     private var styleItems: [StyleItem] = [
@@ -42,6 +43,15 @@ final class MockState: @unchecked Sendable {
             guard let i = cards.firstIndex(where: { $0.id == id }) else { return nil }
             change(&cards[i])
             return cards[i]
+        }
+    }
+
+    /// Once a suggested connector is connected, its Today card says so and drops its buttons.
+    func settleConnectCard(for connector: Source) {
+        _ = updateCard("card_connect_\(connector.id)") { card in
+            card.title = "\(connector.name) is connected"
+            card.body = nil
+            card.actions = []
         }
     }
 
@@ -105,7 +115,18 @@ final class MockState: @unchecked Sendable {
 
     // MARK: Setup
 
-    func currentSetup() -> Setup { locked { setup } }
+    /// The sources the server reports: connectors June suggests come first, then the others, then the connectors in use.
+    func currentSetup() -> Setup {
+        locked {
+            var value = setup
+            let shown = connectors.filter { $0.status != .off || $0.suggested == true }
+            value.sources = shown.filter(\.isSuggestion) + setup.sources + shown.filter { !$0.isSuggestion }
+            return value
+        }
+    }
+    func allConnectors() -> [Source] { locked { connectors } }
+    /// Back to the seeds (tests).
+    func resetConnectors() { locked { connectors = MockState.seedConnectors() } }
     func currentQuestions() -> [Question] { locked { questions } }
     func removeQuestion(_ id: String) { locked { questions.removeAll { $0.id == id } } }
     func currentProfile() -> [ProfileItem] { locked { profile } }
@@ -142,6 +163,10 @@ final class MockState: @unchecked Sendable {
 
     func updateSource(_ id: String, _ change: (inout Source) -> Void) -> Source? {
         locked {
+            if let i = connectors.firstIndex(where: { $0.id == id }) {
+                change(&connectors[i])
+                return connectors[i]
+            }
             guard let i = setup.sources.firstIndex(where: { $0.id == id }) else { return nil }
             change(&setup.sources[i])
             return setup.sources[i]
@@ -302,7 +327,7 @@ final class MockState: @unchecked Sendable {
                  title: "Project check-in decisions", body: work.notes?.decisions.joined(separator: "\n"),
                  actions: [meetingAction], sources: [meetingSource], createdAt: created)
         ]
-        return workCards + existing + live
+        return workCards + existing + [connectCard(created: created)] + live
     }
 
     static func moneySeries() -> [BalancePoint] {
@@ -356,7 +381,18 @@ extension MockJuneAPI {
 
     func connectSource(id: String) async throws -> ConnectResponse {
         await wait(300)
-        guard let source = MockState.shared.updateSource(id, { $0.status = $0.where == .mac ? .connecting : .on }) else { throw Self.notFound }
+        let signsIn = signInPages
+        guard let source = MockState.shared.updateSource(id, {
+            let waits = $0.where == .mac || ($0.isConnector && signsIn)
+            $0.status = waits ? .connecting : .on
+            if $0.isConnector, !signsIn { $0.suggested = nil }
+        }) else { throw Self.notFound }
+        if source.isConnector {
+            // A real server answers with the service's own sign-in page. Sample mode is connected at once and needs none.
+            if signsIn { return ConnectResponse(next: .openUrl, url: "https://example.com/sign-in/\(id)") }
+            MockState.shared.settleConnectCard(for: source)
+            return ConnectResponse(next: .done, url: nil)
+        }
         if source.kind == "meetings" { return ConnectResponse(next: .done, url: nil) }
         switch source.where {
         case .server: return ConnectResponse(next: .openUrl, url: "https://example.com/sign-in")
@@ -367,7 +403,7 @@ extension MockJuneAPI {
 
     func disconnectSource(id: String, forget: Bool) async throws {
         await wait(200)
-        _ = MockState.shared.updateSource(id) { $0.status = .off; $0.detail = nil; $0.items = nil }
+        _ = MockState.shared.updateSource(id) { $0.status = .off; $0.detail = nil; $0.items = nil; $0.suggested = nil }
     }
 
     func ingest(source: IngestSource, items: [IngestItem]) async throws -> IngestResponse {
@@ -504,6 +540,10 @@ extension MockJuneAPI {
                 card.actions = []
             case "act_photos_ok":
                 card.title = "Kept both photos"
+                card.actions = []
+            case "act_connect_notnow":
+                card.title = "Okay, I won't suggest it again"
+                card.body = nil
                 card.actions = []
             case "act_media_toggle":
                 if case .media(var m) = card.view {

@@ -95,6 +95,15 @@ struct RootView: View {
         .alert("Tasks open in Desk on iPad and Mac.", isPresented: Bindable(store).showDeskNotice) {
             Button("OK", role: .cancel) {}
         }
+        // A Today card's Connect that did not end connected.
+        .alert("Could not connect", isPresented: Binding(get: { setupStore.linkFailure != nil },
+                                                         set: { if !$0 { setupStore.linkFailure = nil } }),
+               presenting: setupStore.linkFailure) { failure in
+            Button("Try Again") { Task { await setupStore.connectLink(failure.id) } }
+            Button("Cancel", role: .cancel) {}
+        } message: { failure in
+            Text(failure.message)
+        }
         .task {
             #if DEBUG
             // `-JuneServer <address> -JunePairCode <code>`: switch to a test server and pair at launch.

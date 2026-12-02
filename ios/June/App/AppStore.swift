@@ -317,9 +317,16 @@ final class AppStore {
     /// What happened to the last link (paired, or it could not be read). Settings shows it at the top.
     var pairingLinkMessage: String?
 
+    /// Starts connecting a source for a `june://connect/<id>` link. Set by the app, which owns the setup store.
+    @ObservationIgnored var onConnect: (@MainActor (String) -> Void)?
+
     /// Handles a link opened in the app. A pairing link opens Settings, which asks before pairing.
     func open(_ url: URL) {
         guard url.scheme?.lowercased() == "june" else { return }
+        if url.host()?.lowercased() == "connect" {
+            openLink(url.absoluteString)
+            return
+        }
         if url.host()?.lowercased() == "meetings" {
             openLink(url.absoluteString)
             return
@@ -515,6 +522,10 @@ final class AppStore {
         case "june":
             guard let screen = url.host()?.lowercased() else { return }
             if screen == "browser" { openBrowser(); return }
+            if screen == "connect" {
+                if let id = ConnectLink.sourceID(in: url) { onConnect?(id) }
+                return
+            }
             let rest = url.pathComponents.filter { $0 != "/" }.first
             if screen == "meetings" {
                 if let rest { meetingRoute = rest }

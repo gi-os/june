@@ -5,6 +5,7 @@ import UIKit
 /// Used in the setup flow and behind Settings > Sources.
 struct SourcesList: View {
     @Environment(SetupStore.self) private var setup
+    @State private var showingMore = false
 
     private let groups: [(title: String, host: Source.Host)] = [
         ("Phone", .phone), ("Home server", .server), ("Mac", .mac)
@@ -15,8 +16,19 @@ struct SourcesList: View {
         setup.setup?.phases.first { $0.id == "forgetting" && $0.status != .done }
     }
 
+    /// A connector is waiting for its sign-in to finish somewhere else (or was left half done): keep checking.
+    private var hasConnecting: Bool {
+        (setup.setup?.sources ?? []).contains { $0.isConnector && $0.status == .connecting }
+    }
+
     var body: some View {
+        let all = setup.setup?.sources ?? []
+        let suggested = all.filter(\.isSuggestion)
+        let connected = all.filter { $0.isConnector && !$0.isSuggestion }
         VStack(alignment: .leading, spacing: 16) {
+            if !suggested.isEmpty {
+                group("Suggested", suggested) { ConnectorRow(source: $0, style: .suggestion) }
+            }
             if let phase = forgetting {
                 HStack(spacing: 10) {
                     ProgressView()
@@ -33,30 +45,67 @@ struct SourcesList: View {
                 .background(Color.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 .accessibilityElement(children: .combine)
             }
-            ForEach(groups, id: \.host) { group in
-                let sources = (setup.setup?.sources ?? []).filter { $0.where == group.host }
-                if !sources.isEmpty {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(group.title.uppercased())
-                            .font(.caption.weight(.semibold))
-                            .tracking(0.8)
-                            .foregroundStyle(Color.ink2)
-                            .padding(.leading, 4)
-                        PaperCard {
-                            VStack(spacing: 0) {
-                                ForEach(Array(sources.enumerated()), id: \.element.id) { index, source in
-                                    if index > 0 { Divider().overlay(Color.line) }
-                                    SourceRow(source: source)
-                                }
-                            }
-                        }
-                    }
-                }
+            ForEach(groups, id: \.host) { place in
+                let sources = all.filter { $0.where == place.host && !$0.isConnector }
+                if !sources.isEmpty { group(place.title, sources) { SourceRow(source: $0) } }
+            }
+            if !connected.isEmpty {
+                group("Connected", connected) { ConnectorRow(source: $0) }
+            }
+            if setup.connectors?.isEmpty == false {
+                moreToConnect
             }
             if setup.setup == nil {
                 if setup.isLoading { ProgressView().frame(maxWidth: .infinity).padding() }
                 else { Text("Could not load your sources.").font(.subheadline).foregroundStyle(Color.ink2) }
             }
+        }
+        .task { await setup.loadConnectors(quiet: true) }
+        .task(id: hasConnecting) {
+            while !Task.isCancelled, hasConnecting {
+                try? await Task.sleep(for: .seconds(3))
+                if Task.isCancelled { return }
+                await setup.loadSetup(quiet: true)
+            }
+        }
+        .sheet(isPresented: $showingMore) { MoreToConnectScreen() }
+    }
+
+    /// A titled card of rows.
+    private func group<Row: View>(_ title: String, _ sources: [Source], @ViewBuilder row: @escaping (Source) -> Row) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title.uppercased())
+                .font(.caption.weight(.semibold))
+                .tracking(0.8)
+                .foregroundStyle(Color.ink2)
+                .padding(.leading, 4)
+                .accessibilityAddTraits(.isHeader)
+            PaperCard {
+                VStack(spacing: 0) {
+                    ForEach(Array(sources.enumerated()), id: \.element.id) { index, source in
+                        if index > 0 { Divider().overlay(Color.line) }
+                        row(source)
+                    }
+                }
+            }
+        }
+    }
+
+    private var moreToConnect: some View {
+        PaperCard {
+            Button { showingMore = true } label: {
+                HStack(spacing: 8) {
+                    Text("More to Connect").font(.body.weight(.medium)).foregroundStyle(Color.ink)
+                    Spacer(minLength: 8)
+                    Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Color.ink2)
+                        .accessibilityHidden(true)
+                }
+                .padding(.horizontal, 16)
+                .frame(minHeight: 56)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("moreToConnect")
         }
     }
 }
