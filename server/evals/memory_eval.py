@@ -82,7 +82,7 @@ _DONT_KNOW = re.compile(
 
 # Words that make a value in the same clause a past or denied one.
 _PAST = re.compile(
-    r"\b(?:used to|was|were|previously|formerly|before|earlier|originally|no longer|lived|had|moved from|anymore|not|rather than|instead of|old|once)\b|n't"
+    r"\b(?:used to|was|were|previously|formerly|before|earlier|originally|no longer|lived|had|in the past|moved from|anymore|not|rather than|instead of|old|once)\b|n't"
 )
 # "has lived in Lisbon for two years" is still true now.
 _PRESENT_PERFECT = re.compile(r"\b(?:has|have|ve|s) lived\b|\b(?:has|have|ve|s) had\b")
