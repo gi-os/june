@@ -32,3 +32,24 @@ class CheckFixturesTest(unittest.TestCase):
         self.assertIn(
             "get-today.json:$.cards[0].pebble: 'not-a-pebble'", result.stderr
         )
+
+    def test_rejects_duplicate_json_key(self):
+        with TemporaryDirectory() as temp_dir:
+            fixtures = Path(temp_dir) / "fixtures"
+            shutil.copytree(FIXTURES, fixtures)
+            (fixtures / "post-pair.json").write_text(
+                '{"token": false, "token": "sample-token"}',
+                encoding="utf-8",
+            )
+
+            result = subprocess.run(
+                [sys.executable, str(TOOLS / "check-fixtures"), str(fixtures)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(
+            "post-pair.json: duplicate JSON key 'token'", result.stderr
+        )
