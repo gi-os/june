@@ -49,7 +49,7 @@ def job_for(config: Path, folder: Path, path_env: str | None = None) -> Job:
     parts = [part for part in path.split(os.pathsep) if part]
     parts += [part for part in SAFE_PATH if part not in parts]
     return Job(
-        program=[sys.executable, "-m", "june_server.cli", "--config", str(config)],
+        program=[sys.executable, "-m", "june_server.cli", "--config", str(config.resolve())],  # the service starts in another folder
         folder=folder,
         path=os.pathsep.join(parts),
     )

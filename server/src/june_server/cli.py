@@ -14,9 +14,9 @@ import uvicorn
 
 from . import CONTRACT_VERSION, __version__
 from .app import create_app
-from .config import load_settings
+from .config import find_config, load_settings
 from .devices import DevicesFileError
-from .home import PAIRING_CODE_FILE, write_private
+from .home import PAIRING_CODE_FILE, base_folder, resolve_config, write_private
 from .pair_page import pairing_link
 from .probe import Probes
 from .voice import find_soul
@@ -65,13 +65,29 @@ class Server(uvicorn.Server):
         super().handle_exit(sig, frame)
 
 
+def installed_config(explicit: Path | None) -> Path | None:
+    """The config for a server started by hand, found the way ``june setup`` and ``june doctor`` find it.
+
+    An explicit path, ``$JUNE_CONFIG`` or a ``config/june.local.toml`` in this folder or above it
+    work as they always did. Otherwise, with June installed by the installer, the settings are in
+    June's own folder. The server then starts there too, as the background service does, so a
+    relative ``data_dir`` and SOUL.md mean what they meant to setup.
+    """
+    if explicit is not None or find_config() is not None:
+        return explicit
+    installed = resolve_config()
+    if installed is not None:
+        os.chdir(base_folder(installed))
+    return installed
+
+
 def check(argv: list[str]) -> None:
     """`june-server check`: look at the config and the machines, and say what is wrong."""
     parser = argparse.ArgumentParser(prog="june-server check", description="Check the config and the home machines.")
     parser.add_argument("--config", type=Path, help="config file (default: as for the server)")
     args = parser.parse_args(argv)
     try:
-        settings = load_settings(args.config)
+        settings = load_settings(installed_config(args.config))
     except (OSError, ValueError) as problem:
         raise SystemExit(f"june-server: cannot read the config: {problem}") from None
 
@@ -197,7 +213,7 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
 
     logging.basicConfig(level=logging.INFO, format="%(message)s")
-    settings = dataclasses.replace(load_settings(args.config), pair_code=args.pair_code)
+    settings = dataclasses.replace(load_settings(installed_config(args.config)), pair_code=args.pair_code)
     host = args.host or settings.server.host
     port = args.port or settings.server.port
     try:

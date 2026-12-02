@@ -36,7 +36,7 @@ PHONE = "203.0.113.7"  # an address reserved for documentation
 
 @pytest.fixture(autouse=True)
 def clean_environment(monkeypatch):
-    for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "JUNE_HOME", "JUNE_CONFIG", "JUNE_SOUL", "PLAYWRIGHT_BROWSERS_PATH"):
+    for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "JUNE_CONFIG", "JUNE_SOUL", "PLAYWRIGHT_BROWSERS_PATH"):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -790,6 +790,13 @@ def test_the_systemd_unit_quotes_paths_with_spaces(tmp_path):
     assert "loginctl enable-linger" in unit.note()
 
 
+def test_the_service_gets_an_absolute_config_path(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    job = job_for(Path("june/config/june.local.toml"), Path("/elsewhere"), path_env="/bin")  # given relative, as in `june setup --config ../config/...`
+    assert Path(job.program[-1]).is_absolute()
+    assert job.program[-1] == str((tmp_path / "june" / "config" / "june.local.toml").resolve())
+
+
 def test_the_service_files_never_hold_a_key(tmp_path):
     job = job_for(Path("/x/config/june.local.toml"), Path("/x"), path_env="/bin")
     for service in (LaunchAgent(tmp_path, uid=1), SystemdUser(tmp_path)):
@@ -994,6 +1001,37 @@ def test_the_server_keeps_the_pairing_code_in_a_private_file_while_it_runs(tmp_p
     main(["--config", str(config), "--pair-code", PAIR_CODE])
     assert seen == {"code": PAIR_CODE, "mode": 0o600}
     assert not code_file.exists()  # gone when the server stops
+
+
+def test_a_server_started_by_hand_finds_the_installed_settings(tmp_path, monkeypatch, capsys):
+    """After declining the background service, `june serve` from any folder uses what setup wrote."""
+    install = tmp_path / "installed"
+    config = install / "config" / "june.local.toml"
+    config.parent.mkdir(parents=True)
+    config.write_text('[server]\nport = 8123\ndata_dir = "data"\n')
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.setenv("JUNE_HOME", str(install))
+    monkeypatch.chdir(elsewhere)
+    monkeypatch.setattr("june_server.cli.Server.run", lambda self: None)
+    june(["serve", "--pair-code", PAIR_CODE])
+    out = capsys.readouterr().out
+    assert f"Config: {config}" in out and ":8123/v1" in out
+    assert (install / "data").is_dir() and not (elsewhere / "data").exists()  # relative paths mean what they meant to setup
+
+
+def test_an_explicit_config_still_wins_over_the_installed_one(tmp_path, monkeypatch, capsys):
+    install = tmp_path / "installed"
+    (install / "config").mkdir(parents=True)
+    (install / "config" / "june.local.toml").write_text("[server]\nport = 8123\n")
+    other = tmp_path / "other.toml"
+    other.write_text(f'[server]\nport = 8124\ndata_dir = "{tmp_path / "data"}"\n')
+    monkeypatch.setenv("JUNE_HOME", str(install))
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("june_server.cli.Server.run", lambda self: None)
+    main(["--config", str(other), "--pair-code", PAIR_CODE])
+    out = capsys.readouterr().out
+    assert f"Config: {other}" in out and ":8124/v1" in out
 
 
 # --- the command line ----------------------------------------------------------------------------------------------------
