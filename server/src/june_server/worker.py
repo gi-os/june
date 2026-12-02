@@ -637,7 +637,7 @@ class Worker:
         for small jobs, which on a Claude server is the fast model. ``brain`` is the one to ask when the caller
         has already decided what may be sent to it.
         """
-        if (why := self.blocked()) is not None:
+        if (why := self.blocked() or self.state.gate.holds("model.background", kind)) is not None:
             raise Paused(why)
         brain = brain or (self.state.light_brain if light else self.state.brain)
         if brain is None:

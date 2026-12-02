@@ -98,6 +98,7 @@ KINDS: dict[str, Kind] = {
     "messages.read": Kind("allow", reads=True),
     "calendar.read": Kind("allow", reads=True),
     "browser.read": Kind("allow", reads=True),  # the text of a page already open
+    "owner.ask": Kind("allow", reads=True),  # June asks the owner for help; nothing leaves June
     # Commands and files.
     "command.run": Kind("ask", limit=(60, HOUR)),
     "file.write": Kind("allow", escalate=True, limit=(300, HOUR)),
@@ -112,6 +113,9 @@ KINDS: dict[str, Kind] = {
     "net.fetch": Kind("allow", limit=(300, HOUR)),
     "browser.navigate": Kind("allow", limit=(300, HOUR)),
     "browser.click": Kind("allow", limit=(600, HOUR)),
+    # Words typed into a site's own search box: free, until the turn has read outside text. Then
+    # the query is something June composed, and could carry what she knows off to the site.
+    "browser.search": Kind("allow", escalate=True, limit=(200, HOUR)),
     "browser.type": Kind("ask", limit=(200, HOUR)),
     "browser.submit": Kind("ask", limit=(60, HOUR)),
     "browser.download": Kind("ask", limit=(20, HOUR)),
@@ -126,6 +130,7 @@ KINDS: dict[str, Kind] = {
     "calendar.write": Kind("ask", limit=(30, HOUR)),
     # Other servers and secrets.
     "mcp.call": Kind("ask", limit=(300, HOUR)),
+    "mcp.trusted": Kind("allow", limit=(300, HOUR)),  # a tool the owner set to run at once in the config
     "mcp.connect": Kind("ask", floor="ask"),
     "secret.read": Kind("ask", floor="ask", limit=(20, HOUR)),
     # June may never change her own rules or settings.
@@ -157,7 +162,7 @@ class Decision:
     verdict: Verdict
     reason: str
     kind: str
-    rule: str  # what decided it: default, policy, rule, floor, taint, paused, limit, spending, audit
+    rule: str  # what decided it: default, policy, rule, floor, taint, caller, paused, limit, spending, audit
     id: int = 0  # the audit line of this check; hand it to ``record(ref=...)``
 
     @property
@@ -254,6 +259,7 @@ class Sentinel:
         data_dir: Path,
         *,
         cap: str = "",
+        per_purchase: str = "",
         external_spent: Callable[[], Decimal] | None = None,
         now: Callable[[], Any] = clock.now,
         monotonic: Callable[[], float] = time.monotonic,
@@ -265,6 +271,7 @@ class Sentinel:
         self.policy_path = self.data_dir / "sentinel.json"
         self.pause_path = self.data_dir / "paused.json"
         self._config_cap = _money(cap) if cap else None
+        self._config_per_purchase = _money(per_purchase) if per_purchase else None
         self._external_spent = external_spent
         self._now = now
         self._monotonic = monotonic
@@ -282,8 +289,14 @@ class Sentinel:
 
     @classmethod
     def from_settings(cls, settings, external_spent: Callable[[], Decimal] | None = None) -> Sentinel:
-        """Built from the server's settings: its data folder and the existing daily spending cap."""
-        return cls(settings.server.data_dir, cap=settings.actions.daily_spending_cap, external_spent=external_spent)
+        """Built from the server's settings: its data folder and the spending caps under ``[actions]``."""
+        actions = settings.actions
+        return cls(
+            settings.server.data_dir,
+            cap=actions.daily_spending_cap,
+            per_purchase=getattr(actions, "per_purchase_cap", ""),
+            external_spent=external_spent,
+        )
 
     # --- the policy file ---------------------------------------------------------------------
 
@@ -506,17 +519,48 @@ class Sentinel:
                 return "deny", problem, "spending", spec
         return verdict, reason, rule, spec
 
-    def _spending_problem(self, cost: Any) -> str:
+    def _caps(self) -> tuple[Decimal | None, Decimal | None]:
+        """The daily cap and the per-purchase cap: the policy file's, or else the config's."""
+        policy = self._policy
+        cap = policy.cap if policy.cap is not None else self._config_cap
+        per_purchase = policy.per_purchase if policy.per_purchase is not None else self._config_per_purchase
+        return cap, per_purchase
+
+    def _spending_problem(self, cost: Any, *, own_only: bool = False) -> str:
+        """Why ``cost`` may not be spent, or "". ``own_only`` counts only what this log saw committed:
+        at the moment an approved proposal runs, the proposals' total already holds its own cost."""
         if cost is None or cost == "":
             return ""  # no amount to weigh; the floor already makes it ask
         amount = _money(cost)
         if amount is None or amount < 0:
             return "That cost is not a valid amount"
-        cap = self._policy.cap if self._policy.cap is not None else self._config_cap
-        if self._policy.per_purchase is not None and amount > self._policy.per_purchase:
-            return f"That is more than the {self._policy.per_purchase} limit for one purchase"
-        if cap is not None and self.spent_today() + amount > cap:
+        cap, per_purchase = self._caps()
+        if per_purchase is not None and amount > per_purchase:
+            return f"That is more than the {per_purchase} limit for one purchase"
+        spent = self._spent_own() if own_only else self.spent_today()
+        if cap is not None and spent + amount > cap:
             return f"That would go past today's spending cap of {cap}"
+        return ""
+
+    def caps_set(self) -> bool:
+        """Whether both a daily cap and a per-purchase cap are set (in the config or the policy file)."""
+        with self._lock:
+            self._load_policy()
+            cap, per_purchase = self._caps()
+            return cap is not None and per_purchase is not None
+
+    def recheck(self, kind: str, *, cost: Any = None) -> str:
+        """Checked again at the moment an action runs, after its first check (and maybe an approval that
+        waited): why it must not run now, or "". Looks at the pause and the caps; writes nothing to the log."""
+        spec = KINDS.get(kind_name(kind), UNKNOWN)
+        with self._lock:
+            self._load_policy()
+            pause = self._current_pause()
+            if pause is not None and not spec.reads:
+                why = clean_text(pause.get("reason") or "", 120)
+                return "June is paused. Reading still works." + (f" {why}" if why else "")
+            if spec.spends:
+                return self._spending_problem(cost, own_only=True)
         return ""
 
     def _within_limit(self, kind: str, spec: Kind) -> str:
@@ -532,13 +576,19 @@ class Sentinel:
         window.append(now)
         return ""
 
-    def check_now(self, kind: str, target: str = "", detail: str = "", *, cost: Any = None, tainted: bool = False, source: str = "") -> Decision:
-        """``check``, for code that is not async (a worker thread, a command runner)."""
+    def check_now(
+        self, kind: str, target: str = "", detail: str = "", *, cost: Any = None, tainted: bool = False, source: str = "",
+        at_least: Verdict = "allow",
+    ) -> Decision:
+        """``check``, for code that is not async (a worker thread, a command runner). ``at_least`` is the
+        caller's own approval on top: it can make an ``allow`` an ``ask``, never loosen anything."""
         name = kind_name(kind)
         shown = clean_target(target)
         with self._lock:
             self._load_policy()
             verdict, reason, rule, spec = self._decide(name, str(target or ""), cost, tainted)
+            if ORDER.get(at_least, 0) > ORDER[verdict]:
+                verdict, reason, rule = _strictest(verdict, at_least), "This needs your OK", "caller"
             if verdict != "deny":
                 if problem := self._within_limit(name, spec):
                     verdict, reason, rule = "deny", problem, "limit"
@@ -564,9 +614,12 @@ class Sentinel:
                     log.warning("audit write failed: %s", problem)
             return Decision(verdict, reason, name, rule, seq)
 
-    async def check(self, kind: str, target: str = "", detail: str = "", *, cost: Any = None, tainted: bool = False, source: str = "") -> Decision:
+    async def check(
+        self, kind: str, target: str = "", detail: str = "", *, cost: Any = None, tainted: bool = False, source: str = "",
+        at_least: Verdict = "allow",
+    ) -> Decision:
         """May June do this? ``allow``, ``ask`` (the owner must approve it) or ``deny``. Logged."""
-        return self.check_now(kind, target, detail, cost=cost, tainted=tainted, source=source)
+        return self.check_now(kind, target, detail, cost=cost, tainted=tainted, source=source, at_least=at_least)
 
     def record(
         self,
@@ -650,10 +703,13 @@ class Sentinel:
 
     # --- spending -----------------------------------------------------------------------------
 
+    def _spent_own(self) -> Decimal:
+        today = self._now().date().isoformat()
+        return sum((amount for day, amount in self._spent if day == today), Decimal(0))
+
     def spent_today(self) -> Decimal:
         """What has been committed today: this log's own record, or what the proposals say, whichever is more."""
-        today = self._now().date().isoformat()
-        own = sum((amount for day, amount in self._spent if day == today), Decimal(0))
+        own = self._spent_own()
         outside = Decimal(0)
         if self._external_spent is not None:
             try:
@@ -781,7 +837,7 @@ class Sentinel:
         with self._lock:
             self._load_policy()
             paused = self._current_pause()
-            cap = self._policy.cap if self._policy.cap is not None else self._config_cap
+            cap, per_purchase = self._caps()
             return {
                 "paused": paused is not None,
                 "paused_since": (paused or {}).get("since") or None,
@@ -789,6 +845,7 @@ class Sentinel:
                 "profile": self._policy.profile,
                 "spent_today": str(self.spent_today()),
                 "daily_spending_cap": str(cap) if cap is not None else None,
+                "per_purchase_cap": str(per_purchase) if per_purchase is not None else None,
                 "audit_entries": self._head[0],
                 "audit_last_hash": self._head[1],
                 "policy_problem": self._policy.broken or None,
@@ -889,7 +946,8 @@ def main(argv: list[str] | None = None) -> int:
         for item in read_tail(Path(data_dir) / "audit.jsonl", args.n):
             print(json.dumps({key: item[key] for key in ("seq", "ts", "ev", "kind", "target", "verdict", "result", "approval") if key in item}))
         return 0
-    sentinel = Sentinel(data_dir, cap=settings.actions.daily_spending_cap, repair=args.command != "status")
+    actions = settings.actions
+    sentinel = Sentinel(data_dir, cap=actions.daily_spending_cap, per_purchase=actions.per_purchase_cap, repair=args.command != "status")
     try:
         return _run(args, sentinel)
     except ValueError as problem:
