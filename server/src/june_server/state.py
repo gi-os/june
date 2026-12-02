@@ -346,7 +346,7 @@ class State:
         self._handback: asyncio.Task | None = None  # the one wake-up waiting for them to hand the browser back
         self._chat_turn = asyncio.Lock()  # one chat turn at a time (see _one_turn_at_a_time)
         self._queued: list[str] = []  # the messages of chat turns waiting for theirs
-        self._said_no: set[tuple] = set()  # (folder, command) they turned down since their last message: June doesn't ask again
+        self._said_no: set[tuple] = set()  # (folder, command) they turned down since their last chat message: June doesn't ask again
         self._asking = ""  # what they asked for in the turn now using the browser
         self._asking_brain = None  # and the model that was answering
         self._asking_withheld = None  # and what was kept home from it
@@ -682,7 +682,6 @@ class State:
         return f"msg_{self._message_count:04d}"
 
     def add_your_message(self, text: str, images: list[ImageRef] | None = None) -> Message:
-        self._said_no.clear()  # they said something new: June may ask again
         message = Message(
             id=self._next_message_id(),
             role="you",
@@ -769,6 +768,8 @@ class State:
         history = self.messages
         if request:  # carrying on after a card: what they wrote meanwhile gets its own turn next, not this one
             history = [m for m in history if m.role != "you" or m.text not in self._queued]
+        else:
+            self._said_no.clear()  # they said something new in chat: June may ask again
         mine = next((i for i in range(len(history) - 1, -1, -1) if history[i].role == "you"), None)
         if mine is not None and history[mine].text == text:
             # The message being answered goes last, once, even if June said something by herself after it.
