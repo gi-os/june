@@ -157,7 +157,7 @@ def test_soul_is_the_short_core_and_its_examples_pass_the_check():
     # The fixed core and the plain day-one voice. What grows with each owner lives
     # in their data folder, not here (docs/personality.md), so this stays short.
     soul = REPO_SOUL.read_text(encoding="utf-8")
-    assert len(soul) <= 3500
+    assert len(soul) <= 3800
     said = re.findall(r"(?m)^> \*\*me:\*\* (.+)$", soul)
     assert len(said) >= 5
     for line in said:
