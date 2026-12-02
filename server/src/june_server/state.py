@@ -636,8 +636,9 @@ class State:
         try:
             return await self._browse(name, args, backend, approver)
         except Exception as problem:
-            first = (str(problem).strip().splitlines() or [type(problem).__name__])[0][:200]
-            return f"That didn't work: {first}", None, None, None
+            # Never the error's own words: a page can put text in them, and some quote what was typed.
+            log.info("A browser step failed: %s", type(problem).__name__)
+            return "That browser step didn't work. Read the page again before trying another way.", None, None, None
         finally:
             self.browser.done()
 
@@ -673,18 +674,24 @@ class State:
             if info.get("password"):
                 return "That's a password field. Use browser_sign_in: never type a password.", None, None, None
             text, submit = str(args.get("text", "")), bool(args.get("submit"))
-            if submit and not info.get("search") and len(text) > MOST_SEND:
+            if info.get("search"):
+                await backend.type_ref(ref, text, submit)
+                if submit:
+                    return await page(f"searched on {domain_of(backend.url)}")
+                return f"Typed into {label}.", ToolLine(summary=f"typed on {domain_of(backend.url)}"[:70]), None, None
+            # Anywhere but a search box, typing can save or send by itself (drafts, settings), so it
+            # waits for their OK, with Enter only if that's part of it.
+            if len(text) > MOST_SEND:
                 return f"That's too long to ask about ({len(text)} characters). Shorten it to {MOST_SEND} or less.", None, None, None
-            if submit and not info.get("search"):
-                # Enter can send a message or a form, so it waits for their OK like a Send button.
-                return await self._ask_first(backend, ref, label, why, approver, text=text)
-            await backend.type_ref(ref, text, submit)
-            if submit:
-                return await page(f"searched on {domain_of(backend.url)}")
-            return f"Typed into {label}.", ToolLine(summary=f"typed on {domain_of(backend.url)}"[:70]), None, None
+            return await self._ask_first(backend, ref, label, why, approver, text=text, submit=submit)
         # Only somewhere-to-go links and show-or-hide toggles go at once. Any other control can change
         # something, whatever the page calls it, so it waits for their OK.
-        free = (info.get("link") or info.get("toggle")) and not RISKY.search(label)
+        href = web_address(info.get("href") or "") if info.get("link") else None
+        if href and not RISKY.search(label) and not RISKY.search(href):
+            # A plain link: go to its address, so no click script on the page runs.
+            await backend.goto(href)
+            return await page(f"opened {domain_of(href)}")
+        free = info.get("toggle") and not RISKY.search(label)
         searches = info.get("submits") and info.get("search")
         spends = PURCHASE.search(label) and not info.get("link")
         if not (free or searches):
@@ -705,17 +712,20 @@ class State:
         await backend.click_ref(ref)
         return await page(f"clicked {label}")
 
-    async def _ask_first(self, backend, ref: str, label: str, why: str, approver, text: str | None = None, cost=None):
+    async def _ask_first(self, backend, ref: str, label: str, why: str, approver, text: str | None = None, submit: bool = False, cost=None):
         """A click or a send that waits for their OK. The OK is for this very element on this very page:
         if the page changes or reloads in between, nothing happens."""
         url, domain = backend.url, domain_of(backend.url)
         pin = await backend.mark(ref)
         if pin is None:
             return "That's gone from the page. Read it again for fresh refs.", None, None, None
-        sending = text is not None
-        title = f"Send on {domain}" if sending else f"Click \u201c{label[:60]}\u201d on {domain}"
+        typing = text is not None
+        if typing:
+            title = f"Send on {domain}" if submit else f"Type into \u201c{label[:60]}\u201d on {domain}"
+        else:
+            title = f"Click \u201c{label[:60]}\u201d on {domain}"
         details = [ProposalDetail(id="page", label="Page", value=url[:300], editable=False)]
-        if sending:
+        if typing:
             details += [
                 ProposalDetail(id="field", label="Field", value=label[:120], editable=False),
                 ProposalDetail(id="text", label="Text", value=text[:1000], editable=False),
@@ -729,15 +739,21 @@ class State:
             browser = await self.browser.approved()
             if browser.url != url or await browser.marked_print(pin) != fingerprint:
                 return False, "The page changed, so nothing happened. Ask June again."
-            done = await (browser.submit_marked(pin, text) if sending else browser.click_marked(pin))
+            try:
+                done = await (browser.type_marked(pin, text, submit) if typing else browser.click_marked(pin))
+            except Exception as problem:
+                log.info("An approved browser step failed: %s", type(problem).__name__)
+                return False, "It didn't go through. Look at the page in the browser before trying again."
             if not done:
                 return False, "The page changed, so nothing happened. Ask June again."
-            return True, (f"Sent on {domain}." if sending else f"Clicked {label}.")
+            if typing:
+                return True, f"Sent on {domain}." if submit else f"Typed into {label}."
+            return True, f"Clicked {label}."
 
-        what = f"sent on {domain}" if sending else f"clicked {label[:50]}"
+        what = (f"sent on {domain}" if submit else f"typed on {domain}") if typing else f"clicked {label[:50]}"
         if approver is not None and cost is None:
             explain = f"In June's browser, on {url[:200]}. It only happens if you approve."
-            asked = f"{title}:\n{text}" if sending else title  # what's approved is exactly what's sent
+            asked = f"{title}:\n{text}" if typing else title  # what's approved is exactly what's typed
             if await approver(asked, why or title, explain=explain) != "approve":
                 return "They said no. Don't do it.", ToolLine(summary=f"skipped {label[:50]}"), None, None
             ok, said = await act()
@@ -786,10 +802,12 @@ class State:
         account = accounts[0]
         shown = f"{account.name} ({account.username})" if account.username else account.name
 
+        page_url = backend.url
+
         async def sign_in() -> tuple[bool, str]:
             browser = await self.browser.approved()
-            if origin_of(browser.url) != origin:
-                return False, f"The browser left {origin}, so June didn't sign in."
+            if browser.url != page_url:
+                return False, f"The browser left the page you approved on {origin}, so June didn't sign in."
             try:
                 password = await asyncio.to_thread(self.passwords.password, account.id)
             except PasswordsUnavailable as problem:

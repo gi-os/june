@@ -68,7 +68,7 @@ el => {
   const link = !!href && !href.startsWith('#') && !/^javascript:/i.test(href) && !el.hasAttribute('onclick');
   const toggle = ['tab', 'checkbox', 'radio', 'switch'].includes(el.getAttribute('role') || '') ||
     el.hasAttribute('aria-expanded') || tag === 'summary' || (tag === 'input' && ['checkbox', 'radio'].includes(type));
-  return {name, submits, search, password: type === 'password', field, link, toggle};
+  return {name, submits, search, password: type === 'password', field, link, toggle, href: link ? el.href : ''};
 }
 """
 
@@ -149,7 +149,7 @@ class Backend:
     async def click_ref(self, ref: str) -> None: ...
     async def marked_print(self, mark: str) -> str | None: ...
     async def click_marked(self, mark: str) -> bool: ...
-    async def submit_marked(self, mark: str, text: str) -> bool: ...
+    async def type_marked(self, mark: str, text: str, submit: bool) -> bool: ...
     async def type_ref(self, ref: str, text: str, submit: bool) -> None: ...
     async def scroll(self, dx: float, dy: float, x: float | None = None, y: float | None = None) -> None: ...
     async def tap(self, x: float, y: float) -> None: ...
@@ -321,13 +321,14 @@ class PlaywrightBackend(Backend):
         await self.settle()
         return True
 
-    async def submit_marked(self, pin: str, text: str) -> bool:
+    async def type_marked(self, pin: str, text: str, submit: bool) -> bool:
         target = self._marked(pin)
         if not re.fullmatch(r"[0-9a-f]{16}", pin) or await target.count() == 0:
             return False
         await target.fill(text, timeout=10_000)
-        await target.press("Enter")
-        await self.settle()
+        if submit:
+            await target.press("Enter")
+            await self.settle()
         return True
 
     async def type_ref(self, ref: str, text: str, submit: bool) -> None:
