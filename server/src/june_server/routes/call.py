@@ -109,7 +109,8 @@ async def call(socket: WebSocket) -> None:
         finally:
             timing["said"] = _now()
             if spoken or "asked" in timing:
-                log.info("call %s: %s", turn, _timing_line(timing, len("".join(spoken).split())))
+                # The turn id comes from the phone: only plain characters go in the log, so it can't add lines.
+                log.info("call %s: %s", re.sub(r"[^\w.-]", "?", turn)[:40], _timing_line(timing, len("".join(spoken).split())))
             await send({"type": "state", "state": "listening"})
 
     async def stop() -> None:

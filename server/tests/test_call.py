@@ -196,3 +196,15 @@ def test_a_call_starts_from_a_short_prompt(real_call, fake_model):
     assert system.startswith(CALL_SOUL) and system.endswith(State.CALL_GUIDE)
     assert len(CALL_SOUL) < 800 and len(system) < 2000
     assert "## Never like a bot" not in system  # SOUL.md stays with chat
+
+
+def test_a_turn_id_cannot_add_lines_to_the_log(real_call, fake_model, caplog):
+    fake_model.replies.append("hi")
+    with caplog.at_level(logging.INFO, logger="june.call"):
+        with real_call.websocket_connect("/v1/call") as socket:
+            socket.receive_json()
+            socket.send_json({"type": "say", "id": "t1\ncall t9: made up", "text": "hello"})
+            said = next(m for m in until_said(socket) if m["type"] == "said")
+    assert said["turn"] == "t1\ncall t9: made up"  # the phone still gets its own id back
+    lines = [r.getMessage() for r in caplog.records if r.name == "june.call" and r.getMessage().startswith("call t1")]
+    assert len(lines) == 1 and "\n" not in lines[0] and lines[0].startswith("call t1?call?t9?")
