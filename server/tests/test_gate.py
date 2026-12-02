@@ -383,6 +383,77 @@ def test_a_page_cannot_close_its_own_fence(browsing):
     assert result.count("<<<") == 2 and result.count(">>>") == 2  # only the fence's own two markers
 
 
+def recording(june) -> list[str]:
+    """June's command runner, swapped for one that only writes down what it was asked to run."""
+    ran: list[str] = []
+    june.commands.run = lambda line, *, shell, folder="": ran.append(line) or (0, "")
+    return ran
+
+
+def test_a_command_safe_deny_also_stops_local_git_writes(browsing):
+    client, june, fake = browsing
+    ran = recording(june)
+    june.gate.sentinel.set_verdict("command.safe", "deny")
+    result, *_ = client.portal.call(june._use_tool, call("run_command", command="git add notes.md", why=""), "asked", None)
+    assert result.startswith("That didn't happen") and ran == []
+
+
+def test_local_git_writes_get_a_card_when_the_owner_wants_to_be_asked(browsing):
+    client, june, fake = browsing
+    ran = recording(june)
+    june.gate.sentinel.set_verdict("command.workspace", "ask")
+    _, _, _, proposal = client.portal.call(june._use_tool, call("run_command", command="git add notes.md", why="Stage the notes"), "asked", None)
+    assert proposal is not None and ran == []
+    assert approve(client, proposal)["status"] == "done" and ran == ["git add notes.md"]
+
+
+def test_a_git_listing_still_runs_while_june_is_paused(browsing):
+    client, june, fake = browsing
+    ran = recording(june)
+    june.gate.sentinel.pause("away", by="terminal")
+    for line in ("git branch --show-current", "git branch --list", "git branch -a"):
+        assert gate.safe_kind(line) == "command.safe", line
+        client.portal.call(june._use_tool, call("run_command", command=line, why=""), "asked", None)
+    assert gate.safe_kind("git branch new-idea") == "command.workspace" and len(ran) == 3
+
+
+def test_what_the_owner_allowed_still_asks_after_outside_text(tmp_path):
+    sentinel = Sentinel(tmp_path)
+    for kind in ("command.run", "mcp.call"):
+        sentinel.set_verdict(kind, "allow")
+        assert sentinel.check_now(kind, "x").verdict == "allow"
+        assert sentinel.check_now(kind, "x", tainted=True).verdict == "ask", kind
+
+
+def test_a_malformed_cap_never_counts_as_set(tmp_path):
+    sentinel = Sentinel(tmp_path, cap="100", per_purchase="50 EUR")
+    assert not sentinel.caps_set()
+    assert sentinel.check_now("browser.checkout", "https://shop.example", cost="0.00").denied  # not even a zero total
+
+
+def test_the_check_before_a_card_is_fetched_counts_a_site_rule(tmp_path):
+    sentinel = Sentinel(tmp_path, cap="100", per_purchase="50")
+    sentinel.set_verdict("browser.checkout", "deny")
+    sentinel.add_rule("browser.checkout", "https://shop.example/*", "ask")
+    assert sentinel.recheck("browser.checkout", "https://shop.example/checkout", cost="10") == ""
+    assert sentinel.recheck("browser.checkout", "https://other.example/checkout", cost="10") != ""
+
+
+def test_a_held_back_hand_off_is_not_reported_as_handed_over(browsing):
+    client, june, fake = browsing
+    client.portal.call(june._use_tool, call("browser_open", url="https://shop.example/checkout"), "asked", None)
+    june.gate.sentinel.set_verdict("owner.ask", "deny")
+    result, line, _, _ = client.portal.call(june._use_tool, call("browser_pay", ref="e2", amount="42.50", currency="USD"), "asked", None)
+    assert result.startswith("That didn't happen") and line is None and june.browser.state != "needs_you"
+
+
+def test_searching_mail_and_messages_needs_both_allowed(browsing):
+    client, june, fake = browsing
+    june.gate.sentinel.set_verdict("messages.read", "deny")
+    result, *_ = client.portal.call(june._use_tool, call("search_messages", query="invoice"), "asked", None)
+    assert result.startswith("That didn't happen")
+
+
 # --- taint: what June composes after reading outside text ---------------------------------------
 
 

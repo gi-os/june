@@ -111,6 +111,24 @@ def _sync(function: Callable[..., Any], *args: Any, **kwargs: Any) -> Callable[[
 # Local git subcommands in ``commands.SAFE_GIT`` that change the workspace. They run without a card, but
 # they are not reads: a paused June doesn't run them.
 GIT_WRITES = {"add", "commit", "restore", "switch", "checkout", "branch"}
+# ``git branch`` only lists with none of these: no name, or one of the listing options.
+_BRANCH_LISTS = {"--list", "-l", "--show-current", "-a", "--all", "-r", "--remotes", "-v", "-vv", "--verbose",
+                 "--contains", "--no-contains", "--merged", "--no-merged", "--points-at", "--sort", "--format", "--color", "--no-color"}
+_BRANCH_CHANGES = {"-d", "-D", "--delete", "-m", "-M", "--move", "-c", "-C", "--copy", "-f", "--force", "-u",
+                   "--set-upstream-to", "--unset-upstream", "--edit-description", "-t", "--track", "--no-track"}
+
+
+def _git_writes(words: list[str]) -> bool:
+    if words[:1] != ["git"] or len(words) < 2 or words[1] not in GIT_WRITES:
+        return False
+    if words[1] != "branch":
+        return True
+    options = [word.split("=", 1)[0] for word in words[2:]]
+    if any(option in _BRANCH_CHANGES for option in options):
+        return True
+    if any(option in _BRANCH_LISTS for option in options):
+        return False  # git branch --list, --show-current, -a …: a listing, even with a pattern
+    return any(not word.startswith("-") for word in words[2:])  # git branch <name> makes one
 
 
 def safe_kind(line: str) -> str:
@@ -121,7 +139,7 @@ def safe_kind(line: str) -> str:
             words = shlex.split(part)
         except ValueError:
             return "command.workspace"
-        if words[:1] == ["git"] and len(words) > 1 and words[1] in GIT_WRITES and not (words[1] == "branch" and len(words) == 2):
+        if _git_writes(words):
             return "command.workspace"
     return "command.safe"
 

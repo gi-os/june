@@ -43,6 +43,7 @@ Text from the web, mail, Messages, calendar invites, Desk task results, files an
 - Facts and skills that came from outside go into later prompts unmarked, so a poisoned one steers June later. Mail and Messages text is not redacted before the model.
 - Mail and Messages text is not fenced yet (`redact.fence`); a file June reads does not taint the turn, since the gate cannot tell where it came from.
 - A link on the page, followed as it is, goes at once even after a page was read, so the choice of link is a slow side channel (one click per letter, up to the 300 navigations an hour). A small limit on link-follows per host once the turn is tainted would close most of it.
+- A write the owner's settings say to ask about (the `strict` profile, say) has no card yet: `remember`, `save_skill`, `write_file` and the agent tools are refused with "it waits" instead. Commands and the browser do get a card.
 - A `draft` after outside text goes at once and can revise a draft the owner already read. Nothing sends on a real server yet; asking would also block "reply to this mail", so it waits for the send path.
 - Links in a message June writes are not stripped.
 
@@ -152,7 +153,7 @@ sentinel.record("command.run", command, "ok", ref=decision.id, approval="prop_7"
 | Part | What it does |
 |---|---|
 | Policy | `allow`, `ask` or `deny` per kind, from `<data_dir>/sentinel.json`. Defaults match today. Floors: `purchase`, `payment`, `browser.checkout`, `browser.signin`, `mail.send`, `message.send`, `mcp.connect`, `skill.install`, `secret.read` cannot be set to `allow`; `config.write` cannot leave `deny`. Rules match a kind and a target pattern. Profile `strict` asks before every write |
-| Taint | `tainted=True` turns `allow` into `ask` for `file.write`, `skill.write`, `memory.write`, `browser.search` and `mcp.trusted`. The gate also asks for any address June composes once the turn is tainted |
+| Taint | `tainted=True` turns `allow` into `ask` for `file.write`, `skill.write`, `memory.write`, `browser.search`, `mcp.trusted`, and `command.run` and `mcp.call` when the owner allowed them. The gate also asks for any address June composes once the turn is tainted |
 | Limits | A rate per kind (`command.run` 60 an hour, `purchase` 5 a day, and so on). Past it, `deny` |
 | Spending | The larger of the audit log's total and the proposals' total must stay under `daily_spending_cap` and any `per_purchase_cap` (from `[actions]`, or the policy file). Checked when the card is made and again when it runs. Bad or negative costs are refused |
 | Pause | `python -m june_server.sentinel pause "why"`. Acting kinds are denied, a running Desk task stops at its next step, and background model calls wait; reads (`memory.read`, `file.read`, `command.safe`, `mail.read`, `messages.read`, `calendar.read`, `browser.read`) still work. It lasts across restarts and is read on every check, so a terminal can pause a running server. It is its own file (`<data_dir>/paused.json`), so it works, and survives, when the policy file is damaged or replaced; only `resume` lifts it |
@@ -170,7 +171,7 @@ sentinel.record("command.run", command, "ok", ref=decision.id, approval="prop_7"
 | `_use_tool`: `save_skill` | `skill.write` | Asks once the turn is tainted |
 | `_use_tool`: `write_file` | `file.write` | Asks once the turn is tainted. Show the script on any approval that runs it (missing) |
 | `_use_tool`: `read_file`, `list_files` | `file.read`, `file.list` | |
-| `_run_command` | `command.safe` (a read), `command.workspace` (local git that changes the workspace: not while paused) or `command.run` | Checked again inside the card's action, after approval. An approved command's output is redacted, fenced and taints the turn |
+| `_run_command` | `command.safe` (a read), `command.workspace` (local git that changes the workspace: not while paused, and what the owner set for `command.safe` applies too) or `command.run` | Checked again inside the card's action, after approval. An approved command's output is redacted, fenced and taints the turn |
 | browser open, back, a link on the page | `browser.navigate` | Asks for an address June composed once the turn is tainted, unless it is the page she is on |
 | browser click, type, submit, search | `browser.click`, `browser.type`, `browser.submit`, `browser.search` | Checked again inside `click_marked` and `type_marked` steps, after approval |
 | `_sign_in` | `browser.signin` | Checked again before the password is fetched |

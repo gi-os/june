@@ -28,7 +28,7 @@ import re
 import traceback
 import unicodedata
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any
@@ -304,10 +304,12 @@ _PASSWORD_WORDS = r"(?:password|passwd|pwd|passphrase|passcode|mot de passe|cont
 _PASSWORD = re.compile(
     rf"(?i)\b{_PASSWORD_WORDS}\b[ \t]*(?:is|was|=|:|-|—|→)[ \t]*(?:\"([^\"\n]{{3,80}})\"|'([^'\n]{{3,80}})'|`([^`\n]{{3,80}})`|([^\s\"'`<>]{{3,}}))"
 )
-_NAMED_SECRET = re.compile(
-    r"(?i)\b([A-Za-z0-9_.-]*(?:api[_-]?key|secret|token|passwd|password|credential|private[_-]?key|access[_-]?key|authorization|auth[_-]?token|oauth)[A-Za-z0-9_.-]*)"
-    r"[\"']?[ \t]*[:=][ \t]*[\"']?([^\s\"'<>,;)\]}]{8,})"
-)
+# ``name = value`` where the name holds a secret word (api_key, client_secret, X-Auth-Token). Found run by run
+# (``_named_secrets``), not with one pattern: a pattern that looks for the word anywhere in a name tries every
+# start in a long run of name characters ("a.1a.1a.1…"), which is slow on purpose-made text.
+_NAME_RUN = re.compile(r"[A-Za-z0-9_.-]+")
+_SECRET_NAME = re.compile(r"(?i)api[_-]?key|secret|token|passwd|password|credential|private[_-]?key|access[_-]?key|authorization|auth[_-]?token|oauth")
+_NAMED_VALUE = re.compile(r"[\"']?[ \t]*[:=][ \t]*[\"']?([^\s\"'<>,;)\]}]{8,})")
 _NOT_SECRET_VALUE = re.compile(r"(?i)^(?:true|false|none|null|nil|undefined|required|optional|hidden|empty|redacted|string|\$\{?\w+\}?|\$\(.*|<.*>|\*+|•+|x{3,}|\.{3,}|os\.environ.*|env\(.*|getenv.*)$")
 _BACKUP_CUE = re.compile(r"(?i)\b(?:backup|recovery) codes?\b")
 _BACKUP_CODE = re.compile(r"(?=[A-Za-z0-9-]*\d)[A-Za-z0-9]{4,10}(?:-[A-Za-z0-9]{3,10})?")
@@ -323,6 +325,19 @@ def _trimmed(text: str, span: tuple[int, int], kind: str) -> _Span:
     return _Span(start, end, kind)
 
 
+def _named_secrets(text: str) -> Iterator[re.Match]:
+    """The values in ``name = value`` where the name holds a secret word. Each run of name characters is looked at
+    once, and a run inside a value already found is skipped, so the time grows with the text, not its square."""
+    resume = 0
+    for run in _NAME_RUN.finditer(text):
+        if run.start() < resume or not _SECRET_NAME.search(run.group()):
+            continue
+        found = _NAMED_VALUE.match(text, run.end())
+        if found:
+            resume = found.end()
+            yield found
+
+
 def _secret_spans(text: str) -> list[_Span]:
     spans = [_Span(found.start(), found.end(), "private_key") for found in _PRIVATE_KEY.finditer(text)]
     for pattern in _KEY_PATTERNS:
@@ -335,9 +350,9 @@ def _secret_spans(text: str) -> list[_Span]:
         group = next(index for index in range(1, 5) if found.group(index) is not None)
         if not _NOT_SECRET_VALUE.match(found.group(group)):
             spans.append(_trimmed(text, found.span(group), "password"))
-    for found in _NAMED_SECRET.finditer(text):
-        if not _NOT_SECRET_VALUE.match(found.group(2)):
-            spans.append(_trimmed(text, found.span(2), "api_key"))
+    for found in _named_secrets(text):
+        if not _NOT_SECRET_VALUE.match(found.group(1)):
+            spans.append(_trimmed(text, found.span(1), "api_key"))
     for cue in _BACKUP_CUE.finditer(text):
         position, count = cue.end(), 0
         for word in re.finditer(r"[A-Za-z0-9-]+", text[cue.end() : cue.end() + 400]):
