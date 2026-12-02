@@ -7,7 +7,8 @@
 #
 # Then:  docker compose run --rm june june setup    (asks a few questions, writes the config)
 #        docker compose up -d --build
-#        docker compose run --rm june june pair     (a QR code and link for the phone)
+#        docker compose run --rm june june pair     (opens pairing for ten minutes: a QR code and link for the phone)
+#        docker compose run --rm june june devices  (the paired phones; add "revoke <id>" to remove one)
 #        docker compose exec june june doctor       (checks everything)
 
 services:
@@ -19,10 +20,12 @@ services:
     # If that folder belongs to someone else, run as its owner instead:
     #   user: "1026:100"
     ports:
-      # Reachable by everything that can reach this machine. To listen on
-      # Tailscale only, put this machine's Tailscale address in front:
-      #   - "TAILSCALE-ADDRESS:8787:8787"
-      - "8787:8787"
+      # Only this machine can reach June. That is right when the phone comes
+      # through `tailscale serve` or a tunnel, which run on this machine.
+      # To let other machines in, put an address in front of the port:
+      #   - "TAILSCALE-ADDRESS:8787:8787"   (Tailscale only: this machine's 100.x address)
+      #   - "8787:8787"                     (everything that can reach this machine; use only on a network you trust)
+      - "127.0.0.1:8787:8787"
     # With published ports the server cannot tell where a request came from,
     # and refuses to approve anything that costs money. To allow that, delete
     # the `ports:` lines above and use the host's network instead:
@@ -33,11 +36,16 @@ services:
       - ./data:/srv/june/data
       # June's personality. Point the left side at SOUL.md in the repository.
       - ../../SOUL.md:/srv/june/SOUL.md:ro
-    # June's browser keeps each web page in Chromium's sandbox, which needs
-    # kernel calls Docker's default seccomp profile blocks. Give the container
-    # Playwright's profile (see docs/deploy.md, "The browser in Docker"):
-    # security_opt:
-    #   - seccomp=./chromium-seccomp.json
+    # June needs no extra Linux powers: drop them all, and never let a
+    # program gain more than it started with.
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+      # June's browser keeps each web page in Chromium's sandbox, which needs
+      # kernel calls Docker's default seccomp profile blocks. Give the container
+      # Playwright's profile (see docs/deploy.md, "The browser in Docker"):
+      # - seccomp=./chromium-seccomp.json
     environment:
       # Passed through from the shell or from a .env file next to this one.
       # Leave it unset to keep the cloud agent off. Never write the key here.
