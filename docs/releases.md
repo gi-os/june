@@ -29,7 +29,7 @@ So the release pull request for 0.6.0 does three small things:
 2. Runs `uv lock` in `server/` so the lock says 0.6.0.
 3. Renames `## Unreleased` in `CHANGELOG.md` to `## 0.6.0 (date)` and adds a new empty `## Unreleased` above it.
 
-`server/` belongs to pond, so that pull request can be one from pond, or one you approve as the owner. It touches nothing else.
+`server/` belongs to pond, so that pull request can be one from pond, or one you approve as the owner. After the first release is out, also change the line in [`SECURITY.md`](../SECURITY.md) that says June has no releases yet, so it says which versions get fixes. How to report a problem in a release is in that file, and how to send a change is in [`CONTRIBUTING.md`](../CONTRIBUTING.md).
 
 ## Before you tag
 
@@ -50,7 +50,7 @@ It reads the repository and prints one line per check. It never tags, never push
 | `uv lock --check` passes | `uv sync --locked` on the home server stops if the lock doesn't match `pyproject.toml`. |
 | `tools/check-fixtures` passes | The sample responses still match the contract. |
 | `tools/privacy-check` is clean since the last release | The repository is public. |
-| The injection suite passes (`server/tests/injection`, once it is on `main`) | The agent can't be talked into things by what it reads. |
+| The injection suite passes (`server/tests/injection`; some cases are marked as known gaps and don't fail the run) | The agent can't be talked into things by what it reads. |
 | CI is green on this commit | Needs the `gh` command; without it the line is a warning and you look at the Actions page yourself. |
 
 Options: `--offline` compares with your last `git fetch` instead of asking GitHub, and `--privacy-since REV` sets where the privacy scan starts.
