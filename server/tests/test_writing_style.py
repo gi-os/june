@@ -259,6 +259,24 @@ def test_connecting_chat_wakes_training_and_reads_only_your_turns(settings, tmp_
         assert stub.training == [["My local writing"]]
 
 
+def test_disconnect_without_forget_stays_off_after_restart(settings, tmp_path):
+    settings = replace(settings, source=tmp_path / "june.local.toml")
+    before = paired(settings)
+    state = before.app.state.june
+    assert before.post("/v1/sources/chat/connect", json={}).status_code == 200
+    state.add_your_message("Keep what I already taught.")
+    assert state.style.count("chat") == 1
+    assert before.delete("/v1/sources/chat", params={"forget": "false"}).status_code == 204
+
+    after = paired(settings)
+    restarted = after.app.state.june
+    sources = after.get("/v1/setup").json()["sources"]
+    assert next(source for source in sources if source["id"] == "chat")["status"] == "off"
+    assert not restarted.style.enabled("chat")
+    restarted.add_your_message("Don't learn this.")
+    assert restarted.style.count("chat") == 1
+
+
 def test_restarting_with_truncated_chat_history_keeps_old_writing_samples(settings, tmp_path):
     settings = replace(settings, source=tmp_path / "june.local.toml")
     state = create_app(settings).state.june
