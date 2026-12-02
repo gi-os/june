@@ -318,23 +318,32 @@ def test_checkout_hands_off_even_if_the_submit_label_is_generic(browsing, path, 
     assert client.get("/v1/browser").json()["state"] == "needs_you"
 
 
-@pytest.mark.parametrize(("path", "checkout"), [("/checkout/review", False), ("/orders", True), ("/receipt", False)])
-def test_plain_links_handoff_only_on_checkout_pages(browsing, monkeypatch, path, checkout):
+@pytest.mark.parametrize(("path", "link", "metadata", "handoff"), [
+    ("/checkout/review", "Details", {}, True),
+    ("/orders", "Details", {"checkout": True}, True),
+    ("/summary", "Confirm details", {"order_total": True}, True),
+    ("/checkout/receipt", "Track delivery", {"order_total": True, "order_complete": True}, False),
+    ("/checkout/receipt", "Track delivery", {"order_total": True}, True),
+    ("/checkout/receipt", "Confirm details", {"order_total": True, "order_complete": True}, True),
+    ("/checkout/receipt", "Track delivery", {"checkout": True, "order_complete": True}, True),
+    ("/receipt", "Track delivery", {}, False),
+])
+def test_links_handoff_on_checkout_except_plain_receipt_links(browsing, monkeypatch, path, link, metadata, handoff):
     client, june, fake = browsing
     href = "https://shop.example/tracking"
-    monkeypatch.setitem(CONTROLS, "e8", {"name": "Track delivery", "checkout": checkout, "href": href})
+    monkeypatch.setitem(CONTROLS, "e8", {"name": link, "href": href, **metadata})
     original = f"https://shop.example{path}"
     tool(client, june, "browser_open", url=original)
     result, _, _, proposal = tool(client, june, "browser_click", ref="e8")
     assert proposal is None and fake.clicked == []
-    if checkout or path == "/checkout/review":
+    if handoff:
         assert "must finish checkout" in result and fake.url == original
         assert client.get("/v1/browser").json()["state"] == "needs_you"
     else:
         assert fake.url == href
 
 
-def test_order_total_alone_does_not_flag_receipt_links_as_checkout(tmp_path):
+def test_browser_distinguishes_checkout_and_receipt_text(tmp_path):
     async def check():
         backend = PlaywrightBackend(tmp_path / "profile")
         try:
@@ -344,14 +353,17 @@ def test_order_total_alone_does_not_flag_receipt_links_as_checkout(tmp_path):
                 pytest.skip("Playwright Chromium is not installed")
             raise
         try:
-            for heading, checkout in (("Order total", False), ("Review your order", True)):
+            for heading, expected in (
+                ("Order total", (False, True, False)),
+                ("Review your order", (True, False, False)),
+                ("Thank you for your order. Order total", (False, True, True)),
+            ):
                 await backend._page.set_content(
                     f'<h1>{heading}</h1><a href="https://shop.example/tracking">Track delivery</a>'
-                    '<button>Continue</button>'
                 )
                 await backend.read()
-                assert (await backend.element("e1"))["checkout"] is checkout
-                assert (await backend.element("e2"))["checkout"] is True
+                info = await backend.element("e1")
+                assert (info["checkout"], info["order_total"], info["order_complete"]) == expected
         finally:
             await backend.stop()
 

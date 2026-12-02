@@ -18,6 +18,7 @@ import uuid
 from collections import Counter
 from collections.abc import AsyncIterator
 from functools import partial
+from urllib.parse import urlsplit
 
 from . import clock, sample, sample_life
 from .config import Settings
@@ -659,10 +660,17 @@ class State:
         label = info.get("name") or ref
         why = str(args.get("why", "")).strip()
         href = info.get("href")
-        checkout = (
-            info.get("checkout") or CHECKOUT_PATH.search(backend.url)
-            or CHECKOUT_PATH.search(info.get("action") or "") or CHECKOUT_PATH.search(href or "")
+        plain_link = (name == "browser_click" and href and not RISKY.search(label)
+                      and not RISKY.search(href) and not PURCHASE.search(href))
+        checkout_target = (
+            CHECKOUT_PATH.search(info.get("action") or "") or CHECKOUT_PATH.search(href or "")
             or PURCHASE.search(label) or args.get("amount") or args.get("currency")
+        )
+        receipt_link = (plain_link and info.get("order_complete")
+                        and urlsplit(backend.url).path.rstrip("/").lower().endswith("/receipt"))
+        checkout = (
+            checkout_target or info.get("checkout")
+            or ((info.get("order_total") or CHECKOUT_PATH.search(backend.url)) and not receipt_link)
         )
         if checkout:
             note = self.browser.ask_for_help("Review the total and finish checkout yourself.")
@@ -679,7 +687,7 @@ class State:
             if len(text) > 1000:
                 return "That is too much text to show on an approval. Ask the owner to enter it in the live browser.", None, None, None
             return await self._ask_first(backend, ref, info, why, approver, turn, text=text, submit=submit)
-        if href and not RISKY.search(label) and not RISKY.search(href) and not PURCHASE.search(href):
+        if plain_link:
             # Follow the URL without firing any page click handlers.
             await backend.goto(href)
             return await page(f"opened {domain_of(href)}")

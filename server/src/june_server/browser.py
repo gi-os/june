@@ -68,9 +68,10 @@ el => {
   const action = form && (el.hasAttribute('formaction') ? el.formAction : form.action);
   const pageText = document.body?.innerText || '';
   const checkout = !!document.querySelector('[autocomplete^="cc-"], [autocomplete*=" cc-"]') ||
-    /\\b(payment (?:details|method|information)|review your order|billing details)\\b/i.test(pageText) ||
-    (!href && /\\border total\\b/i.test(pageText));
-  return {name, submits, password: type === 'password', field, href, action, checkout};
+    /\\b(payment (?:details|method|information)|review your order|billing details)\\b/i.test(pageText);
+  const order_total = /\\border total\\b/i.test(pageText);
+  const order_complete = /\\b(thank you for your order|your order (?:has been|was|is) (?:placed|confirmed))\\b/i.test(pageText);
+  return {name, submits, password: type === 'password', field, href, action, checkout, order_total, order_complete};
 }
 """
 
