@@ -39,7 +39,7 @@ from pathlib import Path
 from . import clock
 from .memory.pagefile import Source
 from .memory.pagefile import PageFormatError
-from .memory.store import NoSuchFact, NoSuchPage, OwnersWord, WikiError
+from .memory.store import NoSuchFact, NoSuchPage, OwnersWord, Removed, WikiError
 from .memory.wiki import WikiMemory
 from .models import IngestItem, iso
 from .redact import _normalize as _folded
@@ -397,6 +397,8 @@ class Importer:
                                 continue
                             self._fact(f"{source}:{key}", page.id, text, day, src, at, THREAD_ORIGIN)  # a fact from another source is not shared
                             written += 1
+                        except Removed:
+                            continue  # you took these words out in the review list
                         except (PageFormatError, WikiError) as problem:
                             log.warning("Skipped a %s fact: %s", source, problem)
             self._save(self._made_path, self._made)
@@ -497,7 +499,10 @@ class Importer:
         if at:
             self.wiki.index.remember_source(source.id, source.kind, source.title, iso(at))
         source = Source(kind=source.kind, id=source.id, title=clean(source.title, 80) or source.kind.title())
-        fact = self.wiki.store.add_fact(page_id, _fact_text(text), date=day, source=source, origin=origin)
+        try:
+            fact = self.wiki.store.add_fact(page_id, _fact_text(text), date=day, source=source, origin=origin)
+        except Removed:
+            return  # you took these words out in the review list: sent again, they stay out
         self._made.setdefault(key, []).append([page_id, fact.id])
 
     def _bring_in(self, source: str, item: IngestItem) -> None:
