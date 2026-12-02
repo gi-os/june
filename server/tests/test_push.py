@@ -350,11 +350,11 @@ def test_a_failed_proposal_is_a_done_push_too(phone, fake):
 
 
 def test_quiet_hours_hold_what_needs_you_and_drop_the_rest(phone, fake, now):
+    now["now"] = at(23, 30)  # before anything is added: the server looks at once, so the clock must already say so
     waiting(phone, "prop_late", "Run a backup", expires_at=at(23, 0, day=3))
     waiting(phone, "prop_short", "Rotate the logs", expires_at=at(6, 30, day=3))
     june(phone).notifier.notify(Note(kind="suggestions", key="offer", title="Keep the Budget app?"))
     june(phone).notifier.notify(Note(kind="reminders", key="r1", title="Call the dentist"))
-    now["now"] = at(23, 30)
     sweep(phone)
     until(lambda: len(fake.pushes) >= 1)
     sweep(phone)
