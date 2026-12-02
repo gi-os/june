@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import os
 import platform
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -36,9 +37,14 @@ from pathlib import Path
 
 from .config import find_config
 
-__all__ = ["available", "main", "profile", "wrap"]
+__all__ = [
+    "available", "backend", "bwrap_available", "command_wrap", "disabled", "main", "profile", "wrap", "wrap_bwrap",
+]
 
 SANDBOX_EXEC = "/usr/bin/sandbox-exec"
+BWRAP = "bwrap"
+# The one switch for a machine where the sandbox breaks. Read when the server starts.
+OFF_VARIABLE = "JUNE_COMMAND_SANDBOX"
 
 # Under the owner's home folder: keys, secrets and personal data that a command has no business reading.
 HOME_DENY = (
@@ -55,6 +61,11 @@ NO_EXEC = (
     "/usr/bin/ssh", "/usr/bin/scp", "/usr/bin/sftp", "/usr/bin/ssh-add", "/usr/bin/ssh-keygen", "/usr/bin/pbcopy",
     "/usr/bin/pbpaste", "/usr/bin/defaults", "/usr/bin/dscl", "/usr/bin/sysadminctl", "/usr/sbin/networksetup",
     "/usr/bin/tccutil", "/usr/bin/screencapture", "/usr/bin/say", "/usr/bin/automator", "/usr/bin/shortcuts",
+)  # fmt: skip
+# The same idea on Linux: these are covered by an empty file inside the sandbox, so they cannot start.
+NO_EXEC_LINUX = (
+    "/usr/bin/sudo", "/usr/bin/su", "/bin/su", "/usr/bin/doas", "/usr/bin/pkexec", "/usr/bin/security", "/usr/bin/osascript",
+    "/usr/bin/ssh", "/usr/bin/scp", "/usr/bin/sftp", "/usr/bin/ssh-add", "/usr/bin/ssh-keygen", "/usr/bin/nsenter",
 )  # fmt: skip
 
 
@@ -128,6 +139,91 @@ def wrap(
     for name, value in params.items():
         command += ["-D", f"{name}={value}"]
     return [*command, *argv]
+
+
+def disabled() -> bool:
+    """True when ``JUNE_COMMAND_SANDBOX=off`` is set: commands then run without any sandbox."""
+    return os.environ.get(OFF_VARIABLE, "").strip().lower() == "off"
+
+
+@lru_cache(maxsize=1)
+def bwrap_available() -> bool:
+    """True on Linux where ``bwrap`` (bubblewrap) is installed and may create its namespaces here."""
+    if platform.system() != "Linux" or shutil.which(BWRAP) is None:
+        return False
+    try:
+        done = subprocess.run(
+            [BWRAP, "--ro-bind", "/", "/", "--dev", "/dev", "--unshare-net", "--", "/bin/true"], capture_output=True, timeout=10
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return done.returncode == 0
+
+
+def backend() -> str | None:
+    """Which sandbox this machine can use for commands: ``"seatbelt"`` (macOS), ``"bwrap"`` (Linux) or None."""
+    if available():
+        return "seatbelt"
+    if bwrap_available():
+        return "bwrap"
+    return None
+
+
+def wrap_bwrap(
+    argv: list[str],
+    *,
+    workspace: Path,
+    data_dir: Path,
+    config_file: Path | None = None,
+    home: Path | None = None,
+    network: bool = False,
+    cwd: Path | None = None,
+) -> list[str]:
+    """``argv`` inside bubblewrap, with the same rules as the macOS profile.
+
+    Everything is visible read-only, then the data folder, the home folder and ``/tmp`` are replaced by
+    empty folders, and only the workspace is put back (writable). So a command cannot read June's
+    data or ``secrets/`` or the owner's keys, and cannot write anywhere but the workspace and a
+    throwaway ``/tmp``. No network unless asked to. ``sudo``, ``ssh`` and the like are covered by an
+    empty file. It runs in its own process group and dies with the server.
+    """
+    real = lambda path: str(Path(path).expanduser().resolve())  # noqa: E731
+    workspace_path, data_path = real(workspace), real(data_dir)
+    home_path = real(home if home is not None else Path(os.path.expanduser("~")))
+    out = [BWRAP, "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"]  # noqa: S108
+    # Hide the owner's home and June's data. Skip a folder that is "/" or does not exist.
+    for hidden in (home_path, data_path):
+        if hidden != "/" and Path(hidden).is_dir() and hidden != "/tmp":  # noqa: S108
+            out += ["--tmpfs", hidden]
+    out += ["--bind", workspace_path, workspace_path]
+    config = real(config_file or find_config() or "/nonexistent/june-config")
+    if Path(config).is_file() and not Path(config).is_relative_to(workspace_path):
+        out += ["--ro-bind", "/dev/null", config]
+    for program in dict.fromkeys(real(path) for path in NO_EXEC_LINUX if Path(path).is_file()):
+        out += ["--ro-bind", "/dev/null", program]
+    out += ["--unshare-pid", "--unshare-ipc", "--unshare-uts", "--die-with-parent", "--new-session"]
+    if not network:
+        out += ["--unshare-net"]
+    return [*out, "--chdir", real(cwd or workspace_path), "--", *argv]
+
+
+def command_wrap(
+    argv: list[str],
+    *,
+    workspace: Path,
+    data_dir: Path,
+    config_file: Path | None = None,
+    network: bool = False,
+    temp: Path | None = None,
+    cwd: Path | None = None,
+) -> list[str] | None:
+    """``argv`` inside whichever sandbox this machine has, or None if it has none."""
+    kind = backend()
+    if kind == "seatbelt":
+        return wrap(argv, workspace=workspace, data_dir=data_dir, config_file=config_file, temp=temp, network=network)
+    if kind == "bwrap":
+        return wrap_bwrap(argv, workspace=workspace, data_dir=data_dir, config_file=config_file, network=network, cwd=cwd)
+    return None
 
 
 def main(argv: list[str] | None = None) -> int:
