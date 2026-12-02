@@ -137,6 +137,7 @@ class Life:
         cards: list[Card] = []
         cards += list(self.state.today.cards.values())  # live ones: June needs you in the browser, a check-in
         cards += self._waiting_cards()
+        cards += self.state.connectors.cards()  # an app or service June suggests connecting
         cards += self._next_event_card(now)
         cards += self._agenda_card(now)
         cards += self._reminder_cards(now)

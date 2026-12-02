@@ -16,6 +16,7 @@ from ..models import (
     ProfileItem,
     Question,
     Setup,
+    Source,
     StyleAnswer,
     StyleCheck,
 )
@@ -33,13 +34,22 @@ def setup(state: State = Depends(get_state)) -> Setup:
 async def connect(source_id: str, request: Request, state: State = Depends(get_state)) -> ConnectResult:
     # Where a sign-in page lives: the address the phone reached the server at.
     base = base_address(state.settings.server.public_url) or str(request.base_url).rstrip("/")
+    if source_id in state.connectors:
+        return await state.connectors.connect(source_id, base)
     if source_id in state.services:
         return await state.services.connect(source_id, base)
     return await run_in_threadpool(state.onboarding.connect, source_id, base)  # it may wait on files: off the event loop
 
 
 @router.delete("/sources/{source_id}", status_code=204, response_class=Response)
-def disconnect(source_id: str, forget: bool = False, state: State = Depends(get_state)) -> None:
+async def disconnect(source_id: str, forget: bool = False, state: State = Depends(get_state)) -> None:
+    if source_id in state.connectors:
+        await state.connectors.disconnect(source_id, forget)
+        return
+    await run_in_threadpool(_disconnect, state, source_id, forget)  # files and the wiki: off the event loop
+
+
+def _disconnect(state: State, source_id: str, forget: bool) -> None:
     if source_id in state.services:
         state.services.disconnect(source_id, forget)
         return
@@ -68,6 +78,12 @@ def questions(state: State = Depends(get_state)) -> list[Question]:
 def answer(question_id: str, body: AnswerBody, state: State = Depends(get_state)) -> None:
     state.onboarding.answer(question_id, body.answer)
     state.signals["edits"] += 1
+
+
+@router.get("/setup/connectors", response_model=list[Source], **OUT)
+def connectors(state: State = Depends(get_state)) -> list[Source]:
+    """Every app and service June can sign in to as you, off ones too (the suggested first)."""
+    return state.connectors.sources()
 
 
 @router.get("/setup/profile", response_model=list[ProfileItem], **OUT)

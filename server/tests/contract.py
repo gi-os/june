@@ -12,7 +12,7 @@ import json
 import re
 from pathlib import Path
 
-VERSION = "0.8"
+VERSION = "0.9"
 
 API_DOC = Path(__file__).resolve().parents[2] / "docs" / "api.md"
 
@@ -430,8 +430,11 @@ SOURCE = {
     "status": OneOf("off", "connecting", "on", "error"),
     "detail": Opt(text),
     "items": Opt(integer),
-    "kind": Opt(OneOf("meetings")),
+    "kind": Opt(OneOf("meetings", "connector")),
     "space": Opt(OneOf("work")),
+    "suggested": Opt(boolean),
+    "why": Opt(text),
+    "does": Opt(text),
 }
 SETUP = {
     "stage": OneOf("connect", "reading", "review", "done"),

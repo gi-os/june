@@ -20,21 +20,15 @@ import datetime as dt
 import hashlib
 import json
 import logging
-import os
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-import httpx2
-from mcp import Client
-from mcp.client.auth import OAuthClientProvider
-from mcp.client.streamable_http import streamable_http_client
-from mcp.shared.auth import AuthorizationCodeResult, OAuthClientInformationFull, OAuthClientMetadata, OAuthToken
-
 from . import clock
 from .config import MeetingServiceSettings, Settings
 from .mcp_client import Link
+from .mcp_signin import McpSignIn, TokenFile, write_private as _write_private
 from .errors import ApiError, not_found
 from .models import ConnectResult, Meeting, Notes, Owed, Person, Prep, MeetingDoc, MeetingService, Source, SourceRef
 
@@ -43,7 +37,6 @@ log = logging.getLogger(__name__)
 WINDOW_BACK = dt.timedelta(days=60)  # how far back prep looks for earlier meetings
 WINDOW_AHEAD = dt.timedelta(days=14)
 REFRESH_SECONDS = 600
-SIGN_IN_WAIT = 15.0
 OWED_DAYS = 14  # owed items from meetings this recent show on Today
 CHECK_SECONDS = 20.0  # Connect checks the service answers, no longer
 READ_SECONDS = 180.0  # one whole refresh, every meeting's notes included
@@ -109,16 +102,6 @@ def _time(value) -> dt.datetime | None:
     except ValueError:
         return None
     return moment if moment.tzinfo else moment.astimezone()
-
-
-def _write_private(path: Path, text: str) -> None:
-    """Write a file only the server's user can read, all at once."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    partial = path.with_suffix(".partial")
-    partial.unlink(missing_ok=True)
-    with os.fdopen(os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as handle:
-        handle.write(text)
-    os.replace(partial, path)
 
 
 def _date(value) -> dt.date | None:
@@ -209,50 +192,11 @@ def listed(data) -> list[dict]:
     return [entry for entry in data if isinstance(entry, dict)] if isinstance(data, list) else []
 
 
-# --- signing in -------------------------------------------------------------------
-
-
-class TokenFile:
-    """The service's tokens, in the server's data folder (never the repo)."""
-
-    def __init__(self, path: Path) -> None:
-        self.path = path
-
-    def _read(self) -> dict:
-        try:
-            return json.loads(self.path.read_text())
-        except (OSError, ValueError):
-            return {}
-
-    def _write(self, key: str, value: dict) -> None:
-        _write_private(self.path, json.dumps(self._read() | {key: value}))
-
-    async def get_tokens(self) -> OAuthToken | None:
-        raw = self._read().get("tokens")
-        return OAuthToken.model_validate(raw) if raw else None
-
-    async def set_tokens(self, tokens: OAuthToken) -> None:
-        self._write("tokens", tokens.model_dump(mode="json", exclude_none=True))
-
-    async def get_client_info(self) -> OAuthClientInformationFull | None:
-        raw = self._read().get("client")
-        return OAuthClientInformationFull.model_validate(raw) if raw else None
-
-    async def set_client_info(self, client_info: OAuthClientInformationFull) -> None:
-        self._write("client", client_info.model_dump(mode="json", exclude_none=True))
-
-    def signed_in(self) -> bool:
-        return bool(self._read().get("tokens"))
-
-    def clear(self) -> None:
-        self.path.unlink(missing_ok=True)
-
-
 # --- one service --------------------------------------------------------------------
 
 
 @dataclass
-class Service:
+class Service(McpSignIn):
     settings: MeetingServiceSettings
     folder: Path
     base: Settings
@@ -289,16 +233,6 @@ class Service:
         if link is not None:
             await link.stop()
 
-    def _oauth(self, redirect=None, callback=None) -> OAuthClientProvider:
-        async def no_browser(_url: str) -> None:
-            raise RuntimeError("signed out")
-
-        metadata = OAuthClientMetadata(
-            client_name="June", redirect_uris=[self.callback_url], grant_types=["authorization_code", "refresh_token"],
-            response_types=["code"], token_endpoint_auth_method="none",
-        )
-        return OAuthClientProvider(self.settings.url, metadata, self.tokens, redirect or no_browser, callback)
-
     async def call(self, tool: str, arguments: dict) -> object:
         return payload(await self.link().result(tool, arguments))
 
@@ -313,59 +247,16 @@ class Service:
             data = data["meeting"]
         return found(data) if isinstance(data, dict) else None
 
-    # signing in with the service's own page (MCP OAuth)
+    # signing in with the service's own page (MCP OAuth): see mcp_signin
 
     async def begin_sign_in(self) -> ConnectResult:
         if self._configured():
             self.status = "on"
             return ConnectResult(next="done")
-        loop = asyncio.get_running_loop()
-        address: asyncio.Future[str] = loop.create_future()
-        self._code = loop.create_future()
-
-        async def redirect(url: str) -> None:
-            self._state = httpx2.URL(url).params.get("state")
-            if not address.done():
-                address.set_result(url)
-
-        async def callback() -> AuthorizationCodeResult:
-            return await asyncio.wait_for(asyncio.shield(self._code), 600)
-
-        async def sign_in() -> None:
-            async with httpx2.AsyncClient(auth=self._oauth(redirect, callback), timeout=30) as http:
-                async with Client(streamable_http_client(self.settings.url, http_client=http)):
-                    pass
-
-        if self._sign_in:
-            self._sign_in.cancel()
-        self._sign_in = asyncio.create_task(sign_in())
-        self.status, self.detail = "connecting", None
-        done, _ = await asyncio.wait({self._sign_in, address}, timeout=SIGN_IN_WAIT, return_when=asyncio.FIRST_COMPLETED)
-        if address.done():
-            self._sign_in.add_done_callback(self._signed_in)
-            return ConnectResult(next="open_url", url=address.result())
-        if self._sign_in in done and self._sign_in.exception() is None:
-            self.status = "on"  # the tokens June already had still work
-            return ConnectResult(next="done")
-        self._sign_in.cancel()
-        self.status, self.detail = "error", f"Couldn't reach {self.settings.name}"
-        raise ApiError(503, "unavailable", f"Couldn't reach {self.settings.name}'s sign-in")
-
-    def _signed_in(self, task: asyncio.Task) -> None:
-        if task.cancelled() or task.exception() is not None:
-            self.status, self.detail = "error", "Sign-in didn't finish"
-        else:
-            self.status, self.detail = "on", None
-
-    def finish_sign_in(self, code: str, state: str | None) -> bool:
-        if self._code is None or self._code.done() or not self._state or state != self._state:
-            return False
-        self._code.set_result(AuthorizationCodeResult(code=code, state=state))
-        return True
+        return await super().begin_sign_in()
 
     def sign_out(self) -> None:
-        if self._sign_in:
-            self._sign_in.cancel()
+        self.cancel_sign_in()
         self.signed_out += 1
         _write_private(self.turned_off, "")  # stays off after a restart, even with a token in the config
         self.tokens.clear()

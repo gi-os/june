@@ -581,8 +581,11 @@ class Source(Model):
     status: Literal["off", "connecting", "on", "error"]
     detail: str | None = None
     items: int | None = None
-    kind: Literal["meetings"] | None = None
+    kind: Literal["meetings", "connector"] | None = None
     space: Literal["work"] | None = None
+    suggested: bool | None = None  # a connector June suggests (see connector_suggest)
+    why: str | None = None  # one line on why
+    does: str | None = None  # one line on what June can do with a connector
 
 
 class Phase(Model):

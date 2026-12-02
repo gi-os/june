@@ -22,6 +22,7 @@ import logging
 import os
 import re
 import time
+from collections.abc import Collection
 
 import httpx2
 from mcp.client import Client
@@ -230,30 +231,51 @@ class Link:
 
 
 class McpHub:
-    """Every configured tool server, and the tools they offer under June's names."""
+    """Every configured tool server, and the tools they offer under June's names.
 
-    def __init__(self, settings: Settings) -> None:
+    ``extra`` is the connectors (``connectors.Connectors``): the services you signed in to, which come and go while the
+    server runs. Their read tools run at once and the rest ask first; ``skip`` leaves some out (a cloud model never
+    sees a connector kept at home)."""
+
+    def __init__(self, settings: Settings, extra=None) -> None:
         self.settings: McpSettings = settings.mcp
         self._links = {server.name: Link(server, settings) for server in self.settings.servers}
+        self._extra = extra
         self._names: dict[str, tuple[McpServerSettings, str]] = {}
+        self._at_once: set[tuple[str, str]] = set()  # (server, tool) of connector tools that only read
         self._capped = False
 
     @property
     def enabled(self) -> bool:
-        return bool(self._links)
+        return bool(self._links) or (self._extra is not None and self._extra.any_on())
+
+    def _all(self) -> dict[str, Link]:
+        return {**self._links, **(self._extra.links() if self._extra is not None else {})}
+
+    def _owned(self, server: str) -> bool:
+        return self._extra is not None and self._extra.owns(server)
+
+    def shown(self, server: str) -> str:
+        """What June calls a tool server when she talks about it: a connector's own name."""
+        return self._extra.title(server) if self._owned(server) else server
 
     @staticmethod
     def owns(name: str) -> bool:
         return name.startswith(PREFIX)
 
-    async def definitions(self) -> list[dict]:
+    async def definitions(self, skip: Collection[str] = ()) -> list[dict]:
         """The tools as June's brains take them (OpenAI-style, converted for Claude by ``ClaudeBrain``),
-        at most ``most_tools``. Servers come in config order, each one's tools in its own order."""
-        names: dict[str, tuple[McpServerSettings, str]] = {}
+        at most ``most_tools``. Servers come in config order, then the connectors, each one's tools in its own
+        order. Servers named in ``skip`` offer nothing (and aren't reached)."""
+        names: dict[str, tuple[McpServerSettings, str]] = {
+            name: found for name, found in self._names.items() if found[0].name in skip  # what another turn was offered stays callable
+        }
+        at_once = {pair for pair in self._at_once if pair[0] in skip}
         defined: list[dict] = []
-        lists = await asyncio.gather(*(link.tools() for link in self._links.values()))
+        links = {name: link for name, link in self._all().items() if name not in skip}
+        lists = await asyncio.gather(*(link.tools() for link in links.values()))
         over = False
-        for link, tools in zip(self._links.values(), lists):
+        for link, tools in zip(links.values(), lists):
             for tool in tools:
                 schema = dict(tool.input_schema or {})
                 if len(json.dumps(schema)) > MOST_SCHEMA:
@@ -263,6 +285,8 @@ class McpHub:
                     continue
                 name = tool_name(link.settings.name, tool.name, set(names))
                 names[name] = (link.settings, tool.name)
+                if self._owned(link.settings.name) and self._extra.reads(tool):
+                    at_once.add((link.settings.name, tool.name))
                 schema.setdefault("type", "object")
                 description = " ".join((tool.description or "").split())[:MOST_DESCRIPTION]
                 defined.append(
@@ -270,7 +294,7 @@ class McpHub:
                         "type": "function",
                         "function": {
                             "name": name,
-                            "description": f"From the {link.settings.name} tool server. {description}".strip(),
+                            "description": f"From the {self.shown(link.settings.name)} tool server. {description}".strip(),
                             "parameters": schema,
                         },
                     }
@@ -278,7 +302,7 @@ class McpHub:
         if over and not self._capped:
             log.warning("MCP: more than %s tools; the rest aren't offered ([mcp] most_tools)", self.settings.most_tools)
         self._capped = over
-        self._names = names
+        self._names, self._at_once = names, at_once
         return defined
 
     def lookup(self, name: str) -> tuple[McpServerSettings, str] | None:
@@ -291,12 +315,14 @@ class McpHub:
         if found is None:
             return True
         server, tool = found
+        if self._owned(server.name):
+            return (server.name, tool) not in self._at_once  # a connector: only what plainly reads runs at once
         return server.approve != "none" and tool not in server.run_at_once
 
     async def call_tool(self, server: str, tool: str, arguments: dict) -> tuple[str, bool]:
         """Call one tool on one server, by their own names (what an approval was given for), never by a
         June name that a later look at the tool list may have given to another tool."""
-        link = self._links.get(server)
+        link = self._all().get(server)
         if link is None:
             raise McpUnavailable("that tool server isn't set up")
         return await link.call(tool, arguments)
