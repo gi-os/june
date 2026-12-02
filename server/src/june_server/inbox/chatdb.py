@@ -194,8 +194,9 @@ def _nanoseconds(db: sqlite3.Connection) -> bool:
     return bool(row and row[0] and abs(row[0]) > 1e11)
 
 
-def read(path: Path, since: dt.datetime, before: dt.datetime | None = None) -> list[Text]:
-    """Texts with a time from ``since`` up to ``before``, oldest first. Reactions, group events and empty rows are left out."""
+def read(path: Path, since: dt.datetime, before: dt.datetime | None = None, chat: str | None = None) -> list[Text]:
+    """Texts with a time from ``since`` up to ``before``, oldest first, from one chat (by its guid) if ``chat`` is given.
+    Reactions, group events and empty rows are left out."""
     with opened(path) as db:
         ns = _nanoseconds(db)
         low = apple_value(since, ns)
@@ -208,10 +209,10 @@ def read(path: Path, since: dt.datetime, before: dt.datetime | None = None) -> l
             JOIN chat_message_join j ON j.message_id = m.ROWID
             JOIN chat c ON c.ROWID = j.chat_id
             LEFT JOIN handle h ON h.ROWID = m.handle_id
-            WHERE m.date >= ? AND m.date < ?
+            WHERE m.date >= ? AND m.date < ? AND (? IS NULL OR c.guid = ?)
             ORDER BY m.date, m.ROWID
             """,
-            (low, high),
+            (low, high, chat, chat),
         ).fetchall()
         members: dict[int, list[str]] = {}
         for chat_id, handle in db.execute(

@@ -20,13 +20,33 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import json
+import logging
+import os
+import secrets
+import tempfile
 from collections.abc import Awaitable, Callable
 from decimal import Decimal, InvalidOperation
+from pathlib import Path
 
 from . import clock
 from .errors import ApiError, not_found
-from .models import Draft, DraftPatch, Money, Proposal, ProposalDetail, ProposalEdit
+from .models import Action, Card, Draft, DraftPatch, Money, Proposal, ProposalDetail, ProposalEdit
 
+log = logging.getLogger("june.drafts")
+MOST_DRAFTS = 50  # June's drafts kept on a real server, the oldest going first: one you edited, opened or sent is never one of them
+DRAFT_CARD = "card_draft_"  # a draft's card on Today is DRAFT_CARD + its id
+
+
+def draft_card(draft: Draft) -> Card:
+    """The card on Today that opens a draft June wrote ("See the draft"). The body of a card with a ``draft`` action is the draft."""
+    who = ", ".join(draft.to or [])
+    return Card(
+        id=f"{DRAFT_CARD}{draft.id}", kind="other", tag="Draft", pebble="mist",
+        title=(f"Draft {draft.kind}" + (f" to {who}" if who else ""))[:100], body=draft.text[:600],
+        actions=[Action(id=f"act_draft_{draft.id}", label="See the draft", kind="draft", target=draft.id)],
+        sources=[], created_at=draft.updated_at,
+    )
 DECIDED_AS = {"approve": ("approved", "done", "failed"), "deny": ("denied",)}
 MOST_OF_ONE_THING = 20
 
@@ -182,13 +202,106 @@ class Proposals:
         self._jobs.clear()
 
 
+async def _not_sent() -> tuple[bool, str]:
+    """What approving a send comes to where nothing delivers yet: it says so, instead of "Sent" for what went nowhere."""
+    return False, "Not sent. June can't send email or messages yet: copy the draft and send it yourself."
+
+
 class Drafts:
-    def __init__(self, drafts: list[Draft], proposals: Proposals) -> None:
+    def __init__(
+        self, drafts: list[Draft], proposals: Proposals, path: Path | None = None, on_evicted: Callable[[str], None] | None = None,
+        sends: bool = True,
+    ) -> None:
+        self.sends = sends  # False on a real server for now: nothing delivers mail or texts yet, so an approval says so
         self._items = {draft.id: draft for draft in drafts}
         self._originals = {draft.id: draft.text for draft in drafts}
         self._proposals = proposals
         self._sending: dict[str, str] = {}  # draft id -> the proposal to send it
+        self._mine: set[str] = set()  # drafts you edited or opened: never put away to make room
         self._count = 0
+        self._path = path  # on a real server the drafts June writes are kept here, so a restart doesn't lose them
+        self._on_evicted = on_evicted  # told when a draft is put away (its card on Today goes with it)
+        if path is not None:
+            self._load()
+
+    def _load(self) -> None:
+        try:
+            saved = json.loads(self._path.read_text(encoding="utf-8"))
+            entries, originals = saved["drafts"], saved.get("originals", {})
+            self._mine = {i for i in saved.get("mine", []) if isinstance(i, str)}
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            return  # nothing kept yet, or unreadable: no drafts
+        skipped = 0
+        for entry in entries if isinstance(entries, list) else []:
+            try:  # one that isn't whole is left out, not all of them
+                draft = Draft.model_validate(entry)
+            except ValueError:
+                skipped += 1
+                continue
+            self._items[draft.id] = draft
+            # What June wrote, so a restart doesn't lose what you changed in it (the writing-style score reads it).
+            self._originals[draft.id] = originals[draft.id] if isinstance(originals, dict) and isinstance(originals.get(draft.id), str) else draft.text
+        if skipped:
+            log.warning("Left out %s drafts that couldn't be read", skipped)
+
+    def _save(self) -> None:
+        if self._path is None:
+            return
+        try:
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+            # What you write to people is private: the scratch file is made for its owner only (mode 600), then replaces the old one.
+            with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=self._path.parent, delete=False) as scratch:
+                scratch.write(
+                    json.dumps(
+                        {
+                            "drafts": [draft.model_dump(mode="json") for draft in self._items.values()],
+                            "originals": {i: self._originals[i] for i in self._items if i in self._originals},
+                            "mine": sorted(self._mine & set(self._items)),
+                        }
+                    )
+                )
+            os.replace(scratch.name, self._path)
+        except OSError as problem:
+            log.warning("Couldn't keep the drafts: %s", problem.strerror)
+
+    def all(self) -> list[Draft]:
+        return list(self._items.values())
+
+    def _kept(self, draft_id: str) -> bool:
+        """A draft that must stay: you edited or opened it, or it is being sent (or was)."""
+        return draft_id in self._mine or draft_id in self._sending
+
+    def create(self, kind: str, to: list[str] | None, subject: str | None, text: str) -> Draft:
+        """A new draft, written by June. It is only a draft: sending it is ``send``, which needs your approval."""
+        draft = Draft(
+            id=f"drf_{secrets.token_hex(4)}", kind=kind, to=to or None, subject=subject or None, text=text, updated_at=clock.now()
+        )
+        self._items[draft.id] = draft
+        self._originals[draft.id] = text  # what you change in it is measured against this
+        loose = [i for i in self._items if not self._kept(i)]  # oldest first
+        for oldest in loose[: max(len(loose) - MOST_DRAFTS, 0)]:
+            self._items.pop(oldest)
+            self._originals.pop(oldest, None)
+            if self._on_evicted:
+                self._on_evicted(oldest)
+        self._save()
+        return draft
+
+    def revise(self, draft_id: str, patch: DraftPatch) -> Draft:
+        """June changes a draft she wrote. Like ``patch``, but her new words are the ones your edits are measured
+        against: a rewrite by June is not an edit by you."""
+        draft = self._edit(draft_id, patch)
+        self._originals[draft_id] = draft.text
+        self._save()
+        return draft
+
+    def open(self, draft_id: str) -> Draft:
+        """You looked at a draft: it stays."""
+        draft = self.get(draft_id)
+        if draft_id not in self._mine:
+            self._mine.add(draft_id)
+            self._save()
+        return draft
 
     def link(self, draft_id: str, proposal_id: str) -> None:
         """Say that this proposal, already made, is the sending of this draft."""
@@ -197,7 +310,7 @@ class Drafts:
     def approved(self, proposal_id: str) -> tuple[str, str, str] | None:
         draft_id = next((draft_id for draft_id, sending in self._sending.items() if sending == proposal_id), None)
         if draft_id is not None:
-            return draft_id, self._originals[draft_id], self.get(draft_id).text
+            return draft_id, self._originals.get(draft_id, self.get(draft_id).text), self.get(draft_id).text
         return None
 
     def get(self, draft_id: str) -> Draft:
@@ -207,6 +320,12 @@ class Drafts:
         return draft
 
     def patch(self, draft_id: str, patch: DraftPatch) -> Draft:
+        draft = self._edit(draft_id, patch)
+        self._mine.add(draft_id)  # your edit: it stays
+        self._save()
+        return draft
+
+    def _edit(self, draft_id: str, patch: DraftPatch) -> Draft:
         draft = self.get(draft_id)
         if patch.text is not None:
             draft.text = patch.text
@@ -219,6 +338,7 @@ class Drafts:
         waiting = self._sending.pop(draft_id, None)
         if waiting:
             self._proposals.expire(waiting)
+        self._save()
         return draft
 
     def send(self, draft_id: str) -> Proposal:
@@ -236,6 +356,8 @@ class Drafts:
         details = [ProposalDetail(id="to", label="To", value=to, editable=False)] if to else []
         if draft.subject:
             details.append(ProposalDetail(id="subject", label="Subject", value=draft.subject, editable=False))
+        # The whole text and every recipient, not cut: what you approve is exactly what goes out, whatever its first line says.
+        details.append(ProposalDetail(id="text", label="Message", value=draft.text, editable=False))
         proposal = self._proposals.add(
             Proposal(
                 id=f"prop_send_{self._count:04d}",
@@ -248,6 +370,7 @@ class Drafts:
                 status="waiting",
             ),
             outcome="Sent",
+            action=None if self.sends else _not_sent,
         )
         self._sending[draft_id] = proposal.id
         return proposal
