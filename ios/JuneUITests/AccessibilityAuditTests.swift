@@ -290,6 +290,15 @@ final class AccessibilityAuditTests: XCTestCase {
     }
 
     @MainActor
+    func testReminders() throws {
+        let app = launch(["-JuneTab", "today", "-JuneReminders", "YES"])
+        XCTAssertTrue(app.buttons["Mark Pay the water bill done"].waitForExistence(timeout: 15))
+        expandSheet(app)
+        ignoresHiddenScreen = true
+        try audit(app, screen: "Reminders")
+    }
+
+    @MainActor
     func testWikiPage() throws {
         let app = launch(["-JuneTab", "map", "-JuneWiki", "pg_mac_mini"])
         XCTAssertTrue(app.staticTexts["Facts"].waitForExistence(timeout: 15))

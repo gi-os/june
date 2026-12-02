@@ -10,6 +10,7 @@ struct JuneApp: App {
     @State private var meetings: MeetingsStore
     @State private var money: MoneyStore
     @State private var desk: DeskStore
+    @State private var reminders: RemindersStore
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
@@ -20,11 +21,15 @@ struct JuneApp: App {
         _actions = State(initialValue: actionsStore)
         let cards = LiveCardsStore(app: app)
         cards.onProposal = { [weak actionsStore] proposal in actionsStore?.apply(proposal) }
+        // A server action (Done on a reminder) may have queued something for the phone: do it right away.
+        cards.afterServerAction = { await PhoneTasks.run() }
         _liveCards = State(initialValue: cards)
         _privacy = State(initialValue: PrivacyStore(app: app))
         _meetings = State(initialValue: MeetingsStore(app: app))
         _money = State(initialValue: MoneyStore(app: app))
         _desk = State(initialValue: DeskStore(app: app))
+        _reminders = State(initialValue: RemindersStore(app: app))
+        PhoneTasks.attach(app)
     }
 
     var body: some Scene {
@@ -38,18 +43,34 @@ struct JuneApp: App {
                 .environment(meetings)
                 .environment(money)
                 .environment(desk)
-                .task { store.reload() }
+                .environment(reminders)
+                .task {
+                    store.reload()
+                    await PhoneTasks.run()
+                }
                 // june://pair links from the server.
                 .onOpenURL { store.open($0) }
                 // A new connection (sample data on or off, another server): forget what the stores hold.
                 .onChange(of: store.apiVersion) {
                     setupStore.reset(); actions.reset(); liveCards.reset()
-                    privacy.reset(); meetings.reset(); money.reset(); desk.reset()
+                    privacy.reset(); meetings.reset(); money.reset(); desk.reset(); reminders.reset()
+                    Task { await PhoneTasks.run() }
                 }
-                // Each time June comes to the front, send what's new on the phone (at most hourly).
+                // Each time June comes to the front, send what's new on the phone (at most hourly) and do what the
+                // server asked of it. When it goes away, ask iOS for a background refresh to do the same.
                 .onChange(of: scenePhase) { _, phase in
-                    if phase == .active { Task { await setupStore.keepUp() } }
+                    if phase == .active {
+                        Task { await setupStore.keepUp() }
+                        Task { await PhoneTasks.run() }
+                    } else if phase == .background {
+                        PhoneTasks.scheduleRefresh()
+                    }
                 }
+        }
+        // The background refresh (registered in project.yml): do the tasks, and ask for the next refresh.
+        .backgroundTask(.appRefresh(PhoneTasks.refreshIdentifier)) {
+            await MainActor.run { PhoneTasks.scheduleRefresh() }
+            await PhoneTasks.run()
         }
     }
 }

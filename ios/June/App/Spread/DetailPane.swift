@@ -25,6 +25,7 @@ struct DetailPane: View {
         case .draft(let route): DraftSheet(draftID: route.id, fallbackText: route.text).id("draft-\(route.id)")
         case .money: MoneyView()
         case .browser: BrowserView()
+        case .reminders: RemindersView()
         case .wiki(let id): WikiPageView(pageID: id).id("wiki-\(id)")
         case .task(let id):
             NavigationStack {

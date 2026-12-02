@@ -41,6 +41,7 @@ enum DetailRoute: Equatable {
     case draft(DraftRoute)
     case money
     case browser
+    case reminders
     case wiki(String)
     case task(String)
 }
@@ -72,6 +73,8 @@ final class AppStore {
     var moneyRoute = UserDefaults.standard.bool(forKey: "JuneMoney")
     /// June's browser showing as a sheet or on the right page.
     var browserRoute = false
+    /// The Reminders screen showing as a sheet or on the right page. `-JuneReminders YES` opens it at launch.
+    var remindersRoute = UserDefaults.standard.bool(forKey: "JuneReminders")
     /// The Desk task showing on the right page.
     var deskTaskID: String?
     /// True while the window is wide enough for the two-page spread. RootView keeps this up to date;
@@ -146,6 +149,7 @@ final class AppStore {
         if let draft = draftRoute { return .draft(draft) }
         if moneyRoute { return .money }
         if browserRoute { return .browser }
+        if remindersRoute { return .reminders }
         if let page = wikiRoute { return .wiki(page.id) }
         if tab == .desk, let id = deskTaskID { return .task(id) }
         return nil
@@ -157,6 +161,7 @@ final class AppStore {
         if draftRoute != nil { draftRoute = nil; return }
         if moneyRoute { moneyRoute = false; return }
         if browserRoute { browserRoute = false; return }
+        if remindersRoute { remindersRoute = false; return }
         if wikiRoute != nil { wikiRoute = nil; return }
         deskTaskID = nil
     }
@@ -325,6 +330,7 @@ final class AppStore {
             return
         }
         if url.host()?.lowercased() == "browser" { openBrowser(); return }
+        if url.host()?.lowercased() == "reminders" { openReminders(); return }
         pairingNote = nil
         showWelcome = false
         if let link = PairingLink(url: url) {
@@ -380,7 +386,7 @@ final class AppStore {
     /// The data itself is cleared by `loadAll`.
     /// Doesn't touch `loadTask`: `reload()` already replaced it with the load for the new connection.
     func resetForNewConnection() {
-        proposalRoute = nil; draftRoute = nil; wikiRoute = nil; moneyRoute = false; browserRoute = false; deskTaskID = nil; meetingRoute = nil
+        proposalRoute = nil; draftRoute = nil; wikiRoute = nil; moneyRoute = false; browserRoute = false; remindersRoute = false; deskTaskID = nil; meetingRoute = nil
         showDeskNotice = false
         ratings = [:]; undone = []; undoing = []
         openBoardID = nil
@@ -493,7 +499,7 @@ final class AppStore {
     /// On the spread the right page holds one thing at a time, so the newest pick wins: call this before setting a route.
     private func clearDetailRoutes() {
         guard isWide else { return }
-        proposalRoute = nil; draftRoute = nil; moneyRoute = false; browserRoute = false; wikiRoute = nil; deskTaskID = nil
+        proposalRoute = nil; draftRoute = nil; moneyRoute = false; browserRoute = false; remindersRoute = false; wikiRoute = nil; deskTaskID = nil
     }
 
     /// Shows June's browser: a sheet on the phone, the right page on the spread. Settings closes first.
@@ -502,6 +508,14 @@ final class AppStore {
         clearDetailRoutes()
         showSettings = false
         browserRoute = true
+    }
+
+    /// Shows the Reminders screen: a sheet on the phone, the right page on the spread. Settings closes first.
+    func openReminders() {
+        if showSettings { applyServerAddress() }
+        clearDetailRoutes()
+        showSettings = false
+        remindersRoute = true
     }
 
     func openPage(_ id: String) {
@@ -515,6 +529,7 @@ final class AppStore {
         case "june":
             guard let screen = url.host()?.lowercased() else { return }
             if screen == "browser" { openBrowser(); return }
+            if screen == "reminders" { openReminders(); return }
             let rest = url.pathComponents.filter { $0 != "/" }.first
             if screen == "meetings" {
                 if let rest { meetingRoute = rest }

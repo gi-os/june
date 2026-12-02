@@ -1,7 +1,8 @@
 import Foundation
 
-/// One async method per endpoint in docs/api.md.
-protocol JuneAPI: Sendable {
+/// One async method per endpoint in docs/api.md. The phone-task routes (`GET /phone/tasks` and
+/// `POST /phone/tasks/{id}`) are declared by `PhoneTaskServer`, which this protocol includes.
+protocol JuneAPI: PhoneTaskServer {
     // Pairing and status
     func pair(code: String, deviceName: String) async throws -> String
     func status() async throws -> ServerStatus

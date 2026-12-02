@@ -14,7 +14,7 @@ struct RootView: View {
     /// Other details are sheets on the phone and show on the spread in the same order as `AppStore.detail`.
     private enum RootSheet: Identifiable, Equatable {
         case welcome, setup, settings
-        case proposal(String), draft(DraftRoute), money, browser, wiki(WikiRoute), meeting(String)
+        case proposal(String), draft(DraftRoute), money, browser, reminders, wiki(WikiRoute), meeting(String)
 
         var id: String {
             switch self {
@@ -25,6 +25,7 @@ struct RootView: View {
             case .draft(let route): "draft:\(route.id)"
             case .money: "money"
             case .browser: "browser"
+            case .reminders: "reminders"
             case .wiki(let route): "wiki:\(route.id)"
             case .meeting(let id): "meeting:\(id)"
             }
@@ -41,6 +42,7 @@ struct RootView: View {
         if let draft = store.draftRoute { return .draft(draft) }
         if store.moneyRoute { return .money }
         if store.browserRoute { return .browser }
+        if store.remindersRoute { return .reminders }
         if let page = store.wikiRoute { return .wiki(page) }
         return nil
     }
@@ -55,6 +57,7 @@ struct RootView: View {
         case .draft: store.draftRoute = nil
         case .money: store.moneyRoute = false
         case .browser: store.browserRoute = false
+        case .reminders: store.remindersRoute = false
         case .wiki: store.wikiRoute = nil
         case .meeting: store.meetingRoute = nil
         }
@@ -70,6 +73,7 @@ struct RootView: View {
         case .draft(let route): DraftSheet(draftID: route.id, fallbackText: route.text)
         case .money: MoneyView()
         case .browser: BrowserView()
+        case .reminders: RemindersView()
         case .wiki(let route): WikiPageView(pageID: route.id)
         case .meeting(let id): MeetingView(id: id)
         }
