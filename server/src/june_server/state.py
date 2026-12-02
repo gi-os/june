@@ -1472,7 +1472,10 @@ class State:
         if name == "browser_read":
             return await page(f"read {domain_of(backend.url) or 'the page'}")
         if name == "browser_scroll":
-            await backend.scroll(0, -700 if args.get("direction") == "up" else 700)
+            try:
+                await self.gate.do(decision, hands.scroll(backend, -700 if args.get("direction") == "up" else 700), target=backend.url)
+            except Refused as stop:
+                return self._not_done(str(stop))
             return await page(f"scrolled {domain_of(backend.url) or 'the page'}")
         if name == "browser_back":
             if why_not := await now("browser.navigate", backend.url, hands.back(backend)):
