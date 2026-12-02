@@ -754,7 +754,8 @@ class State:
         # something, whatever the page calls it, so it waits for their OK.
         href = web_address(info.get("href") or "") if info.get("link") else None
         # Anything that looks like paying, link or button, or that June gave a cost for, is a purchase.
-        spends = PURCHASE.search(words_of(label)) or PURCHASE.search(words_of(href or "")) or args.get("amount") or args.get("currency")
+        # Only the address's path: a host like pay.example or a ?q=buy says nothing about this link.
+        spends = PURCHASE.search(words_of(label)) or PURCHASE.search(words_of(urlsplit(href or "").path)) or args.get("amount") or args.get("currency")
         if href and not spends and not risky(label) and not risky(href):
             # A plain link: go to its address, so no click script on the page runs.
             return await go(href)
@@ -860,9 +861,8 @@ class State:
             self._june_says(f"A Desk task needs your OK to spend {cost.amount} {cost.currency}.", proposals=[proposal])
             async with hold() if hold else contextlib.nullcontext():
                 outcome = await self._wait_for_proposal(proposal.id, BROWSER_HELP_WAIT)
-            if outcome == "waiting":
-                self.proposals.expire(proposal.id)  # never runs after the task stopped waiting
-                outcome = "expired"
+            if outcome == "unknown":
+                return "They approved it, but it hasn't finished. Stop, and say in your summary to check the browser.", None, None, None
             if outcome != "done":
                 return f"It didn't happen ({outcome}). Stop, and say so in your summary.", ToolLine(summary=f"skipped {label[:50]}"), None, None
             return describe_page(await backend.read()), ToolLine(summary=what), None, None
@@ -1009,14 +1009,21 @@ class State:
         return proposal
 
     async def _wait_for_proposal(self, proposal_id: str, most: float) -> str:
-        """How a proposal came out: done, failed, denied or expired (or waiting, if ``most`` seconds pass)."""
-        deadline = asyncio.get_running_loop().time() + most
-        while asyncio.get_running_loop().time() < deadline:
+        """How a proposal came out: done, failed, denied or expired. Nobody answering within ``most``
+        seconds withdraws it; one approved in time is waited for until it has run, or "unknown"."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + most
+        while True:
             status = self.proposals.get(proposal_id).status
             if status in ("done", "failed", "denied", "expired"):
                 return status
+            now = loop.time()
+            if now >= deadline and status == "waiting":
+                self.proposals.expire(proposal_id)  # never runs after the task stopped waiting
+                continue
+            if now >= deadline + 3 * BROWSER_STEP_TIMEOUT:
+                return "unknown"  # approved in time, but it never said how it went
             await asyncio.sleep(BROWSER_WAIT_STEP)
-        return "waiting"
 
     def _carry_on(self, asked: str = "") -> None:
         """After an OK in chat, June goes on with what you asked from where it stopped, as a new message.
