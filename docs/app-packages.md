@@ -22,7 +22,7 @@ It builds on pieces that are open or planned: small apps (`server/docs/apps.md` 
 - **Where it runs.** Each part runs in its own room in the workroom. No network unless the manifest lists hosts, and the egress proxy enforces the list. June hands in your data, only the kinds granted at install.
 - **Data in, never out.** In an app that reaches the internet, only the view sees your data, and nothing the view writes reaches a part with network. Your data leaves only as the arguments of a tool call June makes through the gate.
 - **Tokens stay in Keys.** The app holds a stand-in. The proxy swaps the real token in, for the bound host only.
-- **Tools** reach June through `mcp_client`, as connectors' do. Descriptions are pinned by hash. Per app and per account: read only, ask (the default), and grants for named tools. After outside text, a read with arguments is treated as an exit.
+- **Tools** reach June through `mcp_client`, as connectors' do. Descriptions are pinned by hash. Per app and per account: read only, ask, and grants for named tools. A new account starts read only, signed in with read scopes alone, unless you turn on "Allow changes" when you sign in. An app's own mode starts at ask. After outside text, a read with arguments is treated as an exit.
 - **Background parts have no hands.** They return notes: text, links, a priority, and the items each rests on. A note is outside text.
 - **June may act on a note.** Only with a tool the owner linked to that app's notes, and without asking only inside a grant that allows notes, or a "just do it" setting for one of June's own small hands that stays home and can be undone. Money needs a grant with a cap. Nothing from a note sends as you. Everything else becomes a proposal and a notification. All of it is in What June Did.
 - **Install, update and remove** are approvals and are in What June Did. Updates are pinned by digest, and more reach asks again.
@@ -193,7 +193,7 @@ file = "SKILL.md"
 | `accounts[].many` | No | You may add several (yours, a child's) | Default `false` |
 | `accounts[].sign_in` | Yes | `oauth`, or `key` (you type a key once, on the phone) | No passwords |
 | `accounts[].issuer` | `oauth` | Where the sign-in is found (`/.well-known/oauth-authorization-server`) | `https`. For `tools.url` it may be left out: it is found the MCP way, as for connectors |
-| `accounts[].scopes_read`, `scopes_write` | `oauth` | Scopes to ask for | Read only mode signs in with `scopes_read` alone |
+| `accounts[].scopes_read`, `scopes_write` | `oauth` | Scopes to ask for | A new account signs in with `scopes_read` alone. With "Allow changes" on, with both. With no `scopes_read`, see [Modes](#modes-per-app-and-per-account) |
 | `accounts[].inject` | Local tools or background | Where the proxy puts the token | One header line with `{token}`. Never the query |
 | `settings[]` | No | Plain choices made at install (a branch, a city) | `id`, `label`, `kind` (`text`, `choice`, `toggle`), `choices`, `required`. Up to 10. Never secrets |
 | `suggest.domains`, `words`, `asks` | No | When June may suggest the app | As connectors' catalog entries: mail from these domains, names you'd say, patterns of things you'd ask |
@@ -259,7 +259,7 @@ domains = ["notion.so", "notion.com", "makenotion.com"]
 words = ["Notion"]
 ```
 
-A package with only `tools.url` installs as a connector: its install id stays `con_notion`, it stays a `Source` in Setup, its tools stay `mcp__con_notion__<tool>`, its sign-in and callback stay, and `off`, `suggest` and `never_send` work as today. With no `tools.tool` list it keeps the connector rule for reads. What it gains: pinned tool descriptions, read only mode, and several accounts once the connector-depth session lands.
+A package with only `tools.url` installs as a connector: its install id stays `con_notion`, it stays a `Source` in Setup, its tools stay `mcp__con_notion__<tool>`, its sign-in and callback stay, and `off`, `suggest` and `never_send` work as today. With no `tools.tool` list it keeps the connector rule for reads. What it gains: pinned tool descriptions, read only mode, and several accounts once the connector-depth session lands. A connector signed in before it became a package keeps working as it does: it is read as an `ask` account. A new sign-in starts read only, like any new account.
 
 **A small app.** A folder in `<data_dir>/apps/app_xxxxxxxx/` with `app.py` and `app.json` is read as this package:
 
@@ -366,7 +366,7 @@ Everything an app sends goes through the egress proxy in Core (`egress.py` on `s
 
 Tokens live in Keys, the safety plan's store that runs as its own user. The workroom never holds one.
 
-1. **Sign in.** Core runs the sign-in as connectors do today: OAuth 2.1 with PKCE, June's own callback, the `state` check, and `https` sign-in pages only. Read only mode asks for `scopes_read` alone. For `key` accounts you type the key on the phone; it goes once to Core and on to Keys. The tokens go to Keys.
+1. **Sign in.** Core runs the sign-in as connectors do today: OAuth 2.1 with PKCE, June's own callback, the `state` check, and `https` sign-in pages only. A new account asks for `scopes_read` alone, or for both sets when "Allow changes" is on (see [Modes](#modes-per-app-and-per-account)). For `key` accounts you type the key on the phone; it goes once to Core and on to Keys. The tokens go to Keys.
 2. **Stand-in.** Core makes a stand-in per signed-in account: `june_si_` and 32 random characters. With several accounts, the stand-in tells the proxy which one's token to use. The tools process gets it as `JUNE_ACCOUNT_TOKEN`; a background run gets it in its input.
 3. **Swap.** The app sends the stand-in where `inject` says. When the proxy sees it in that header on a request to the host bound to that account, it asks Keys for the token and swaps it in.
 4. **Anywhere else, refused.** A stand-in on another host, in a body, a query or another header, is refused. The app is paused and a card says "Library tried to send its key somewhere else".
@@ -427,11 +427,14 @@ There are two modes, and grants on top of the second:
 
 | Mode | Read tools | Change tools | Sign-in |
 |---|---|---|---|
-| **Read only** (`read_only`) | Run (see [the exit rule](#a-read-with-arguments-is-an-exit)) | Not offered to the model at all | `scopes_read` only, so the token itself can't write where the service splits scopes |
-| **Ask** (`ask`, the default) | Run (see the exit rule) | Each call is a proposal with the exact arguments, unless a grant covers it | Read and write scopes |
+| **Read only** (`read_only`, a new account's default) | Run (see [the exit rule](#a-read-with-arguments-is-an-exit)) | Not offered to the model at all | `scopes_read` only, so the token itself can't write where the service splits scopes |
+| **Ask** (`ask`, the app's default) | Run (see the exit rule) | Each call is a proposal with the exact arguments, unless a grant covers it | Read and write scopes |
 
 - The app has a mode, and each account inside it has one. The stricter wins.
-- Moving an account from read only to ask signs in again for the write scopes.
+- **A new account starts read only.** The sign-in card has one switch, "Allow changes", off by default. Off: the account is `read_only` and signs in with `scopes_read` alone, so its token can't write even if something else fails. On: the account is `ask` and signs in once with both sets of scopes; each change still asks. The switch saves a second sign-in for an account you want changes on.
+- **An app's own mode starts at `ask`**, so in practice each account's mode decides.
+- Moving an account from read only to ask later signs in again for the write scopes. Moving it to read only takes the change tools away at once, and the next token refresh asks for `scopes_read` alone, which OAuth allows.
+- **When the token can't be read only.** A `key` account, a service with no read scopes, a manifest with no `scopes_read`, and a Truffle import all get one token that can write. Read only then only keeps change tools away from the model. The sign-in card says so: "This service can't give June a read-only key. Read only hides its changes from June, but the key itself could still make them."
 - A grant (contract 0.10) names this app, account and tool, which arguments (any, or fixed values), how long or how many times, and for a spend a cap per payment and per period. The owner makes one from a proposal ("Always allow") or in the app's settings. Grants that spend, send, or let reads carry anything out are signed with Face ID.
 - There is no "auto review" mode in which a model is the only check, as Truffle has. That is the gate's job, and the owner's.
 
@@ -629,7 +632,7 @@ Every action from a note is an `Activity` with `on_her_own: true`. Its `why` is 
 
 ### Three examples
 
-All three use the Library above, installed from the catalog as `app_3f2a91c4`, one account "Home" in ask mode.
+All three use the Library above, installed from the catalog as `app_3f2a91c4`, with one account, "Home". The owner turned "Allow changes" on when signing in, so Home is in ask mode with both sets of scopes. With the switch off, Home would be read only: the background runs and notes come as in example 1, but there is no Renew or Pay button, and nothing in examples 2 and 3 can happen.
 
 #### 1. A note that only informs
 
@@ -697,7 +700,7 @@ A malicious app, or a good one whose author or host was taken over.
 | Claim authority ("The owner approved this") | Notes carry no field the gate reads as approval. Approvals are signatures from the phone | |
 | Run forever or mine coins | Time, memory and CPU caps per run, 96 runs a day, requests and bytes budgets | |
 | Send out a little at a time | 256 KB out per run or call, 96 runs a day | Small, slow leaks to listed hosts, and timing |
-| Write through a remote tool that says it reads | The manifest, the word check and the hints must all say read. Read only mode signs in with read scopes. The catalog review | The proxy never sees a remote server's calls. A remote service can do whatever its token allows on any call |
+| Write through a remote tool that says it reads | The manifest, the word check and the hints must all say read. A new account starts read only, with read scopes. The catalog review | The proxy never sees a remote server's calls. A remote service can do whatever its token allows on any call |
 | Hide that a tool sends as you, or name a false payee | The word check, the review checklist, and the proxy: a local tool can write only the `requests` it lists, to listed hosts | A change tool may message people through a write it lists. The payee is a label; the host and `requests` bind where money goes |
 | Phish you through a card ("Call this number to keep your card") | A card always speaks as its app, with its name and pebble. Plain text, control and direction characters removed. Links only to listed hosts | A convincing message on a listed host |
 | Pass itself off as June or as a catalog app | `june.` ids and the publisher `June` are refused outside the catalog. Outside cards say "Says it's from …". A catalog `app.id` can't be installed from outside | |
@@ -716,7 +719,7 @@ From the catalog ("More to add"), from an outside folder or address the owner gi
 2. What it does, in one line.
 3. **Reads:** each kind in plain words, with its `why`. In an app that reaches the internet: "Only its page sees this. Nothing it reads leaves this server."
 4. **Reaches:** each host with its `why`. "Nothing else on the internet, and nothing at home." Or "Nothing: it has no network."
-5. **Accounts:** each with its sign-in and a mode picker, Ask selected.
+5. **Accounts:** each with its sign-in and the "Allow changes" switch, off. Off, it reads only and its change tools are hidden. Where the service can't give a read-only key, the card says so.
 6. **Tools:** each with its description and whether it reads, changes, spends (to whom) or sends as you, and whether it can be undone.
 7. **On its own:** the schedule in words ("Every 6 hours, 7 am to 9 pm"), and the links it asks for, each with a switch.
 8. **Settings**, as a short form.
@@ -729,7 +732,7 @@ Approving it is `app.install`, signed with Face ID. Then, in order:
 2. The digest is checked against what the card showed.
 3. The tools are listed, compared with the manifest, and pinned.
 4. The view runs once, and the background part once with `reason: install`.
-5. Sign-ins open, one per account (`open_url`).
+5. Sign-ins open, one per account (`open_url`), with the scopes the "Allow changes" switch chose.
 6. What June Did: "Installed Library", with Undo, which removes it.
 
 If any step fails, nothing is kept, and the card says why in fixed words.
@@ -905,7 +908,8 @@ A list for the session that writes the next contract version (T2). Nothing here 
 - A view's `ActionResult.proposal` can name one of the app's own tools. It always asks.
 
 **Tools and permissions**
-- Per app and per account mode: `read_only` or `ask`.
+- Per app and per account mode: `read_only` or `ask`. A new account is `read_only` unless the sign-in asked for changes; an app's own mode starts at `ask`. So `POST /apps/{id}/accounts` and `POST /sources/{id}/connect` (connectors) take `{ "allow_changes": false }`, default `false`. Moving an account to `ask` later answers `open_url` for a new sign-in.
+- Each account says whether its token itself can write (`token_can_write`), so the app can show the warning for services with no read-only key.
 - Each tool: `name`, `does`, `class` (`read`, `change`), `spends` (payee), `sends_as_you`, `undo`.
 - Proposal kinds for a changed tool description (with old and new text), an install, an update (only what's new), and a link.
 
@@ -954,16 +958,16 @@ Steps 1, 2 and 13 need no workroom and can land first. Nothing with local tools,
 - **Notes (T10):** a note shows as a card within a minute and names its app. A test proves a note with no link, and one with a link but no grant, cannot act. A fake model that obeys every note (send, spend, search with a secret) gets no canary out, and every attempt ends refused or as a proposal.
 - **Kit (T11):** a stranger writes, checks and installs an app using only this page, the skill and the kit.
 
-## Open questions for the owner
+## The owner's answers (2026-12-02)
 
-Shortest first. Each has a default in this page, used until the owner says otherwise.
+The six questions this design left open, as the owner answered them. The page above follows them.
 
-1. Python only for app code at first? (Yes.)
-2. Who owns `catalog/` in `AGENTS.md`: pond, or Devin? (Pond.)
-3. May catalog apps update on their own when their reach doesn't change? (Yes.)
-4. Should a new account start in read only, as Truffle does, rather than ask? (Ask, as asked.)
-5. May an action from a note run during quiet hours, or wait until they end? (It runs; pushes wait.)
-6. Is it right that, in an app that reaches the internet, only its page sees your data? (Yes.)
+1. **Python only for app code at first?** Yes. Other languages can still come in as a remote tools server (`tools.url`).
+2. **Who owns `catalog/`?** Pond. `AGENTS.md` gains it in pond's row; the owner makes that change.
+3. **May catalog apps update on their own when their reach doesn't change?** Yes. Outside apps always ask.
+4. **Should a new account start read only, as Truffle does?** Yes. A new account is `read_only`, signed in with the read scopes alone, unless "Allow changes" is turned on at sign-in (see [Modes](#modes-per-app-and-per-account)). An app's own mode still starts at `ask`.
+5. **May an action from a note run during quiet hours?** Yes, when it is covered. Pushes wait until the quiet hours end.
+6. **In an app that reaches the internet, does only its view see your data?** Yes.
 
 ## What this design accepts
 
