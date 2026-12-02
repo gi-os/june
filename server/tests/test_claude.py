@@ -936,6 +936,7 @@ def test_a_desk_task_waiting_for_an_ok_stops_when_the_cloud_is_turned_off(both, 
     assert len(fake_claude.calls) == 1  # nothing more went to Claude
     message = next(data for name, data in task_events(both, task["id"]) if name == "message")
     assert message["text"] == "your privacy settings changed, so this stopped"
+    assert not (june(both).commands.workspace / "made.txt").exists()  # and the command they approved too late never ran
 
 
 def test_a_desk_task_waiting_for_an_ok_stops_when_more_is_kept_home_but_not_when_less_is(on_claude, fake_claude):
@@ -944,6 +945,7 @@ def test_a_desk_task_waiting_for_an_ok_stops_when_more_is_kept_home_but_not_when
     approve()
     until(lambda: task_status(on_claude, task["id"]) == "failed")
     assert len(fake_claude.calls) == 1
+    assert not (june(on_claude).commands.workspace / "made.txt").exists()
     # Less kept home is no reason to stop: it goes on as it was.
     on_claude.patch("/v1/settings/privacy", json={"never_send": ["messages"]})
     again, approve_again = waiting_task(on_claude, fake_claude)
@@ -1050,3 +1052,51 @@ def test_a_space_stays_home_from_the_claude_agent_beside_a_model_at_home_too(bot
     fake_claude.replies.append("NOTHING")
     asked = state.checkins._context(clock.now(), [], state.withheld_for(state.cloud_brain()))
     assert "Kept at home, so you can't see it:" in asked and "work" in asked.split("Kept at home")[1]
+
+
+# --- found in the third review ---------------------------------------------------------------------------
+
+
+def test_the_marks_for_facts_claude_noted_survive_a_save_that_fails(on_claude, monkeypatch):
+    state = june(on_claude)
+    state._note_cloud_source("src_first")
+    path = state.settings.server.data_dir / "cloud_chat_sources.json"
+    before = path.read_text()
+
+    def broken(*_):
+        raise OSError("disk full")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("june_server.state.os.replace", broken)
+        state._note_cloud_source("src_second")  # the replacement fails halfway through
+    assert path.read_text() == before  # the file is whole, with the old marks
+    assert [f.name for f in path.parent.iterdir() if f.name.startswith("tmp")] == []  # and no scratch file is left
+    state._cloud_sources = None  # as after a restart
+    assert state.cloud_chat_sources() == {"src_first"}
+    state._note_cloud_source("src_second")  # a failed save isn't remembered as done: the next one tries again
+    state._cloud_sources = None
+    assert state.cloud_chat_sources() == {"src_first", "src_second"}
+
+
+def test_the_same_words_noted_at_home_and_with_claude_are_two_sources(on_claude):
+    state = june(on_claude)
+    state.remember("Maya", "person", "is moving to Lisbon", "tell me what you know")  # at home
+    state.remember("Dan", "person", "is moving to Lisbon", "tell me what you know", cloud=True)  # the same words, with Claude
+    sources = {page.title: page.facts[0].source.id for page in state.mine.store.pages()}
+    assert sources["Maya"] != sources["Dan"] and sources["Dan"] in state.cloud_chat_sources() and sources["Maya"] not in state.cloud_chat_sources()
+    assert [page.title for page in state.shield(state.mine.store.pages(), {"messages"})] == ["Dan"]  # Maya's page stays home
+
+
+def test_a_chat_turn_stops_when_the_cloud_is_turned_off_in_the_middle(both, fake_claude, monkeypatch):
+    state = june(both)
+    original = state._use_tool
+
+    async def tighten(*args, **kwargs):
+        state.privacy.settings.cloud = "never"  # the owner turns the cloud off while the tool runs
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(state, "_use_tool", tighten)
+    fake_claude.replies += [tool_call("search_memory", query="mac mini"), "this must never be asked for"]
+    events = send(both, text="what's up with the mac mini", agent="claude")
+    assert events[-1] == ("error", {"code": "unavailable", "message": "Your privacy settings changed, so this stopped."})
+    assert len(fake_claude.calls) == 1  # no second request went to Claude
