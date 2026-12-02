@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ChatView: View {
     @Environment(AppStore.self) private var store
+    @Environment(\.scenePhase) private var scenePhase
     @State private var draft = ""
     /// `-JuneCall YES` as a launch argument opens the call screen (for screenshots and UI tests).
     @State private var showCall = UserDefaults.standard.bool(forKey: "JuneCall")
@@ -68,6 +69,10 @@ struct ChatView: View {
         }
         .imageViewer($viewing)
         .task { await store.refreshChatCheckIns() }
+        .onChange(of: scenePhase) { _, phase in
+            // Back in the app: June may have checked in meanwhile.
+            if phase == .active { Task { await store.refreshChatCheckIns() } }
+        }
         .task {
             // Launch argument for screenshots: `-JuneConsent YES` asks something that needs the web.
             if UserDefaults.standard.bool(forKey: "JuneConsent"), store.useSampleData, !sentConsentDemo {

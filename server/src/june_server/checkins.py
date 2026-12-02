@@ -420,6 +420,8 @@ class Checkins:
             [f"{p.title}: {p.summary}"[:160] for p in state.proposals.all("waiting")][:5],
         )
         section("Desk tasks done since you last looked:", desk_lines)
+        if notes := state.worker.ahead_notes(now):
+            section("Things you worked out ahead of time, in the background:", notes)
         browser = state.browser.status()
         said = {"idle": "not in use", "working": "June is using it", "needs_you": "June needs them in it", "yours": "they have it"}
         parts.append(f"Your browser on the home server: {said.get(browser['state'], browser['state'])}.")

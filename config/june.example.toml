@@ -80,3 +80,11 @@ end = "22:00"
 most_per_day = 4
 most_looks_per_day = 48    # model looks per day, even if nothing is posted
 min_gap_minutes = 120      # at least this long between two check-ins
+
+[worker]
+# June keeps working in the background while nobody is using her model: tidying memory,
+# getting ready for the day, looking ahead. Chat, calls and Desk tasks always go first.
+# It only costs electricity on the GPU box, and backs off if the box slows down or stops answering.
+enabled = true
+quiet_hours = ""           # no background work between these times, like "23:00-07:00"; empty means none
+cloud_daily_tokens = 20000 # on a Claude brain, the most background work may use in a day
