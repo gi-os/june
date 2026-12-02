@@ -55,7 +55,11 @@ struct WritingStyleView: View {
         .foregroundStyle(Color.ink)
         .background(Color.paper.ignoresSafeArea())
         .navigationBarTitleDisplayMode(.inline)
-        .task { await load() }
+        .task(id: store.apiVersion) {
+            async let refreshed: Void = store.refreshNights()
+            await load()
+            await refreshed
+        }
         .alert("Fix writing style", isPresented: Binding(get: { editing != nil }, set: { if !$0 { editing = nil } }),
                presenting: editing) { item in
             TextField("Replacement", text: $replacement)

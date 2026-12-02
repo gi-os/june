@@ -7,6 +7,21 @@ struct WritingStyleTests {
         try JuneCoding.makeDecoder().decode(type, from: Data(json.utf8))
     }
 
+    @MainActor @Test func refreshingNightsReplacesMissingAndStaleDraftScores() async throws {
+        let suite = "WritingStyleTests"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(true, forKey: "useSampleData")
+        let app = AppStore(defaults: defaults)
+
+        await app.refreshNights()
+        let index = try #require(app.nights.lastIndex(where: { $0.draftEditScore != nil }))
+        app.nights[index].draftEditScore = DraftEditScore(percent: 81, drafts: 1)
+
+        await app.refreshNights()
+        #expect(app.nights.last(where: { $0.draftEditScore != nil })?.draftEditScore == DraftEditScore(percent: 12, drafts: 3))
+    }
+
     @Test func decodesOptionalNightScoreAndDraftNote() throws {
         let night = try decode(Night.self, """
         {"date":"2026-11-29","pebble":"clay","note":"Learned","changes":[],"draft_edit_score":{"percent":0,"drafts":1}}

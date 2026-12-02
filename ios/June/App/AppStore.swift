@@ -371,7 +371,8 @@ final class AppStore {
         setup = loadedSetup
         do { let v = try await api.chatMessages(before: nil, limit: 50); guard current() else { return }; messages = v } catch { if current() { fail(error) } }
         do { let v = try await api.map().boards; guard current() else { return }; boards = v } catch { if current() { fail(error) } }
-        do { let v = try await api.nights(limit: 7); guard current() else { return }; nights = v } catch { if current() { fail(error) } }
+        await refreshNights()
+        guard current() else { return }
         do { let v = try await api.agents(); guard current() else { return }; agents = v } catch { if current() { fail(error) } }
         guard current() else { return }
         await loadDay(todayKey)
@@ -380,6 +381,18 @@ final class AppStore {
     private func fail(_ error: Error) {
         if error.isCancellation { return }
         errorMessage = error.userMessage
+    }
+
+    func refreshNights() async {
+        guard !Task.isCancelled, let api else { return }
+        let version = apiVersion
+        do {
+            let value = try await api.nights(limit: 7)
+            guard !Task.isCancelled, version == apiVersion else { return }
+            nights = value
+        } catch {
+            if !Task.isCancelled, version == apiVersion { fail(error) }
+        }
     }
 
     var todayKey: String { today?.date ?? MockJuneAPI.todayKey }
