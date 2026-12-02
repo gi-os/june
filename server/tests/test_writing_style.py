@@ -13,6 +13,7 @@ from conftest import PAIR_CODE
 from helpers import until
 from june_server import clock
 from june_server.app import create_app
+from june_server.config import BrainSettings, GpuSettings
 from june_server.models import Draft, Message, Privacy
 from june_server.proposals import Drafts
 from june_server.style import CHECK, GPUStyleModel, Writing, WritingStyle, edit_fraction
@@ -89,9 +90,21 @@ def test_style_export_connection_retries_and_accepts_a_readable_export(settings,
     monkeypatch.setattr(os, "fchmod", not_owner)
     assert client.post(path, json={}).json() == {"next": "done"}
     assert style.count("mail") == 1
+    sources = client.get("/v1/setup").json()["sources"]
+    assert next(source for source in sources if source["id"] == "mail")["status"] == "on"
     assert WritingStyle(settings.server.data_dir).enabled("mail")
     style.read_exports()
     assert style.count("mail") == 1
+
+
+def test_claude_brain_is_never_used_to_learn_writing(settings, tmp_path, monkeypatch):
+    settings = replace(settings, source=tmp_path / "june.local.toml", brain=BrainSettings(provider="claude"),
+                       gpu=GpuSettings(base_url="http://localhost"))
+    cloud = object()
+    monkeypatch.setattr("june_server.state.State.claude_brain", lambda *args, **kwargs: cloud)
+    state = paired(settings).app.state.june
+    assert state.brain is cloud
+    assert state.style_model is None
 
 
 class StubLocalModel:
