@@ -218,3 +218,28 @@ def test_changed_notes_reach_today(june, monkeypatch):
     monkeypatch.setattr(Service, "read_one", edited)
     june.post("/v1/sources/svc_notes/connect", json={})
     assert not [c for c in june.get("/v1/today").json()["cards"] if "quote" in c["title"]]
+
+
+def test_one_meeting_failing_does_not_stop_the_rest(june, monkeypatch):
+    from june_server.notes_service import Service
+
+    reading, listing = Service.read_one, Service.read_list
+
+    async def broken(self, ext_id):
+        if ext_id == "m-101":
+            raise RuntimeError("the service is having a bad day")
+        return await reading(self, ext_id)
+
+    async def renamed(self, start, end):
+        meetings = await listing(self, start, end)
+        for meeting in meetings:
+            if meeting.ext_id == "m-102":
+                meeting.title = "Launch check-in (moved)"
+        return meetings
+
+    monkeypatch.setattr(Service, "read_one", broken)
+    monkeypatch.setattr(Service, "read_list", renamed)
+    june.post("/v1/sources/svc_notes/connect", json={})
+    soon = dt.datetime.now().astimezone() + dt.timedelta(hours=1)
+    assert service_meeting(june, "Launch check-in (moved)", (soon.date() - dt.date.today()).days)
+    assert [c for c in june.get("/v1/today").json()["cards"] if "quote" in c["title"]]  # what June had before

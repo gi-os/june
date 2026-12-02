@@ -93,6 +93,15 @@ def _time(value) -> dt.datetime | None:
     return moment if moment.tzinfo else moment.astimezone()
 
 
+def _write_private(path: Path, text: str) -> None:
+    """Write a file only the server's user can read, all at once."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    partial = path.with_suffix(".partial")
+    partial.write_text(text)
+    partial.chmod(0o600)
+    os.replace(partial, path)
+
+
 def _date(value) -> dt.date | None:
     if not isinstance(value, str):
         return None
@@ -197,10 +206,7 @@ class TokenFile:
             return {}
 
     def _write(self, key: str, value: dict) -> None:
-        data = self._read() | {key: value}
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(json.dumps(data))
-        self.path.chmod(0o600)
+        _write_private(self.path, json.dumps(self._read() | {key: value}))
 
     async def get_tokens(self) -> OAuthToken | None:
         raw = self._read().get("tokens")
@@ -401,6 +407,14 @@ class MeetingServices:
     def finish_sign_in(self, code: str, state: str | None) -> bool:
         return any(s.finish_sign_in(code, state) for s in self.services.values())
 
+    async def _notes_of(self, service: Service, meeting: Found, known: Found | None) -> Found:
+        """The meeting with its notes; what June had before if the service can't say now."""
+        try:
+            return await service.read_one(meeting.ext_id) or meeting
+        except Exception:  # noqa: BLE001 - one meeting must not stop the rest
+            log.warning("couldn't read a meeting's notes from %s", service.settings.name, exc_info=True)
+            return known or meeting
+
     def _forget_index(self, source_id: str) -> None:
         self._index = {june_id: where for june_id, where in self._index.items() if where[0] != source_id}
 
@@ -443,7 +457,7 @@ class MeetingServices:
                     # Past meetings' notes feed prep and what you owe. Recent ones are read
                     # every time (notes still change); older ones once.
                     settled = known and known.has_notes and known.starts_at < now - dt.timedelta(days=OWED_DAYS)
-                    meeting = known if settled else await service.read_one(meeting.ext_id) or meeting
+                    meeting = known if settled else await self._notes_of(service, meeting, known)
                 fresh[meeting.ext_id] = meeting
             # A meeting gone from the service is gone here too.
             service.found = fresh
@@ -487,9 +501,7 @@ class MeetingServices:
                     "title": meeting.title, "at": meeting.starts_at.isoformat(), "url": meeting.url,
                     "owed": [{"text": i.text, "due": i.due.isoformat() if i.due else None, "to": i.to} for i in owed],
                 }
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(kept))
-        path.chmod(0o600)
+        _write_private(path, json.dumps(kept))
 
     def owed(self, meeting: Found) -> list[Owed]:
         return [Owed(text=i.text, due=i.due, to=i.to) for i in meeting.items or [] if self._mine(i)]
