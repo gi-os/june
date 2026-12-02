@@ -149,6 +149,7 @@ final class AppStore {
     private(set) var api: (any JuneAPI)?
     /// Bumps whenever `api` is rebuilt, so the area stores know to forget what they hold.
     private(set) var apiVersion = 0
+    private let sampleAPI: MockJuneAPI
     private let defaults = UserDefaults.standard
     private enum Keys {
         static let sample = "useSampleData"
@@ -160,7 +161,8 @@ final class AppStore {
         }
     }
 
-    init() {
+    init(sampleAPI: MockJuneAPI = MockJuneAPI()) {
+        self.sampleAPI = sampleAPI
         let d = UserDefaults.standard
         useSampleData = d.object(forKey: Keys.sample) as? Bool ?? true
         serverURL = d.string(forKey: Keys.server) ?? ""
@@ -203,7 +205,7 @@ final class AppStore {
         imageCache.removeAllObjects()
         appliedToken = useSampleData ? nil : currentToken
         if useSampleData {
-            api = MockJuneAPI()
+            api = sampleAPI
         } else {
             let address = serverURL, token = appliedToken
             api = try? HTTPJuneAPI(serverAddress: address, token: token) { [weak self] in
@@ -425,7 +427,7 @@ final class AppStore {
             openLink(action.target)
             let checkInReplyPrefix = "act_checkin_reply_"
             if action.target == "june://chat", action.id.hasPrefix(checkInReplyPrefix) {
-                loadCheckIn(String(action.id.dropFirst(checkInReplyPrefix.count)))
+                loadCheckIn(String(action.id.dropFirst(checkInReplyPrefix.count)), cardDate: card?.createdAt)
             }
         case .draft:
             // The sheet loads the draft from the server (target is the draft id); the card's body is the fallback.
@@ -535,24 +537,35 @@ final class AppStore {
 
     private var checkInLoadTask: Task<Void, Never>?
 
-    private func chatHistory(from api: any JuneAPI) async throws -> [Message] {
-        try await api.chatMessages(before: nil, limit: 50)
+    private func chatHistory(from api: any JuneAPI, before: String? = nil) async throws -> [Message] {
+        try await api.chatMessages(before: before, limit: 50)
     }
 
-    private func loadCheckIn(_ id: String) {
+    private func loadCheckIn(_ id: String, cardDate: Date?) {
         checkInLoadTask?.cancel()
         guard let api else { return }
         let version = apiVersion
         checkInLoadTask = Task {
             await loadTask?.value
             func current() -> Bool { !Task.isCancelled && version == apiVersion }
-            guard current(), !messages.contains(where: { $0.id == id }) else { return }
+            guard current() else { return }
+            // The card is stamped when the check-in starts, in the server's day.
+            let earliest = cardDate ?? DayKey.calendar.startOfDay(for: DayKey.date(todayKey) ?? .now)
+            var before: String?
+            var seenCursors: Set<String> = []
             do {
-                let history = try await chatHistory(from: api)
-                guard current(), !messages.contains(where: { $0.id == id }),
-                      let checkIn = history.first(where: { $0.id == id && $0.role == .june }) else { return }
-                let index = messages.firstIndex { $0.createdAt > checkIn.createdAt } ?? messages.endIndex
-                messages.insert(checkIn, at: index)
+                while !messages.contains(where: { $0.id == id }) {
+                    let history = try await chatHistory(from: api, before: before)
+                    guard current(), !messages.contains(where: { $0.id == id }) else { return }
+                    if let checkIn = history.first(where: { $0.id == id && $0.role == .june }) {
+                        let index = messages.firstIndex { $0.createdAt > checkIn.createdAt } ?? messages.endIndex
+                        messages.insert(checkIn, at: index)
+                        return
+                    }
+                    guard let oldest = history.first, oldest.createdAt >= earliest,
+                          seenCursors.insert(oldest.id).inserted else { return }
+                    before = oldest.id
+                }
             } catch { if current() { fail(error) } }
         }
     }

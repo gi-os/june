@@ -34,6 +34,24 @@ struct CheckInReplyTests {
         #expect(app.failedMessageIDs.contains(failed.id))
     }
 
+    @Test func replyFindsACheckInBehindTheNewestPage() async throws {
+        let first = MockJuneAPI.at(MockJuneAPI.todayKey, 8)
+        let history = (0..<52).map { index in
+            Message(id: "msg_\(index)", role: .june, text: "Reply \(index)",
+                    createdAt: first.addingTimeInterval(Double(index * 60)),
+                    memory: [], tools: [], skills: [], model: nil)
+        }
+        let app = AppStore(sampleAPI: MockJuneAPI(history: history))
+        app.useSampleData = true
+        app.reload()
+        try await waitFor { app.messages.count == 50 }
+
+        app.perform(Action(id: "act_checkin_reply_msg_0", label: "Reply", kind: .link, target: "june://chat"))
+
+        try await waitFor { app.messages.first == history[0] }
+        #expect(app.messages == [history[0]] + Array(history.suffix(50)))
+    }
+
     private func waitFor(_ condition: () -> Bool) async throws {
         let clock = ContinuousClock()
         let deadline = clock.now + .seconds(5)
