@@ -93,9 +93,19 @@ class Importer:
         # item key -> [[page_id, fact_id], ...]: the facts each item made
         self._made: dict[str, list[list[str]]] = self._load(self._made_path, {})
 
+    # What a contact's summary looks like (see ``_contact``): a birthday and/or an employer, or "In your contacts."
+    _CONTACT_SUMMARY = re.compile(r"Birthday \S+\.(?: Works at .+)?|Works at .+|In your contacts\.")
+
     def contact_pages(self) -> frozenset[str]:
-        """The pages whose summary June wrote from your contacts (a birthday, an employer)."""
-        return frozenset(self._made.get("_contacts", []))
+        """The pages whose summary June wrote from your contacts (a birthday, an employer).
+
+        Contacts brought in before pages were marked have no mark, so a person page with a summary June wrote
+        in that shape counts too (a page whose summary you wrote never does)."""
+        found = set(self._made.get("_contacts", []))
+        for page in self.wiki.store.pages():
+            if page.kind == "person" and page.summary_by != "you" and self._CONTACT_SUMMARY.fullmatch(page.summary.strip()):
+                found.add(page.id)
+        return frozenset(found)
 
     def visit_facts(self) -> frozenset[str]:
         """The facts that came from your location history. They are stored as notes, so this is how they're told apart."""

@@ -7,7 +7,8 @@ the next reply in ``replies``. A reply is a string (the text), or a dict:
      "stop": "max_tokens", "status": 401}
 
 ``status`` answers with that error instead of a stream. ``raw_input`` streams that exact text as a tool's
-JSON input (to test input that doesn't parse).
+JSON input (to test input that doesn't parse). ``cut`` ends the stream right after a tool's input, with no
+stop events (a connection that dropped).
 """
 
 import json
@@ -72,6 +73,8 @@ def _events(reply) -> list[tuple[str, dict]]:
         half = len(raw) // 2
         delta({"type": "input_json_delta", "partial_json": raw[:half]})
         delta({"type": "input_json_delta", "partial_json": raw[half:]})
+        if reply.get("cut"):
+            return out
         stop_block()
     out.append(("message_delta", {"type": "message_delta", "delta": {"stop_reason": stop, "stop_sequence": None}, "usage": {"output_tokens": 15}}))
     out.append(("message_stop", {"type": "message_stop"}))

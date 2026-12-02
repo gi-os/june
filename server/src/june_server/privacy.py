@@ -63,6 +63,10 @@ class PrivacyStore:
         self.consent_seconds = consent_seconds
         self._asked: dict[str, tuple[asyncio.Future, list[str]]] = {}
         self._path = path  # where the settings are kept, so a restart doesn't reset them
+        # What was saved for a model at home. A Claude server doesn't use these (the cloud is always allowed
+        # there) but must not overwrite them: on the day the server goes back to a model at home, "never" is still "never".
+        self._home_cloud = "ask"
+        self._home_remembered: list[dict] = []
         self._lock = threading.RLock()  # requests overlap in threads: a change and its save go in one piece
         if path is not None:
             self._load()
@@ -75,10 +79,13 @@ class PrivacyStore:
             never = saved["never_send"]
             if isinstance(never, list) and all(category in CATEGORIES for category in never):
                 self.settings.never_send = [category for category in CATEGORIES if category in never]
-            if not self.on_claude and saved.get("cloud") in ("never", "ask", "allowed"):
-                self.settings.cloud = saved["cloud"]
+            if saved.get("cloud") in ("never", "ask", "allowed"):
+                self._home_cloud = saved["cloud"]
+            remembered = [Remembered.model_validate(entry) for entry in saved.get("remembered", [])]
+            self._home_remembered = [entry.model_dump(mode="json") for entry in remembered]
             if not self.on_claude:
-                self.settings.remembered = [Remembered.model_validate(entry) for entry in saved.get("remembered", [])]
+                self.settings.cloud = self._home_cloud
+                self.settings.remembered = remembered
         except (OSError, ValueError, KeyError, TypeError):
             return  # nothing kept yet, or unreadable: the careful defaults stay
 
@@ -89,7 +96,10 @@ class PrivacyStore:
             try:
                 self._path.parent.mkdir(parents=True, exist_ok=True)
                 scratch = self._path.with_suffix(".tmp")
-                scratch.write_text(json.dumps(self.settings.model_dump(mode="json")), encoding="utf-8")
+                kept = self.settings.model_dump(mode="json")
+                if self.on_claude:
+                    kept["cloud"], kept["remembered"] = self._home_cloud, self._home_remembered
+                scratch.write_text(json.dumps(kept), encoding="utf-8")
                 scratch.replace(self._path)
             except OSError as problem:
                 log.warning("Couldn't keep the privacy settings: %s", problem.strerror)

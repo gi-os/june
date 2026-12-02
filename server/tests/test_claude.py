@@ -200,12 +200,14 @@ def test_junes_messages_become_claude_messages():
         ]
     )
     assert system == "I'm June."
-    assert [turn["role"] for turn in turns] == ["user", "assistant", "user"]  # the leading reply and the empty one are gone
-    assert turns[1]["content"] == [
+    # A short note stands in for the user turn the opening reply needs; the empty reply is gone.
+    assert [turn["role"] for turn in turns] == ["user", "assistant", "user", "assistant", "user"]
+    assert turns[1]["content"] == [{"type": "text", "text": "an old reply that starts the history"}]
+    assert turns[3]["content"] == [
         {"type": "tool_use", "id": "t1", "name": "run_command", "input": {"command": "df"}},
         {"type": "tool_use", "id": "t2", "name": "list_files", "input": {}},
     ]
-    assert turns[2]["content"] == [  # one turn for the round, results in the order asked
+    assert turns[4]["content"] == [  # one turn for the round, results in the order asked
         {"type": "tool_result", "tool_use_id": "t1", "content": "exit 0"},
         {"type": "tool_result", "tool_use_id": "t2", "content": "(no output)"},
     ]
@@ -834,3 +836,157 @@ def test_privacy_changes_that_overlap_are_all_kept(tmp_path):
     kept = json.loads(path.read_text())
     assert (kept["cloud"], kept["never_send"]) == (store.settings.cloud, store.settings.never_send)  # what's on disk is what's in force
     assert not (tmp_path / "privacy.tmp").exists()
+
+
+# --- found in the second review ---------------------------------------------------------------------
+
+
+CUT = {"text": "saving that.", "tools": [{"id": "toolu_1", "name": "remember", "input": {"about": "Maya", "fact": "Likes tea"}}], "cut": True}
+
+
+def test_a_stream_that_stops_in_the_middle_of_a_tool_call_never_runs_it(on_claude, fake_claude):
+    # The connection dropped after a tool input that already parses (the optional "kind" hadn't arrived).
+    fake_claude.replies.append(CUT)
+    events = send(on_claude, text="remember that Maya likes tea")
+    assert events[-1] == ("error", {"code": "unavailable", "message": "Claude's answer was cut off."})
+    assert june(on_claude).mine.store.find("Maya") is None
+    # A Desk task, which is not streamed to the phone, is held to the same.
+    fake_claude.replies.append(CUT)
+    task = new_task(on_claude, "remember that Maya likes tea", agent="claude")
+    until(lambda: task_status(on_claude, task["id"]) == "failed")
+    assert june(on_claude).mine.store.find("Maya") is None
+
+
+def test_a_picture_with_no_words_that_stays_home_still_gets_an_answer(on_claude, fake_claude):
+    uploaded = upload(on_claude, picture("PNG", size=(40, 30)), "image/png").json()
+    on_claude.patch("/v1/settings/privacy", json={"never_send": ["photos"]})
+    fake_claude.replies.append("I can't see it. It stays home.")
+    events = send(on_claude, text="", images=[uploaded["id"]])
+    assert events[-1][0] == "done"
+    (only,) = fake_claude.calls[-1].body["messages"]  # the first message of the chat, and Claude is given a turn
+    assert only["role"] == "user" and all(block["type"] == "text" for block in only["content"])
+    assert "stays at home" in only["content"][0]["text"]
+
+
+def test_a_chat_that_opens_with_junes_own_message_keeps_it(on_claude, fake_claude):
+    _, turns = to_claude(
+        [
+            {"role": "system", "content": "I'm June."},
+            {"role": "assistant", "content": "dentist at three"},
+            {"role": "user", "content": "where was that again?"},
+        ]
+    )
+    assert [turn["role"] for turn in turns] == ["user", "assistant", "user"]
+    assert turns[1]["content"] == [{"type": "text", "text": "dentist at three"}]
+    # And in a chat: a check-in is the only thing before the reply.
+    june(on_claude).messages.append(_message(on_claude, "june", "dentist at three", "msg_checkin_abc", where="cloud"))
+    fake_claude.replies.append("At three, today.")
+    send(on_claude, text="where was that again?")
+    sent = fake_claude.calls[-1].body["messages"]
+    assert [m["role"] for m in sent] == ["user", "assistant", "user"] and "dentist at three" in json.dumps(sent[1])
+
+
+def test_a_contact_brought_in_before_pages_were_marked_stays_home_too(on_claude, fake_claude):
+    mine = june(on_claude).mine
+    for name, by in (("Dan Whitfield", "june"), ("Eve Lindqvist", "you")):
+        page = mine.store.create("person", name)
+        mine.store.set_summary(page.id, "Birthday 1990-04-12. Works at Acme Corp.", by=by)
+    mine.index.rebuild(mine.store.pages(), mine.store.head())
+    assert june(on_claude).importer._made.get("_contacts", []) == []  # no mark, as before the upgrade
+    on_claude.patch("/v1/settings/privacy", json={"never_send": ["contacts"]})
+    fake_claude.replies += ["ok", "ok"]
+    send(on_claude, text="what do you know about Dan Whitfield")
+    assert "Acme Corp" not in json.dumps(fake_claude.calls[-1].body)
+    send(on_claude, text="what do you know about Eve Lindqvist")  # a summary you wrote yourself is yours to share
+    assert "Acme Corp" in json.dumps(fake_claude.calls[-1].body)
+
+
+def test_a_saved_never_survives_a_stint_on_claude(real_settings, fake_claude, frozen):
+    path = real_settings.server.data_dir / "privacy.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"cloud": "never", "never_send": ["mail"], "remembered": []}))
+    claude = start(dataclasses.replace(real_settings, brain=BrainSettings(provider="claude")))
+    try:
+        claude.patch("/v1/settings/privacy", json={"never_send": ["mail", "calendar"]})
+        assert claude.get("/v1/settings/privacy").json()["cloud"] == "allowed"  # on Claude it always is
+    finally:
+        claude.__exit__(None, None, None)
+    assert json.loads(path.read_text())["cloud"] == "never"  # but the saved one is still the one from home
+    home = start(real_settings)
+    try:
+        assert home.get("/v1/settings/privacy").json() == {"cloud": "never", "never_send": ["mail", "calendar"], "remembered": []}
+    finally:
+        home.__exit__(None, None, None)
+
+
+def waiting_task(client, fake_claude):
+    """A Desk task on Claude, paused on a command. Returns the task and what to answer."""
+    fake_claude.replies[:] = [tool_call("run_command", command="touch made.txt", why="Make a file"), "made it"]
+    task = new_task(client, "make a file", agent="claude")
+    until(lambda: task_status(client, task["id"]) == "needs_you")
+    approval = next(data for name, data in task_events(client, task["id"]) if name == "approval")
+    return task, lambda: client.post(f"/v1/tasks/{task['id']}/approvals/{approval['id']}", json={"decision": "approve"})
+
+
+def test_a_desk_task_waiting_for_an_ok_stops_when_the_cloud_is_turned_off(both, fake_claude):
+    task, approve = waiting_task(both, fake_claude)
+    assert both.patch("/v1/settings/privacy", json={"cloud": "never"}).status_code == 200
+    approve()
+    until(lambda: task_status(both, task["id"]) == "failed")
+    assert len(fake_claude.calls) == 1  # nothing more went to Claude
+    message = next(data for name, data in task_events(both, task["id"]) if name == "message")
+    assert message["text"] == "your privacy settings changed, so this stopped"
+
+
+def test_a_desk_task_waiting_for_an_ok_stops_when_more_is_kept_home_but_not_when_less_is(on_claude, fake_claude):
+    task, approve = waiting_task(on_claude, fake_claude)
+    on_claude.patch("/v1/settings/privacy", json={"never_send": ["messages", "health", "money", "location", "calendar"]})
+    approve()
+    until(lambda: task_status(on_claude, task["id"]) == "failed")
+    assert len(fake_claude.calls) == 1
+    # Less kept home is no reason to stop: it goes on as it was.
+    on_claude.patch("/v1/settings/privacy", json={"never_send": ["messages"]})
+    again, approve_again = waiting_task(on_claude, fake_claude)
+    on_claude.patch("/v1/settings/privacy", json={"never_send": []})
+    approve_again()
+    until(lambda: task_status(on_claude, again["id"]) == "done")
+
+
+def test_the_line_for_a_day_leaves_out_facts_noted_in_chats_at_home(on_claude, fake_claude):
+    mine = june(on_claude).mine
+    page = mine.store.create("person", "Maya")
+    for number, (text, title) in enumerate((("is moving to Lisbon", "what I told the model at home"), ("likes green tea", "what I told Claude"))):
+        source = PageSource(kind="chat", id=f"src_chat_{number}", title=title)
+        mine.index.remember_source(source.id, source.kind, source.title, iso(clock.now()))
+        mine.store.add_fact(page.id, text, source=source, by="june", date=clock.now().date())
+    mine.index.rebuild(mine.store.pages(), mine.store.head())
+    june(on_claude).messages.extend(
+        [
+            _message(on_claude, "you", "what I told Claude", "msg_c1"),
+            _message(on_claude, "june", "noted", "msg_c1a", where="cloud"),
+            _message(on_claude, "you", "what I told the model at home", "msg_h1"),
+            _message(on_claude, "june", "noted", "msg_h1a", where="local"),
+        ]
+    )
+    fake_claude.replies.append("A quiet one.")
+    on_claude.get("/v1/days/2026-12-01")
+    until(lambda: fake_claude.calls)
+    asked = fake_claude.calls[-1].body["messages"][-1]["content"][0]["text"]
+    assert "green tea" in asked and "Lisbon" not in asked
+    # Her notes on a page are shown the same way when Claude looks the page up.
+    fake_claude.replies.append("ok")
+    send(on_claude, text="what do you know about Maya")
+    prompt = json.dumps(fake_claude.calls[-1].body)
+    assert "green tea" in prompt and "Lisbon" not in prompt
+
+
+def test_the_line_for_a_day_is_written_again_when_what_may_leave_home_changes(on_claude, fake_claude):
+    send_items(on_claude, "calendar", {"id": "e1", "kind": "event", "at": local(15), "title": "Dentist"})
+    on_claude.patch("/v1/settings/privacy", json={"never_send": ["calendar"]})
+    on_claude.get("/v1/days/2026-12-01")
+    assert fake_claude.calls == []  # nothing it may see: no call (and a line that wasn't kept is saved)
+    on_claude.patch("/v1/settings/privacy", json={"never_send": []})
+    fake_claude.replies.append("A dentist visit.")
+    on_claude.get("/v1/days/2026-12-01")
+    until(lambda: fake_claude.calls)
+    assert "Dentist" in fake_claude.calls[-1].body["messages"][-1]["content"][0]["text"]
