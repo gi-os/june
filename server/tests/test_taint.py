@@ -348,10 +348,17 @@ def test_after_an_ok_only_the_owners_request_counts_as_their_words(june):
 
     reply = june.loop.run_until_complete(go())
     assert reply.proposals and june.mcp.called == []  # it waits for a card
+    assert not said_by_owner({"query": "stranger"}, "what's new") and not said_by_owner({"query": "stranger"}, "")  # never the tool's words
+
+    async def clean():  # a turn with nothing from outside in it: the tool runs at once
+        async for kind, value in june.think("look up what's new"):
+            if kind == "done":
+                return value
+
     june.messages.clear()
     june.brain.use("feed_lookup", query="new")
-    reply = june.loop.run_until_complete(go())
-    assert not reply.proposals and june.mcp.called == [{"query": "new"}]  # their own word goes at once
+    reply = june.loop.run_until_complete(clean())
+    assert not reply.proposals and june.mcp.called == [{"query": "new"}]
 
 
 def test_a_scheduled_task_that_falls_due_while_june_is_paused_waits(june):
