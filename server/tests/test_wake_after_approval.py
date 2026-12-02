@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import threading
 import time
 
 import pytest
@@ -393,3 +394,16 @@ def test_a_hand_back_that_leads_to_another_ask_for_help_finishes_and_waits_again
     client.portal.call(june.browser.your_input, {"type": "hand_back"})
     settled(client)
     assert [m["text"] for m in said_after(client)] == ["one more step: the code", "all done"]
+
+
+def test_a_chat_turn_the_app_walks_away_from_lets_the_next_one_run(model_chat, fake_model):
+    june = model_chat.app.state.june
+    fake_model.replies += [{"content": "a long answer that takes its time to come out", "slow": 0.2}, "hi again"]
+    with model_chat.stream("POST", "/v1/chat/messages", json={"text": "tell me a story", "agent": "local"}) as response:
+        for _ in response.iter_lines():
+            break  # the app goes away after the first line
+    until(lambda: not june._chat_turn.locked(), WAIT)
+    events = send(model_chat, text="hello again", agent="local")
+    assert events[-1][0] == "done" and events[-1][1]["text"] == "hi again"
+    # The model at home finishes the walked-away answer by itself: let it, before the server stops.
+    until(lambda: not any(thread.name == "june-model" for thread in threading.enumerate()), WAIT)

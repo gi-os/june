@@ -1766,14 +1766,17 @@ class State:
                         self.keep(value.model_copy(update={"id": "msg_say_" + value.id.removeprefix("msg_")}))
             except Exception as problem:  # the model is down, or anything else: June still says how it went
                 log.warning("Couldn't carry on after an approval (%s)", type(problem).__name__)
-                why = self.model_down(brain or self.brain, problem) if isinstance(problem, ModelError) else "Something went wrong, so I stopped there."
+                why = "Something went wrong, so I stopped there."
+                if isinstance(problem, ModelError):
+                    with contextlib.suppress(Exception):  # the line below is kept whatever happens here
+                        why = self.model_down(brain or self.brain, problem)
                 self._june_noted(f"{note.rstrip('.')}. {why}")
 
         job = asyncio.get_running_loop().create_task(go_on())
         self._carrying.add(job)
         job.add_done_callback(self._carrying.discard)
         if since is not None:
-            if self._handback is not None:
+            if self._handback is not None and self._handback is not asyncio.current_task():
                 self._handback.cancel()  # one hand-back wakes one turn: the newest wait replaces an older one
             self._handback = job
 
