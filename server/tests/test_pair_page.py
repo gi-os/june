@@ -73,40 +73,20 @@ def test_the_docs_can_be_turned_off(settings):
         assert client.get("/healthz").status_code == 200
 
 
-def test_a_new_code_is_announced(tmp_path):
-    devices = Devices(tmp_path)
-    heard = []
-    devices.on_new_code = heard.append
-    first = devices.code
-    devices.pair(first, "Phone")
-    assert heard == [devices.code] and devices.code != first
-    for _ in range(5):
-        try:
-            devices.pair("wrong", "Phone")
-        except Exception:
-            pass
-    assert len(heard) == 2 and heard[-1] == devices.code
-
-
-def test_a_fixed_code_is_not_announced_again(tmp_path):
-    devices = Devices(tmp_path, fixed_code=PAIR_CODE)
-    heard = []
-    devices.on_new_code = heard.append
-    devices.pair(PAIR_CODE, "Phone")
-    assert heard == []
-
-
-def test_start_prints_the_link(tmp_path, monkeypatch, capsys):
+def test_start_prints_no_pairing_link_or_code(tmp_path, monkeypatch, capsys):
+    """The output of a server in the background goes to a log, so it holds neither the code nor a link with it."""
     config = tmp_path / "june.toml"
     config.write_text(f'[server]\ndata_dir = "{tmp_path / "data"}"\npublic_url = "{TAILNET}"\n')
     monkeypatch.setattr("june_server.cli.Server.run", lambda self: None)
     main(["--config", str(config), "--pair-code", PAIR_CODE])
     out = capsys.readouterr().out
-    assert f"Pairing link: {TAILNET}/pair#code={PAIR_CODE}" in out
+    assert PAIR_CODE not in out and "#code=" not in out
+    assert "fixed code" in out
 
 
-def test_start_without_an_address_says_how(tmp_path, monkeypatch, capsys):
+def test_start_says_how_to_open_pairing(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr("june_server.cli.Server.run", lambda self: None)
     monkeypatch.chdir(tmp_path)
-    main(["--pair-code", PAIR_CODE])
-    assert "Set [server] public_url" in capsys.readouterr().out
+    monkeypatch.delenv("JUNE_PAIR_CODE", raising=False)
+    main([])
+    assert "run: june pair" in capsys.readouterr().out
