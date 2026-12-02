@@ -189,9 +189,11 @@ def june(argv: list[str] | None = None) -> None:
     if not argv or argv[0] in ("-h", "--help", "help"):
         print(USAGE, end="")
         return
+    if argv[0] == "trace":
+        return main(argv)
     if argv[0] == "serve":
         return main(argv[1:])
-    if argv[0] in SUBCOMMANDS or argv[0] in ("check", "connections", "trace"):
+    if argv[0] in SUBCOMMANDS or argv[0] in ("check", "connections"):
         return main(argv)
     print(f"june: {argv[0]!r} is not a command.\n\n{USAGE}", end="", file=sys.stderr)
     raise SystemExit(2)
@@ -199,6 +201,12 @@ def june(argv: list[str] | None = None) -> None:
 
 def main(argv: list[str] | None = None) -> None:
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:1] == ["trace"]:
+        from .trace import run as trace
+
+        if code := trace(argv[1:]):
+            raise SystemExit(code)
+        return
     if argv[:1] == ["check"]:
         return check(argv[1:])
     if argv and argv[0] in SUBCOMMANDS:
@@ -209,12 +217,6 @@ def main(argv: list[str] | None = None) -> None:
         if not names_config(argv[1:]):
             installed_config(None)  # it works on the data folder the server uses, wherever it is run from
         return connections(argv[1:])
-    if argv[:1] == ["trace"]:
-        from .trace import run as trace
-
-        if code := trace(argv[1:]):
-            raise SystemExit(code)
-        return
     parser = argparse.ArgumentParser(
         prog="june-server",
         description="June's home server.",
