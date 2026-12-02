@@ -451,17 +451,19 @@ class Life:
             and self._saved_note(day) is None  # tried once per set of entries
         )
 
-    async def write_note(self, day: dt.date) -> str | None:
-        """Ask the model for the day's line, check it, and keep it. None if it couldn't be had."""
+    async def write_note(self, day: dt.date, call=None) -> str | None:
+        """Ask the model for the day's line, check it, and keep it. None if it couldn't be had.
+
+        ``call`` is how to ask (the model's ``call`` by default; the background worker passes its own)."""
         if not self._entries(day) or self.state.light_brain is None or day in self._writing:
             return None
         self._writing.add(day)
         try:
-            return await self._write_note(day)
+            return await self._write_note(day, call)
         finally:
             self._writing.discard(day)
 
-    async def _write_note(self, day: dt.date) -> str | None:
+    async def _write_note(self, day: dt.date, call=None) -> str | None:
         brain = self.state.light_brain  # one lookup: what is private is decided for the model that will be sent to
         if brain is None:
             return None
@@ -479,7 +481,7 @@ class Life:
             },
         ]
         try:
-            answer = await brain.call(prompt) if shown else {}
+            answer = await (call or brain.call)(prompt) if shown else {}
         except Exception:  # the model is optional here: the plain line stays
             return None
         note = " ".join((answer.get("content") or "").split()).strip('"')
