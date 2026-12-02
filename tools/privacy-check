@@ -11,6 +11,10 @@ import sys
 
 NOREPLY = re.compile(r"[^@\s]+@users\.noreply\.github\.com", re.IGNORECASE)
 BOT_EMAILS = {"web-flow@github.com", "noreply@github.com"}
+CLAUDE_TRAILER = re.compile(
+    r"(?i:Co-authored-by): Claude(?: [A-Z][A-Za-z]* [0-9]+(?:\.[0-9]+)?)? <noreply"
+    r"@anthropic\.com>"
+)
 EXAMPLE_DOMAINS = {"example.com", "example.org", "example.net"}
 PRIVATE_NETWORKS = [
     ipaddress.IPv4Network(cidr)
@@ -144,6 +148,8 @@ def check_commit(commit, allowlist):
             found = True
 
     for number, line in enumerate(message.split("\n"), 1):
+        if CLAUDE_TRAILER.fullmatch(line):
+            continue
         for kind, _ in matches(line):
             print(f"commit {commit}:message:{number}: {kind}")
             found = True
