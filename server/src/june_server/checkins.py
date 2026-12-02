@@ -144,6 +144,10 @@ def _write_private(path, text: str) -> None:
                 os.unlink(temporary)
 
 
+class _LookLimit(Exception):
+    pass
+
+
 class Checkins:
     def __init__(self, state) -> None:
         self.state = state
@@ -322,6 +326,8 @@ class Checkins:
         ]
 
         async def rewrite(words: str, hits) -> str:
+            if not self._reserve_look(clock.now()):
+                raise _LookLimit
             return URL.sub("", await brain.rewrite(prompt, words, hits))
 
         try:
@@ -332,6 +338,8 @@ class Checkins:
             if is_nothing(draft):
                 return "nothing"
             said = chat_tidy(await state.voice.say(chat_tidy(URL.sub("", draft)), rewrite, what="check-in"))
+        except _LookLimit:
+            return "look limit"
         except ModelError as problem:
             # One line, then the next scheduled look. No retry in between.
             log.warning("No check-in: the model didn't answer (%s)", problem)

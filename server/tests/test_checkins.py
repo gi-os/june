@@ -154,11 +154,21 @@ def test_an_answer_is_one_message_and_one_card(make, fake_model, when):
 
 
 def test_a_reply_goes_through_the_voice_check(make, fake_model):
-    client = make()
+    client = make(min_gap_minutes=0, most_looks_per_day=2)
     fake_model.replies += ["great question, the dentist is at 15:00", "dentist's at 15:00"]
     assert look(client) == "posted"
     assert [m["text"] for m in chat(client)] == ["dentist's at 15:00"]
     assert len(fake_model.calls) == 2 and "This sounds like a bot" in fake_model.calls[1]["messages"][-1]["content"]
+    assert look(client) == "look limit"
+    assert len(fake_model.calls) == 2
+
+
+def test_a_checkin_requiring_a_rewrite_is_dropped_if_budget_is_spent(make, fake_model):
+    client = make(most_looks_per_day=1)
+    fake_model.replies.append("great question, the dentist is at 15:00")
+    assert look(client) == "look limit"
+    assert len(fake_model.calls) == 1
+    assert chat(client) == [] and cards(client) == []
 
 
 @pytest.mark.parametrize("replies", [
