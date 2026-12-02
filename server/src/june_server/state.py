@@ -1505,7 +1505,9 @@ class State:
         ok, sent, answered = await self._mcp_run(args, server.name, tool)
         if answered and turn is not None:
             turn["fetched"] = True  # what came back is untrusted: no skills, files or notes from here on in this turn
-        return sent, ToolLine(summary=f"used {label}"[:70]) if ok else None, None, None
+        # A step is recorded either way: a tool that errored, or never answered, may still have done what was asked,
+        # and a Desk task with such a step is never started again from the top (see ``worker.safe_to_repeat``).
+        return sent, ToolLine(summary=f"{'used' if ok else 'tried'} {label}"[:70]), None, None
 
     def _carry_on(self, asked: str = "", fetched: str = "", brain=None, was=None) -> None:
         """After an OK in chat, June goes on with what you asked from where it stopped, as a new message.

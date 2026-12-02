@@ -623,3 +623,17 @@ def test_an_ok_after_more_is_kept_home_doesnt_run_either(make, fake_model, fake_
     approve(client, card)
     until(lambda: status_of(client, card) in ("done", "failed"))
     assert status_of(client, card) == "failed" and ran(marker) == []
+
+
+def test_a_desk_task_that_called_a_tool_that_errored_is_never_started_again(make, fake_model, tmp_path):
+    from june_server.worker import safe_to_repeat
+
+    marker = tmp_path / "marker"
+    client = make(demo(marker, approve="none"))
+    send(client, text="hey", agent="local")  # lists the tools
+    fake_model.replies += [call("mcp__demo__broken"), "it broke, and that's that"]
+    task = new_task(client, "break it")
+    until(lambda: task_status(client, task["id"]) == "done")
+    events = task_events(client, task["id"])
+    assert ("step", {"summary": "tried broken on demo"}) in events  # the call is on the record, though it errored
+    assert not safe_to_repeat(events)  # so starting the task again could repeat what the tool already did
