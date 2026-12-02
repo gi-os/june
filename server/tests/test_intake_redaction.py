@@ -280,3 +280,47 @@ def test_two_contacts_whose_names_differ_only_in_width_stay_two_pages(client):
     summaries = {page.title: page.summary for page in state.mine.store.pages()}
     assert set(summaries) == {"Anne", "Ａｎｎｅ"}
     assert "Acme" in summaries["Anne"] and "Globex" in summaries["Ａｎｎｅ"]
+
+
+# --- review: a sync landing in the middle of a read --------------------------------------------
+
+
+def test_a_visit_added_by_a_sync_during_a_read_is_not_shown(rig, monkeypatch):  # noqa: F811
+    state = rig.state
+    store = state.mine.store
+    store.add_fact(store.create("place", "Harbour Cafe").id, "Harbour Cafe has good coffee.", by="you")
+    state.mine.index.rebuild(store.pages(), store.head())
+    real = state.importer.visit_facts
+
+    def marks_then_a_sync_lands():
+        found = real()  # the marks are looked up ...
+        place = store.find("Cedar Pier") or store.create("place", "Cedar Pier")  # ... and then a sync adds a visit (a note, not yet marked)
+        store.add_fact(place.id, f"Visited on trip {len(place.facts)}", source=Source(kind="note", id="src_visit", title="Location at Cedar Pier"))
+        state.mine.index.rebuild(store.pages(), store.head())
+        return found
+
+    monkeypatch.setattr(state.importer, "visit_facts", marks_then_a_sync_lands)
+    token = pair(rig.client)
+    assert "good coffee" in said(rig.client, token, "search_memory", query="Harbour Cafe")
+    assert said(rig.client, token, "search_memory", query="Cedar Pier") == "Nothing about that."  # the sync landed after the marks
+
+
+def test_a_failed_recovery_of_older_notes_is_tried_again_on_the_next_read(rig, monkeypatch):  # noqa: F811
+    from june_server.connect.learn import source_for
+
+    store = rig.state.mine.store
+    page = store.create("person", "Maya")
+    store.add_fact(page.id, "Maya plays the cello.", source=source_for("Claude Code", page.created), date=page.created)
+    state_pages = store.pages
+    broken = {"once": True}
+
+    def pages_that_fail_once():
+        if broken.pop("once", False):
+            raise RuntimeError("dictionary changed size during iteration")
+        return state_pages()
+
+    monkeypatch.setattr(store, "pages", pages_that_fail_once)
+    token = pair(rig.client)
+    assert "cello" not in said(rig.client, token, "read_page", name="Maya")  # served, without the older note
+    monkeypatch.setattr(store, "pages", state_pages)
+    assert "cello" in said(rig.client, token, "read_page", name="Maya")
