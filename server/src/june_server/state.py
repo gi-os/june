@@ -223,6 +223,7 @@ class State:
         self.mcp = McpHub(settings)  # other tool servers, connected the first time a message needs their tools
         self._skill_changes: dict[str, tuple[str, bool, str]] = {}  # change id -> (skill, was new, commit)
         self._cloud_sources: set[str] | None = None  # chat sources noted while Claude answered (read when first needed)
+        self._cloud_lock = threading.RLock()  # the marks are read, changed and kept as one step: writers run on different threads
         self._wiki_lock = threading.Lock()
         self.boards: dict[str, Board] = {} if self.real else {board.id: board for board in sample.boards()}
         self.nights: list[Night] = [] if self.real else sample.nights()
@@ -600,25 +601,27 @@ class State:
     def cloud_chat_sources(self) -> frozenset[str]:
         """The sources of the facts June noted while Claude answered (in chat or in a Desk task). Those are
         Claude's to know; a fact noted while the model at home answered may hold what never leaves home."""
-        if self._cloud_sources is None:
-            try:
-                self._cloud_sources = set(json.loads((self.settings.server.data_dir / "cloud_chat_sources.json").read_text()))
-            except (OSError, ValueError, TypeError):
-                self._cloud_sources = set()
-        return frozenset(self._cloud_sources)
+        with self._cloud_lock:
+            if self._cloud_sources is None:
+                try:
+                    self._cloud_sources = set(json.loads((self.settings.server.data_dir / "cloud_chat_sources.json").read_text()))
+                except (OSError, ValueError, TypeError):
+                    self._cloud_sources = set()
+            return frozenset(self._cloud_sources)
 
     def _note_cloud_source(self, source_id: str) -> None:
         """Mark a source as noted while Claude answered. The whole new list replaces the old file in one step, and
         counts here only once it is kept: a failed save leaves the old marks as they were and tries again next time."""
-        known = self.cloud_chat_sources()
-        if source_id in known:
-            return
-        try:
-            _write_atomically(self.settings.server.data_dir / "cloud_chat_sources.json", json.dumps(sorted({*known, source_id})))
-        except OSError as problem:
-            log.warning("Couldn't keep which facts Claude noted: %s", problem.strerror)
-            return
-        self._cloud_sources = {*known, source_id}
+        with self._cloud_lock:
+            known = self.cloud_chat_sources()
+            if source_id in known:
+                return
+            try:
+                _write_atomically(self.settings.server.data_dir / "cloud_chat_sources.json", json.dumps(sorted({*known, source_id})))
+            except OSError as problem:
+                log.warning("Couldn't keep which facts Claude noted: %s", problem.strerror)
+                return
+            self._cloud_sources = {*known, source_id}
 
     def _tightened(self, brain, was) -> bool:
         """Whether your privacy settings got stricter for a cloud model since ``was`` was kept home: the cloud
@@ -1013,7 +1016,8 @@ class State:
         if self.commands.folder(folder) is None:
             return "That folder leaves the workspace.", None, None, None
         if self.commands.is_safe(command):
-            acted = await self.gate.act("command.safe", command, why, turn, hands.command(self.commands, command, shell=False, folder=folder))
+            kind = hands.safe_kind(command)  # a read, or local git that changes the workspace
+            acted = await self.gate.act(kind, command, why, turn, hands.command(self.commands, command, shell=False, folder=folder))
             if not acted.ran:
                 return self._not_done(acted.why_not)
             code, output = acted.value
@@ -1028,7 +1032,8 @@ class State:
         if acted.ran:
             self.gate.taint(turn, "command")  # a command can fetch from anywhere: what it printed is outside text
             code, output = acted.value
-            return f"exit {code}\n{output or '(no output)'}", ToolLine(summary=f"ran {command[:60]}"), None, None
+            shown = fence(output, "command output") if output else "(no output)"  # redacted, and fenced as data
+            return f"exit {code}\n{shown}", ToolLine(summary=f"ran {command[:60]}"), None, None
         if not acted.waiting:
             return self._not_done(acted.why_not)
         decision = acted.decision
@@ -1776,8 +1781,9 @@ class State:
         shown = json.dumps(args, ensure_ascii=False, sort_keys=True)
         label = f"{tool} on {server.name}"[:60]
         kind = "mcp.call" if self.mcp.needs_ok(name) else "mcp.trusted"
-        # After mail or Messages were read, even a tool that runs at once waits for their OK.
-        decision = await self.gate.check(kind, f"{server.name}/{tool}", shown, turn=turn, ask_anyway=bool((turn or {}).get("read")))
+        # After outside text (a page, a tool's answer, mail or Messages), even a tool that runs at once waits for
+        # their OK: what June sends it, she composed (``mcp.trusted`` escalates on taint).
+        decision = await self.gate.check(kind, f"{server.name}/{tool}", shown, turn=turn)
         if decision.denied:
             return self._not_done(decision.reason)
         approval = None

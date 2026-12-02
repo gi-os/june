@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- June updates itself every 10 minutes (deploy/update.sh). Copy to
+<!-- June updates itself every 10 minutes (deploy/update.sh), but only to a release tag that
+     is signed by a key in the allowed-signers file. Make that file first (server/docs/deploy.md,
+     "Signed updates") and keep it where June's own account can't change it. Copy to
      ~/Library/LaunchAgents/io.github.gi-os.june-update.plist, replace <you> with your user name, then:
        launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.github.gi-os.june-update.plist -->
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -14,6 +16,8 @@
   <key>EnvironmentVariables</key>
   <dict>
     <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+    <!-- The allowed-signers file. Owned by root, in a folder owned by root. -->
+    <key>JUNE_ALLOWED_SIGNERS</key><string>/usr/local/etc/june/allowed_signers</string>
   </dict>
   <key>StartInterval</key><integer>600</integer>
   <key>RunAtLoad</key><true/>
