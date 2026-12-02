@@ -552,6 +552,29 @@ def test_a_search_of_both_counts_against_each_limit(browsing):
     assert searched[0].get("source") is None and searched[1]["source"] == "mail"  # Messages' one look an hour is used
 
 
+def test_a_search_uses_no_slot_of_a_source_it_does_not_read(browsing):
+    client, june, fake = browsing
+    limits = {"mail.read": {"max": 1, "per": 3600}, "messages.read": {"max": 5, "per": 3600}}
+    (client.app.state.settings.server.data_dir / "sentinel.json").write_text(json.dumps({"limits": limits}))
+    searched: list[dict] = []
+    run = june.agent_tools.run
+
+    async def watching(name, args, turn):
+        searched.append(dict(args))
+        return await run(name, args, turn)
+
+    june.agent_tools.run = watching
+    june.inbox.readable = lambda withheld=(): {"mail"}  # Messages kept home: a search reads mail only
+    client.portal.call(june._use_tool, call("search_messages", query="invoice"), "asked", None)
+    sentinel = june.gate.sentinel
+    assert sum(1 for _ in sentinel._windows["messages.read"]) == 0  # no Messages slot used
+    june.inbox.readable = lambda withheld=(): {"mail", "messages"}
+    result, *_ = client.portal.call(june._use_tool, call("search_messages", query="invoice"), "asked", None)
+    # Mail is at its limit: the search reads Messages, rather than charging Messages and then being refused.
+    assert not result.startswith("That didn't happen") and searched[-1]["source"] == "messages"
+    assert sum(1 for _ in sentinel._windows["messages.read"]) == 1
+
+
 def test_choosing_what_a_search_reads_counts_once(tmp_path):
     (tmp_path / "sentinel.json").write_text(json.dumps({"limits": {"messages.read": {"max": 1, "per": 3600}}}))
     sentinel = Sentinel(tmp_path)  # one look at Messages an hour
