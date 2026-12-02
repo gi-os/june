@@ -16,11 +16,14 @@ router = APIRouter(tags=["Meetings and money"])
 
 @router.get("/meetings", response_model=list[Meeting], **OUT)
 def meetings(date: dt.date | None = None, state: State = Depends(get_state)) -> list[Meeting]:
-    return state.meetings.on(date or clock.today())
+    day = date or clock.today()
+    return sorted(state.meetings.on(day) + state.services.on(day), key=lambda meeting: meeting.starts_at)
 
 
 @router.get("/meetings/{meeting_id}", response_model=Meeting, **OUT)
-def meeting(meeting_id: str, state: State = Depends(get_state)) -> Meeting:
+async def meeting(meeting_id: str, state: State = Depends(get_state)) -> Meeting:
+    if state.services.knows(meeting_id):
+        return await state.services.get(meeting_id)  # notes are read from the service, not kept
     return state.meetings.get(meeting_id)
 
 
@@ -31,6 +34,8 @@ def meeting(meeting_id: str, state: State = Depends(get_state)) -> Meeting:
     openapi_extra={"requestBody": {"required": True, "content": {RECORDING_TYPE: {"schema": {"type": "string", "format": "binary"}}}}},
 )
 async def recording(meeting_id: str, request: Request, state: State = Depends(get_state)) -> Response:
+    if state.services.knows(meeting_id):
+        raise ApiError(409, "conflict", "This meeting is already recorded by your notes service")
     state.meetings.get(meeting_id)  # an unknown meeting is a 404 before any audio is read
     declared = request.headers.get("content-type", "").split(";")[0].strip().lower()
     if declared != RECORDING_TYPE:

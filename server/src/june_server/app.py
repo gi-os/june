@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-from . import CONTRACT_VERSION, __version__, errors, pair_page, routes
+from . import CONTRACT_VERSION, __version__, connector_page, errors, pair_page, routes
 from .config import Settings, load_settings
 from .connect import Connect
 from .devices import Devices
@@ -50,6 +50,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     errors.install(app)
     app.include_router(pair_page.router)
+    app.include_router(connector_page.router)
     app.include_router(app.state.june.inbox.router())  # the page where a mail account is added
     app.include_router(routes.open_router)
     app.include_router(routes.router)

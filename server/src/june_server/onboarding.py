@@ -62,8 +62,10 @@ class Onboarding:
         uploads: Uploads,
         imported: Callable[[str], int] | None = None,
         pages_made: Callable[[], int] | None = None,
+        more_sources: Callable[[], list[Source]] | None = None,
         reader=None,
     ) -> None:
+        self._more_sources = more_sources or list
         self._delay = settings.sample_delay
         self._uploads = uploads
         # A config file means a real home server: real sources, no invented ones.
@@ -214,6 +216,7 @@ class Onboarding:
             if self._reads(source.id):
                 self._refresh(source)
         on = [source for source in sources if source.status == "on"]
+        sources += self._more_sources()  # listed, but a notes service isn't what Setup reads
         reading = bool(on) and (time.monotonic() < self._reading_until or (self._reader is not None and self._reader.phase() == "recent"))
         if not on:
             stage, states = "connect", ("waiting", "waiting", "waiting")

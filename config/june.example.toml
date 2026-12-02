@@ -62,6 +62,24 @@ work_accounts = false
 # in the currency of the costs. Leave empty for no cap.
 daily_spending_cap = ""
 
+# A notes service you already use for meetings, read through its MCP server
+# (read only). June ships one generic connector; add one table per service.
+# Sign in from Setup in the app, or name a private headers file (chmod 600,
+# "Authorization: Bearer ..." lines) as for [[mcp.servers]]. Don't list the
+# same server under [[mcp.servers]] too. A work service needs work_accounts = true above,
+# and stays in the Work space: no cloud and no saved action items unless you
+# change that in the app.
+# [[meeting_services]]
+# id = "svc_notes"
+# name = "Notes"
+# url = "https://notes.example.com/mcp"
+# space = "work"
+# headers_file = ""          # relative paths are under data_dir
+# list_tool = "list_meetings"   # called with two ISO dates
+# list_args = ["start", "end"]
+# get_tool = "get_meeting"      # called with the service's meeting id
+# get_arg = "id"
+
 [checkins]
 # June looks at your day by herself and speaks up only when something is worth it:
 # a chat message and a Today card, never a push notification. Needs a brain: the GPU box or Claude.

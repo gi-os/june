@@ -1205,3 +1205,16 @@ def test_a_day_line_the_fast_model_cant_write_doesnt_hold_the_other_background_j
     assert fake_claude.calls[-1].body["model"] == "claude-haiku-5-5"
     assert state.worker.pace.level == 0  # and nothing backs off
     assert dt.date(2026, 12, 1) in state.worker._noted  # this day waits its own turn
+
+
+@pytest.mark.parametrize("cloud", ["never", "ask"])
+def test_work_meetings_stay_off_claude_unless_you_allow_them(on_claude, fake_claude, cloud):
+    state = june(on_claude)
+    state.privacy.add_work_space(["svc_notes"])
+    state.privacy.settings.spaces = [state.privacy.settings.spaces[0].model_copy(update={"cloud": cloud})]
+    assert "work" in state.withheld_for(None)
+    fake_claude.replies.append("I can't see your work meetings from here")
+    send(on_claude, text="what did we decide in the pricing meeting")
+    assert "This message is about work, so say that." in fake_claude.calls[0].body["system"]
+    state.privacy.settings.spaces = [state.privacy.settings.spaces[0].model_copy(update={"cloud": "allowed"})]
+    assert "work" not in state.withheld_for(None)
