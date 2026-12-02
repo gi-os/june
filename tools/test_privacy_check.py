@@ -171,6 +171,16 @@ class PrivacyCheckTest(unittest.TestCase):
             1, "sample file.txt:1: email\n", "",
         ))
 
+    def test_rejects_private_ipv4_in_claude_trailer_version(self):
+        address = ".".join(("10", "0", "0", "5"))
+        email = "noreply" + "@anthropic.com"
+        self.commit("sample trailer\n", message=f"sample\n\nCo-Authored-By: Claude Opus {address} <{email}>")
+        commit = self.git("rev-parse", "HEAD")
+        result = self.scan("HEAD^..HEAD")
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (
+            1, f"commit {commit}:message:3: email\ncommit {commit}:message:3: private-ipv4\n", "",
+        ))
+
     def test_does_not_print_escaped_sensitive_filenames(self):
         filename = "sámple" + "@mail.invalid"
         (self.repo / filename).write_text("ghp_" + "FAKECREDENTIAL\n", encoding="utf-8")
