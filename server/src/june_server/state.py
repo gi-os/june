@@ -61,13 +61,15 @@ from .meetings import Meetings
 from .notes_service import MeetingServices
 from .onboarding import Onboarding
 from .privacy import PrivacyStore
-from .proposals import Drafts, Proposals
+from .proposals import DRAFT_CARD, Drafts, Proposals
 from .style import SOURCES as STYLE_SOURCES, GPUStyleModel, StyleModel, Writing, WritingStyle
 from .tasks import TaskStore
 from .today import TodayCards
 from .voice import Voice, chat_tidy, find_soul
 from .brain import (
+    AGENT_TOOL_NAMES,
     MOST_TOOL_ROUNDS,
+    SCHEDULED,
     ModelError,
     TOOLS,
     LocalModel,
@@ -95,6 +97,7 @@ from .browser import (
     web_address,
     words_of,
 )
+from .agent_tools import AgentTools
 from .checkins import Checkins
 from .claude import RAW, ClaudeBrain, prepared_image
 from .commands import Commands, list_files, read_file, write_file
@@ -105,6 +108,7 @@ from .mcp_client import McpHub, McpUnavailable
 from .passwords import Bitwarden, PasswordsUnavailable
 from .push import Notifier
 from .memory.pagefile import Source as PageSource
+from .schedule import Schedule
 from .skills import SkillError, SkillStore
 from .uploads import Uploads
 from .worker import Worker, interactive
@@ -117,7 +121,7 @@ MOST_TASK_ROUNDS = 30  # a Desk task can take many more steps than a chat reply
 MOST_COMMAND = 2000  # longer than this can't be shown in full for approval
 MOST_CARRY_ON = 4000  # characters of a tool's result June is handed when she carries on after an OK
 BROWSER_CARD = "card_browser"
-STANDALONE = ("msg_checkin_", "msg_say_")  # ids of what June says by herself, not as an answer
+STANDALONE = ("msg_checkin_", "msg_say_", SCHEDULED)  # ids of what June says by herself, not as an answer
 
 
 def _write_atomically(path: pathlib.Path, text: str) -> None:
@@ -257,7 +261,13 @@ class State:
         if not self.real:
             for proposal, outcome in sample_life.proposals():
                 self.proposals.add(proposal, outcome)
-        self.drafts = Drafts([] if self.real else sample_life.drafts(), self.proposals)
+        self.drafts = Drafts(
+            [] if self.real else sample_life.drafts(),
+            self.proposals,
+            path=settings.server.data_dir / "drafts.json" if self.real else None,
+            on_evicted=lambda draft_id: self.today.remove(f"{DRAFT_CARD}{draft_id}"),  # a draft put away takes its card with it
+            sends=not self.real,  # nothing delivers on a real server yet: approving a send says "Not sent", never "Sent"
+        )
         if not self.real:
             for draft in sample_life.drafts():
                 self.voice.review(draft.text, "draft")
@@ -322,6 +332,9 @@ class State:
         self.changes = Changes(self)
         self.notifier = Notifier(self)
         self.tasks.on_status = self._task_status
+        # What June is asked to do later (reminders, tasks), and the tools that reach mail, Messages, the calendar and drafts.
+        self.schedule = Schedule(self)
+        self.agent_tools = AgentTools(self)
 
     # --- starting and stopping ---
 
@@ -332,6 +345,7 @@ class State:
         if self.real:
             self.inbox.start()
         self.checkins.start()
+        self.schedule.start()
         self.worker.start()
         self.notifier.start()
         if self.real and self.style_model is not None:
@@ -350,6 +364,7 @@ class State:
             await asyncio.gather(style_job, return_exceptions=True)
         await self.notifier.stop()
         await self.worker.stop()
+        await self.schedule.stop()
         await self.inbox.stop()
         await self.checkins.stop()
         await self.tasks.stop()
@@ -854,7 +869,7 @@ class State:
         turn = turn if turn is not None else {}
         turn.setdefault("asked", asked)
         if name.startswith("browser_"):
-            read_before = bool(turn.get("browsed"))
+            read_before = bool(turn.get("browsed") or turn.get("read"))  # after mail or a page, leaving the site waits for their OK
             turn["browsed"] = True
             self._asking = str(turn.get("asked", ""))
             self._asking_brain = turn.get("brain")
@@ -862,6 +877,13 @@ class State:
         elif name in ("save_skill", "write_file", "remember") and turn.get("browsed"):
             return (
                 "You read a web page in this turn, so that waits: tell them what you'd save, and do it when they ask.",
+                None,
+                None,
+                None,
+            )
+        elif name in ("save_skill", "write_file", "remember") and turn.get("read"):
+            return (
+                "You read mail, Messages or their calendar in this turn, so that waits: tell them what you'd save, and do it when they ask.",
                 None,
                 None,
                 None,
@@ -940,6 +962,9 @@ class State:
                 return said, line, None, None
             if name.startswith("browser_"):
                 return await self._browser_tool(name, args, approver, turn, read_before)
+            if name in AGENT_TOOL_NAMES:
+                said, line = await self.agent_tools.run(name, args, turn)
+                return said, line, None, None
             if self.mcp.owns(name):
                 return await self._mcp_tool(name, args, approver, turn)
             if name == "list_files":
@@ -1598,7 +1623,7 @@ class State:
         server, tool = found
         shown = json.dumps(args, ensure_ascii=False, sort_keys=True)
         label = f"{tool} on {server.name}"[:60]
-        if self.mcp.needs_ok(name):
+        if self.mcp.needs_ok(name) or (turn or {}).get("read"):  # after mail or Messages were read, even a tool that runs at once waits for their OK
             if len(shown) > MOST_COMMAND:
                 return f"Those arguments are too long to ask about ({len(shown)} characters). Send less.", None, None, None
             if approver is not None:

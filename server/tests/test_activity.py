@@ -553,3 +553,96 @@ def test_undo_of_a_skill_with_crlf_lines_works_while_nobody_edited_it(real, real
     path = real_settings.server.data_dir / "skills" / "crlf-other" / "SKILL.md"
     path.write_bytes(path.read_bytes() + b"\n")
     fails(undo(real, item), 409, "conflict")
+
+
+# --- what the scheduler and the draft tool make (agent tools) ----------------------------------------------------------------
+
+
+def test_a_reminder_June_sets_is_cancelled_by_undo(real):
+    tool(real, "remind_me", text="Call the dentist", when="in 2 hours")
+    item = newest(real)
+    assert (item["kind"], item["title"], item["on_her_own"], item["undo"]) == ("scheduled", "Set a reminder: Call the dentist", False, {"label": "Cancel"})
+    assert [i.title for i in state(real).schedule.items] == ["Call the dentist"]
+    ok(undo(real, item), contract.ACTIVITY)
+    assert state(real).schedule.items == []
+    assert ok(undo(real, item), contract.ACTIVITY)["undone_at"]  # the same again changes nothing
+
+
+def test_a_task_June_schedules_is_a_scheduled_item_too(real):
+    from june_server.schedule import Item
+
+    # The tool needs a model that is ready (tests/test_agent_tools.py makes tasks through it): the item is built the
+    # way the tool builds it, and recorded the way the tool records it.
+    item = state(real).schedule.add(Item("sch_t1", "task", "Weekly review", at(15, day=3), "weekly", "Review the week", "local"))
+    state(real).changes.scheduled(item, "tomorrow at 15:00, weekly")
+    shown = newest(real)
+    assert (shown["kind"], shown["title"], shown["detail"]) == ("scheduled", "Set a task: Weekly review", "tomorrow at 15:00, weekly")
+    ok(undo(real, shown), contract.ACTIVITY)
+    assert state(real).schedule.items == []
+
+
+def test_a_reminder_that_already_went_off_cannot_be_cancelled(real, now):
+    tool(real, "remind_me", text="Call the dentist", when="in 2 hours")
+    item = newest(real)
+    now["now"] = at(15)
+    run(real, state(real).schedule.tick, at(15))  # it came due and went off
+    assert state(real).schedule.items == []
+    fails(undo(real, item), 409, "conflict")
+
+
+def test_cancelling_what_was_scheduled_is_recorded_and_put_back_by_undo(real):
+    tool(real, "remind_me", text="Call the dentist", when="in 2 hours", repeat="daily")
+    item_id = state(real).schedule.items[0].id
+    tool(real, "scheduled", cancel=item_id)
+    gone = newest(real)
+    assert (gone["kind"], gone["title"], gone["undo"]) == ("removed", "Cancelled: Call the dentist", {"label": "Put back"})
+    assert state(real).schedule.items == []
+    ok(undo(real, gone), contract.ACTIVITY)
+    (back,) = state(real).schedule.items
+    assert (back.id, back.title, back.repeat) == (item_id, "Call the dentist", "daily")
+
+
+def test_a_draft_June_writes_is_removed_by_undo_unless_it_is_yours_now(real):
+    tool(real, "draft", kind="message", to=["Sam"], text="Running late")
+    made = newest(real)
+    assert (made["kind"], made["title"], made["on_her_own"], made["undo"]) == ("made", "Drafted a message to Sam", False, {"label": "Remove"})
+    draft_id = state(real).drafts.all()[0].id
+    assert f"card_draft_{draft_id}" in state(real).today.cards
+    ok(undo(real, made), contract.ACTIVITY)
+    assert state(real).drafts.all() == [] and f"card_draft_{draft_id}" not in state(real).today.cards
+
+    tool(real, "draft", kind="message", to=["Sam"], text="Running late")
+    made = newest(real)
+    draft_id = state(real).drafts.all()[0].id
+    ok(real.patch(f"/v1/drafts/{draft_id}", json={"text": "Running late, sorry"}), contract.DRAFT)  # you edited it
+    fails(undo(real, made), 409, "conflict")
+    assert [d.text for d in state(real).drafts.all()] == ["Running late, sorry"]
+
+
+def test_a_change_June_makes_to_a_draft_is_put_back_by_undo(real):
+    tool(real, "draft", kind="message", to=["Sam"], text="Running late")
+    draft_id = state(real).drafts.all()[0].id
+    tool(real, "draft", id=draft_id, text="Running 20 minutes late")
+    changed = newest(real)
+    assert (changed["kind"], changed["title"], changed["undo"]) == ("changed", "Changed the draft message to Sam", {"label": "Undo"})
+    ok(undo(real, changed), contract.ACTIVITY)
+    draft = state(real).drafts.get(draft_id)
+    assert (draft.text, draft.to) == ("Running late", ["Sam"])
+    # Once you changed it yourself since, her change isn't taken back over your words.
+    tool(real, "draft", id=draft_id, text="Running 30 minutes late")
+    again = newest(real)
+    real.patch(f"/v1/drafts/{draft_id}", json={"text": "Running 30 minutes late, sorry"})
+    fails(undo(real, again), 409, "conflict")
+
+
+def test_a_reminder_that_goes_off_is_pushed(pushing, now):
+    client, fake = pushing
+    tool(client, "remind_me", text="Call the dentist", when="in 2 hours")
+    tool(client, "remind_me", text="Pay the rent", when="in 2 hours")  # Money stays home
+    now["now"] = at(14, 1)
+    run(client, state(client).schedule.tick, at(14, 1))
+    until(lambda: len(fake.pushes) >= 2)
+    alerts = sorted(push.body["aps"]["alert"]["title"] for push in fake.pushes)
+    assert alerts == sorted(["Call the dentist", push.GENERIC_TITLE])
+    assert {push.body["aps"]["thread-id"] for push in fake.pushes} == {"reminders"}
+    assert not any(b"rent" in push.raw for push in fake.pushes)

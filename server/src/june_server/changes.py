@@ -9,9 +9,11 @@ forgotten. Sent and bought things have no undo.
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import re
 
+from . import clock
 from .activity import ActivityLog, Undo
 from .commands import MOST_FILE
 from .errors import ApiError
@@ -64,6 +66,10 @@ class Changes:
         self.log.on_undo("file", self._undo_file)
         self.log.on_undo("skill", self._undo_skill)
         self.log.on_undo("fact", self._undo_fact)
+        self.log.on_undo("schedule.cancel", self._undo_schedule)
+        self.log.on_undo("schedule.restore", self._undo_unschedule)
+        self.log.on_undo("draft.discard", self._undo_draft_made)
+        self.log.on_undo("draft.revert", self._undo_draft_changed)
 
     # --- files June writes ---
 
@@ -166,6 +172,90 @@ class Changes:
         except WikiError:
             raise _conflict("That fact is already gone, or you changed it") from None
         mine.index.rebuild(mine.store.pages(), mine.store.head())
+
+    # --- reminders and tasks June scheduled (schedule.py) ---
+
+    def scheduled(self, item, when: str) -> None:
+        what = "reminder" if item.kind == "reminder" else "task"
+        self.log.record(
+            "scheduled",
+            f"Set a {what}: {item.title}",
+            detail=when,
+            on_her_own=False,
+            undo=Undo("schedule.cancel", "Cancel", {"id": item.id}),
+        )
+
+    def unscheduled(self, item) -> None:
+        self.log.record(
+            "removed",
+            f"Cancelled: {item.title}",
+            on_her_own=False,
+            undo=Undo("schedule.restore", "Put back", {"item": item.line()}),
+        )
+
+    def _undo_schedule(self, args: dict) -> None:
+        # Gone already (it fired, or was cancelled): there is nothing to cancel any more.
+        if self.state.schedule.cancel(args["id"]) is None:
+            raise _conflict("That is not scheduled any more")
+
+    def _undo_unschedule(self, args: dict) -> None:
+        from .schedule import Item
+
+        schedule = self.state.schedule
+        item = Item.read(args["item"])
+        if any(other.id == item.id for other in schedule.items):
+            return
+        if item.at <= clock.now() and not item.repeat:
+            raise _conflict("That time has passed")
+        schedule.add(item)
+
+    # --- drafts June wrote (agent_tools.draft) ---
+
+    @staticmethod
+    def draft_state(draft) -> dict:
+        return {"text": draft.text, "subject": draft.subject, "to": draft.to}
+
+    @classmethod
+    def _draft_sha(cls, draft) -> str:
+        return _sha(json.dumps(cls.draft_state(draft), sort_keys=True))
+
+    def draft_made(self, draft) -> None:
+        who = ", ".join(draft.to or [])
+        self.log.record(
+            "made",
+            f"Drafted {'an' if draft.kind == 'email' else 'a'} {draft.kind}" + (f" to {who}" if who else ""),
+            on_her_own=False,
+            undo=Undo("draft.discard", "Remove", {"id": draft.id, "after": self._draft_sha(draft)}),
+        )
+
+    def draft_changed(self, before: dict, draft) -> None:
+        who = ", ".join(draft.to or [])
+        self.log.record(
+            "changed",
+            f"Changed the draft {draft.kind}" + (f" to {who}" if who else ""),
+            on_her_own=False,
+            undo=Undo("draft.revert", "Undo", {"id": draft.id, "before": before, "after": self._draft_sha(draft)}),
+        )
+
+    def _draft_untouched(self, args: dict):
+        try:
+            draft = self.state.drafts.get(args["id"])
+        except ApiError:
+            raise _conflict("That draft is gone") from None
+        if self._draft_sha(draft) != args["after"]:
+            raise _conflict("That draft changed since June wrote it")  # your words are not thrown away
+        return draft
+
+    def _undo_draft_made(self, args: dict) -> None:
+        self._draft_untouched(args)
+        self.state.drafts.discard(args["id"])
+
+    def _undo_draft_changed(self, args: dict) -> None:
+        from .models import DraftPatch
+
+        self._draft_untouched(args)
+        before = args["before"]
+        self.state.drafts.revise(args["id"], DraftPatch(text=before["text"], subject=before["subject"] or "", to=before["to"] or []))
 
     # --- proposals and Desk tasks that finished ---
 
