@@ -1,0 +1,9 @@
+// Copy this file to Signing.xcconfig and fill it in. Signing.xcconfig is not committed.
+// See docs/app-store.md for where each value comes from.
+
+// Your team ID: developer.apple.com > Account > Membership details.
+DEVELOPMENT_TEAM = ABCDE12345
+
+// Your own reverse-domain ID. Create the same ID in Certificates, Identifiers & Profiles,
+// and use it when you create the app in App Store Connect.
+JUNE_BUNDLE_ID = com.example.june

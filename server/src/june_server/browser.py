@@ -132,6 +132,31 @@ _USER_FIELDS = (
 )
 _PASSWORD_FIELD = "input[type=password]:visible"
 
+# Where a checkout keeps each card field, best guess first.
+_CARD_FIELDS = {
+    "number": (
+        "input[autocomplete='cc-number']", "input[name*='cardnumber' i]", "input[name*='card_number' i]",
+        "input[name*='card-number' i]", "input[id*='cardnumber' i]", "input[id*='card-number' i]",
+        "input[aria-label*='card number' i]", "input[placeholder*='card number' i]",
+    ),
+    "name": ("input[autocomplete='cc-name']", "input[name*='cardholder' i]", "input[name*='nameoncard' i]", "input[name*='ccname' i]"),
+    "exp": (
+        "input[autocomplete='cc-exp']", "input[name*='expiry' i]", "input[name*='exp-date' i]", "input[name*='expdate' i]",
+        "input[placeholder*='MM / YY' i]", "input[placeholder*='MM/YY' i]",
+    ),
+    "exp_month": ("select[autocomplete='cc-exp-month']", "input[autocomplete='cc-exp-month']", "select[name*='month' i]", "input[name*='exp_month' i]"),
+    "exp_year": ("select[autocomplete='cc-exp-year']", "input[autocomplete='cc-exp-year']", "select[name*='year' i]", "input[name*='exp_year' i]"),
+    "code": (
+        "input[autocomplete='cc-csc']", "input[name*='cvc' i]", "input[name*='cvv' i]", "input[name*='csc' i]",
+        "input[name*='securitycode' i]", "input[name*='security_code' i]",
+    ),
+}
+# Payment processors whose card fields live in their own frames inside a checkout.
+PAYMENT_FRAMES = (
+    "stripe.com", "braintreegateway.com", "adyen.com", "shopifycs.com", "pci.shopifyinc.com",
+    "checkout.com", "squareup.com", "paypal.com",
+)
+
 
 class BrowserBusy(Exception):
     """You have the browser right now."""
@@ -163,6 +188,7 @@ class Backend:
     async def type_text(self, text: str) -> None: ...
     async def press(self, key: str) -> None: ...
     async def fill_login(self, username: str, password: str, origin: str) -> str: ...
+    async def fill_card(self, card: dict, origin: str) -> str: ...
 
 
 class PlaywrightBackend(Backend):
@@ -484,6 +510,47 @@ class PlaywrightBackend(Backend):
                 return "filled"
         return "signed_in"
 
+    async def fill_card(self, card: dict, origin: str) -> str:
+        """Fill a checkout's card fields: "filled", "no_form", "moved" or "unsafe".
+
+        The card goes straight from here into the fields: on the top page only if its form posts to the same
+        https origin, and in frames only from known payment processors. Nothing is submitted here."""
+        page = self._page
+        if origin_of(page.url) != origin:
+            return "moved"
+        if not page.url.startswith("https://"):
+            return "unsafe"
+        frames = [page.main_frame] + [frame for frame in page.frames if frame is not page.main_frame and payment_frame(frame.url)]
+        filled: set[str] = set()
+        for frame in frames:
+            for key, selectors in _CARD_FIELDS.items():
+                if key in filled or not card_values(card, key)[0]:
+                    continue
+                field = await self._first([selector + ":visible" for selector in selectors], within=frame)
+                if field is None:
+                    continue
+                if frame is page.main_frame and not safe_for_password(page.url, await field.evaluate(_FORM_ACTION)):
+                    return "unsafe"
+                if self._page is not page or origin_of(page.url) != origin:
+                    return "moved"
+                if await field.evaluate("el => el.tagName") == "SELECT":
+                    for value in card_values(card, key):
+                        try:
+                            await field.select_option(value, timeout=3_000)
+                            break
+                        except Exception:
+                            continue
+                    else:
+                        continue
+                elif key == "exp" and await field.evaluate("el => el.type") == "month":
+                    await field.fill(card_values(card, "exp_iso")[0], timeout=10_000)  # a month field wants 2030-07
+                else:
+                    await field.fill(card_values(card, key)[0], timeout=10_000)
+                filled.add(key)
+        if "number" not in filled:
+            return "no_form"
+        return "filled" if self._page is page and origin_of(page.url) == origin else "moved"
+
 
 # Where the field's form sends it, and how: "" when it has no form or no action. A submit button's own
 # formaction and formmethod win over the form's, so they count too.
@@ -537,6 +604,28 @@ def origin_of(url: str) -> str:
     return f"{parts.scheme}://{parts.hostname.lower()}" + (f":{port}" if port and port != default else "")
 
 
+def payment_frame(url: str) -> bool:
+    """A frame a known payment processor serves over https, like the card box on a Stripe checkout."""
+    parts = urlsplit(url)
+    host = (parts.hostname or "").lower()
+    return parts.scheme == "https" and any(host == name or host.endswith("." + name) for name in PAYMENT_FRAMES)
+
+
+def card_values(card: dict, key: str) -> list[str]:
+    """What to put in a card field, in the forms checkouts accept (first one that fits wins)."""
+    month = card.get("exp_month", "").lstrip("0") or "0"
+    year = card.get("exp_year", "")
+    full_year = year if len(year) == 4 else ("20" + year[-2:] if year else "")
+    if key == "exp":
+        return [f"{int(month):02d}/{full_year[-2:]}"]
+    if key == "exp_iso":
+        return [f"{full_year}-{int(month):02d}"]
+    if key == "exp_month":
+        return [f"{int(month):02d}", month]
+    if key == "exp_year":
+        return [full_year, full_year[-2:]]
+    return [card.get(key, "")]
+
 def words_of(text: str) -> str:
     """Labels and addresses split into words: buy_now, buyNow and /place-order all read as words."""
     return re.sub(r"[_\W]+|(?<=[a-z])(?=[A-Z])", " ", text)
@@ -553,12 +642,34 @@ def same_site_plain(current: str, url: str) -> bool:
     return bool(here.hostname) and here.hostname == there.hostname and not (there.query or there.fragment or there.username or there.password)
 
 
-def shows_total(text: str, amount: str) -> bool:
-    """Whether a page still shows the total that was approved (42.50, 42,50 or 1,042.50 style)."""
+# What a page says right before the amount it charges. Subtotal doesn't count: shipping and tax come on top.
+_TOTAL_WORDS = re.compile(r"\b(sub)?total\b|\bamount due\b|\bdue (?:now|today)\b|\byou(?:'ll| will)? pay\b|\bpay\b", re.IGNORECASE)
+_SYMBOLS = {"$": {"USD", "CAD", "AUD", "NZD", "MXN", "SGD", "HKD"}, "€": {"EUR"}, "£": {"GBP"}, "¥": {"JPY", "CNY"}, "₹": {"INR"}, "₩": {"KRW"}}
+_CODES = re.compile(r"\b(USD|EUR|GBP|JPY|CAD|AUD|CHF|CNY|INR|MXN|NZD|SEK|NOK|DKK|KRW|SGD|HKD|BRL|ZAR|PLN)\b")
+
+
+def _same_currency(near: str, currency: str) -> bool:
+    """No currency right next to the amount, or only ones that can be this currency."""
+    symbols = [c for c in near if c in _SYMBOLS]
+    return all(currency in _SYMBOLS[c] for c in symbols) and all(code == currency for code in _CODES.findall(near))
+
+
+def shows_total(text: str, amount: str, currency: str = "") -> bool:
+    """Whether a page shows the approved amount as what it charges (42.50, 42,50 or 1,042.50 style): after a
+    word like Total, Amount due or Pay (not Subtotal), with no other currency next to it."""
     whole, _, cents = amount.partition(".")
     grouped = f"{int(whole):,}"
     forms = {amount, f"{whole},{cents}" if cents else whole, f"{grouped}.{cents}" if cents else grouped}
-    return any(re.search(r"(?<![\d.,])" + re.escape(form) + r"(?![\d])", text) for form in forms)
+    for form in forms:
+        for found in re.finditer(r"(?<![\d.,])" + re.escape(form) + r"(?![\d])", text):
+            said = list(_TOTAL_WORDS.finditer(text[max(0, found.start() - 80) : found.start()]))
+            if not said or said[-1].group(1):
+                continue  # nothing calls it the total, or the nearest word is Subtotal
+            near = text[max(0, found.start() - 6) : found.start()] + " " + text[found.end() : found.end() + 6]
+            if currency and not _same_currency(near, currency):
+                continue
+            return True
+    return False
 
 
 def domain_of(url: str) -> str:

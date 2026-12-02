@@ -67,6 +67,7 @@ struct ChatView: View {
             photos = Array((photos + added.map(PendingPhoto.init)).prefix(4))
         }
         .imageViewer($viewing)
+        .task { await store.refreshChatCheckIns() }
         .task {
             // Launch argument for screenshots: `-JuneConsent YES` asks something that needs the web.
             if UserDefaults.standard.bool(forKey: "JuneConsent"), store.useSampleData, !sentConsentDemo {
