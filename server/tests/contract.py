@@ -1,4 +1,4 @@
-"""docs/api.md v0.5, written out a second time for the tests.
+"""docs/api.md v0.6, written out a second time for the tests.
 
 This is on purpose not built from the server's models: the tests compare what
 the server sends with what the contract says, so a mistake in the models
