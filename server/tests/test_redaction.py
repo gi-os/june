@@ -71,6 +71,8 @@ def test_codes_links_and_passwords_are_masked(text, expected):
         "Your code is Monday.",
         "Shipping to:\nPostal code\n94107\nCity\nSan Francisco",
         "Postal code: 94107 and ZIP code\n94107",
+        "For verification, choose option 2 and enter order 4567.",
+        "The door code is with reception on floor 2, room 1204.",
         "Area code 415, promo code 2026",
         "Meet at the corner of 5th and Main",
         "",

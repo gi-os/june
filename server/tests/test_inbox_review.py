@@ -284,6 +284,15 @@ def test_a_search_matches_the_way_the_index_does_for_underscores_and_look_alike_
     assert said(rig.client, token, "search_memory", query="fin") == "Nothing about that."
 
 
+def test_a_search_uses_the_indexs_own_idea_of_a_word_for_characters_python_and_sqlite_split_differently(rig):
+    # U+058D is a symbol SQLite's tokenizer keeps inside a word and Python's \w does not: "xx\u058dabc" is one word to the index.
+    hide(rig, "Cabin", "place", "Cabin has abc plans")  # Messages: hidden
+    hide(rig, "Cabin", "place", "A note on xx\u058dabc", source_kind="note")  # visible, but no word "abc" in it for the index
+    rig.state.mine.index.rebuild(rig.state.mine.store.pages(), rig.state.mine.store.head())
+    token = pair(rig.client)
+    assert said(rig.client, token, "search_memory", query="abc") == "Nothing about that."
+
+
 def test_claude_is_not_told_what_messages_said_by_ask_june_a_search_or_a_removed_fact(rig, chat):
     fill_texts(rig, chat)
     rig.cycle()

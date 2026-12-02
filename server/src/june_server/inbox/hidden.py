@@ -11,8 +11,7 @@ The local model sees everything. This is for what a cloud model, or Claude throu
 from __future__ import annotations
 
 import copy
-import re
-import unicodedata
+import sqlite3
 from collections import Counter
 
 from ..brain import RECALL_PAGES, meaningful_words, recall
@@ -45,25 +44,33 @@ def shown(page, hidden: set[str]):
     return visible
 
 
-_WORD = re.compile(r"[^\W_]+")  # letters and digits: the index splits at an underscore too
 MANY = 100  # pages looked at per word: the index's own top pages, before a page is judged by what is visible
 
 
-def _tokens(text: str) -> list[str]:
-    """Words the way the search index reads them: lower case, accents taken off, split at anything that is not a
-    letter or a digit. (Accents only: the index doesn't fold ligatures or full-width letters, so neither does this.)"""
-    plain = "".join(c for c in unicodedata.normalize("NFD", text) if not unicodedata.combining(c))
-    return _WORD.findall(plain.lower())
+def _text_of(page) -> str:
+    return " ".join([page.title, *page.aliases, page.summary, *(fact.text for fact in page.facts)])
 
 
-def holds(page, word: str) -> bool:
-    """Does the page, as shown, have a word that starts with this one? (The index matches the start of a word.)"""
-    start = _tokens(word)
-    if not start:
-        return False
-    wanted = start[0]
-    text = " ".join([page.title, *page.aliases, page.summary, *(fact.text for fact in page.facts)])
-    return any(token.startswith(wanted) for token in _tokens(text))
+def _holding(pages: dict, words: list[str]) -> dict[str, set[str]]:
+    """For each word, the pages that, as shown, hold it. Judged by SQLite's own full-text tokenizer with the index's
+    settings and the index's query form, so a page counts exactly when the index would have matched its visible text
+    (Python and SQLite do not agree on every character, so a Python re-implementation would let a page through that
+    only a hidden fact matched)."""
+    ids = list(pages)
+    db = sqlite3.connect(":memory:")
+    try:
+        db.execute("CREATE VIRTUAL TABLE t USING fts5(text, tokenize = 'unicode61 remove_diacritics 2')")
+        db.executemany("INSERT INTO t (rowid, text) VALUES (?, ?)", [(n, _text_of(pages[i])) for n, i in enumerate(ids)])
+        held: dict[str, set[str]] = {}
+        for word in words:
+            try:
+                rows = db.execute("SELECT rowid FROM t WHERE t MATCH ?", (f'"{word}"*',)).fetchall()
+            except sqlite3.Error:
+                rows = []
+            held[word] = {ids[n] for (n,) in rows}
+        return held
+    finally:
+        db.close()
 
 
 def recalled(wiki, text: str, hidden: set[str], limit: int = RECALL_PAGES) -> list:
@@ -74,19 +81,23 @@ def recalled(wiki, text: str, hidden: set[str], limit: int = RECALL_PAGES) -> li
     there. Here each word's candidate pages are judged by the page as shown, then the best are taken."""
     if not hidden:
         return recall(wiki, text, limit)
+    words = list(dict.fromkeys(meaningful_words(text)))
+    candidates = {word: wiki.index.search(word, MANY) or [] for word in words}
+    pages: dict[str, object] = {}
+    for page_ids in candidates.values():
+        for page_id in page_ids:
+            if page_id not in pages:
+                try:
+                    pages[page_id] = shown(wiki.store.get(page_id), hidden)
+                except Exception:  # a page removed since the index saw it
+                    continue
+    held = _holding(pages, words)
     score: Counter[str] = Counter()
     first_seen: dict[str, int] = {}
-    seen: dict[str, object] = {}
-    for word in dict.fromkeys(meaningful_words(text)):
-        for page_id in wiki.index.search(word, MANY) or []:
-            if page_id not in seen:
-                try:
-                    seen[page_id] = shown(wiki.store.get(page_id), hidden)
-                except Exception:  # a page removed since the index saw it
-                    seen[page_id] = None
-            page = seen[page_id]
-            if page is not None and holds(page, word):
+    for word in words:
+        for page_id in candidates[word]:
+            if page_id in held[word]:
                 score[page_id] += 1
                 first_seen.setdefault(page_id, len(first_seen))
     best = sorted(score, key=lambda page_id: (-score[page_id], first_seen[page_id]))[:limit]
-    return [seen[page_id] for page_id in best]
+    return [pages[page_id] for page_id in best]
