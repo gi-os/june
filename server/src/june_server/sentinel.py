@@ -17,8 +17,9 @@ it says how it went with ``sentinel.record(...)``. What the Sentinel keeps:
   (buying, sending, signing in) that cannot be set to ``allow``. A kind nobody has heard of is ``ask``.
 - **Limits.** A rate limit per kind, and a daily spending total that works with
   ``[actions] daily_spending_cap`` (the existing cap) and any per-purchase cap.
-- **A pause.** "June stops acting; reading still works." One flag in the same file, so the
-  owner can set it from a terminal while the server runs, and later from the phone.
+- **A pause.** "June stops acting; reading still works." A small file of its own
+  (``<data_dir>/paused.json``), so the owner can set it from a terminal while the server runs,
+  and later from the phone, and it holds whatever happens to the policy file.
 - **An audit log.** ``<data_dir>/audit.jsonl``: what, when, why, which approval, the result.
   Never secret values: everything goes through ``redact`` and URLs lose their query. Each
   line holds the hash of the line before it, so an edited or removed line shows up in
@@ -262,6 +263,7 @@ class Sentinel:
         self._repair = repair
         self.audit_path = self.data_dir / "audit.jsonl"
         self.policy_path = self.data_dir / "sentinel.json"
+        self.pause_path = self.data_dir / "paused.json"
         self._config_cap = _money(cap) if cap else None
         self._external_spent = external_spent
         self._now = now
@@ -274,6 +276,7 @@ class Sentinel:
         self._spent: list[tuple[str, Decimal]] = []  # (day, amount) committed today
         self._audit_error = ""
         self._pending_repair = False
+        self._mark: tuple[tuple[int, int] | None, dict | None] = (None, None)  # the pause file as last read
         self._load_policy(force=True)
         self._start_audit()
 
@@ -375,25 +378,61 @@ class Sentinel:
 
     # --- the owner's controls -----------------------------------------------------------------
 
+    def _current_pause(self) -> dict | None:
+        """Why June is paused, or None. Call it holding the lock, after ``_load_policy``.
+
+        The owner's pause is its own file, so repairing, replacing or deleting the policy file
+        never lifts it; only ``resume`` does. A pause in the policy file (an older file, or a file
+        that cannot be read) counts too. The file being there is the pause: what it holds is only the reason."""
+        try:
+            info = self.pause_path.stat()
+        except FileNotFoundError:
+            self._mark = (None, None)
+            return self._policy.paused
+        except OSError as problem:  # cannot even look: stay paused
+            return {"since": "", "by": "sentinel", "reason": f"The pause file cannot be checked ({problem.__class__.__name__})"}
+        seen = (info.st_mtime_ns, info.st_size)
+        if self._mark[0] != seen:
+            try:
+                raw = json.loads(self.pause_path.read_text())
+            except (OSError, ValueError):
+                raw = {}
+            raw = raw if isinstance(raw, dict) else {}
+            self._mark = (seen, {key: str(raw.get(key) or "") for key in ("since", "by", "reason")})
+        return self._mark[1]
+
     @property
     def paused(self) -> bool:
         with self._lock:
             self._load_policy()
-            return self._policy.paused is not None
+            return self._current_pause() is not None
 
     def pause(self, reason: str = "", by: str = "owner") -> None:
-        """June stops acting. Reading still works. Lasts until ``resume``, across restarts."""
+        """June stops acting. Reading still works. Lasts until ``resume``, across restarts.
+
+        Kept in its own file, so it works, and is still there after a repair, when the policy file
+        cannot be read."""
         with self._lock:
-            since = self._now().isoformat()
+            mark = {"since": self._now().isoformat(), "by": clean_text(by, 60), "reason": clean_text(reason, 200)}
             try:
-                self._edit_policy(lambda c: c.update(paused={"since": since, "by": clean_text(by, 60), "reason": clean_text(reason, 200)}))
-            except ValueError as problem:
-                log.warning("%s June is already paused because of it.", problem)  # a file that cannot be read pauses her
+                self.data_dir.mkdir(parents=True, exist_ok=True)
+                scratch = self.pause_path.with_suffix(".tmp")
+                descriptor = os.open(scratch, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                with os.fdopen(descriptor, "w") as handle:
+                    handle.write(json.dumps(mark, indent=2, sort_keys=True) + "\n")
+                scratch.replace(self.pause_path)
+            except OSError as problem:
+                raise ValueError(f"Could not save the pause ({problem.__class__.__name__}). Check the data folder.") from None
             self._append({"ev": "admin", "kind": "pause", "detail": clean_text(reason, MOST_DETAIL), "by": clean_text(by, 60)})
 
     def resume(self, by: str = "owner") -> None:
         with self._lock:
-            self._edit_policy(lambda c: c.update(paused=None))
+            if self.policy_path.exists():  # a pause an older file holds; a file that cannot be read raises, and nothing changes
+                self._edit_policy(lambda c: c.pop("paused", None))
+            try:
+                self.pause_path.unlink(missing_ok=True)
+            except OSError as problem:
+                raise ValueError(f"Could not lift the pause ({problem.__class__.__name__}). Delete {self.pause_path.name} yourself.") from None
             self._append({"ev": "admin", "kind": "resume", "by": clean_text(by, 60)})
 
     def set_verdict(self, kind: str, verdict: str, by: str = "owner") -> None:
@@ -439,8 +478,9 @@ class Sentinel:
     def _decide(self, kind: str, target: str, cost: Any, tainted: bool) -> tuple[Verdict, str, str, Kind]:
         spec = KINDS.get(kind, UNKNOWN)
         policy = self._policy
-        if policy.paused is not None and not spec.reads:
-            why = clean_text(policy.paused.get("reason") or "", 120)
+        pause = self._current_pause()
+        if pause is not None and not spec.reads:
+            why = clean_text(pause.get("reason") or "", 120)
             return "deny", "June is paused. Reading still works." + (f" {why}" if why else ""), "paused", spec
         verdict, rule = spec.default, "default"
         if kind not in KINDS:
@@ -594,7 +634,7 @@ class Sentinel:
             # The owner may have paused June while the card waited.
             with self._lock:
                 self._load_policy()
-                if self._policy.paused is not None and not KINDS.get(decision.kind, UNKNOWN).reads:
+                if self._current_pause() is not None and not KINDS.get(decision.kind, UNKNOWN).reads:
                     self.record(kind, target, "stopped: June is paused", ref=decision.id, approval=approval)
                     return Guarded(decision, approval=approval, why_not="June was paused before this ran")
         try:
@@ -740,7 +780,7 @@ class Sentinel:
         """For a status screen: paused or not, today's spending, and the log's last line."""
         with self._lock:
             self._load_policy()
-            paused = self._policy.paused
+            paused = self._current_pause()
             cap = self._policy.cap if self._policy.cap is not None else self._config_cap
             return {
                 "paused": paused is not None,

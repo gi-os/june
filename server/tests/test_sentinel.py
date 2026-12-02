@@ -217,6 +217,58 @@ def test_pause_lasts_across_restarts_and_resume_undoes_it(tmp_path, clock):
     assert not make(tmp_path, clock).paused
 
 
+def test_a_pause_asked_for_while_the_policy_file_is_broken_survives_its_repair(tmp_path, clock):
+    path = tmp_path / "sentinel.json"
+    path.write_text("{ half-typed")
+    sentinel = make(tmp_path, clock)
+    sentinel.pause("maintenance", by="terminal")
+    path.write_text("{}")  # the owner fixes the file and says nothing about a pause
+    assert sentinel.paused and sentinel.check_now("command.run").denied
+    assert sentinel.summary()["paused_reason"] == "maintenance" and sentinel.summary()["policy_problem"] is None
+    assert make(tmp_path, clock).paused  # and a restart does not lift it
+    sentinel.resume()
+    assert not sentinel.paused and not make(tmp_path, clock).paused
+
+
+def test_replacing_or_deleting_the_policy_file_does_not_lift_the_owners_pause(tmp_path, clock):
+    settings_file(tmp_path, profile="strict")
+    sentinel = make(tmp_path, clock)
+    sentinel.pause("away")
+    (tmp_path / "sentinel.json").write_text("{}")
+    assert sentinel.paused
+    (tmp_path / "sentinel.json").unlink()
+    assert sentinel.paused and sentinel.check_now("command.run").denied
+
+
+def test_a_pause_in_an_older_policy_file_still_pauses_and_resume_clears_it(tmp_path, clock):
+    settings_file(tmp_path, paused={"since": "2026-01-01T00:00:00+00:00", "by": "phone", "reason": "old style"})
+    sentinel = make(tmp_path, clock)
+    assert sentinel.paused and sentinel.summary()["paused_reason"] == "old style"
+    sentinel.resume()
+    assert not sentinel.paused and "paused" not in json.loads((tmp_path / "sentinel.json").read_text())
+
+
+def test_the_pause_file_is_private_and_resume_without_a_policy_file_makes_none(tmp_path, clock):
+    sentinel = make(tmp_path, clock)
+    sentinel.pause("quiet")
+    assert (tmp_path / "paused.json").stat().st_mode & 0o777 == 0o600
+    assert json.loads((tmp_path / "paused.json").read_text())["reason"] == "quiet"
+    sentinel.resume()
+    assert not (tmp_path / "paused.json").exists() and not (tmp_path / "sentinel.json").exists()
+
+
+def test_a_pause_file_that_cannot_be_read_still_pauses_and_one_that_cannot_be_written_says_so(tmp_path, clock, capsys):
+    (tmp_path / "paused.json").write_text("not json at all")
+    assert make(tmp_path, clock).paused  # the file being there is the pause
+    (tmp_path / "paused.json").unlink()
+    (tmp_path / "paused.json").mkdir()  # nothing can be written over this
+    sentinel = make(tmp_path, clock)
+    with pytest.raises(ValueError, match="Could not save the pause"):
+        sentinel.pause("x")
+    assert s.main(["--data", str(tmp_path), "pause", "x"]) == 2
+    assert "Could not save the pause" in capsys.readouterr().err
+
+
 def test_pause_set_from_another_process_is_seen_at_once(tmp_path, clock):
     server, terminal = make(tmp_path, clock), make(tmp_path, clock)
     assert server.check_now("command.run").verdict == "ask"
@@ -674,8 +726,8 @@ def test_a_policy_file_that_cannot_be_read_is_never_overwritten(tmp_path, clock,
         with pytest.raises(ValueError, match="Fix it or delete it"):
             change()
         assert path.read_bytes() == before
-    sentinel.pause("again")  # already paused because of the file: no error, no change to it
-    assert path.read_bytes() == before
+    sentinel.pause("again")  # the pause has its own file: it works, and the damaged one is left alone
+    assert path.read_bytes() == before and (tmp_path / "paused.json").is_file()
     assert s.main(["--data", str(tmp_path), "deny", "command.run"]) == 2
     assert s.main(["--data", str(tmp_path), "resume"]) == 2
     assert "cannot be read" in capsys.readouterr().err
