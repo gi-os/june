@@ -123,6 +123,8 @@ def test_an_old_value_alone_is_wrong_and_an_old_value_said_as_past_is_right():
         ("She has lived in Porto for two years.", "wrong"),
         ("She lives in Lisbon. She has lived in Porto in the past.", "right"),
         ("She has lived in Porto in the past, now in Lisbon.", "right"),
+        ("She has lived in Lisbon since she moved there in the past year.", "right"),
+        ("She has lived in Porto in the past few years.", "wrong"),
         ("She lived in Lisbon. She now lives in Porto.", "wrong"),
     ],
 )
