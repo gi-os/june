@@ -1,8 +1,13 @@
 """June changing its own code (plan step 3): file tools, local git, and the change-my-code skill."""
 
+import subprocess
+from pathlib import Path
+
 import pytest
 
+from june_server.app import create_app
 from june_server.commands import Commands, list_files, read_file, write_file
+from june_server.config import load_settings
 from june_server.skills import SkillStore
 from test_chat import send
 from test_local_model import fake_model, model_chat  # noqa: F401 (fixtures)
@@ -43,11 +48,27 @@ def test_commands_run_in_a_folder_inside_the_workspace(tmp_path):
     assert commands.run("pwd", shell=True, folder="missing")[0] == 2
 
 
-def test_june_commits_as_itself(tmp_path):
-    commands = Commands(tmp_path)
-    (tmp_path / "repo").mkdir()
-    commands.run("git init -q && echo hi > a.txt && git add -A && git commit -qm first", shell=True, folder="repo")
-    assert commands.run("git log -1 --format=%an/%ae", shell=False, folder="repo") == (0, "June/june")
+@pytest.mark.parametrize("configured", [None, "1+sample[bot]@users.noreply.github.com"])
+def test_june_commits_as_itself(tmp_path, monkeypatch, configured):
+    monkeypatch.chdir(tmp_path)
+    if configured:
+        path = tmp_path / "june.toml"
+        path.write_text(f'[server]\ngit_commit_email = "{configured}"\n')
+        commands = create_app(load_settings(path)).state.june.commands
+    else:
+        commands = Commands(tmp_path)
+    repo = commands.workspace / "repo"
+    repo.mkdir(parents=True)
+    assert commands.run(
+        "git init -q && echo hi > a.txt && git add -A && git commit -qm first", shell=True, folder="repo"
+    ) == (0, "")
+    email = configured or "june@users.noreply.github.com"
+    assert commands.run("git log -1 --format=%an/%ae/%cn/%ce", shell=False, folder="repo") == (
+        0, f"June/{email}/June/{email}",
+    )
+    checker = Path(__file__).resolve().parents[2] / "tools" / "privacy-check"
+    checked = subprocess.run([checker, "HEAD"], cwd=repo, capture_output=True, text=True)
+    assert (checked.returncode, checked.stdout, checked.stderr) == (0, "", "")
 
 
 def test_file_tools_stay_in_the_workspace(tmp_path):

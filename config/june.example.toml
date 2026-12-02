@@ -8,6 +8,8 @@ data_dir = "data"          # wiki, archive, indexes
 # The https address the phone uses, without /v1, e.g. from `tailscale serve`.
 # Set it and the server prints a pairing link to open on the phone.
 # public_url = "https://<home-server>.<tailnet>.ts.net"
+# Optional GitHub noreply address for commits June makes in its workspace.
+# git_commit_email = "june@users.noreply.github.com"
 
 [you]
 # What June calls you in chat. Left out, June doesn't guess.
