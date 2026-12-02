@@ -17,12 +17,15 @@ from collections import Counter
 from collections.abc import AsyncIterator, Callable
 from functools import partial
 
+from pydantic import ValidationError
+
 from . import clock, sample, sample_life
 from .config import Settings
 from .errors import not_found
 from .memory.wiki import WikiMemory
 from .models import (
     Board,
+    Draft,
     ImageRef,
     MemoryRef,
     Message,
@@ -45,6 +48,7 @@ from .meetings import Meetings
 from .onboarding import Onboarding
 from .privacy import PrivacyStore
 from .proposals import Drafts, Proposals
+from .style import GPUStyleModel, StyleModel, Writing, WritingStyle
 from .tasks import TaskStore
 from .today import TodayCards
 from .voice import Voice, chat_tidy, find_soul
@@ -114,6 +118,13 @@ class State:
         # it, chat answers with the canned sample replies.
         gpu = settings.gpu
         self.brain = LocalModel(gpu.base_url, gpu.main_model) if gpu.base_url else None
+        self.style = WritingStyle(settings.server.data_dir if self.real else None)
+        for source in ("mail", "notes"):
+            if not getattr(settings.privacy, source) and self.style.enabled(source):
+                self.style.disconnect(source, forget=False)
+        self.style_model: StyleModel | None = GPUStyleModel(self.brain) if self.brain else None
+        self._style_wake = asyncio.Event()
+        self._style_job: asyncio.Task | None = None
         if self.real:
             sample_cards = []
         else:
@@ -121,7 +132,7 @@ class State:
             cards[1].view = sample_life.photos_view()
             sample_cards = [*cards, *sample_life.live_cards()]
         self.today = TodayCards(sample_cards, settings.sample_delay, review=self.voice.review)
-        self.proposals = Proposals(settings.sample_delay, on_change=self.today.proposal_changed)
+        self.proposals = Proposals(settings.sample_delay, on_change=self._proposal_changed)
         if not self.real:
             for proposal, outcome in sample_life.proposals():
                 self.proposals.add(proposal, outcome)
@@ -135,6 +146,8 @@ class State:
             uploads,
             imported=lambda source: len(self.importer.items(source)),
             pages_made=lambda: len(self.mine.store.pages()),
+            style_source=self.style.available,
+            style_enabled=self.style.enabled,
         )
         self.privacy = PrivacyStore(settings.consent_seconds)
         self.meetings = Meetings(settings.sample_delay, sample=not self.real)
@@ -151,6 +164,8 @@ class State:
     def start(self) -> None:
         """Begin the scripted background work. Needs a running event loop."""
         self.tasks.start()
+        if self.real and self.style_model is not None:
+            self._style_job = asyncio.create_task(self._style_nights())
 
     def close_streams(self) -> None:
         """Ask every open event stream to end. Safe to call from a signal handler."""
@@ -159,10 +174,53 @@ class State:
 
     async def stop(self) -> None:
         self.close_streams()
+        if self._style_job is not None:
+            self._style_job.cancel()
+            await asyncio.gather(self._style_job, return_exceptions=True)
         await self.tasks.stop()
         await self.today.stop()
         await self.proposals.stop()
         await self.meetings.stop()
+
+    def connect_style(self, source: str) -> None:
+        if self.style.available(source) and not self.style.enabled(source):
+            history = (writing for message in self.messages if (writing := self._chat_writing(message)) is not None)
+            self.style.connect(source, history if source == "chat" else ())
+            self._style_wake.set()
+
+    def disconnect_style(self, source: str, forget: bool) -> None:
+        self.style.disconnect(source, forget)
+        if forget:
+            self._style_wake.set()
+
+    async def _style_nights(self) -> None:
+        model = self.style_model
+        if model is None:
+            return
+        while True:
+            self._style_wake.clear()
+            await asyncio.to_thread(self.style.read_exports)
+            try:
+                await self.style.train(model)
+            except ModelError:
+                pass
+            now = clock.now()
+            next_run = clock.at(now.date(), "02:00")
+            if next_run <= now:
+                next_run = clock.at(now.date() + dt.timedelta(days=1), "02:00")
+            try:
+                await asyncio.wait_for(self._style_wake.wait(), timeout=(next_run - now).total_seconds())
+            except TimeoutError:
+                pass
+
+    def _proposal_changed(self, proposal: Proposal) -> None:
+        if proposal.status == "approved" and (approved := self.drafts.approved(proposal.id)) is not None:
+            self.style.approved(*approved)
+        self.today.proposal_changed(proposal)
+
+    def styled_draft(self, draft: Draft) -> Draft:
+        note = self.style.note(draft.to or (), thread=draft.style_thread, place=draft.style_place)
+        return draft.model_copy(update={"style_note": note})
 
     # --- feedback ---
 
@@ -229,6 +287,17 @@ class State:
         self._chat_log.parent.mkdir(parents=True, exist_ok=True)
         with self._chat_log.open("a", encoding="utf-8") as log:
             log.write(message.model_dump_json(by_alias=True, exclude_none=True) + "\n")
+        if self.style.enabled("chat") and (writing := self._chat_writing(message)) is not None:
+            self.style.add("chat", writing)
+
+    @staticmethod
+    def _chat_writing(message: Message) -> Writing | None:
+        if message.role == "you":
+            try:
+                return Writing(id=message.id, text=message.text[:32000], authored_by_you=True)
+            except ValidationError:
+                pass
+        return None
 
     # --- chat ---
 
@@ -833,9 +902,11 @@ class State:
             night.model_copy(update={"changes": [change for change in night.changes if change.id not in self.undone]})
             for night in self.nights
         ]
-        if self.real:
-            nights = [night for night in nights if night.changes]
-        return nights[-limit:]
+        by_day = {night.date: night for night in nights if not self.real or night.changes}
+        for day, score in self.style.scores().items():
+            night = by_day.get(day) or Night(date=day, pebble="sage", note="Draft edits.", changes=[])
+            by_day[day] = night.model_copy(update={"draft_edit_score": score})
+        return [by_day[day] for day in sorted(by_day)[-limit:]]
 
     def show_change(self, change: Change, day: dt.date, undo: Callable[[], None] | None = None) -> None:
         """Put something June learned in Learned, on the night of ``day``. ``undo`` runs when it is taken back."""

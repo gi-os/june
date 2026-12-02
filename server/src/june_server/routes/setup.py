@@ -1,5 +1,7 @@
 """Setup: sources, items from the phone, first-run questions, profile review."""
 
+import asyncio
+
 from fastapi import APIRouter, Depends, Response
 
 from ..importer import safe_take
@@ -13,6 +15,8 @@ from ..models import (
     ProfileItem,
     Question,
     Setup,
+    StyleAnswer,
+    StyleCheck,
 )
 from ..state import State
 
@@ -25,16 +29,19 @@ def setup(state: State = Depends(get_state)) -> Setup:
 
 
 @router.post("/sources/{source_id}/connect", response_model=ConnectResult, **OUT)
-def connect(source_id: str, state: State = Depends(get_state)) -> ConnectResult:
-    return state.onboarding.connect(source_id)
+async def connect(source_id: str, state: State = Depends(get_state)) -> ConnectResult:
+    result = state.onboarding.connect(source_id)
+    state.connect_style(source_id)
+    return result
 
 
 @router.delete("/sources/{source_id}", status_code=204, response_class=Response)
-def disconnect(source_id: str, forget: bool = False, state: State = Depends(get_state)) -> None:
+async def disconnect(source_id: str, forget: bool = False, state: State = Depends(get_state)) -> None:
     state.onboarding.disconnect(source_id, forget)
+    state.disconnect_style(source_id, forget)
     if forget:
         # Take out of your wiki what June learned only from this source.
-        state.importer.forget(source_id)
+        await asyncio.to_thread(state.importer.forget, source_id)
 
 
 @router.post("/ingest", response_model=IngestResult, **OUT)
@@ -66,3 +73,13 @@ def review(item_id: str, body: ProfileDecision, state: State = Depends(get_state
     reviewed = state.onboarding.review(item_id, body.decision, body.text)
     state.signals["edits"] += 1
     return reviewed
+
+
+@router.get("/setup/style-check", response_model=StyleCheck, responses={204: {"description": "No pending check"}}, **OUT)
+def style_check(state: State = Depends(get_state)) -> StyleCheck | Response:
+    return state.style.pending_check() or Response(status_code=204)
+
+
+@router.post("/setup/style-check/{check_id}", status_code=204, response_class=Response)
+def answer_style(check_id: str, answer: StyleAnswer, state: State = Depends(get_state)) -> None:
+    state.style.answer_check(check_id, answer.choice_id)

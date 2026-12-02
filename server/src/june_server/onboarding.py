@@ -60,6 +60,8 @@ class Onboarding:
         uploads: Uploads,
         imported: Callable[[str], int] | None = None,
         pages_made: Callable[[], int] | None = None,
+        style_source: Callable[[str], bool] | None = None,
+        style_enabled: Callable[[str], bool] | None = None,
     ) -> None:
         self._delay = settings.sample_delay
         self._uploads = uploads
@@ -68,14 +70,20 @@ class Onboarding:
         self._pages_made = pages_made or (lambda: 0)
         self._sources = sample_life.sources()
         self._not_built: set[str] = set()
+        self._style_source = style_source or (lambda source: False)
         if self.real:
+            for source_id, name in (("docs", "Documents"), ("chat", "Chats with June")):
+                self._sources[source_id] = Source(id=source_id, name=name, where="server", status="off")
             for source in self._sources.values():
                 if source.where == "phone":
                     count = imported(source.id) if imported else 0
                     source.status, source.detail, source.items = ("on", None, count) if count else ("off", None, None)
                 else:
                     self._not_built.add(source.id)
-                    self._turn_off(source, NOT_BUILT)
+                    if style_enabled and style_enabled(source.id):
+                        source.status, source.detail = "on", None
+                    else:
+                        self._turn_off(source, None if self._style_source(source.id) else NOT_BUILT)
         self._blocked = {
             source_id for source_id, switch in CONFIG_SWITCH.items() if not getattr(settings.privacy, switch)
         }
@@ -118,6 +126,10 @@ class Onboarding:
         source = self._source(source_id)
         if source_id in self._blocked:
             raise ApiError(409, "conflict", f"{source.name} is turned off in the server's config")
+        if self._style_source(source_id):
+            self._turn_on(source)
+            source.detail = None
+            return ConnectResult(next="done")
         if source_id in self._not_built:
             raise ApiError(409, "conflict", f"June can't read {source.name} yet")
         self._settle()
@@ -133,7 +145,7 @@ class Onboarding:
     def disconnect(self, source_id: str, forget: bool) -> None:
         source = self._source(source_id)
         detail = "Turned off in the server's config" if source_id in self._blocked else None
-        self._turn_off(source, NOT_BUILT if source_id in self._not_built else detail)
+        self._turn_off(source, NOT_BUILT if source_id in self._not_built and not self._style_source(source_id) else detail)
         self._connecting_since.pop(source_id, None)
         if forget:
             # Here there is little to forget, so it is quick. The real thing

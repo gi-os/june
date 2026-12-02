@@ -1,0 +1,189 @@
+import asyncio
+import json
+from dataclasses import replace
+
+from fastapi.testclient import TestClient
+
+from conftest import PAIR_CODE
+from helpers import until
+from june_server import clock
+from june_server.app import create_app
+from june_server.models import Draft, Message
+from june_server.proposals import Drafts
+from june_server.style import CHECK, GPUStyleModel, Writing, WritingStyle, edit_fraction
+
+
+def paired(settings):
+    client = TestClient(create_app(settings), client=("127.0.0.1", 50000))
+    response = client.post("/v1/pair", json={"device_name": "Test phone", "code": PAIR_CODE})
+    assert response.status_code == 200
+    client.headers["Authorization"] = f"Bearer {response.json()['token']}"
+    return client
+
+
+def write_export(settings, source, *records):
+    folder = settings.server.data_dir / "style"
+    folder.mkdir(exist_ok=True, parents=True)
+    (folder / f"{source}.jsonl").write_text("\n".join(json.dumps(record) for record in records))
+
+
+class StubLocalModel:
+    def __init__(self):
+        self.training = []
+        self.evaluations = []
+
+    async def complete(self, messages, *, max_tokens):
+        inputs = json.loads(messages[-1]["content"])
+        if isinstance(inputs, list):
+            self.training.append(inputs)
+            return json.dumps({
+                "tone": "casual" if len(inputs) == 1 else "formal",
+                "made_up": inputs[0],
+            })
+        self.evaluations.append(inputs)
+        return "b"
+
+
+def test_private_style_learning_matching_review_and_forget(settings, tmp_path, monkeypatch):
+    settings = replace(settings, source=tmp_path / "june.local.toml")
+    write_export(settings, "mail",
+                 {"id": "1", "text": "Sent this morning", "authored_by_you": True, "person": "contact-sam",
+                  "person_label": "Sam", "thread": "first", "place": "Work"},
+                 {"id": "2", "text": "Sent yesterday", "authored_by_you": True, "person": "contact-sam",
+                  "person_label": "Sam", "thread": "second", "place": "Work"},
+                 {"id": "3", "text": "Received copy", "authored_by_you": False})
+    write_export(settings, "docs", {"id": "1", "text": "A document of my own", "authored_by_you": True})
+    client = paired(settings)
+    state = client.app.state.june
+    stub = StubLocalModel()
+
+    def unexpected_connection(*args, **kwargs):
+        raise AssertionError("style opened a network connection instead of using the stub local GPU")
+
+    monkeypatch.setattr("socket.create_connection", unexpected_connection)
+    assert client.patch("/v1/settings/privacy", json={"cloud": "allowed"}).status_code == 200
+    assert client.get("/v1/setup/style-check").status_code == 204
+    for source in ("mail", "docs"):
+        assert client.post(f"/v1/sources/{source}/connect", json={}).json() == {"next": "done"}
+    check = client.get("/v1/setup/style-check").json()
+    assert check["id"] == CHECK.id and len(check["choices"]) == 2
+    answer = f"/v1/setup/style-check/{check['id']}"
+    assert client.post(answer, json={"choice_id": "unknown"}).status_code == 422
+    assert client.post(answer, json={"choice_id": "b"}).status_code == 204
+    assert client.post(answer, json={"choice_id": "a"}).status_code == 409
+    assert client.get("/v1/setup/style-check").status_code == 204
+
+    asyncio.run(state.style.train(GPUStyleModel(stub)))
+    assert sorted({text for batch in stub.training for text in batch}) == [
+        "A document of my own", "Sent this morning", "Sent yesterday",
+    ]
+    assert stub.evaluations == [{"style": ["Uses a more formal tone"], "choices": check["choices"]}]
+
+    draft = Draft(id="drf_test", kind="email", to=["CONTACT-SAM"], text="A reply", updated_at=clock.now(),
+                  style_thread="first", style_place="Work")
+    state.drafts = Drafts([draft], state.proposals)
+    path = "/v1/drafts/drf_test"
+    assert client.get(path).json()["style_note"] == "Keeps it casual"
+    assert "style_thread" not in client.get(path).json()
+    assert client.patch(path, json={"to": ["contact-other"]}).json()["style_note"] == "Uses a more formal tone"
+    assert state.style.note(place="Work") == "Uses a more formal tone"
+
+    items = client.get("/v1/learned/style").json()
+    assert "Sent this morning" not in str(items)
+    general = next(item for item in items if item["scope"] == "general")
+    review = f"/v1/learned/style/{general['id']}"
+    assert client.post(review, json={"decision": "fix", "text": " "}).status_code == 422
+    assert client.post(review, json={"decision": "hide"}).json()["status"] == "hidden"
+    assert state.style.note() is None
+    assert client.post(review, json={"decision": "fix", "text": "  More direct  "}).json()["text"] == "More direct"
+    assert state.style.note() == "More direct"
+
+    assert client.delete("/v1/sources/mail", params={"forget": "true"}).status_code == 204
+    assert client.get("/v1/learned/style").json() == []
+    assert not (settings.server.data_dir / "style" / "mail.jsonl").exists()
+    assert "style_note" not in client.get(path).json()
+    restored = paired(settings).app.state.june
+    assert restored.style.count("mail") == 0
+    assert restored.style.count("docs") == 1
+    assert restored.style.items() == []
+    asyncio.run(restored.style.train(GPUStyleModel(StubLocalModel())))
+    assert restored.style.note() == "Keeps it casual"
+
+
+def test_forget_invalidates_a_run_thats_in_flight(tmp_path):
+    style = WritingStyle(tmp_path)
+    style.connect("chat", [
+        Writing(id="a", authored_by_you=True, text="Chat writing", place="Work"),
+    ])
+
+    class Interrupted:
+        calls = 0
+
+        async def train(self, examples):
+            self.calls += 1
+            style.disconnect("chat", forget=True)
+            return {"length": "brief"}
+
+    model = Interrupted()
+    asyncio.run(style.train(model))
+    assert model.calls == 1
+    assert style.items() == []
+    style.connect("chat", [Writing(id="a", authored_by_you=True, text="Old chat writing")])
+    assert style.count("chat") == 0
+
+
+def test_connecting_chat_wakes_training_and_reads_only_your_turns(settings, tmp_path):
+    settings = replace(settings, source=tmp_path / "june.local.toml")
+    client = paired(settings)
+    state = client.app.state.june
+    fields = {"created_at": clock.now(), "memory": [], "tools": [], "skills": [], "model": "local"}
+    state.messages.extend([
+        Message(id="msg_own", role="you", text="My local writing", **fields),
+        Message(id="msg_reply", role="june", text="June's reply", **fields),
+    ])
+    stub = StubLocalModel()
+    state.style_model = GPUStyleModel(stub)
+    with client:
+        assert client.post("/v1/sources/chat/connect", json={}).status_code == 200
+        assert until(lambda: client.get("/v1/learned/style").json())[0]["text"] == "Keeps it casual"
+        assert stub.training == [["My local writing"]]
+
+
+def test_first_draft_approval_records_one_nightly_score(settings, tmp_path):
+    settings = replace(settings, source=tmp_path / "june.local.toml", sample_delay=0)
+    with paired(settings) as client:
+        state = client.app.state.june
+        draft = Draft(id="drf_test", kind="message", text="abcd", updated_at=clock.now())
+        state.drafts = Drafts([draft], state.proposals)
+        path = "/v1/drafts/drf_test"
+
+        def propose():
+            return client.post(f"{path}/send").json()
+
+        def decide(proposal, decision):
+            return client.post(f"/v1/proposals/{proposal['id']}", json={
+                "decision": decision, "revision": proposal["revision"],
+            })
+
+        def score():
+            nights = client.get("/v1/learned/nights").json()
+            return next((night.get("draft_edit_score") for night in nights if night["date"] == str(clock.today())), None)
+
+        original = propose()
+        assert client.patch(path, json={"text": "xbcd"}).status_code == 200
+        assert decide(original, "approve").status_code == 409
+        assert decide(propose(), "deny").status_code == 200
+        assert score() is None
+        approved = propose()
+        assert decide(approved, "approve").json()["status"] == "approved"
+        assert decide(approved, "approve").status_code == 200
+        assert client.patch(path, json={"text": "dddd"}).status_code == 200
+        assert decide(propose(), "approve").status_code == 200
+        assert score() == {"percent": 25, "drafts": 1}
+    assert paired(settings).get("/v1/learned/nights").json()[-1]["draft_edit_score"] == {"percent": 25, "drafts": 1}
+
+
+def test_edit_distance_is_normalized_by_the_longer_body():
+    assert edit_fraction("kitten", "sitting") == 3 / 7
+    assert edit_fraction("same", "same") == 0
+    assert edit_fraction("", "new text") == 1

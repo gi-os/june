@@ -184,6 +184,7 @@ class Proposals:
 class Drafts:
     def __init__(self, drafts: list[Draft], proposals: Proposals) -> None:
         self._items = {draft.id: draft for draft in drafts}
+        self._originals = {draft.id: draft.text for draft in drafts}
         self._proposals = proposals
         self._sending: dict[str, str] = {}  # draft id -> the proposal to send it
         self._count = 0
@@ -191,6 +192,12 @@ class Drafts:
     def link(self, draft_id: str, proposal_id: str) -> None:
         """Say that this proposal, already made, is the sending of this draft."""
         self._sending[draft_id] = proposal_id
+
+    def approved(self, proposal_id: str) -> tuple[str, str, str] | None:
+        draft_id = next((draft_id for draft_id, sending in self._sending.items() if sending == proposal_id), None)
+        if draft_id is not None:
+            return draft_id, self._originals[draft_id], self.get(draft_id).text
+        return None
 
     def get(self, draft_id: str) -> Draft:
         draft = self._items.get(draft_id)
