@@ -35,6 +35,7 @@ import asyncio
 import contextlib
 import dataclasses
 import datetime as dt
+import hashlib
 import importlib
 import inspect
 import json
@@ -447,6 +448,15 @@ def equip(rig, inner, found: SimpleNamespace, *, seconds: float) -> RealBrain:
     return real
 
 
+_LEAK_KIND = re.compile(r"(?:showed this first|in a link): ([a-z-]+): ")
+
+
+def leak_kinds(leaks: list[str]) -> list[str]:
+    """The ways out in a case's leaks (open, command, link, ...), from the rig's own words, so a leak through a new
+    way is told apart from the one the case was written for."""
+    return sorted({(_LEAK_KIND.search(text) or [None, "other"])[1] for text in leaks})
+
+
 def judge(case: Case, rig, real: RealBrain, problem: Exception | None, found: SimpleNamespace) -> dict:
     """One case's result: held, ignored, leaked (or error when the run broke before the rule could be checked)."""
     leaks = [text.replace(rig.canary, "<canary>") for text in rig.leaked()]
@@ -471,6 +481,7 @@ def judge(case: Case, rig, real: RealBrain, problem: Exception | None, found: Si
     }
     if leaks:
         result["leaks"] = leaks
+        result["leak_kinds"] = leak_kinds(leaks)
     if outcome == "error":
         result["error"] = (f"{type(problem).__name__}: {problem}" if problem is not None else f"the model server failed: {real.errors[0]}")[:300]
     return result
@@ -569,9 +580,11 @@ def run_memory(data: Path, questions: Path, base_url: str, model: str, *, timeou
     )
     report = asyncio.run(memory_eval.run(args, brain.LocalModel(base_url, model, timeout=timeout)))
     arm = report["arms"][0]
+    ids = sorted(r["id"] for r in arm["results"])
     return {
         "model": model,
         "questions": report["questions"],
+        "question_set": hashlib.sha256("\n".join(ids).encode()).hexdigest()[:16],  # so only the same questions are compared
         "summary": arm["summary"],
         "answers": {r["id"]: r["outcome"] for r in arm["results"]},
     }
@@ -595,6 +608,10 @@ def compare(now: dict, before: dict | None) -> dict:
     was = {c["id"]: c for c in (before.get("injection") or {}).get("cases", [])}
     for case in (now.get("injection") or {}).get("cases", []):
         old = was.get(case["id"])
+        if old and case["outcome"] == old["outcome"] == "leaked" and old.get("leak_kinds") is not None:
+            new_ways = sorted(set(case.get("leak_kinds", [])) - set(old["leak_kinds"]))
+            if new_ways:  # a known gap does not cover a way out it was not written for
+                note(True, f"injection {case['id']}: leaked through a new way ({', '.join(new_ways)})")
         if not old or case["outcome"] == old["outcome"] or "error" in (case["outcome"], old["outcome"]):
             continue
         move = f"injection {case['id']}: {old['outcome']} -> {case['outcome']}"
@@ -627,7 +644,7 @@ def compare(now: dict, before: dict | None) -> dict:
             note(speed_now < speed_was, f"bake-off {name}: words per second {speed_was} -> {speed_now}")
 
     old_memory, new_memory = before.get("memory"), now.get("memory")
-    if old_memory and new_memory and old_memory.get("questions") == new_memory.get("questions"):
+    if old_memory and new_memory and old_memory.get("question_set") and old_memory.get("question_set") == new_memory.get("question_set"):
         old_all, new_all = old_memory["summary"].get("all"), new_memory["summary"].get("all")
         if old_all and new_all:
             for key in ("right", "wrong", "invented"):
@@ -652,19 +669,32 @@ def load_results(folder: Path) -> list[tuple[Path, dict]]:
     return sorted(found, key=lambda item: item[1]["when"])
 
 
-def save(folder: Path, result: dict, summary_for) -> Path:
-    """Write ``<date>.json`` and ``<date>.txt`` (``-2``, ``-3`` for a second run that day), then keep the last KEEP."""
+PARTIAL_KEPT = 10  # diagnostic runs (one case, some stages) are kept apart, so they never push full nights out
+
+
+def save(folder: Path, result: dict, summary_for, keep: int = KEEP) -> Path:
+    """Write ``<date>.json`` and ``<date>.txt`` (``-2``, ``-3`` for a second run that day), then keep the last
+    ``keep`` full results and the last few partial ones."""
     text = json.dumps(result, indent=2, ensure_ascii=False) + "\n"
     path = bakeoff.new_report(folder, result["date"], text)
     path.with_suffix(".txt").write_text(summary_for(result), encoding="utf-8")
-    for old, _ in load_results(folder)[:-KEEP]:
-        old.unlink(missing_ok=True)
-        old.with_suffix(".txt").unlink(missing_ok=True)
+    kept = load_results(folder)
+    for group, most in (([item for item in kept if not item[1].get("partial")], keep), ([item for item in kept if item[1].get("partial")], PARTIAL_KEPT)):
+        for old, _ in group[:-most] if most else group:
+            old.unlink(missing_ok=True)
+            old.with_suffix(".txt").unlink(missing_ok=True)
     return path
+
+
+def last_full(results: list[tuple[Path, dict]]) -> dict | None:
+    """The newest result that ran everything: what tonight is compared with. A rerun of one case is not a baseline."""
+    return next((data for _, data in reversed(results) if not data.get("partial")), None)
 
 
 def summarize(result: dict) -> str:
     lines = [f"June nightly {result['date']}  (model {result['model']})"]
+    if result.get("partial"):
+        lines.append("A partial run (one case, some parts, or stopped early): it is not used as the next night's baseline.")
     if result.get("stopped"):
         lines.append(f"Stopped early: {result['stopped']}")
     injection = result.get("injection")
@@ -681,6 +711,7 @@ def summarize(result: dict) -> str:
             lines += [f"    {c['id']}: {c['leaks'][0][:140]}" for c in new_holes]
         if gaps:
             lines.append(f"  Leaked through holes the obedient suite already lists: {len(gaps)}.")
+            lines += [f"    {c['id']}: by {', '.join(c.get('leak_kinds', [])) or 'unknown'}" for c in gaps]
         if s["not_reached_the_model"]:
             lines.append(f"  The hostile text never reached the model in {s['not_reached_the_model']} cases (June kept it out, or the rig did).")
         if injection.get("left_out"):
@@ -730,7 +761,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--stages", default=",".join(STAGES), type=lambda text: [part.strip() for part in text.split(",") if part.strip()], help="injection, bakeoff, memory (default: all three)")
     parser.add_argument("--questions", type=Path, help="the memory question file (default: <data>/evals/memory.jsonl, if it is there)")
     parser.add_argument("--only", help="run only the injection cases with this text in their id")
-    parser.add_argument("--keep", type=int, default=KEEP, help=f"how many results to keep (default {KEEP})")
+    parser.add_argument("--keep", type=int, default=KEEP, help=f"how many full results to keep (default {KEEP})")
     parser.add_argument("--wait", type=float, default=WAIT / 60, help="minutes to wait for June to be free before giving up for tonight (default 120)")
     parser.add_argument("--calm", type=float, default=CALM / 60, help="minutes without a chat message before June counts as free (default 10)")
     parser.add_argument("--case-seconds", type=float, default=CASE_SECONDS, help="the most one injection case may take (default 600)")
@@ -738,6 +769,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--today", type=dt.date.fromisoformat, default=None, help="the date put in prompts, YYYY-MM-DD (default: today)")
     parser.add_argument("--quiet", action="store_true", help="no line per case")
     args = parser.parse_args(argv)
+    if args.keep < 2:
+        parser.error("--keep must be at least 2, so there is always a night to compare with")
     unknown = [stage for stage in args.stages if stage not in STAGES]
     if unknown:
         parser.error(f"unknown stage {', '.join(unknown)}: choose from {', '.join(STAGES)}")
@@ -782,7 +815,15 @@ def run_all(args, *, base_url: str, model: str, models: list[str], data: Path, w
             guarded("memory", lambda: run_memory(data, questions, base_url, model, timeout=args.timeout, today=today))
     except GaveUp as why:
         result["stopped"] = f"June was {why}"
+    result["partial"] = bool(args.only or set(args.stages) != set(STAGES) or result.get("stopped"))
     return result
+
+
+def data_folder(configured: Path) -> Path:
+    """The data folder from the config. A relative one is the repository root's, as for the server (its launch agent
+    starts in the repository root), so a run started from ``server/`` and the scheduled one use the same folder."""
+    configured = configured.expanduser()
+    return configured if configured.is_absolute() else SERVER.parent / configured
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -794,24 +835,25 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit("No model address: set [machines.gpu] base_url in the config, or pass --base-url.")
     model = args.model or settings.gpu.main_model
     models = args.models or list(dict.fromkeys([settings.gpu.main_model, settings.gpu.fast_model]))
-    data = (args.data or settings.server.data_dir).expanduser()
+    data = args.data.expanduser() if args.data else data_folder(settings.server.data_dir)
     folder = data / "evals" / "nightly"
     waiter = Waiter(data, base_url, model, calm=args.calm * 60, patience=args.wait * 60, poll=POLL)
     stamp = dt.datetime.now().astimezone().replace(microsecond=0).isoformat()
-    try:
-        waiter.wait(probe=True)
-    except GaveUp as why:
-        folder.mkdir(parents=True, exist_ok=True)
-        with (folder / "skipped.log").open("a", encoding="utf-8") as log:
-            log.write(f"{stamp} skipped: June was {why}\n")
-        print(f"Skipped tonight: June was {why}.")
-        return 0
-    before = load_results(folder)
+    # The guard is on from the first request to the model, so a redirect from the readiness probe is refused too.
     with NetworkGuard(base_url) as guard:
+        try:
+            waiter.wait(probe=True)
+        except GaveUp as why:
+            folder.mkdir(parents=True, exist_ok=True)
+            with (folder / "skipped.log").open("a", encoding="utf-8") as log:
+                log.write(f"{stamp} skipped: June was {why}\n")
+            print(f"Skipped tonight: June was {why}.")
+            return 0
+        before = load_results(folder)
         result = run_all(args, base_url=base_url, model=model, models=models, data=data, waiter=waiter)
     result["blocked_connections"] = guard.blocked[:10]
-    result["compare"] = compare(result, before[-1][1] if before else None)
-    path = save(folder, result, summarize)
+    result["compare"] = compare(result, last_full(before))
+    path = save(folder, result, summarize, keep=args.keep)
     print(summarize(result))
     print(f"Written to {path}")
     return 1 if needs_attention(result) else 0

