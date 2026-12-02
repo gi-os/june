@@ -132,19 +132,29 @@ class PrivacyCheckTest(unittest.TestCase):
         result = self.scan("HEAD^..HEAD")
         self.assertEqual((result.returncode, result.stdout), (1, f"commit {commit}:path: token\n"))
 
-    def test_allows_only_the_exact_claude_trailer_in_commit_messages(self):
+    def test_allows_only_claude_coauthor_trailers_in_commit_messages(self):
         email = "noreply" + "@anthropic.com"
         trailer = f"Co-authored-by: Claude <{email}>"
-        message = f"sample\n\n{trailer}"
-        self.commit("sample trailer\n", message=message)
-        result = self.scan("HEAD^..HEAD")
-        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+        for index, line in enumerate((
+            trailer,
+            f"Co-Authored-By: Claude Opus 5.5 <{email}>",
+            f"Co-Authored-By: Claude Sonnet 5.5 <{email}>",
+        )):
+            with self.subTest(line=line):
+                self.commit(f"sample trailer {index}\n", message=f"sample\n\n{line}")
+                result = self.scan("HEAD^..HEAD")
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
 
         for index, line in enumerate((
             trailer.replace("Claude", "Sample"),
+            trailer.replace("Claude", "Sample Opus 5.5"),
+            trailer.replace("Claude", "claude"),
+            trailer.replace("Claude", "Claude Opus"),
+            trailer.replace("Claude", "Claude Opus 5..5"),
             trailer.replace("noreply", "sample"),
-            trailer.replace("Co-authored-by:", "co-authored-by:"),
+            trailer.replace("anthropic", "Anthropic"),
             f"Details: {trailer}",
+            f"{trailer} (sample)",
             f"Contact {email}",
         )):
             with self.subTest(line=line):
@@ -155,7 +165,7 @@ class PrivacyCheckTest(unittest.TestCase):
                     1, f"commit {commit}:message:3: email\n", "",
                 ))
 
-        self.commit(f"{trailer}\n", message=message)
+        self.commit(f"{trailer}\n", message=f"sample\n\n{trailer}")
         result = self.scan("HEAD^..HEAD")
         self.assertEqual((result.returncode, result.stdout, result.stderr), (
             1, "sample file.txt:1: email\n", "",
