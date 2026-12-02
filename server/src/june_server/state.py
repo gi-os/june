@@ -88,6 +88,7 @@ from .browser import (
 from .checkins import Checkins
 from .commands import Commands, list_files, read_file, write_file
 from .importer import Importer, clean, clean_fact
+from .inbox import Inbox
 from .life import Life
 from .passwords import Bitwarden, PasswordsUnavailable
 from .memory.pagefile import Source as PageSource
@@ -205,12 +206,15 @@ class State:
             work_allowed=settings.privacy.work_accounts,
         )
         self.privacy.add_work_space(self.services.work_sources())
+        # Mail and Messages, read for real on a home server (see inbox/).
+        self.inbox = Inbox(self)
         self.onboarding = Onboarding(
             settings,
             uploads,
             imported=lambda source: len(self.importer.items(source)),
             pages_made=lambda: len(self.mine.store.pages()),
             more_sources=self.services.sources,
+            reader=self.inbox,
         )
         self.meetings = Meetings(settings.sample_delay, sample=not self.real)
         # Today, the day pages and the map from your own data (real servers only).
@@ -237,6 +241,8 @@ class State:
         """Begin the scripted background work. Needs a running event loop."""
         self.tasks.start()
         self.services.start()
+        if self.real:
+            self.inbox.start()
         self.checkins.start()
 
     def close_streams(self) -> None:
@@ -246,6 +252,7 @@ class State:
 
     async def stop(self) -> None:
         self.close_streams()
+        await self.inbox.stop()
         await self.checkins.stop()
         await self.tasks.stop()
         await self.today.stop()
@@ -253,6 +260,11 @@ class State:
         await self.meetings.stop()
         await self.services.stop()
         await self.browser.stop()
+        with self._wiki_lock:  # the search indexes are files: let go of them (they open again if something asks)
+            wikis, self._wiki, self._mine, self._importer = (self._wiki, self._mine), None, None, None
+        for wiki in wikis:
+            if wiki is not None:
+                wiki.close()
 
     # --- feedback ---
 
