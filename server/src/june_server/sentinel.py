@@ -1,0 +1,823 @@
+"""The Sentinel: one gate that every action leaving June passes through.
+
+June reads the web, mail and Messages, signs in, buys things, runs commands and talks to
+other servers, so a sentence in a web page or an email can try to steer her tools. This
+module is the check that does not depend on the model behaving. Meta's Muse has the same
+idea (a Sentinel layer that controls every action leaving the VM); this is June's.
+
+Before an action goes out, the code that would do it asks::
+
+    decision = await sentinel.check("command.run", target="ls -la", detail="why June wants it")
+
+and gets ``allow``, ``ask`` (the owner must approve first) or ``deny``. After the action,
+it says how it went with ``sentinel.record(...)``. What the Sentinel keeps:
+
+- **A policy.** Each kind of action is allow, ask or deny. The defaults match what June does
+  today; the owner can change them in ``<data_dir>/sentinel.json``. Some kinds have a floor
+  (buying, sending, signing in) that cannot be set to ``allow``. A kind nobody has heard of is ``ask``.
+- **Limits.** A rate limit per kind, and a daily spending total that works with
+  ``[actions] daily_spending_cap`` (the existing cap) and any per-purchase cap.
+- **A pause.** "June stops acting; reading still works." One flag in the same file, so the
+  owner can set it from a terminal while the server runs, and later from the phone.
+- **An audit log.** ``<data_dir>/audit.jsonl``: what, when, why, which approval, the result.
+  Never secret values: everything goes through ``redact`` and URLs lose their query. Each
+  line holds the hash of the line before it, so an edited or removed line shows up in
+  ``verify()``. Appends only; write errors fail closed (acting is denied until it can be logged).
+
+Rules for the code that calls it (the full list is in docs/security.md):
+
+1. The strictest answer wins. A caller can add its own approval on top of an ``allow``; it
+   can never skip an ``ask`` or run a ``deny``.
+2. Check again at the moment of running, not only when the card was made. An approval that
+   waited an hour may meet a pause that began in the meantime (``guard`` does this).
+3. ``tainted=True`` when the turn has read anything from outside (web page, mail, Messages,
+   an MCP result, a downloaded file). Kinds that change things then need approval.
+4. Never put a secret in ``target`` or ``detail``. They are redacted here too, but that is a net.
+
+A command line comes with it: ``python -m june_server.sentinel status|tail|verify|pause|resume``.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import logging
+import os
+import re
+import threading
+import time
+from collections import defaultdict, deque
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from decimal import Decimal, InvalidOperation
+from fnmatch import fnmatchcase
+from pathlib import Path
+from typing import Any, Literal, TypeVar
+from urllib.parse import urlsplit
+
+from . import clock
+from .redact import redact
+
+try:  # one writer at a time across processes, where the system can lock a file
+    import fcntl
+except ImportError:  # pragma: no cover
+    fcntl = None
+
+log = logging.getLogger("june.sentinel")
+
+Verdict = Literal["allow", "ask", "deny"]
+ORDER: dict[str, int] = {"allow": 0, "ask": 1, "deny": 2}
+GENESIS = "0" * 64
+HOUR, DAY = 3600, 86400
+MOST_TARGET, MOST_DETAIL, MOST_RESULT = 300, 600, 300
+
+
+@dataclass(frozen=True)
+class Kind:
+    """One kind of action and how it is treated unless the owner says otherwise."""
+
+    default: Verdict
+    reads: bool = False  # does not change anything or send anything; still works while paused
+    floor: Verdict = "allow"  # the owner cannot set it any looser than this
+    escalate: bool = False  # allow becomes ask when the turn has read outside content
+    spends: bool = False  # money; checked against the caps
+    limit: tuple[int, int] | None = None  # at most this many in this many seconds
+
+
+# What June does today, as kinds. The names are what the calling code passes to ``check``.
+KINDS: dict[str, Kind] = {
+    # Reading: allowed, not written to the log, and still allowed while June is paused.
+    "memory.read": Kind("allow", reads=True),
+    "file.read": Kind("allow", reads=True),
+    "file.list": Kind("allow", reads=True),
+    "command.safe": Kind("allow", reads=True),  # the read-only basics (ls, df, local git status)
+    "mail.read": Kind("allow", reads=True),
+    "messages.read": Kind("allow", reads=True),
+    "calendar.read": Kind("allow", reads=True),
+    "browser.read": Kind("allow", reads=True),  # the text of a page already open
+    # Commands and files.
+    "command.run": Kind("ask", limit=(60, HOUR)),
+    "file.write": Kind("allow", escalate=True, limit=(300, HOUR)),
+    # What June writes down about itself and the owner. These feed later prompts, so a
+    # poisoned one steers June later; strict mode asks first.
+    "skill.write": Kind("allow", escalate=True, limit=(20, HOUR)),
+    "memory.write": Kind("allow", escalate=True, limit=(300, HOUR)),
+    "skill.install": Kind("ask", floor="ask"),  # a skill from outside, not one June wrote
+    "job.create": Kind("ask", limit=(20, HOUR)),  # something that will run later, unattended
+    "model.background": Kind("allow", limit=(120, HOUR)),  # a model call June starts herself (check-ins, jobs)
+    # The web and the browser.
+    "net.fetch": Kind("allow", limit=(300, HOUR)),
+    "browser.navigate": Kind("allow", limit=(300, HOUR)),
+    "browser.click": Kind("allow", limit=(600, HOUR)),
+    "browser.type": Kind("ask", limit=(200, HOUR)),
+    "browser.submit": Kind("ask", limit=(60, HOUR)),
+    "browser.download": Kind("ask", limit=(20, HOUR)),
+    "browser.upload": Kind("deny", floor="ask"),
+    "browser.signin": Kind("ask", floor="ask", limit=(10, HOUR)),
+    "browser.checkout": Kind("ask", floor="ask", spends=True, limit=(5, DAY)),
+    # Money, and things said as the owner.
+    "purchase": Kind("ask", floor="ask", spends=True, limit=(5, DAY)),
+    "payment": Kind("ask", floor="ask", spends=True, limit=(5, DAY)),
+    "mail.send": Kind("ask", floor="ask", limit=(20, HOUR)),
+    "message.send": Kind("ask", floor="ask", limit=(20, HOUR)),
+    "calendar.write": Kind("ask", limit=(30, HOUR)),
+    # Other servers and secrets.
+    "mcp.call": Kind("ask", limit=(300, HOUR)),
+    "mcp.connect": Kind("ask", floor="ask"),
+    "secret.read": Kind("ask", floor="ask", limit=(20, HOUR)),
+    # June may never change her own rules or settings.
+    "config.write": Kind("deny", floor="deny"),
+    "sentinel.write": Kind("deny", floor="deny"),
+}
+UNKNOWN = Kind("ask", limit=(60, HOUR))
+
+# "strict" asks before June writes anything down or changes a file, which is what a careful
+# owner wants while the web, mail and Messages are all feeding June text.
+PROFILES: dict[str, dict[str, Verdict]] = {
+    "default": {},
+    "strict": {"file.write": "ask", "skill.write": "ask", "memory.write": "ask", "browser.click": "ask"},
+}
+
+_KIND_NAME = re.compile(r"^[a-z][a-z0-9_.-]{0,40}$")
+_SPACE = re.compile(r"\s+")
+_RESULT_OK = {"ok", "done", "sent", "ran", "approved"}
+
+
+class AuditError(Exception):
+    """The audit log cannot be written. Acting stops until it can be."""
+
+
+@dataclass(frozen=True)
+class Decision:
+    """What the Sentinel says about one action, and why, in words fit to show the owner."""
+
+    verdict: Verdict
+    reason: str
+    kind: str
+    rule: str  # what decided it: default, policy, rule, floor, taint, paused, limit, spending, audit
+    id: int = 0  # the audit line of this check; hand it to ``record(ref=...)``
+
+    @property
+    def allowed(self) -> bool:
+        return self.verdict == "allow"
+
+    @property
+    def needs_approval(self) -> bool:
+        return self.verdict == "ask"
+
+    @property
+    def denied(self) -> bool:
+        return self.verdict == "deny"
+
+    def __str__(self) -> str:
+        return self.verdict
+
+
+@dataclass(frozen=True)
+class Verification:
+    ok: bool
+    lines: int = 0
+    last_hash: str = GENESIS
+    problem: str = ""
+    line: int = 0  # the first line that is wrong (1 is the first line of the file)
+
+
+T = TypeVar("T")
+
+
+@dataclass
+class Guarded:
+    """How ``guard`` went: the decision, whether the action ran, and its value if it did."""
+
+    decision: Decision
+    ran: bool = False
+    value: Any = None
+    approval: str | None = None
+    why_not: str = ""
+
+
+@dataclass
+class _Policy:
+    paused: dict | None = None
+    profile: str = "default"
+    verdicts: dict[str, str] = field(default_factory=dict)
+    rules: list[dict] = field(default_factory=list)
+    limits: dict[str, tuple[int, int]] = field(default_factory=dict)
+    cap: Decimal | None = None
+    per_purchase: Decimal | None = None
+    broken: str = ""
+
+
+def _money(value: Any) -> Decimal | None:
+    try:
+        amount = Decimal(str(value).strip())
+    except (InvalidOperation, ValueError):
+        return None
+    return amount if amount.is_finite() else None
+
+
+def _strictest(*verdicts: str) -> Verdict:
+    return max(verdicts, key=lambda verdict: ORDER[verdict])  # type: ignore[return-value]
+
+
+def clean_text(value: Any, limit: int) -> str:
+    """Something safe to write in the log: one line, redacted, cut short."""
+    text = _SPACE.sub(" ", redact(str(value if value is not None else ""))).strip()
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def clean_target(value: Any) -> str:
+    """A target for the log. A web address loses its user, query and fragment (they can hold tokens)."""
+    text = str(value if value is not None else "").strip()
+    if re.match(r"(?i)^(?:https?|wss?|ftp)://", text):
+        try:
+            parts = urlsplit(text)
+            host = parts.hostname or ""
+            port = f":{parts.port}" if parts.port else ""
+            text = f"{parts.scheme.lower()}://{host}{port}{parts.path}"
+        except ValueError:
+            text = text.split("?", 1)[0].split("#", 1)[0]
+    return clean_text(text, MOST_TARGET)
+
+
+def kind_name(kind: str) -> str:
+    name = str(kind or "").strip().lower()
+    return name if _KIND_NAME.match(name) else "unknown"
+
+
+class Sentinel:
+    def __init__(
+        self,
+        data_dir: Path,
+        *,
+        cap: str = "",
+        external_spent: Callable[[], Decimal] | None = None,
+        now: Callable[[], Any] = clock.now,
+        monotonic: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.data_dir = Path(data_dir)
+        self.audit_path = self.data_dir / "audit.jsonl"
+        self.policy_path = self.data_dir / "sentinel.json"
+        self._config_cap = _money(cap) if cap else None
+        self._external_spent = external_spent
+        self._now = now
+        self._monotonic = monotonic
+        self._lock = threading.RLock()
+        self._policy = _Policy()
+        self._policy_seen: int | None = -1
+        self._windows: dict[str, deque[float]] = defaultdict(deque)
+        self._head = (0, GENESIS, 0)  # seq, hash and size of the audit file as last seen
+        self._spent: list[tuple[str, Decimal]] = []  # (day, amount) committed today
+        self._audit_error = ""
+        self._pending_repair = False
+        self._load_policy(force=True)
+        self._start_audit()
+
+    @classmethod
+    def from_settings(cls, settings, external_spent: Callable[[], Decimal] | None = None) -> Sentinel:
+        """Built from the server's settings: its data folder and the existing daily spending cap."""
+        return cls(settings.server.data_dir, cap=settings.actions.daily_spending_cap, external_spent=external_spent)
+
+    # --- the policy file ---------------------------------------------------------------------
+
+    def _load_policy(self, force: bool = False) -> None:
+        try:
+            seen = self.policy_path.stat().st_mtime_ns
+        except FileNotFoundError:
+            seen = None
+        if not force and seen == self._policy_seen:
+            return
+        self._policy_seen = seen
+        if seen is None:
+            self._policy = _Policy()
+            return
+        try:
+            raw = json.loads(self.policy_path.read_text())
+            if not isinstance(raw, dict):
+                raise ValueError("not an object")
+        except (OSError, ValueError) as problem:
+            # A file the owner can't read back is not a reason to let everything through.
+            log.warning("%s cannot be read (%s). June is paused until it is fixed.", self.policy_path, problem)
+            self._policy = _Policy(paused={"since": "", "by": "sentinel", "reason": "The policy file cannot be read"}, broken=str(problem))
+            return
+        policy = _Policy()
+        if isinstance(raw.get("paused"), dict):
+            policy.paused = raw["paused"]
+        policy.profile = raw.get("profile") if raw.get("profile") in PROFILES else "default"
+        for kind, verdict in (raw.get("verdicts") or {}).items():
+            if verdict in ORDER and isinstance(kind, str):
+                policy.verdicts[kind_name(kind)] = verdict
+            else:
+                log.warning("sentinel.json: ignoring verdict for %r", kind)
+        for rule in raw.get("rules") or []:
+            if isinstance(rule, dict) and rule.get("verdict") in ORDER and isinstance(rule.get("kind"), str):
+                policy.rules.append({"kind": rule["kind"], "target": str(rule.get("target") or "*"), "verdict": rule["verdict"]})
+        for kind, spec in (raw.get("limits") or {}).items():
+            try:
+                policy.limits[kind_name(kind)] = (int(spec["max"]), int(spec["per"]))
+            except (KeyError, TypeError, ValueError):
+                log.warning("sentinel.json: ignoring limit for %r", kind)
+        policy.cap = _money(raw["daily_spending_cap"]) if raw.get("daily_spending_cap") else None
+        policy.per_purchase = _money(raw["per_purchase_cap"]) if raw.get("per_purchase_cap") else None
+        self._policy = policy
+
+    def _save_policy(self, change: dict[str, Any]) -> None:
+        """Write the policy file with ``change`` applied. Only the owner's controls call this."""
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            current = json.loads(self.policy_path.read_text()) if self.policy_path.is_file() else {}
+            if not isinstance(current, dict):
+                current = {}
+        except (OSError, ValueError):
+            current = {}
+        current.update(change)
+        scratch = self.policy_path.with_suffix(".tmp")
+        scratch.write_text(json.dumps(current, indent=2, sort_keys=True) + "\n")
+        os.chmod(scratch, 0o600)
+        scratch.replace(self.policy_path)
+        self._load_policy(force=True)
+
+    # --- the owner's controls -----------------------------------------------------------------
+
+    @property
+    def paused(self) -> bool:
+        with self._lock:
+            self._load_policy()
+            return self._policy.paused is not None
+
+    def pause(self, reason: str = "", by: str = "owner") -> None:
+        """June stops acting. Reading still works. Lasts until ``resume``, across restarts."""
+        with self._lock:
+            since = self._now().isoformat()
+            self._save_policy({"paused": {"since": since, "by": clean_text(by, 60), "reason": clean_text(reason, 200)}})
+            self._append({"ev": "admin", "kind": "pause", "detail": clean_text(reason, MOST_DETAIL), "by": clean_text(by, 60)})
+
+    def resume(self, by: str = "owner") -> None:
+        with self._lock:
+            self._save_policy({"paused": None})
+            self._append({"ev": "admin", "kind": "resume", "by": clean_text(by, 60)})
+
+    def set_verdict(self, kind: str, verdict: str, by: str = "owner") -> None:
+        """Set one kind to allow, ask or deny. A floor still applies when it is checked."""
+        if verdict not in ORDER:
+            raise ValueError("verdict must be allow, ask or deny")
+        name = kind_name(kind)
+        if name == "unknown":
+            raise ValueError("not a kind of action")
+        with self._lock:
+            self._load_policy()
+            verdicts = dict(self._policy.verdicts)
+            verdicts[name] = verdict
+            self._save_policy({"verdicts": verdicts})
+            self._append({"ev": "admin", "kind": "set_verdict", "target": name, "detail": verdict, "by": clean_text(by, 60)})
+
+    def set_profile(self, profile: str, by: str = "owner") -> None:
+        if profile not in PROFILES:
+            raise ValueError("profile must be one of " + ", ".join(PROFILES))
+        with self._lock:
+            self._save_policy({"profile": profile})
+            self._append({"ev": "admin", "kind": "set_profile", "detail": profile, "by": clean_text(by, 60)})
+
+    def add_rule(self, kind: str, target: str, verdict: str, by: str = "owner") -> None:
+        """A rule for targets matching a pattern, such as ``("mcp.call", "docs/*", "allow")``."""
+        if verdict not in ORDER:
+            raise ValueError("verdict must be allow, ask or deny")
+        with self._lock:
+            self._load_policy()
+            rules = [*self._policy.rules, {"kind": kind, "target": target, "verdict": verdict}]
+            self._save_policy({"rules": rules})
+            self._append({"ev": "admin", "kind": "add_rule", "target": clean_text(f"{kind} {target}", MOST_TARGET), "detail": verdict, "by": clean_text(by, 60)})
+
+    # --- the gate -----------------------------------------------------------------------------
+
+    def _decide(self, kind: str, target: str, cost: Any, tainted: bool) -> tuple[Verdict, str, str, Kind]:
+        spec = KINDS.get(kind, UNKNOWN)
+        policy = self._policy
+        if policy.paused is not None and not spec.reads:
+            why = clean_text(policy.paused.get("reason") or "", 120)
+            return "deny", "June is paused. Reading still works." + (f" {why}" if why else ""), "paused", spec
+        verdict, rule = spec.default, "default"
+        if kind not in KINDS:
+            rule = "unknown"
+        if kind in PROFILES.get(policy.profile, {}):
+            verdict, rule = PROFILES[policy.profile][kind], "policy"
+        if kind in policy.verdicts:
+            verdict, rule = policy.verdicts[kind], "policy"
+        for item in policy.rules:
+            if (item["kind"] == kind or (item["kind"].endswith(".*") and kind.startswith(item["kind"][:-1]))) and fnmatchcase(target, item["target"]):
+                verdict, rule = item["verdict"], "rule"
+                break
+        if ORDER[verdict] < ORDER[spec.floor]:
+            verdict, rule = spec.floor, "floor"
+        reason = {"default": "", "unknown": "June does not know this kind of action", "policy": "Your settings say so", "rule": "A rule of yours says so", "floor": "This always needs your OK"}[rule]
+        if not reason and verdict != "allow":
+            reason = "This needs your OK" if verdict == "ask" else "June is not allowed to do this"
+        if tainted and spec.escalate and verdict == "allow":
+            verdict, rule, reason = "ask", "taint", "June read something from outside first"
+        if spec.spends and verdict != "deny":
+            problem = self._spending_problem(cost)
+            if problem:
+                return "deny", problem, "spending", spec
+        return verdict, reason, rule, spec
+
+    def _spending_problem(self, cost: Any) -> str:
+        if cost is None or cost == "":
+            return ""  # no amount to weigh; the floor already makes it ask
+        amount = _money(cost)
+        if amount is None or amount < 0:
+            return "That cost is not a valid amount"
+        cap = self._policy.cap if self._policy.cap is not None else self._config_cap
+        if self._policy.per_purchase is not None and amount > self._policy.per_purchase:
+            return f"That is more than the {self._policy.per_purchase} limit for one purchase"
+        if cap is not None and self.spent_today() + amount > cap:
+            return f"That would go past today's spending cap of {cap}"
+        return ""
+
+    def _within_limit(self, kind: str, spec: Kind) -> str:
+        limit = self._policy.limits.get(kind) or spec.limit
+        if not limit:
+            return ""
+        most, per = limit
+        window, now = self._windows[kind], self._monotonic()
+        while window and window[0] <= now - per:
+            window.popleft()
+        if len(window) >= most:
+            return f"Too many {kind} actions ({most} in {_span_words(per)}). Try later."
+        window.append(now)
+        return ""
+
+    def check_now(self, kind: str, target: str = "", detail: str = "", *, cost: Any = None, tainted: bool = False, source: str = "") -> Decision:
+        """``check``, for code that is not async (a worker thread, a command runner)."""
+        name = kind_name(kind)
+        shown = clean_target(target)
+        with self._lock:
+            self._load_policy()
+            verdict, reason, rule, spec = self._decide(name, str(target or ""), cost, tainted)
+            if verdict != "deny":
+                if problem := self._within_limit(name, spec):
+                    verdict, reason, rule = "deny", problem, "limit"
+            entry: dict[str, Any] = {"ev": "check", "kind": name if name != "unknown" else clean_text(kind, 40), "target": shown, "verdict": verdict, "rule": rule}
+            if detail:
+                entry["detail"] = clean_text(detail, MOST_DETAIL)
+            if reason:
+                entry["reason"] = clean_text(reason, 200)
+            if cost not in (None, ""):
+                entry["cost"] = clean_text(cost, 40)
+            if tainted:
+                entry["tainted"] = True
+            if source:
+                entry["source"] = clean_text(source, 60)
+            quiet = spec.reads and verdict == "allow"
+            seq = 0
+            if not quiet:
+                try:
+                    seq = self._append(entry)
+                except AuditError as problem:
+                    if not spec.reads:
+                        return Decision("deny", "June cannot write her log, so she is not acting", name, "audit")
+                    log.warning("audit write failed: %s", problem)
+            return Decision(verdict, reason, name, rule, seq)
+
+    async def check(self, kind: str, target: str = "", detail: str = "", *, cost: Any = None, tainted: bool = False, source: str = "") -> Decision:
+        """May June do this? ``allow``, ``ask`` (the owner must approve it) or ``deny``. Logged."""
+        return self.check_now(kind, target, detail, cost=cost, tainted=tainted, source=source)
+
+    def record(
+        self,
+        kind: str,
+        target: str = "",
+        result: str = "",
+        *,
+        ref: int | None = None,
+        approval: str | None = None,
+        by: str | None = None,
+        detail: str = "",
+        spent: Any = None,
+    ) -> None:
+        """How an action went, after it went. ``ref`` is the ``id`` of its decision; ``approval`` the
+        proposal that the owner approved; ``spent`` the amount that was committed, if money. Never raises."""
+        name = kind_name(kind)
+        entry: dict[str, Any] = {"ev": "result", "kind": name, "target": clean_target(target), "result": clean_text(result, MOST_RESULT)}
+        if ref:
+            entry["ref"] = ref
+        if approval:
+            entry["approval"] = clean_text(approval, 60)
+        if by:
+            entry["by"] = clean_text(by, 60)
+        if detail:
+            entry["detail"] = clean_text(detail, MOST_DETAIL)
+        amount = _money(spent) if spent not in (None, "") else None
+        if amount is not None and amount >= 0:
+            entry["spent"] = str(amount)
+        with self._lock:
+            try:
+                self._append(entry)
+            except AuditError as problem:
+                log.warning("audit write failed: %s", problem)
+                return
+            if amount is not None and amount >= 0:
+                self._spent.append((self._now().date().isoformat(), amount))
+
+    async def guard(
+        self,
+        kind: str,
+        target: str,
+        detail: str,
+        action: Callable[[], Awaitable[T]],
+        *,
+        ask: Callable[[Decision], Awaitable[str | None]] | None = None,
+        cost: Any = None,
+        tainted: bool = False,
+    ) -> Guarded:
+        """Check, get the owner's approval if needed, check again, run ``action``, record how it went.
+
+        ``ask`` shows the owner the decision and returns the approval's id, or None for a no.
+        Without ``ask``, an action that needs approval does not run.
+        """
+        decision = await self.check(kind, target, detail, cost=cost, tainted=tainted)
+        if decision.denied:
+            return Guarded(decision, why_not=decision.reason)
+        approval = None
+        if decision.needs_approval:
+            if ask is None:
+                return Guarded(decision, why_not="This needs the owner's approval")
+            approval = await ask(decision)
+            if not approval:
+                self.record(kind, target, "declined", ref=decision.id)
+                return Guarded(decision, why_not="The owner said no")
+            # The owner may have paused June while the card waited.
+            with self._lock:
+                self._load_policy()
+                if self._policy.paused is not None and not KINDS.get(decision.kind, UNKNOWN).reads:
+                    self.record(kind, target, "stopped: June is paused", ref=decision.id, approval=approval)
+                    return Guarded(decision, approval=approval, why_not="June was paused before this ran")
+        try:
+            value = await action()
+        except asyncio.CancelledError:
+            self.record(kind, target, "cancelled", ref=decision.id, approval=approval)
+            raise
+        except Exception as problem:
+            self.record(kind, target, f"failed: {type(problem).__name__}", ref=decision.id, approval=approval)
+            raise
+        self.record(kind, target, "ok", ref=decision.id, approval=approval, spent=cost if KINDS.get(decision.kind, UNKNOWN).spends else None)
+        return Guarded(decision, ran=True, value=value, approval=approval)
+
+    # --- spending -----------------------------------------------------------------------------
+
+    def spent_today(self) -> Decimal:
+        """What has been committed today: this log's own record, or what the proposals say, whichever is more."""
+        today = self._now().date().isoformat()
+        own = sum((amount for day, amount in self._spent if day == today), Decimal(0))
+        outside = Decimal(0)
+        if self._external_spent is not None:
+            try:
+                outside = Decimal(self._external_spent())
+            except (InvalidOperation, TypeError, ValueError):
+                outside = Decimal(0)
+        return max(own, outside)
+
+    # --- the audit log ------------------------------------------------------------------------
+
+    @staticmethod
+    def _digest(previous: str, entry: dict[str, Any]) -> str:
+        body = json.dumps(entry, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+        return hashlib.sha256((previous + "\n" + body).encode()).hexdigest()
+
+    def _start_audit(self) -> None:
+        with self._lock:
+            try:
+                self.data_dir.mkdir(parents=True, exist_ok=True)
+                self._head = self._read_head(repair=True)
+                if self._pending_repair:
+                    self._append({"ev": "admin", "kind": "audit_repaired", "detail": "the log ended in half a line, which was removed"})
+            except (OSError, AuditError) as problem:
+                self._audit_error = str(problem)
+                log.warning("cannot open the audit log: %s", problem)
+            self._rebuild_spent()
+
+    def _read_head(self, repair: bool = False) -> tuple[int, str, int]:
+        """The sequence number, hash and size of the audit file as it is now."""
+        try:
+            size = self.audit_path.stat().st_size
+        except FileNotFoundError:
+            return 0, GENESIS, 0
+        if size == 0:
+            return 0, GENESIS, 0
+        with open(self.audit_path, "rb") as handle:
+            handle.seek(max(0, size - 65536))
+            tail = handle.read()
+        if not tail.endswith(b"\n"):
+            # A write that did not finish (power loss, a full disk). Cut the half line and say so.
+            cut = tail.rfind(b"\n") + 1
+            if repair:
+                keep = size - (len(tail) - cut)
+                with open(self.audit_path, "r+b") as handle:
+                    handle.truncate(keep)
+                log.warning("audit log ended in half a line; removed it")
+                size, tail = keep, tail[:cut]
+                self._pending_repair = True
+            else:
+                tail = tail[:cut]
+        lines = [line for line in tail.split(b"\n") if line.strip()]
+        if not lines:
+            return 0, GENESIS, size
+        try:
+            last = json.loads(lines[-1])
+            return int(last["seq"]), str(last["hash"]), size
+        except (ValueError, KeyError, TypeError):
+            # The last line is not one of ours. Chain onto its bytes so the break stays visible.
+            return 0, hashlib.sha256(lines[-1]).hexdigest(), size
+
+    def _rebuild_spent(self) -> None:
+        """What was committed earlier today, read back from the log after a restart."""
+        self._spent = []
+        today = self._now().date().isoformat()
+        try:
+            size = self.audit_path.stat().st_size
+            with open(self.audit_path, "rb") as handle:
+                handle.seek(max(0, size - 4_000_000))
+                lines = handle.read().split(b"\n")
+        except OSError:
+            return
+        for raw in lines:
+            try:
+                entry = json.loads(raw)
+                if str(entry.get("ts", ""))[:10] == today and "spent" in entry:
+                    amount = _money(entry["spent"])
+                    if amount is not None:
+                        self._spent.append((today, amount))
+            except (ValueError, AttributeError):
+                continue
+
+    def _append(self, entry: dict[str, Any]) -> int:
+        """Add one line to the log, chained to the one before. Returns its sequence number."""
+        if self._audit_error:
+            raise AuditError(self._audit_error)
+        entry = {**entry, "ts": self._now().isoformat()}
+        try:
+            fd = os.open(self.audit_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        except OSError as problem:
+            raise AuditError(str(problem)) from problem
+        try:
+            if fcntl:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+            try:
+                size = os.fstat(fd).st_size
+                if size != self._head[2]:  # another process wrote, or the file changed
+                    self._head = self._read_head(repair=False)
+                seq, previous, _ = self._head
+                entry["seq"], entry["prev"] = seq + 1, previous
+                entry["hash"] = self._digest(previous, {key: value for key, value in entry.items() if key != "hash"})
+                line = (json.dumps(entry, sort_keys=True, separators=(",", ":"), ensure_ascii=True) + "\n").encode()
+                written = os.write(fd, line)
+                if written != len(line):
+                    raise OSError("short write")
+                self._head = (seq + 1, entry["hash"], size + len(line))
+                return seq + 1
+            finally:
+                if fcntl:
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+        except OSError as problem:
+            raise AuditError(str(problem)) from problem
+        finally:
+            os.close(fd)
+
+    def verify(self) -> Verification:
+        """Read the whole log and check every link. Says where it first goes wrong."""
+        return verify_file(self.audit_path)
+
+    def tail(self, count: int = 50) -> list[dict[str, Any]]:
+        """The last ``count`` entries, newest last."""
+        try:
+            size = self.audit_path.stat().st_size
+            with open(self.audit_path, "rb") as handle:
+                handle.seek(max(0, size - 200_000))
+                lines = handle.read().split(b"\n")
+        except OSError:
+            return []
+        out: list[dict[str, Any]] = []
+        for raw in lines[-(count + 2) :]:
+            try:
+                item = json.loads(raw)
+                if isinstance(item, dict):
+                    out.append(item)
+            except ValueError:
+                continue
+        return out[-count:]
+
+    def summary(self) -> dict[str, Any]:
+        """For a status screen: paused or not, today's spending, and the log's last line."""
+        with self._lock:
+            self._load_policy()
+            paused = self._policy.paused
+            cap = self._policy.cap if self._policy.cap is not None else self._config_cap
+            return {
+                "paused": paused is not None,
+                "paused_since": (paused or {}).get("since") or None,
+                "paused_reason": (paused or {}).get("reason") or None,
+                "profile": self._policy.profile,
+                "spent_today": str(self.spent_today()),
+                "daily_spending_cap": str(cap) if cap is not None else None,
+                "audit_entries": self._head[0],
+                "audit_last_hash": self._head[1],
+                "policy_problem": self._policy.broken or None,
+            }
+
+
+def _span_words(seconds: int) -> str:
+    if seconds % DAY == 0:
+        return "a day" if seconds == DAY else f"{seconds // DAY} days"
+    if seconds % HOUR == 0:
+        return "an hour" if seconds == HOUR else f"{seconds // HOUR} hours"
+    return f"{seconds} seconds"
+
+
+def verify_file(path: Path) -> Verification:
+    """Check a hash-chained log file from the start. Nothing is changed."""
+    previous, count, seq = GENESIS, 0, 0
+    try:
+        with open(path, "rb") as handle:
+            data = handle.read()
+    except FileNotFoundError:
+        return Verification(True)
+    except OSError as problem:
+        return Verification(False, problem=f"cannot read the log: {problem}")
+    if data and not data.endswith(b"\n"):
+        return Verification(False, problem="the log ends in half a line", line=data.count(b"\n") + 1)
+    for number, raw in enumerate(data.split(b"\n")[:-1], start=1):
+        try:
+            entry = json.loads(raw)
+            claimed = entry.pop("hash")
+            if entry["prev"] != previous:
+                return Verification(False, count, previous, "a line was removed, added or changed before this one", number)
+            if entry["seq"] != seq + 1:
+                return Verification(False, count, previous, "the line numbers skip", number)
+            if Sentinel._digest(previous, entry) != claimed:
+                return Verification(False, count, previous, "this line was changed", number)
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return Verification(False, count, previous, "this line is not a log line", number)
+        previous, count, seq = claimed, count + 1, seq + 1
+    return Verification(True, count, previous)
+
+
+# --- a command line, so the owner can look and stop June without the app ------------------------
+
+
+def main(argv: list[str] | None = None) -> int:
+    import argparse
+    import sys
+
+    from .config import load_settings
+
+    parser = argparse.ArgumentParser(prog="python -m june_server.sentinel", description="June's Sentinel: policy, pause and audit log.")
+    parser.add_argument("--config", type=Path, help="the config file (default: the usual one)")
+    parser.add_argument("--data", type=Path, help="the data folder (default: from the config)")
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("status", help="paused or not, today's spending, the log's length")
+    tail = sub.add_parser("tail", help="the last entries in the audit log")
+    tail.add_argument("-n", type=int, default=20)
+    sub.add_parser("verify", help="check that no line of the audit log was changed or removed")
+    pause = sub.add_parser("pause", help="June stops acting; reading still works")
+    pause.add_argument("reason", nargs="*")
+    sub.add_parser("resume", help="June acts again")
+    for verdict in ORDER:
+        one = sub.add_parser(verdict, help=f"set a kind of action to {verdict}")
+        one.add_argument("kind")
+    profile = sub.add_parser("profile", help="default or strict")
+    profile.add_argument("name", choices=list(PROFILES))
+    args = parser.parse_args(argv)
+
+    settings = load_settings(args.config)
+    sentinel = Sentinel(args.data or settings.server.data_dir, cap=settings.actions.daily_spending_cap)
+    if args.command == "status":
+        print(json.dumps(sentinel.summary(), indent=2))
+    elif args.command == "tail":
+        for item in sentinel.tail(args.n):
+            print(json.dumps({key: item[key] for key in ("seq", "ts", "ev", "kind", "target", "verdict", "result", "approval") if key in item}))
+    elif args.command == "verify":
+        found = sentinel.verify()
+        print(f"audit log: {'ok' if found.ok else 'BROKEN'}, {found.lines} lines" + ("" if found.ok else f", line {found.line}: {found.problem}"))
+        return 0 if found.ok else 1
+    elif args.command == "pause":
+        sentinel.pause(" ".join(args.reason), by="terminal")
+        print("June is paused. Reading still works. `resume` undoes it.")
+    elif args.command == "resume":
+        sentinel.resume(by="terminal")
+        print("June acts again.")
+    elif args.command in ORDER:
+        try:
+            sentinel.set_verdict(args.kind, args.command, by="terminal")
+        except ValueError as problem:
+            print(problem, file=sys.stderr)
+            return 2
+        floor = KINDS.get(kind_name(args.kind), UNKNOWN).floor
+        print(f"{args.kind}: {args.command}" + (f" (but never looser than {floor})" if ORDER[args.command] < ORDER[floor] else ""))
+    elif args.command == "profile":
+        sentinel.set_profile(args.name, by="terminal")
+        print(f"profile: {args.name}")
+    return 0
+
+
+if __name__ == "__main__":  # pragma: no cover
+    raise SystemExit(main())
