@@ -4,6 +4,7 @@
 #   ios/release.sh              archive, export (app-store-connect) and upload
 #   ios/release.sh --no-upload  archive and export an .ipa into ios/release-build/, upload nothing
 #   ios/release.sh --check      archive unsigned, to prove the project builds for release; needs no account
+#   ios/release.sh --doctor     check your setup and print what is missing; builds and uploads nothing
 #
 # One-time setup is in docs/app-store.md: Config/Signing.xcconfig (team and bundle ID) and an
 # App Store Connect API key. The key's three values come from the environment, or from the macOS
@@ -26,7 +27,8 @@ case "${1:-}" in
   "") ;;
   --no-upload) mode=export ;;
   --check) mode=check ;;
-  *) print "Usage: ios/release.sh [--no-upload | --check]"; exit 2 ;;
+  --doctor) mode=doctor ;;
+  *) print "Usage: ios/release.sh [--no-upload | --check | --doctor]"; exit 2 ;;
 esac
 
 # Use full Xcode even when the command line tools are selected system-wide.
@@ -68,29 +70,65 @@ build_re='^[0-9]+(\.[0-9]+){0,2}$'
 
 # MARK: Checks
 
+# Normally the first problem stops the script. --doctor lists them all, and prints only whether each value is
+# set, never the value.
+problems=0
+problem() {
+  local mark=""
+  [[ $mode == doctor ]] && mark="✗ "
+  print -P "%F{red}${mark}$1%f" >&2
+  problems=$((problems + 1))
+  [[ $mode == doctor ]] || exit 1
+}
+good() { [[ $mode != doctor ]] || print -P "%F{green}✓%f $1"; }
+
 if [[ $mode != check ]]; then
-  [[ -f Config/Signing.xcconfig ]] || fail "No Config/Signing.xcconfig. Copy Config/Signing.example.xcconfig and fill it in (docs/app-store.md)."
-  team=$(setting DEVELOPMENT_TEAM)
-  bundle=$(setting JUNE_BUNDLE_ID)
-  [[ -n $team && $team != ABCDE12345 ]] || fail "Set DEVELOPMENT_TEAM in Config/Signing.xcconfig to your team ID."
-  [[ -n $bundle && $bundle != com.example.* ]] || fail "Set JUNE_BUNDLE_ID in Config/Signing.xcconfig to your bundle ID."
+  team=""; bundle=""
+  if [[ -f Config/Signing.xcconfig ]]; then
+    team=$(setting DEVELOPMENT_TEAM)
+    bundle=$(setting JUNE_BUNDLE_ID)
+    if [[ -n $team && $team != ABCDE12345 ]]; then good "Team ID is set in Config/Signing.xcconfig"
+    else problem "Set DEVELOPMENT_TEAM in Config/Signing.xcconfig to your team ID."; fi
+    if [[ -n $bundle && $bundle != com.example.* ]]; then good "Bundle ID is set in Config/Signing.xcconfig"
+    else problem "Set JUNE_BUNDLE_ID in Config/Signing.xcconfig to your bundle ID."; fi
+  else
+    problem "No Config/Signing.xcconfig. Copy Config/Signing.example.xcconfig and fill it in (docs/app-store.md)."
+  fi
 
   if [[ -n "$(git status --porcelain)" && -z "${JUNE_ALLOW_DIRTY:-}" ]]; then
-    fail "There are uncommitted changes. Commit or stash them so the build can be found again, or set JUNE_ALLOW_DIRTY=1."
+    problem "There are uncommitted changes. Commit or stash them so the build can be found again, or set JUNE_ALLOW_DIRTY=1."
+  elif [[ -n "$(git status --porcelain)" ]]; then
+    good "Uncommitted changes are allowed (JUNE_ALLOW_DIRTY is set)"
+  else
+    good "Nothing uncommitted"
   fi
 fi
 
-if [[ $mode == upload ]]; then
+if [[ $mode == upload || $mode == doctor ]]; then
   # From the environment first, else the Keychain. The values go into variables and nowhere else.
   keychain() { security find-generic-password -s june-app-store-connect -a "$1" -w 2>/dev/null || true; }
   key_path="${ASC_KEY_PATH:-$(keychain key-path)}"
   key_id="${ASC_KEY_ID:-$(keychain key-id)}"
   issuer_id="${ASC_ISSUER_ID:-$(keychain issuer-id)}"
   key_path="${key_path/#\~/$HOME}"
-  [[ -n $key_path ]] || fail "No App Store Connect key path. Set ASC_KEY_PATH or store it in the Keychain (docs/app-store.md)."
-  [[ -f $key_path ]] || fail "The App Store Connect key file isn't where the key path says."
-  [[ -n $key_id ]] || fail "No App Store Connect key ID. Set ASC_KEY_ID or store it in the Keychain (docs/app-store.md)."
-  [[ -n $issuer_id ]] || fail "No App Store Connect issuer ID. Set ASC_ISSUER_ID or store it in the Keychain (docs/app-store.md)."
+  if [[ -z $key_path ]]; then problem "No App Store Connect key path. Set ASC_KEY_PATH or store it in the Keychain (docs/app-store.md)."
+  elif [[ ! -f $key_path ]]; then problem "The App Store Connect key file isn't where the key path says."
+  else good "Key file is where the key path says"; fi
+  if [[ -n $key_id ]]; then good "Key ID is set"
+  else problem "No App Store Connect key ID. Set ASC_KEY_ID or store it in the Keychain (docs/app-store.md)."; fi
+  if [[ -n $issuer_id ]]; then good "Issuer ID is set"
+  else problem "No App Store Connect issuer ID. Set ASC_ISSUER_ID or store it in the Keychain (docs/app-store.md)."; fi
+fi
+
+if [[ $mode == doctor ]]; then
+  good "$(xcodebuild -version | head -1)"
+  good "XcodeGen is installed"
+  if (( problems )); then
+    print -P "%B$problems thing(s) to fix before ios/release.sh can upload.%b" >&2
+    exit 1
+  fi
+  say "Ready. ios/release.sh will upload June $(setting MARKETING_VERSION), build $build."
+  exit 0
 fi
 
 # Build tool output goes to a log with the key ID and issuer ID blanked out.

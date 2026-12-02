@@ -4,6 +4,58 @@ This is the owner's guide: what to do in your Apple accounts, then the text to p
 
 The order: enroll, make the app record, make a key, upload a build, test it on TestFlight, then submit it for review.
 
+## Quick start: you've enrolled and made an API key
+
+Do these in a terminal, in your `june` checkout, with everything committed. Each block is copy and paste.
+
+**1. Put the key file somewhere private.** Use the `.p8` you downloaded when you made the API key:
+
+```bash
+mkdir -p ~/.appstoreconnect/private_keys
+mv ~/Downloads/AuthKey_*.p8 ~/.appstoreconnect/private_keys/
+chmod 600 ~/.appstoreconnect/private_keys/AuthKey_*.p8
+```
+
+**2. Put the key's three values in your Keychain.** Each command asks you for the value (nothing shows as you type, and nothing lands in your shell history). The first is the full path of the file from step 1, like `~/.appstoreconnect/private_keys/AuthKey_XXXXXXXXXX.p8`. The second is the Key ID, from the Keys page in App Store Connect. The third is the Issuer ID, shown at the top of that page:
+
+```bash
+security add-generic-password -U -s june-app-store-connect -a key-path -w
+security add-generic-password -U -s june-app-store-connect -a key-id -w
+security add-generic-password -U -s june-app-store-connect -a issuer-id -w
+```
+
+**3. Say which team and bundle ID to build for.** This asks for two values and writes `ios/Config/Signing.xcconfig`, which git ignores. The bundle ID must be the one you made in Certificates, Identifiers & Profiles and App Store Connect:
+
+```bash
+read "team?Team ID: "; read "bundle?Bundle ID: "
+printf 'DEVELOPMENT_TEAM = %s\nJUNE_BUNDLE_ID = %s\n' "$team" "$bundle" > ios/Config/Signing.xcconfig
+```
+
+**4. Check the setup.** This builds and uploads nothing. It lists what is set and what is missing, and never prints a value:
+
+```bash
+ios/release.sh --doctor
+```
+
+It should end with "Ready."
+
+**5. Cut a TestFlight build.**
+
+```bash
+ios/release.sh
+```
+
+It takes a few minutes. When it says "Uploaded", wait for App Store Connect to process the build (usually under 30 minutes). Then it appears in App Store Connect > your app > TestFlight, and internal testers can install it. For external testers and the App Store, see steps 5 and 6 below.
+
+If it fails, the script names the step, and the full output is in `ios/release-build/archive.log` or `export.log` (with your key and issuer IDs blanked out):
+
+| It says | What it means |
+|---|---|
+| "No App Store Connect key path / ID / issuer ID" | Step 2 isn't done, or a value was left blank. `ios/release.sh --doctor` shows which |
+| A certificate or profile can't be created, or the account has no permission | The key needs a higher role. In App Store Connect, make a new key with Admin access and redo step 2 |
+| The bundle ID isn't registered, or no app matches it | The bundle ID in `Signing.xcconfig` doesn't match the one in App Store Connect. Fix step 3, or make the app record (step 2 below) |
+| macOS asks to let `codesign` use a key | Choose Always Allow |
+
 ## What the repo already does
 
 - `ios/Config/June.xcconfig` holds the bundle ID, version and build number. Your own values go in `ios/Config/Signing.xcconfig`, which git ignores.
@@ -53,7 +105,7 @@ The release script signs and uploads with an App Store Connect API key, so it ne
    chmod 600 ~/.appstoreconnect/private_keys/AuthKey_*.p8
    ```
 
-5. Put the three values in your Keychain. Each command asks for the value, so it never lands in your shell history. For the first one, enter the full path of the `.p8` file:
+5. Put the three values in your Keychain (the quick start above has the same commands). Each command asks for the value, so it never lands in your shell history. For the first one, enter the full path of the `.p8` file:
 
    ```bash
    security add-generic-password -U -s june-app-store-connect -a key-path -w
@@ -74,6 +126,7 @@ ios/release.sh
 It archives, exports with the `app-store-connect` method and uploads. The build appears in App Store Connect > your app > TestFlight after processing, usually within 30 minutes. App Store Connect doesn't ask about encryption, because the app says it uses only the system's HTTPS.
 
 - `ios/release.sh --no-upload` makes the `.ipa` in `ios/release-build/export` and sends nothing.
+- `ios/release.sh --doctor` checks your setup and prints what is missing, without building or uploading.
 - `ios/release.sh --check` archives unsigned and needs no account. It only proves the project builds for release.
 - Each run gets a new build number from the UTC time, like `261201.1530`. App Store Connect wants each upload to be higher than the one before, and this always is.
 - The version people see is `MARKETING_VERSION` in `ios/Config/June.xcconfig`. Change it by hand for a new store version (1.0, 1.1, and so on).
