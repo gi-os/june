@@ -81,7 +81,11 @@ def chunks(segments: list[TranscriptSegment], size: int = CHUNK_CHARS) -> list[l
             if runs[-1] and used + cost > size:
                 runs.append([])
                 used = 0
-            runs[-1].append((number, part))
+            if runs[-1] and runs[-1][-1][0] == number:  # two pieces of one segment in a run are one line: a number names one line
+                last = runs[-1][-1][1]
+                runs[-1][-1] = (number, last.model_copy(update={"text": f"{last.text} {piece}"}))
+            else:
+                runs[-1].append((number, part))
             used += cost
     return [run for run in runs if run]
 
