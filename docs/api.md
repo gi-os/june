@@ -60,8 +60,8 @@ DeviceKeys { "tap": "<public key>", "auth": "<public key>" }
 - Each is the key's uncompressed point, `0x04 ‖ X ‖ Y` (65 bytes, what CryptoKit calls `x963Representation`), in base64url: 87 characters. A key's fingerprint, shown when a device is added, is the SHA-256 of those 65 bytes.
 - The private halves never leave the Secure Enclave and aren't in backups. A phone restored from a backup pairs again.
 - The server can't see how the app made its keys. It trusts the app you paired. Not in 0.10: an optional App Attest check may come later. It won't be required, since pairing already needs you at the server while it is open (ten minutes), and App Attest depends on Apple's service and on one build's app ID, which gets in the way of people building their own copy.
-- `keys` is optional, so older apps keep pairing. A device that pairs on a 0.10 server without keys can read and chat, but can't approve (`403 signature_required`).
-- **New approvers.** If a device that signs is already paired, a new `app` device can't approve until one of them lets it: `POST /pair` answers `can_approve: false` and a `proposal_id`, a `device.add` proposal (tier `auth`) on the devices that sign. Approving it lets the new device approve. Denying it unpairs the new device. With no device that signs yet (the first phone, or only older ones), the pairing code is the proof, as before, and the new device can approve at once.
+- `keys` is optional, so older apps keep pairing. An `app` device without keys approves unsigned, the 0.9 way, until signed only is on (see Moving to 0.10). A device with keys signs every approval.
+- **New approvers.** If a device that signs is already paired, a new `app` device can't approve until one of them lets it: `POST /pair` answers `can_approve: false` and a `proposal_id`, a `device.add` proposal (tier `auth`) on the devices that sign. Approving it lets the new device approve. Denying it unpairs the new device. With no device that signs yet (the first phone, or only phones without keys), the pairing code is the proof, as before, and the new device can approve at once.
 - `scope` is `app` unless the body says otherwise. Only `app` devices approve. See Devices for what each scope can do.
 
 ### Pairing link (new in 0.3.2)
@@ -378,7 +378,7 @@ The server keeps the intent it made and never takes one from the app. A repeat o
 
 1. The request came over Tailscale, `https` or this machine (else `403 forbidden`), with an `app` token (`403 wrong_scope`).
 2. `revision` is current (`409 conflict`), the proposal is `waiting` and not past `expires_at` (`409 expired`), and June isn't paused (`409 paused`). A `policy.change` or `device.add` can be approved while paused, since it only changes your own settings and devices.
-3. There is a signature (`403 signature_required`), unless this device may still approve unsigned (see Moving to 0.10). A `device.add` or `policy.change` always needs one once any device signs, and an outside app's sign-in always needs one (see Outside apps).
+3. There is a signature (`403 signature_required`), unless this is an `app` device without keys and signed only is off (see Moving to 0.10). A `device.add` or `policy.change` always needs one once any device signs, and an outside app's sign-in always needs one (see Outside apps).
 4. It verifies with the `signed_with` key of the device whose token made the request, and that key is enough for the tier: `auth` for `auth`, either for `tap` (`403 bad_signature`).
 5. The grant is allowed for this kind (`422`), and the caps hold (`403 over_limit`).
 
@@ -688,7 +688,7 @@ Every phone, tablet or program that holds a token, and what it may do.
 |---|---|---|---|
 | GET | `/devices` | | `[Device]`, oldest first |
 | DELETE | `/devices/{id}` | | `204`. Its token stops working at once, its grants end, and its push token is dropped |
-| PUT | `/devices/keys` | `DeviceKeys` | `Device`, the calling one. For a device paired before 0.10 (see Moving to 0.10) |
+| PUT | `/devices/keys` | `DeviceKeys` | `Device`, the calling one. For a device without keys (see Moving to 0.10) |
 | PATCH | `/devices/{id}` | `{ "access": Access }` | `Device`. Narrows what an `mcp` device may do, at once. Anything wider is `422`: connect it again |
 
 ```jsonc
@@ -698,7 +698,7 @@ Device { "id": "dev_…", "name": "iPhone", "scope": "app|mcp|read", "paired_at"
 Access { "read": "all|some|none", "kinds": ["person", "project"]?, "write": true }
 ```
 
-- `signs`: the server has its keys. `can_approve`: it can approve now, as an `app` device that signs and was let in, or as a device paired before 0.10 while signed only is off. `proposal_id`: the `device.add` proposal it is waiting on, if any.
+- `signs`: the server has its keys. `can_approve`: it can approve now, as an `app` device that signs and was let in, or as an `app` device without keys while signed only is off. `proposal_id`: the `device.add` proposal it is waiting on, if any.
 - `this_device` marks the device asking. `last_seen_at` is its last request, to the minute.
 - In `/devices/push` and `/devices/keys`, `push` and `keys` mean the calling device; they aren't ids. Device ids start with `dev_`.
 - Unpairing needs only an `app` token, since it only takes power away, and any `app` device can unpair any other. To unpair the calling device, use `DELETE /pair`. For a lost phone with no other device at hand, the server's command line lists and unpairs devices too.
@@ -710,7 +710,7 @@ Access { "read": "all|some|none", "kinds": ["person", "project"]?, "write": true
 | `mcp` | Only `/mcp` (see `docs/mcp.md`). Every `/v1` route answers `403 wrong_scope`, except `DELETE /pair` | Pairing with `"scope": "mcp"`, or Claude's own sign-in to June |
 | `read` | `GET` routes and the streams, and `DELETE /pair`. Anything else is `403 wrong_scope`, and `/call`, `/browser/live` and `/mcp` refuse it | Pairing with `"scope": "read"` |
 
-Tokens from before 0.10 are `app`. `/mcp` takes only `mcp` tokens, except a token from before 0.10 while signed only is off (see Moving to 0.10).
+Tokens from before 0.10 are `app`. `/mcp` takes only `mcp` tokens, except an `app` token without keys while signed only is off (see Moving to 0.10).
 
 ### Outside apps (new in 0.10)
 
@@ -736,7 +736,7 @@ The one door every action of June's goes through, whatever started it: chat, a D
 ```jsonc
 Gate       { "paused": false, "since": "…"?, "why": "…"?, "by": "iPhone"?,
              "spent_today": Money, "caps": { "per_day": Money?, "per_purchase": Money?, "just_do_it": Money? },
-             "signed_only": false, "log": { "entries": 1042, "head": "<hash>" }, "problem": "…"? }
+             "signed_only": false, "unsigned_approvers": 1?, "log": { "entries": 1042, "head": "<hash>" }, "problem": "…"? }
 AuditEntry { "seq": 1042, "at", "event": "check|approval|result|admin", "kind": "mail.send", "target": "…"?,
              "verdict": "allow|ask|deny"?, "rule": "default|setting|floor|grant|taint|paused|limit|spending"?,
              "result": "…"?, "proposal_id"?, "grant_id"?, "device_id"?, "signed_with": "tap|auth|none"?,
@@ -747,6 +747,7 @@ AuditEntry { "seq": 1042, "at", "event": "check|approval|result|admin", "kind": 
 - **Resume** lets June act again, so it waits for your OK. The answer is the gate, still paused, and a `policy.change` proposal (tier `auth`, target `gate`) that the app signs right away. Once it's approved, a `gate` event arrives on `/today/stream`. While `problem` is set, resuming is `409 conflict`.
 - `since` and `why` are there while paused. `by` is a device's name, `server` (the command line) or `June`.
 - `spent_today` is what was spent, or approved to spend, since local midnight. The caps and `signed_only` are set in Autonomy.
+- `unsigned_approvers` is how many `app` devices can approve without a signature (no keys, and signed only off), left out when none can. The app shows it on the gate screen and in Autonomy, and says to update June on those devices.
 - **The log.** Each decision about something that changes or sends is a line. `check`: the gate decided, with its `verdict` and the `rule` that decided it. `approval`: you approved or denied, on which device, with which key. `result`: what happened when it ran. `admin`: a pause, a resume, a setting, a device or a grant. Reads aren't logged. Targets are shortened; secrets and message bodies never go in.
 - Each line is chained to the one before by its `hash`, so a line can't be removed or changed without it showing. `log.head` is the newest line's hash. The app keeps the newest `seq` and `hash` it has seen. If a later page has another hash at that `seq`, or `log.entries` went down, it warns that the log was changed.
 - **Beside What June Did.** What June Did is your view of what changed: plain words, Undo, the card privacy rules, 90 days. The log is every decision the gate made, including what it refused and what you denied, and which device and key approved each thing. It is kept until you clear it on the server. Something June did shows in both. Something she was stopped from doing shows only in the log.
@@ -772,7 +773,7 @@ AutonomyGroup { "id": "reminders", "label": "Reminders", "detail": "Add and comp
 - **Whatever started it.** The choices apply the same way to what you started and to what June starts on her own, from a schedule or (in a later version) an app's background note. A run nobody is watching does what Just do it and its grants allow. Anything else becomes a proposal and a `needs_you` notification, and the run waits for it or moves on.
 - **Just do it** still asks when the task has read outside text (a web page, a mail, a connector's answer) and the action could carry something out or leave something behind: typing, sending, a command, a connector call, an address June put together herself, or a write to her memory, skills or files. Everything June does on her own is in What June Did, with Undo where it can be undone.
 - **Money.** `per_day` and `per_purchase` cap all spending, approved or not. Past them is `403 over_limit`. Spending is never Just do it as a group: each purchase asks, or runs under a grant with a cap. This is looked at again once one-time cards exist, since each card is capped and locked to one shop. `just_do_it` is the most grants may spend in a day without asking you. Without it, a grant for money is refused (`422`). Amounts are in the server's one currency.
-- **Signed only.** When on, every approval must be signed, including from devices paired before 0.10. It is on for a new setup, and off on a server set up before 0.10 until you turn it on. Turning it on needs an `app` device that signs (`409 conflict` otherwise), so you can't lock yourself out. Turning it off is a `policy.change`.
+- **Signed only.** When on, every approval must be signed, including from devices without keys. On a new server it turns on when the first `app` device pairs, if that device sends keys. If it sends none, or the server was set up before 0.10, signed only starts off and the gate's `unsigned_approvers` says so. Turning it on needs an `app` device that signs (`409 conflict` otherwise), so you can't lock yourself out. Turning it off is a `policy.change`.
 - June can never change these settings herself, and there is no group for that.
 - The server lists the groups and may add more later, so draw any group from its `label` and `detail`. The groups in this version, with how they start (the same as what June does in 0.9):
 
@@ -798,12 +799,12 @@ AutonomyGroup { "id": "reminders", "label": "Reminders", "detail": "Add and comp
 
 Nothing breaks the day a server moves to 0.10. Older apps keep working, and approvals get stricter when you say so.
 
-- **A device paired before 0.10** (the server marks every device it had when it moved) may still approve without a signature, the 0.9 way, until you turn on signed only. That covers Desk's old approval route too. It doesn't cover `device.add` or `policy.change` once any device signs, or an outside app's sign-in ever, so an old token can't let a new device in or loosen the rules behind a phone that signs. Its `approved_by.signed_with` is `none`. Those approvals now need Tailscale, `https` or this machine as well: plain `http` on the home network stops working for them.
-- **The 0.10 app on such a device** sends its keys once, with `PUT /devices/keys`. If no device signs yet, they're taken at once, and from then on that device must sign. (Until signed only is on, its token could approve anyway, so adding keys with it gives nothing away.) If a device that signs exists, the answer has `can_approve: false` and a `device.add` proposal for that device. Keys can't be replaced: a second `PUT` is `409 conflict`, and pairing again is the way. Once signed only is on, a device without keys must pair again.
-- **A device that pairs on a 0.10 server without keys** (an older app) can read and chat but can't approve (`403 signature_required`). Once its app is updated, it pairs again: `PUT /devices/keys` is only for devices paired before 0.10, and is `409 conflict` for others.
+- **An `app` device without keys** (today's app, whenever it paired) may approve without a signature, the 0.9 way, until signed only is on. That covers Desk's old approval route too. It doesn't cover `device.add` or `policy.change` once any device signs, or an outside app's sign-in ever, so a token alone can't let a new device in or loosen the rules behind a phone that signs. Its `approved_by.signed_with` is `none`. Those approvals now need Tailscale, `https` or this machine as well: plain `http` on the home network stops working for them.
+- **The 0.10 app on such a device** sends its keys once, with `PUT /devices/keys`. If no device signs yet, they're taken at once, and from then on that device must sign. (Until signed only is on, its token could approve anyway, so adding keys with it gives nothing away.) If a device that signs exists, the answer has `can_approve: false` and a `device.add` proposal for that device. Keys can't be replaced: a second `PUT` is `409 conflict`, and pairing again is the way. Once signed only is on, a device without keys can't approve until it sends them.
+- **A device that pairs without keys** (today's app, on any server) is treated the same: it approves unsigned until signed only is on, and sends its keys with `PUT /devices/keys` once its app is updated.
 - **The 0.10 app on an older server** sees no `contract` in `/status` and no `intent` on proposals. It approves the 0.9 way, with Face ID before any `cost`, and tells you that server can't check approvals.
 - Once every `app` device signs, June shows a Today card suggesting signed only, with a `link` to `june://settings/autonomy`.
-- A token paired for Claude Code before 0.10 stays `app`, and keeps working on `/mcp` until you turn on signed only. Then Claude Code pairs again with `"scope": "mcp"`.
+- A Claude Code token paired without `"scope": "mcp"` is an `app` token without keys. It keeps working on `/mcp` until signed only is on. Then Claude Code pairs again with `"scope": "mcp"`.
 
 ## Call (phase 3, new in 0.4)
 
@@ -853,9 +854,9 @@ The security version. A token says which device is asking; approving now also ta
 - **New: outside apps.** An app that signs in over MCP (the Claude app) is an `mcp` device with `via`, `returns_to` and `access`: what it may read and whether it may write. Letting one in is a `device.add` that always needs a Face ID signature, and its card sets `access`. What it reads follows `never_send` and spaces.
 - **New: the gate.** `GET /gate`, `POST /gate/pause`, `POST /gate/resume`, `GET /gate/audit`, and a `gate` event on `/today/stream`.
 - **New: autonomy.** `GET` and `PATCH /settings/autonomy`: Ask me, Just do it or Never per group, with floors, money caps and signed only. Settings that let June do more, privacy ones included, come back as a proposal to sign.
-- **Changed:** approving and pairing need Tailscale, `https` or this machine (before, only approving a `cost` did). `mail` joins the default `never_send`. From a notification, only `tap` proposals can be approved. `/mcp` takes only `mcp` tokens, and signed only is on for a new setup. New error codes `wrong_scope`, `signature_required`, `bad_signature`, `over_limit` (caps were `forbidden`), `expired` (was `conflict`) and `paused`, with the same statuses as before where one existed. Apps that show `message` for unknown codes need no change.
+- **Changed:** approving and pairing need Tailscale, `https` or this machine (before, only approving a `cost` did). `mail` joins the default `never_send`. From a notification, only `tap` proposals can be approved. `/mcp` takes only `mcp` tokens, and signed only turns on when a new server's first `app` device pairs with keys. New error codes `wrong_scope`, `signature_required`, `bad_signature`, `over_limit` (caps were `forbidden`), `expired` (was `conflict`) and `paused`, with the same statuses as before where one existed. Apps that show `message` for unknown codes need no change.
 - **New, optional:** `NotificationSettings.private` (on for a new setup), `fetches` on `PUT /devices/push` and `GET /notifications/{id}`, for pushes with no words; `read_outside` on proposals and pushes, which can't be approved from a notification; `pin` in the pairing link; `origin` on wiki facts; `grant_id` on activity; `approved_by` and `grant_options` on proposals; `contract` in `/status`; `june://devices`, `june://gate` and `june://settings/autonomy`.
-- **Moving over:** devices paired before 0.10 may approve unsigned, and their tokens work on `/mcp`, until you turn on signed only. See Moving to 0.10.
+- **Moving over:** `app` devices without keys approve unsigned, and their tokens work on `/mcp`, until signed only is on, whenever they paired. See Moving to 0.10.
 
 ### 0.9
 
