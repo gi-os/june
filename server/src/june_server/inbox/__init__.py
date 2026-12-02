@@ -26,6 +26,7 @@ import hashlib
 import imaplib
 import json
 import logging
+import threading
 import time
 from pathlib import Path
 
@@ -62,6 +63,10 @@ def access_detail() -> str:
     return f"Needs Full Disk Access. In System Settings, Privacy & Security, add {name}, then restart June."
 
 
+class _Stale(Exception):
+    """The source was turned off or forgotten while this work ran: what it found is dropped."""
+
+
 class Inbox:
     def __init__(self, state) -> None:
         self.state = state
@@ -83,6 +88,11 @@ class Inbox:
         self._task: asyncio.Task | None = None
         self._wake: asyncio.Event | None = None
         self._model_down_until = 0.0
+        # Turning a source off or forgetting it must win over work already under way (a poll in a thread, a
+        # thread being read by the model). Each source has a number that goes up when that happens; work
+        # that started under an older number is dropped, and checking the number and writing are one step.
+        self._guard = threading.RLock()
+        self._gen = {"mail": 0, "messages": 0}
 
     # --- the store, made when first needed ---
 
@@ -136,14 +146,24 @@ class Inbox:
         return ConnectResult(next="on_mac")
 
     def disconnect(self, source_id: str) -> None:
-        self._errors.pop(source_id, None)
-        if source_id == "mail":
-            self.accounts.remove_all()
-            self.links.clear()
-            self._blocked.clear()
-        else:
-            self._set_flag("messages", False)
-        self._phase[source_id] = None
+        with self._guard:
+            if source_id in self._gen:
+                self._gen[source_id] += 1
+            self._errors.pop(source_id, None)
+            if source_id == "mail":
+                self.accounts.remove_all()
+                self.links.clear()
+                self._blocked.clear()
+            else:
+                self._set_flag("messages", False)
+            self._phase[source_id] = None
+
+    def _commit(self, source: str, gen: int, work):
+        """Do ``work`` only if the source has not been turned off or forgotten since ``gen``. One step with the check."""
+        with self._guard:
+            if self._gen[source] != gen:
+                raise _Stale
+            return work()
 
     def view(self, source_id: str) -> tuple[str, str | None, int | None]:
         """(status, detail, items) for ``GET /setup``."""
@@ -176,24 +196,42 @@ class Inbox:
 
     def forget(self, source_id: str) -> None:
         """Drop what was kept of a source: its threads and cards. The facts are taken out by ``Importer.forget``."""
-        if source_id in SOURCES and (self._store is not None or (self.folder / "inbox.sqlite").exists()):
-            self.store.forget(source_id)
-        self._errors.pop(source_id, None)
+        with self._guard:
+            if source_id in self._gen:
+                self._gen[source_id] += 1
+            if source_id in SOURCES and (self._store is not None or (self.folder / "inbox.sqlite").exists()):
+                self.store.forget(source_id)
+            self._errors.pop(source_id, None)
 
     # --- adding a mail account ---
 
     def _check(self, account: Account) -> None:
         sign_in(account, self.connect_mail).close()
 
-    async def check_and_add(self, account: Account) -> None:
-        """Sign in once to be sure it works, then keep the account. Raises ``MailError`` (safe to show)."""
+    async def check_and_add(self, account: Account, token: str) -> str:
+        """Sign in once to be sure it works, then keep the account. Returns the link to add another with.
+        Raises ``MailError`` (safe to show). If the link was taken back while this ran, nothing is kept."""
         if not self._allowed("mail"):
             raise MailError("Mail is turned off in the server's config.")
+        gen = self._gen["mail"]
         await asyncio.to_thread(self._check, account)
-        self.accounts.add(account)
+
+        def keep() -> str | None:
+            fresh = self.links.spend(token)  # None if the link was taken back or ran out while we signed in
+            if fresh is not None:
+                self.accounts.add(account)
+            return fresh
+
+        try:
+            fresh = await asyncio.to_thread(self._commit, "mail", gen, keep)
+        except _Stale:
+            fresh = None
+        if fresh is None:
+            raise MailError("This link has run out. Open mail again from June.", "link")
         self._blocked.discard(account.id)
         self._errors.pop("mail", None)
         self.wake()
+        return fresh
 
     # --- the check for Full Disk Access ---
 
@@ -250,12 +288,12 @@ class Inbox:
         if self.messages_on():
             more |= await self._read_messages()
         learned = await self.learn_some()
-        return more or learned > 0 and self.store.has_pending()
+        return more or learned > 0 and self.store.has_pending(self.on())
 
     # --- mail ---
 
-    def _due(self, source: str) -> bool:
-        return time.monotonic() >= self._next_poll.get(source, 0.0)
+    def _due(self, key: str) -> bool:
+        return time.monotonic() >= self._next_poll.get(key, 0.0)
 
     async def _read_mail(self) -> bool:
         more = False
@@ -264,6 +302,8 @@ class Inbox:
                 continue
             try:
                 more |= await asyncio.to_thread(self._mail_step, account)
+            except _Stale:
+                return False  # mail was turned off or forgotten while it was being read
             except (MailError, OSError, imaplib.IMAP4.error) as problem:
                 if isinstance(problem, MailError) and problem.kind == "sign_in":
                     self._blocked.add(account.id)
@@ -278,43 +318,51 @@ class Inbox:
 
     def _mail_step(self, account: Account) -> bool:
         """The next piece of one account's reading, in a thread. True if more is waiting."""
+        gen = self._gen["mail"]
         today = clock.today()
         key = f"mail:{account.id}"
         recent_since = today - dt.timedelta(days=self.cfg.recent_days)
-        if self.store.cursor(f"{key}:recent") is None or self._due("mail"):
+        if self.store.cursor(f"{key}:recent") is None or self._due(key):  # each account has its own clock
             if self.store.cursor(f"{key}:recent") is None:
                 self._phase["mail"] = "recent"
-            self._mail_window(account, recent_since, None)
-            self.store.set_cursor(f"{key}:recent", stamp(clock.now()))
-            if self.store.cursor(f"{key}:history") is None:
-                self.store.set_cursor(f"{key}:history", recent_since.isoformat())
-            self._next_poll["mail"] = time.monotonic() + self.cfg.poll_seconds
+            self._mail_window(account, recent_since, None, gen)
+
+            def done() -> None:
+                self.store.set_cursor(f"{key}:recent", stamp(clock.now()))
+                if self.store.cursor(f"{key}:history") is None:
+                    self.store.set_cursor(f"{key}:history", recent_since.isoformat())
+
+            self._commit("mail", gen, done)
+            self._next_poll[key] = time.monotonic() + self.cfg.poll_seconds
         edge = dt.date.fromisoformat(self.store.cursor(f"{key}:history") or recent_since.isoformat())
         floor = today - dt.timedelta(days=365 * self.cfg.history_years)
         if edge > floor:
             earlier = max(edge - STEP, floor)
             self._phase["mail"], self._year["mail"] = "history", earlier.year
-            self._mail_window(account, earlier, edge)
-            self.store.set_cursor(f"{key}:history", earlier.isoformat())
+            self._mail_window(account, earlier, edge, gen)
+            self._commit("mail", gen, lambda: self.store.set_cursor(f"{key}:history", earlier.isoformat()))
             if earlier > floor:
                 return True
         self._phase["mail"], self._year["mail"] = "ongoing", None
         return False
 
-    def _mail_window(self, account: Account, since: dt.date, before: dt.date | None) -> None:
+    def _mail_window(self, account: Account, since: dt.date, before: dt.date | None, gen: int) -> None:
         session = sign_in(account, self.connect_mail)
         try:
-            lo = dt.datetime.combine(since + dt.timedelta(days=1), dt.time(), tzinfo=dt.timezone.utc)
-            hi = dt.datetime.combine(before - dt.timedelta(days=1), dt.time(), tzinfo=dt.timezone.utc) if before else None
             for folder in session.folders():
                 validity = session.open(folder.name)
                 uids = session.search(since, before)
                 prefix = f"mail:{account.id}:{folder.name}:{validity}:"
                 known = self.store.known_ids("mail", account.id, folder.name)
                 present = {prefix + str(uid) for uid in uids}
-                gone = [i for i, at in known.items() if i not in present and stamp(lo) <= at and (hi is None or at < stamp(hi))]
+                # What the server searches by is its own date for each message; so is the check for what was deleted.
+                low, high = since.isoformat(), before.isoformat() if before else None
+                gone = [
+                    i for i, (_, day) in known.items()
+                    if i not in present and day and low <= day and (high is None or day < high)
+                ]  # fmt: skip
                 if gone:
-                    self._drop(*self.store.drop(gone))
+                    self._commit("mail", gen, lambda: self._drop(*self.store.drop(gone)))
                 new = [uid for uid in uids if prefix + str(uid) not in known]
                 for batch in batches(new):
                     entries, sent_to = [], []
@@ -326,13 +374,25 @@ class Inbox:
                         entries.append(entry)
                         if entry.me:
                             sent_to += mail.to
-                    if sent_to:
-                        self.store.note_wrote_to(sent_to)
-                    self.store.add(entries)
+
+                    def keep() -> None:
+                        if sent_to:
+                            self.store.note_wrote_to(sent_to)
+                        self.store.add(entries)
+
+                    self._commit("mail", gen, keep)
                 if folder.role == "sent":
-                    self.store.rekind()
+                    self._commit("mail", gen, self._promote)
         finally:
             session.close()
+
+    def _promote(self) -> None:
+        """Having written to a sender can make an earlier newsletter of theirs worth reading. Its text was never
+        kept, so the thread is dropped and read from the server again, every window of it."""
+        if self.store.rekind():
+            for account in self.accounts.all():
+                self.store.set_cursor(f"mail:{account.id}:history", (clock.today() - dt.timedelta(days=self.cfg.recent_days)).isoformat())
+                self._next_poll.pop(f"mail:{account.id}", None)
 
     def _mail_entry(self, account: Account, folder, prefix: str, fetched: Fetched, mail: mailparse.Mail) -> Entry:
         me = folder.role == "sent" or mail.from_addr == account.user.lower()
@@ -352,6 +412,7 @@ class Inbox:
             addr=mail.from_addr,
             people=others if me else [],
             body=mail.text,
+            idate=fetched.day.isoformat(),
         )
 
     # --- Messages ---
@@ -359,6 +420,8 @@ class Inbox:
     async def _read_messages(self) -> bool:
         try:
             return await asyncio.to_thread(self._messages_step)
+        except _Stale:
+            return False
         except chatdb.ChatDbError as problem:
             self._errors["messages"] = (
                 access_detail() if problem.kind == "no_access"
@@ -369,6 +432,7 @@ class Inbox:
             return False
 
     def _messages_step(self) -> bool:
+        gen = self._gen["messages"]
         path = self.cfg.chat_db_path
         now = clock.now()
         floor = now - dt.timedelta(days=365 * self.cfg.history_years)
@@ -376,11 +440,15 @@ class Inbox:
             if self.store.cursor("messages:recent") is None:
                 self._phase["messages"] = "recent"
             self.names.refresh()
-            self._messages_window(path, now - dt.timedelta(days=self.cfg.recent_days), None, check_gone=True)
-            self._errors.pop("messages", None)
-            self.store.set_cursor("messages:recent", stamp(now))
-            if self.store.cursor("messages:history") is None:
-                self.store.set_cursor("messages:history", stamp(now - dt.timedelta(days=self.cfg.recent_days)))
+            self._messages_window(path, now - dt.timedelta(days=self.cfg.recent_days), None, True, gen)
+
+            def done() -> None:
+                self._errors.pop("messages", None)
+                self.store.set_cursor("messages:recent", stamp(now))
+                if self.store.cursor("messages:history") is None:
+                    self.store.set_cursor("messages:history", stamp(now - dt.timedelta(days=self.cfg.recent_days)))
+
+            self._commit("messages", gen, done)
             self._next_poll["messages"] = time.monotonic() + self.cfg.poll_seconds
         edge = dt.datetime.fromisoformat(self.store.cursor("messages:history") or stamp(now))
         oldest = chatdb.oldest(path)
@@ -388,8 +456,8 @@ class Inbox:
         if edge > floor:
             earlier = max(edge - STEP, floor)
             self._phase["messages"], self._year["messages"] = "history", earlier.year
-            self._messages_window(path, earlier, edge, check_gone=False)
-            self.store.set_cursor("messages:history", stamp(earlier))
+            self._messages_window(path, earlier, edge, False, gen)
+            self._commit("messages", gen, lambda: self.store.set_cursor("messages:history", stamp(earlier)))
             if earlier > floor:
                 return True
         self._phase["messages"], self._year["messages"] = "ongoing", None
@@ -401,7 +469,7 @@ class Inbox:
             self._names = Names(lambda: self.state.mine.store.pages(), self.cfg.address_book_path)
         return self._names
 
-    def _messages_window(self, path: Path, since: dt.datetime, before: dt.datetime | None, check_gone: bool) -> None:
+    def _messages_window(self, path: Path, since: dt.datetime, before: dt.datetime | None, check_gone: bool, gen: int) -> None:
         texts = chatdb.read(path, since, before)
         known = self.store.known_ids("messages", "mac", "")
         entries: list[Entry] = []
@@ -412,10 +480,10 @@ class Inbox:
         if check_gone:
             present = chatdb.ids_between(path, since, before)
             lo, hi = stamp(since), stamp(before) if before else None
-            gone = [i for i, at in known.items() if i.removeprefix("messages:") not in present and at >= lo and (hi is None or at < hi)]
+            gone = [i for i, (at, _) in known.items() if i.removeprefix("messages:") not in present and at >= lo and (hi is None or at < hi)]
             if gone:
-                self._drop(*self.store.drop(gone))
-        self.store.add(entries)
+                self._commit("messages", gen, lambda: self._drop(*self.store.drop(gone)))
+        self._commit("messages", gen, lambda: self.store.add(entries))
 
     def _text_entry(self, text: chatdb.Text) -> Entry:
         names = self.names
@@ -461,34 +529,44 @@ class Inbox:
         if brain is None or not self.on() or self._learning is None or self._learning.locked() or time.monotonic() < self._model_down_until:
             return 0
         async with self._learning:
-            batch = await asyncio.to_thread(self.store.pending, limit or self.cfg.learn_batch)
-            batch = [t for t in batch if t.source in self.on()]
+            gens = dict(self._gen)  # what is read now is dropped if its source is turned off or forgotten meanwhile
+            batch = await asyncio.to_thread(self.store.pending, limit or self.cfg.learn_batch, self.on())
             if not batch:
                 return 0
             owner = clean(self.state.settings.you.name, 40) or "Me"
             today = clock.today()
-            read: list[tuple[Thread, learn.Verdict]] = []
+            read: list[tuple[Thread, learn.Verdict | None]] = []
             for thread in batch:
                 lines = await asyncio.to_thread(self.store.lines, thread.key, learn.MOST_LINES)
                 try:
-                    verdict = await learn.judge(brain, thread.title, thread.source, lines, owner, today)
+                    verdict = await learn.judge(brain, thread.title, thread.source, lines, owner, today, thread.verdict)
                 except ModelError:
                     self._model_down_until = time.monotonic() + ASK_SECONDS
                     break
-                read.append((thread, verdict or learn.Verdict()))  # an unreadable answer is not asked for again
+                read.append((thread, verdict))
             if not read:
                 return 0
-            await asyncio.to_thread(self._file, read, owner)
+            await asyncio.to_thread(self._file, read, owner, gens)
             return len(read)
 
-    def _file(self, read: list[tuple[Thread, learn.Verdict]], owner: str) -> None:
-        by_source: dict[str, dict[str, list[tuple]]] = {}
-        for thread, verdict in read:
-            by_source.setdefault(thread.source, {})[thread.key] = self._facts(thread, verdict, owner)
-        for source, items in by_source.items():
-            self.state.importer.file(source, items)
-        for thread, verdict in read:
-            self.store.mark_learned(thread.key, thread.version, verdict.card_data())
+    def _file(self, read: list[tuple[Thread, learn.Verdict | None]], owner: str, gens: dict[str, int]) -> None:
+        """Put what the model made of the threads in the wiki, unless their source was turned off meanwhile.
+        An answer that could not be read changes nothing that was learned before: the thread is only not asked again
+        until it changes."""
+        with self._guard:  # the check and the writing are one step, so a forget can't be undone by a slow model
+            live = self.on()
+            read = [(t, v) for t, v in read if self._gen[t.source] == gens[t.source] and t.source in live]
+            by_source: dict[str, dict[str, list[tuple]]] = {}
+            for thread, verdict in read:
+                if verdict is not None:
+                    by_source.setdefault(thread.source, {})[thread.key] = self._facts(thread, verdict, owner)
+            for source, items in by_source.items():
+                self.state.importer.file(source, items)
+            for thread, verdict in read:
+                if verdict is None:
+                    self.store.mark_unread(thread.key, thread.version)
+                else:
+                    self.store.mark_learned(thread.key, thread.version, verdict.card_data())
 
     @staticmethod
     def _facts(thread: Thread, verdict: learn.Verdict, owner: str) -> list[tuple]:

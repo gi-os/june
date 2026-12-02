@@ -28,9 +28,22 @@ def hidden_kinds(never_send: list[str]) -> set[str]:
 
 
 def shown(page, hidden: set[str]):
-    """The page as a cloud model may see it: without the facts that came from a source kept at home."""
-    if not hidden or not any(fact.source is not None and fact.source.kind in hidden for fact in page.facts):
+    """The page as a cloud model may see it: without the facts that came from a source kept at home.
+
+    The page's history goes too while anything is hidden: a fact that was taken off a page leaves its
+    words there as "no longer true", and those lines don't say where the fact came from."""
+    if not hidden:
         return page
     visible = copy.copy(page)
     visible.facts = [fact for fact in page.facts if fact.source is None or fact.source.kind not in hidden]
+    visible.history = []
     return visible
+
+
+def matches(page, words: list[str]) -> bool:
+    """Does the page, as shown, still hold any of the words asked for? A search that found a page only through
+    a fact that is hidden must not hand the page back: that would say the fact is there."""
+    if not words:
+        return True
+    text = " ".join([page.title, *page.aliases, page.summary, *(fact.text for fact in page.facts)]).lower()
+    return any(word in text for word in words)

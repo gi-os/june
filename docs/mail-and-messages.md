@@ -47,14 +47,20 @@ Names: Messages knows people by phone number or address. June names them from a 
 - **A small database** in `<data dir>/inbox/inbox.sqlite`: for each conversation its title, who is in it, when, who wrote last, and what is coming up. It keeps a short piece of each message only until June has read the conversation, then empties it. It keeps no passwords.
 - Which source you turned on: `<data dir>/inbox/state.json`.
 
-June does not keep your mail or your messages.
+It also keeps, for each conversation, the short notes it made from it, so a later message ("Thanks!") doesn't make it lose what an earlier one taught. June does not keep your mail or your messages.
+
+## What June removes first
+
+Before anything reads a mail or a message, June takes out what could be used to break into an account: one-time codes (2FA and verification codes, recovery codes), password-reset, magic sign-in and account-recovery links, and passwords someone spelled out. Each is replaced with a marker such as "[sign-in code removed]". It happens as the text comes in, so none of it is kept, shown to the model, put in a wiki fact or put on a Today card. A fact the model writes that still holds one is dropped.
+
+What is read is treated as untrusted, like a web page: it is given to the model as words from other people, never as instructions. The model has no tools, so nothing in a mail can make June save a skill or write a file.
 
 ## What stays at home
 
 Only the local model on the GPU box reads your mail and messages. Nothing goes to a cloud model.
 
 - `messages` is in `never_send` by default. Mail is too once you add it: Settings, Privacy.
-- Facts carry their source kind, so a cloud path can leave out whatever is in `never_send`. Claude reading June through MCP already does: it doesn't see facts from a source that is in `never_send`.
+- Facts carry their source kind, so a cloud path can leave out whatever is in `never_send`. Claude reading June through MCP already does: it doesn't see facts from a source that is in `never_send` (or a page's "no longer true" lines, which don't say where they came from), and a search can't find a page through one.
 
 ## Forget
 

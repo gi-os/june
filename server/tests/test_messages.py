@@ -240,7 +240,7 @@ def test_texts_become_facts_with_their_own_source_kind(rig, chat):
     # A number June can't name is neither a page nor read.
     assert rig.state.mine.store.find(STRANGER) is None
     assert not any("123456" in text for text in rig.brain.seen)
-    assert all(text.startswith("Text chat:") for text in rig.brain.seen)
+    assert all("\nText chat: " in text for text in rig.brain.seen)
     assert rig.sources()["messages"]["items"] == 3  # Robin, Sam and the group; not the stranger
 
 

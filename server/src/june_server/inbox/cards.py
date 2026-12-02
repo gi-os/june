@@ -16,6 +16,7 @@ import hashlib
 
 from .. import clock
 from ..models import Card, SourceRef
+from .redact import redact
 from .settings import InboxSettings
 from .store import InboxStore, Thread
 
@@ -200,4 +201,7 @@ def build(store: InboxStore, settings: InboxSettings, now: dt.datetime, sources:
         if card:
             cards.append(card)
     cards += [card for _, _, card in _ahead(threads, now)[:MOST_AHEAD]]
+    for card in cards:  # last line of defense: no code or sign-in link on a card
+        card.title = redact(card.title)
+        card.body = redact(card.body) if card.body else card.body
     return cards

@@ -212,11 +212,13 @@ def make_router(inbox) -> APIRouter:
             return _error(422, "invalid_request", "That port doesn't look right.")
         account = Account(host=host, port=port, user=user, password=password, label=label)
         try:
-            await inbox.check_and_add(account)
+            fresh = await inbox.check_and_add(account, token)
         except MailError as problem:
+            if problem.kind == "link":  # the link was taken back while the account was being checked
+                return _error(401, "unauthorized", str(problem))
             inbox.links.failed(token)
             log.info("Mail sign-in did not work (%s)", problem.kind)  # never the account or the password
             return _error(422, "invalid_request", str(problem))
-        return JSONResponse({"ok": True, "next": inbox.links.spend(token)}, headers={"Cache-Control": "no-store"})
+        return JSONResponse({"ok": True, "next": fresh}, headers={"Cache-Control": "no-store"})
 
     return router

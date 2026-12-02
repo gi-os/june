@@ -158,12 +158,16 @@ class Links:
                     else:
                         self._tokens[known] = (expires, tries + 1)
 
-    def spend(self, token: str) -> str:
-        """The token worked: it is used up, and a new one comes back for adding another account."""
+    def spend(self, token: str) -> str | None:
+        """The token worked: it is used up, and a new one comes back for adding another account.
+        None if the link was taken back (or ran out) in the meantime."""
         with self._lock:
-            for known in list(self._tokens):
-                if secrets.compare_digest(known, token):
-                    del self._tokens[known]
+            self._sweep()
+            found = [known for known in self._tokens if secrets.compare_digest(known, token)]
+            if not found:
+                return None
+            for known in found:
+                del self._tokens[known]
             fresh = secrets.token_urlsafe(32)
             self._tokens[fresh] = (self._now() + LINK_MINUTES * 60, 0)
             return fresh

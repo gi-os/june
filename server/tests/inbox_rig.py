@@ -30,7 +30,12 @@ class FakeBrain:
     def __init__(self) -> None:
         self.rules: list[tuple[str, dict]] = []
         self.seen: list[str] = []
+        self.system: list[str] = []
+        self.tools: list = []
         self.down = False
+        self.garbage = False  # answers with something that is not JSON
+        self.carry = False  # answers with what the prompt says was already noted: "keep what is still true"
+        self.on_call = None  # something to do while the model is "thinking"
 
     def when(self, words: str, **answer) -> None:
         self.rules.append((words, {**NOTHING, **answer}))
@@ -42,6 +47,15 @@ class FakeBrain:
             raise ModelError("could not reach the model server")
         text = messages[-1]["content"]
         self.seen.append(text)
+        self.system.append(messages[0]["content"])
+        self.tools.append(tools)
+        if self.on_call:
+            self.on_call()
+        if self.garbage:
+            return {"content": "I could not make sense of that, sorry"}
+        if self.carry and "Already noted" in text:
+            noted = next(line for line in text.splitlines() if line.startswith("{"))
+            return {"content": json.dumps({**NOTHING, **json.loads(noted)})}
         for words, answer in self.rules:
             if words in text:
                 return {"content": json.dumps(answer)}

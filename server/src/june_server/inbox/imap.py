@@ -60,6 +60,7 @@ class Fetched:
     uid: int
     arrived: dt.datetime
     raw: bytes
+    day: dt.date  # the date part of INTERNALDATE as the server wrote it: what SINCE and BEFORE go by
 
 
 def _quote(name: str) -> str:
@@ -133,7 +134,9 @@ class Session:
                 continue
             stamp = imaplib.Internaldate2tuple(head)
             arrived = dt.datetime.fromtimestamp(time.mktime(stamp), dt.timezone.utc) if stamp else dt.datetime.now(dt.timezone.utc)
-            found.append(Fetched(int(uid.group(1)), arrived, raw))
+            written = re.search(rb'INTERNALDATE "\s*(\d{1,2})-([A-Za-z]{3})-(\d{4})', head)
+            day = dt.date(int(written[3]), MONTHS.index(written[2].decode().title()) + 1, int(written[1])) if written else arrived.date()
+            found.append(Fetched(int(uid.group(1)), arrived, raw, day))
         return found
 
     def close(self) -> None:

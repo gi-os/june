@@ -24,7 +24,9 @@ import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
-SCHEMA = "1"
+from .redact import redact
+
+SCHEMA = "2"
 EXCERPT = 1500  # characters kept of each message until its thread is read
 
 _TABLES = """
@@ -32,7 +34,7 @@ CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE messages (
   id TEXT PRIMARY KEY, source TEXT NOT NULL, account TEXT NOT NULL, folder TEXT NOT NULL,
   thread TEXT NOT NULL, title TEXT NOT NULL, at TEXT NOT NULL, sender TEXT NOT NULL, addr TEXT NOT NULL,
-  me INTEGER NOT NULL, flag TEXT NOT NULL, people TEXT NOT NULL, body TEXT NOT NULL
+  me INTEGER NOT NULL, flag TEXT NOT NULL, people TEXT NOT NULL, body TEXT NOT NULL, idate TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX messages_thread ON messages (thread, at);
 CREATE INDEX messages_where ON messages (source, account, folder);
@@ -71,6 +73,7 @@ class Entry:
     me: bool
     flag: str = "person"  # person | auto | bulk | group
     addr: str = ""  # who it came from, for bulk mail
+    idate: str = ""  # mail: the date part of the server's INTERNALDATE, the day its searches go by
     people: list[str] = field(default_factory=list)  # everyone else in it, by name
     body: str = ""
 
@@ -128,24 +131,25 @@ class InboxStore:
 
     # --- taking in and dropping ---
 
-    def known_ids(self, source: str, account: str, folder: str) -> dict[str, str]:
-        """id -> time, of everything kept from one folder."""
+    def known_ids(self, source: str, account: str, folder: str) -> dict[str, tuple[str, str]]:
+        """id -> (time, the server's date for it), of everything kept from one folder."""
         with self._lock:
             rows = self._db.execute(
-                "SELECT id, at FROM messages WHERE source = ? AND account = ? AND folder = ?", (source, account, folder)
+                "SELECT id, at, idate FROM messages WHERE source = ? AND account = ? AND folder = ?", (source, account, folder)
             ).fetchall()
-        return dict(rows)
+        return {i: (at, idate) for i, at, idate in rows}
 
     def add(self, entries: list[Entry]) -> set[str]:
         """Keep messages (ones already kept are left alone). Returns the threads that changed."""
         touched: set[str] = set()
         with self._lock, self._db:
             for e in entries:
+                # Codes and sign-in links never get past here: not kept, so never read, filed or shown.
                 row = (
-                    e.id, e.source, e.account, e.folder, e.thread, e.title, stamp(e.at), e.sender, e.addr,
-                    int(e.me), e.flag, json.dumps(e.people), e.body[:EXCERPT],
+                    e.id, e.source, e.account, e.folder, e.thread, redact(e.title), stamp(e.at), e.sender, e.addr,
+                    int(e.me), e.flag, json.dumps(e.people), redact(e.body)[:EXCERPT], e.idate,
                 )  # fmt: skip
-                added = self._db.execute("INSERT OR IGNORE INTO messages VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", row)
+                added = self._db.execute("INSERT OR IGNORE INTO messages VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)", row)
                 if added.rowcount:
                     touched.add(e.thread)
         return self.refresh(touched)
@@ -218,10 +222,23 @@ class InboxStore:
         return "auto"
 
     def rekind(self) -> set[str]:
-        """After more was learned about who you have written to, a thread may stop being bulk."""
+        """After more was learned about who you have written to, a bulk thread may stop being bulk.
+
+        Its text was never kept, so those threads are dropped here, and the readers fetch them again
+        (see ``Inbox``). Returns their keys."""
         with self._lock:
             bulk = [k for (k,) in self._db.execute("SELECT key FROM threads WHERE kind = 'bulk'")]
-        return self.refresh(set(bulk))
+            promoted = set()
+            for key in bulk:
+                self.refresh({key})
+                row = self._db.execute("SELECT kind FROM threads WHERE key = ?", (key,)).fetchone()
+                if row and row[0] != "bulk":
+                    promoted.add(key)
+            for key in promoted:
+                with self._db:
+                    self._db.execute("DELETE FROM messages WHERE thread = ?", (key,))
+                    self._db.execute("DELETE FROM threads WHERE key = ?", (key,))
+        return promoted
 
     # --- reading ---
 
@@ -257,17 +274,20 @@ class InboxStore:
             row = self._db.execute("SELECT * FROM threads WHERE key = ?", (key,)).fetchone()
         return self._thread(row) if row else None
 
-    def pending(self, limit: int) -> list[Thread]:
-        """Threads with something new since they were last read, newest first."""
+    def pending(self, limit: int, sources: set[str] | None = None) -> list[Thread]:
+        """Threads of these sources with something new since they were last read, newest first."""
+        marks = ",".join("?" * len(sources)) if sources is not None else ""
         with self._lock:
             rows = self._db.execute(
-                "SELECT * FROM threads WHERE version != learned AND kind != 'bulk' ORDER BY last_at DESC LIMIT ?", (limit,)
+                "SELECT * FROM threads WHERE version != learned AND kind != 'bulk'"
+                + (f" AND source IN ({marks})" if sources is not None else "")
+                + " ORDER BY last_at DESC LIMIT ?",
+                [*(sorted(sources) if sources is not None else []), limit],
             ).fetchall()
         return [self._thread(row) for row in rows]
 
-    def has_pending(self) -> bool:
-        with self._lock:
-            return self._db.execute("SELECT 1 FROM threads WHERE version != learned AND kind != 'bulk' LIMIT 1").fetchone() is not None
+    def has_pending(self, sources: set[str] | None = None) -> bool:
+        return bool(self.pending(1, sources))
 
     def lines(self, key: str, limit: int) -> list[dict]:
         """The latest messages of a thread, oldest first, for the model to read."""
@@ -286,6 +306,13 @@ class InboxStore:
         """The model has read the thread as it was at ``version``. The excerpts are emptied: only the verdict stays."""
         with self._lock, self._db:
             self._db.execute("UPDATE threads SET learned = ?, verdict = ? WHERE key = ?", (version, json.dumps(verdict), key))
+            self._db.execute("UPDATE messages SET body = '' WHERE thread = ?", (key,))
+
+    def mark_unread(self, key: str, version: str) -> None:
+        """The model could not make sense of the thread at ``version``. It is not asked again until the thread
+        changes, and what was learned before stays."""
+        with self._lock, self._db:
+            self._db.execute("UPDATE threads SET learned = ? WHERE key = ?", (version, key))
             self._db.execute("UPDATE messages SET body = '' WHERE thread = ?", (key,))
 
     def count(self, source: str) -> int:

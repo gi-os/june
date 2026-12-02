@@ -23,7 +23,7 @@ from june_server.inbox.imap import MailError, tls_connection
 
 def add_account(rig, box_user="owner-login", **fields):
     account = Account(host="imap.example.test", port=993, user=box_user, password=PASSWORD, label="Fastmail", **fields)
-    asyncio.run(rig.inbox.check_and_add(account))
+    asyncio.run(rig.inbox.check_and_add(account, rig.inbox.links.mint()))
     return account
 
 
@@ -272,7 +272,7 @@ def test_threads_become_facts_that_keep_their_source(filled):
     api = rig.client.get(f"/v1/wiki/pages/{page.id}").json()
     assert api["facts"][0]["source"]["kind"] == "mail"
     # Only the local model was asked, and what it read was the thread, not the whole mailbox.
-    assert rig.brain.seen and all(text.startswith("Email thread:") for text in rig.brain.seen)
+    assert rig.brain.seen and all("\nEmail thread: " in text for text in rig.brain.seen)
 
 
 def test_the_words_of_a_mail_are_data_not_instructions(rig):
