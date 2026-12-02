@@ -7,6 +7,7 @@ import datetime as dt
 import pytest
 
 from fake_anthropic import fake_claude  # noqa: F401 (fixture)
+from fake_anthropic import tool_call as claude_tool
 from fake_model_server import tool_call
 from june_server import brain, capabilities, hustle
 from june_server.config import GpuSettings, McpServerSettings, McpSettings
@@ -128,7 +129,7 @@ def test_the_hand_off_needs_a_standing_yes_and_never_send_wins():
 def test_a_garbled_reply_goes_to_claude_when_privacy_allows(home, fake_model, fake_claude):
     cloud(home, "allowed")
     fake_model.replies += [BROKEN, BROKEN]  # the streamed try, then the retry
-    fake_claude.replies.append("the disk is 88% full, mostly the photos folder.")
+    fake_claude.replies += [claude_tool("search_memory", query="disk"), "the disk is 88% full, mostly the photos folder."]
     reply = done(send(home, text="why is the disk so full", agent="local"))
     assert reply["where"] == "cloud" and reply["model"] == "claude-opus-5-5"
     assert reply["text"].startswith(hustle.HANDED)
@@ -247,3 +248,103 @@ def test_the_prompt_says_work_the_problem_and_lists_a_ramble():
 def test_a_ramble_reaches_the_model_as_a_list(home, fake_model):
     send(home, text=RAMBLE, agent="local")
     assert "## This message asks for several things" in fake_model.calls[0]["messages"][0]["content"]
+
+
+# --- facts come with sources ----------------------------------------------------------------------
+
+
+def looked_up(tool="search_memory", call_id="call_look", **args):
+    return {"tool_calls": [tool_call(tool, args or {"query": "x"}, call_id)]}
+
+
+def test_an_answer_with_nothing_looked_up_is_asked_for_again_once(home, fake_model):
+    fake_model.replies += [
+        "the landlord's number is 555 0100, call after nine.",  # from its own head
+        looked_up(query="landlord"),
+        "don't have the landlord's number in your notes, I looked. where would it be?",
+    ]
+    reply = done(send(home, text="what's my landlord's number?", agent="local"))
+    again = fake_model.calls[1]["messages"]
+    assert again[-2] == {"role": "assistant", "content": "the landlord's number is 555 0100, call after nine."}
+    assert again[-1] == {"role": "user", "content": hustle.LOOK_FIRST}
+    assert "555" not in reply["text"] and "don't have" in reply["text"]
+
+
+def test_it_asks_only_once(home, fake_model):
+    fake_model.replies += ["the router restarts at 4 every night.", "the router restarts at 4 every night, I'm sure."]
+    reply = done(send(home, text="when does the router restart?", agent="local"))
+    assert len(fake_model.calls) == 2 and "4 every night" in reply["text"]
+
+
+@pytest.mark.parametrize(
+    ("text", "answer"),
+    [
+        ("thanks, that worked!", "anytime, glad the backup is running again today"),  # small talk
+        ("what do you think of the blue one?", "the blue one, it looks calmer than the other one to me"),  # an opinion asked for
+        ("remind me to call the landlord at 9", "sure, I'll remind you at 9 tomorrow about the landlord"),  # an instruction
+        ("if I leave at 7:40 and the drive is 2 hours 35, when do I get there?", "about 10:15, if the roads are clear"),  # working out
+        ("is the router ok?", "didn't check the router logs: which router do you mean?"),  # says what it didn't check
+    ],
+)
+def test_no_lookup_is_asked_for_where_none_is_needed(home, fake_model, text, answer):
+    fake_model.replies.append(answer)
+    done(send(home, text=text, agent="local"))
+    assert len(fake_model.calls) == 1
+
+
+def test_a_page_recalled_up_front_counts_as_looking(home, fake_model):
+    state = june(home)
+    page = state.mine.store.create("device", "Router")
+    state.mine.store.add_fact(page.id, "The router restarts at 4 every night.", by="you")
+    state.mine.index.rebuild(state.mine.store.pages(), state.mine.store.head())
+    fake_model.replies.append("it restarts at 4 every night, says your notes.")
+    reply = done(send(home, text="when does the router restart?", agent="local"))
+    assert len(fake_model.calls) == 1 and reply["memory"][0]["title"] == "Router"
+
+
+def test_what_tools_read_comes_back_as_sources(home, fake_model):
+    state = june(home)
+    (state.commands.workspace / "notes").mkdir(parents=True)
+    (state.commands.workspace / "notes" / "plan.md").write_text("Ship on Friday.\n")
+    page = state.mine.store.create("project", "Garden shed")
+    state.mine.store.add_fact(page.id, "The shed roof was fixed in October.", by="you")
+    state.mine.index.rebuild(state.mine.store.pages(), state.mine.store.head())
+    fake_model.replies += [
+        {"tool_calls": [tool_call("read_file", {"path": "notes/plan.md"}, "call_1"), tool_call("search_memory", {"query": "garden shed"}, "call_2")]},
+        "the plan says ship on friday, and the shed roof was fixed in october.",
+    ]
+    reply = done(send(home, text="what's the plan?", agent="local"))
+    assert [(s["kind"], s["title"]) for s in reply["sources"]] == [("file", "notes/plan.md")]
+    assert reply["sources"][0]["id"].startswith("src_")
+    assert "Garden shed" in [ref["title"] for ref in reply["memory"]]
+
+
+def test_a_web_page_a_mail_and_the_calendar_are_sources():
+    from types import SimpleNamespace
+
+    from june_server.models import ToolLine
+
+    browser = SimpleNamespace(status=lambda: {"state": "idle", "url": "https://larkspur.example.com/notes", "title": "Larkspur 4 release notes"})
+    state = SimpleNamespace(browser=browser, memory=None)
+    watch = hustle.Watch(state, None, "what changed?")
+    watch.saw(tool_call("browser_open", {"url": "https://larkspur.example.com/notes"}), "Larkspur 4 release notes\n\nNew: offline sync.")
+    watch.saw(tool_call("read_message", {"id": "mail_1a2b3c4d5e"}), "Email thread: Lease", ToolLine(summary="read Lease renewal"))
+    watch.saw(tool_call("calendar", {"from": "2026-12-03", "to": "2026-12-05"}), "Thu Dec 3 09:00 Dentist")
+    watch.saw(tool_call("read_file", {"path": "missing.txt"}), "No file missing.txt.")  # a failure reads nothing
+    assert [(s.kind, s.title, s.url) for s in watch.sources] == [
+        ("web", "Larkspur 4 release notes", "https://larkspur.example.com/notes"),
+        ("mail", "Lease renewal", None),
+        ("calendar", "Calendar, 2026-12-03 to 2026-12-05", None),
+    ]
+
+
+def test_what_is_offered_but_wont_work_says_why(home, monkeypatch):
+    state = june(home)
+    monkeypatch.setattr(capabilities.checks, "playwright_present", lambda: True)
+    monkeypatch.setattr(capabilities.checks, "chromium_installed", lambda: False)
+    text = capabilities.summary(state, {"brain": state.local_brain}, brain.TOOLS)
+    assert "Won't work right now:" in text
+    assert "the browser: Chromium isn't installed on the home server" in text
+    assert "browser_sign_in, browser_pay: " in text  # no password manager on a test machine
+    assert "search_messages, read_message: no mail or Messages connected" in text
+    assert "calendar: no calendar connected" in text

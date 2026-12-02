@@ -96,7 +96,7 @@ from .browser import (
 )
 from .agent_tools import AgentTools
 from . import capabilities
-from .hustle import Trouble
+from .hustle import Watch
 from .checkins import Checkins
 from .claude import RAW, ClaudeBrain, prepared_image
 from .commands import Commands, list_files, read_file, write_file
@@ -788,8 +788,8 @@ class State:
             if self._tightened(brain, withheld):  # asked again before each cloud call and each tool, not once at the start
                 raise ModelError("Your privacy settings changed, so this stopped.")
 
-        trouble = Trouble(self, brain, text, images, may_hand_off=not (outside or fetched))  # stuck at home: Claude may take it
-        for _ in range(trouble.rounds):
+        watch = Watch(self, brain, text, images, recalled=len(memory), may_hand_off=not (outside or fetched))  # sources; stuck at home: Claude
+        for _ in range(watch.rounds):
             # Streamed: the reply reaches the phone as it's written. The checked version
             # replaces it in `done` if the voice check changes anything.
             answer: dict = {}
@@ -805,12 +805,15 @@ class State:
                 if looks_broken(draft):
                     check()
                     draft = tidy((await brain.call(prompt, offered, choice="none")).get("content") or "")
+                if watch.unchecked(draft, prompt):  # a fact with nothing looked up: once, "look it up first"
+                    draft = ""
+                    continue
                 break
             prompt.append(_assistant_turn(answer, calls))
             for call in calls:
                 check()
                 result, line, chip, proposal = await self._use_tool(call, text, turn=turn)
-                result = trouble.saw(call, result, line)
+                result = watch.saw(call, result, line)
                 prompt.append({"role": "tool", "tool_call_id": call.get("id", ""), "content": result})
                 if line:
                     tools.append(line)
@@ -822,21 +825,21 @@ class State:
                     shown.add(chip.name)
                     skills.append(chip)
                     yield "skill", chip
-                if trouble.helper is not None:
+                if watch.helper is not None:
                     break  # Claude takes it from here: the rest of this round isn't run at home
-            if trouble.helper is not None:
+            if watch.helper is not None:
                 break
         else:
-            trouble.out_of_rounds(prompt)
-        if not draft and trouble.helper is None:
+            watch.out_of_rounds(prompt)
+        if not draft and watch.helper is None:
             # Out of rounds, or a turn with nothing to say: one last answer without tools.
             check()
             last = await brain.call(prompt, offered, choice="none")
             draft = tidy(last.get("content") or "")
-        if looks_broken(draft) and trouble.helper is None:
-            draft = trouble.garbled()
-        if trouble.helper is not None:
-            async for event in trouble.hand_off(self.think):
+        if looks_broken(draft) and watch.helper is None:
+            draft = watch.garbled()
+        if watch.helper is not None:
+            async for event in watch.hand_off(self.think):
                 yield event
             return
 
@@ -851,7 +854,8 @@ class State:
             text=said,
             created_at=clock.now(),
             where=brain.where,
-            memory=memory,
+            sources=watch.sources or None,
+            memory=[*memory, *(ref for ref in watch.memory if ref.page_id not in {m.page_id for m in memory})],
             tools=tools,
             skills=skills,
             proposals=proposals or None,

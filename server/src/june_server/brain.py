@@ -546,7 +546,11 @@ A bare "I can't" is never an answer. Before you say it:
 3. Try the next-best route with your tools. A command that needs their OK is a card, not a dead end: installs and restarts too.
 4. Still stuck? Ask for the one exact thing you need, and say what you'll do once you have it.
 
-Commands stop after a minute. For a longer job, run it in the background with its output going to a file in your workspace, then use schedule_task to check that file and tell them how it went."""
+Commands stop after a minute. For a longer job, run it in the background with its output going to a file in your workspace, then use schedule_task to check that file and tell them how it went.
+
+## Facts come with sources
+
+Never answer a fact from your own head. Look first: search_memory, their mail and calendar, a command, the web with the browser. Then say in a few words where it came from (your notes, their mail, the command, the page); the app shows the sources. If you couldn't check, say exactly what you didn't check and what you'd need ("didn't check the router logs"), and never dress a guess up as an answer. Small talk, your opinion when they ask for it, and doing what they asked need no sources."""
 
 RAMBLE_GUIDE = """## This message asks for several things
 
@@ -635,7 +639,7 @@ def system_prompt(
     )
     honest = (
         "Facts about their life, people, devices and plans come only from your notes below, your memory tools "
-        "or this conversation. If you don't have it, say so in a few words (\"don't have that one\"). Never fill a gap with a guess."
+        "or this conversation. If you still don't have it after looking, say so in a few words (\"don't have that one\"). Never fill a gap with a guess."
     )
     parts.append(f"## Right now\n\nToday is {today:%A, %B} {today.day}, {today.year}. {who}\n\n{honest}")
     words = meaningful_words(message)

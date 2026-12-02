@@ -7,6 +7,10 @@ Nothing here is written by hand. Each line comes from what the server holds at t
 the connectors in Setup and the tool servers in the config (with the reason one is down), the commands that run
 at once, the home machines in the config, the workspace folders, which models are ready, and what the privacy
 settings keep from the cloud. A cloud model is never told an address.
+
+Tools are offered whether or not they can work, so "Won't work right now" names the offered ones that can't and
+why: the browser without Chromium, sign-in and paying with the password manager locked, mail, Messages and the
+calendar with nothing connected. She asks for that one thing instead of calling the tool and giving up.
 """
 
 from __future__ import annotations
@@ -16,8 +20,10 @@ import re
 from collections import Counter
 from collections.abc import Iterable
 
+from . import checks
 from .brain import AGENT_TOOL_NAMES, BROWSER_TOOL_NAMES
 from .commands import SAFE, SAFE_GIT, TIMEOUT_SECONDS
+from .passwords import PasswordsUnavailable
 
 log = logging.getLogger("june.capabilities")
 
@@ -97,11 +103,42 @@ def _commands() -> list[str]:
     ]
 
 
-def _connectors(state) -> list[str]:
+def _sources(state) -> list | None:
     try:
-        sources = state.onboarding.setup().sources
+        return list(state.onboarding.setup().sources)
     except Exception as problem:  # a reader that can't answer: say so, don't fail the tool
         log.warning("Couldn't read the connectors for what_i_can_do: %s", type(problem).__name__)
+        return None
+
+
+def _not_working(state, offered: set[str], sources: list | None) -> list[str]:
+    """The offered tools that can't work right now, and why, each in a few words."""
+    lines = []
+    if offered & BROWSER_TOOL_NAMES:
+        if not checks.playwright_present():
+            lines.append("- the browser: the playwright package isn't installed on the home server")
+        elif not checks.chromium_installed():
+            lines.append("- the browser: Chromium isn't installed on the home server (playwright install chromium)")
+        elif getattr(state.browser, "state", "") in ("yours", "needs_you"):
+            lines.append("- the browser: they have it right now; wait until they hand it back")
+    if offered & {"browser_sign_in", "browser_pay"}:
+        try:
+            state.passwords._session()
+        except PasswordsUnavailable as problem:
+            lines.append(f"- browser_sign_in, browser_pay: {problem}")
+        except Exception:
+            lines.append("- browser_sign_in, browser_pay: the password manager couldn't be checked")
+    if sources is not None:
+        on = {source.id for source in sources if source.status == "on"}
+        if offered & {"search_messages", "read_message"} and not on & {"mail", "messages"}:
+            lines.append("- search_messages, read_message: no mail or Messages connected (Setup in the app)")
+        if "calendar" in offered and "calendar" not in on:
+            lines.append("- calendar: no calendar connected (Setup in the app)")
+    return lines
+
+
+def _connectors(sources: list | None) -> list[str]:
+    if sources is None:
         return ["- couldn't read them right now"]
     lines = []
     for source in sources:
@@ -172,12 +209,16 @@ def _privacy(state, where: str) -> list[str]:
 def summary(state, turn: dict, offered: Iterable[dict]) -> str:
     """The whole summary, as short lines under a few headings."""
     where = _where(turn)
+    offered = list(offered)
     tools, servers = _tools(offered)
+    names = {(tool.get("function") or {}).get("name", "") for tool in offered}
+    sources = _sources(state)
     sections = [
         ("Models", _brains(state, where)),
         ("Tools this turn", tools),
+        ("Won't work right now", _not_working(state, names, sources)),
         ("Commands", _commands()),
-        ("Connectors", _connectors(state)),
+        ("Connectors", _connectors(sources)),
         ("Tool servers", _servers(state, servers)),
         ("Home machines", _machines(state, where)),
         ("Workspace", _workspace(state)),
