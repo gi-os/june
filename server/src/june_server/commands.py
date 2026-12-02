@@ -102,7 +102,7 @@ class Commands:
             # subcommand first rules them out; these two can still point it elsewhere.
             if not args or args[0] not in SAFE_GIT:
                 return False
-            options = args[1 : args.index("--")] if "--" in args else args[1:]  # after -- they are file names
+            options = args[1:]  # all of them: a -- can be the value of an option before it (checkout -b --), not the end of options
             if any(self._git_option_unsafe(option) for option in options):
                 return False
             if args[0] == "commit" and not self._commit_options_ok(options):

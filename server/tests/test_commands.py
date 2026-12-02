@@ -163,6 +163,10 @@ def test_a_safe_command_does_not_read_through_a_link_that_leaves(linked):
         "git commit --allow-empty -m",  # a message with nothing after it
         "git commit --allow-empty -e",
         "git commit --allow-empty --reuse-message=HEAD",
+        "git checkout -b -- --pathspec-from-file=file-link",  # git can take that -- as the branch name, then read the option
+        "git restore -s -- --pathspec-from-file=file-link",
+        "git commit -m -- -F file-link",
+        "git diff -- --output=a-file-named-like-an-option",  # asks, even though after a real -- it is only a name
         "ps eww -p 1",  # prints every process's environment
         "ps -e",
         "ps -eww",
@@ -188,7 +192,6 @@ def test_read_only_commands_that_write_or_leak_are_not_safe(tmp_path, command):
         'git commit --allow-empty --message="a message"',
         'git commit -m "-F in the words"',  # the message is whatever follows -m
         "git commit --amend --no-edit",
-        "git diff -- --output=a-file-named-like-an-option",  # after -- they are file names
     ],
 )  # fmt: skip
 def test_the_plain_forms_stay_safe(tmp_path, command):
