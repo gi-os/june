@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "version": {"type": "string"},
+    "machines": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "role": {"type": "string", "enum": ["gpu", "server", "mac"]},
+          "online": {"type": "boolean"},
+          "detail": {"type": "string"}
+        },
+        "required": ["role", "online", "detail"],
+        "additionalProperties": false
+      }
+    },
+    "models": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {"type": "string"},
+          "where": {"type": "string", "enum": ["local", "cloud"]},
+          "ready": {"type": "boolean"}
+        },
+        "required": ["id", "where", "ready"],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": ["version", "machines", "models"],
+  "additionalProperties": false
+}

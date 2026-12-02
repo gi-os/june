@@ -1,0 +1,37 @@
+{
+  "id": "board_home",
+  "title": "home lab",
+  "pebble": "sage",
+  "count": 2,
+  "items": [
+    {
+      "page_id": "pg_mac_mini",
+      "title": "Mac mini",
+      "subtitle": "Wi-Fi drops overnight",
+      "status": "warn",
+      "x": 1,
+      "y": 0.42
+    },
+    {
+      "page_id": "pg_home_server",
+      "title": "Home server",
+      "subtitle": "Runs June",
+      "status": "ok",
+      "x": 0.09,
+      "y": 0.95
+    }
+  ],
+  "links": [
+    {
+      "from": "pg_mac_mini",
+      "to": "pg_home_server"
+    }
+  ],
+  "notes": [
+    {
+      "text": "needs Ethernet!",
+      "x": 0.48,
+      "y": 0.72
+    }
+  ]
+}

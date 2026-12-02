@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "date": {"type": "string", "format": "date"},
+    "weekday": {"type": "string"},
+    "moon": {"type": "string", "enum": ["new", "waxing", "full", "waning"]},
+    "entries": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "time": {"type": "string", "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$"},
+          "text": {"type": "string"},
+          "source": {"$ref": "source-ref.json"},
+          "ink": {"$ref": "pebble.json"}
+        },
+        "required": ["time", "text", "ink"],
+        "additionalProperties": false
+      }
+    },
+    "next": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "time": {"type": "string", "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$"},
+          "text": {"type": "string"}
+        },
+        "required": ["text"],
+        "additionalProperties": false
+      }
+    },
+    "mood": {
+      "type": "object",
+      "properties": {"label": {"type": "string"}, "pebble": {"$ref": "pebble.json"}},
+      "required": ["label", "pebble"],
+      "additionalProperties": false
+    },
+    "note": {"type": "string"}
+  },
+  "required": ["date", "weekday", "moon", "entries", "next", "note"],
+  "additionalProperties": false
+}
