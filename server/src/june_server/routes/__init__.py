@@ -3,7 +3,7 @@
 from fastapi import APIRouter, Depends
 
 from ..deps import require_device
-from . import boards, call, chat, days, desk, learned, meetings, pairing, privacy, proposals, setup, today, uploads, wiki
+from . import boards, browser, call, chat, days, desk, learned, meetings, pairing, privacy, proposals, setup, today, uploads, wiki
 
 # Pairing is how a device gets its token, so it is the one open route.
 open_router = APIRouter(prefix="/v1")
@@ -11,9 +11,10 @@ open_router.include_router(pairing.open_router)
 
 # Everything else needs `Authorization: Bearer <device token>`.
 router = APIRouter(prefix="/v1", dependencies=[Depends(require_device)])
-for module in (pairing, uploads, setup, today, proposals, days, chat, wiki, boards, learned, desk, privacy, meetings):
+for module in (pairing, uploads, setup, today, proposals, days, chat, wiki, boards, learned, desk, privacy, meetings, browser):
     router.include_router(module.router)
 
 # WebSockets check the token themselves, during the handshake.
 socket_router = APIRouter(prefix="/v1")
 socket_router.include_router(call.router)
+socket_router.include_router(browser.socket_router)

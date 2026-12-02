@@ -12,7 +12,7 @@ Nothing leaves home unless you pick a cloud agent for a task.
 |---|---|---|
 | `ios/` | SwiftUI iPhone app | iPhone, built on a Mac with Xcode |
 | `server/` | June's backend: API, wiki memory, data import, nightly jobs | Home server (always on) |
-| `docs/` | Plan, API contract, design notes | |
+| `docs/` | Plan, API contract, design notes, [security](docs/security.md) | |
 
 ## Machines (roles, not names)
 
