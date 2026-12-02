@@ -978,7 +978,10 @@ def test_a_cloud_call_under_way_is_not_cut_off_but_nothing_new_starts(tmp_path, 
     state = build(tmp_path, lm.url)
 
     class Slow(Cloud):
+        started = None
+
         async def complete(self, messages, **options):
+            self.started.set()
             await asyncio.sleep(0.3)
             return await super().complete(messages, **options)
 
@@ -986,8 +989,9 @@ def test_a_cloud_call_under_way_is_not_cut_off_but_nothing_new_starts(tmp_path, 
     state.importer.take("reminders", [reminder(n, f"Item {n}") for n in range(12)])
 
     async def go():
+        state.brain.started = asyncio.Event()
         job = asyncio.create_task(state.worker.run_once())
-        await asyncio.sleep(0.1)
+        await asyncio.wait_for(state.brain.started.wait(), 30)  # the call is under way, however slow the machine is
         with state.worker.busy():  # chat starts
             finished = await job
             next_one = await state.worker.run_once()
