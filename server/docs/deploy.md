@@ -90,7 +90,98 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.github.gi-os.june-ser
 
 It starts at login and again if it stops. The log is `~/Library/Logs/june-server.log`. It never holds the pairing code: `june pair` shows that.
 
-To have June update itself, copy [`deploy/update.example.plist`](../deploy/update.example.plist) the same way, as `io.github.gi-os.june-update`. Every 10 minutes it pulls `main`; when there's something new it installs it, runs the server tests and restarts June, and if the tests fail it stays on the version that was running. What it did is in `~/Library/Logs/june-update.log`. A merged pull request is live within about 10 minutes. To update, `git pull`, run `uv sync` again, then `launchctl kickstart -k gui/$(id -u)/io.github.gi-os.june-server`. Turn off sleep in Energy settings so June stays reachable.
+To have June update itself, copy [`deploy/update.example.plist`](../deploy/update.example.plist) the same way, as `io.github.gi-os.june-update`, after you set up signed updates (next section). Every 10 minutes it looks for a new release, which is a tag named `v1.2.3` that you signed. When there is one it installs the locked dependencies, runs the server tests and restarts June, and if the tests fail it stays on the version that was running. Commits on `main` that nobody tagged and signed are never installed. What it did is in `~/Library/Logs/june-update.log`. To update by hand, check out a signed tag, run `uv sync --locked` again, then `launchctl kickstart -k gui/$(id -u)/io.github.gi-os.june-server`. Turn off sleep in Energy settings so June stays reachable.
+
+### Signed updates
+
+Without this, anyone who can push to `main` runs code on the home server within 10 minutes. With it, the home server runs a version only when a key you keep off that machine has signed it. The checks are these:
+
+- The updater takes the newest tag `v*` whose signature is good, and only if it is newer than what runs now. An unsigned tag, a tag signed by another key, and an old signed tag published under a new name are all ignored, with one line in the log.
+- `uv sync --locked` installs the exact versions in `server/uv.lock`, and stops if the lock file doesn't match `pyproject.toml`.
+- The server tests then run as a sanity check. They can't vouch for the code, which has run by then. The signature is the protection.
+- The installer (`install.sh`) uses the newest release the same way, and checks its signature when the allowed-signers file is there.
+
+What it does not cover: someone who already runs commands as June's account on the home server can change the files June's account owns, including `update.sh`. Running June as her own account with little access ([`deploy/dedicated-user.sh`](../deploy/dedicated-user.sh)) limits that.
+
+**1. Make a signing key, on your own computer, not the home server.** A key that sits on the home server can be taken with it. A hardware key is best: `ed25519-sk` needs a security key and asks you to touch it for each signature.
+
+```bash
+ssh-keygen -t ed25519-sk -f ~/.ssh/june_release -C "june releases"
+```
+
+Without a security key, use a normal key and give it a passphrase:
+
+```bash
+ssh-keygen -t ed25519 -f ~/.ssh/june_release -C "june releases"
+```
+
+**2. Put the public key in an allowed-signers file on the home server.** One line: a name, `namespaces="git"`, then the whole contents of `~/.ssh/june_release.pub`.
+
+```
+june-releases namespaces="git" ssh-ed25519 AAAA...
+```
+
+The file and the folder it is in must belong to root, or to another user, and not be writable by the account June runs as. If June's account can rewrite the file, it can allow any key. On a Mac:
+
+```bash
+sudo mkdir -p /usr/local/etc/june
+```
+
+```bash
+sudo sh -c 'cat > /usr/local/etc/june/allowed_signers' < allowed_signers
+```
+
+```bash
+sudo chown -R root:wheel /usr/local/etc/june && sudo chmod 755 /usr/local/etc/june && sudo chmod 644 /usr/local/etc/june/allowed_signers
+```
+
+`update.example.plist` points at that path with `JUNE_ALLOWED_SIGNERS`. If you leave the variable out, the updater reads `~/.june/allowed_signers`, which is easier but only as safe as that folder. Without the file the updater changes nothing and says so in the log.
+
+**3. Sign and push a release, from your own computer.** Merge what you want to ship to `main`, then tag the tip. The tag name must start with `v` and be higher than the last one.
+
+```bash
+git switch main && git pull
+```
+
+```bash
+git -c gpg.format=ssh -c user.signingkey=~/.ssh/june_release tag -s v0.1.0 -m "June 0.1.0"
+```
+
+```bash
+git push origin v0.1.0
+```
+
+Check it first with `git -c gpg.ssh.allowedSignersFile=<your copy of the file> verify-tag v0.1.0`. In 10 minutes at most the home server takes it. Protect the tags on GitHub too: in the repository's Settings, Rules, make a ruleset for tags matching `v*` that only you can create, change or delete. The signature already stops a stranger's tag, and the rule stops anyone else from pushing a stale one.
+
+**4. Roll back.** The clean way is forward: check out the last good commit on your computer, tag it with the next number (`v0.1.2`), sign and push. The updater never moves to an older tag by itself, so a rollback is always a new, higher tag. To go back by hand on the home server, stop the updater first, or it moves forward again to the newest release within 10 minutes:
+
+```bash
+launchctl bootout gui/$(id -u)/io.github.gi-os.june-update
+```
+
+```bash
+cd ~/code/june && git checkout --detach v0.1.0 && cd server && uv sync --locked
+```
+
+```bash
+launchctl kickstart -k gui/$(id -u)/io.github.gi-os.june-server
+```
+
+To start the updater again, run `launchctl bootstrap` for its plist as above, after `git switch main` in the checkout.
+
+**If a release fails its tests** on the home server, the updater goes back to the version that ran, says so in the log, and doesn't try that tag again. Fix it and publish a higher tag.
+
+### A separate GitHub account for June's own pull requests
+
+If June opens pull requests with your login, she can do anything you can, including approving them, because the repository's branch rules let admins skip the checks. Give her an account of her own that can propose changes and can't approve or merge them.
+
+1. Make a new GitHub account for June (its own sign-in, with an email address you control). Turn on two-step sign-in.
+2. In the repository, Settings, Collaborators, add that account with the role **Write**. Not Maintain, not Admin: those can skip rules.
+3. In Settings, Rules, check the ruleset for `main`. It should require a pull request with at least one approval from someone other than the author, block force pushes, and have an empty bypass list, or one that has only you. If it lets the Admin role bypass, remove that, or the owner's own pushes can skip review too.
+4. Add the tag ruleset from step 3 of the previous section, so her Write role can't create `v*` tags.
+5. As the June account, make a fine-grained token (Settings, Developer settings): this repository only, with Contents and Pull requests set to read and write, and nothing else. Give it a short expiry.
+6. On the home server, sign in as that account for the user June runs as, with `gh auth login --with-token`, typing or pasting the token yourself. Never put the token in the repository, in `config/june.local.toml`, or in a chat.
+7. Check it: as that account, `git push` to `main` must be refused, and a pull request she opens must show "Review required" until you approve it.
 
 ### The browser in Docker
 
