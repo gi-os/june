@@ -167,7 +167,7 @@ def to_claude_tools(tools: list[dict] | None, eager: bool = False) -> list[dict]
 
 
 def _pointer(root: dict, ref: str):
-    """What a local reference (``#/$defs/Name``) points at, or None."""
+    """What a local reference (``#/$defs/Name``) points at (a schema: an object or true/false), or None."""
     if ref == "#":
         return root
     if not ref.startswith("#/"):
@@ -178,28 +178,33 @@ def _pointer(root: dict, ref: str):
         if not isinstance(found, dict) or part not in found:
             return None
         found = found[part]
-    return found if isinstance(found, dict) else None
+    return found if isinstance(found, (dict, bool)) else None
 
 
-def fits(schema: dict, value, root: dict | None = None, depth: int = 0) -> bool:
+def fits(schema, value, root: dict | None = None, depth: int = 0) -> bool:
     """Whether ``value`` fits a tool's JSON schema: the type, the required keys, the enums, the nested parts,
-    local ``$ref``s and ``anyOf`` / ``oneOf`` / ``allOf``.
+    local ``$ref``s, ``anyOf`` / ``allOf``, ``oneOf`` (exactly one), and the schemas ``true`` and ``false``.
 
     A small check for the shapes tools use. It is what stands in for the API's own check
     while tool inputs stream, so it is strict: anything it can't be sure of is a no.
     """
+    if schema is True:
+        return True
+    if schema is False or not isinstance(schema, dict):
+        return False
     root = schema if root is None else root
     if depth > 24:
         return False  # too deep, or a reference that loops
     if "$ref" in schema:
         target = _pointer(root, str(schema["$ref"]))
         if target is None or not fits(target, value, root, depth + 1):
-            return False  # a reference that can't be followed is a no
+            return False  # a reference that can't be followed is a no (one to ``false`` is a no too)
     if any(not fits(part, value, root, depth + 1) for part in schema.get("allOf") or []):
         return False
-    for key in ("anyOf", "oneOf"):
-        if schema.get(key) and not any(fits(part, value, root, depth + 1) for part in schema[key]):
-            return False
+    if schema.get("anyOf") and not any(fits(part, value, root, depth + 1) for part in schema["anyOf"]):
+        return False
+    if schema.get("oneOf") and sum(fits(part, value, root, depth + 1) for part in schema["oneOf"]) != 1:
+        return False
     if "const" in schema and value != schema["const"]:
         return False
     kind = schema.get("type")
@@ -213,10 +218,11 @@ def fits(schema: dict, value, root: dict | None = None, depth: int = 0) -> bool:
         properties = schema.get("properties") or {}
         if any(key not in value for key in schema.get("required") or []):
             return False
-        if schema.get("additionalProperties") is False and any(key not in properties for key in value):
+        extra = schema.get("additionalProperties")
+        if isinstance(extra, (bool, dict)) and any(not fits(extra, item, root, depth + 1) for key, item in value.items() if key not in properties):
             return False
         return all(fits(properties[key], item, root, depth + 1) for key, item in value.items() if key in properties)
-    if isinstance(value, list) and isinstance(schema.get("items"), dict):
+    if isinstance(value, list) and isinstance(schema.get("items"), (bool, dict)):
         return all(fits(schema["items"], item, root, depth + 1) for item in value)
     return True
 
@@ -402,8 +408,13 @@ class ClaudeBrain:
         calls = []
         for use in uses:
             call = {"id": use.id, "type": "function", "function": {"name": use.name, "arguments": json.dumps(use.input)}}
-            if use.name in schemas and not fits(schemas[use.name], use.input):
-                call["invalid"] = True  # the caller answers with an error instead of running it
+            if use.name in schemas:
+                try:
+                    valid = fits(schemas[use.name], use.input)
+                except Exception:  # a schema shape it can't read is a no, never a turn that ends without a reply
+                    valid = False
+                if not valid:
+                    call["invalid"] = True  # the caller answers with an error instead of running it
             calls.append(call)
         text = "".join(block.text for block in final.content if block.type == "text")
         message: dict = {"role": "assistant", "content": text, RAW: replay_blocks(final.content)}
