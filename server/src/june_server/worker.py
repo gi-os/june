@@ -188,6 +188,12 @@ def title_words(title: str) -> list[str]:
     return words[1:] if len(words) > 1 and words[0] in ("the", "a", "an") else words
 
 
+def visible(page: Page) -> list:
+    """The facts a night job may read: not those waiting in the owner's review list (``memory/review.py``). Counted in
+    the jobs' attempt keys too, so a fact the owner keeps is looked at again."""
+    return [fact for fact in page.facts if not held(fact)]
+
+
 def review_digest(*pages: Page) -> str:
     """A fingerprint of what pages say: names, summaries and facts, without fact ids (a sync that rewrites
     a fact gives it a new id and says the same). A decision about pages is for these words only."""
@@ -198,7 +204,7 @@ def review_digest(*pages: Page) -> str:
             sorted(page.aliases),
             page.summary,
             page.summary_by,
-            [(fact.date.isoformat(), fact.text, fact.set_by, fact.source.id if fact.source else None) for fact in page.facts],
+            [(fact.date.isoformat(), fact.text, fact.set_by, fact.source.id if fact.source else None) for fact in visible(page)],
         ]
         for page in pages
     ]
@@ -1184,7 +1190,7 @@ class Worker:
 
     @staticmethod
     def _facts_text(page: Page, most: int = 12) -> str:
-        newest = sorted((fact for fact in page.facts if not held(fact)), key=lambda fact: fact.date, reverse=True)[:most]  # see memory/review.py
+        newest = sorted(visible(page), key=lambda fact: fact.date, reverse=True)[:most]
         return "\n".join(f"- {fact.date.isoformat()}: {fact.text}" for fact in newest)
 
     async def _merge(self, pages: list[Page]) -> str | None:
@@ -1252,9 +1258,9 @@ class Worker:
 
     async def _summarize(self, pages: list[Page]) -> str | None:
         withheld = self._withheld()
-        lacking = sorted((p for p in pages if not p.summary and p.summary_by != "you" and len(p.facts) >= 2), key=lambda p: -len(p.facts))
+        lacking = sorted((p for p in pages if not p.summary and p.summary_by != "you" and len(visible(p)) >= 2), key=lambda p: -len(visible(p)))
         for page in lacking:
-            key = f"summary:{page.id}:{len(page.facts)}"
+            key = f"summary:{page.id}:{len(visible(page))}"
             if self._tried(key) or not self._page_allowed(page, withheld):
                 continue
             facts = self._facts_text(page)
@@ -1288,7 +1294,7 @@ class Worker:
         todo = [
             page
             for page in sorted(pages, key=lambda p: p.updated, reverse=True)
-            if page.facts and self._page_allowed(page, withheld) and not self._tried(f"mentions:{page.id}:{len(page.facts)}")
+            if visible(page) and self._page_allowed(page, withheld) and not self._tried(f"mentions:{page.id}:{len(visible(page))}")
         ][:5]
         if not todo:
             return None
@@ -1296,10 +1302,10 @@ class Worker:
         for page in todo:
             lines += [
                 (page, fact)
-                for fact in sorted(page.facts, key=lambda fact: fact.date, reverse=True)[:3]
-                if fact.source is not None and fact.set_by == "june" and not held(fact)
+                for fact in sorted(visible(page), key=lambda fact: fact.date, reverse=True)[:3]
+                if fact.source is not None and fact.set_by == "june"
             ]
-        keys = [f"mentions:{page.id}:{len(page.facts)}" for page in todo]
+        keys = [f"mentions:{page.id}:{len(visible(page))}" for page in todo]
         if not lines:
             self._mark(*keys)
             return None

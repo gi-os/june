@@ -151,12 +151,12 @@ def origin_for(by: str, source: Source | None, origin: str | None) -> str:
     return "yours" if source is not None and source.kind == "chat" else "outside"
 
 
-def _decision_key(page_id: str, fact: Fact) -> str | None:
+def _decision_key(page_id: str, source: Source | None, text: str) -> str | None:
     """What a review decision is about: these words, from this source, on this page. None for a fact with no source,
     which no source can send again."""
-    if fact.source is None:
+    if source is None:
         return None
-    return f"{page_id}:{fact.source.id}:{hashlib.sha256(fact.text.encode()).hexdigest()[:16]}"
+    return f"{page_id}:{source.id}:{hashlib.sha256(text.encode()).hexdigest()[:16]}"
 
 
 def least_trusted(origins) -> str:
@@ -488,6 +488,10 @@ class WikiStore:
             page = self.get(page_id)
             if by == "june" and source is None:
                 raise WikiError("June needs a source for every fact it adds")
+            key = _decision_key(page_id, source, text) or ""
+            if by == "june" and self._decisions().get(key) == "removed":
+                # Refused before any change starts: a refusal inside one would roll the whole change back.
+                raise Removed(f"{page.title}: you took these words out in the review list")
             with self.batch(f"Add a fact to {page.title}", by=by, **commit):
                 page = self.get(page_id)  # as it is under the lock: another process may have changed it
                 fact = Fact(
@@ -499,10 +503,7 @@ class WikiStore:
                     image=image,
                     origin=origin_for(by, source, origin),
                 )
-                decided = self._decisions().get(_decision_key(page_id, fact) or "")
-                if decided == "removed" and by == "june":
-                    raise Removed(f"{page.title}: you took these words out in the review list")
-                fact.kept = decided == "kept" and by == "june"
+                fact.kept = by == "june" and self._decisions().get(key) == "kept"
                 page.facts.append(fact)
                 self._write(page)
                 return copy.deepcopy(fact)
@@ -596,12 +597,21 @@ class WikiStore:
     def _decide(self, page_id: str, fact: Fact, decision: str) -> None:
         """Keep a review decision in the wiki, inside the change it belongs to, so a source that sends the same
         words again (the phone resends the calendar) gets the same answer, and undoing the change undoes it."""
-        key = _decision_key(page_id, fact)
+        key = _decision_key(page_id, fact.source, fact.text)
         if key is None:
             return
         found = self._decisions()
         found[key] = decision
         (self.root / REVIEW_FILE).write_text(json.dumps(found, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+
+    def _move_decisions(self, from_page: str, to_page: str) -> None:
+        """A merge moves facts to another page: what you decided about them goes with them (and comes back with an undo,
+        since it is in the same commit)."""
+        found = self._decisions()
+        moved = {to_page + key[len(from_page):]: value for key, value in found.items() if key.startswith(from_page + ":")}
+        if moved:
+            found.update(moved)
+            (self.root / REVIEW_FILE).write_text(json.dumps(found, indent=1, sort_keys=True) + "\n", encoding="utf-8")
 
     def keep_fact(self, page_id: str, fact_id: str, *, by: str = "you", **commit) -> Fact:
         """You looked at a fact in the review list and kept it. It still counts as where it came from; it is only
@@ -709,6 +719,7 @@ class WikiStore:
             if any(fact.id in taken for fact in drop.facts):
                 raise WikiError(f"{keep.title} and {drop.title} share a fact id")
             moved = [fact.id for fact in drop.facts]
+            self._move_decisions(drop.id, keep.id)
             keep.facts += drop.facts
             keep.history += [*drop.history, Past(date=_now().date(), text=f'Merged with "{drop.title}".')]
             names = {keep.title.casefold(), *(alias.casefold() for alias in keep.aliases)}

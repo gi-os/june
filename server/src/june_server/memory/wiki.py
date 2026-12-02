@@ -153,6 +153,7 @@ class WikiMemory:
             if gone not in page.images:
                 raise not_found("Image")
         added_images = [ref.id for ref in self._uploads.refs(patch.add_image_ids, "add_image_ids") or []]
+        head = self.store.head()  # what the index should be at, if it is current
         fact_images = [
             self._uploads.refs([new.image_id], "add_facts.image_id")[0] if new.image_id else None
             for new in patch.add_facts or []
@@ -172,5 +173,10 @@ class WikiMemory:
         except pagefile.PageFormatError as problem:
             raise ApiError(422, "invalid_request", str(problem)) from None
         after = self.store.get(page_id)
-        self.index.update(after, self.store.head())
+        if self.index.commit() == head:
+            self.index.update(after, self.store.head())
+        else:
+            # The wiki moved on without the index (`june memory` changed a page): updating one page would mark
+            # all of it current. Build it again instead.
+            self.index.rebuild(self.store.pages(), self.store.head())
         return self._shape(after)
