@@ -281,6 +281,21 @@ def test_a_recent_chat_skips_the_look(make, fake_model, when):
     assert look(client) == "nothing"
 
 
+def test_a_chat_that_starts_while_the_model_thinks_wins(make, fake_model):
+    client = make()
+    state = june(client)
+    real_call = state.brain.call
+
+    async def call(*args, **kwargs):
+        state.add_your_message("hey june")  # they write while the model is working
+        return await real_call(*args, **kwargs)
+
+    state.brain.call = call
+    fake_model.replies.append("the dentist moved to 16:00")
+    assert look(client) == "chatting"
+    assert [m["text"] for m in chat(client)] == ["hey june"] and cards(client) == [] and saved(client) == []
+
+
 def test_the_same_thing_is_never_said_twice(make, fake_model):
     client = make(min_gap_minutes=0)
     fake_model.replies += ["pay rent is due today", "Pay rent is due today!", "the dentist moved to 16:00"]

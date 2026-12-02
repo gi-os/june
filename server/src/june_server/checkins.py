@@ -288,6 +288,9 @@ class Checkins:
         if is_nothing(said) or looks_broken(said) or len(said) > MOST_WORDS:
             log.warning("No check-in: the model's answer wasn't usable")
             return "unusable"
+        wrote = self._last_wrote()
+        if wrote is not None and wrote >= now:
+            return "chatting"  # they started talking to June while the model was thinking
         if _same(said) in {_same(c.text) for c in self.today(now)}:
             return "repeat"
         self._number += 1
