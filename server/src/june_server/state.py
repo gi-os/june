@@ -811,15 +811,11 @@ class State:
                     "Check and submit the sign-in form." if outcome == "filled"
                     else "Continue the sign-in until the password field appears."
                 )
-                if approver is not None:
-                    if await self._wait_for_browser_owner(note, turn):
-                        if outcome == "no_form":
-                            return False, "They handed the browser back. If sign-in is still needed, request a fresh sign-in approval."
-                        return True, "They handed the browser back after the sign-in step. The site hasn't confirmed sign-in."
+                if not await self._wait_for_browser_owner(note, turn):
                     return False, "They didn't finish the sign-in in time. Stop and say what's left."
                 if outcome == "no_form":
-                    return False, "There was no password field. Open the live browser and continue to that step."
-                return False, "The password was filled, but June couldn't submit the form. Open the live browser to finish."
+                    return True, "They handed the browser back. If sign-in is still needed, request a fresh sign-in approval."
+                return True, "They handed the browser back after the sign-in step. The site hasn't confirmed sign-in."
             if outcome != "requested":
                 return False, "There was no sign-in form on the page."
             return True, f"Requested sign-in on {domain}; the site hasn't confirmed it."
@@ -839,7 +835,8 @@ class State:
             continuation=turn.get("continuation"),
         )
         return (
-            "Waiting for their OK on the card in this chat. Tell them. When they approve, it signs in and you'll carry on from there.",
+            "Waiting for their OK on the card in this chat. When they approve, June will try to sign in and may ask "
+            "them to continue in the live browser.",
             ToolLine(summary=f"asked to sign in to {domain}"),
             None,
             proposal,

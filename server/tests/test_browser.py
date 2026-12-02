@@ -509,18 +509,34 @@ def test_desk_sign_in_waits_for_manual_submission_without_reading(browsing, monk
         pending.cancel()
 
 
-def test_username_first_sign_in_hands_off_until_the_password_step(browsing, monkeypatch):
+def test_username_first_chat_sign_in_resumes_only_after_hand_back(browsing, monkeypatch):
     client, june, fake = browsing
     tool(client, june, "browser_open", url="https://shop.example/login")
+    continued = []
+    monkeypatch.setattr(june, "_carry_on", lambda *args: continued.append(args))
 
     async def no_form(*_):
         return "no_form"
 
     monkeypatch.setattr(fake, "fill_login", no_form)
-    _, _, _, proposal = tool(client, june, "browser_sign_in")
-    assert approve(client, proposal)["status"] == "failed"
-    status = client.get("/v1/browser").json()
-    assert status["state"] == "needs_you" and "until the password field appears" in status["note"]
+
+    async def request():
+        return await june._use_tool(
+            call("browser_sign_in"), "Sign in", turn={"continuation": ("Sign in", [])},
+        )
+
+    *_, proposal = client.portal.call(request)
+    endpoint = f"/v1/proposals/{proposal.id}"
+    response = client.post(endpoint, json={"decision": "approve", "revision": proposal.revision})
+    assert response.status_code == 200 and response.json()["status"] == "approved"
+    status = until(lambda: (s := client.get("/v1/browser").json())["state"] == "needs_you" and s)
+    assert "until the password field appears" in status["note"]
+    assert continued == []
+    client.portal.call(june.browser.your_input, {"type": "go", "url": "https://shop.example/login/password"})
+    client.portal.call(june.browser.your_input, {"type": "hand_back"})
+    finished = until(lambda: (card := client.get(endpoint).json())["status"] == "done" and card)
+    assert "request a fresh sign-in approval" in finished["result"]
+    assert continued == [(finished["result"], "Sign in", [])]
     assert fake.logins == []
 
 
