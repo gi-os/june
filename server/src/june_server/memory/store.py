@@ -382,6 +382,16 @@ class WikiStore:
             page.history.append(Past(date=_now().date(), text=fact.text))
             self._write(page)
 
+    def scrub_history(self, page_id: str, texts: set[str], **commit) -> None:
+        """Take lines out of a page's history, for facts that must be forgotten rather than kept as "no longer true"."""
+        page = self.get(page_id)
+        kept = [past for past in page.history if past.replaced_by or past.text not in texts]
+        if len(kept) == len(page.history):
+            return
+        with self.batch(f"Forget old words on {page.title}", **commit):
+            page.history = kept
+            self._write(page, keep_time=True)
+
     def set_summary(self, page_id: str, summary: str, *, by: str = "june", **commit) -> Page:
         page = self.get(page_id)
         if by == "june" and page.summary_by == "you":

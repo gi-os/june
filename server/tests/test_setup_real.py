@@ -43,7 +43,7 @@ def test_every_source_starts_off(real):
 
 def test_sources_the_server_cant_read_yet_say_so(real):
     client, _ = real
-    for source_id in ("mail", "messages", "notes"):
+    for source_id in ("notes",):  # mail and Messages are read now: see test_mail_and_messages.py
         response = client.post(f"/v1/sources/{source_id}/connect", json={})
         assert response.status_code == 409 and response.json()["error"]["code"] == "conflict"
         assert (sources(client)[source_id]["status"], sources(client)[source_id]["detail"]) == ("off", "Not built yet")

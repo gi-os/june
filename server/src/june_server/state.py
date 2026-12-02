@@ -86,6 +86,7 @@ from .browser import (
 from .checkins import Checkins
 from .commands import Commands, list_files, read_file, write_file
 from .importer import Importer, clean, clean_fact
+from .inbox import Inbox
 from .life import Life
 from .passwords import Bitwarden, PasswordsUnavailable
 from .memory.pagefile import Source as PageSource
@@ -193,11 +194,14 @@ class State:
             for draft in sample_life.drafts():
                 self.voice.review(draft.text, "draft")
             self.drafts.link("drf_landlord_reply", "prop_landlord_email")
+        # Mail and Messages, read for real on a home server (see inbox/).
+        self.inbox = Inbox(self)
         self.onboarding = Onboarding(
             settings,
             uploads,
             imported=lambda source: len(self.importer.items(source)),
             pages_made=lambda: len(self.mine.store.pages()),
+            reader=self.inbox,
         )
         self.privacy = PrivacyStore(settings.consent_seconds)
         self.meetings = Meetings(settings.sample_delay, sample=not self.real)
@@ -224,6 +228,8 @@ class State:
     def start(self) -> None:
         """Begin the scripted background work. Needs a running event loop."""
         self.tasks.start()
+        if self.real:
+            self.inbox.start()
         self.checkins.start()
 
     def close_streams(self) -> None:
@@ -233,12 +239,18 @@ class State:
 
     async def stop(self) -> None:
         self.close_streams()
+        await self.inbox.stop()
         await self.checkins.stop()
         await self.tasks.stop()
         await self.today.stop()
         await self.proposals.stop()
         await self.meetings.stop()
         await self.browser.stop()
+        with self._wiki_lock:  # the search indexes are files: let go of them (they open again if something asks)
+            wikis, self._wiki, self._mine, self._importer = (self._wiki, self._mine), None, None, None
+        for wiki in wikis:
+            if wiki is not None:
+                wiki.close()
 
     # --- feedback ---
 
