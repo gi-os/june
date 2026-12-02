@@ -45,6 +45,7 @@ CODE_SECONDS = 120  # an authorization code that is not used in this time is use
 MOST_WAITING = 5  # approvals waiting at once: a flood of requests must not flood the phone
 MOST_CLIENTS = 100
 MOST_REGISTERED_PER_HOUR = 60
+MOST_ASKED_PER_HOUR = 30  # sign-ins started an hour, by every app together: each one is a proposal on the phone
 IDLE_CLIENT_SECONDS = 60 * 60  # an app that registered and was never approved is forgotten after this
 MOST_REDIRECTS = 5
 LOOPBACK = {"localhost", "127.0.0.1", "[::1]", "::1"}
@@ -96,6 +97,7 @@ class JuneOAuth:
         self._codes: dict[str, AuthorizationCode] = {}  # by hash of the code
         self._used: dict[str, str] = {}  # hash of a code already exchanged -> its connection
         self._registered: list[float] = []
+        self._asked: list[float] = []
 
     # --- registering ---
 
@@ -137,6 +139,12 @@ class JuneOAuth:
             raise AuthorizeError("invalid_target", "That is not this server's address")
         now = _now()
         self._pending = {key: item for key, item in self._pending.items() if item.deadline > now - APPROVE_SECONDS}
+        # Checked before anything is replaced: an app asking again and again would otherwise
+        # leave a new proposal on the phone each time.
+        self._asked = [at for at in self._asked if at > now - 3600]
+        if len(self._asked) >= MOST_ASKED_PER_HOUR:
+            raise AuthorizeError("temporarily_unavailable", "Too many sign-ins were started. Try again later.")
+        self._asked.append(now)
         # An app asking again replaces its own earlier request: only the newest one waits on the phone.
         for item in self._pending.values():
             if item.client_id == client.client_id and item.code is None:

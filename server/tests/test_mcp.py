@@ -360,6 +360,20 @@ def test_only_safe_redirect_addresses_can_be_registered(client):
     assert client.post("/oauth/register", json={"client_name": "X", "redirect_uris": []}).status_code == 400
 
 
+def test_one_app_asking_again_and_again_cannot_flood_the_phone(client):
+    from june_server.connect.oauth import MOST_ASKED_PER_HOUR
+
+    app = register(client)
+    _, challenge = pkce()
+    answers = [authorize(client, app["client_id"], challenge, state=str(n)) for n in range(MOST_ASKED_PER_HOUR + 3)]
+    started = [a for a in answers if a.headers["location"].startswith("/oauth/approve/")]
+    assert len(started) == MOST_ASKED_PER_HOUR
+    assert parse_qs(urlparse(answers[-1].headers["location"]).query)["error"] == ["temporarily_unavailable"]
+    asked = [p for p in client.get("/v1/proposals").json() if p["title"].startswith("Connect ")]
+    assert len(asked) == MOST_ASKED_PER_HOUR
+    assert client.get(started[-1].headers["location"] + "/status").json()["status"] == "waiting"  # the refused ones left it alone
+
+
 def test_a_flood_of_sign_ins_cannot_flood_the_phone(client):
     _, challenge = pkce()
     apps = [register(client, name=f"App {n}") for n in range(7)]
