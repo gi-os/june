@@ -14,8 +14,9 @@ import uvicorn
 
 from . import CONTRACT_VERSION, __version__
 from .app import create_app
-from .config import load_settings
+from .config import find_config, load_settings
 from .devices import DevicesFileError
+from .home import PAIRING_CODE_FILE, base_folder, resolve_config, write_private
 from .pair_page import pairing_link
 from .probe import Probes
 from .voice import find_soul
@@ -23,6 +24,28 @@ from .voice import find_soul
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 
 PAIR_CODE_ENV = "JUNE_PAIR_CODE"
+
+# The commands of `june` (the friendly name for this program), each run by its own module.
+SUBCOMMANDS = ("setup", "doctor", "pair", "start", "stop", "restart", "status", "logs", "install-browser", "uninstall")
+
+USAGE = """june: set up and run June, your home AI.
+
+  june setup             guided setup; run it again to change something
+  june doctor            check that everything works, and how to fix what does not
+  june pair              show the pairing link and QR code for the phone
+  june start             start June in the background
+  june stop              stop June (it starts again at login)
+  june restart           restart June, after changing settings
+  june status            show whether June is running
+  june logs              follow June's log
+  june install-browser   download the browser June uses
+  june uninstall         remove the background service (your data stays)
+  june serve             run the server in this window
+  june check             look at the config and the home machines
+  june connections       list the Claude apps signed in to MCP
+
+Start with june setup.
+"""
 
 
 class Server(uvicorn.Server):
@@ -42,13 +65,35 @@ class Server(uvicorn.Server):
         super().handle_exit(sig, frame)
 
 
+def installed_config(explicit: Path | None) -> Path | None:
+    """The config for a server started by hand, found the way ``june setup`` and ``june doctor`` find it.
+
+    An explicit path, ``$JUNE_CONFIG`` or a ``config/june.local.toml`` in this folder or above it
+    work as they always did. Otherwise, with June installed by the installer, the settings are in
+    June's own folder. The server then starts there too, as the background service does, so a
+    relative ``data_dir`` and SOUL.md mean what they meant to setup.
+    """
+    if explicit is not None or find_config() is not None:
+        return explicit
+    installed = resolve_config()
+    if installed is not None:
+        installed = installed.absolute()  # it must still be found after changing folders
+        os.chdir(base_folder(installed))
+    return installed
+
+
+def names_config(argv: list[str]) -> bool:
+    """Whether the arguments give a config path: ``--config``, ``--config=…`` or an abbreviation argparse accepts."""
+    return any(len(flag) > 2 and "--config".startswith(flag) for flag in (arg.split("=", 1)[0] for arg in argv if arg.startswith("--")))
+
+
 def check(argv: list[str]) -> None:
     """`june-server check`: look at the config and the machines, and say what is wrong."""
     parser = argparse.ArgumentParser(prog="june-server check", description="Check the config and the home machines.")
     parser.add_argument("--config", type=Path, help="config file (default: as for the server)")
     args = parser.parse_args(argv)
     try:
-        settings = load_settings(args.config)
+        settings = load_settings(installed_config(args.config))
     except (OSError, ValueError) as problem:
         raise SystemExit(f"june-server: cannot read the config: {problem}") from None
 
@@ -120,19 +165,55 @@ def check(argv: list[str]) -> None:
     print("Nothing to fix.")
 
 
+def subcommand(command: str, argv: list[str]) -> None:
+    """Run one of the ``june`` commands, and exit with its status if it failed."""
+    if command == "setup":
+        from .wizard import run as run_command_
+    elif command == "doctor":
+        from .doctor import run as run_command_
+    else:
+        from .control import run as control
+
+        def run_command_(rest: list[str]) -> int:
+            return control(command, rest)
+
+    code = run_command_(argv)
+    if code:
+        raise SystemExit(code)
+
+
+def june(argv: list[str] | None = None) -> None:
+    """The ``june`` command. Like ``june-server``, but it starts with the guided commands, not the server."""
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if not argv or argv[0] in ("-h", "--help", "help"):
+        print(USAGE, end="")
+        return
+    if argv[0] == "serve":
+        return main(argv[1:])
+    if argv[0] in SUBCOMMANDS or argv[0] in ("check", "connections"):
+        return main(argv)
+    print(f"june: {argv[0]!r} is not a command.\n\n{USAGE}", end="", file=sys.stderr)
+    raise SystemExit(2)
+
+
 def main(argv: list[str] | None = None) -> None:
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv[:1] == ["check"]:
         return check(argv[1:])
+    if argv and argv[0] in SUBCOMMANDS:
+        return subcommand(argv[0], argv[1:])
     if argv[:1] == ["connections"]:
         from .connect.admin import run as connections
 
+        if not names_config(argv[1:]):
+            installed_config(None)  # it works on the data folder the server uses, wherever it is run from
         return connections(argv[1:])
     parser = argparse.ArgumentParser(
         prog="june-server",
         description="June's home server.",
         epilog="`june-server check` looks at the config and the home machines without starting the server. "
-        "`june-server connections` lists the Claude apps signed in to MCP, and ends one.",
+        "`june-server connections` lists the Claude apps signed in to MCP, and ends one. "
+        "`june setup` is the guided setup, and `june doctor` checks it (run `june` for all the commands).",
     )
     parser.add_argument(
         "--config",
@@ -149,7 +230,7 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
 
     logging.basicConfig(level=logging.INFO, format="%(message)s")
-    settings = dataclasses.replace(load_settings(args.config), pair_code=args.pair_code)
+    settings = dataclasses.replace(load_settings(installed_config(args.config)), pair_code=args.pair_code)
     host = args.host or settings.server.host
     port = args.port or settings.server.port
     try:
@@ -165,13 +246,30 @@ def main(argv: list[str] | None = None) -> None:
     def link(code: str) -> str | None:
         return pairing_link(code, settings.server.public_url, host, port)
 
+    # `june pair` and `june setup` read the current code here, to show a link and a QR code. Only this
+    # user can read it, and it is removed when the server stops.
+    code_file = settings.server.data_dir / PAIRING_CODE_FILE
+
+    def remember(code: str) -> None:
+        try:
+            write_private(code_file, code + "\n")
+        except OSError:
+            pass  # pairing by hand with the code above still works
+
+    remember(app.state.devices.code)
+    pairing_log = logging.getLogger("june.pairing")
+
+    def announce(code: str) -> None:
+        remember(code)
+        if new := link(code):
+            pairing_log.info("New pairing link: %s", new)
+
+    app.state.devices.on_new_code = announce
     if first := link(app.state.devices.code):
         print(f"Pairing link: {first}")
         print("      Open it on the iPhone to pair June. It works once; a new one is printed after.")
         if first.startswith("http://"):
             print("Note: the app only takes plain http over Tailscale or the home network.")
-        pairing_log = logging.getLogger("june.pairing")
-        app.state.devices.on_new_code = lambda code: pairing_log.info("New pairing link: %s", link(code))
     else:
         print("Pairing link: none. Set [server] public_url to the address the phone uses to get one.")
     if host not in LOOPBACK:
@@ -183,7 +281,10 @@ def main(argv: list[str] | None = None) -> None:
     print(flush=True, end="")
 
     config = uvicorn.Config(app, host=host, port=port, timeout_graceful_shutdown=5)
-    Server(config, on_exit=app.state.june.close_streams).run()
+    try:
+        Server(config, on_exit=app.state.june.close_streams).run()
+    finally:
+        code_file.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

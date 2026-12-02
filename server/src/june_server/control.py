@@ -1,0 +1,121 @@
+"""The everyday ``june`` commands: start, stop, restart, status, logs, pair, install-browser, uninstall."""
+
+from __future__ import annotations
+
+import argparse
+import subprocess
+import sys
+from pathlib import Path
+
+from .checks import Tools, healthy, playwright_present
+from .home import DEFAULT_PORT, View, load_view, resolve_config
+from .wizard import Wizard, devices_in, real_tools
+
+HELP = {
+    "start": "Start June in the background.",
+    "stop": "Stop June. It starts again at login.",
+    "restart": "Restart June, for example after changing settings.",
+    "status": "Show whether June is running and how many phones are paired.",
+    "logs": "Follow June's log.",
+    "pair": "Show the pairing link and QR code, and wait for a phone.",
+    "install-browser": "Download Chromium, which June's browser uses.",
+    "uninstall": "Remove June's background service. Your data and settings stay.",
+}
+
+
+def _view(path: Path | None) -> View | None:
+    found = resolve_config(path)
+    if found is None or not found.is_file():
+        return None
+    return load_view(found)
+
+
+def _wait_until_up(address: str, tools: Tools) -> bool:
+    for _ in range(40):
+        if healthy(address, timeout=1.0):
+            return True
+        tools.sleep(0.5)
+    return False
+
+
+def run(command: str, argv: list[str], tools: Tools | None = None) -> int:
+    parser = argparse.ArgumentParser(prog=f"june {command}", description=HELP[command])
+    parser.add_argument("--config", type=Path, help="settings file (default: found like the server finds it, else in ~/.june)")
+    args = parser.parse_args(argv)
+    tools = tools or real_tools()
+    say = tools.say
+    service = tools.service
+
+    if command == "install-browser":
+        return install_browser(tools)
+
+    try:
+        view = _view(args.config)
+    except ValueError as problem:
+        say(f"june {command}: {problem}")
+        return 1
+
+    if command == "pair":
+        if view is None:
+            say("There are no settings yet. Run june setup first.")
+            return 1
+        return 0 if Wizard(view.path, tools).pair() else 1
+
+    address = view.local_address if view else f"http://127.0.0.1:{DEFAULT_PORT}"
+    if service is None:
+        if tools.container:
+            say("In Docker, compose runs June: docker compose up -d, docker compose stop, docker compose logs june")
+        else:
+            say("This system has no background service for June. Run it in a window with: june serve")
+        return 1
+    if command == "uninstall":
+        removed = service.remove()
+        say("Removed June's background service." if removed else "June was not set up as a background service.")
+        say("Your data and settings are still there. To remove the program too: uv tool uninstall june-server")
+        if view:
+            say(f"Your data: {view.data_dir}")
+            say(f"Your settings: {view.path}")
+        return 0
+    if command == "status":
+        state = "running" if service.running() else "stopped" if service.installed() else "not set up"
+        say(f"Background service: {state}")
+        say(f"Answers at {address}: {'yes' if healthy(address, timeout=2.0) else 'no'}")
+        if view:
+            say(f"Paired phones: {len(devices_in(view.data_dir))}")
+        return 0
+    if not service.installed():
+        say("June is not set up as a background service. Run june setup.")
+        return 1
+
+    if command == "stop":
+        service.stop()
+        say("June stopped. It starts again at login, or with june start.")
+        return 0
+    if command in ("start", "restart"):
+        started = service.start() if command == "start" else service.restart()
+        if not started:
+            say("Could not start June. Run june doctor to see why.")
+            return 1
+        say("June is running." if _wait_until_up(address, tools) else "June did not answer yet. See what it says: june logs")
+        return 0
+    if command == "logs":
+        try:
+            return subprocess.call(service.log_command())
+        except KeyboardInterrupt:
+            return 0
+        except OSError as problem:
+            say(f"Could not show the log: {problem.strerror or problem}")
+            return 1
+    return 2  # not reached: the command was checked by the caller
+
+
+def install_browser(tools: Tools) -> int:
+    """Download Chromium with the Playwright that came with June."""
+    if not playwright_present():
+        tools.say("This version of June has no browser yet, so there is nothing to download.")
+        return 0
+    tools.say("Downloading Chromium (about 150 MB)...")
+    code = subprocess.call([sys.executable, "-m", "playwright", "install", "chromium"])
+    if code:
+        tools.say("Could not download Chromium. Check the internet connection and run june install-browser again.")
+    return code
