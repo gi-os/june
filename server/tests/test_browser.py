@@ -1,5 +1,6 @@
 """June's browser (contract 0.5), with a fake browser and a fake password manager."""
 
+import asyncio
 import dataclasses
 import json
 import os
@@ -14,7 +15,7 @@ from helpers import until
 from june_server import browser as browser_module
 from june_server import state as state_module
 from june_server.app import create_app
-from june_server.browser import Backend, describe_page, origin_of, safe_for_password, web_address
+from june_server.browser import Backend, PlaywrightBackend, describe_page, origin_of, safe_for_password, web_address
 from june_server.config import GpuSettings
 from june_server.passwords import Account, Bitwarden, Card, PasswordsUnavailable
 from test_local_model import fake_model  # noqa: F401 (fixture)
@@ -159,13 +160,15 @@ class FakeBackend(Backend):
             self.cards_filled.append((dict(card), origin))
         return self.card_outcome
 
-    async def fill_login(self, username: str, password: str, origin: str) -> str:
+    async def fill_login(self, username: str, password: str, approved_url: str) -> str:
         if self.fill_error:
             raise RuntimeError(self.fill_error.format(password=password))  # an error that quotes its input
         if self.moves_to:
             self.url = self.moves_to  # the user name step went to another site
-        if origin_of(self.url) != origin:
+        if self.url != approved_url:
             return "moved"
+        if self.login_outcome == "username_first":
+            return self.login_outcome
         self.logins.append((username, password))
         return self.login_outcome
 
@@ -481,7 +484,9 @@ def test_a_sign_in_waits_for_your_ok_and_never_shows_the_password(browsing):
     result, line, _, proposal = tool(client, june, "browser_sign_in")
     assert june.passwords.asked == ["https://www.shop.example/login"] and fake.logins == []  # never the query
     assert proposal.title == "Sign in to shop.example"
-    assert {d.label: d.value for d in proposal.details} == {"Site": "https://www.shop.example", "Account": "Shop (sam.shopper)"}
+    assert {d.label: d.value for d in proposal.details} == {
+        "Page": "https://www.shop.example/login", "Account": "Shop (sam.shopper)"
+    }
     done = approve(client, proposal)
     assert done["status"] == "done" and fake.logins == [("sam.shopper", SECRET)]
     seen = json.dumps([result, line.summary, done, client.get("/v1/chat/messages").json()])
@@ -523,6 +528,66 @@ def test_no_password_goes_to_a_site_the_user_name_step_moved_to(browsing):
     fake.moves_to = "https://accounts.other.example/login"
     done = approve(client, proposal)
     assert done["status"] == "failed" and "didn't put the password in" in done["result"] and fake.logins == []
+
+
+def test_a_same_origin_page_still_needs_its_own_sign_in_approval(browsing):
+    client, june, fake = browsing
+    tool(client, june, "browser_open", url="https://shop.example/login")
+    _, _, _, proposal = tool(client, june, "browser_sign_in")
+    fake.moves_to = "https://shop.example/another-login"
+    done = approve(client, proposal)
+    assert done["status"] == "failed" and fake.logins == []
+
+
+def test_private_tab_has_no_model_page_data(tmp_path):
+    async def check():
+        backend = PlaywrightBackend(tmp_path)
+        tab = object()
+        backend._page = tab
+        backend._private_pages.add(tab)
+        assert "sign-in tab is private" in describe_page(await backend.read())
+        assert await backend.all_text() == ""
+        assert await backend.element("e1") is None
+        assert await backend.mark("e1") is None
+        assert await backend.marked_print("a" * 16) is None
+
+    asyncio.run(check())
+
+
+def test_leaving_private_tab_at_the_limit_preserves_other_tabs(tmp_path):
+    async def check():
+        backend = PlaywrightBackend(tmp_path)
+
+        class Page:
+            def is_closed(self):
+                return self not in context.pages
+
+            async def close(self):
+                context.pages.remove(self)
+
+            async def goto(self, *_args, **_kwargs):
+                raise RuntimeError("Page did not load")
+
+        class Context:
+            def __init__(self):
+                self.pages = [Page() for _ in range(browser_module.MOST_PAGES)]
+
+            async def new_page(self):
+                backend._page = page = Page()
+                self.pages.append(page)
+                return page
+
+        backend._context = context = Context()
+        *other_tabs, private = context.pages
+        backend._page = private
+        backend._private_pages.update(context.pages)
+        with pytest.raises(RuntimeError, match="did not load"):
+            await backend.goto("https://example.com/")
+        assert private.is_closed()
+        assert all(not tab.is_closed() for tab in other_tabs)
+        assert backend.model_private
+
+    asyncio.run(check())
 
 
 def test_a_password_only_goes_to_an_https_page(browsing):
@@ -722,6 +787,21 @@ def test_after_your_ok_in_chat_june_carries_on(real_browsing):
     asked = model.calls[-1]["messages"][-1]["content"]
     assert asked.startswith("(They approved the step you asked about, and it went through.")
     assert SECRET not in json.dumps(model.calls)
+
+
+def test_chat_sign_in_resumes_on_handback_without_reusing_the_approval(real_browsing):
+    client, june, fake, model = real_browsing
+    tool(client, june, "browser_open", url="https://shop.example/login")
+    _, _, _, proposal = tool(client, june, "browser_sign_in")
+    fake.login_outcome = "username_first"
+    assert approve(client, proposal)["status"] == "failed"
+    assert june.browser.state == "needs_you" and not model.calls and not fake.logins
+    model.replies.append("Please approve signing in on the password page.")
+    client.portal.call(june.browser.your_input, {"type": "go", "url": "https://shop.example/password"})
+    client.portal.call(june.browser.your_input, {"type": "hand_back"})
+    until(lambda: model.calls)
+    assert "fresh sign-in approval" in model.calls[-1]["messages"][-1]["content"]
+    assert not fake.logins and SECRET not in json.dumps(model.calls)
 
 
 def test_carrying_on_quotes_nothing_from_the_page_and_writes_no_files(real_browsing):
