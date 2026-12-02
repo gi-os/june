@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- June's nightly checks: the injection cases and the model bake-off against the real home model (evals/nightly.py).
+     Copy to ~/Library/LaunchAgents/io.github.gi-os.june-nightly.plist, replace <you> with your user name, then:
+       launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.github.gi-os.june-nightly.plist
+     It runs at 03:00 and waits while June is in use. Results are in <data_dir>/evals/nightly/ and the log is
+     ~/Library/Logs/june-nightly.log. To stop it: launchctl bootout gui/$(id -u)/io.github.gi-os.june-nightly -->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>io.github.gi-os.june-nightly</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Users/&lt;you&gt;/code/june/server/.venv/bin/python</string>
+    <string>/Users/&lt;you&gt;/code/june/server/evals/nightly.py</string>
+    <string>--config</string><string>/Users/&lt;you&gt;/code/june/config/june.local.toml</string>
+    <string>--quiet</string>
+  </array>
+  <!-- The repository root, as for the server, so a relative data_dir means the same folder. -->
+  <key>WorkingDirectory</key><string>/Users/&lt;you&gt;/code/june</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+    <key>PYTHONUNBUFFERED</key><string>1</string>
+  </dict>
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Hour</key><integer>3</integer>
+    <key>Minute</key><integer>0</integer>
+  </dict>
+  <!-- Stay out of the way of the server. -->
+  <key>ProcessType</key><string>Background</string>
+  <key>Nice</key><integer>10</integer>
+  <key>StandardOutPath</key><string>/Users/&lt;you&gt;/Library/Logs/june-nightly.log</string>
+  <key>StandardErrorPath</key><string>/Users/&lt;you&gt;/Library/Logs/june-nightly.log</string>
+</dict>
+</plist>
