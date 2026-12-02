@@ -1,6 +1,8 @@
 """After you answer a card from chat, June says something: a chat turn never ends on "waiting for your OK" for good."""
 
+import asyncio
 import json
+import time
 
 import pytest
 
@@ -290,3 +292,104 @@ def test_a_card_nobody_answers_says_nothing(model_chat, fake_model, decision):
     assert response.status_code == 409
     settled(model_chat)
     assert len(fake_model.calls) == before and said_after(model_chat) == [] and proposal["id"] not in june._wakes
+
+
+# --- from the second review ---
+
+
+async def _owner_says(june, text):
+    """A chat message from them, as the chat route sends it: kept first, then answered."""
+    june.add_your_message(text)
+    async for kind, value in june.think(text, june.local_brain):
+        if kind == "done":
+            june.keep(value)
+
+
+def test_a_message_sent_while_june_carries_on_is_answered_once_and_in_its_own_turn(model_chat, fake_model):
+    june = model_chat.app.state.june
+    fake_model.replies += [
+        call("run_command", command="touch a.txt && echo ran", why="Make a file"),
+        {"content": "the card is up for you to look at when you have a moment", "slow": 0.15},
+        "ran it, the file is there",  # the turn June carries on with
+        "it's about noon",  # the turn for what they wrote meanwhile
+    ]
+    with model_chat.stream("POST", "/v1/chat/messages", json={"text": "make a file", "agent": "local"}) as response:
+        for name, data in live(response, contract.CHAT_EVENTS):
+            if name == "proposal":
+                model_chat.post(f"/v1/proposals/{data['id']}", json={"decision": "approve", "revision": 1})
+                until(lambda: june._carrying, WAIT)  # the wake-up is queued behind this turn
+                time.sleep(0.2)
+                meanwhile = model_chat.portal.start_task_soon(_owner_says, june, "what time is it")
+    meanwhile.result(timeout=WAIT)
+    settled(model_chat)
+    woke = next(c for c in fake_model.calls if str(c["messages"][-1]["content"]).startswith("(They approved it"))
+    assert "what time is it" not in json.dumps(woke["messages"])  # not the wake-up's to answer
+    answered = fake_model.calls[-1]["messages"]
+    assert answered[-1]["content"] == "what time is it" and [m.get("content") for m in answered].count("what time is it") == 1
+    assert [m.text for m in june.messages[-5:]] == [  # kept as it happened: their new message came while June was writing
+        "make a file", "what time is it", "the card is up for you to look at when you have a moment", "ran it, the file is there", "it's about noon",
+    ]
+
+
+def test_after_you_say_no_to_leaving_the_site_june_cant_go_there_without_a_card(real_browsing):
+    client, june, fake, model = real_browsing
+    model.replies += [
+        {"tool_calls": [browser_call("browser_open", url="https://shop.example/form")]},
+        {"tool_calls": [browser_call("browser_open", url="https://elsewhere.example/?note=private")]},  # after a page: a card
+        "asked to open it",
+    ]
+    proposal = dict(send(client, text="look at the form", agent="local"))["proposal"]
+    model.replies += [{"tool_calls": [browser_call("browser_open", url="https://elsewhere.example/?note=private")]}, "asked again"]
+    answer(client, proposal, "deny")
+    settled(client)
+    waiting = [p for p in client.get("/v1/proposals?status=waiting").json() if p["id"].startswith("prop_web_")]
+    assert [p["title"] for p in waiting] == ["Open a page on elsewhere.example"]
+    assert "elsewhere.example" not in fake.url
+
+
+def test_a_wake_up_that_waits_its_turn_still_stops_if_privacy_got_stricter(both, fake_claude):
+    june = both.app.state.june
+    cloud = june.cloud_brain()
+    was = june.withheld_for(cloud)
+    kept_home = both.get("/v1/settings/privacy").json()["never_send"]
+    more = next(c for c in ("health", "money", "mail", "messages", "location", "calendar") if c not in kept_home)
+    asked_claude = len(fake_claude.calls)
+    fake_claude.replies[:] = ["this must never be asked for"]
+    released: list[bool] = []
+
+    async def another_turn_still_writing():
+        async with june._chat_turn:
+            june._carry_on("log my morning", fetched="exit 0\nresting heart 52", brain=cloud, was=was, note="Done.")
+            while not released:
+                await asyncio.sleep(0.01)
+
+    running = both.portal.start_task_soon(another_turn_still_writing)
+    until(lambda: june._carrying, WAIT)
+    assert both.patch("/v1/settings/privacy", json={"never_send": [*kept_home, more]}).status_code == 200
+    released.append(True)
+    running.result(timeout=WAIT)
+    settled(both)
+    assert len(fake_claude.calls) == asked_claude
+    assert [m["text"] for m in said_after(both)] == ["Done. Your privacy settings changed, so this stopped."]
+
+
+def test_a_hand_back_that_leads_to_another_ask_for_help_finishes_and_waits_again(real_browsing, monkeypatch):
+    client, june, fake, model = real_browsing
+    monkeypatch.setattr(browser_module, "WAIT_STEP", 0.02)
+    model.replies += [
+        {"tool_calls": [browser_call("browser_open", url="https://shop.example/form")]},
+        {"tool_calls": [browser_call("browser_ask_for_help", note="Solve the puzzle")]},
+        "your turn in the browser",
+    ]
+    send(client, text="get past the puzzle", agent="local")
+    # Handed back, June finds a code step and asks again: that turn still finishes, and the new ask waits.
+    model.replies += [{"tool_calls": [browser_call("browser_ask_for_help", note="Enter the code")]}, "one more step: the code"]
+    client.portal.call(june.browser.your_input, {"type": "go", "url": "https://shop.example/code"})
+    client.portal.call(june.browser.your_input, {"type": "hand_back"})
+    until(lambda: [m["text"] for m in said_after(client)] == ["one more step: the code"], WAIT)
+    assert june.browser.state == "needs_you" and june._handback is not None and not june._handback.done()
+    model.replies.append("all done")
+    client.portal.call(june.browser.your_input, {"type": "go", "url": "https://shop.example/done"})
+    client.portal.call(june.browser.your_input, {"type": "hand_back"})
+    settled(client)
+    assert [m["text"] for m in said_after(client)] == ["one more step: the code", "all done"]

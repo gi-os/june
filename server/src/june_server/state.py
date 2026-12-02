@@ -192,13 +192,22 @@ def _in_a_container() -> bool:
 
 def _one_turn_at_a_time(think):
     """For ``State.think``: chat turns take turns. A wake-up after a card waits until the turn that asked has
-    ended, so its reply is kept first, and the two never drive the browser or the model at once."""
+    ended, so its reply is kept first, and the two never drive the browser or the model at once. The messages
+    of turns still waiting are in ``State._queued``, so a wake-up that goes first leaves them to their own turn."""
 
     @wraps(think)
-    async def turn(self, *args, **kwargs):
-        async with self._chat_turn, contextlib.aclosing(think(self, *args, **kwargs)) as items:
-            async for item in items:
-                yield item
+    async def turn(self, text: str, *args, **kwargs):
+        self._queued.append(text)
+        try:
+            await self._chat_turn.acquire()
+        finally:
+            self._queued.remove(text)
+        try:
+            async with contextlib.aclosing(think(self, text, *args, **kwargs)) as items:
+                async for item in items:
+                    yield item
+        finally:
+            self._chat_turn.release()
 
     return turn
 
@@ -336,6 +345,7 @@ class State:
         self._woken: weakref.WeakSet[asyncio.Task] = weakref.WeakSet()  # card actions that woke June themselves
         self._handback: asyncio.Task | None = None  # the one wake-up waiting for them to hand the browser back
         self._chat_turn = asyncio.Lock()  # one chat turn at a time (see _one_turn_at_a_time)
+        self._queued: list[str] = []  # the messages of chat turns waiting for theirs
         self._said_no: set[tuple] = set()  # (folder, command) they turned down since their last message: June doesn't ask again
         self._asking = ""  # what they asked for in the turn now using the browser
         self._asking_brain = None  # and the model that was answering
@@ -740,7 +750,7 @@ class State:
     @interactive
     @_one_turn_at_a_time
     async def think(
-        self, text: str, brain=None, images: list[ImageRef] | None = None, outside: bool = False, fetched: bool = False, request: str | None = None
+        self, text: str, brain=None, images: list[ImageRef] | None = None, outside: bool = False, fetched: bool = False, request: str | None = None, was=None
     ) -> AsyncIterator[tuple[str, object]]:
         """June's answer from a model (the server's own, unless ``brain`` says another), as it happens.
 
@@ -757,8 +767,12 @@ class State:
         assert brain is not None
         withheld = self.withheld_for(brain)
         history = self.messages
-        if history and history[-1].role == "you" and history[-1].text == text:
-            history = history[:-1]  # the message being answered goes last, once
+        if request:  # carrying on after a card: what they wrote meanwhile gets its own turn next, not this one
+            history = [m for m in history if m.role != "you" or m.text not in self._queued]
+        mine = next((i for i in range(len(history) - 1, -1, -1) if history[i].role == "you"), None)
+        if mine is not None and history[mine].text == text:
+            # The message being answered goes last, once, even if June said something by herself after it.
+            history = history[:mine] + history[mine + 1 :]
         history = self.history_for(brain, history)
         touched = [*self.privacy.touches(text), *self.privacy.touches_spaces(text)] if withheld else []
         if images and "photos" in withheld:
@@ -812,7 +826,9 @@ class State:
             turn["asked"] = request
 
         def check() -> None:
-            if self._tightened(brain, withheld):  # asked again before each cloud call and each tool, not once at the start
+            # Asked again before each cloud call and each tool, not once at the start. Carrying on after a card, also
+            # against what was kept home when it was asked (``was``): the turn may have waited for another to end.
+            if self._tightened(brain, withheld) or (was is not None and self._tightened(brain, was)):
                 raise ModelError("Your privacy settings changed, so this stopped.")
 
         for _ in range(MOST_TOOL_ROUNDS):
@@ -1695,16 +1711,17 @@ class State:
     ) -> None:
         """After an OK in chat, June goes on with what you asked from where it stopped, as a new message.
 
-        After a page, the prompt holds nothing from it, and the turn counts as one that read a page. After a call
-        to a tool server or a command, ``fetched`` is what came back, framed as data from outside, and the turn
-        counts as one that read outside text. Either way no skills are saved and no files written in it, and
-        leaving the site waits for an OK. ``failed`` is why an approved step didn't go through, ``said_no`` the
-        step they turned down (no outside text there), and ``sign_in_handback`` or ``helped`` the hand-backs so
-        far when June needs them in the browser first: she goes on once they hand it back, and only the newest
-        such wait is kept. ``note`` is the plain result June says if the model can't answer. ``brain`` is the
-        model that was answering (the server's own if none), and ``asked`` what they asked for. What it says is
-        a message of its own: it answers nothing, so it never makes a message before it one Claude may read.
-        ``was`` is what was kept home from it: if your settings got stricter since, it doesn't go on."""
+        After a page (or a card they turned down: June's browser still holds what she read), the prompt holds
+        nothing from it, and the turn counts as one that read a page. After a call to a tool server or a command,
+        ``fetched`` is what came back, framed as data from outside, and the turn counts as one that read outside
+        text. Either way no skills are saved and no files written in it, and leaving the site waits for an OK.
+        ``failed`` is why an approved step didn't go through, ``said_no`` the step they turned down, and
+        ``sign_in_handback`` or ``helped`` the hand-backs so far when June needs them in the browser first: she
+        goes on once they hand it back, and only the newest such wait is kept. ``note`` is the plain result June
+        says if the model can't answer. ``brain`` is the model that was answering (the server's own if none),
+        and ``asked`` what they asked for. What it says is a message of its own: it answers nothing, so it never
+        makes a message before it one Claude may read. ``was`` is what was kept home from it: if your settings
+        got stricter since, it doesn't go on, even after waiting for another turn to end."""
         if (task := asyncio.current_task()) is not None:
             self._woken.add(task)  # in a card's own action: its answer doesn't wake June a second time
         if (brain or self.brain) is None or self._tightened(brain or self.brain, was):
@@ -1733,14 +1750,17 @@ class State:
         async def go_on() -> None:
             if since is not None:
                 # A sign-in's page goes stale, so that wait ends after a while; help can take them as long as a card can wait.
-                if not await self.browser.wait_for_you(BROWSER_HELP_WAIT if sign_in_handback is not None else HELP_WAIT, since=since):
+                handed_back = await self.browser.wait_for_you(BROWSER_HELP_WAIT if sign_in_handback is not None else HELP_WAIT, since=since)
+                if self._handback is asyncio.current_task():
+                    self._handback = None  # this wait is over: a new ask for help from the turn below waits on its own
+                if not handed_back:
                     if sign_in_handback is not None:
                         self.browser.stop_waiting()
                     return
                 if self._tightened(brain or self.brain, was):
                     return
             try:
-                async for kind, value in self.think(text, brain=brain, outside=not (fetched or said_no), fetched=bool(fetched), request=asked):
+                async for kind, value in self.think(text, brain=brain, outside=not fetched, fetched=bool(fetched), request=asked, was=was):
                     if kind == "done":
                         self.keep(value.model_copy(update={"id": "msg_say_" + value.id.removeprefix("msg_")}))
             except Exception as problem:  # the model is down, or anything else: June still says how it went
