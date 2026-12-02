@@ -132,6 +132,35 @@ class PrivacyCheckTest(unittest.TestCase):
         result = self.scan("HEAD^..HEAD")
         self.assertEqual((result.returncode, result.stdout), (1, f"commit {commit}:path: token\n"))
 
+    def test_allows_only_the_exact_claude_trailer_in_commit_messages(self):
+        email = "noreply" + "@anthropic.com"
+        trailer = f"Co-authored-by: Claude <{email}>"
+        message = f"sample\n\n{trailer}"
+        self.commit("sample trailer\n", message=message)
+        result = self.scan("HEAD^..HEAD")
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+
+        for index, line in enumerate((
+            trailer.replace("Claude", "Sample"),
+            trailer.replace("noreply", "sample"),
+            trailer.replace("Co-authored-by:", "co-authored-by:"),
+            f"Details: {trailer}",
+            f"Contact {email}",
+        )):
+            with self.subTest(line=line):
+                self.commit(f"sample {index}\n", message=f"sample\n\n{line}")
+                commit = self.git("rev-parse", "HEAD")
+                result = self.scan("HEAD^..HEAD")
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (
+                    1, f"commit {commit}:message:3: email\n", "",
+                ))
+
+        self.commit(f"{trailer}\n", message=message)
+        result = self.scan("HEAD^..HEAD")
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (
+            1, "sample file.txt:1: email\n", "",
+        ))
+
     def test_does_not_print_escaped_sensitive_filenames(self):
         filename = "sámple" + "@mail.invalid"
         (self.repo / filename).write_text("ghp_" + "FAKECREDENTIAL\n", encoding="utf-8")
