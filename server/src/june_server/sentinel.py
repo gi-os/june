@@ -601,6 +601,13 @@ class Sentinel:
             cap, per_purchase = self._caps()
             return not self._bad_caps and cap is not None and per_purchase is not None
 
+    def peek(self, kind: str, target: str = "", *, tainted: bool = False) -> Verdict:
+        """What ``check`` would say, without a log line and without counting against a limit: for choosing
+        between actions before one is checked for real."""
+        with self._lock:
+            self._load_policy()
+            return self._decide(kind_name(kind), str(target or ""), None, tainted)[0]
+
     def recheck(self, kind: str, target: str = "", *, cost: Any = None, hold: bool = False) -> str:
         """Checked again at the moment an action runs, after its first check (and maybe an approval that
         waited): why it must not run now, or "". Looks at the pause and the caps; writes nothing to the log.

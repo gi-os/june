@@ -954,11 +954,12 @@ class State:
                 if name == "search_messages" and not str(args.get("source") or "").strip():
                     # No source means mail and Messages. Each is searched only if the gate allows it: one the owner
                     # turned off narrows the search to the other, and the gate checks that one again below.
-                    allowed = {source: (await self.gate.check(f"{source}.read", name, turn=turn)) for source in ("mail", "messages")}
-                    if not any(decision.allowed for decision in allowed.values()):
-                        return self._not_done(allowed["mail"].reason)
-                    if not all(decision.allowed for decision in allowed.values()):
-                        args = {**args, "source": next(source for source, decision in allowed.items() if decision.allowed)}
+                    # Peeked, not checked: the search itself is checked once below, so it counts once.
+                    allowed = [source for source in ("mail", "messages") if self.gate.sentinel.peek(f"{source}.read", name) == "allow"]
+                    if not allowed:
+                        return self._not_done((await self.gate.check("mail.read", name, turn=turn)).reason)
+                    if len(allowed) == 1:
+                        args = {**args, "source": allowed[0]}
                 kind, target = hands.agent_kind(name, args)
                 acted = await self.gate.act(kind, target, "", turn, hands.agent_tool(self.agent_tools, name, args, turn))
                 if not acted.ran:

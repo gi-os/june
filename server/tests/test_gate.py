@@ -440,6 +440,9 @@ def test_a_git_listing_still_runs_while_june_is_paused(browsing):
     assert gate.safe_kind("git branch new-idea") == "command.workspace" and len(ran) == 3
     for line in ("git branch -a new-idea", "git branch -v new-idea", "git branch --sort=name new-idea", "git branch -l new-idea"):
         assert gate.safe_kind(line) == "command.workspace", line  # a name after a display option still makes a branch
+    for line in ("git branch --sort refname", "git branch --format %(refname) -a"):
+        assert gate.safe_kind(line) == "command.safe", line  # the word after --sort is its value, not a name
+    assert gate.safe_kind("git branch --sort refname new-idea") == "command.workspace"
 
 
 def test_what_the_owner_allowed_still_asks_after_outside_text(tmp_path):
@@ -488,6 +491,13 @@ def test_a_search_with_no_source_reads_only_what_the_gate_allows(browsing):
     june.gate.sentinel.set_verdict("mail.read", "deny")
     result, *_ = client.portal.call(june._use_tool, call("search_messages", query="invoice"), "asked", None)
     assert result.startswith("That didn't happen") and len(searched) == 1  # neither: nothing is searched
+
+
+def test_choosing_what_a_search_reads_counts_once(tmp_path):
+    (tmp_path / "sentinel.json").write_text(json.dumps({"limits": {"messages.read": {"max": 1, "per": 3600}}}))
+    sentinel = Sentinel(tmp_path)  # one look at Messages an hour
+    assert sentinel.peek("messages.read") == "allow" and sentinel.peek("messages.read") == "allow"
+    assert sentinel.check_now("messages.read").allowed  # peeking used none of it
 
 
 # --- taint: what June composes after reading outside text ---------------------------------------
