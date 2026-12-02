@@ -564,6 +564,30 @@ def test_a_device_without_keys_also_waits_once_a_device_signs(server):
     assert intents.fingerprint(waiting.phone.keys()["auth"]) in phone.get(f"/v1/proposals/{second}/content").text
 
 
+def test_keys_added_after_a_let_in_was_approved_stop_it(server):
+    """The owner approved letting in a device without keys; before that runs, the device sends keys. The keys
+    were never shown, so the device isn't let in."""
+    pair(server, "iPhone")
+    phone = pair(server, "New iPhone", Phone())
+    tablet = pair(server, "iPad")
+    asked = tablet.paired["proposal_id"]
+    june, devices = server.app.state.june, server.app.state.devices
+
+    async def race():
+        intent = june.proposals.get(asked).intent
+        june.proposals.decide(asked, "approve", 1, vet=lambda _p: signing.Approval(phone.id, "New iPhone", "auth", signature="s", nonce=intent.nonce))
+        devices.set_keys(tablet.token, Phone().keys())  # after the approval, before it runs
+        for _ in range(200):
+            if june.proposals.get(asked).status != "approved":
+                break
+            await asyncio.sleep(0.01)
+
+    server.portal.call(race)
+    assert june.proposals.get(asked).status == "failed"
+    assert devices.record(tablet.token)["let_in"] is False
+    assert devices.let_in(tablet.id, None) is False  # and the store itself refuses keys it wasn't shown
+
+
 def test_saying_no_to_a_new_device_unpairs_it(server):
     phone = pair(server, "iPhone", Phone())
     stranger = pair(server, "Unknown", Phone())

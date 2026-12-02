@@ -476,11 +476,14 @@ class Devices:
             self._save()
             return _public(found)
 
-    def let_in(self, device_id: str) -> bool:
-        """A device that signs may approve now: one of yours that signs said so. False if it is gone."""
+    def let_in(self, device_id: str, keys: dict | None = None) -> bool:
+        """A new device may approve now: one of yours that signs said so. ``keys`` are the keys that were shown when
+        it was approved (None: none). False if the device is gone or its keys aren't those any more."""
         with self._changing():
             for record in self._devices.values():
                 if record["id"] == device_id:
+                    if (record.get("keys") or None) != (keys or None):
+                        return False
                     record["let_in"] = True
                     record.pop("waiting_on", None)
                     self._save()

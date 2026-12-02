@@ -260,16 +260,20 @@ def ask_to_let_in(proposals, devices, record: dict) -> Proposal:
     device_id = record["id"]
 
     async def let_in() -> tuple[bool, str]:
-        if not devices.let_in(device_id):
-            return False, f"{name} isn't paired any more."
+        if not devices.let_in(device_id, keys):  # the keys you saw, or none: never ones added after
+            return False, f"{name} isn't paired any more, or its keys changed. Ask again."
         return True, f"{name} can approve now."
 
     def turn_away() -> None:
-        devices.revoke_id(device_id)
+        # Only a no from you unpairs it. If it changed before it ran (keys added), it stays, to be asked again.
+        if proposals.get(proposal.id).status == "denied":
+            devices.revoke_id(device_id)
 
     added = proposals.add(
         proposal, action=let_in, on_deny=turn_away,
-        intent=intents.parts("device.add", device_id, let_in_content(record)),
+        # Written out again just before it runs, from the device as it is then: keys added after you approved
+        # change the content, so nothing runs.
+        intent=intents.parts("device.add", device_id, lambda: let_in_content(devices.by_id(device_id) or record)),
     )
     devices.wait_on(device_id, added.id)
     return added
