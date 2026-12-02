@@ -8,6 +8,8 @@ final class SetupStore {
     private(set) var setup: Setup?
     private(set) var questions: [Question] = []
     private(set) var profile: [ProfileItem] = []
+    private(set) var styleCheck: StyleCheck?
+    private(set) var answeringStyleCheck = false
     private(set) var isLoading = false
     /// Source ids with a connect or disconnect in flight.
     private(set) var busy: Set<String> = []
@@ -24,7 +26,7 @@ final class SetupStore {
     @ObservationIgnored private unowned let app: AppStore
     init(app: AppStore) { self.app = app }
 
-    func reset() { setup = nil; questions = []; profile = []; busy = []; notes = [:]; denied = []; errorMessage = nil }
+    func reset() { setup = nil; questions = []; profile = []; styleCheck = nil; busy = []; notes = [:]; denied = []; errorMessage = nil }
 
     private func client() throws -> any JuneAPI {
         guard let api = app.api else { throw JuneAPIError.notConfigured }
@@ -45,9 +47,36 @@ final class SetupStore {
         await loadProfile()
     }
 
+    func loadStyleCheck() async {
+        let version = app.apiVersion
+        let value = try? await client().styleCheck()
+        guard !Task.isCancelled, app.apiVersion == version else { return }
+        styleCheck = value
+    }
+
+    func answerStyleCheck(_ check: StyleCheck, choice: StyleCheck.Choice) async -> Bool {
+        guard !answeringStyleCheck else { return false }
+        answeringStyleCheck = true
+        defer { answeringStyleCheck = false }
+        do {
+            try await client().answerStyleCheck(id: check.id, choiceID: choice.id)
+            styleCheck = nil
+            return true
+        } catch {
+            fail(error)
+            return false
+        }
+    }
+
     /// Call again every few seconds while the stage is `reading` to keep progress fresh.
     func loadSetup() async {
-        do { let value = try await client().setup(); setup = value; app.setup = value } catch { fail(error) }
+        let version = app.apiVersion
+        do {
+            let value = try await client().setup()
+            guard !Task.isCancelled, app.apiVersion == version else { return }
+            setup = value
+            app.setup = value
+        } catch { fail(error) }
     }
 
     func loadQuestions() async {

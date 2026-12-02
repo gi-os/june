@@ -286,6 +286,14 @@ struct HTTPJuneAPI: JuneAPI {
         try await sendEmpty(makeRequest("POST", "learned/changes/\(id)/undo"))
     }
 
+    func styleItems() async throws -> [StyleItem] {
+        try await send([StyleItem].self, makeRequest("GET", "learned/style"))
+    }
+
+    func decideStyle(id: String, decision: StyleDecision) async throws -> StyleItem {
+        try await send(StyleItem.self, makeRequest("POST", "learned/style/\(id)", body: decision))
+    }
+
     // MARK: Desk
 
     func agents() async throws -> [Agent] {
@@ -350,6 +358,18 @@ struct HTTPJuneAPI: JuneAPI {
 
     func setup() async throws -> Setup {
         try await send(Setup.self, makeRequest("GET", "setup"))
+    }
+
+    func styleCheck() async throws -> StyleCheck? {
+        let (data, response) = try await session.data(for: makeRequest("GET", "setup/style-check"))
+        try check(response, data: data)
+        if (response as? HTTPURLResponse)?.statusCode == 204 { return nil }
+        return try JuneCoding.makeDecoder().decode(StyleCheck.self, from: data)
+    }
+
+    func answerStyleCheck(id: String, choiceID: String) async throws {
+        struct Answer: Encodable, Sendable { let choiceId: String }
+        try await sendEmpty(makeRequest("POST", "setup/style-check/\(id)", body: Answer(choiceId: choiceID)))
     }
 
     func connectSource(id: String) async throws -> ConnectResponse {
