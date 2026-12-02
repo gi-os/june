@@ -30,5 +30,5 @@ def test_nothing_undocumented_is_served(anon):
     assert served(anon.app) - contract.documented_endpoints() == set()
 
 
-def test_the_documented_socket_is_the_call():
-    assert contract.documented_sockets() == {"/call"}
+def test_the_documented_sockets_are_the_call_and_the_browser():
+    assert contract.documented_sockets() == {"/call", "/browser/live"}
