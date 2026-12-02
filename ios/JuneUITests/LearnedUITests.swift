@@ -31,6 +31,7 @@ final class LearnedUITests: XCTestCase {
         app.buttons["Fix: \(text)"].tap()
         let alert = app.alerts["Fix writing style"]
         XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        XCTAssertTrue(alert.staticTexts["Write a replacement for “\(text)”."].exists)
         let field = alert.textFields.firstMatch
         field.tap()
         field.typeText("Start with the answer.")

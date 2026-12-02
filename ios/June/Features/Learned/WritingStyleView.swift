@@ -70,7 +70,7 @@ struct WritingStyleView: View {
             }
             .disabled(trimmedReplacement.isEmpty || trimmedReplacement.unicodeScalars.count > StyleDecision.maxTextLength)
         } message: { item in
-            Text("Replace “\(item.text)” with what June should do in 240 characters or fewer.")
+            Text("Write a replacement for “\(item.text)”.")
         }
     }
 
