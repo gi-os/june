@@ -57,6 +57,9 @@ async def call(socket: WebSocket) -> None:
     told_to_update = False
     # The call's own history: the last few chat messages when it began, then each turn as it happens.
     history = list(state.messages[-CALL_HISTORY:]) if state.real else []
+    # Nothing else uses the model while the call is open, so what it read for the call stays cached between turns.
+    held = state.worker.on_call() if state.real else contextlib.nullcontext()
+    held.__enter__()
     # The model at home reads the start of the prompt while you talk, so the first turn finds it cached.
     warming = asyncio.create_task(_warm(state, list(history))) if state.real and state.fast_brain is not None else None
 
@@ -159,6 +162,7 @@ async def call(socket: WebSocket) -> None:
         await stop()
         if warming is not None:
             warming.cancel()
+        held.__exit__(None, None, None)
 
 
 async def _warm(state, history: list) -> None:

@@ -294,6 +294,8 @@ class Checkins:
         """Why this isn't the time, or None."""
         if not self._in_hours(now):
             return "quiet hours"
+        if getattr(getattr(self.state, "worker", None), "calls", 0):
+            return "on a call"
         if len(self.today(now)) >= self.settings.most_per_day:
             return "daily limit"
         if self.entries and now - self.entries[-1].at < dt.timedelta(minutes=self.settings.min_gap_minutes):

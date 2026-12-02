@@ -3,11 +3,13 @@
 import dataclasses
 import logging
 import re
+import time
 
 import pytest
 
 import contract
 
+from june_server import clock
 from june_server.config import GpuSettings
 from june_server.routes.call import SAMPLE_ANSWER
 from test_local_model import fake_model  # noqa: F401 (fixture)
@@ -166,3 +168,16 @@ def test_a_call_warms_the_model_with_the_first_turns_prompt(real_call, fake_mode
     assert warm["messages"][:-1] == turn["messages"][:-1]  # everything but the question is already read
     assert turn["max_tokens"] > 1 and turn["messages"][-1] == {"role": "user", "content": "you there"}
 
+
+
+def test_background_work_and_check_ins_wait_for_the_whole_call(real_call):
+    """Not only while June answers: between turns too, so nothing else uses the model or pushes the call out of its cache."""
+    june = real_call.app.state.june
+    with real_call.websocket_connect("/v1/call") as socket:
+        socket.receive_json()  # open, and nobody is talking yet
+        assert june.worker._interactive() and june.checkins._skip(clock.now()) == "on a call"
+    for _ in range(100):  # the server sees the hang-up a moment later
+        if not june.worker.calls:
+            break
+        time.sleep(0.02)
+    assert not june.worker._interactive() and june.checkins._skip(clock.now()) != "on a call"
