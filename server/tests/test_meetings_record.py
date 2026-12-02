@@ -903,7 +903,7 @@ def test_several_home_addresses_are_tried_in_turn(whisper, tmp_path, monkeypatch
     port = whisper.rsplit(":", 1)[1].split("/")[0]
     real = transcribe.socket.getaddrinfo
     dead = ip(127, 0, 0, 2)  # answers on no port in this test, and sorts after the one that does
-    both = lambda host, p, *rest, **kw: [(0, 0, 0, "", (a, p)) for a in (dead, ip(127, 0, 0, 1))] if host == "gpu-box" else real(host, p, *rest, **kw)  # noqa: E731
+    both = lambda host, p, *rest, **kw: [(2, 1, 6, "", (a, p)) for a in (dead, ip(127, 0, 0, 1))] if host == "gpu-box" else real(host, p, *rest, **kw)  # noqa: E731
     monkeypatch.setattr(transcribe.socket, "getaddrinfo", both)
     assert transcribe.home_addresses(f"http://gpu-box:{port}/v1") == sorted([ip(127, 0, 0, 1), dead])
     found = asyncio.run(transcribe.OpenAITranscriber(f"http://gpu-box:{port}/v1", "small").transcribe(path, "audio/mp4"))
@@ -927,7 +927,7 @@ def test_https_connects_to_the_checked_address_too_and_checks_the_certificate_fo
         connection.close()
 
     threading.Thread(target=accept, daemon=True).start()
-    opener = transcribe._opener(["127.0.0.1"])
+    opener = transcribe._opener([(socket.AF_INET, ("127.0.0.1", port))])
     request = transcribe.urllib.request.Request(f"https://stt.example.com:{port}/v1/audio/transcriptions", data=b"x", method="POST")
     with pytest.raises((ssl.SSLError, OSError)):  # the "server" says nothing: the handshake fails, after the connection was made
         opener.open(request, timeout=3)
@@ -962,3 +962,32 @@ def test_no_run_names_one_line_twice():
             for run in chunks(segments, size):
                 numbers = [number for number, _ in run]
                 assert len(numbers) == len(set(numbers))
+
+
+def test_a_link_local_address_keeps_its_interface_when_it_is_dialled(monkeypatch):
+    """An IPv6 link-local address can only be reached through the interface it is on: the whole socket address is kept."""
+    import socket
+
+    sockaddr = ("fe80::1%en0", 8080, 0, 7)
+    monkeypatch.setattr(transcribe.socket, "getaddrinfo", lambda host, port, *rest, **kw: [(socket.AF_INET6, socket.SOCK_STREAM, 6, "", sockaddr)])
+    found = transcribe._checked("http://gpu-box:8080/v1")
+    assert found == [(socket.AF_INET6, sockaddr)]
+    dialled = []
+
+    class Fake:
+        def __init__(self, family, kind):
+            self.family = family
+
+        def settimeout(self, seconds):
+            pass
+
+        def connect(self, address):
+            dialled.append(address)
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(transcribe.socket, "socket", Fake)
+    connection = type("C", (), {"timeout": 5})()
+    assert transcribe._dial(connection, found).family == socket.AF_INET6
+    assert dialled == [sockaddr]  # the scope (7, en0) went with it

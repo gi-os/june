@@ -72,25 +72,31 @@ def _is_home_ip(text: str) -> bool:
     return address.is_loopback or address.is_link_local or any(address in network for network in _HOME if network.version == address.version)
 
 
-def home_addresses(url: str) -> list[str]:
-    """The IP addresses ``url`` really points at, when every address its host resolves to is on the owner's own
-    network (this machine, a private or Tailscale address); empty when any is not, or the name doesn't resolve. The
-    name is looked up, so a name that merely ends like a home name (or whose DNS someone else controls) can't send a
-    recording anywhere else."""
+def _checked(url: str) -> list[tuple[int, tuple]]:
+    """What ``url``'s host resolves to, as (address family, socket address) pairs with everything a connection needs
+    (an IPv6 link-local address carries the network interface it is on), when every one is on the owner's own network
+    (this machine, a private or Tailscale address). Empty when any is not, or the name doesn't resolve. The name is
+    looked up, so a name that merely ends like a home name (or whose DNS someone else controls) can't send a recording
+    anywhere else."""
     parts = urllib.parse.urlsplit(url)
     if parts.scheme not in ("http", "https") or not parts.hostname:
         return []
     try:
-        found = {item[4][0] for item in socket.getaddrinfo(parts.hostname, parts.port or (443 if parts.scheme == "https" else 80), type=socket.SOCK_STREAM)}
+        found = {(item[0], item[4]) for item in socket.getaddrinfo(parts.hostname, parts.port or (443 if parts.scheme == "https" else 80), type=socket.SOCK_STREAM)}
     except (OSError, UnicodeError, ValueError):
         return []
-    if not found or not all(_is_home_ip(address) for address in found):
+    if not found or not all(_is_home_ip(sockaddr[0]) for _, sockaddr in found):
         return []
-    return sorted(found)
+    return sorted(found, key=repr)
+
+
+def home_addresses(url: str) -> list[str]:
+    """The IP addresses ``url`` really points at, if all are home ones (see ``_checked``), else none."""
+    return sorted({sockaddr[0] for _, sockaddr in _checked(url)})
 
 
 def is_home_address(url: str) -> bool:
-    return bool(home_addresses(url))
+    return bool(_checked(url))
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -100,18 +106,24 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def _dial(connection, addresses: list[str]):
-    """A socket to the first of ``addresses`` that answers. The name is not looked up again."""
+def _dial(connection, addresses: list[tuple[int, tuple]]) -> socket.socket:
+    """A socket to the first of ``addresses`` that answers, by its whole socket address (so an IPv6 link-local address
+    keeps its interface). The name is not looked up again."""
     last: OSError | None = None
-    for address in addresses:
+    for family, sockaddr in addresses:
+        sock = socket.socket(family, socket.SOCK_STREAM)
         try:
-            return socket.create_connection((address, connection.port), connection.timeout, connection.source_address)
+            if connection.timeout is not socket._GLOBAL_DEFAULT_TIMEOUT:
+                sock.settimeout(connection.timeout)
+            sock.connect(sockaddr)
+            return sock
         except OSError as problem:
+            sock.close()
             last = problem
     raise last or OSError("no address")
 
 
-def _opener(addresses: list[str]) -> urllib.request.OpenerDirector:
+def _opener(addresses: list[tuple[int, tuple]]) -> urllib.request.OpenerDirector:
     """An opener that connects only to ``addresses`` (the ones that were checked), over http or https, keeping the
     name for the Host header and the certificate. No proxy from the environment, and no redirects."""
 
@@ -184,7 +196,7 @@ class OpenAITranscriber:
         return await asyncio.to_thread(self._send, audio, content_type, on_progress)
 
     def _send(self, audio: Path, content_type: str, on_progress: Callable[[int], None] | None) -> list[TranscriptSegment]:
-        addresses = home_addresses(self.base_url)
+        addresses = _checked(self.base_url)
         if not addresses:
             raise TranscribeError("Recordings stay at home: the transcription address must be on your own network")
         boundary = "june" + secrets.token_hex(16)
