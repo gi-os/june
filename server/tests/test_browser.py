@@ -1243,12 +1243,15 @@ def test_a_desk_purchase_approved_at_the_last_moment_waits_for_how_it_went(brows
     assert fake.clicked == ["e2"] and "Page: Shop" in result and "didn't happen" not in result
 
 
-def test_a_pay_host_or_query_doesnt_make_a_link_a_purchase(browsing):
+def test_a_pay_host_doesnt_make_a_link_a_purchase_but_its_query_does(browsing):
     client, june, fake = browsing
     tool(client, june, "browser_open", url="https://shop.example")
-    CONTROLS["e14"] = control("Help", link=True, href="https://pay.example/help?topic=buy")
+    CONTROLS["e14"] = control("Help", link=True, href="https://pay.example/help")
+    CONTROLS["e15"] = control("Continue", link=True, href="https://shop.example/action?do=buy&item=7")
     try:
         result, _, _, proposal = tool(client, june, "browser_click", ref="e14")
         assert "amount" not in result and proposal.kind == "other" and proposal.cost is None  # asks, but it's no purchase
+        result, _, _, proposal = tool(client, june, "browser_click", ref="e15")
+        assert "amount" in result and proposal is None
     finally:
-        del CONTROLS["e14"]
+        del CONTROLS["e14"], CONTROLS["e15"]
