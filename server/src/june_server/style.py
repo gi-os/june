@@ -3,6 +3,7 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import json
+import os
 from collections import defaultdict
 from collections.abc import Iterable
 from itertools import islice, zip_longest
@@ -133,14 +134,21 @@ class WritingStyle:
 
     def _read(self) -> dict:
         data = {"enabled": [], "samples": {}, "items": {}, "overrides": {}, "drafts": {}}
-        if self._path is not None and self._path.exists():
-            data.update(json.loads(self._path.read_text(encoding="utf-8")))
+        if self._folder is not None and self._folder.exists():
+            self._folder.chmod(0o700)
+            try:
+                with self._path.open(encoding="utf-8") as stream:
+                    os.fchmod(stream.fileno(), 0o600)
+                    data.update(json.load(stream))
+            except FileNotFoundError:
+                pass
         return data
 
     def _save(self) -> None:
         if self._path is None:
             return
         self._folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self._folder.chmod(0o700)
         with NamedTemporaryFile("w", encoding="utf-8", dir=self._folder, delete=False) as out:
             temporary = Path(out.name)
             try:
@@ -220,6 +228,7 @@ class WritingStyle:
                     continue
                 try:
                     with self._path_for(source).open(encoding="utf-8", errors="replace") as stream:
+                        os.fchmod(stream.fileno(), 0o600)
                         for line in stream:
                             try:
                                 self._put(source, (Writing.model_validate_json(line),))

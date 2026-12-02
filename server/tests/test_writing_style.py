@@ -1,6 +1,7 @@
 import asyncio
 import json
 from dataclasses import replace
+from stat import S_IMODE
 
 from fastapi.testclient import TestClient
 
@@ -25,6 +26,29 @@ def write_export(settings, source, *records):
     folder = settings.server.data_dir / "style"
     folder.mkdir(exist_ok=True, parents=True)
     (folder / f"{source}.jsonl").write_text("\n".join(json.dumps(record) for record in records))
+
+
+def test_style_export_and_state_permissions(settings):
+    write_export(settings, "mail", {"id": "sent", "text": "See you there.", "authored_by_you": True})
+    data_dir = settings.server.data_dir
+    folder = data_dir / "style"
+    export = folder / "mail.jsonl"
+    state = folder / "state.json"
+    folder.chmod(0o755)
+    export.chmod(0o644)
+
+    style = WritingStyle(data_dir)
+    style.connect("mail")
+    style.approved("draft_1", "See you there.", "See you soon.")
+
+    assert style.count("mail") == 1
+    assert S_IMODE(folder.stat().st_mode) == 0o700
+    assert S_IMODE(export.stat().st_mode) == 0o600
+    assert S_IMODE(state.stat().st_mode) == 0o600
+
+    state.chmod(0o644)
+    assert WritingStyle(data_dir).count("mail") == 1
+    assert S_IMODE(state.stat().st_mode) == 0o600
 
 
 class StubLocalModel:
