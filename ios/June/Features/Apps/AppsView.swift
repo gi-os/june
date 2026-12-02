@@ -40,10 +40,24 @@ struct AppsView: View {
                 if apps.summaries.isEmpty {
                     placeholder
                 } else {
-                    ForEach(apps.summaries) { summary in
+                    ForEach(apps.summaries.filter { $0.status != .suggested }) { summary in
                         NavigationLink(value: summary.id) { row(summary) }
                             .buttonStyle(.plain)
                             .accessibilityIdentifier("app-\(summary.id)")
+                    }
+                    // June's own offers, apart from the apps you kept.
+                    let offered = apps.summaries.filter { $0.status == .suggested }
+                    if !offered.isEmpty {
+                        Text("Suggested").font(.caption.weight(.semibold)).tracking(0.6).textCase(.uppercase)
+                            .foregroundStyle(Color.ink2)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.top, 10)
+                            .accessibilityAddTraits(.isHeader)
+                        ForEach(offered) { summary in
+                            NavigationLink(value: summary.id) { row(summary) }
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier("app-\(summary.id)")
+                        }
                     }
                 }
             }
@@ -63,7 +77,7 @@ struct AppsView: View {
                 PebbleView(pebble: summary.pebble, width: 36, dropShadow: false).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(summary.title).font(.headline).foregroundStyle(Color.ink)
-                    if let line = summary.summary {
+                    if let line = summary.status == .suggested ? summary.why ?? summary.summary : summary.summary {
                         Text(line).font(.subheadline).foregroundStyle(Color.ink2)
                     }
                 }

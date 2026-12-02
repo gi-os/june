@@ -37,6 +37,10 @@ extension MockJuneAPI {
 final class MockApps: @unchecked Sendable {
     static let budgetID = "app_budget"
     static let plantsID = "app_plants"
+    /// An app June made on her own and offers (contract 0.9). Keeping it is approving its proposal.
+    static let coffeeID = "app_coffee"
+    /// Its own for each sample server, so one run's answer never decides another's.
+    let coffeeProposalID = "prop_keep_coffee_" + String(UUID().uuidString.prefix(8)).lowercased()
 
     private struct Expense {
         var id: Int
@@ -64,6 +68,7 @@ final class MockApps: @unchecked Sendable {
     private var plantsChanged = MockJuneAPI.at(MockJuneAPI.todayKey, 7, 30)
     private var nextExpense = 100
     private var nextProposal = 0
+    private var coffee: [Int] = [450, 520, 450, 480, 450, 590, 450, 410, 450, 520, 450, 480, 450, 520, 450]
     private var expenses: [Expense] = [
         .init(id: 1, name: "Market", category: "Groceries", cents: 8_640, date: "2026-11-02", card: true),
         .init(id: 2, name: "Noodle bar", category: "Eating out", cents: 2_800, date: "2026-11-05", card: true),
@@ -88,6 +93,22 @@ final class MockApps: @unchecked Sendable {
         .init(id: "cactus", name: "Cactus", every: 14, daysSince: 5)
     ]
 
+    init() {
+        MockState.shared.adopt(Proposal(id: coffeeProposalID, kind: .other, title: "Keep the Coffee spending app?",
+                                        summary: "June made it from your card spending. Nothing is shared.",
+                                        details: [], revision: 1))
+    }
+
+    /// Where the offered app stands, from its proposal: waiting, kept (approved) or removed (denied).
+    private enum Offer { case waiting, kept, removed }
+    private func offer() -> Offer {
+        switch MockState.shared.proposal(coffeeProposalID)?.status {
+        case .approved, .done: .kept
+        case .denied, .expired, .failed: .removed
+        default: .waiting
+        }
+    }
+
     private func locked<T>(_ body: () throws -> T) rethrows -> T { lock.lock(); defer { lock.unlock() }; return try body() }
 
     // MARK: Reading
@@ -101,6 +122,14 @@ final class MockApps: @unchecked Sendable {
                                       summary: left >= 0 ? "\(Self.dollars(left, whole: true)) left this month"
                                                          : "\(Self.dollars(-left, whole: true)) over this month",
                                       updatedAt: changed))
+            }
+            if !gone.contains(Self.coffeeID), offer() != .removed {
+                let kept = offer() == .kept
+                out.append(AppSummary(id: Self.coffeeID, title: "Coffee spending", pebble: .clay,
+                                      status: kept ? .ready : .suggested,
+                                      summary: "\(Self.dollars(coffee.reduce(0, +), whole: true)) this month",
+                                      why: kept ? nil : "You buy coffee most mornings",
+                                      proposalId: kept ? nil : coffeeProposalID, updatedAt: plantsChanged.addingTimeInterval(-3_600)))
             }
             if !gone.contains(Self.plantsID) {
                 let due = plants.filter { $0.daysSince >= $0.every }.count
@@ -118,6 +147,7 @@ final class MockApps: @unchecked Sendable {
             switch id {
             case Self.budgetID: return budgetView()
             case Self.plantsID: return plantsView()
+            case Self.coffeeID: return offer() == .removed ? nil : coffeeView()
             default: return nil
             }
         }
@@ -125,7 +155,7 @@ final class MockApps: @unchecked Sendable {
 
     func delete(_ id: String) -> Bool {
         locked {
-            guard [Self.budgetID, Self.plantsID].contains(id), !gone.contains(id) else { return false }
+            guard [Self.budgetID, Self.plantsID, Self.coffeeID].contains(id), !gone.contains(id) else { return false }
             gone.insert(id)
             return true
         }
@@ -135,8 +165,12 @@ final class MockApps: @unchecked Sendable {
 
     func run(_ id: String, action: String, values: [String: String]) throws -> ActionResult {
         try locked {
-            guard [Self.budgetID, Self.plantsID].contains(id), !gone.contains(id) else {
+            guard [Self.budgetID, Self.plantsID, Self.coffeeID].contains(id), !gone.contains(id), offer() != .removed || id != Self.coffeeID else {
                 throw JuneAPIError.server(status: 404, code: "not_found", message: "App not found")
+            }
+            // A suggested app only shows its view until it is kept.
+            if id == Self.coffeeID, offer() == .waiting {
+                throw JuneAPIError.server(status: 409, code: "conflict", message: "Keep this app first")
             }
             switch (id, action) {
             case (Self.budgetID, "add_expense"):
@@ -162,6 +196,9 @@ final class MockApps: @unchecked Sendable {
                 expenses = []
                 changed = .now
                 return ActionResult(view: budgetView(), message: "Cleared \(count) expense\(count == 1 ? "" : "s")")
+            case (Self.coffeeID, "log_coffee"):
+                coffee.append(450)
+                return ActionResult(view: coffeeView(), message: "Added $4.50 for coffee")
             case (Self.plantsID, let water) where water.hasPrefix("water_"):
                 let plantID = String(water.dropFirst("water_".count))
                 guard let i = plants.firstIndex(where: { $0.id == plantID }) else { throw JuneAPIError.server(status: 404, code: "not_found", message: "Action not found") }
@@ -272,6 +309,24 @@ final class MockApps: @unchecked Sendable {
             }.reduce(0) { $0 + $1.cents }
             return Block.Point(label: start.1, value: Double(cents) / 100)
         }
+    }
+
+    // MARK: Coffee spending (offered)
+
+    private func coffeeView() -> AppView {
+        let total = coffee.reduce(0, +)
+        let kept = offer() == .kept
+        let blocks: [Block] = [
+            .heading("Coffee"),
+            .stats([.init(label: "This month", value: Self.dollars(total, whole: true), detail: "\(coffee.count) cups", tone: nil),
+                    .init(label: "Per cup", value: Self.dollars(coffee.isEmpty ? 0 : total / coffee.count), detail: nil, tone: nil)]),
+            .chart(kind: .line, points: [.init(label: "Wk 1", value: 18.5), .init(label: "Wk 2", value: 14.2),
+                                         .init(label: "Wk 3", value: 17.0), .init(label: "Wk 4", value: 13.4)], unit: "$"),
+            .buttons([.init(actionId: "log_coffee", label: "Add a Coffee", style: .plain)])
+        ]
+        return AppView(id: Self.coffeeID, title: "Coffee spending", pebble: .clay, updatedAt: plantsChanged.addingTimeInterval(-3_600),
+                       blocks: blocks, status: kept ? .ready : .suggested, why: kept ? nil : "You buy coffee most mornings",
+                       proposalId: kept ? nil : coffeeProposalID)
     }
 
     // MARK: Plants

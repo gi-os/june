@@ -8,12 +8,44 @@ enum Tone: String, LenientEnum, Sendable {
     static var fallback: Tone { .neutral }
 }
 
+/// `suggested` is an app June made on her own and offers to you. It stays out of your apps until you keep it.
+enum AppStatus: String, LenientEnum, Sendable {
+    case ready, suggested
+    static var fallback: AppStatus { .ready }
+}
+
 struct AppSummary: Codable, Hashable, Identifiable, Sendable {
     var id: String
     var title: String
     var pebble: Pebble
+    var status: AppStatus
     var summary: String?
+    /// For a suggested app: why June made it.
+    var why: String?
+    /// For a suggested app: the proposal that keeps it when approved, and removes the app when denied.
+    var proposalId: String?
     var updatedAt: Date
+
+    init(id: String, title: String, pebble: Pebble, status: AppStatus = .ready, summary: String? = nil,
+         why: String? = nil, proposalId: String? = nil, updatedAt: Date) {
+        self.id = id; self.title = title; self.pebble = pebble; self.status = status; self.summary = summary
+        self.why = why; self.proposalId = proposalId; self.updatedAt = updatedAt
+    }
+
+    private enum CodingKeys: String, CodingKey { case id, title, pebble, status, summary, why, proposalId, updatedAt }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        title = try c.decode(String.self, forKey: .title)
+        pebble = try c.decodeIfPresent(Pebble.self, forKey: .pebble) ?? .clay
+        // A server older than this field has only kept apps.
+        status = try c.decodeIfPresent(AppStatus.self, forKey: .status) ?? .ready
+        summary = try c.decodeIfPresent(String.self, forKey: .summary)
+        why = try c.decodeIfPresent(String.self, forKey: .why)
+        proposalId = try c.decodeIfPresent(String.self, forKey: .proposalId)
+        updatedAt = try c.decode(Date.self, forKey: .updatedAt)
+    }
 }
 
 /// One app, ready to draw. `problem` is set when the app failed to run and this is its last good view.
@@ -24,16 +56,21 @@ struct AppView: Codable, Hashable, Identifiable, Sendable {
     var updatedAt: Date
     var blocks: [Block]
     var problem: String?
+    var status: AppStatus
+    var why: String?
+    var proposalId: String?
 
     /// The most blocks the contract allows.
     static let blockLimit = 200
 
-    init(id: String, title: String, pebble: Pebble, updatedAt: Date, blocks: [Block], problem: String? = nil) {
+    init(id: String, title: String, pebble: Pebble, updatedAt: Date, blocks: [Block], problem: String? = nil,
+         status: AppStatus = .ready, why: String? = nil, proposalId: String? = nil) {
         self.id = id; self.title = title; self.pebble = pebble; self.updatedAt = updatedAt
         self.blocks = blocks; self.problem = problem
+        self.status = status; self.why = why; self.proposalId = proposalId
     }
 
-    private enum CodingKeys: String, CodingKey { case id, title, pebble, updatedAt, blocks, problem }
+    private enum CodingKeys: String, CodingKey { case id, title, pebble, updatedAt, blocks, problem, status, why, proposalId }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -42,6 +79,9 @@ struct AppView: Codable, Hashable, Identifiable, Sendable {
         pebble = try c.decodeIfPresent(Pebble.self, forKey: .pebble) ?? .clay
         updatedAt = try c.decode(Date.self, forKey: .updatedAt)
         problem = try c.decodeIfPresent(String.self, forKey: .problem)
+        status = try c.decodeIfPresent(AppStatus.self, forKey: .status) ?? .ready
+        why = try c.decodeIfPresent(String.self, forKey: .why)
+        proposalId = try c.decodeIfPresent(String.self, forKey: .proposalId)
         // A block this app doesn't know (or can't read) is skipped, so a newer server can add types.
         let all = try c.decodeIfPresent([Block.Lenient].self, forKey: .blocks) ?? []
         blocks = Array(all.compactMap(\.block).prefix(Self.blockLimit))

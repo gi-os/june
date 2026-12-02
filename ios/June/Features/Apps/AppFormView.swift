@@ -52,9 +52,10 @@ struct AppFormView: View {
                 Text(submit.label).frame(maxWidth: .infinity, minHeight: 44)
             }
             .buttonStyle(PillButtonStyle(fill: .ink, foreground: .cream, height: 48))
-            .disabled(context.busy || sending)
+            .disabled(context.busy || context.locked || sending)
             .accessibilityIdentifier("form-submit-\(submit.actionId)")
         }
+        .disabled(context.locked)
         .toolbar {
             // The number pad has no Return key.
             ToolbarItemGroup(placement: .keyboard) {

@@ -72,6 +72,7 @@ struct AppPageView: View {
 
     @ViewBuilder private func page(_ view: AppView) -> some View {
         header(view)
+        if view.status == .suggested { offer(view) }
         if let problem = view.problem { banner(problem) }
         if let error = apps.loadErrors[appID], error != view.problem { banner(error) }
         AppBlocksView(blocks: view.blocks, context: context)
@@ -101,6 +102,40 @@ struct AppPageView: View {
         .accessibilityIdentifier("app-problem")
     }
 
+    /// June made this app on her own. Keep it, or not: until then its buttons and forms are off.
+    private func offer(_ view: AppView) -> some View {
+        PaperCard(radius: 16) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(view.why ?? "June made this for you.").font(.subheadline).foregroundStyle(Color.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 10) { offerButtons(view) }
+                    VStack(spacing: 10) { offerButtons(view) }
+                }
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .accessibilityIdentifier("app-offer")
+    }
+
+    @ViewBuilder private func offerButtons(_ view: AppView) -> some View {
+        Button { Task { await answer(keep: true) } } label: { Text("Keep").frame(maxWidth: .infinity, minHeight: 44) }
+            .buttonStyle(PillButtonStyle(fill: .ink, foreground: .cream, height: 48))
+            .accessibilityIdentifier("app-keep")
+        Button { Task { await answer(keep: false) } } label: { Text("Not Now").frame(maxWidth: .infinity, minHeight: 44) }
+            .buttonStyle(PillButtonStyle(fill: .card, foreground: .ink, height: 48))
+            .accessibilityIdentifier("app-notnow")
+    }
+
+    private func answer(keep: Bool) async {
+        guard await apps.decide(appID, keep: keep) else {
+            show("Could not answer", isError: true)
+            return
+        }
+        if keep { show("Kept \(title)", isError: false) } else { dismiss() }
+    }
+
     private var failed: some View {
         ContentUnavailableView {
             Label("Could not load app", systemImage: "exclamationmark.triangle")
@@ -127,7 +162,7 @@ struct AppPageView: View {
     // MARK: Actions
 
     private var context: AppContext {
-        AppContext(busy: busy) { action, values in await perform(action, values) }
+        AppContext(busy: busy, locked: view?.status == .suggested) { action, values in await perform(action, values) }
     }
 
     private func perform(_ action: String, _ values: [String: String]?) async -> AppsStore.Outcome {

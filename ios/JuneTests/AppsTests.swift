@@ -112,6 +112,20 @@ struct AppBlockDecodingTests {
         #expect(empty.problem == "Couldn't refresh")
     }
 
+    @Test func decodesAnOfferedApp() throws {
+        let list = try decode([AppSummary].self, """
+        [{"id":"app_a","title":"Budget","pebble":"ochre","status":"suggested","why":"You connected your cards","proposal_id":"prop_1","updated_at":"2026-11-30T08:15:00Z"},
+         {"id":"app_b","title":"Plants","pebble":"sage","status":"ready","updated_at":"2026-11-30T08:15:00Z"},
+         {"id":"app_c","title":"Old","pebble":"mist","updated_at":"2026-11-30T08:15:00Z"},
+         {"id":"app_d","title":"Newer","pebble":"mist","status":"archived","updated_at":"2026-11-30T08:15:00Z"}]
+        """)
+        #expect(list.map(\.status) == [.suggested, .ready, .ready, .ready])   // a missing or unknown status is a kept app
+        #expect(list[0].why == "You connected your cards" && list[0].proposalId == "prop_1")
+        #expect(list[1].why == nil && list[1].proposalId == nil)
+        let view = try decode(AppView.self, #"{"id":"app_a","title":"B","pebble":"ochre","status":"suggested","why":"Why","proposal_id":"prop_1","updated_at":"2026-11-30T08:15:00Z","blocks":[]}"#)
+        #expect(view.status == .suggested && view.why == "Why" && view.proposalId == "prop_1")
+    }
+
     @Test func decodesTheListAndAnActionResult() throws {
         let list = try decode([AppSummary].self, """
         [{"id":"app_a","title":"Budget","pebble":"ochre","summary":"$412 left this month","updated_at":"2026-11-30T08:15:00Z"},
@@ -300,7 +314,8 @@ struct AppsStoreTests {
     @Test func listsTheSampleApps() async throws {
         let (_, store) = makeStore()
         await store.loadList()
-        #expect(store.summaries.map(\.title).sorted() == ["Budget", "Plants"])
+        #expect(store.summaries.map(\.title).sorted() == ["Budget", "Coffee spending", "Plants"])
+        #expect(store.summaries.filter { $0.status == .suggested }.map(\.id) == [MockApps.coffeeID])
         #expect(store.listError == nil)
     }
 
@@ -387,11 +402,41 @@ struct AppsStoreTests {
         #expect(MockState.shared.proposal(proposal.id) != nil)
     }
 
+    @Test func aSuggestedAppShowsItsViewButWontRunUntilKept() async throws {
+        let (_, store) = makeStore()
+        await store.loadList()
+        let offer = try #require(store.summaries.first { $0.id == MockApps.coffeeID })
+        #expect(offer.status == .suggested && offer.why == "You buy coffee most mornings" && offer.proposalId != nil)
+        await store.load(MockApps.coffeeID)
+        let view = try #require(store.views[MockApps.coffeeID])
+        #expect(view.status == .suggested && view.proposalId == offer.proposalId && !view.blocks.isEmpty)
+        // Its actions are 409 until you keep it.
+        #expect(await store.run(MockApps.coffeeID, action: "log_coffee") == .failed("Keep this app first"))
+
+        #expect(await store.decide(MockApps.coffeeID, keep: true))
+        #expect(store.views[MockApps.coffeeID]?.status == .ready)
+        #expect(store.views[MockApps.coffeeID]?.proposalId == nil)
+        #expect(store.summaries.first { $0.id == MockApps.coffeeID }?.status == .ready)
+        #expect(await store.run(MockApps.coffeeID, action: "log_coffee") == .done(message: "Added $4.50 for coffee"))
+    }
+
+    @Test func turningDownASuggestedAppRemovesIt() async throws {
+        let (_, store) = makeStore()
+        await store.loadList()
+        #expect(await store.decide(MockApps.coffeeID, keep: false))
+        #expect(!store.summaries.contains { $0.id == MockApps.coffeeID })
+        await store.loadList()
+        #expect(!store.summaries.contains { $0.id == MockApps.coffeeID })
+        await store.load(MockApps.coffeeID)
+        #expect(store.views[MockApps.coffeeID] == nil)
+        #expect(store.loadErrors[MockApps.coffeeID] == "App not found")
+    }
+
     @Test func deletingAnAppRemovesItFromTheList() async throws {
         let (_, store) = makeStore()
         await store.loadList()
         #expect(await store.delete(MockApps.budgetID))
-        #expect(store.summaries.map(\.id) == [MockApps.plantsID])
+        #expect(Set(store.summaries.map(\.id)) == [MockApps.plantsID, MockApps.coffeeID])
         #expect(store.views[MockApps.budgetID] == nil)
         await store.load(MockApps.budgetID)
         #expect(store.views[MockApps.budgetID] == nil)

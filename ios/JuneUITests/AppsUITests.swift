@@ -42,16 +42,17 @@ final class AppsUITests: XCTestCase {
         Thread.sleep(forTimeInterval: 0.6)
     }
 
-    /// Taps a text field until the keyboard is up (a tap while the page is still settling can miss).
+    /// Taps a text field until it has the keyboard focus (a tap while the page is still settling can miss).
     @MainActor
     private func focus(_ field: XCUIElement, in app: XCUIApplication) {
         scrollTo(field, in: app)
+        let focused = NSPredicate(format: "hasKeyboardFocus == true")
         for _ in 0..<3 {
             field.tap()
-            if app.keyboards.firstMatch.waitForExistence(timeout: 3) { return }
-            Thread.sleep(forTimeInterval: 0.5)
+            let wait = XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: focused, object: field)], timeout: 3)
+            if wait == .completed { return }
         }
-        XCTFail("The keyboard did not come up for \(field)")
+        XCTFail("\(field) did not get the keyboard focus")
     }
 
     /// Closes the keyboard with its Done button.
@@ -168,6 +169,37 @@ final class AppsUITests: XCTestCase {
         // Back on the list, without Budget.
         XCTAssertTrue(element(app, "app-app_plants").waitForExistence(timeout: 10), "The list did not come back")
         XCTAssertFalse(element(app, "app-app_budget").exists, "Budget is still listed")
+    }
+
+    @MainActor
+    func testKeepingASuggestedApp() {
+        let app = launch(["-JuneTab", "map"])
+        let apps = app.buttons["Apps"].firstMatch
+        XCTAssertTrue(apps.waitForExistence(timeout: 15), "No Apps entry on Map")
+        apps.tap()
+        // June's offer is listed apart from the kept apps, with why she made it.
+        XCTAssertTrue(app.staticTexts["Suggested"].waitForExistence(timeout: 10), "No Suggested section")
+        let offer = element(app, "app-app_coffee")
+        XCTAssertTrue(offer.exists)
+        XCTAssertTrue(offer.label.contains("You buy coffee most mornings"), "Offer: \(offer.label)")
+        offer.tap()
+
+        let keep = element(app, "app-keep")
+        XCTAssertTrue(keep.waitForExistence(timeout: 10), "No Keep button on a suggested app")
+        XCTAssertTrue(element(app, "app-notnow").exists)
+        // Until it is kept, its buttons do nothing.
+        let add = app.buttons["Add a Coffee"].firstMatch
+        XCTAssertTrue(add.exists && !add.isEnabled, "The buttons should be off")
+
+        keep.tap()
+        let notice = element(app, "app-notice")
+        XCTAssertTrue(notice.waitForExistence(timeout: 15), "No message after keeping")
+        XCTAssertTrue(notice.label.contains("Kept Coffee spending"), "Message: \(notice.label)")
+        XCTAssertFalse(element(app, "app-keep").exists, "The bar should go once it is kept")
+        XCTAssertTrue(app.buttons["Add a Coffee"].firstMatch.isEnabled, "The buttons should work now")
+        add.tap()
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Added $4.50 for coffee")).firstMatch
+            .waitForExistence(timeout: 10) || element(app, "app-notice").label.contains("Added $4.50"))
     }
 
     @MainActor

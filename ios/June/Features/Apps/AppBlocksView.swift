@@ -3,6 +3,8 @@ import SwiftUI
 /// What the blocks can ask of their app: run an action, and know whether one is already running.
 struct AppContext {
     var busy: Bool
+    /// A suggested app only shows its view until it is kept: its rows, buttons and forms do nothing (the server says `409`).
+    var locked = false
     var run: @MainActor (_ action: String, _ values: [String: String]?) async -> AppsStore.Outcome
 }
 
@@ -208,7 +210,7 @@ private struct AppListView: View {
     @ViewBuilder private func row(_ item: Block.Row) -> some View {
         if let action = item.actionId {
             Button {
-                guard !context.busy else { return }
+                guard !context.busy, !context.locked else { return }
                 Task { _ = await context.run(action, nil) }
             } label: { label(item, tappable: true) }
             .buttonStyle(.plain)
@@ -325,7 +327,7 @@ private struct AppActionButton: View {
             Text(item.label).frame(maxWidth: .infinity, minHeight: 44)
         }
         .buttonStyle(style)
-        .disabled(context.busy)
+        .disabled(context.busy || context.locked)
         // A destructive button asks first.
         .alert("\(item.label)?", isPresented: $confirming) {
             Button("Cancel", role: .cancel) {}

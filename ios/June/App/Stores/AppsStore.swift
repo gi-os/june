@@ -112,6 +112,36 @@ final class AppsStore {
         }
     }
 
+    /// Keeps a suggested app (approves its proposal) or turns it down (denies it, and the app goes away).
+    /// Returns true when the server took the answer.
+    func decide(_ id: String, keep: Bool) async -> Bool {
+        let version = app.apiVersion
+        guard let proposalID = views[id]?.proposalId ?? summaries.first(where: { $0.id == id })?.proposalId else { return false }
+        do {
+            let api = try client()
+            let proposal = try await api.proposal(id: proposalID)
+            _ = try await api.decideProposal(id: proposalID, decision: keep ? .approve : .deny, revision: proposal.revision)
+            guard version == app.apiVersion else { return true }
+            if keep {
+                // The server may take a moment to mark it kept.
+                for attempt in 0..<3 {
+                    await load(id)
+                    if views[id]?.status != .suggested { break }
+                    if attempt < 2 { try? await Task.sleep(for: .seconds(1)) }
+                }
+                await loadList()
+            } else {
+                summaries.removeAll { $0.id == id }
+                views[id] = nil; loadErrors[id] = nil; stamps[id] = nil
+            }
+            return true
+        } catch {
+            guard version == app.apiVersion, !error.isCancellation else { return false }
+            loadErrors[id] = error.userMessage
+            return false
+        }
+    }
+
     /// Returns true when the server removed the app.
     func delete(_ id: String) async -> Bool {
         let version = app.apiVersion
