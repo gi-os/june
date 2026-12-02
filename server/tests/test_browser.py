@@ -1011,3 +1011,18 @@ def test_a_desk_ok_shows_where_a_link_goes(browsing):
     tool(client, june, "browser_open", url="https://shop.example")
     tool(client, june, "browser_click", approver, ref="e10")
     assert asked == ["Click “Delete account” on shop.example\nGoes to: https://shop.example/account/delete"]
+
+
+def test_a_link_that_pays_is_a_purchase(browsing):
+    client, june, fake = browsing
+    tool(client, june, "browser_open", url="https://shop.example")
+    CONTROLS["e12"] = control("Pay now", link=True, href="https://shop.example/checkout/confirm")
+    CONTROLS["e13"] = control("Continue", link=True, href="https://shop.example/buy?item=7")
+    try:
+        for ref in ("e12", "e13"):
+            result, _, _, proposal = tool(client, june, "browser_click", ref=ref)
+            assert "amount" in result and proposal is None, ref
+        result, _, _, proposal = tool(client, june, "browser_click", ref="e9", amount="42.50", currency="USD")
+        assert proposal is not None and proposal.kind == "purchase" and fake.url == "https://shop.example"
+    finally:
+        del CONTROLS["e12"], CONTROLS["e13"]

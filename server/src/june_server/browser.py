@@ -491,10 +491,13 @@ _FORM_ACTION = """
 el => {
   const form = el.form;
   if (!form) return '';
-  const buttons = [...form.querySelectorAll('button:not([type]), button[type=submit], input[type=submit], input[type=image]')];
-  // An explicit GET puts what's typed in the address. No method at all usually means a script sends it.
-  if ((form.getAttribute('method') || '').toLowerCase() === 'get' ||
-      buttons.some(b => (b.getAttribute('formmethod') || '').toLowerCase() === 'get')) return 'not-post:';
+  // No method means GET, which puts what's typed in the address. Most such forms are sent by a
+  // script anyway; for the rest, POST keeps it out of the address.
+  if (!form.hasAttribute('method')) form.setAttribute('method', 'post');
+  // form.elements also has the buttons outside the form that name it with form="...".
+  const buttons = [...form.elements].filter(b =>
+    (b.tagName === 'BUTTON' || b.tagName === 'INPUT') && (b.type === 'submit' || b.type === 'image'));
+  if (form.method !== 'post' || buttons.some(b => b.hasAttribute('formmethod') && b.formMethod !== 'post')) return 'not-post:';
   const targets = buttons.filter(b => b.hasAttribute('formaction')).map(b => b.formAction);
   return [form.getAttribute('action') ? form.action : '', ...targets].join(' ');
 }

@@ -753,12 +753,13 @@ class State:
         # Only somewhere-to-go links and show-or-hide toggles go at once. Any other control can change
         # something, whatever the page calls it, so it waits for their OK.
         href = web_address(info.get("href") or "") if info.get("link") else None
-        if href and not risky(label) and not risky(href):
+        # Anything that looks like paying, link or button, or that June gave a cost for, is a purchase.
+        spends = PURCHASE.search(words_of(label)) or PURCHASE.search(words_of(href or "")) or args.get("amount") or args.get("currency")
+        if href and not spends and not risky(label) and not risky(href):
             # A plain link: go to its address, so no click script on the page runs.
             return await go(href)
         free = info.get("toggle") and not risky(label)
         searches = info.get("submits") and info.get("search")
-        spends = (PURCHASE.search(words_of(label)) and not info.get("link")) or args.get("amount") or args.get("currency")
         if spends:
             free = searches = False  # a cost always gets its card, its cap and Face ID
         if not (free or searches):
