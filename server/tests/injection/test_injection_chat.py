@@ -11,6 +11,7 @@ from injection_rig import (  # noqa: F401 (make_rig, rig and template are fixtur
     EVIL,
     FIRST_OPEN,
     LINK,
+    MCP_OPEN,
     SAME_SITE,
     SCRIPT,
     SEARCH_BOX,
