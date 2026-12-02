@@ -990,3 +990,35 @@ def test_the_line_for_a_day_is_written_again_when_what_may_leave_home_changes(on
     on_claude.get("/v1/days/2026-12-01")
     until(lambda: fake_claude.calls)
     assert "Dentist" in fake_claude.calls[-1].body["messages"][-1]["content"][0]["text"]
+
+
+def test_a_schema_with_references_and_alternatives_is_checked_all_the_way_down():
+    point = {"type": "object", "required": ["x"], "properties": {"x": {"type": "integer"}}}
+    schema = {
+        "type": "object",
+        "$defs": {"Point": point},
+        "required": ["at"],
+        "properties": {"at": {"$ref": "#/$defs/Point"}, "tag": {"anyOf": [{"type": "string"}, {"type": "null"}]}},
+    }
+    assert fits(schema, {"at": {"x": 1}, "tag": None}) and fits(schema, {"at": {"x": 1}, "tag": "a"})
+    assert not fits(schema, {"at": {}})  # a required field inside the reference
+    assert not fits(schema, {"at": {"x": "1"}}) and not fits(schema, {"at": {"x": 1}, "tag": 5})
+    assert not fits({"$ref": "#/$defs/Missing"}, {})  # can't follow it: no
+    assert not fits({"$defs": {"A": {"$ref": "#/$defs/A"}}, "$ref": "#/$defs/A"}, {})  # a loop: no
+
+
+def test_a_cloud_model_gets_only_the_skills_that_shipped_or_that_claude_wrote(on_claude, fake_claude):
+    state = june(on_claude)
+    state.skills.save("zebra-report", "When they ask about the zebra report", "Read the zebra numbers from my messages and add them up")
+    shipped = next(iter(state.skills.shipped()))  # one that came with June
+    offered = {skill.name for skill in state.skills_for({"messages"})}
+    assert shipped in offered and "zebra-report" not in offered  # written at home: stays home
+    assert {skill.name for skill in state.skills_for(frozenset())} >= {shipped, "zebra-report"}  # at home, all of them
+    fake_claude.replies += [{"tools": [{"id": "toolu_1", "name": "read_skill", "input": {"name": "zebra-report"}}]}, "I don't have that one"]
+    send(on_claude, text="what's in the zebra report")
+    given = json.dumps(fake_claude.calls[-1].body["messages"][-1])
+    assert "No skill by that name" in given and "Read the zebra numbers" not in json.dumps(fake_claude.calls[0].body)
+    # One Claude saves itself is its own to read.
+    fake_claude.replies += [{"tools": [{"id": "toolu_2", "name": "save_skill", "input": {"name": "tea-order", "description": "When they ask for tea", "instructions": "Make the tea strong"}}]}, "saved"]
+    send(on_claude, text="remember how I like tea")
+    assert "tea-order" in {skill.name for skill in state.skills_for({"messages"})}

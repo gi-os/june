@@ -166,12 +166,42 @@ def to_claude_tools(tools: list[dict] | None, eager: bool = False) -> list[dict]
     return converted
 
 
-def fits(schema: dict, value) -> bool:
-    """Whether ``value`` fits a tool's JSON schema: the type, the required keys, the enums, the nested parts.
+def _pointer(root: dict, ref: str):
+    """What a local reference (``#/$defs/Name``) points at, or None."""
+    if ref == "#":
+        return root
+    if not ref.startswith("#/"):
+        return None
+    found = root
+    for part in ref[2:].split("/"):
+        part = part.replace("~1", "/").replace("~0", "~")
+        if not isinstance(found, dict) or part not in found:
+            return None
+        found = found[part]
+    return found if isinstance(found, dict) else None
 
-    A small check for the shapes June's tools use. It is what stands in for the API's own check
+
+def fits(schema: dict, value, root: dict | None = None, depth: int = 0) -> bool:
+    """Whether ``value`` fits a tool's JSON schema: the type, the required keys, the enums, the nested parts,
+    local ``$ref``s and ``anyOf`` / ``oneOf`` / ``allOf``.
+
+    A small check for the shapes tools use. It is what stands in for the API's own check
     while tool inputs stream, so it is strict: anything it can't be sure of is a no.
     """
+    root = schema if root is None else root
+    if depth > 24:
+        return False  # too deep, or a reference that loops
+    if "$ref" in schema:
+        target = _pointer(root, str(schema["$ref"]))
+        if target is None or not fits(target, value, root, depth + 1):
+            return False  # a reference that can't be followed is a no
+    if any(not fits(part, value, root, depth + 1) for part in schema.get("allOf") or []):
+        return False
+    for key in ("anyOf", "oneOf"):
+        if schema.get(key) and not any(fits(part, value, root, depth + 1) for part in schema[key]):
+            return False
+    if "const" in schema and value != schema["const"]:
+        return False
     kind = schema.get("type")
     if kind is not None:
         allowed = kind if isinstance(kind, list) else [kind]
@@ -185,9 +215,9 @@ def fits(schema: dict, value) -> bool:
             return False
         if schema.get("additionalProperties") is False and any(key not in properties for key in value):
             return False
-        return all(fits(properties[key], item) for key, item in value.items() if key in properties)
+        return all(fits(properties[key], item, root, depth + 1) for key, item in value.items() if key in properties)
     if isinstance(value, list) and isinstance(schema.get("items"), dict):
-        return all(fits(schema["items"], item) for item in value)
+        return all(fits(schema["items"], item, root, depth + 1) for item in value)
     return True
 
 

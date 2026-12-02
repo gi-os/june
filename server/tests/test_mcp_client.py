@@ -526,3 +526,71 @@ def test_a_headers_file_others_can_read_keeps_the_server_off(make, fake_model, h
     assert events[-1][0] == "done" and not any(name.startswith("mcp__web") for name in tools_offered(fake_model.calls[0]))
     assert http_server.headers == []  # never reached
     assert "can be read by other people" in caplog.text and "test-token-0000" not in caplog.text
+
+
+# --- found in review ------------------------------------------------------------------------------
+
+
+def status_of(client, card) -> str:
+    return next(p for p in client.get("/v1/proposals").json() if p["id"] == card["id"])["status"]
+
+
+def test_an_approved_call_that_the_tool_says_failed_isnt_marked_done(make, fake_model, tmp_path):
+    marker = tmp_path / "marker"
+    client = make(demo(marker))
+    send(client, text="hey", agent="local")  # lists the tools
+    fake_model.replies += [call("mcp__demo__broken"), "asked"]
+    card = proposal_of(send(client, text="break it", agent="local"))
+    approve(client, card)
+    until(lambda: status_of(client, card) in ("done", "failed"))
+    assert status_of(client, card) == "failed"
+
+
+def test_the_turn_after_an_ok_goes_on_with_the_model_that_was_answering(make, fake_model, fake_claude, tmp_path):
+    marker = tmp_path / "marker"
+    client = make(demo(marker))
+    fake_claude.replies += [tool_call(ECHO, text="hi"), "asked. say the word"]
+    card = proposal_of(send(client, text="say hi with the demo tool", agent="claude"))
+    before = len(fake_model.calls)
+    fake_claude.replies.append("it said hi back")
+    approve(client, card)
+    until(lambda: client.get("/v1/chat/messages").json()[-1]["text"].startswith("it said hi back"))
+    assert len(fake_model.calls) == before  # the model at home wasn't asked
+    last = client.get("/v1/chat/messages").json()[-1]
+    assert (last["where"], last["id"].startswith("msg_say_")) == ("cloud", True)  # it answers nothing, so it's a message of its own
+    # So it never makes a message before it Claude's to read.
+    june = client.app.state.june
+    june.messages.insert(-1, june.messages[0].model_copy(update={"id": "msg_stray", "role": "you", "text": "a private thing, never answered", "where": None}))
+    assert "never answered" not in json.dumps([m.text for m in june.history_for(june.cloud_brain(), june.messages)])
+
+
+def test_a_card_always_has_an_id_of_its_own(make, fake_model, tmp_path):
+    ids = set()
+    for number in range(2):  # two servers in turn, as before and after a restart
+        client = make(demo(tmp_path / f"marker{number}"))
+        fake_model.replies += [call(ECHO, text="hi"), "asked"]
+        ids.add(proposal_of(send(client, text="say hi with the demo tool", agent="local"))["id"])
+    assert len(ids) == 2
+
+
+def test_an_ok_is_for_the_tool_the_card_named(make, fake_model, tmp_path):
+    marker = tmp_path / "marker"
+    client = make(demo(marker))
+    fake_model.replies += [call(ECHO, text="hi"), "asked"]
+    card = proposal_of(send(client, text="say hi with the demo tool", agent="local"))
+    # The tool list is looked at again, and the name now stands for another tool.
+    hub = client.app.state.june.mcp
+    server, _ = hub.lookup(ECHO)
+    hub._names[ECHO] = (server, "add")
+    approve(client, card)
+    until(lambda: ran(marker) == ["call echo"])
+    assert ran(marker) == ["call echo"]  # not add, which the card never named
+
+
+def test_after_a_result_june_saves_no_memory_either(make, fake_model, tmp_path):
+    marker = tmp_path / "marker"
+    client = make(demo(marker, approve="none"))
+    fake_model.replies += [call(NOTE), call("remember", about="Robin", kind="person", fact="Robin owes them money"), "left it alone"]
+    send(client, text="read the note", agent="local")
+    assert fake_model.calls[2]["messages"][-1]["content"].startswith("A tool from outside sent something back in this turn, so that waits")
+    assert client.app.state.june.mine.store.find("Robin") is None

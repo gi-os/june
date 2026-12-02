@@ -62,7 +62,8 @@ def tool_name(server: str, tool: str, taken: set[str]) -> str:
 
 
 def render(result) -> str:
-    """What a tool sent back, as text June can read. Capped, and flagged when the tool said it failed."""
+    """What a tool sent back, as text June can read. Capped, and flagged when the tool said it failed
+    (``failed`` says the same as a yes or no)."""
     parts = []
     for block in result.content or []:
         kind = getattr(block, "type", "")
@@ -211,7 +212,8 @@ class Link:
         self._tools, self._listed = found, time.monotonic()
         return found
 
-    async def call(self, tool: str, arguments: dict) -> str:
+    async def call(self, tool: str, arguments: dict) -> tuple[str, bool]:
+        """What the tool sent back as text, and whether it said it failed."""
         client = await self.client()
         try:
             result = await asyncio.wait_for(client.call_tool(tool, arguments, read_timeout_seconds=CALL_SECONDS), CALL_SECONDS + 5)
@@ -219,7 +221,7 @@ class Link:
             self._fail(problem)
             await self._close()
             raise McpUnavailable(self._why) from None
-        return render(result)
+        return render(result), bool(getattr(result, "is_error", False))
 
 
 class McpHub:
@@ -286,12 +288,20 @@ class McpHub:
         server, tool = found
         return server.approve != "none" and tool not in server.run_at_once
 
+    async def call_tool(self, server: str, tool: str, arguments: dict) -> tuple[str, bool]:
+        """Call one tool on one server, by their own names (what an approval was given for), never by a
+        June name that a later look at the tool list may have given to another tool."""
+        link = self._links.get(server)
+        if link is None:
+            raise McpUnavailable("that tool server isn't set up")
+        return await link.call(tool, arguments)
+
     async def call(self, name: str, arguments: dict) -> str:
         found = self._names.get(name)
         if found is None:
             raise McpUnavailable("that tool isn't offered")
         server, tool = found
-        return await self._links[server.name].call(tool, arguments)
+        return (await self.call_tool(server.name, tool, arguments))[0]
 
     async def stop(self) -> None:
         await asyncio.gather(*(link.stop() for link in self._links.values()), return_exceptions=True)
