@@ -55,6 +55,8 @@ jobs:
 
       # The same script the owner ran before tagging: tag form, versions, changelog, lock,
       # fixtures, privacy and the injection suite. It also needs main's CI to be green on this commit.
+      # For the first release the privacy cutoff the owner accepted is read from
+      # tools/release-privacy-since in the tagged commit, so this run scans what the local one did.
       - name: Release checks
         run: tools/release-check "$VERSION" --after-push
 

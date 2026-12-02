@@ -306,6 +306,59 @@ class ReleaseCheckTest(unittest.TestCase):
         self.assertIn("since v0.5.0", result.stdout)
         self.assertIn("scope v0.5.0..HEAD", result.stdout)
 
+    def probe_privacy(self):
+        probe = self.repo / "tools" / "privacy-check"
+        write(probe, "#!/usr/bin/env python3\nimport sys\nprint('scope ' + sys.argv[1])\nsys.exit(1)\n", executable=True)
+
+    def test_first_release_scans_from_the_cutoff_in_the_repository(self):
+        self.commit_and_push("one.txt")
+        cutoff = self.git("rev-parse", "HEAD")
+        self.commit_and_push("two.txt")
+        self.probe_privacy()
+        write(self.repo / "tools" / "release-privacy-since", f"# the owner accepted what is before this\n{cutoff}\n")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "cutoff")
+        self.git("push", "-q", "origin", "main")
+        result = self.check()
+        self.assertIn(f"scope {cutoff}..HEAD", result.stdout)
+        self.assertIn("tools/release-privacy-since", result.stdout)
+        # an argument still wins
+        self.assertIn("scope HEAD~1..HEAD", self.check("--privacy-since", "HEAD~1").stdout)
+
+    def test_the_cutoff_also_applies_to_the_check_after_the_push(self):
+        self.commit_and_push("one.txt")
+        cutoff = self.git("rev-parse", "HEAD")
+        write(self.repo / "tools" / "release-privacy-since", cutoff + "\n")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "cutoff")
+        self.git("push", "-q", "origin", "main")
+        self.probe_privacy()
+        self.git("add", "-A")
+        self.git("commit", "-qm", "probe")
+        self.git("push", "-q", "origin", "main")
+        self.git("tag", "-a", "v0.6.0", "-m", "June 0.6.0")
+        self.git("switch", "-q", "--detach", "v0.6.0")
+        self.assertIn(f"scope {cutoff}..HEAD", self.check("--after-push").stdout)
+
+    def test_the_cutoff_is_ignored_once_there_is_a_release(self):
+        self.commit_and_push("one.txt")
+        write(self.repo / "tools" / "release-privacy-since", self.git("rev-parse", "HEAD") + "\n")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "cutoff")
+        self.git("tag", "-a", "v0.5.0", "-m", "June 0.5.0")
+        self.probe_privacy()
+        self.git("add", "-A")
+        self.git("commit", "-qm", "probe")
+        self.git("push", "-q", "origin", "main")
+        self.assertIn("scope v0.5.0..HEAD", self.check().stdout)
+
+    def test_a_cutoff_that_is_not_in_the_history_fails(self):
+        write(self.repo / "tools" / "release-privacy-since", "0" * 40 + "\n")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "bad cutoff")
+        self.git("push", "-q", "origin", "main")
+        self.assertFails(self.check(), "release-privacy-since doesn't name a commit")
+
     def test_injection_suite_is_skipped_until_it_exists_then_has_to_pass(self):
         self.assertIn("no injection suite", self.check().stdout)
         self.commit_and_push("server/tests/injection/README.md")

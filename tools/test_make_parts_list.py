@@ -173,6 +173,37 @@ class MakePartsListTest(unittest.TestCase):
         graph = {d["ref"]: d["dependsOn"] for d in self.parts()["dependencies"]}
         self.assertEqual(graph["june-server@1.2.3"], ["pkg:pypi/web-lib@2.0.0"])
         self.assertIn("pkg:pypi/core-lib@1.0.0", graph["pkg:pypi/web-lib@2.0.0"])
+        # an extra that web-lib asks of fancy brings fast-bits into the graph
+        self.assertEqual(graph["pkg:pypi/fancy@4.0.0"], ["pkg:pypi/fast-bits@5.0.0"])
+        self.assertEqual(graph["pkg:pypi/win-only@3.0.0"], ["pkg:pypi/deep-win@0.1.0"])
+        self.assertEqual(graph["pkg:pypi/core-lib@1.0.0"], [])
+
+    def test_every_required_package_can_be_reached_from_june_in_the_graph(self):
+        parts = self.parts()
+        graph = {d["ref"]: d["dependsOn"] for d in parts["dependencies"]}
+        seen, pending = set(), ["june-server@1.2.3"]
+        while pending:
+            ref = pending.pop()
+            if ref not in seen:
+                seen.add(ref)
+                pending += graph.get(ref, [])
+        for component in parts["components"]:
+            if component["scope"] == "required":
+                self.assertIn(component["bom-ref"], seen)
+
+    def test_real_lock_graph_reaches_every_required_package(self):
+        real = TOOLS.parent / "server" / "uv.lock"
+        parts = self.tool.build(real)
+        graph = {d["ref"]: d["dependsOn"] for d in parts["dependencies"]}
+        root = parts["metadata"]["component"]["bom-ref"]
+        seen, pending = set(), [root]
+        while pending:
+            ref = pending.pop()
+            if ref not in seen:
+                seen.add(ref)
+                pending += graph.get(ref, [])
+        missing = [c["name"] for c in parts["components"] if c["scope"] == "required" and c["bom-ref"] not in seen]
+        self.assertEqual(missing, [])
 
     def test_same_lock_gives_the_same_file(self):
         first = json.dumps(self.parts())

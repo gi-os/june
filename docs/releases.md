@@ -23,11 +23,12 @@ There is **one release number for the whole repository**: `MAJOR.MINOR.PATCH`, a
 
 The server code already says `0.6.0` (that is what `GET /status` returns today), while `server/pyproject.toml` and `server/uv.lock` still say `0.5.0`. Tagging `v0.6.0` keeps the one number the running code already reports. A tag like `v0.1.0` would send a server that says 0.6.0 to a "release" that says 0.1.0, which reads like a downgrade, and `v0.5.0` would need the code changed to match.
 
-So the release pull request for 0.6.0 does three small things:
+So the release pull request for 0.6.0 does these small things:
 
 1. Sets `version = "0.6.0"` in `server/pyproject.toml`.
 2. Runs `uv lock` in `server/` so the lock says 0.6.0.
-3. Renames `## Unreleased` in `CHANGELOG.md` to `## 0.6.0 (date)` and adds a new empty `## Unreleased` above it.
+3. Adds `tools/release-privacy-since` with the privacy cutoff you accept for the first release (see below).
+4. Renames `## Unreleased` in `CHANGELOG.md` to `## 0.6.0 (date)` and adds a new empty `## Unreleased` above it.
 
 `server/` belongs to pond, so that pull request can be one from pond, or one you approve as the owner. After the first release is out, also change the line in [`SECURITY.md`](../SECURITY.md) that says June has no releases yet, so it says which versions get fixes. How to report a problem in a release is in that file, and how to send a change is in [`CONTRIBUTING.md`](../CONTRIBUTING.md).
 
@@ -55,7 +56,9 @@ It reads the repository and prints one line per check. It never tags, never push
 
 Options: `--offline` compares with your last `git fetch` instead of asking GitHub, and `--privacy-since REV` sets where the privacy scan starts.
 
-**First release only.** With no earlier tag, the privacy scan starts at the commit that added the checker, because pull requests weren't scanned before that. Today that range still reports two commits (`28ba16a` and `6a30e70`) with a personal committer email. They are already on `main` and can't be changed without rewriting its history. You decide: either accept them and run `tools/release-check --privacy-since 6a30e70` (it then scans everything after them), or don't release. It also warns about merge commits GitHub wrote with a personal email; turn on "Keep my email addresses private" in GitHub's email settings so new ones don't.
+**First release only.** With no earlier tag, the privacy scan starts at the commit that added the checker, because pull requests weren't scanned before that. Today that range still reports two commits (`28ba16a` and `6a30e70`) with a personal committer email. They are already on `main` and can't be changed without rewriting its history. You decide: either accept them, or don't release.
+
+To accept them, put the cutoff in the repository, so the workflow that runs after you push the tag uses the same one and your approval is part of a reviewed pull request: add a file `tools/release-privacy-since` to the release pull request, containing the full commit id of `6a30e70` (lines starting with `#` are comments). `tools/release-check` and the release workflow both scan only what comes after it. The file is ignored once a release exists, so later releases scan from the last tag. (`--privacy-since REV` does the same for one local run, but the workflow can't see it, so use the file for the real release.) The script also warns about merge commits GitHub wrote with a personal email; turn on "Keep my email addresses private" in GitHub's email settings so new ones don't.
 
 ## Sign and push the tag
 

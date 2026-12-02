@@ -91,7 +91,26 @@ def reach(packages, start_edges, follow_markers):
             continue
         seen.add(key)
         pending += edges(packages[name], extras)
+    return seen
+
+
+def names_of(seen):
     return {name for name, _ in seen}
+
+
+def requested_extras(packages, root):
+    """For each package, the extras something in the lock asks for, so the graph can show
+    the dependencies those extras add."""
+    root_package = packages[root]
+    start = edges(root_package) + [
+        (normalize(dep["name"]), "marker" in dep, tuple(dep.get("extra", ())))
+        for group in root_package.get("dev-dependencies", {}).values()
+        for dep in group
+    ]
+    wanted = {}
+    for name, extras in reach(packages, start, follow_markers=True):
+        wanted.setdefault(name, set()).update(extras)
+    return {name: tuple(sorted(extras)) for name, extras in wanted.items()}
 
 
 def classify(packages, root):
@@ -104,9 +123,9 @@ def classify(packages, root):
         for group in root_package.get("dev-dependencies", {}).values()
         for dep in group
     ]
-    always = reach(packages, runtime, follow_markers=False)
-    anywhere = reach(packages, runtime, follow_markers=True)
-    in_dev = reach(packages, dev, follow_markers=True)
+    always = names_of(reach(packages, runtime, follow_markers=False))
+    anywhere = names_of(reach(packages, runtime, follow_markers=True))
+    in_dev = names_of(reach(packages, dev, follow_markers=True))
     kinds = {}
     for name in packages:
         if name == root:
@@ -151,6 +170,7 @@ def build(lock_path, *, version=None, commit=None, wheel=None, contract=None, ti
     packages = read_lock(lock_path)
     root = find_root(packages)
     kinds = classify(packages, root)
+    extras = requested_extras(packages, root)
     root_version = version or packages[root]["version"]
     lock_hash = sha256_of(lock_path)
 
@@ -208,7 +228,8 @@ def build(lock_path, *, version=None, commit=None, wheel=None, contract=None, ti
         graph.append({
             "ref": purl(name, packages[name]["version"]),
             "dependsOn": sorted({
-                purl(n, packages[n]["version"]) for n, _, _ in edges(packages[name]) if n in packages
+                purl(n, packages[n]["version"])
+                for n, _, _ in edges(packages[name], extras.get(name, ())) if n in packages
             }),
         })
 
