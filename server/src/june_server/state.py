@@ -119,9 +119,9 @@ _ASKS_FOR_BOOKING = re.compile(r"\b(book|reserve)\b", re.IGNORECASE)
 MOST_TASK_ROUNDS = 30  # a Desk task can take many more steps than a chat reply
 MOST_COMMAND = 2000  # longer than this can't be shown in full for approval
 MOST_CARRY_ON = 4000  # characters of a tool's result June is handed when she carries on after an OK
-_WOKE = contextvars.ContextVar("june_woke", default=False)  # a card's own action already woke June (see _wake_after)
 BROWSER_CARD = "card_browser"
 STANDALONE = ("msg_checkin_", "msg_say_", SCHEDULED)  # ids of what June says by herself, not as an answer
+_WOKE = contextvars.ContextVar("june_woke", default=False)  # a card's own action already woke June (see _wake_after)
 
 
 def _write_atomically(path: pathlib.Path, text: str) -> None:
