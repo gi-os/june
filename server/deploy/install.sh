@@ -7,18 +7,23 @@
 #   1. installs uv (the tool that installs June) if it is missing: a pinned version, and its
 #      installer is checked against a checksum first. It goes in your home folder, and its
 #      installer adds that folder to your shell's PATH.
-#   2. installs June with `uv tool install`, from the GitHub repository.
+#   2. installs June with `uv tool install`, from the newest release tag of the GitHub
+#      repository, with the dependency versions in server/uv.lock. If no release tag exists
+#      yet it installs main and says so. When an allowed-signers file exists (see
+#      server/docs/deploy.md) the tag's signature must check out first.
 #   3. downloads Chromium, which June's browser uses.
 #   4. runs `june setup`.
 #
 # It never uses sudo. Run it again to update June; your settings and data stay.
-# Other branch: JUNE_REF=<branch>. Other repository: JUNE_REPO=<url>.
+# Other branch, tag or commit (for developers): JUNE_REF=<ref>. Other repository: JUNE_REPO=<url>.
+# Allowed-signers file: JUNE_ALLOWED_SIGNERS (default ~/.june/allowed_signers).
 # Skip the guided setup: JUNE_SKIP_SETUP=1.
 
 set -eu
 
 REPO="${JUNE_REPO:-https://github.com/gi-os/june}"
-REF="${JUNE_REF:-main}"
+REF="${JUNE_REF:-}"
+SIGNERS="${JUNE_ALLOWED_SIGNERS:-$HOME/.june/allowed_signers}"
 
 say() { printf '%s\n' "$*"; }
 stop() { printf 'Install stopped: %s\n' "$*" >&2; exit 1; }
@@ -66,9 +71,54 @@ if ! command -v uv >/dev/null 2>&1; then
   command -v uv >/dev/null 2>&1 || stop "uv did not install. See docs.astral.sh/uv, then run this again."
 fi
 
-say "Installing June..."
+# Which version. The newest release tag (v1.2.3, highest number), unless JUNE_REF says otherwise.
+if [ -z "$REF" ]; then
+  REF="$(git ls-remote --tags --refs "$REPO" 'v*' 2>/dev/null | sed 's|.*refs/tags/||' | sort -V | tail -n 1)" || REF=
+  if [ -z "$REF" ]; then
+    REF=main
+    say "No release exists yet, so this installs main, which is not signed or checked. Use a release once there is one."
+  fi
+fi
+
+say "Installing June ($REF)..."
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT INT TERM
+git clone --quiet "$REPO" "$WORK/june" || stop "could not download June from $REPO."
+git -C "$WORK/june" checkout --quiet "$REF" || stop "$REF is not a branch, tag or commit of $REPO."
+
+# A release tag has to be signed by an allowed key. Without an allowed-signers file this is
+# skipped, and it says so, because the owner has not set signing up on this machine yet.
+if [ -f "$SIGNERS" ] && [ -s "$SIGNERS" ]; then
+  if git -C "$WORK/june" rev-parse --verify --quiet "refs/tags/$REF" >/dev/null; then
+    git -C "$WORK/june" -c gpg.ssh.allowedSignersFile="$SIGNERS" verify-tag "$REF" >/dev/null 2>&1 ||
+      stop "the tag $REF has no good signature from an allowed key, so it was not installed."
+  else
+    say "$REF is not a release tag, so its signature was not checked."
+  fi
+else
+  say "No allowed-signers file at $SIGNERS, so the signature of $REF was not checked."
+fi
+COMMIT="$(git -C "$WORK/june" rev-parse HEAD)"
+
+# Dependencies at the versions in uv.lock, not whatever is newest today.
+CONSTRAINTS=
+if [ -f "$WORK/june/server/uv.lock" ]; then
+  uv export --project "$WORK/june/server" --locked --no-dev --no-emit-project --no-hashes \
+    --quiet --output-file "$WORK/constraints.txt" || stop "could not read server/uv.lock."
+  CONSTRAINTS="$WORK/constraints.txt"
+else
+  say "This version has no uv.lock, so its dependencies are not pinned."
+fi
+
 # --compile-bytecode: the first `june` command then starts at once, not after a long compile.
-uv tool install --force --reinstall --compile-bytecode "git+${REPO}@${REF}#subdirectory=server"
+if [ -n "$CONSTRAINTS" ]; then
+  uv tool install --force --reinstall --compile-bytecode --constraints "$CONSTRAINTS" \
+    "git+${REPO}@${COMMIT}#subdirectory=server"
+else
+  uv tool install --force --reinstall --compile-bytecode "git+${REPO}@${COMMIT}#subdirectory=server"
+fi
+
+rm -rf "$WORK"
 
 # Where uv puts the june command. If your shell does not look there yet, add it.
 BIN="$(uv tool dir --bin 2>/dev/null || printf '%s' "$HOME/.local/bin")"
