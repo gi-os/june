@@ -475,6 +475,13 @@ def test_forgetting_the_phone_ends_its_live_view(browsing):
     assert ("tap", 1.0, 1.0) not in fake.inputs
 
 
+def test_handing_back_without_touching_anything_lets_june_go_on(browsing):
+    client, june, fake = browsing
+    tool(client, june, "browser_ask_for_help", note="Check the page")
+    client.portal.call(june.browser.your_input, {"type": "hand_back"})
+    assert client.get("/v1/browser").json()["state"] == "idle"
+
+
 def test_two_minutes_without_input_hands_it_back(browsing, monkeypatch):
     client, june, fake = browsing
     monkeypatch.setattr(browser_module, "YOURS_FOR", 0.0)

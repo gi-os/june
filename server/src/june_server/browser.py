@@ -315,8 +315,11 @@ class PlaywrightBackend(Backend):
             await self.settle()
 
     async def scroll(self, dx, dy, x=None, y=None) -> None:
-        if x is not None and y is not None:
-            await self._page.mouse.move(float(x), float(y))
+        # Where the wheel turns decides what scrolls. Without a place (June's scroll), the middle of
+        # the screen: the content pane, not a fixed header or sidebar.
+        if x is None or y is None:
+            x, y = VIEWPORT[0] / 2, VIEWPORT[1] / 2
+        await self._page.mouse.move(float(x), float(y))
         await self._page.mouse.wheel(dx, dy)
 
     async def tap(self, x, y) -> None:
@@ -549,7 +552,8 @@ class JuneBrowser:
         """Input from you in the live view. It makes the browser yours until you hand it back."""
         kind = message.get("type")
         if kind == "hand_back":
-            if self.state == "yours":
+            # From needs_you too: you looked, and June may go on.
+            if self.state in ("yours", "needs_you"):
                 self._set("idle")
             return
         if kind not in ("tap", "scroll", "text", "key", "go", "back"):
