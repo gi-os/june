@@ -1,0 +1,1072 @@
+"""`june setup`, `june doctor`, the background service and the one-line install.
+
+The wizard is driven with scripted answers and a throwaway folder. Claude and the
+local model server are small fake HTTP servers, like the one in test_local_model.py.
+Nothing here touches the real launchd or systemd, the real keyboard or the internet.
+"""
+
+from __future__ import annotations
+
+import json
+import plistlib
+import stat
+import threading
+import tomllib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from conftest import PAIR_CODE
+from june_server import checks, doctor, home, tomlwrite, wizard
+from june_server.checks import Tools
+from june_server.cli import june, main
+from june_server.service import LABEL, UNIT, LaunchAgent, SystemdUser, job_for
+
+# A made-up key. It must never show up in anything the wizard or the doctor prints.
+KEY = "test-" + "key-wxyz1234"
+OTHER_KEY = "test-" + "key-qrst5678"
+REPO = Path(__file__).resolve().parents[2]
+PHONE = "203.0.113.7"  # an address reserved for documentation
+
+
+# --- stand-ins ------------------------------------------------------------------------------
+
+
+@pytest.fixture(autouse=True)
+def clean_environment(monkeypatch):
+    for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "JUNE_HOME", "JUNE_CONFIG", "JUNE_SOUL", "PLAYWRIGHT_BROWSERS_PATH"):
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture
+def serve():
+    """Start a fake HTTP server. ``answer(method, path, body)`` returns ``(status, json)``."""
+    servers = []
+
+    def start(answer):
+        seen = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def _respond(self, method):
+                length = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(length)) if length else None
+                seen.append(SimpleNamespace(method=method, path=self.path, headers={name.lower(): value for name, value in self.headers.items()}, body=body))
+                status, payload = answer(method, self.path, self.headers, body)
+                data = json.dumps(payload).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_GET(self):  # noqa: N802 (the name http.server wants)
+                self._respond("GET")
+
+            def do_POST(self):  # noqa: N802
+                self._respond("POST")
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+        servers.append(server)
+        return SimpleNamespace(url=f"http://127.0.0.1:{server.server_port}", port=server.server_port, requests=seen)
+
+    yield start
+    for server in servers:
+        server.shutdown()
+        server.server_close()
+
+
+def claude_api(*valid_keys):
+    """A stand-in for Anthropic's API: it knows the keys it is given and nothing else."""
+
+    def answer(method, path, headers, body):
+        if headers.get("x-api-key") not in valid_keys:
+            return 401, {"type": "error", "error": {"type": "authentication_error", "message": "invalid x-api-key"}}
+        if method == "GET" and path.startswith("/v1/models"):
+            return 200, {"data": [{"id": "claude-haiku-5-5"}], "has_more": True}
+        if method == "POST" and path == "/v1/messages":
+            return 200, {"type": "message", "content": [{"type": "text", "text": "H"}], "usage": {"input_tokens": 8, "output_tokens": 1}}
+        return 404, {"type": "error", "error": {"type": "not_found_error", "message": "no such route"}}
+
+    return answer
+
+
+MODELS = ["alpha-70b", "beta-8b", "gamma-32b"]
+
+
+def model_server(method, path, headers, body):
+    """An LM Studio stand-in: it lists three models."""
+    if path == "/v1/models":
+        return 200, {"data": [{"id": model} for model in MODELS]}
+    return 404, {}
+
+
+def june_server(method, path, headers, body):
+    """What a running June answers to /healthz."""
+    return (200, {"ok": True}) if path == "/healthz" else (404, {})
+
+
+@pytest.fixture
+def claude(serve, monkeypatch):
+    fake = serve(claude_api(KEY, OTHER_KEY))
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", fake.url)
+    return fake
+
+
+class FakeService:
+    """A background service that records what it is asked, and never runs anything."""
+
+    def __init__(self, installed=False, running=False, works=True):
+        self._installed, self._running, self.works = installed, running, works
+        self.calls = []
+
+    def installed(self):
+        return self._installed
+
+    def running(self):
+        return self._running
+
+    def install(self, job):
+        self.calls.append(("install", job))
+        self._installed = True
+        self._running = self.works
+        return self.works
+
+    def start(self):
+        self.calls.append(("start",))
+        self._running = True
+        return True
+
+    def stop(self):
+        self.calls.append(("stop",))
+        self._running = False
+
+    def restart(self):
+        self.calls.append(("restart",))
+        self._running = True
+        return True
+
+    def remove(self):
+        self.calls.append(("remove",))
+        existed, self._installed, self._running = self._installed, False, False
+        return existed
+
+    def note(self):
+        return ""
+
+    def log_command(self):
+        return ["true"]
+
+
+class Script:
+    """Scripted answers for the wizard, and everything it said and asked."""
+
+    def __init__(self, answers=(), secrets=()):
+        self.answers, self.secrets = list(answers), list(secrets)
+        self.lines: list[str] = []
+        self.slept = 0
+        self.on_sleep = None
+
+    def ask(self, prompt):
+        self.lines.append(prompt)
+        if not self.answers:
+            raise EOFError  # the keyboard was closed
+        return self.answers.pop(0)
+
+    def ask_secret(self, prompt):
+        self.lines.append(prompt)
+        if not self.secrets:
+            raise EOFError
+        return self.secrets.pop(0)
+
+    def say(self, text=""):
+        self.lines.append(text)
+
+    def sleep(self, seconds):
+        self.slept += 1
+        if self.on_sleep:
+            self.on_sleep(self.slept)
+
+    @property
+    def out(self):
+        return "\n".join(self.lines)
+
+    def tools(self, service=None, **more) -> Tools:
+        values = dict(
+            ask=self.ask,
+            ask_secret=self.ask_secret,
+            say=self.say,
+            sleep=self.sleep,
+            service=service,
+            lan_address=lambda: PHONE,
+            fetch_soul=lambda: "You are June.\n",
+            which=lambda name: None,
+        )
+        values.update(more)
+        return Tools(**values)
+
+
+class Setup:
+    """A June folder in a throwaway place, with its config path and data folder."""
+
+    def __init__(self, root: Path):
+        self.root = root / "june"
+        self.config = self.root / "config" / "june.local.toml"
+        self.data = self.root / "data"
+
+    def seed(self, text: str) -> None:
+        self.config.parent.mkdir(parents=True, exist_ok=True)
+        self.config.write_text(text)
+
+    def toml(self) -> dict:
+        return tomllib.loads(self.config.read_text())
+
+    def pairing_code(self, code=PAIR_CODE) -> None:
+        """What a running server leaves for ``june pair``."""
+        home.write_private(self.data / home.PAIRING_CODE_FILE, code + "\n")
+
+    def pair_when_asked(self, script: Script, name="Test phone", after=1) -> None:
+        """Make a phone pair the ``after``th time the wizard waits."""
+
+        def pair(count):
+            if count == after:
+                (self.data / "devices.json").write_text(json.dumps({"token-hash": {"device_name": name, "paired_at": "2026-12-01T10:00:00-05:00"}}))
+
+        script.on_sleep = pair
+
+
+@pytest.fixture
+def setup(tmp_path):
+    return Setup(tmp_path)
+
+
+@pytest.fixture
+def running_june(serve, setup):
+    """A fake June answering /healthz, and a config that points at it."""
+    fake = serve(june_server)
+    setup.seed(f'[server]\nhost = "0.0.0.0"\nport = {fake.port}\n')
+    return fake
+
+
+def run_wizard(setup, script, service=None, **more):
+    return wizard.run(["--config", str(setup.config)], script.tools(service, **more))
+
+
+FIRST_RUN = ["", "Sam", "", "", ""]  # data folder, name, brain (Claude), phone access (home), background (yes)
+
+
+def no_secret(text, *keys):
+    for key in keys:
+        assert key not in text
+
+
+# --- the first run, with Claude ---------------------------------------------------------------------
+
+
+def test_first_run_with_claude_ends_with_a_paired_phone(setup, running_june, claude):
+    setup.pairing_code()
+    script, service = Script(FIRST_RUN, [KEY]), FakeService()
+    setup.pair_when_asked(script)
+
+    assert run_wizard(setup, script, service) == 0
+
+    # The config has exactly the shape the brain reads.
+    config = setup.toml()
+    assert config["brain"] == {"provider": "claude"}
+    assert config["claude"] == {
+        "api_key_file": "secrets/anthropic_key",
+        "default_model": "claude-opus-5-5",
+        "hard_model": "claude-fable-5-2",
+        "fast_model": "claude-haiku-5-5",
+    }
+    assert config["you"] == {"name": "Sam"}
+    assert config["server"]["data_dir"] == str(setup.data)
+    assert config["server"]["host"] == "0.0.0.0"
+    assert "machines" not in config
+
+    # The key is alone in a file only this user can read, and nowhere else.
+    key_file = setup.data / "secrets" / "anthropic_key"
+    assert key_file.read_text().strip() == KEY
+    assert stat.S_IMODE(key_file.stat().st_mode) == 0o600
+    assert stat.S_IMODE(key_file.parent.stat().st_mode) == 0o700
+    assert KEY not in setup.config.read_text()
+    assert not any(KEY in path.read_text(errors="ignore") for path in setup.root.rglob("*") if path.is_file() and path != key_file)
+
+    # It was checked with a real call to the (fake) API, and the result printed without the key.
+    assert [(r.method, r.path) for r in claude.requests] == [("GET", "/v1/models?limit=1")]
+    assert claude.requests[0].headers["x-api-key"] == KEY
+    no_secret(script.out, KEY)
+    assert "Key works (…1234)" in script.out
+
+    # The background service was installed with this config, and the phone was paired.
+    (kind, job), = service.calls
+    assert kind == "install" and "--config" in job.program and str(setup.config) in job.program
+    assert job.folder == setup.root
+    assert "June is running." in script.out
+    assert f"june://pair?server=http%3A%2F%2F{PHONE}%3A{running_june.port}&code={PAIR_CODE}" in script.out
+    assert "Paired: Test phone." in script.out
+    assert (setup.root / "SOUL.md").read_text() == "You are June.\n"
+
+
+def test_the_key_is_read_without_echo(setup, running_june, claude):
+    """The key goes through the hidden prompt, never the visible one."""
+    script = Script(FIRST_RUN, [KEY])
+    setup.pair_when_asked(script)
+    setup.pairing_code()
+    run_wizard(setup, script, FakeService())
+    assert any("API key" in line and line.endswith("(hidden): ") for line in script.lines)
+    assert KEY not in script.answers  # nothing visible was left to type
+    assert script.secrets == []  # and the hidden prompt was used
+
+
+def test_a_second_run_keeps_everything(setup, running_june, claude):
+    setup.pairing_code()
+    first = Script(FIRST_RUN, [KEY])
+    setup.pair_when_asked(first)
+    run_wizard(setup, first, FakeService())
+    config_text = setup.config.read_text()
+    key_text = (setup.data / "secrets" / "anthropic_key").read_text()
+
+    second = Script(["", "", "", "", ""], [""])  # Enter at every question, including the key
+    (setup.data / "devices.json").unlink()
+    setup.pair_when_asked(second, name="Second phone")
+    service = FakeService(installed=True, running=True)
+    assert run_wizard(setup, second, service) == 0
+
+    assert setup.config.read_text() == config_text
+    assert (setup.data / "secrets" / "anthropic_key").read_text() == key_text
+    assert stat.S_IMODE((setup.data / "secrets" / "anthropic_key").stat().st_mode) == 0o600
+    assert "A key is saved (…1234). Press Enter to keep it." in second.out
+    assert "Key works (…1234)" in second.out
+    assert "Restarting June with the new settings." in second.out
+    assert "Paired: Second phone." in second.out
+    no_secret(second.out, KEY)
+    # The current values were offered as the defaults.
+    assert any(f"[{setup.data}]" in line for line in second.lines)
+    assert any("[Sam]" in line for line in second.lines)
+
+
+def test_a_config_you_wrote_keeps_its_other_sections(setup, running_june, claude):
+    setup.seed(
+        f"""# my notes
+[server]
+port = {running_june.port}
+public_url = ""
+
+[machines.mac]
+ssh_host = "studio"
+
+[privacy]
+mail = false
+
+[actions]
+daily_spending_cap = "50.00"
+
+[claude]
+api_key_env = "MY_KEY"
+default_model = "my-own-model"
+
+[custom]
+anything = [1, 2]
+"""
+    )
+    original = setup.config.read_text()
+    setup.pairing_code()
+    script = Script(FIRST_RUN, [KEY])
+    setup.pair_when_asked(script)
+    run_wizard(setup, script, FakeService())
+
+    config = setup.toml()
+    assert config["machines"]["mac"] == {"ssh_host": "studio"}
+    assert config["privacy"] == {"mail": False}
+    assert config["actions"] == {"daily_spending_cap": "50.00"}
+    assert config["custom"] == {"anything": [1, 2]}
+    assert config["claude"]["api_key_env"] == "MY_KEY"
+    assert config["claude"]["default_model"] == "my-own-model"  # a model you chose stays
+    assert config["claude"]["fast_model"] == "claude-haiku-5-5"
+    assert setup.config.with_name("june.local.toml.bak").read_text() == original  # the hand-written file is kept
+
+
+def test_the_config_loads_in_the_server(setup, running_june, claude):
+    from june_server.config import load_settings
+
+    setup.pairing_code()
+    script = Script(FIRST_RUN, [KEY])
+    setup.pair_when_asked(script)
+    run_wizard(setup, script, FakeService())
+    settings = load_settings(setup.config)
+    assert settings.you.name == "Sam"
+    assert settings.server.data_dir == setup.data
+
+
+# --- a key that does not work ------------------------------------------------------------------------
+
+
+def test_a_wrong_key_is_not_saved_and_a_right_one_can_follow(setup, running_june, claude):
+    bad = "test-" + "key-nope0000"
+    setup.pairing_code()
+    # data, name, brain, then "yes" to try again, phone access, background
+    script = Script(["", "", "", "y", "", ""], [bad, KEY])
+    setup.pair_when_asked(script)
+    run_wizard(setup, script, FakeService())
+
+    assert "Could not use the key: invalid key." in script.out
+    no_secret(script.out, bad, KEY)
+    assert (setup.data / "secrets" / "anthropic_key").read_text().strip() == KEY
+    assert setup.toml()["brain"] == {"provider": "claude"}
+
+
+def test_giving_up_on_the_key_leaves_the_brain_alone(setup, running_june, claude):
+    script = Script(["", "", "", "n", "", "n"], ["test-" + "key-nope0000"])  # ... no to try again, and no to the background
+    run_wizard(setup, script, FakeService())
+    assert not (setup.data / "secrets" / "anthropic_key").exists()
+    assert "brain" not in setup.toml()
+    assert "The brain is not set up yet." in script.out
+
+
+def test_no_network_can_still_save_the_key(setup, running_june, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "http://127.0.0.1:9")  # nothing listens here
+    script = Script(["", "", "", "y", "", "n"], [KEY])  # ... save it anyway, home network, no background
+    run_wizard(setup, script, FakeService())
+    assert "Could not use the key: no network." in script.out
+    assert (setup.data / "secrets" / "anthropic_key").read_text().strip() == KEY
+    no_secret(script.out, KEY)
+
+
+def test_each_kind_of_api_problem_gets_a_short_name(serve, monkeypatch):
+    def kinds(status, kind, message="x"):
+        fake = serve(lambda *args: (status, {"type": "error", "error": {"type": kind, "message": message}}))
+        monkeypatch.setenv("ANTHROPIC_BASE_URL", fake.url)
+        return checks.claude_key_works(KEY).kind
+
+    assert kinds(401, "authentication_error") == "invalid key"
+    assert kinds(403, "permission_error") == "not allowed"
+    assert kinds(400, "invalid_request_error", "Your credit balance is too low") == "no credit"
+    assert kinds(429, "rate_limit_error") == "rate limited"
+    assert kinds(529, "overloaded_error") == "server error"
+    assert kinds(418, "teapot") == "unexpected reply"
+    assert checks.claude_key_works("two words").kind == "invalid key"  # never even sent
+
+
+# --- the local model ------------------------------------------------------------------------------------
+
+
+def test_first_run_with_a_model_on_the_network(setup, running_june, serve):
+    models = serve(model_server)
+    setup.pairing_code()
+    # data, name, brain (2), address, main model (2), fast model (3), phone access, background
+    script = Script(["", "", "2", f"{models.url}/v1", "2", "3", "", ""])
+    setup.pair_when_asked(script)
+    run_wizard(setup, script, FakeService())
+
+    config = setup.toml()
+    assert config["brain"] == {"provider": "local"}
+    assert config["machines"]["gpu"] == {"base_url": f"{models.url}/v1", "main_model": "beta-8b", "fast_model": "gamma-32b"}
+    assert "claude" not in config
+    assert not (setup.data / "secrets" / "anthropic_key").exists()
+    assert "Found 3 models:" in script.out and "alpha-70b" in script.out
+    assert [r.path for r in models.requests] == ["/v1/models"]
+
+
+def test_the_address_can_be_typed_loosely(setup, running_june, serve):
+    models = serve(model_server)
+    host_and_port = models.url.removeprefix("http://")
+    script = Script(["", "", "2", host_and_port, "", "", "", "n"])  # no scheme, no /v1; the defaults for both models
+    run_wizard(setup, script, FakeService())
+    gpu = setup.toml()["machines"]["gpu"]
+    assert gpu == {"base_url": f"{models.url}/v1", "main_model": "alpha-70b", "fast_model": "alpha-70b"}
+
+
+def test_a_model_server_that_does_not_answer(setup, running_june):
+    script = Script(["", "", "2", "http://127.0.0.1:9/v1", "n", "", "n"])  # address, no retry, phone access, no background
+    run_wizard(setup, script, FakeService())
+    assert "Could not reach the model server at http://127.0.0.1:9/v1." in script.out
+    assert "machines" not in setup.toml() and "brain" not in setup.toml()
+
+
+def test_switching_from_a_model_to_claude_keeps_the_model_settings(setup, running_june, claude, serve):
+    models = serve(model_server)
+    setup.seed(f'[server]\nport = {running_june.port}\n[brain]\nprovider = "local"\n[machines.gpu]\nbase_url = "{models.url}/v1"\nmain_model = "beta-8b"\nfast_model = "beta-8b"\n')
+    script = Script(["", "", "1", "", "n"], [KEY])
+    run_wizard(setup, script, FakeService())
+    config = setup.toml()
+    assert config["brain"] == {"provider": "claude"}
+    assert config["machines"]["gpu"]["main_model"] == "beta-8b"
+    assert any(line.startswith("Pick one [2]") for line in script.lines)  # the model on the network was the default
+
+
+# --- how the phone reaches June ---------------------------------------------------------------------------
+
+
+def tailscale_run(calls, name="studio.example-tailnet.test.", state="Running"):
+    def run(command):
+        calls.append(command)
+        if command[1:] == ["status", "--json"]:
+            return SimpleNamespace(returncode=0, stdout=json.dumps({"BackendState": state, "Self": {"DNSName": name}}), stderr="")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    return run
+
+
+def test_tailscale_sets_the_public_address_and_turns_on_serve(setup, running_june, claude, monkeypatch):
+    monkeypatch.setattr(wizard, "healthy", lambda address, timeout=3.0: address == running_june.url or address.endswith("example-tailnet.test"))
+    calls = []
+    which = lambda name: "/usr/bin/tailscale" if name == "tailscale" else None  # noqa: E731
+    setup.pairing_code()
+    # data, name, brain, phone access (Tailscale), run serve, background
+    script = Script(["", "", "", "2", "", ""], [KEY])
+    setup.pair_when_asked(script)
+    run_wizard(setup, script, FakeService(), run=tailscale_run(calls), which=which)
+
+    server = setup.toml()["server"]
+    assert server["public_url"] == "https://studio.example-tailnet.test"
+    assert server["host"] == "127.0.0.1"  # only tailscale serve needs to reach it
+    assert ["/usr/bin/tailscale", "serve", "--bg", str(running_june.port)] in calls
+    assert "https://studio.example-tailnet.test answers." in script.out
+    assert "https://studio.example-tailnet.test/pair#code=" + PAIR_CODE in script.out
+
+
+def test_tailscale_not_installed_falls_back_to_the_home_network(setup, running_june, claude, monkeypatch):
+    monkeypatch.setattr(wizard, "healthy", lambda address, timeout=3.0: True)
+    script = Script(["", "", "", "2", "", "n"], [KEY])  # phone access (Tailscale), nothing typed, no background
+    run_wizard(setup, script, FakeService())
+    assert "Tailscale is not installed on this machine." in script.out
+    server = setup.toml()["server"]
+    assert server["host"] == "0.0.0.0" and "public_url" not in server
+
+
+def test_tailscale_address_pasted_by_hand(setup, running_june, claude, monkeypatch):
+    monkeypatch.setattr(wizard, "healthy", lambda address, timeout=3.0: True)
+    script = Script(["", "", "", "2", "june-box.example-tailnet.test/", "n"], [KEY])
+    run_wizard(setup, script, FakeService())
+    assert setup.toml()["server"]["public_url"] == "https://june-box.example-tailnet.test"
+
+
+def test_a_tailscale_that_is_signed_out_is_explained(setup, running_june, claude, monkeypatch):
+    monkeypatch.setattr(wizard, "healthy", lambda address, timeout=3.0: True)
+    script = Script(["", "", "", "2", "", "n"], [KEY])
+    run_wizard(setup, script, FakeService(), run=tailscale_run([], state="NeedsLogin"), which=lambda name: "/usr/bin/tailscale")
+    assert "Tailscale is not signed in." in script.out
+
+
+def test_cloudflare_tunnel_sets_the_address_and_turns_off_the_docs(setup, running_june, claude, monkeypatch):
+    monkeypatch.setattr(wizard, "healthy", lambda address, timeout=3.0: True)
+    # phone access (Cloudflare), an address that is not https, then a good one, no background
+    script = Script(["", "", "", "3", "http://june.example.test", "June.Example.test/", "n"], [KEY])
+    run_wizard(setup, script, FakeService())
+    server = setup.toml()["server"]
+    assert server["public_url"] == "https://june.example.test"
+    assert server["host"] == "127.0.0.1" and server["docs"] is False
+    assert "Enter an address that starts with https://." in script.out
+    assert "cloudflared is not installed here." in script.out
+
+
+def test_an_address_that_does_not_answer_yet_is_checked_again_once_june_runs(setup, running_june, claude, monkeypatch):
+    answers = iter([False, True])
+    monkeypatch.setattr(wizard, "healthy", lambda address, timeout=3.0: next(answers) if address.startswith("https://") else True)
+    script = Script(["", "", "", "3", "https://june.example.test", ""], [KEY])
+    setup.pair_when_asked(script)
+    setup.pairing_code()
+    run_wizard(setup, script, FakeService())
+    assert "does not answer yet. That is normal until June is running." in script.out
+    assert "https://june.example.test answers." in script.out
+
+
+def test_the_phone_step_defaults_to_what_is_already_set(setup, running_june, claude, monkeypatch):
+    monkeypatch.setattr(wizard, "healthy", lambda address, timeout=3.0: True)
+    setup.seed(f'[server]\nport = {running_june.port}\npublic_url = "https://june.example.test"\nhost = "127.0.0.1"\n')
+    script = Script(["", "", "", "", "", "n"], [KEY])  # Enter keeps the tunnel (3), and its address
+    run_wizard(setup, script, FakeService())
+    assert any(line.startswith("Pick one [3]") for line in script.lines)
+
+
+# --- the background service and pairing ---------------------------------------------------------------------
+
+
+def test_without_a_background_service_it_says_how_to_start(setup, running_june, claude):
+    script = Script(["", "", "", "", "n"], [KEY])
+    run_wizard(setup, script, FakeService())
+    assert "Start it any time with: june serve" in script.out
+    assert "June is not running, so there is no pairing code yet." in script.out
+    assert "You can pair later with: june pair" in script.out
+
+
+def test_in_docker_there_is_no_background_step(setup, running_june, claude):
+    script = Script(["", "", "", ""], [KEY])  # data, name, brain, phone access
+    run_wizard(setup, script, None, container=True)
+    assert "In Docker, compose keeps June running: docker compose up -d" in script.out
+    assert "June is not running, so there is no pairing code yet." in script.out
+
+
+def test_a_service_that_does_not_start_is_reported(setup, running_june, claude):
+    script = Script(["", "", "", "", ""], [KEY])
+    run_wizard(setup, script, FakeService(works=False))
+    assert "Could not start the background service." in script.out
+
+
+def test_waiting_for_the_phone_can_be_stopped_and_can_time_out(setup, running_june, claude, monkeypatch):
+    setup.pairing_code()
+    script = Script(FIRST_RUN, [KEY])
+    script.on_sleep = lambda count: (_ for _ in ()).throw(KeyboardInterrupt())
+    run_wizard(setup, script, FakeService())
+    assert "Stopped waiting." in script.out and "You can pair later with: june pair" in script.out
+
+    monkeypatch.setattr(wizard, "WAIT_SECONDS", 3)
+    script = Script(["", "", "", "", ""], [""])
+    run_wizard(setup, script, FakeService())
+    assert "No phone paired yet." in script.out
+    assert script.slept == 3
+
+
+def test_a_new_pairing_code_is_shown_again(setup, running_june, claude):
+    setup.pairing_code("111111")
+    script = Script(FIRST_RUN, [KEY])
+
+    def change(count):
+        if count == 1:
+            setup.pairing_code("222222")
+        if count == 2:
+            (setup.data / "devices.json").write_text(json.dumps({"hash": {"device_name": "Phone"}}))
+
+    script.on_sleep = change
+    run_wizard(setup, script, FakeService())
+    assert "code=111111" in script.out and "code=222222" in script.out
+    assert "The pairing code changed. Use this one:" in script.out
+
+
+def test_the_qr_code_is_a_scannable_square(setup):
+    lines = wizard.qr_lines("june://pair?server=x&code=123456")
+    assert len(lines) >= 15 and len({len(line) for line in lines}) == 1
+    colored = wizard.qr_lines("june://pair?server=x&code=123456", color=True)
+    assert colored[0].startswith("\x1b[30;47m") and colored[0].endswith("\x1b[0m")  # black on white in any theme
+
+
+# --- stopping halfway and bad files ---------------------------------------------------------------------------
+
+
+def test_stopping_halfway_keeps_what_was_finished(setup, running_june, claude, capsys):
+    script = Script(["", "Sam"])  # the third answer never comes
+    code = wizard.run(["--config", str(setup.config)], script.tools(FakeService()))
+    assert code == 1
+    assert "Stopped. What you finished is saved." in capsys.readouterr().err
+    assert setup.toml()["you"] == {"name": "Sam"}
+
+
+def test_a_damaged_config_is_reported(setup, capsys):
+    setup.seed("[server\nport = ")
+    assert wizard.run(["--config", str(setup.config)], Script().tools()) == 1
+    assert "is not valid TOML" in capsys.readouterr().err
+
+
+def test_a_config_that_cannot_be_written_says_so(setup, running_june, capsys):
+    setup.config.parent.chmod(0o500)
+    try:
+        script = Script([""])
+        assert wizard.run(["--config", str(setup.config)], script.tools()) == 1
+    finally:
+        setup.config.parent.chmod(0o700)
+    assert "Could not write" in capsys.readouterr().err
+
+
+def test_the_cli_reads_the_key_with_getpass(setup, running_june, claude, monkeypatch, capsys):
+    """Through ``june setup`` itself: questions from input(), the key from getpass."""
+    answers, secret_prompts = iter(FIRST_RUN), []
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
+    monkeypatch.setattr("getpass.getpass", lambda prompt="": secret_prompts.append(prompt) or KEY)
+    # The real keyboard functions (input and getpass), and a fake service and clock.
+    monkeypatch.setattr(wizard, "real_tools", lambda: Tools(service=FakeService(), sleep=lambda seconds: None, lan_address=lambda: PHONE, fetch_soul=lambda: "x"))
+    monkeypatch.setattr(wizard, "WAIT_SECONDS", 1)
+    setup.pairing_code()
+    june(["setup", "--config", str(setup.config)])
+    out = capsys.readouterr()
+    assert secret_prompts == ["Paste your API key (hidden): "]
+    no_secret(out.out + out.err, KEY)
+    assert "Key works (…1234)" in out.out
+
+
+# --- the config writer -----------------------------------------------------------------------------------------
+
+
+def test_the_writer_round_trips_what_toml_can_hold():
+    data = {
+        "name": 'a "quoted" word\n\x7f',
+        "count": 3,
+        "ratio": 1.5,
+        "on": True,
+        "list": [1, 2, 3],
+        "machines": {"gpu": {"base_url": "http://host/v1"}, "mac": {}},
+        "server": {"port": 8787, "odd key": "x"},
+        "items": [{"n": 1, "sub": {"k": "v"}}, {"n": 2}],
+    }
+    assert tomllib.loads(tomlwrite.dumps(data)) == data
+
+
+def test_merge_changes_tables_and_can_delete():
+    base = {"server": {"host": "a", "public_url": "https://x"}, "keep": {"me": 1}}
+    merged = tomlwrite.merge(base, {"server": {"host": "b", "public_url": tomlwrite.DELETE}, "new": {"deep": {"x": 1}}})
+    assert merged == {"server": {"host": "b"}, "keep": {"me": 1}, "new": {"deep": {"x": 1}}}
+    assert base["server"]["host"] == "a"  # the original is not changed
+
+
+def test_the_config_file_is_private_and_only_backed_up_once(tmp_path):
+    path = tmp_path / "config" / "june.local.toml"
+    path.parent.mkdir()
+    path.write_text("# mine\n[server]\nport = 1\n")
+    tomlwrite.update_file(path, {"you": {"name": "Sam"}})
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    backup = path.with_name(path.name + ".bak")
+    assert backup.read_text() == "# mine\n[server]\nport = 1\n"
+    tomlwrite.update_file(path, {"you": {"name": "Alex"}})
+    assert backup.read_text() == "# mine\n[server]\nport = 1\n"  # the first copy stays
+    assert tomllib.loads(path.read_text()) == {"server": {"port": 1}, "you": {"name": "Alex"}}
+
+
+# --- the background service --------------------------------------------------------------------------------------
+
+
+def test_the_launch_agent_is_a_valid_plist_that_starts_the_server(tmp_path):
+    ran = []
+    agent = LaunchAgent(tmp_path, run=lambda command: ran.append(command) or SimpleNamespace(returncode=0, stdout="", stderr=""), uid=501)
+    job = job_for(Path("/a folder/config/june.local.toml"), Path("/a folder"), path_env="/custom/bin")
+    assert agent.install(job)
+
+    plist = plistlib.loads(agent.file().read_bytes())
+    assert agent.file() == tmp_path / "Library" / "LaunchAgents" / f"{LABEL}.plist"
+    assert plist["Label"] == LABEL and plist["RunAtLoad"] is True and plist["KeepAlive"] is True
+    assert plist["ProgramArguments"][-2:] == ["--config", "/a folder/config/june.local.toml"]
+    assert plist["ProgramArguments"][1:3] == ["-m", "june_server.cli"]
+    assert plist["WorkingDirectory"] == "/a folder"
+    assert plist["EnvironmentVariables"]["PATH"].startswith("/custom/bin:")  # the machine's PATH first, then the usual places
+    assert "/usr/bin" in plist["EnvironmentVariables"]["PATH"]
+    assert plist["StandardOutPath"] == str(tmp_path / "Library" / "Logs" / "june-server.log")
+    # Reloaded, so a changed file takes effect.
+    assert [command[:2] for command in ran] == [["launchctl", "bootout"], ["launchctl", "bootstrap"]]
+    assert ran[1] == ["launchctl", "bootstrap", "gui/501", str(agent.file())]
+
+
+def test_the_launch_agent_commands(tmp_path):
+    ran = []
+    state = {"loaded": False}
+
+    def run(command):
+        ran.append(command)
+        if command[:2] == ["launchctl", "print"]:
+            return SimpleNamespace(returncode=0 if state["loaded"] else 113, stdout="state = running" if state["loaded"] else "", stderr="")
+        if command[:2] == ["launchctl", "bootstrap"]:
+            state["loaded"] = True
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    agent = LaunchAgent(tmp_path, run=run, uid=501)
+    assert not agent.running()
+    assert agent.start() and ["launchctl", "bootstrap", "gui/501", str(agent.file())] in ran  # not loaded: load it
+    assert agent.running()
+    assert agent.restart() and ["launchctl", "kickstart", "-k", f"gui/501/{LABEL}"] in ran
+    agent.stop()
+    assert ["launchctl", "bootout", f"gui/501/{LABEL}"] in ran
+    agent.file().parent.mkdir(parents=True, exist_ok=True)
+    agent.file().write_text("x")
+    assert agent.remove() and not agent.file().exists()
+    assert not agent.remove()
+
+
+def test_the_systemd_unit_quotes_paths_with_spaces(tmp_path):
+    ran = []
+    unit = SystemdUser(tmp_path, run=lambda command: ran.append(command) or SimpleNamespace(returncode=0, stdout="active\n", stderr=""))
+    job = job_for(Path("/my folder/config/june.local.toml"), Path("/my folder"), path_env="/custom/bin")
+    assert unit.install(job)
+
+    text = unit.file().read_text()
+    assert unit.file() == tmp_path / ".config" / "systemd" / "user" / UNIT
+    assert '"/my folder/config/june.local.toml"' in text
+    assert "WorkingDirectory=\"/my folder\"" in text
+    assert "Restart=always" in text and "WantedBy=default.target" in text
+    assert ["systemctl", "--user", "enable", UNIT] in ran and ["systemctl", "--user", "restart", UNIT] in ran
+    assert unit.running()
+    assert "loginctl enable-linger" in unit.note()
+
+
+def test_the_service_files_never_hold_a_key(tmp_path):
+    job = job_for(Path("/x/config/june.local.toml"), Path("/x"), path_env="/bin")
+    for service in (LaunchAgent(tmp_path, uid=1), SystemdUser(tmp_path)):
+        assert KEY.encode() not in service.render(job)
+
+
+# --- june doctor ---------------------------------------------------------------------------------------------------
+
+
+def good_install(setup, june_fake, claude_fake, **server):
+    """Everything in place, so the doctor has nothing to complain about."""
+    extra = "".join(f'{name} = "{value}"\n' for name, value in server.items())
+    setup.seed(f'[server]\nport = {june_fake.port}\n{extra}[brain]\nprovider = "claude"\n')
+    key = setup.data / "secrets" / "anthropic_key"
+    tomlwrite.write_private(key, KEY + "\n")
+    (setup.root / "SOUL.md").write_text("You are June.\n")
+    setup.data.joinpath("secrets").chmod(0o700)
+
+
+@pytest.fixture(autouse=True)
+def no_browser_unless_a_test_wants_one(monkeypatch):
+    monkeypatch.setattr(doctor, "playwright_present", lambda: False)
+
+
+def run_doctor(setup, script, service=None, **more):
+    more.setdefault("which", lambda name: "/usr/bin/bw" if name == "bw" else None)
+    return doctor.run(["--config", str(setup.config)], script.tools(service, **more))
+
+
+def test_the_doctor_passes_when_everything_works(setup, serve, claude, monkeypatch):
+    fake = serve(june_server)
+    good_install(setup, fake, claude, public_url=fake.url)
+    monkeypatch.setattr(doctor, "playwright_present", lambda: True)
+    monkeypatch.setattr(doctor, "chromium_installed", lambda: True)
+    script = Script()
+    assert run_doctor(setup, script, FakeService(installed=True, running=True)) == 0
+
+    lines = script.lines
+    assert lines[0].startswith("June ")
+    checks_shown = [line for line in lines if line[:3] in ("ok ", "!! ", "-- ")]
+    assert len(checks_shown) == 9 and all(line.startswith("ok ") for line in checks_shown), script.out
+    assert "Everything works." in script.out
+    assert "Fix:" not in script.out
+    # The brain check was one token to the fast model.
+    call = claude.requests[-1]
+    assert (call.method, call.path) == ("POST", "/v1/messages")
+    assert call.body["max_tokens"] == 1 and call.body["model"] == "claude-haiku-5-5"
+    no_secret(script.out, KEY)
+    assert "(…1234, claude-haiku-5-5)" in script.out
+
+
+def test_every_failure_comes_with_its_fix(setup, serve, monkeypatch):
+    june_fake = serve(june_server)
+    rejecting = serve(claude_api("another-key"))  # does not know the saved key
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", rejecting.url)
+    good_install(setup, june_fake, rejecting, public_url="http://127.0.0.1:9")
+    key = setup.data / "secrets" / "anthropic_key"
+    key.chmod(0o644)
+    (setup.data / "secrets" / "bw_session").write_text("session\n")  # they use sign-ins, so bw is needed
+    monkeypatch.setattr(doctor, "playwright_present", lambda: True)
+    monkeypatch.setattr(doctor, "chromium_installed", lambda: False)
+    monkeypatch.setattr(doctor, "healthy", lambda address, timeout=3.0: False)
+    script = Script()
+
+    assert run_doctor(setup, script, FakeService(installed=True, running=False), which=lambda name: None) == 1
+
+    out = script.out
+    assert "!!  Brain" in out and "Claude did not answer: invalid key" in out
+    assert "!!  Key file" in out and f"Fix: chmod 600 {key}" in out
+    assert "!!  Service" in out and "Fix: june start" in out
+    assert "!!  Public URL" in out and "http://127.0.0.1:9 does not answer" in out
+    assert "!!  Chromium" in out and "Fix: june install-browser" in out
+    assert "!!  Bitwarden" in out and "Fix: brew install bitwarden-cli" in out
+    assert out.count("Fix:") == 6 and "6 things to fix." in out
+    no_secret(out, KEY)
+
+
+def test_a_failure_prints_exactly_one_fix_line(setup, serve, claude, monkeypatch):
+    fake = serve(june_server)
+    good_install(setup, fake, claude)
+    monkeypatch.setattr(doctor, "healthy", lambda address, timeout=3.0: False)
+    script = Script()
+    run_doctor(setup, script, FakeService(), which=lambda name: None)
+    lines = script.lines
+    for index, line in enumerate(lines):
+        if line.startswith("!! "):
+            assert lines[index + 1].lstrip().startswith("Fix: "), line
+    assert "Fix: june setup" in script.out  # the service was never installed
+
+
+def test_the_doctor_checks_a_local_model(setup, serve):
+    models = serve(model_server)
+    june_fake = serve(june_server)
+    (setup.root / "SOUL.md").parent.mkdir(parents=True, exist_ok=True)
+    (setup.root / "SOUL.md").write_text("x")
+    setup.seed(f'[server]\nport = {june_fake.port}\n[brain]\nprovider = "local"\n[machines.gpu]\nbase_url = "{models.url}/v1"\nmain_model = "beta-8b"\nfast_model = "beta-8b"\n')
+    script = Script()
+    assert run_doctor(setup, script, FakeService(installed=True, running=True)) == 0
+    assert f"beta-8b answers at {models.url}/v1" in script.out
+    assert "--  Key file" in script.out  # no key with a local model
+
+    setup.seed(f'[server]\nport = {june_fake.port}\n[brain]\nprovider = "local"\n[machines.gpu]\nbase_url = "{models.url}/v1"\nmain_model = "not-served"\n')
+    script = Script()
+    assert run_doctor(setup, script, FakeService(installed=True, running=True)) == 1
+    assert "not-served is not on the model server" in script.out
+
+
+def test_the_doctor_without_a_config(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("JUNE_HOME", str(tmp_path / "nowhere"))
+    script = Script()
+    assert doctor.run([], script.tools()) == 1
+    assert "!!  Config" in script.out and "Fix: june setup" in script.out
+
+
+def test_the_doctor_with_a_damaged_config(setup):
+    setup.seed("[server\n")
+    script = Script()
+    assert doctor.run(["--config", str(setup.config)], script.tools()) == 1
+    assert "!!  Config" in script.out and "Fix: open" in script.out
+
+
+def test_the_doctor_in_a_container_points_to_compose(setup, serve, claude, monkeypatch):
+    fake = serve(june_server)
+    good_install(setup, fake, claude)
+    setup.seed(setup.config.read_text().replace(f"port = {fake.port}", "port = 9"))  # nothing answers there
+    script = Script()
+    run_doctor(setup, script, None, container=True)
+    assert "Fix: docker compose up -d" in script.out
+
+
+def test_chromium_is_looked_for_where_playwright_puts_it(tmp_path, monkeypatch):
+    monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(tmp_path))
+    assert not checks.chromium_installed()
+    (tmp_path / "chromium-1234").mkdir()
+    assert checks.chromium_installed()
+
+
+def test_a_june_without_the_browser_skips_that_check(setup, serve, claude, monkeypatch):
+    fake = serve(june_server)
+    good_install(setup, fake, claude)
+    monkeypatch.setattr(doctor, "playwright_present", lambda: False)
+    script = Script()
+    run_doctor(setup, script, FakeService(installed=True, running=True))
+    assert "--  Chromium" in script.out
+
+
+# --- start, stop, status, pair ---------------------------------------------------------------------------------------
+
+
+def test_start_stop_restart_status_uninstall(setup, running_june, capsys):
+    from june_server import control
+
+    service = FakeService(installed=True, running=False)
+    script = Script()
+    tools = script.tools(service)
+    base = ["--config", str(setup.config)]
+    assert control.run("start", base, tools) == 0 and "June is running." in script.out
+    assert control.run("status", base, tools) == 0
+    assert "Background service: running" in script.out and "Paired phones: 0" in script.out
+    assert control.run("restart", base, tools) == 0
+    assert control.run("stop", base, tools) == 0 and "June stopped." in script.out
+    assert [call[0] for call in service.calls] == ["start", "restart", "stop"]
+    assert control.run("uninstall", base, tools) == 0 and ("remove",) in service.calls
+    assert "uv tool uninstall june-server" in script.out
+    assert control.run("stop", base, tools) == 1 and "Run june setup." in script.out  # no longer installed
+
+
+def test_pair_shows_the_link_for_a_running_june(setup, running_june):
+    from june_server import control
+
+    setup.pairing_code()
+    script = Script()
+    setup.pair_when_asked(script, name="Alex's phone")
+    assert control.run("pair", ["--config", str(setup.config)], script.tools(FakeService())) == 0
+    assert "Paired: Alex's phone." in script.out
+
+
+def test_install_browser_without_playwright_says_so(monkeypatch):
+    from june_server import control
+
+    monkeypatch.setattr(control, "playwright_present", lambda: False)
+    script = Script()
+    assert control.install_browser(script.tools()) == 0
+    assert "no browser yet" in script.out
+
+
+# --- the server side of pairing ----------------------------------------------------------------------------------------
+
+
+def test_the_server_keeps_the_pairing_code_in_a_private_file_while_it_runs(tmp_path, monkeypatch):
+    config = tmp_path / "june.toml"
+    config.write_text(f'[server]\ndata_dir = "{tmp_path / "data"}"\n')
+    code_file = tmp_path / "data" / "secrets" / "pairing_code"
+    seen = {}
+
+    def run(self):
+        seen["code"] = code_file.read_text().strip()
+        seen["mode"] = stat.S_IMODE(code_file.stat().st_mode)
+
+    monkeypatch.setattr("june_server.cli.Server.run", run)
+    main(["--config", str(config), "--pair-code", PAIR_CODE])
+    assert seen == {"code": PAIR_CODE, "mode": 0o600}
+    assert not code_file.exists()  # gone when the server stops
+
+
+# --- the command line ----------------------------------------------------------------------------------------------------
+
+
+def test_june_with_no_command_lists_them(capsys):
+    june([])
+    out = capsys.readouterr().out
+    for command in ("setup", "doctor", "pair", "start", "stop", "logs", "install-browser", "uninstall", "serve"):
+        assert f"june {command}" in out
+
+
+def test_june_does_not_start_the_server_by_accident(capsys):
+    with pytest.raises(SystemExit) as stop:
+        june(["--port", "1"])
+    assert stop.value.code == 2
+    assert "is not a command" in capsys.readouterr().err
+
+
+def test_the_june_command_is_installed():
+    pyproject = tomllib.loads((REPO / "server" / "pyproject.toml").read_text())
+    assert pyproject["project"]["scripts"]["june"] == "june_server.cli:june"
+    assert pyproject["project"]["scripts"]["june-server"] == "june_server.cli:main"
+
+
+# --- where a June install keeps things -------------------------------------------------------------------------------------
+
+
+def test_the_config_is_found_in_junes_own_folder(tmp_path, monkeypatch):
+    monkeypatch.setattr(home, "in_container", lambda: False)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("JUNE_HOME", str(tmp_path / "home"))
+    assert home.resolve_config() is None
+    assert home.resolve_config(create=True) == tmp_path / "home" / "config" / "june.local.toml"
+    (tmp_path / "home" / "config").mkdir(parents=True)
+    (tmp_path / "home" / "config" / "june.local.toml").write_text("")
+    assert home.resolve_config() == tmp_path / "home" / "config" / "june.local.toml"
+    other = tmp_path / "elsewhere.toml"
+    assert home.resolve_config(other) == other
+
+
+def test_a_relative_data_folder_is_relative_to_the_folder_with_config_in_it(tmp_path):
+    path = tmp_path / "config" / "june.local.toml"
+    path.parent.mkdir()
+    path.write_text('[server]\ndata_dir = "data"\n')
+    assert home.load_view(path).data_dir == tmp_path.resolve() / "data"
+
+
+# --- the install script and the docs ----------------------------------------------------------------------------------------
+
+
+INSTALL_LINE = "curl -fsSL https://raw.githubusercontent.com/gi-os/june/main/server/deploy/install.sh | sh"
+
+
+def test_the_install_script_is_valid_and_does_what_it_says():
+    import subprocess
+
+    script = REPO / "server" / "deploy" / "install.sh"
+    assert script.stat().st_mode & 0o111, "the script must be executable"
+    subprocess.run(["sh", "-n", str(script)], check=True)
+    text = script.read_text()
+    for step in ("astral.sh/uv/install.sh", "uv tool install", "subdirectory=server", "june install-browser", "june setup"):
+        assert step in text
+    # It may tell you to use sudo (in a message), but it never runs it.
+    for line in text.splitlines():
+        if "sudo" in line:
+            assert line.lstrip().startswith(("#", "stop ")), line
+
+
+def test_the_docs_show_the_install_line_and_link_to_the_setup_guide():
+    readme = (REPO / "README.md").read_text()
+    guide = (REPO / "docs" / "setup.md").read_text()
+    assert INSTALL_LINE in readme and INSTALL_LINE in guide
+    assert "docs/setup.md" in readme
+    deploy = (REPO / "server" / "docs" / "deploy.md").read_text()
+    assert "docker compose run --rm june june setup" in deploy

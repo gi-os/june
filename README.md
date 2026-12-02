@@ -23,6 +23,16 @@ Nothing leaves home unless you pick a cloud agent for a task.
 
 Everything talks over Tailscale. Real hostnames, addresses and keys live in `config/june.local.toml`, which is never committed. See `config/june.example.toml`.
 
+## Set up the server
+
+On the always-on Mac or Linux machine, in Terminal:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/gi-os/june/main/server/deploy/install.sh | sh
+```
+
+It installs June, then `june setup` asks a few questions (where to keep data, which model June uses, how the phone reaches it) and ends with the phone paired. It needs either an Anthropic API key or a model server on your network, and no GPU. [docs/setup.md](docs/setup.md) explains each step, and how to update and uninstall. `june doctor` checks that everything works.
+
 ## Install the app on your iPhone
 
 Once, on the Mac:
@@ -45,6 +55,7 @@ If the server prints a pairing link, open it on the iPhone instead (or paste it 
 
 ## Docs
 
+- [docs/setup.md](docs/setup.md): set June up, for someone who isn't a developer
 - [docs/PLAN.md](docs/PLAN.md): phases, owners, checks
 - [docs/api.md](docs/api.md): the contract between the app and the server
 - [docs/design.md](docs/design.md): look, colors, type, screens
