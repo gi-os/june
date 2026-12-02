@@ -41,6 +41,7 @@ from .accounts import Account, Links, MailAccounts
 from .imap import Fetched, MailError, batches, sign_in, tls_connection
 from .mailpage import make_router
 from .names import Names
+from .redact import redact
 from .settings import InboxSettings
 from .store import Entry, InboxStore, Thread, stamp
 
@@ -50,6 +51,7 @@ SOURCES = ("mail", "messages")
 LEAVES = {"mail": "mail", "messages": "message"}
 STEP = dt.timedelta(days=30)  # how far back one step of the history goes
 ASK_SECONDS = 60  # between tries after the model could not be reached
+LOOK_SECONDS = 25  # most a chat tool waits on a mail server or the Messages database to read a thread again
 
 
 @functools.lru_cache(maxsize=1)
@@ -607,3 +609,82 @@ class Inbox:
         if not on or not (self.folder / "inbox.sqlite").exists():
             return []
         return card_builder.build(self.store, self.cfg, now or clock.now(), on)
+
+
+    # --- what June's chat tools read (see agent_tools.py) ---
+
+    def kept(self) -> bool:
+        """Whether anything has been read yet: the store is not made just to be looked in."""
+        return self._store is not None or (self.folder / "inbox.sqlite").exists()
+
+    def readable(self, withheld=()) -> set[str]:
+        """The sources a tool may look in: switched on in the config, and not kept home from the model that asks."""
+        if not self.kept():
+            return set()
+        return {source for source in SOURCES if self._allowed(source) and source not in withheld}
+
+    def find(self, words: list[str], person: str, sources: set[str], since, before, limit: int) -> list[Thread]:
+        return self.store.find(words, person, sources, since, before, limit)
+
+    async def open(self, name: str, sources: set[str]) -> tuple[Thread, list[dict], bool] | None:
+        """One thread by the id ``find`` gave it: (the thread, its messages oldest first, whether they were read
+        again from the source). None if there is no such thread among ``sources``.
+
+        Once June has read a thread its messages' own words are emptied from the store, so they are read again
+        from where they came from (the mail server, the Messages database): read-only, and the codes and sign-in
+        links are taken out again. When that can't be done now, what is still kept comes back, which may be nothing."""
+        thread = await asyncio.to_thread(self.store.thread_for, name)
+        if thread is None or thread.source not in sources:
+            return None
+        rows = await asyncio.to_thread(self.store.messages_of, thread.key)
+        fresh = None
+        if thread.kind != "bulk":  # a newsletter was never read, and is not read now
+            fresh = await self._again(thread, rows)
+        if fresh:  # nothing found again (the account is gone, the folder was rebuilt) counts like not reaching it
+            return thread, fresh, True
+        kept = [{"at": r["at"], "sender": r["sender"], "me": r["me"], "text": r["body"]} for r in rows if r["body"]]
+        return thread, kept, False
+
+    async def _again(self, thread: Thread, rows: list[dict]) -> list[dict] | None:
+        try:
+            work = self._again_messages if thread.source == "messages" else self._again_mail
+            return await asyncio.wait_for(asyncio.to_thread(work, thread, rows), LOOK_SECONDS)
+        except (asyncio.TimeoutError, chatdb.ChatDbError, MailError, OSError, imaplib.IMAP4.error) as problem:
+            log.info("Couldn't read a thread again (%s)", type(problem).__name__)  # never the words of it, or of the server
+            return None
+
+    def _again_messages(self, thread: Thread, rows: list[dict]) -> list[dict]:
+        chat = thread.key.removeprefix("messages:")
+        edge = dt.timedelta(seconds=1)
+        found = [t for t in chatdb.read(self.cfg.chat_db_path, thread.first_at - edge, thread.last_at + edge) if t.chat == chat]
+        entries = [self._text_entry(text) for text in found]
+        return [{"at": e.at, "sender": e.sender, "me": e.me, "text": redact(e.body)} for e in entries]
+
+    def _again_mail(self, thread: Thread, rows: list[dict]) -> list[dict]:
+        wanted: dict[tuple[str, str], dict[int, tuple[str, bool]]] = {}  # (account, folder) -> uid -> (validity it was kept under, written by you)
+        for row in rows:
+            head, _, uid = row["id"].rpartition(":")
+            _, _, validity = head.rpartition(":")
+            if uid.isdigit():
+                wanted.setdefault((row["account"], row["folder"]), {})[int(uid)] = (validity, row["me"])
+        accounts = {account.id: account for account in self.accounts.all()}
+        found: list[dict] = []
+        for (account_id, folder), uids in wanted.items():
+            account = accounts.get(account_id)
+            if account is None:
+                continue
+            session = sign_in(account, self.connect_mail)
+            try:
+                validity = session.open(folder)
+                same = [uid for uid, (kept, _) in uids.items() if kept == validity]  # a folder rebuilt since: the numbers mean nothing
+                for batch in batches(same):
+                    for fetched in session.fetch(batch):
+                        mail = mailparse.parse(fetched.raw)
+                        if mail is None:
+                            continue
+                        me = uids[fetched.uid][1]
+                        who = "You" if me else (mail.from_name or mail.from_addr.split("@")[0])
+                        found.append({"at": fetched.arrived, "sender": who, "me": me, "text": redact(mail.text)})
+            finally:
+                session.close()
+        return sorted(found, key=lambda line: line["at"])

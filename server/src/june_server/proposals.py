@@ -20,13 +20,21 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import json
+import logging
+import os
+import secrets
+import tempfile
 from collections.abc import Awaitable, Callable
 from decimal import Decimal, InvalidOperation
+from pathlib import Path
 
 from . import clock
 from .errors import ApiError, not_found
 from .models import Draft, DraftPatch, Money, Proposal, ProposalDetail, ProposalEdit
 
+log = logging.getLogger("june.drafts")
+MOST_DRAFTS = 50  # kept on a real server: the oldest go first
 DECIDED_AS = {"approve": ("approved", "done", "failed"), "deny": ("denied",)}
 MOST_OF_ONE_THING = 20
 
@@ -183,11 +191,48 @@ class Proposals:
 
 
 class Drafts:
-    def __init__(self, drafts: list[Draft], proposals: Proposals) -> None:
+    def __init__(self, drafts: list[Draft], proposals: Proposals, path: Path | None = None) -> None:
         self._items = {draft.id: draft for draft in drafts}
         self._proposals = proposals
         self._sending: dict[str, str] = {}  # draft id -> the proposal to send it
         self._count = 0
+        self._path = path  # on a real server the drafts June writes are kept here, so a restart doesn't lose them
+        if path is not None:
+            self._load()
+
+    def _load(self) -> None:
+        try:
+            saved = json.loads(self._path.read_text(encoding="utf-8"))
+            for entry in saved:
+                draft = Draft.model_validate(entry)
+                self._items[draft.id] = draft
+        except (OSError, ValueError, TypeError):
+            return  # nothing kept yet, or unreadable: no drafts
+
+    def _save(self) -> None:
+        if self._path is None:
+            return
+        try:
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+            # What you write to people is private: the scratch file is made for its owner only (mode 600), then replaces the old one.
+            with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=self._path.parent, delete=False) as scratch:
+                scratch.write(json.dumps([draft.model_dump(mode="json") for draft in self._items.values()]))
+            os.replace(scratch.name, self._path)
+        except OSError as problem:
+            log.warning("Couldn't keep the drafts: %s", problem.strerror)
+
+    def create(self, kind: str, to: list[str] | None, subject: str | None, text: str) -> Draft:
+        """A new draft, written by June. It is only a draft: sending it is ``send``, which needs your approval."""
+        draft = Draft(
+            id=f"drf_{secrets.token_hex(4)}", kind=kind, to=to or None, subject=subject or None, text=text, updated_at=clock.now()
+        )
+        self._items[draft.id] = draft
+        while len(self._items) > MOST_DRAFTS:
+            oldest = next(iter(self._items))
+            self._items.pop(oldest)
+            self._proposals.expire(self._sending.pop(oldest, ""))
+        self._save()
+        return draft
 
     def link(self, draft_id: str, proposal_id: str) -> None:
         """Say that this proposal, already made, is the sending of this draft."""
@@ -212,6 +257,7 @@ class Drafts:
         waiting = self._sending.pop(draft_id, None)
         if waiting:
             self._proposals.expire(waiting)
+        self._save()
         return draft
 
     def send(self, draft_id: str) -> Proposal:

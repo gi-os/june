@@ -72,6 +72,7 @@ The tests check every response against the contract with their own description o
 | `src/june_server/voice.py` | June's voice: loads `SOUL.md`, checks what goes out for bot habits |
 | `src/june_server/checkins.py` | June looks at your day by herself and speaks up when it's worth it |
 | `src/june_server/worker.py` | June keeps working while nobody is using the model: tidying memory, getting ready for the day |
+| `src/june_server/agent_tools.py`, `schedule.py` | June's tools for mail and Messages, the calendar, drafts and things for later ([docs/agent-tools.md](docs/agent-tools.md)) |
 | `src/june_server/devices.py` | Pairing and device tokens |
 | `src/june_server/connect/` | June as an MCP server at `/mcp`, with the Claude app's sign-in under `/oauth` ([docs/mcp.md](../docs/mcp.md)) |
 | `src/june_server/probe.py` | Looks at the home machines for `/status` and `check` |
