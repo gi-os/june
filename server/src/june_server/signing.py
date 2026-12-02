@@ -11,6 +11,11 @@ app's sign-in always.
 - ``signed_only``: when on, every approval must be signed. ``set_signed_only`` flips it; turning it on
   needs an ``app`` device that signs, so you can't lock yourself out. (Turning it off is a
   ``policy.change`` the owner approves; the autonomy settings call this once that is approved.)
+  It starts on by itself when the first ``app`` device that pairs on a setup sends keys: a new
+  install with an app that signs is signed only from its first pairing. If that first device has no
+  keys (today's app), it stays off.
+- ``first_app``: the first ``app`` device that paired, so that rule runs once (``before`` on a server
+  that already had devices when it moved).
 - ``paired_before``: the devices the server had at that moment, for the record. Approving unsigned
   doesn't depend on it.
 
@@ -41,6 +46,9 @@ FILE = "signing.json"
 ALWAYS_SIGNED = frozenset({"device.add", "policy.change"})
 
 
+BEFORE = "before"  # first_app on a server that already had devices when it moved
+
+
 class Moving:
     """The switch and the mark for moving to signed approvals, kept in ``signing.json``."""
 
@@ -49,13 +57,17 @@ class Moving:
         self._lock = threading.Lock()
         self._before: set[str] = set()
         self._signed_only = False
+        self._first_app: str | None = None
         try:
             found = json.loads(self._path.read_text(encoding="utf-8"))
             self._before = {item for item in found.get("paired_before", []) if isinstance(item, str)}
             self._signed_only = found.get("signed_only") is True
+            first = found.get("first_app")
+            self._first_app = first if isinstance(first, str) else (BEFORE if self._before else None)
         except FileNotFoundError:
             # The first run with signed approvals: every device paired until now was paired the old way.
             self._before = set(current)
+            self._first_app = BEFORE if self._before else None
             self._save(moved_at=iso(clock.now()))
         except (OSError, ValueError, AttributeError, TypeError):
             # Unreadable: the strict reading. Nobody approves unsigned until the file is fixed.
@@ -63,7 +75,7 @@ class Moving:
             self._signed_only = True
 
     def _save(self, moved_at: str | None = None) -> None:
-        saved: dict = {"signed_only": self._signed_only, "paired_before": sorted(self._before)}
+        saved: dict = {"signed_only": self._signed_only, "paired_before": sorted(self._before), "first_app": self._first_app}
         try:
             old = json.loads(self._path.read_text(encoding="utf-8"))
             saved["moved_at"] = old.get("moved_at") or moved_at
@@ -85,6 +97,21 @@ class Moving:
     def may_approve_unsigned(self, device_id: str) -> bool:
         """A device without keys may approve without a signature until signed only is on (its app can't sign yet)."""
         return not self._signed_only
+
+    def app_paired(self, device_id: str, signs: bool) -> None:
+        """An ``app`` device just paired. If it is the setup's first, signed only starts on when it sent keys."""
+        with self._lock:
+            if self._first_app is not None:
+                return
+            self._first_app = device_id
+            if signs:
+                self._signed_only = True
+            self._save()
+
+    def status(self) -> dict:
+        """For the gate's status: whether signed only is on, and whether approvals can still come unsigned.
+        ``unsigned_setup`` is a placeholder name until contract 0.10 names the field."""
+        return {"signed_only": self._signed_only, "unsigned_setup": not self._signed_only}
 
     def set_signed_only(self, on: bool, devices=None) -> None:
         """Turn signed only on or off. On needs an ``app`` device that signs (``409 conflict`` otherwise).

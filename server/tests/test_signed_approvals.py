@@ -170,6 +170,31 @@ def test_scopes(server):
     fails(reader.get("/v1/proposals"), 401, "unauthorized")
 
 
+def test_a_new_install_whose_first_app_signs_is_signed_only_from_its_first_pairing(server):
+    moving = server.app.state.devices.moving
+    assert moving.status() == {"signed_only": False, "unsigned_setup": True}
+    phone = pair(server, "iPhone", Phone())
+    assert moving.status() == {"signed_only": True, "unsigned_setup": False}
+    later = pair(server, "Old iPad")  # no keys: with signed only on it can't approve
+    assert later.paired["can_approve"] is False
+    fails(later.approve_unsigned("prop_table"), 403, "signature_required")
+    assert ok(phone.approve("prop_table", key="tap"), contract.PROPOSAL)["status"] == "approved"
+
+
+def test_a_new_install_whose_first_app_has_no_keys_stays_unsigned(server):
+    pair(server, "Dashboard", scope="read")  # not an app device: it doesn't decide
+    today = pair(server, "iPhone")
+    phone = pair(server, "New iPhone", Phone())  # not the first app device: it doesn't turn signed only on
+    assert server.app.state.devices.moving.status() == {"signed_only": False, "unsigned_setup": True}
+    assert ok(today.approve_unsigned("prop_table"), contract.PROPOSAL)["approved_by"]["signed_with"] == "none"
+    assert today.delete("/v1/pair").status_code == 204
+    pair(server, "Another iPhone", Phone())  # the rule ran once, at the first pairing
+    assert server.app.state.devices.moving.signed_only is False
+    assert ok(phone.approve("prop_landlord_email"), contract.PROPOSAL)["status"] == "approved"
+    saved = json.loads((server.app.state.settings.server.data_dir / signing.FILE).read_text())
+    assert saved["first_app"] == today.id and saved["signed_only"] is False
+
+
 def test_the_device_routes_leave_push_and_keys_to_their_own_routes(server):
     """``DELETE /devices/{id}`` only matches a device id, so a ``DELETE /devices/push`` (contract 0.9) reaches its own
     route even when that route is registered after this one."""
@@ -554,6 +579,13 @@ def test_an_older_device_approves_unsigned_until_signed_only(moved):
     devices.moving.set_signed_only(True, devices)
     fails(old.approve_unsigned("prop_landlord_email"), 403, "signature_required")
     assert ok(phone.approve("prop_landlord_email"), contract.PROPOSAL)["status"] == "approved"
+
+
+def test_a_server_that_had_devices_keeps_signed_only_off_when_a_phone_that_signs_pairs(moved):
+    server, old = moved
+    pair(server, "iPhone", Phone())
+    assert server.app.state.devices.moving.signed_only is False
+    assert ok(old.approve_unsigned("prop_table"), contract.PROPOSAL)["status"] == "approved"
 
 
 def test_an_older_device_adds_its_keys_once(moved):

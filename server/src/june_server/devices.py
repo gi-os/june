@@ -352,6 +352,8 @@ class Devices:
                 record["let_in"] = scope == "app" and not self._signers()
             self._devices[_digest(token)] = record
             self._save()
+            if scope == "app":
+                self.moving.app_paired(record["id"], signs=bool(keys))  # the first one decides whether signed only starts on
             self._addresses.pop(address or "unknown", None)
             self._window_wrong = 0
             if self._fixed is None:
