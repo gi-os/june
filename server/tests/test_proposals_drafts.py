@@ -33,8 +33,9 @@ def test_proposals_wait_for_you(client):
     assert {entry["kind"] for entry in waiting} == {"order", "booking", "email"}
     assert {entry["status"] for entry in waiting} == {"waiting"}
     # The sample shows every optional field both ways.
-    for field in ("cost", "pays_from", "expires_at", "image"):
+    for field in ("cost", "pays_from", "image"):
         assert {field in entry for entry in waiting} == {True, False}
+    assert all("expires_at" in entry for entry in waiting)  # every proposal runs out
     assert {entry["can_undo"] for entry in waiting} == {True, False}
     assert {detail["editable"] for entry in waiting for detail in entry["details"]} == {True, False}
     assert {entry["revision"] for entry in waiting} == {1}
@@ -68,7 +69,7 @@ def test_a_denied_proposal_never_runs(client):
 def test_an_expired_proposal_cannot_be_approved(client):
     client.app.state.june.proposals.get("prop_latte").expires_at -= dt.timedelta(hours=2)
     assert proposal(client, "prop_latte")["status"] == "expired"
-    fails(decide(client, "prop_latte", "approve"), 409, "conflict")
+    fails(decide(client, "prop_latte", "approve"), 409, "expired")
     assert proposal(client, "prop_latte")["status"] == "expired"
 
 
