@@ -25,6 +25,7 @@ import logging
 import os
 import secrets
 import tempfile
+import threading
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
@@ -75,6 +76,7 @@ class Proposals:
     ) -> None:
         self._delay = delay
         self._on_change = on_change
+        self._lock = threading.RLock()  # routes run in worker threads: one save at a time, each of the state as it is then
         self._path = path  # on a real server proposals are kept here, so a restart doesn't lose them
         self._resume: dict[str, dict] = {}  # what could rebuild an action after a restart (kept, not used yet)
         self._items: dict[str, Proposal] = {}
@@ -143,9 +145,14 @@ class Proposals:
             found = True
         return found
 
-    def _save(self) -> None:
+    def _save(self) -> bool:
+        """Write everything down. False if it couldn't be written (the memory is still right, the file is behind)."""
         if self._path is None:
-            return
+            return True
+        with self._lock:  # built and written together, so a slower save can never put an older picture over a newer one
+            return self._write()
+
+    def _write(self) -> bool:
         first = clock.today() - dt.timedelta(days=KEEP_DAYS)
         self._approved = [(day, amount) for day, amount in self._approved if day >= first]
         saved = {
@@ -168,6 +175,8 @@ class Proposals:
             os.replace(scratch.name, self._path)
         except OSError as problem:
             log.warning("Couldn't keep the proposals: %s", problem.strerror)
+            return False
+        return True
 
     def has(self, proposal_id: str) -> bool:
         return proposal_id in self._items
@@ -184,7 +193,8 @@ class Proposals:
         latest = clock.now() + (LIFETIME_WITH_COST if proposal.cost else LIFETIME)
         if proposal.expires_at is None or proposal.expires_at > latest:
             proposal.expires_at = latest
-        self._items[proposal.id] = proposal
+        with self._lock:
+            self._items[proposal.id] = proposal
         self._outcomes[proposal.id] = outcome
         if resume is not None:
             json.dumps(resume)  # must be something that can be saved
@@ -197,8 +207,9 @@ class Proposals:
         self._changed(proposal)  # the app hears of it on the Today stream, not only when it looks
         return proposal
 
-    def _changed(self, proposal: Proposal) -> None:
-        self._save()
+    def _changed(self, proposal: Proposal, save: bool = True) -> None:
+        if save:
+            self._save()
         if self._on_change:
             self._on_change(proposal)
 
@@ -283,6 +294,7 @@ class Proposals:
             proposal.status = "denied"
             self._changed(proposal)
             return proposal
+        was_cost = None
         proposal.status = "approved"
         # No signature yet: the name says who tapped, not that the phone vouched for it.
         proposal.approved_by = ApprovedBy(
@@ -290,10 +302,18 @@ class Proposals:
         )
         if proposal.cost:
             try:
-                self._approved.append((clock.today(), Decimal(proposal.cost.amount)))
+                was_cost = (clock.today(), Decimal(proposal.cost.amount))
+                self._approved.append(was_cost)
             except InvalidOperation:  # pragma: no cover - costs are written by the server
                 pass
-        self._changed(proposal)
+        if not self._save():
+            # An approval that can't be written down would be lost in a restart, after the thing was done. Don't do it.
+            proposal.status = "waiting"
+            proposal.approved_by = None
+            if was_cost is not None:
+                self._approved.remove(was_cost)
+            raise ApiError(503, "unavailable", "June couldn't save your answer. Try again.")
+        self._changed(proposal, save=False)
         job = asyncio.create_task(self._do(proposal))
         self._jobs.add(job)
         job.add_done_callback(self._jobs.discard)

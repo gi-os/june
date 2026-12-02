@@ -207,6 +207,56 @@ def test_one_bad_entry_does_not_lose_the_others(tmp_path):
     assert [item.id for item in keeper(tmp_path).all()] == ["prop_a"]
 
 
+def test_an_approval_that_cannot_be_saved_is_not_done(tmp_path, monkeypatch):
+    ran = []
+
+    async def action():
+        ran.append(1)
+        return True, "Done"
+
+    async def run():
+        proposals = keeper(tmp_path)
+        proposals.add(make("prop_pay", cost="4.00"), action=action)
+        monkeypatch.setattr("june_server.proposals.os.replace", lambda *_: (_ for _ in ()).throw(OSError(13, "no")))
+        try:
+            proposals.decide("prop_pay", "approve", 1)
+        except Exception as problem:
+            await asyncio.sleep(0.05)
+            return proposals, problem
+        raise AssertionError("it should have been refused")
+
+    proposals, problem = asyncio.run(run())
+    assert (problem.status, problem.code) == (503, "unavailable") and ran == []
+    waiting = proposals.get("prop_pay")
+    assert waiting.status == "waiting" and waiting.approved_by is None and proposals.spent_today() == 0
+
+
+def test_saves_from_two_threads_never_leave_an_older_picture(tmp_path):
+    import threading
+
+    proposals = keeper(tmp_path)
+    for number in range(30):
+        proposals.add(make(f"prop_{number}", expires_at=clock.now() - dt.timedelta(seconds=1)))
+    proposals.add(make("prop_last"))
+
+    def lazily_expire():
+        for _ in range(5):
+            proposals.all()
+
+    async def approve():
+        proposals.decide("prop_last", "approve", 1, by=Approver(name="Phone"))
+        await proposals.stop()
+
+    threads = [threading.Thread(target=lazily_expire) for _ in range(4)]
+    for thread in threads:
+        thread.start()
+    asyncio.run(approve())
+    for thread in threads:
+        thread.join()
+    saved = {entry["proposal"]["id"]: entry["proposal"] for entry in json.loads((tmp_path / "proposals.json").read_text())["proposals"]}
+    assert saved["prop_last"]["status"] in ("approved", "done") and saved["prop_last"]["approved_by"]["name"] == "Phone"
+
+
 # --- over HTTP ---
 
 
