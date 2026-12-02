@@ -91,4 +91,9 @@ protocol JuneAPI: Sendable {
 
     // Money (v0.3, read-only)
     func money() async throws -> MoneyResponse
+
+    // Browser (v0.5)
+    func browser() async throws -> BrowserStatus
+    /// A new live connection to June's browser.
+    func browserLive() throws -> any BrowserLive
 }

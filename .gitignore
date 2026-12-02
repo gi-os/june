@@ -26,3 +26,9 @@ xcuserdata/
 
 # Personal agent rules (Devin)
 AGENTS.local.md
+
+# Your signing values (see ios/Config/Signing.example.xcconfig) and App Store build output
+ios/Config/Signing.xcconfig
+ios/screenshots/
+ios/release-build/
+*.p8

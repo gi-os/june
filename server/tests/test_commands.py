@@ -97,3 +97,145 @@ def test_a_safe_chain_runs_part_by_part(tmp_path):
     assert commands.run("echo one && echo two", shell=False) == (0, "one\ntwo")
     code, output = commands.run("echo one && ls missing-folder && echo never", shell=False)
     assert code != 0 and output.startswith("one") and "never" not in output
+
+
+# --- a link in the workspace, and read-only commands that were not read-only ---
+
+
+@pytest.fixture
+def linked(tmp_path):
+    """A workspace with a link to a file outside it, and a link to a folder outside it."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.txt").write_text("outside-data")
+    workspace = tmp_path / "workspace"
+    (workspace / "notes").mkdir(parents=True)
+    (workspace / "notes" / "today.md").write_text("inside-data")
+    (workspace / "file-link").symlink_to(outside / "secret.txt")
+    (workspace / "folder-link").symlink_to(outside)
+    (workspace / "inside-link").symlink_to(workspace / "notes" / "today.md")
+    return workspace, outside
+
+
+def test_a_link_that_leaves_the_workspace_is_not_followed(linked):
+    from june_server.commands import list_files, read_file, write_file
+
+    workspace, outside = linked
+    assert read_file(workspace, "file-link") == "That path leaves the workspace."
+    assert read_file(workspace, "folder-link/secret.txt") == "That path leaves the workspace."
+    assert write_file(workspace, "file-link", "overwritten") == "That path leaves the workspace."
+    assert write_file(workspace, "folder-link/new.txt", "x") == "That path leaves the workspace."
+    assert (outside / "secret.txt").read_text() == "outside-data" and not (outside / "new.txt").exists()
+    assert list_files(workspace, "folder-link") == "That path leaves the workspace."
+    assert read_file(workspace, "inside-link") == "inside-data"  # a link that stays inside is fine
+
+
+def test_a_safe_command_does_not_read_through_a_link_that_leaves(linked):
+    workspace, _ = linked
+    commands = Commands(workspace)
+    assert commands.run("cat file-link", shell=False) == (2, "that path leaves the workspace")
+    assert commands.run("ls folder-link", shell=False) == (2, "that path leaves the workspace")
+    assert commands.run("cat folder-link/secret.txt", shell=False)[0] == 2
+    assert commands.run("cat inside-link", shell=False) == (0, "inside-data")
+    assert commands.folder("folder-link") is None and commands.folder("notes") == workspace / "notes"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git diff --output=copy.txt",  # writes a file anywhere
+        "git diff --output=/tmp/copy.txt",
+        "git log --output=copy.txt",
+        "git diff --no-index file-a file-b",  # reads any two files
+        "git log -Oorder.txt",
+        "git diff --ext-diff",
+        "git commit --allow-empty -F file-link",  # a link can make that file any file at all
+        "git commit --allow-empty --file=file-link",
+        "git commit -t file-link -m x",
+        "git add --pathspec-from-file=file-link",
+        "git add --pathspec-fr=file-link",  # git takes the start of a long option for the whole of it
+        "git restore --pathspec-from-file=file-link",
+        "git commit --allow-empty --fil=file-link",
+        "git commit --allow-empty --temp=file-link -m x",
+        "git commit --allow-empty -aF file-link",  # and a short one inside a cluster
+        "git commit --allow-empty -sFfile-link",
+        "git commit --allow-empty -qF file-link",
+        "git commit --allow-empty -m",  # a message with nothing after it
+        "git commit --allow-empty -e",
+        "git commit --allow-empty --reuse-message=HEAD",
+        "git checkout -b -- --pathspec-from-file=file-link",  # git can take that -- as the branch name, then read the option
+        "git restore -s -- --pathspec-from-file=file-link",
+        "git commit -m -- -F file-link",
+        "git diff -- --output=a-file-named-like-an-option",  # asks, even though after a real -- it is only a name
+        "ps eww -p 1",  # prints every process's environment
+        "ps -e",
+        "ps -eww",
+        "ps aux -E",
+    ],
+)
+def test_read_only_commands_that_write_or_leak_are_not_safe(tmp_path, command):
+    assert not Commands(tmp_path).is_safe(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "ps", "ps aux", "ps -ax", "git status", "git diff", "git log -3", "git diff --stat",
+        "git log -F --grep=v1.2 --oneline",  # -F is a fixed-string search here, and a file only for commit
+        "git show -F v1.2",
+        "git switch -t origin/main",  # -t is --track here
+        "git checkout -t origin/main",
+        "git branch -t topic origin/main",
+        'git commit -m "plain message"',
+        'git commit -am "stage and commit"',
+        'git commit -qsm "quiet and signed off"',
+        'git commit --allow-empty --message="a message"',
+        'git commit -m "-F in the words"',  # the message is whatever follows -m
+        "git commit --amend --no-edit",
+        "git commit -m 'Update notes' -- notes.md",  # a commit of one file
+        "git commit -am 'Update notes' -- notes.md other.md",
+    ],
+)  # fmt: skip
+def test_the_plain_forms_stay_safe(tmp_path, command):
+    assert Commands(tmp_path).is_safe(command)
+
+
+def test_git_is_not_blocked_by_a_file_that_shares_a_word_with_it(linked):
+    """A link named ``log`` or ``main`` in the workspace must not stop ``git log`` or ``git switch main``."""
+    import subprocess
+
+    workspace, outside = linked
+    subprocess.run(["git", "init", "-q", "-b", "main", str(workspace)], check=True)
+    (workspace / "log").symlink_to(outside)
+    (workspace / "main").symlink_to(outside / "secret.txt")
+    subprocess.run(["git", "-C", str(workspace), "add", "log", "main"], check=True)
+    subprocess.run(["git", "-C", str(workspace), "-c", "user.name=t", "-c", "user.email=t@users.noreply.github.com", "commit", "-qm", "links"], check=True)
+    commands = Commands(workspace)
+    assert commands.is_safe("git log") and commands.run("git log", shell=False)[0] == 0
+    (workspace / "main").unlink()  # the tracked link is edited, and a diff of it is fine too
+    code, output = commands.run("git diff -- main", shell=False)
+    assert code == 0 and "outside-data" not in output  # the link's own text, never what it points to
+
+
+def test_dash_names_after_double_dash_are_checked_and_following_options_ask(linked):
+    workspace, outside = linked
+    (workspace / "-link").symlink_to(outside / "secret.txt")
+    commands = Commands(workspace)
+    assert commands.run("cat -- -link", shell=False) == (2, "that path leaves the workspace")
+    assert commands.run("cat -- notes/today.md", shell=False) == (0, "inside-data")
+    for command in ("ls -R -L", "ls -LR", "ls -H", "du -L", "du -sH", "ls --dereference", "wc --files0-from=names.txt"):
+        assert not commands.is_safe(command), command
+    for command in ("ls -la", "ls -R", "ls -lah", "du -sh", "du -h notes"):
+        assert commands.is_safe(command), command
+    listing = commands.run("ls -R", shell=False)[1]
+    assert "folder-link" in listing and "secret.txt" not in listing  # a link to a folder is listed, not walked into
+
+
+def test_commit_with_a_message_file_does_not_read_through_a_link(linked):
+    import subprocess
+
+    workspace, outside = linked
+    subprocess.run(["git", "init", "-q", str(workspace)], check=True)
+    commands = Commands(workspace)
+    assert not commands.is_safe("git commit --allow-empty -F file-link")
+    assert commands.is_safe('git commit --allow-empty -m "plain message"')  # an ordinary commit stays fine
