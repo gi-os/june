@@ -43,11 +43,16 @@ June opens with sample data. To use your own server, open Settings in the app, e
 
 If the server prints a pairing link, open it on the iPhone instead (or paste it into the server field in Settings) and tap Pair. Behind `tailscale serve` the link is an https Tailscale address, so nothing needs typing.
 
+## TestFlight and the App Store
+
+To put the app out for other people, see [docs/app-store.md](docs/app-store.md): the steps in your Apple accounts, `ios/release.sh` (archive and upload), the listing text, and `ios/screenshots.sh`. The privacy policy is [docs/privacy.md](docs/privacy.md) and support is [docs/support.md](docs/support.md).
+
 ## Docs
 
 - [docs/PLAN.md](docs/PLAN.md): phases, owners, checks
 - [docs/api.md](docs/api.md): the contract between the app and the server
 - [docs/design.md](docs/design.md): look, colors, type, screens
+- [docs/app-store.md](docs/app-store.md): TestFlight, the App Store listing and review notes
 
 ## Paintings
 
