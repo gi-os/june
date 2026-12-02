@@ -507,8 +507,7 @@ class PlaywrightBackend(Backend):
 
         def submitted(request) -> None:
             with contextlib.suppress(Exception):
-                if (request.method == "POST" and request.is_navigation_request() and request.frame == page.main_frame
-                        and origin_of(request.url) == origin_of(approved_url)):
+                if sends_sign_in(request, page.main_frame, approved_url):
                     sent.set()
 
         page.on("request", submitted)
@@ -647,6 +646,15 @@ _SIGN_IN = """
   return 'submitted';
 }
 """
+
+
+def sends_sign_in(request, frame, approved_url: str) -> bool:
+    """Whether this request carries a submitted sign-in to the approved site: the form's own POST, or the
+    page's script sending it with fetch or XHR, as most sign-in pages do now. Only from the sign-in page
+    itself, never a frame inside it, and never a GET."""
+    if request.method == "GET" or request.frame != frame or origin_of(request.url) != origin_of(approved_url):
+        return False
+    return request.is_navigation_request() or request.resource_type in ("fetch", "xhr")
 
 
 def safe_for_password(page_url: str, form_action: str) -> bool:
