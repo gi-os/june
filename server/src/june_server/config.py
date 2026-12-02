@@ -157,6 +157,27 @@ def same_address(one: str, other: str) -> bool:
 
 
 @dataclass(frozen=True)
+class MeetingSettings:
+    """Recording meetings: where the audio is turned into words, and the limits on an upload.
+
+    ``transcribe_url`` is an OpenAI-compatible address on your own network (what LM Studio, llama.cpp's
+    server and whisper.cpp's server offer), for example ``http://gpu-box:8080/v1``. Recordings never go to
+    a cloud service, so an address outside your own network is refused. Empty means no transcription yet.
+    """
+
+    transcribe_url: str = ""
+    transcribe_model: str = "whisper-1"
+    part_size: int = 8 * 1024 * 1024  # bytes in each part of an upload
+    max_megabytes: int = 1024  # the most one recording may be
+    max_hours: int = 8  # the longest one recording may go on
+
+    def __post_init__(self) -> None:
+        for name in ("part_size", "max_megabytes", "max_hours"):
+            if not isinstance(getattr(self, name), int) or isinstance(getattr(self, name), bool) or getattr(self, name) < 1:
+                raise ValueError(f"[meetings] {name} must be a whole number above 0")
+
+
+@dataclass(frozen=True)
 class CheckinSettings:
     # June looks at your day by herself and speaks up, in the app only, when something is worth it.
     enabled: bool = True
@@ -279,6 +300,7 @@ class Settings:
     privacy: PrivacySettings = field(default_factory=PrivacySettings)
     actions: ActionSettings = field(default_factory=ActionSettings)
     meeting_services: tuple[MeetingServiceSettings, ...] = ()
+    meetings: MeetingSettings = field(default_factory=MeetingSettings)
     checkins: CheckinSettings = field(default_factory=CheckinSettings)
     worker: WorkerSettings = field(default_factory=WorkerSettings)
 
@@ -367,6 +389,9 @@ def load_settings(path: Path | None = None) -> Settings:
         actions=_section(ActionSettings, raw.get("actions", {}), daily_spending_cap=str, per_purchase_cap=str, pay_with_saved_card=_switch),
         meeting_services=tuple(
             _section(MeetingServiceSettings, table, list_args=tuple) for table in raw.get("meeting_services", [])
+        ),
+        meetings=_section(
+            MeetingSettings, raw.get("meetings", {}), transcribe_url=str, transcribe_model=str, part_size=int, max_megabytes=int, max_hours=int
         ),
         checkins=_section(
             CheckinSettings,
