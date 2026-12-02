@@ -28,7 +28,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import pagefile
+from . import categories, pagefile
 from .pagefile import FOLDERS, ORIGINS, Fact, Image, Page, PageFormatError, Past, Source
 
 try:  # one writer across processes too, where the system can lock a file
@@ -141,6 +141,14 @@ def origin_for(by: str, source: Source | None, origin: str | None) -> str:
             raise WikiError(f"origin must be one of {', '.join(ORIGINS)}")
         return origin
     return "yours" if source is not None and source.kind == "chat" else "outside"
+
+
+def _tagged(fact: Fact, given: list[str] | None) -> list[str] | None:
+    """What a new fact is about: what the caller says, else the rules for anything that isn't yours.
+    What you wrote yourself is left undecided: it is yours, and nothing holds it back."""
+    if given is not None:
+        return categories.clean(given)
+    return None if fact.origin == "yours" else categories.rules_for(fact)
 
 
 def least_trusted(origins) -> str:
@@ -456,9 +464,12 @@ class WikiStore:
         source: Source | None = None,
         image: Image | None = None,
         origin: str | None = None,
+        categories: list[str] | None = None,
         **commit,
     ) -> Fact:
-        """A new fact. ``origin`` says where it came from: see ``origin_for`` for what it is when left out."""
+        """A new fact. ``origin`` says where it came from: see ``origin_for`` for what it is when left out.
+        ``categories`` says what it is about (``categories.py``); left out, the rules decide for anything that isn't
+        yours."""
         # Read the page and change it as one step. Read before the lock and another writer's batch
         # can commit in between, and this write puts the older copy of the page back.
         with self._lock:
@@ -475,6 +486,7 @@ class WikiStore:
                     image=image,
                     origin=origin_for(by, source, origin),
                 )
+                fact.categories = _tagged(fact, categories)
                 page.facts.append(fact)
                 self._write(page)
                 return copy.deepcopy(fact)
@@ -497,6 +509,7 @@ class WikiStore:
         by: str = "june",
         source: Source | None = None,
         origin: str | None = None,
+        categories: list[str] | None = None,
         **commit,
     ) -> Fact:
         """A newer version of a fact. The old words move to the page's history."""
@@ -513,6 +526,7 @@ class WikiStore:
                 source=source,
                 origin=origin_for(by, source, origin),
             )
+            new.categories = _tagged(new, categories)
             page.facts[page.facts.index(old)] = new
             page.history.append(Past(date=new.date, text=old.text, replaced_by=new.id))
             self._write(page)
@@ -547,6 +561,34 @@ class WikiStore:
             page.summary_origin = origin_for(by, None, origin)
             self._write(page)
             return copy.deepcopy(page)
+
+    def set_categories(self, page_id: str, fact_id: str, names: list[str], *, by: str = "you", **commit) -> Fact:
+        """Say what a fact is about (``[]``: none of health, money, location). What you decide stays: the tagger
+        only looks at facts nobody has decided on."""
+        names = categories.clean(names)
+        with self._lock:
+            page = self.get(page_id)
+            fact = self._fact(page, fact_id, by)
+            if fact.categories == names:
+                return copy.deepcopy(fact)
+            with self.batch(f"Tag a fact on {page.title}", by=by, **commit):
+                fact.categories = names
+                self._write(page, keep_time=True)
+                return copy.deepcopy(fact)
+
+    def tag_untagged(self, **commit) -> int:
+        """Give the rules' tags to every fact nobody has decided on yet, in one commit. Returns how many facts changed."""
+        with self._lock:
+            todo = [(page, fact) for page in self.pages() for fact in page.facts if fact.categories is None and fact.origin != "yours"]
+            if not todo:
+                return 0
+            with self.batch("Tag facts by what they are about", **commit):
+                for page in {page.id: page for page, _ in todo}.values():
+                    for fact in page.facts:
+                        if fact.categories is None and fact.origin != "yours":
+                            fact.categories = categories.rules_for(fact)
+                    self._write(page, keep_time=True)
+            return len(todo)
 
     def keep_fact(self, page_id: str, fact_id: str, *, by: str = "you", **commit) -> Fact:
         """You looked at a fact in the review list and kept it. It still counts as where it came from; it is only

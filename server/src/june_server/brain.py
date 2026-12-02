@@ -31,6 +31,7 @@ import urllib.request
 from collections import Counter
 from collections.abc import AsyncIterator, Iterable
 
+from .memory.categories import about
 from .memory.pagefile import Fact, Page
 from .memory.review import counts_as, held, summary_counts_as, summary_held
 from .redact import fence
@@ -452,7 +453,8 @@ def shielded(
 ) -> list[Page]:
     """The pages a cloud model may see: with what came from a withheld category taken out.
 
-    A fact is dropped when its source is in a withheld category. Visits are stored as notes, so
+    A fact is dropped when its source is in a withheld category, or when it is about one (``memory/categories.py``:
+    its tags, and every tag while a fact from mail or Messages has none yet). Visits are stored as notes, so
     ``visit_facts`` names them for the location category; ``contact_pages`` names the pages whose
     summary came from contacts. A page that lost a fact, or whose summary came from a withheld
     category, also loses its summary (it may have been written from what was dropped), unless you
@@ -471,6 +473,7 @@ def shielded(
             f
             for f in page.facts
             if not (f.source and SOURCE_CATEGORY.get(f.source.kind) in withheld)
+            and not (about(f) & withheld)
             and not ("location" in withheld and f.id in visits)
             and not (cloud_chats is not None and f.source and f.source.kind == "chat" and f.source.id not in cloud_chats)
         ]
