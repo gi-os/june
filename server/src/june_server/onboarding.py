@@ -62,6 +62,7 @@ class Onboarding:
         pages_made: Callable[[], int] | None = None,
         style_source: Callable[[str], bool] | None = None,
         style_enabled: Callable[[str], bool] | None = None,
+        style_connect: Callable[[str], None] | None = None,
     ) -> None:
         self._delay = settings.sample_delay
         self._uploads = uploads
@@ -71,6 +72,7 @@ class Onboarding:
         self._sources = sample_life.sources()
         self._not_built: set[str] = set()
         self._style_source = style_source or (lambda source: False)
+        self._style_connect = style_connect
         if self.real:
             for source_id, name in (("docs", "Documents"), ("chat", "Chats with June")):
                 self._sources[source_id] = Source(id=source_id, name=name, where="server", status="off")
@@ -127,6 +129,8 @@ class Onboarding:
         if source_id in self._blocked:
             raise ApiError(409, "conflict", f"{source.name} is turned off in the server's config")
         if self._style_source(source_id):
+            if self._style_connect is not None:
+                self._style_connect(source_id)
             self._turn_on(source)
             source.detail = None
             return ConnectResult(next="done")

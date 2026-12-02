@@ -30,9 +30,7 @@ def setup(state: State = Depends(get_state)) -> Setup:
 
 @router.post("/sources/{source_id}/connect", response_model=ConnectResult, **OUT)
 async def connect(source_id: str, state: State = Depends(get_state)) -> ConnectResult:
-    result = state.onboarding.connect(source_id)
-    state.connect_style(source_id)
-    return result
+    return state.onboarding.connect(source_id)
 
 
 @router.delete("/sources/{source_id}", status_code=204, response_class=Response)

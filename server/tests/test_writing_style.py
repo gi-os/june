@@ -1,6 +1,8 @@
 import asyncio
 import json
+import os
 from dataclasses import replace
+from pathlib import Path
 from stat import S_IMODE
 
 from fastapi.testclient import TestClient
@@ -49,6 +51,45 @@ def test_style_export_and_state_permissions(settings):
     state.chmod(0o644)
     assert WritingStyle(data_dir).count("mail") == 1
     assert S_IMODE(state.stat().st_mode) == 0o600
+
+
+def test_style_export_connection_retries_and_accepts_a_readable_export(settings, tmp_path, monkeypatch):
+    settings = replace(settings, source=tmp_path / "june.local.toml")
+    write_export(settings, "mail", {"id": "sent", "text": "See you there.", "authored_by_you": True})
+    export = settings.server.data_dir / "style" / "mail.jsonl"
+    export.chmod(0o640)
+    client = paired(settings)
+    style = client.app.state.june.style
+    path = "/v1/sources/mail/connect"
+    real_open = Path.open
+
+    def denied(path, *args, **kwargs):
+        if path == export:
+            raise PermissionError
+        return real_open(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "open", denied)
+        assert client.post(path, json={}).status_code == 409
+        assert not style.enabled("mail")
+        assert style.count("mail") == 0
+        assert not WritingStyle(settings.server.data_dir).enabled("mail")
+        sources = client.get("/v1/setup").json()["sources"]
+        assert next(source for source in sources if source["id"] == "mail")["status"] == "off"
+
+    real_chmod = os.fchmod
+
+    def not_owner(fd, mode):
+        if os.fstat(fd).st_ino == export.stat().st_ino:
+            raise PermissionError
+        return real_chmod(fd, mode)
+
+    monkeypatch.setattr(os, "fchmod", not_owner)
+    assert client.post(path, json={}).json() == {"next": "done"}
+    assert style.count("mail") == 1
+    assert WritingStyle(settings.server.data_dir).enabled("mail")
+    style.read_exports()
+    assert style.count("mail") == 1
 
 
 class StubLocalModel:

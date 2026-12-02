@@ -177,13 +177,25 @@ class WritingStyle:
 
     def connect(self, source: str, history: Iterable[Writing] = ()) -> None:
         with self._lock:
-            if not self.enabled(source):
-                self._data["enabled"].append(source)
+            if self.enabled(source):
+                return
+            if source in EXPORTS and self._folder is not None:
+                try:
+                    writing = self._read_export(source)
+                except FileNotFoundError:
+                    if not self.count(source):
+                        raise
+                else:
+                    self._put(source, writing)
             if source == "chat" and not self._data.get("chat_started"):
-                self._data["chat_started"] = True
                 self._put(source, history)
-            self.read_exports()
-            self._save()
+                self._data["chat_started"] = True
+            self._data["enabled"].append(source)
+            try:
+                self._save()
+            except OSError:
+                self._data["enabled"].remove(source)
+                raise
 
     def disconnect(self, source: str, forget: bool) -> None:
         if source not in SOURCES:
@@ -219,6 +231,21 @@ class WritingStyle:
                 self._put(source, (item,))
                 self._save()
 
+    def _read_export(self, source: str) -> list[Writing]:
+        writing = []
+        with self._path_for(source).open(encoding="utf-8", errors="replace") as stream:
+            try:
+                os.fchmod(stream.fileno(), 0o600)
+            except PermissionError:
+                # A private staging copy can be readable without being owned by June.
+                pass
+            for line in stream:
+                try:
+                    writing.append(Writing.model_validate_json(line))
+                except ValidationError:
+                    continue
+        return writing
+
     def read_exports(self) -> None:
         if self._folder is None:
             return
@@ -228,13 +255,7 @@ class WritingStyle:
                 if not self.enabled(source):
                     continue
                 try:
-                    with self._path_for(source).open(encoding="utf-8", errors="replace") as stream:
-                        os.fchmod(stream.fileno(), 0o600)
-                        for line in stream:
-                            try:
-                                self._put(source, (Writing.model_validate_json(line),))
-                            except ValidationError:
-                                continue
+                    self._put(source, self._read_export(source))
                 except FileNotFoundError:
                     continue
             if revision != self._revision:

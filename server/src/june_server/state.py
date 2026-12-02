@@ -22,7 +22,7 @@ from pydantic import ValidationError
 
 from . import clock, sample, sample_life
 from .config import Settings
-from .errors import not_found
+from .errors import ApiError, not_found
 from .memory.wiki import WikiMemory
 from .models import (
     Board,
@@ -149,6 +149,7 @@ class State:
             pages_made=lambda: len(self.mine.store.pages()),
             style_source=self.style.available,
             style_enabled=self.style.enabled,
+            style_connect=self.connect_style,
         )
         self.privacy = PrivacyStore(settings.consent_seconds)
         self.meetings = Meetings(settings.sample_delay, sample=not self.real)
@@ -184,9 +185,12 @@ class State:
         await self.meetings.stop()
 
     def connect_style(self, source: str) -> None:
-        if self.style.available(source) and not self.style.enabled(source):
+        if not self.style.enabled(source):
             history = (writing for message in self.messages if (writing := self._chat_writing(message)) is not None)
-            self.style.connect(source, history if source == "chat" else ())
+            try:
+                self.style.connect(source, history if source == "chat" else ())
+            except OSError:
+                raise ApiError(409, "conflict", "June couldn't import this writing source. Check the private copy and try again.") from None
             self._style_wake.set()
 
     def disconnect_style(self, source: str, forget: bool) -> None:
