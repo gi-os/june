@@ -569,6 +569,11 @@ class Sentinel:
                 return item["verdict"], "rule"
         return said
 
+    def _broken_caps(self) -> list[str]:
+        """The config's caps that aren't amounts and that the policy file doesn't set instead (it wins when it does)."""
+        overridden = {"daily_spending_cap": self._policy.cap is not None, "per_purchase_cap": self._policy.per_purchase is not None}
+        return [name for name in self._bad_caps if not overridden[name]]
+
     def _caps(self) -> tuple[Decimal | None, Decimal | None]:
         """The daily cap and the per-purchase cap: the policy file's, or else the config's."""
         policy = self._policy
@@ -579,8 +584,8 @@ class Sentinel:
     def _spending_problem(self, cost: Any, *, own_only: bool = False) -> str:
         """Why ``cost`` may not be spent, or "". ``own_only`` counts only what this log saw committed:
         at the moment an approved proposal runs, the proposals' total already holds its own cost."""
-        if self._bad_caps:  # a cap the owner wrote that can't be read: nothing is bought, whatever it costs
-            return f"[actions] {self._bad_caps[0]} is not an amount, so June buys nothing until it is fixed"
+        if bad := self._broken_caps():  # a cap the owner wrote that can't be read: nothing is bought, whatever it costs
+            return f"[actions] {bad[0]} is not an amount, so June buys nothing until it is fixed"
         if cost is None or cost == "":
             return ""  # no amount to weigh; the floor already makes it ask
         amount = _money(cost)
@@ -599,7 +604,25 @@ class Sentinel:
         with self._lock:
             self._load_policy()
             cap, per_purchase = self._caps()
-            return not self._bad_caps and cap is not None and per_purchase is not None
+            return not self._broken_caps() and cap is not None and per_purchase is not None
+
+    def peek(self, kind: str, target: str = "", *, tainted: bool = False) -> Verdict:
+        """What ``check`` would say, without a log line and without counting against a limit: for choosing
+        between actions before one is checked for real. A kind whose limit is reached is ``deny``."""
+        name = kind_name(kind)
+        with self._lock:
+            self._load_policy()
+            verdict, _reason, _rule, spec = self._decide(name, str(target or ""), None, tainted)
+            return "deny" if verdict != "deny" and self._limit_reached(name, spec) else verdict
+
+    def _limit_reached(self, kind: str, spec: Kind) -> bool:
+        """Whether the next ``kind`` would be past its limit. Counts nothing."""
+        limit = self._policy.limits.get(kind) or spec.limit
+        if not limit:
+            return False
+        most, per = limit
+        since = self._monotonic() - per
+        return sum(1 for moment in self._windows[kind] if moment > since) >= most
 
     def recheck(self, kind: str, target: str = "", *, cost: Any = None, hold: bool = False) -> str:
         """Checked again at the moment an action runs, after its first check (and maybe an approval that

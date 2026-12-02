@@ -958,15 +958,28 @@ class State:
             if name.startswith("browser_"):
                 return await self._browser_tool(name, args, approver, turn, read_before)
             if name in AGENT_TOOL_NAMES:
+                search_kind = None
                 if name == "search_messages" and not str(args.get("source") or "").strip():
                     # No source means mail and Messages. Each is searched only if the gate allows it: one the owner
                     # turned off narrows the search to the other, and the gate checks that one again below.
-                    allowed = {source: (await self.gate.check(f"{source}.read", name, turn=turn)) for source in ("mail", "messages")}
-                    if not any(decision.allowed for decision in allowed.values()):
-                        return self._not_done(allowed["mail"].reason)
-                    if not all(decision.allowed for decision in allowed.values()):
-                        args = {**args, "source": next(source for source, decision in allowed.items() if decision.allowed)}
+                    # First the sources it can read at all (connected, not kept home), then the gate on those. Peeked,
+                    # not checked: the search itself is checked once below, so it counts once. A source at its limit
+                    # peeks as deny, so it is left out before anything else is counted.
+                    readable = self.inbox.readable(frozenset(turn.get("withheld") or ())) or {"mail", "messages"}  # none: the tool says why
+                    allowed = [source for source in ("mail", "messages") if source in readable and self.gate.sentinel.peek(f"{source}.read", name) == "allow"]
+                    if not allowed:  # the gate's own reason, for a source the search could have read
+                        blocked = next(source for source in ("mail", "messages") if source in readable)
+                        return self._not_done((await self.gate.check(f"{blocked}.read", name, turn=turn)).reason)
+                    if len(allowed) < len(readable):  # the gate turned one off: search only the other
+                        args = {**args, "source": allowed[0]}
+                    elif allowed == ["messages"]:
+                        search_kind = "messages.read"  # only Messages can be read: it is checked as that
+                    elif len(allowed) == 2 and not (await self.gate.check("messages.read", name, turn=turn)).allowed:
+                        # Both: the search is checked as mail below, and Messages here, so each counts against its
+                        # own limit. Messages past its limit narrows the search to mail.
+                        args = {**args, "source": "mail"}
                 kind, target = hands.agent_kind(name, args)
+                kind = search_kind or kind
                 acted = await self.gate.act(kind, target, "", turn, hands.agent_tool(self.agent_tools, name, args, turn))
                 if not acted.ran:
                     return self._held(acted, turn)
