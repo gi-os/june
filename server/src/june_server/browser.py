@@ -519,11 +519,15 @@ _SIGN_IN = """
   const usable = input => input.isConnected && !input.matches(':disabled') && !input.readOnly &&
     input.getClientRects().length > 0 && getComputedStyle(input).visibility === 'visible';
   const action = () => own(HTMLFormElement.prototype, 'action').get.call(form);
+  const formTarget = () => own(HTMLFormElement.prototype, 'target').get.call(form) ||
+    document.querySelector('base[target]')?.target || '_self';
+  const sameTab = target => target.toLowerCase() === '_self';
   const approvedForm = () => location.href === approved && usable(el) && el.type === 'password' &&
     el.form === form && own(HTMLFormElement.prototype, 'method').get.call(form) === 'post' &&
-    sameOrigin(action()) &&
+    sameOrigin(action()) && sameTab(formTarget()) &&
     submitters().every(b => (!b.hasAttribute('formmethod') || b.formMethod === 'post') &&
-      (!b.hasAttribute('formaction') || sameOrigin(b.formAction)));
+      (!b.hasAttribute('formaction') || sameOrigin(b.formAction)) &&
+      (!b.hasAttribute('formtarget') || sameTab(b.formTarget)));
   const fill = (field, value) => {
     own(HTMLInputElement.prototype, 'value').set.call(field, value);
     field.dispatchEvent(new Event('input', {bubbles: true}));

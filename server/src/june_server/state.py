@@ -953,7 +953,7 @@ class State:
             if outcome == "moved":
                 return False, "The browser left the approved page, so June didn't put the password in."
             if outcome == "unsafe":
-                return False, f"The form on {domain} would send the password somewhere else, or not over https, so June didn't put it in."
+                return False, f"June couldn't verify a same-tab HTTPS sign-in form on {domain}, so June didn't put the password in."
             if outcome == "filled":
                 self.browser.ask_for_help("Check the sign-in and send it")
                 return False, "June filled in the sign-in, but the page didn't send it. Finish it in the browser."
