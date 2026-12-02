@@ -395,7 +395,9 @@ def test_desk_checkout_does_not_act_after_timeout(browsing, monkeypatch):
     tool(client, june, "browser_open", url="https://shop.example")
     result, *_ = tool(client, june, "browser_click", yes, ref="e2", amount="9.99", currency="USD")
     assert "didn't finish checkout in time" in result
-    client.portal.call(june.browser.your_input, {"type": "hand_back"})
+    assert client.get("/v1/browser").json()["state"] == "idle"
+    tool(client, june, "browser_open", url="https://other.example")
+    assert fake.url == "https://other.example"
     assert fake.clicked == []
 
 

@@ -655,11 +655,11 @@ class JuneBrowser:
         kind = message.get("type")
         if kind == "hand_back":
             if self.state in ("yours", "needs_you"):
-                handoff, self.handoff = self.handoff, None
-                self._handoff_note = None
-                self._set("idle")
+                handoff = self.handoff
                 if handoff is not None:
+                    self.cancel_handoff(handoff)
                     handoff.set()
+                self._set("idle")
             return
         if kind not in ("tap", "scroll", "text", "key", "go", "back"):
             return
@@ -737,6 +737,14 @@ class JuneBrowser:
         except TimeoutError:
             return False
         return True
+
+    def cancel_handoff(self, handoff: asyncio.Event) -> None:
+        if self.handoff is not handoff:
+            return
+        self.handoff = None
+        self._handoff_note = None
+        if self.state == "needs_you":
+            self._set("idle")
 
     def ask_for_help(self, note: str) -> str:
         self.require_available()

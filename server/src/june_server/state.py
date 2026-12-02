@@ -695,6 +695,7 @@ class State:
         try:
             return await self.browser.wait_for_you(handoff, BROWSER_HELP_WAIT)
         finally:
+            self.browser.cancel_handoff(handoff)
             if run is not None:
                 run.emit("status", {"status": "working"})
 
