@@ -951,6 +951,7 @@ class State:
             if name.startswith("browser_"):
                 return await self._browser_tool(name, args, approver, turn, read_before)
             if name in AGENT_TOOL_NAMES:
+                search_kind = None
                 if name == "search_messages" and not str(args.get("source") or "").strip():
                     # No source means mail and Messages. Each is searched only if the gate allows it: one the owner
                     # turned off narrows the search to the other, and the gate checks that one again below.
@@ -962,7 +963,14 @@ class State:
                         return self._not_done((await self.gate.check("mail.read", name, turn=turn)).reason)
                     if len(allowed) < len(readable):  # the gate turned one off: search only the other
                         args = {**args, "source": allowed[0]}
+                    elif allowed == ["messages"]:
+                        search_kind = "messages.read"  # only Messages can be read: it is checked as that
+                    elif not (await self.gate.check("messages.read", name, turn=turn)).allowed:
+                        # Both: the search is checked as mail below, and Messages here, so each counts against its
+                        # own limit. Messages past its limit narrows the search to mail.
+                        args = {**args, "source": "mail"}
                 kind, target = hands.agent_kind(name, args)
+                kind = search_kind or kind
                 acted = await self.gate.act(kind, target, "", turn, hands.agent_tool(self.agent_tools, name, args, turn))
                 if not acted.ran:
                     return self._held(acted, turn)

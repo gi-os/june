@@ -523,6 +523,23 @@ def test_a_search_checks_only_the_sources_it_can_read(browsing):
     assert result.startswith("That didn't happen") and len(searched) == 1  # mail, the only source it could read, is off
 
 
+def test_a_search_of_both_counts_against_each_limit(browsing):
+    client, june, fake = browsing
+    june.inbox.readable = lambda withheld=(): {"mail", "messages"}
+    (client.app.state.settings.server.data_dir / "sentinel.json").write_text(json.dumps({"limits": {"messages.read": {"max": 1, "per": 3600}}}))
+    searched: list[dict] = []
+    run = june.agent_tools.run
+
+    async def watching(name, args, turn):
+        searched.append(dict(args))
+        return await run(name, args, turn)
+
+    june.agent_tools.run = watching
+    for _ in range(2):
+        client.portal.call(june._use_tool, call("search_messages", query="invoice"), "asked", None)
+    assert searched[0].get("source") is None and searched[1]["source"] == "mail"  # Messages' one look an hour is used
+
+
 def test_choosing_what_a_search_reads_counts_once(tmp_path):
     (tmp_path / "sentinel.json").write_text(json.dumps({"limits": {"messages.read": {"max": 1, "per": 3600}}}))
     sentinel = Sentinel(tmp_path)  # one look at Messages an hour
