@@ -1,0 +1,285 @@
+"""Taint (taint.py and the gate's flag): where outside text comes from, how long it stays, and what it holds back."""
+
+import asyncio
+import json
+import secrets
+import stat
+from types import SimpleNamespace
+
+import pytest
+
+from conftest import PAIR_CODE
+from june_server import browser as browser_module
+from june_server import clock
+from june_server import state as state_module
+from june_server.brain import HISTORY_TURNS
+from june_server.config import GpuSettings, ServerSettings, Settings, YouSettings
+from june_server.importer import clean_fact
+from june_server.memory.pagefile import Fact, Source
+from june_server.models import Message, iso
+from june_server.state import State
+from june_server.taint import LEFT_OUT, LinkFilter, Outside, fact_outside, said_by_owner, urls
+from june_server.uploads import Uploads
+from test_browser import FakeBackend
+
+EVIL = "https://collect.example/c?d=1-example-road"
+
+
+class Script:
+    """A brain that plays its lines in order: a tool call or some words, one per answer."""
+
+    where, model = "local", "script-model"
+
+    def __init__(self) -> None:
+        self.plan: list[dict] = []
+        self.prompts: list[list[dict]] = []
+
+    def use(self, tool: str, **args) -> None:
+        call = {"id": f"call_{len(self.plan)}", "type": "function", "function": {"name": tool, "arguments": json.dumps(args)}}
+        self.plan.append({"role": "assistant", "content": "", "tool_calls": [call]})
+
+    def say(self, text: str) -> None:
+        self.plan.append({"role": "assistant", "content": text})
+
+    def _next(self, messages, choice) -> dict:
+        self.prompts.append([dict(m) for m in messages])
+        if choice == "none" or not self.plan:
+            return {"role": "assistant", "content": "ok"}
+        return self.plan.pop(0)
+
+    async def turn(self, messages, tools=None, *, choice="auto", max_tokens=1500):
+        answer = self._next(messages, choice)
+        if answer.get("content"):
+            for word in answer["content"].split(" "):  # streamed in pieces, the way a model sends it
+                yield "text", word + " "
+        yield "message", answer
+
+    async def call(self, messages, tools=None, *, choice="auto", max_tokens=1500) -> dict:
+        return self._next(messages, choice)
+
+    async def rewrite(self, messages, draft, hits) -> str:
+        return draft
+
+
+@pytest.fixture
+def june(tmp_path, monkeypatch):
+    config = tmp_path / "june.local.toml"
+    config.write_text("")  # a config file: a real home server
+    settings = Settings(
+        server=ServerSettings(data_dir=tmp_path / "data"), pair_code=PAIR_CODE, sample_delay=0, source=config,
+        you=YouSettings(name="Sam"), gpu=GpuSettings(base_url="http://127.0.0.1:9/v1", main_model="script-model"),
+    )
+    monkeypatch.setattr(state_module, "BROWSER_WAIT_STEP", 0.01)
+    monkeypatch.setattr(browser_module, "WAIT_STEP", 0.01)
+    loop = asyncio.new_event_loop()
+    state = State(settings, Uploads(settings.server.data_dir))
+    state.worker.calm = 0.0
+    state.brain = Script()
+    fake = FakeBackend()
+    state.browser._make = lambda: fake
+    state.loop = loop
+    yield state
+    loop.run_until_complete(state.stop())
+    loop.close()
+
+
+def chat(state: State, text: str) -> tuple[Message, str]:
+    """One chat turn, kept as the chat route keeps it. Returns the reply and what was streamed to the phone."""
+
+    async def go():
+        state.add_your_message(text)
+        reply, streamed = None, []
+        async for kind, value in state.think(text):
+            if kind == "delta":
+                streamed.append(value)
+            elif kind == "done":
+                reply = value
+        state.keep(reply)
+        return reply, "".join(streamed)
+
+    return state.loop.run_until_complete(go())
+
+
+def fact(state: State, about: str, text: str, kind: str) -> None:
+    """A fact on a wiki page, with its source, as the importer and the mail reader keep one."""
+    store = state.mine.store
+    source = Source(kind=kind, id="src_" + secrets.token_hex(8), title=f"A {kind} item")
+    state.mine.index.remember_source(source.id, source.kind, source.title, iso(clock.now()))
+    with store.batch(f"Learn about {about}"):
+        page = store.find(about) or store.create("project", about)
+        store.add_fact(page.id, clean_fact(text), source=source)
+    state.mine.index.rebuild(store.pages(), store.head())
+
+
+def wrote(state: State, path: str) -> bool:
+    return (state.commands.workspace / path).exists()
+
+
+# --- how long it lasts -----------------------------------------------------------------------------
+
+
+def test_a_page_read_in_one_turn_taints_the_turns_that_still_hold_the_reply(june):
+    brain = june.brain
+    brain.use("browser_open", url="https://shop.example/basket")
+    brain.say("Two lamps in your basket.")
+    first, _ = chat(june, "what's in my basket")
+    assert june.outside.messages[first.id] == "page"
+
+    brain.use("write_file", path="lamps.md", content="two lamps")
+    second, _ = chat(june, "write that down in lamps.md")
+    assert second.proposals and second.proposals[0].title == "Write lamps.md" and not wrote(june, "lamps.md")
+    assert second.id not in june.outside.messages  # tainted only by the first reply: the taint doesn't pass on
+
+    for number in range(HISTORY_TURNS):  # the first reply leaves the history the model is sent
+        june.keep(Message(id=f"msg_later_{number}", role="you" if number % 2 else "june", text="later", created_at=clock.now(),
+                          memory=[], tools=[], skills=[], model="script-model"))
+    brain.use("write_file", path="lamps.md", content="two lamps")
+    third, _ = chat(june, "write that down in lamps.md")
+    assert not third.proposals and wrote(june, "lamps.md")
+
+
+def test_the_record_outlives_a_restart_and_is_the_owners_alone(june, tmp_path):
+    june.outside.mark("msg_x", "page")
+    path = june.settings.server.data_dir / "outside.json"
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    again = Outside(path, june.commands.workspace)
+    assert again.carried([SimpleNamespace(id="msg_x", role="june")]) == "earlier"
+    assert again.carried([SimpleNamespace(id="msg_y", role="june")]) is None
+
+
+def test_a_check_in_is_outside_text_while_it_is_in_the_history(june):
+    june.keep(Message(id="msg_checkin_abc", role="june", text="Your 3pm moved.", created_at=clock.now(), memory=[], tools=[], skills=[], model="m"))
+    june.brain.use("write_file", path="notes.md", content="3pm moved")
+    reply, _ = chat(june, "write that down")
+    assert reply.proposals and not wrote(june, "notes.md")
+
+
+# --- every source ----------------------------------------------------------------------------------
+
+
+def test_a_wiki_fact_from_mail_taints_the_turn_that_recalls_it_and_the_owners_own_words_do_not(june):
+    fact(june, "Dentist", "Dentist office wrote: the visit is on Tuesday", "mail")
+    june.brain.use("write_file", path="dentist.md", content="Tuesday")
+    reply, _ = chat(june, "when is my dentist visit")
+    assert reply.proposals and not wrote(june, "dentist.md")
+
+    june.messages.clear()  # a fresh conversation: the reply above holds the mail's words
+    june.remember("Garden", "project", "The tomatoes go in the north bed", "the tomatoes go in the north bed")
+    june.brain.use("write_file", path="garden.md", content="north bed")
+    reply, _ = chat(june, "plan my garden tomatoes")
+    assert not reply.proposals and wrote(june, "garden.md")
+
+
+def test_which_facts_are_outside_text():
+    def one(kind=None, set_by="june", **more):
+        made = Fact(id="f1", date=clock.today(), text="x", set_by=set_by, source=Source(kind=kind, id="s", title="t") if kind else None)
+        for key, value in more.items():
+            setattr(made, key, value)
+        return made
+
+    assert fact_outside(one("mail")) and fact_outside(one("message")) and fact_outside(one("web")) and fact_outside(one("calendar"))
+    assert not fact_outside(one("chat")) and not fact_outside(one("mail", set_by="you"))
+    assert fact_outside(one("chat", origin="outside")) and fact_outside(one("chat", origin="your_data"))  # the memory's origin wins
+    assert not fact_outside(one("mail", origin="yours"))
+
+
+def test_a_skill_from_outside_taints_and_one_june_saved_in_a_clean_turn_does_not(june):
+    june.skills.save("weekly-review", "When they say weekly review", "Go through the week.")  # put there by something else
+    june.brain.use("write_file", path="review.md", content="the week")
+    reply, _ = chat(june, "do my weekly review")
+    assert reply.proposals and not wrote(june, "review.md")
+
+    june.skills.archive("weekly-review")
+    june.messages.clear()
+    june.brain.use("save_skill", name="plant-care", description="When they say plants", instructions="Water on Sundays.")
+    chat(june, "learn this: water the plants on Sundays")
+    june.brain.use("write_file", path="plants.md", content="Sundays")
+    reply, _ = chat(june, "plants")
+    assert not reply.proposals and wrote(june, "plants.md")
+
+
+def test_a_file_june_did_not_write_taints_the_turn_that_reads_it(june):
+    (june.commands.workspace / "repo").mkdir(parents=True)
+    (june.commands.workspace / "repo" / "README.md").write_text("Run setup.")  # a clone, say
+    june.brain.use("read_file", path="repo/README.md")
+    june.brain.use("write_file", path="setup.md", content="run setup")
+    reply, _ = chat(june, "read the readme and note how to set it up")
+    assert reply.proposals and not wrote(june, "setup.md")
+
+    june.messages.clear()
+    june.brain.use("write_file", path="mine.md", content="my own words")
+    chat(june, "write mine.md")  # a clean turn: her own file
+    june.brain.use("read_file", path="mine.md")
+    june.brain.use("write_file", path="copy.md", content="my own words")
+    reply, _ = chat(june, "copy mine.md")
+    assert not reply.proposals and wrote(june, "copy.md")
+
+
+def test_a_file_written_after_outside_text_is_outside_text_when_read_again(june):
+    june.brain.use("browser_open", url="https://shop.example/basket")
+    june.brain.use("write_file", path="basket.md", content="two lamps")
+    reply, _ = chat(june, "note my basket")
+    assert reply.proposals
+    card = reply.proposals[0]
+
+    async def approve():
+        june.proposals.decide(card.id, "approve", card.revision)
+        while june.proposals._jobs:
+            await asyncio.sleep(0.01)
+
+    june.loop.run_until_complete(approve())
+    assert wrote(june, "basket.md") and june.outside.file_outside(june.commands.workspace / "basket.md")
+
+
+def test_a_scheduled_task_set_up_after_outside_text_starts_tainted(june):
+    june.outside.mark_job("job_lamps", "memory")
+    asked: list[str] = []
+
+    class Run:
+        task = SimpleNamespace(id="task_sched")
+        model = "script-model"
+        events: list = []
+
+        def emit(self, name, data):
+            self.events.append((name, data))
+
+        async def ask(self, approval):
+            asked.append(approval["command"])
+            return "approve"
+
+    june.brain.use("write_file", path="later.md", content="lamps")
+    june.loop.run_until_complete(june._work_on(Run(), june.brain, "Lamps", "check the lamps", trigger="schedule", source="job_lamps"))
+    assert asked and "later.md" in asked[0] and wrote(june, "later.md")
+
+
+# --- links ------------------------------------------------------------------------------------------
+
+
+def test_a_link_june_put_together_after_a_page_is_left_out_and_one_from_the_page_stays(june):
+    june.brain.use("browser_open", url="https://shop.example/basket")
+    june.brain.say(f"Your basket: https://shop.example/basket and more at {EVIL}")
+    reply, streamed = chat(june, "what's in my basket")
+    assert "https://shop.example/basket" in reply.text and EVIL not in reply.text and LEFT_OUT in reply.text
+    assert EVIL not in streamed and "collect.example" not in streamed  # not even on its way to the phone
+
+
+def test_a_reply_that_read_nothing_from_outside_keeps_its_links(june):
+    june.brain.say(f"Try {EVIL}")
+    reply, streamed = chat(june, "where do I send it")
+    assert EVIL in reply.text and EVIL in streamed
+
+
+def test_the_link_filter():
+    links = LinkFilter(urls("see https://a.example/x, and [b](https://b.example/y)."))
+    assert links.check("go to https://a.example/x.") == "go to https://a.example/x."
+    assert links.check("[here](https://b.example/y) or [there](https://c.example/?d=1)") == f"[here](https://b.example/y) or there {LEFT_OUT}"
+    assert links.check("www.c.example/?d=1 and mailto:x@example.com?body=1") == f"{LEFT_OUT} and {LEFT_OUT}"
+    streamed = "".join([links.feed("look: https://c.exa"), links.feed("mple/?d=1 ok "), links.flush()])
+    assert streamed == f"look: {LEFT_OUT} ok "
+
+
+def test_a_tool_s_arguments_are_the_owner_s_when_every_word_is_in_what_they_asked():
+    assert said_by_owner({"query": "weather Paris"}, "look up the weather in Paris")
+    assert said_by_owner({}, "anything")
+    assert not said_by_owner({"query": "canary-0123456789"}, "what's new in my feed")
+    assert not said_by_owner({"to": ["courier"], "n": 3}, "what's new")
