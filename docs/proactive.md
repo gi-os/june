@@ -427,6 +427,8 @@ june-2026-12-02/
 
 - **Formats that need no June in fifty years:** UTF-8 text, markdown, HTML without scripts, CSV, JSON lines, JPEG, `.eml`, `.ics`. Each has many readers today and is simple enough to read by hand.
 - **Two presets.** *Everything* is your own backup. *Who I was* is the article, pages, facts, lists, your own writing and photos, without the raw mail and messages from other people. Their private words weren't given to you to pass on.
+- **Built from the current pages only.** The export never ships the wiki's git history, chat logs or the indexes. Forgetting a fact today is a new commit, so its words stay in `git log -p` and in other stores; the export reads none of them.
+- **Forgotten stays forgotten,** in the export and for whoever opens it after you die. So the export depends on the real erase (a server PR offered separately, which removes forgotten words from git history and the other stores) landing first.
 
 ### After you die
 
@@ -525,7 +527,7 @@ Server work is pond's, app work is work's. Each step is one PR into `main` with 
 | 4 | **Answers that use what she knows, and coming back.** The digest, vector recall, the character budget, the prompt line, away and return; `taste` questions and "found without the name" in the runner | `brain.py`, `state.py`, `memory/index.py`, `outbox.py`, `evals/memory_eval.py`, `server/docs/evals.md`, `server/docs/memory.md`, `server/tests/test_return.py` | None |
 | 5 | **More sources, in Setup.** Media server, YouTube likes, export-file drop folder (X archive, Takeout, Meta, TikTok), browser history from the Mac; each a source you connect, forget and keep home | `signals/media.py`, `signals/youtube.py`, `signals/files.py`, `signals/browser.py`, `routes/setup.py`, `privacy.py`; `ios/` Setup rows | `contract` PR: signal sources in `Setup.sources` and `never_send`, and browser history as always home |
 | 6 | **Calendar, Reminders and the notebook.** The three kinds and the filing test; June's calendar with its limits; `list` pages and the Lists app; jotting from chat, Siri, share and Apple Notes; ideas that arrive with the action ready | `filing.py`, `ideas.py`, `memory/pagefile.py` (`list`), `apps/lists` (built-in app), `importer.py` (skip June's calendar), `phone.py`, `proposals.py`; `ios/` calendar writes and June's calendar | `contract` PR: `calendar_add`, `availability`, the calendar's name on ingest, `stream.event_id`, the ideas setting |
-| 7 | **The article and the export.** `about/` sections with footnotes and the grounding check, `by: you` sections, rebuild rules; `june-server export` with both presets | `memory/article.py`, `worker.py` (job `article`), `cli.py`, `export.py`, `server/docs/memory.md` | None for the export. A `contract` PR later for reading the article in the app |
+| 7 | **The article and the export.** `about/` sections with footnotes and the grounding check, `by: you` sections, rebuild rules; `june-server export` with both presets, from current pages only. **Depends on the real erase landing first** | `memory/article.py`, `worker.py` (job `article`), `cli.py`, `export.py`, `server/docs/memory.md` | None for the export. A `contract` PR later for reading the article in the app |
 
 ## Open questions
 
@@ -540,3 +542,4 @@ Server work is pond's, app work is work's. Each step is one PR into `main` with 
 9. **Ideas on the calendar from the start?** Recommended: off until you switch it on; June offers it once, after five Keeps.
 10. **Where does June's calendar live?** Recommended: your iCloud account, so it shows on the Mac and the watch too. Its events carry only the find and its link, so syncing them shows Apple nothing about your signals. The other choice is on the phone only.
 11. **Work hours: set or learned?** Recommended: set in config (weekdays 09:00 to 18:00 by default), plus any event in the work space counts as busy. Learning them from the calendar can come later.
+12. **Facts that are "mine only"?** Should you be able to mark a fact "mine only, never in the export" without forgetting it? Recommended: yes, as a mark only you can set on a fact, next to `(you)`. June still uses it while you're alive; every export preset leaves it out.
