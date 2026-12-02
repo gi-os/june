@@ -5,6 +5,14 @@ import Testing
 struct MeetingServicesTests {
     private let decoder = JuneCoding.makeDecoder()
 
+    @Test @MainActor func onlyLinksToHTTPSMeetingServices() {
+        let secure = "https://example.com/meeting"
+        #expect(MeetingView.serviceLink(secure)?.absoluteString == secure)
+        #expect(MeetingView.serviceLink("http://example.com/meeting") == nil)
+        #expect(MeetingView.serviceLink("https:///meeting") == nil)
+        #expect(MeetingView.serviceLink(nil) == nil)
+    }
+
     private func meeting(_ extra: String = "") throws -> Meeting {
         try decoder.decode(Meeting.self, from: Data("""
             {"id":"mtg_test","title":"Check-in",

@@ -14,6 +14,12 @@ struct MeetingView: View {
 
     private var meeting: Meeting? { meetings.details[id] ?? meetings.meetings.first { $0.id == id } }
 
+    static func serviceLink(_ target: String?) -> URL? {
+        guard let target, let url = URL(string: target), url.scheme?.lowercased() == "https",
+              let host = url.host(), !host.isEmpty else { return nil }
+        return url
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -59,8 +65,7 @@ struct MeetingView: View {
             }
             if !m.people.isEmpty { peopleRow(m.people) }
             if let service = m.service {
-                if let target = service.url, let url = URL(string: target),
-                   let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme), url.host() != nil {
+                if let url = Self.serviceLink(service.url) {
                     Link(destination: url) {
                         Label("Open in \(service.name)", systemImage: "arrow.up.right")
                             .font(.subheadline.weight(.semibold))
