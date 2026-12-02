@@ -95,6 +95,15 @@ struct MoneyResponse: Codable, Hashable, Sendable {
 
 // MARK: Setup
 
+struct StyleCheck: Codable, Hashable, Identifiable, Sendable {
+    struct Choice: Codable, Hashable, Identifiable, Sendable {
+        var id: String
+        var text: String
+    }
+    var id: String
+    var choices: [Choice]
+}
+
 struct Setup: Codable, Hashable, Sendable {
     enum Stage: String, LenientEnum, Sendable {
         case connect, reading, review, done
@@ -380,6 +389,7 @@ struct Draft: Codable, Hashable, Identifiable, Sendable {
     var subject: String?
     var text: String
     var updatedAt: Date
+    var styleNote: String?
 }
 
 struct DraftPatch: Codable, Sendable {

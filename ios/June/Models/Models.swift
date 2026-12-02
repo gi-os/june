@@ -412,7 +412,30 @@ struct Night: Codable, Hashable, Identifiable, Sendable {
     var score: Score?
     var signals: Signals?
     var voice: Voice?
+    var draftEditScore: DraftEditScore?
     var id: String { date }
+}
+
+struct DraftEditScore: Codable, Hashable, Sendable {
+    var percent: Int
+    var drafts: Int
+}
+
+struct StyleItem: Codable, Hashable, Identifiable, Sendable {
+    enum Scope: String, Codable, Sendable { case general, place, person }
+    enum Status: String, Codable, Sendable { case learned, fixed, hidden }
+    var id: String
+    var text: String
+    var scope: Scope
+    var label: String?
+    var status: Status
+}
+
+struct StyleDecision: Encodable, Sendable {
+    enum Decision: String, Encodable, Sendable { case fix, hide }
+    static let maxTextLength = 240
+    var decision: Decision
+    var text: String?
 }
 
 // MARK: Desk

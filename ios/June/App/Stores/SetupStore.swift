@@ -8,6 +8,8 @@ final class SetupStore {
     private(set) var setup: Setup?
     private(set) var questions: [Question] = []
     private(set) var profile: [ProfileItem] = []
+    private(set) var styleCheck: StyleCheck?
+    private(set) var answeringStyleCheck = false
     private(set) var isLoading = false
     /// Source ids with a connect or disconnect in flight.
     private(set) var busy: Set<String> = []
@@ -24,7 +26,7 @@ final class SetupStore {
     @ObservationIgnored private unowned let app: AppStore
     init(app: AppStore) { self.app = app }
 
-    func reset() { setup = nil; questions = []; profile = []; busy = []; notes = [:]; denied = []; errorMessage = nil }
+    func reset() { setup = nil; questions = []; profile = []; styleCheck = nil; busy = []; notes = [:]; denied = []; errorMessage = nil }
 
     private func client() throws -> any JuneAPI {
         guard let api = app.api else { throw JuneAPIError.notConfigured }
@@ -37,12 +39,27 @@ final class SetupStore {
     }
 
     /// Setup state, questions and profile together.
-    func load() async {
+    func load(includeStyleCheck: Bool = false) async {
         isLoading = true
         defer { isLoading = false }
         await loadSetup()
         await loadQuestions()
         await loadProfile()
+        if includeStyleCheck { styleCheck = try? await client().styleCheck() }
+    }
+
+    func answerStyleCheck(_ check: StyleCheck, choice: StyleCheck.Choice) async -> Bool {
+        guard !answeringStyleCheck else { return false }
+        answeringStyleCheck = true
+        defer { answeringStyleCheck = false }
+        do {
+            try await client().answerStyleCheck(id: check.id, choiceID: choice.id)
+            styleCheck = nil
+            return true
+        } catch {
+            fail(error)
+            return false
+        }
     }
 
     /// Call again every few seconds while the stage is `reading` to keep progress fresh.

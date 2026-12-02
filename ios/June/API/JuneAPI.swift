@@ -35,6 +35,8 @@ protocol JuneAPI: Sendable {
 
     // Learned
     func nights(limit: Int) async throws -> [Night]
+    func styleItems() async throws -> [StyleItem]
+    func decideStyle(id: String, decision: StyleDecision) async throws -> StyleItem
     func undoChange(id: String) async throws
 
     // Desk
@@ -46,6 +48,8 @@ protocol JuneAPI: Sendable {
 
     // Setup (v0.3)
     func setup() async throws -> Setup
+    func styleCheck() async throws -> StyleCheck?
+    func answerStyleCheck(id: String, choiceID: String) async throws
     func connectSource(id: String) async throws -> ConnectResponse
     func disconnectSource(id: String, forget: Bool) async throws
     /// Returns how many items the server accepted, and any it refused.

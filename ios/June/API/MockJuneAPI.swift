@@ -401,7 +401,8 @@ struct MockJuneAPI: JuneAPI {
                     .init(id: "chg_d3", kind: .skill, text: "GPU box checkup. Checks the model server every morning.", undoLabel: "Remove"),
                     .init(id: "chg_d4", kind: .model, text: "Trained on the GPU box. Test score 71 to 76.", undoLabel: "Roll back")],
                   score: .init(before: 71, after: 76, questions: 42),
-                  voice: .init(checked: 120, flagged: 3, rewritten: 3, testFlagged: 1, testQuestions: 20)),
+                  voice: .init(checked: 120, flagged: 3, rewritten: 3, testFlagged: 1, testQuestions: 20),
+                  draftEditScore: .init(percent: 12, drafts: 3)),
             Night(date: Self.todayKey, pebble: .mist, note: "Tonight I'll train on today's chats and check the new score.",
                   changes: [], score: nil,
                   signals: .init(edits: 12, ratings: 5, chats: 40, approvals: 3))

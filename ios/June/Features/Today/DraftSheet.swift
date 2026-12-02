@@ -46,6 +46,11 @@ struct DraftSheet: View {
                     .background(Color.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.line, lineWidth: 1))
                     .accessibilityLabel("Draft")
+                if let styleNote = draft?.styleNote {
+                    Label(styleNote, systemImage: "pencil.line")
+                        .font(.footnote).foregroundStyle(Color.ink2)
+                        .accessibilityIdentifier("draftStyleNote")
+                }
                 HStack(spacing: 10) {
                     Button {
                         UIPasteboard.general.string = text

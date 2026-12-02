@@ -8,6 +8,38 @@ final class LearnedUITests: XCTestCase {
     }
 
     @MainActor
+    func testWritingStyleCanBeHiddenAndFixed() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-useSampleData", "YES", "-JuneSkipDeviceAuth", "YES", "-JuneTab", "learned"]
+        app.launch()
+
+        let score = app.staticTexts["nightDraftEditScore"]
+        XCTAssertTrue(score.waitForExistence(timeout: 15))
+        XCTAssertEqual(score.label, "12% average edit · 3 approved drafts")
+        app.buttons["Night of Nov 28"].tap()
+        XCTAssertFalse(score.exists)
+        app.buttons["How you write"].tap()
+        XCTAssertTrue(app.staticTexts["Draft edits · Nov 29"].waitForExistence(timeout: 10))
+
+        let text = "Lead with the point and keep the rest short."
+        let hide = app.buttons["Hide: \(text)"]
+        XCTAssertTrue(hide.waitForExistence(timeout: 5))
+        hide.tap()
+        XCTAssertTrue(app.staticTexts["Hidden"].waitForExistence(timeout: 5))
+        XCTAssertFalse(hide.isEnabled)
+
+        app.buttons["Fix: \(text)"].tap()
+        let alert = app.alerts["Fix writing style"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        let field = alert.textFields.firstMatch
+        field.tap()
+        field.typeText("Start with the answer.")
+        alert.buttons["Save"].tap()
+        XCTAssertTrue(app.staticTexts["Start with the answer."].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Fixed"].exists)
+    }
+
+    @MainActor
     func testANightShowsHowOftenJuneSoundedLikeABot() {
         let app = XCUIApplication()
         app.launchArguments = ["-useSampleData", "YES", "-JuneSkipDeviceAuth", "YES", "-JuneTab", "learned"]
