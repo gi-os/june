@@ -329,7 +329,7 @@ def test_local_git_that_changes_the_workspace_waits_while_june_is_paused(browsin
     ran: list[str] = []
     june.commands.run = lambda line, *, shell, folder="": ran.append(line) or (0, "")
     june.gate.sentinel.pause("away", by="terminal")
-    assert gate.safe_kind("git status") == "command.safe" and gate.safe_kind("git status && git add notes.md") == "command.local"
+    assert gate.safe_kind("git status") == "command.safe" and gate.safe_kind("git status && git add notes.md") == "command.workspace"
     result, *_ = client.portal.call(june._use_tool, call("run_command", command="git restore notes.md", why=""), "asked", None)
     assert result.startswith("That didn't happen: June is paused") and ran == []
     client.portal.call(june._use_tool, call("run_command", command="git status", why=""), "asked", None)
