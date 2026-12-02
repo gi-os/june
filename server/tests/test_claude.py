@@ -798,3 +798,39 @@ def test_auto_keeps_a_picture_home_when_photos_are_blocked():
     store.patch(PrivacyPatch(never_send=["photos"]))
     assert store.route("auto", "search the web for this plant", 1).where == "local"
     assert store.route("auto", "search the web for bread", 0).where == "cloud"
+
+
+def test_a_summary_you_wrote_yourself_isnt_hidden_as_a_contact(real_settings, frozen):
+    import datetime as dt
+
+    from june_server.memory.pagefile import Fact, Page
+
+    def page(summary_by, facts=()):
+        return Page(id="pg_robin", kind="person", title="Robin", created=dt.date(2026, 12, 1), updated=dt.datetime(2026, 12, 1), summary="Robin likes tea.", summary_by=summary_by, facts=list(facts))
+
+    imported, written = page("june"), page("you")
+    assert shielded([imported], {"contacts"}, contact_pages={"pg_robin"}) == []  # June's summary came from contacts: gone
+    assert [p.summary for p in shielded([written], {"contacts"}, contact_pages={"pg_robin"})] == ["Robin likes tea."]  # yours stays
+    taken = Fact(id="fact_1", date=dt.date(2026, 12, 1), text="Said hello", source=PageSource(kind="message", id="src_1", title="t"))
+    assert [p.summary for p in shielded([page("you", [taken])], {"messages"})] == ["Robin likes tea."]  # a page that lost a fact keeps yours
+    assert shielded([page("june", [taken])], {"messages"}) == []  # and one with nothing left is gone
+
+
+def test_privacy_changes_that_overlap_are_all_kept(tmp_path):
+    import threading
+
+    from june_server.models import PrivacyPatch
+    from june_server.privacy import CATEGORIES, PrivacyStore
+
+    path = tmp_path / "privacy.json"
+    store = PrivacyStore(1.0, path=path)
+
+    def change(number):
+        store.patch(PrivacyPatch(never_send=[CATEGORIES[number % len(CATEGORIES)]], cloud=("never", "ask", "allowed")[number % 3]))
+
+    threads = [threading.Thread(target=change, args=(n,)) for n in range(60)]
+    [thread.start() for thread in threads]
+    [thread.join() for thread in threads]
+    kept = json.loads(path.read_text())
+    assert (kept["cloud"], kept["never_send"]) == (store.settings.cloud, store.settings.never_send)  # what's on disk is what's in force
+    assert not (tmp_path / "privacy.tmp").exists()

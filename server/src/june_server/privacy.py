@@ -16,6 +16,7 @@ import json
 import logging
 import re
 import secrets
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -62,6 +63,7 @@ class PrivacyStore:
         self.consent_seconds = consent_seconds
         self._asked: dict[str, tuple[asyncio.Future, list[str]]] = {}
         self._path = path  # where the settings are kept, so a restart doesn't reset them
+        self._lock = threading.RLock()  # requests overlap in threads: a change and its save go in one piece
         if path is not None:
             self._load()
 
@@ -83,37 +85,40 @@ class PrivacyStore:
     def _keep(self) -> None:
         if self._path is None:
             return
-        try:
-            self._path.parent.mkdir(parents=True, exist_ok=True)
-            scratch = self._path.with_suffix(".tmp")
-            scratch.write_text(json.dumps(self.settings.model_dump(mode="json")), encoding="utf-8")
-            scratch.replace(self._path)
-        except OSError as problem:
-            log.warning("Couldn't keep the privacy settings: %s", problem.strerror)
+        with self._lock:  # the settings as they are right now, written before another change can be
+            try:
+                self._path.parent.mkdir(parents=True, exist_ok=True)
+                scratch = self._path.with_suffix(".tmp")
+                scratch.write_text(json.dumps(self.settings.model_dump(mode="json")), encoding="utf-8")
+                scratch.replace(self._path)
+            except OSError as problem:
+                log.warning("Couldn't keep the privacy settings: %s", problem.strerror)
 
     # --- settings ---
 
     def patch(self, patch: PrivacyPatch) -> Privacy:
         if self.on_claude and patch.cloud == "never":
             raise ApiError(409, "conflict", "June runs on Claude on this server")  # nothing else in the patch applies
-        if patch.never_send is not None:
-            unknown = [category for category in patch.never_send if category not in CATEGORIES]
-            if unknown:
-                raise ApiError(422, "invalid_request", f"never_send: unknown category {unknown[0]}")
-            self.settings.never_send = [category for category in CATEGORIES if category in patch.never_send]
-        if patch.cloud is not None and not self.on_claude and patch.cloud != self.settings.cloud:
-            self.settings.cloud = patch.cloud
-            self.settings.remembered = []  # a new rule replaces every "don't ask again"
-        self._keep()
-        return self.settings
+        with self._lock:
+            if patch.never_send is not None:
+                unknown = [category for category in patch.never_send if category not in CATEGORIES]
+                if unknown:
+                    raise ApiError(422, "invalid_request", f"never_send: unknown category {unknown[0]}")
+                self.settings.never_send = [category for category in CATEGORIES if category in patch.never_send]
+            if patch.cloud is not None and not self.on_claude and patch.cloud != self.settings.cloud:
+                self.settings.cloud = patch.cloud
+                self.settings.remembered = []  # a new rule replaces every "don't ask again"
+            self._keep()
+            return self.settings
 
     def forget_remembered(self, consent_id: str) -> None:
         """Take back a "don't ask again"."""
-        kept = [entry for entry in self.settings.remembered if entry.id != consent_id]
-        if len(kept) == len(self.settings.remembered):
-            raise not_found("Consent")
-        self.settings.remembered = kept
-        self._keep()
+        with self._lock:
+            kept = [entry for entry in self.settings.remembered if entry.id != consent_id]
+            if len(kept) == len(self.settings.remembered):
+                raise not_found("Consent")
+            self.settings.remembered = kept
+            self._keep()
 
     # --- choosing where a message goes ---
 
@@ -165,7 +170,8 @@ class PrivacyStore:
             raise not_found("Consent")  # never asked, already answered, or timed out
         answer, shares = asked
         if allow and remember:
-            self.settings.remembered.append(Remembered(id=consent_id, agent=CLOUD_AGENT, shares=shares, at=clock.now()))
-            self._keep()
+            with self._lock:
+                self.settings.remembered.append(Remembered(id=consent_id, agent=CLOUD_AGENT, shares=shares, at=clock.now()))
+                self._keep()
         if not answer.done():
             answer.set_result(allow)
