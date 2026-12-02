@@ -550,6 +550,30 @@ def test_disabled_writing_is_retained_but_not_used_for_training_or_notes(setting
     assert style.note() == "Keeps it casual"
 
 
+def test_paused_source_fix_does_not_shadow_rebuilt_style(settings):
+    style = WritingStyle(settings.server.data_dir)
+    write_export(settings, "mail", {"id": "mail", "text": "A sent message.", "authored_by_you": True})
+    style.connect("mail")
+    asyncio.run(style.train(GPUStyleModel(StubLocalModel())))
+    item, = style.items()
+    style.review(item.id, "fix", "My mail tone")
+    assert style.note() == "My mail tone"
+    style.disconnect("mail", forget=False)
+    style.connect("chat", [Writing(id="chat", text="My chat writing.", authored_by_you=True)])
+    style.answer_check(CHECK.id, "b")
+    stub = StubLocalModel()
+    asyncio.run(style.train(GPUStyleModel(stub)))
+
+    style = WritingStyle(settings.server.data_dir)
+    rebuilt, = style.items()
+    assert rebuilt.id == item.id
+    assert rebuilt.status == "learned"
+    assert style.note() == "Keeps it casual"
+    assert "Keeps it casual" in str(stub.evaluations)
+    style.connect("mail")
+    assert style.note() == "My mail tone"
+
+
 def test_connecting_chat_wakes_training_and_reads_only_your_turns(settings, tmp_path):
     settings = replace(settings, source=tmp_path / "june.local.toml")
     client = paired(settings)
