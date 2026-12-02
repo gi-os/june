@@ -26,6 +26,7 @@ import json
 import os
 import re
 import secrets
+import stat
 from collections.abc import Callable
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
@@ -364,8 +365,9 @@ def _written_out(path: Path, name: str) -> list[str]:
 
 
 def fingerprint_folder(root: Path) -> str:
-    """One line that changes when any file under ``root`` is added, removed or changed: each file's path and the
-    SHA-256 of its bytes (size and modification time for big files, past what one fingerprint reads). Git's own
+    """One line that changes when any file under ``root`` is added, removed or changed: each file's path, size and
+    modification time, and the SHA-256 of its bytes up to what one fingerprint reads. Pipes and sockets are listed,
+    never opened, and a file that can't be read is still listed. Git's own
     index and lock files (inside ``.git``) are left out: reading a repository rewrites them. A project's lock
     files (``yarn.lock``, ``uv.lock``) count like any other file."""
     entries: list[str] = []
@@ -378,15 +380,21 @@ def fingerprint_folder(root: Path) -> str:
             path = Path(top) / name
             try:
                 info = path.lstat()
-                if path.is_symlink():
-                    mark = "link " + os.readlink(path)
-                elif info.st_size <= MOST_HASHED and read + info.st_size <= MOST_READ:
-                    mark = hashlib.sha256(path.read_bytes()).hexdigest()
-                    read += info.st_size
-                else:
-                    mark = f"{info.st_size} {info.st_mtime_ns}"  # too big to read each time: its size and time
+                link = os.readlink(path) if stat.S_ISLNK(info.st_mode) else ""
             except OSError:
-                continue
+                continue  # gone since the folder was listed
+            if link:
+                mark = f"link {link}"
+            elif not stat.S_ISREG(info.st_mode):
+                mark = f"special {stat.S_IFMT(info.st_mode):o} {info.st_mtime_ns}"  # a pipe or a socket: never opened
+            else:
+                mark = f"{info.st_size} {info.st_mtime_ns}"  # the time too: make and friends go by it
+                if info.st_size <= MOST_HASHED and read + info.st_size <= MOST_READ:
+                    try:
+                        mark += " " + hashlib.sha256(path.read_bytes()).hexdigest()
+                        read += info.st_size
+                    except OSError:
+                        mark += " unreadable"
             entries.append(f"{path.relative_to(root).as_posix()}\0{mark}")
             if len(entries) > MOST_FILES:
                 return f"Workspace: more than {MOST_FILES} files, only the files named above are checked"

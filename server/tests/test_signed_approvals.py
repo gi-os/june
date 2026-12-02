@@ -12,6 +12,7 @@ import base64
 import datetime as dt
 import hashlib
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -374,6 +375,21 @@ def test_a_commands_content_follows_cd_and_fingerprints_the_workspace(tmp_path):
     assert intents.command_content("yarn install", "", workspace, workspace) == locked
     (workspace / "yarn.lock").write_text("left-pad 9.9\n")  # a project's lock file counts
     assert intents.command_content("yarn install", "", workspace, workspace) != locked
+    touched = intents.command_content("make", "", workspace, workspace)
+    os.utime(workspace / "notes.txt", ns=(1, 1))  # the same bytes, an older time: make would decide differently
+    assert intents.command_content("make", "", workspace, workspace) != touched
+    os.mkfifo(workspace / "pipe")  # nobody writes to it: never opened, so the fingerprint can't hang on it
+    (workspace / "locked.txt").write_text("secret\n")
+    (workspace / "locked.txt").chmod(0)
+    try:
+        listed = intents.fingerprint_folder(workspace)
+        assert listed.startswith("Workspace fingerprint:")
+        (workspace / "locked.txt").chmod(0o600)
+        (workspace / "locked.txt").unlink()
+        assert intents.fingerprint_folder(workspace) != listed  # a file it couldn't read still counted
+    finally:
+        if (workspace / "locked.txt").exists():
+            (workspace / "locked.txt").chmod(0o600)
     outside = tmp_path / "secret.sh"
     outside.write_text("never shown\n")
     assert "never shown" not in intents.command_content("sh ../secret.sh", "", workspace, workspace)

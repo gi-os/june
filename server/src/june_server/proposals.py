@@ -448,7 +448,7 @@ class Proposals:
         return intents.digest(now) == proposal.intent.digest
 
     async def _do(self, proposal: Proposal) -> None:
-        if not self._still_signed(proposal):
+        if not await asyncio.to_thread(self._still_signed, proposal):  # reading files: not on the event loop
             # A script edited after you approved it, a cart whose total changed: nothing runs.
             proposal.status = "failed"
             proposal.result = CHANGED
