@@ -341,6 +341,22 @@ def test_a_restart_brings_back_todays_cards_and_repeats_nothing(make, fake_model
     assert [card["id"] for card in cards(second)] == ["card_checkin_1", "card_checkin_8"]  # numbering goes on
 
 
+def test_reply_does_not_reuse_a_chat_id_after_restart(make, fake_model, monkeypatch):
+    monkeypatch.setattr(State, "MOST_CHAT_KEPT", 2)
+    first = make()
+    earlier = {june(first)._june_says(f"Earlier message {i}").id for i in range(3)}
+    make.close(first)
+
+    second = make()
+    assert len(chat(second)) == 2
+    fake_model.replies.append("the dentist moved to 16:00")
+    assert look(second) == "posted"
+    message_id = chat(second)[-1]["id"]
+
+    assert message_id not in earlier
+    assert cards(second)[0]["actions"][0]["id"] == f"act_checkin_reply_{message_id}"
+
+
 def test_cards_only_come_back_while_check_ins_are_on(make, fake_model, when):
     first = make()
     fake_model.replies.append("pay rent is due today")

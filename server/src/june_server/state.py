@@ -555,10 +555,10 @@ class State:
             )
         )
 
-    def _june_says(self, text: str) -> Message:
+    def _june_says(self, text: str, *, message_id: str | None = None) -> Message:
         """A message from June in the chat, outside a reply (from a Desk task, say)."""
         message = Message(
-            id=self._next_message_id(),
+            id=message_id or self._next_message_id(),
             role="june",
             text=text,
             created_at=clock.now(),

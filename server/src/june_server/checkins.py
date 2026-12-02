@@ -21,6 +21,7 @@ import json
 import logging
 import re
 from dataclasses import dataclass
+from uuid import uuid4
 
 from . import clock
 from .brain import ModelError, looks_broken, system_prompt, tidy
@@ -300,7 +301,7 @@ class Checkins:
         if _same(said) in {_same(c.text) for c in self.today(now)}:
             return "repeat"
         self._number += 1
-        message = state._june_says(said)
+        message = state._june_says(said, message_id=f"msg_checkin_{uuid4().hex}")
         entry = Checkin(now, said, f"{CARD_PREFIX}{self._number}", message.id)
         self.entries.append(entry)
         state.today.put(self._card(entry))
