@@ -125,6 +125,13 @@ def claude(serve, monkeypatch):
     return fake
 
 
+@pytest.fixture(autouse=True)
+def no_real_tailscale(tmp_path, monkeypatch):
+    """The wizard looks for Tailscale on PATH (a test gives it a fake `which`) and in the Mac app. A test must
+    never reach a real one, whatever is installed on the machine that runs it: the address would be that machine's."""
+    monkeypatch.setattr(wizard, "TAILSCALE_APP", tmp_path / "no-tailscale-app" / "Tailscale")
+
+
 class FakeService:
     """A background service that records what it is asked, and never runs anything."""
 
@@ -613,6 +620,29 @@ def test_tailscale_sets_the_public_address_and_turns_on_serve(setup, running_jun
     assert ["/usr/bin/tailscale", "serve", "--bg", str(running_june.port)] in calls
     assert "https://studio.example-tailnet.test answers." in script.out
     assert "https://studio.example-tailnet.test/pair#code=" + PAIR_CODE in script.out
+
+
+def test_the_tailscale_mac_app_is_found_when_the_command_is_not_on_path(setup, running_june, claude, tmp_path, monkeypatch):
+    """The app's own command-line tool, run for real: here a fake one that prints this machine's tailnet name."""
+    monkeypatch.setattr(wizard, "healthy", lambda address, timeout=3.0: True)
+    app = tmp_path / "Tailscale.app" / "Contents" / "MacOS" / "Tailscale"
+    app.parent.mkdir(parents=True)
+    app.write_text('#!/bin/sh\nprintf \'{"BackendState": "Running", "Self": {"DNSName": "from-the-app.example-tailnet.test."}}\'\n')
+    app.chmod(0o755)
+    monkeypatch.setattr(wizard, "TAILSCALE_APP", app)
+    script = Script(["", "", "", "2", "", "n"], [KEY])  # phone access (Tailscale), run serve, no background service
+    run_wizard(setup, script, FakeService())  # the real run_command and no `which`: only the app can answer
+    assert setup.toml()["server"]["public_url"] == "https://from-the-app.example-tailnet.test"
+    assert "This machine is https://from-the-app.example-tailnet.test on your tailnet." in script.out
+
+
+def test_no_tailscale_at_all_is_the_default_in_these_tests(setup, running_june, claude, monkeypatch):
+    """With the app missing and nothing on PATH, the wizard says Tailscale is not installed, whatever this machine has."""
+    monkeypatch.setattr(wizard, "healthy", lambda address, timeout=3.0: True)
+    assert not wizard.TAILSCALE_APP.exists()
+    script = Script(["", "", "", "2", "", "n"], [KEY])
+    run_wizard(setup, script, FakeService())  # the real run_command: nothing is run, because nothing is found
+    assert "Tailscale is not installed on this machine." in script.out
 
 
 def test_tailscale_not_installed_falls_back_to_the_home_network(setup, running_june, claude, monkeypatch):
