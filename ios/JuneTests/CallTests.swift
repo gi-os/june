@@ -204,6 +204,19 @@ struct FirstClauseTests {
         #expect(s.add("today. ") == ["about 1,000 at 3:30 today."])
     }
 
+    @Test func aNumberKeepsItsUnit() {
+        var s = SentenceSplitter()
+        #expect(s.add("le taux prévu est de 50\u{202F}%. Ensuite ") == ["le taux prévu est de 50\u{202F}%."])
+        var t = SentenceSplitter()
+        #expect(t.add("the rate we expect is 50 ") == [])     // the next word hasn't begun yet
+        #expect(t.add("%. then ") == ["the rate we expect is 50 %."])
+    }
+
+    @Test func aGroupedNumberStaysWhole() {
+        var s = SentenceSplitter()
+        #expect(s.add("we copied about five more 1\u{00A0}000 photos ") == ["we copied about five more 1\u{00A0}000"])
+    }
+
     @Test func aNewAnswerStartsEarlyAgain() {
         var s = SentenceSplitter()
         #expect(s.add("sure, ") == ["sure,"])

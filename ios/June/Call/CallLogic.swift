@@ -150,9 +150,13 @@ struct SentenceSplitter: Equatable {
                 continue
             } else if early, Self.pauses.contains(c), next < buffer.endIndex, buffer[next].isWhitespace {
                 cut(at: next, into: &out)                    // "yeah," goes now ("1,000" stays whole)
-            } else if c.isWhitespace {
+            } else if c.isWhitespace, !Self.joiners.contains(c) {
                 if inWord { words += 1; inWord = false }
-                if early, let most = firstClauseWords, words >= most { cut(at: i, into: &out) }
+                // Only once the next word has begun with a letter or digit, so "50 %" isn't cut from its unit.
+                if early, let most = firstClauseWords, words >= most, next < buffer.endIndex,
+                   buffer[next].isLetter || buffer[next].isNumber {
+                    cut(at: i, into: &out)
+                }
             } else {
                 inWord = true
             }
@@ -183,6 +187,8 @@ struct SentenceSplitter: Equatable {
     private static let enders: Set<Character> = [".", "!", "?", "…"]
     private static let closers: Set<Character> = ["\"", "'", "”", "’", ")"]
     private static let pauses: Set<Character> = [",", ";", ":", "—", "–"]
+    /// Spaces inside one value ("50 %", "1 000"): part of the word, never a place to cut.
+    private static let joiners: Set<Character> = ["\u{00A0}", "\u{202F}", "\u{2007}"]
 
     private func emit(_ range: Range<String.Index>, into out: inout [String]) {
         let s = buffer[range].trimmingCharacters(in: .whitespacesAndNewlines)
