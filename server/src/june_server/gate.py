@@ -160,8 +160,10 @@ def write_file(workspace, path: str, content: str) -> Hand:
     return Hand("write a file", _sync(_commands.write_file, workspace, path, content), lambda said: "ok" if said.startswith("Wrote") else "not written")
 
 
-def remember(state, about: str, kind: str, fact: str, said: str, *, cloud: bool) -> Hand:
-    return Hand("note a fact", _sync(state.remember, about, kind, fact, said, cloud=cloud))
+def remember(state, about: str, kind: str, fact: str, said: str, *, cloud: bool, origin: str | None = None) -> Hand:
+    """``origin`` ``outside`` for a fact noted after outside text (see ``State.remember``)."""
+    more = {"origin": origin} if origin else {}
+    return Hand("note a fact", _sync(state.remember, about, kind, fact, said, cloud=cloud, **more))
 
 
 def save_skill(skills, name: str, description: str, instructions: str) -> Hand:

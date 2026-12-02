@@ -78,7 +78,9 @@ from .brain import (
     looks_broken,
     meaningful_words,
     recall,
+    recalled_outside,
     shielded,
+    skill_counts_as,
     system_prompt,
     tidy,
 )
@@ -111,7 +113,7 @@ from .sentinel import Sentinel
 from .memory.pagefile import Source as PageSource
 from .schedule import Schedule
 from .skills import SkillError, SkillStore
-from .taint import LinkFilter, Outside, pages_outside, said_by_owner
+from .taint import LinkFilter, Outside, said_by_owner
 from .uploads import Uploads
 from .worker import Worker, interactive
 
@@ -235,6 +237,7 @@ class State:
         self.mcp = McpHub(settings)  # other tool servers, connected the first time a message needs their tools
         self._skill_changes: dict[str, tuple[str, bool, str]] = {}  # change id -> (skill, was new, commit)
         self._cloud_sources: set[str] | None = None  # chat sources noted while Claude answered (read when first needed)
+        self._cloud_lock = threading.RLock()  # the marks are read, changed and kept as one step: writers run on different threads
         self._wiki_lock = threading.Lock()
         self.boards: dict[str, Board] = {} if self.real else {board.id: board for board in sample.boards()}
         self.nights: list[Night] = [] if self.real else sample.nights()
@@ -608,25 +611,27 @@ class State:
     def cloud_chat_sources(self) -> frozenset[str]:
         """The sources of the facts June noted while Claude answered (in chat or in a Desk task). Those are
         Claude's to know; a fact noted while the model at home answered may hold what never leaves home."""
-        if self._cloud_sources is None:
-            try:
-                self._cloud_sources = set(json.loads((self.settings.server.data_dir / "cloud_chat_sources.json").read_text()))
-            except (OSError, ValueError, TypeError):
-                self._cloud_sources = set()
-        return frozenset(self._cloud_sources)
+        with self._cloud_lock:
+            if self._cloud_sources is None:
+                try:
+                    self._cloud_sources = set(json.loads((self.settings.server.data_dir / "cloud_chat_sources.json").read_text()))
+                except (OSError, ValueError, TypeError):
+                    self._cloud_sources = set()
+            return frozenset(self._cloud_sources)
 
     def _note_cloud_source(self, source_id: str) -> None:
         """Mark a source as noted while Claude answered. The whole new list replaces the old file in one step, and
         counts here only once it is kept: a failed save leaves the old marks as they were and tries again next time."""
-        known = self.cloud_chat_sources()
-        if source_id in known:
-            return
-        try:
-            _write_atomically(self.settings.server.data_dir / "cloud_chat_sources.json", json.dumps(sorted({*known, source_id})))
-        except OSError as problem:
-            log.warning("Couldn't keep which facts Claude noted: %s", problem.strerror)
-            return
-        self._cloud_sources = {*known, source_id}
+        with self._cloud_lock:
+            known = self.cloud_chat_sources()
+            if source_id in known:
+                return
+            try:
+                _write_atomically(self.settings.server.data_dir / "cloud_chat_sources.json", json.dumps(sorted({*known, source_id})))
+            except OSError as problem:
+                log.warning("Couldn't keep which facts Claude noted: %s", problem.strerror)
+                return
+            self._cloud_sources = {*known, source_id}
 
     def _tightened(self, brain, was) -> bool:
         """Whether your privacy settings got stricter for a cloud model since ``was`` was kept home: the cloud
@@ -806,7 +811,7 @@ class State:
         turn["owner_said"] = text if request is None else request  # what may go out at once in a tool's arguments
         if outside or fetched:
             self.gate.taint(turn, "page" if outside else "tool")
-        self._taint_from_prompt(turn, history[-HISTORY_TURNS:], pages, known)
+        self._taint_from_prompt(turn, history[-HISTORY_TURNS:], pages, known, fitting, text)
         links = turn["links"] = self._links_in(prompt)
         offered = await self._offered()
         draft = ""
@@ -889,17 +894,17 @@ class State:
             model=brain.model,
         )
 
-    def _taint_from_prompt(self, turn: dict, window: list, pages: list, skills: list) -> None:
+    def _taint_from_prompt(self, turn: dict, window: list, pages: list, skills: list, fitting: list = (), text: str = "") -> None:
         """A turn starts tainted when its prompt holds outside text: a message June wrote after reading some (until
-        it leaves the history the model is sent), a wiki fact whose origin isn't the owner's words, a skill that
-        came from outside. See taint.py."""
+        it leaves the history the model is sent), a wiki fact or summary whose origin isn't the owner's words, a
+        skill that came from outside. See taint.py and ``brain.recalled_outside``."""
         if self.outside.carried(window):
             self.gate.taint(turn, "earlier")
-        if pages_outside(pages):
-            self.gate.taint(turn, "memory")
+        if recalled_outside(pages, fitting, text):
+            self.gate.taint(turn, "memory")  # what goes in the prompt isn't all theirs (held-back facts never do)
         shipped = self.skills.shipped() if skills else {}
         if any(self.outside.skill_outside(skill, shipped) for skill in skills):
-            self.gate.taint(turn, "skill")
+            self.gate.taint(turn, "skill")  # listed or followed, and not one the owner's turns saved
 
     @staticmethod
     def _links_in(messages: list[dict]) -> LinkFilter:
@@ -961,8 +966,8 @@ class State:
             if name == "search_memory":
                 query = str(args.get("query", ""))
                 found = self.shield(recall(self.memory, query), turn.get("withheld", ()))
-                if pages_outside(found):
-                    self.gate.taint(turn, "lookup")  # a fact from someone else's words, read in this turn
+                if recalled_outside(found, (), query):
+                    self.gate.taint(turn, "lookup")  # notes that aren't all theirs, read in this turn
                 text = "\n\n".join(describe(page, meaningful_words(query)) for page in found) or "Nothing about that."
                 return text, ToolLine(summary=f"looked up {query.strip()[:60]}"), None, None
             if name == "remember":
@@ -973,6 +978,8 @@ class State:
                 hand = hands.remember(self, about, kind, fact, asked, cloud=bool(turn.get("withheld")))
                 acted = await self.gate.act("memory.write", about, "a fact from chat", turn, hand, says=[about, fact])
                 if not acted.ran:
+                    if self.gate.tainted(turn):  # outside text may have shaped it: once approved it is kept as outside
+                        hand = hands.remember(self, about, kind, fact, asked, cloud=bool(turn.get("withheld")), origin="outside")
                     return await self._keep_after_ok(
                         acted, hand, about, f"Note on {about[:60]}",
                         [ProposalDetail(id="about", label="About", value=about, editable=False), ProposalDetail(id="fact", label="Fact", value=fact, editable=False)],
@@ -985,7 +992,7 @@ class State:
                 if skill is None:
                     names = ", ".join(s.name for s in allowed) or "none yet"
                     return f"No skill by that name. You have: {names}.", None, None, None
-                if self.outside.skill_outside(skill, self.skills.shipped()):
+                if skill_counts_as(skill) != "yours" or self.outside.skill_outside(skill, self.skills.shipped()):
                     self.gate.taint(turn, "skill_opened")  # a skill from outside, read in this turn
                 return skill.instructions, ToolLine(summary=f"followed {skill.name}"), SkillChip(name=skill.name, event="used"), None
             if name == "save_skill":
@@ -2210,7 +2217,7 @@ class State:
         # The whole task is one turn: once it has read outside text it stays tainted to the end (its messages keep it).
         turn: dict = {"run": run, "withheld": withheld, "task": run.task.id, "trigger": trigger or "you", "source": source}
         turn["owner_said"] = asked if (trigger or "you") == "you" else ""  # a job's prompt was June's words, set up earlier
-        self._taint_from_prompt(turn, [], pages, known)
+        self._taint_from_prompt(turn, [], pages, known, fitting_skills(known, asked), asked)
         if self.outside.job(source):
             self.gate.taint(turn, "schedule")  # set up in a turn that had read outside text
         links = turn["links"] = self._links_in(messages)
@@ -2318,9 +2325,10 @@ class State:
             model=run.model,
         )
 
-    def remember(self, about: str, kind: str, fact: str, said: str, cloud: bool = False) -> None:
+    def remember(self, about: str, kind: str, fact: str, said: str, cloud: bool = False, origin: str | None = None) -> None:
         """A fact from chat, on its page in your own wiki. ``cloud`` says Claude was answering: the fact
-        is then Claude's to know later (see ``cloud_chat_sources``)."""
+        is then Claude's to know later (see ``cloud_chat_sources``). ``origin`` is ``outside`` for a fact June
+        noted after reading outside text (they approved it on a card): left out, a chat fact is theirs."""
         store = self.mine.store
         about, fact = clean(about, 80), clean_fact(fact)
         if not about or not fact:
@@ -2331,7 +2339,7 @@ class State:
         self.mine.index.remember_source(source.id, source.kind, source.title, iso(clock.now()))
         if cloud:
             self._note_cloud_source(source.id)  # before the fact exists: it is never there without its mark
-        store.add_fact(page.id, fact, source=source)
+        store.add_fact(page.id, fact, source=source, origin=origin)
         self.mine.index.rebuild(store.pages(), store.head())
 
     # --- skills ---
