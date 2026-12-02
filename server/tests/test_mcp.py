@@ -8,6 +8,7 @@ import base64
 import datetime as dt
 import hashlib
 import json
+import re
 import secrets
 import time
 from urllib.parse import parse_qs, urlparse
@@ -262,14 +263,16 @@ def test_signing_in_waits_for_the_phone_and_then_goes_through(client):
     assert start.status_code == 302
     page = client.get(start.headers["location"])
     assert page.status_code == 200
-    assert "Approve in June on your phone" in page.text
+    assert "Approve in June on your phone" in page.text and "check it shows this code" in page.text
     assert page.headers["cache-control"] == "no-store"
     assert "script-src 'sha256-" in page.headers["content-security-policy"]
     # Still waiting, and the phone has a proposal to answer.
     assert client.get(start.headers["location"] + "/status").json() == {"status": "waiting", "redirect": None}
     proposal = waiting_proposal(client)
     assert proposal["kind"] == "other" and proposal["title"] == "Connect Claude to June"
-    assert {"App": "Claude", "Returns to": "claude.ai"} == {detail["label"]: detail["value"] for detail in proposal["details"]}
+    shown = {detail["label"]: detail["value"] for detail in proposal["details"]}
+    assert shown.keys() == {"App", "Returns to", "Code"} and (shown["App"], shown["Returns to"]) == ("Claude", "claude.ai")
+    assert re.fullmatch(r"\d{3} \d{3}", shown["Code"]) and f'<p class="code">{shown["Code"]}</p>' in page.text
 
     assert decide(client, proposal, "approve").status_code == 200
     final = until(lambda: (lambda r: r if r.json()["status"] != "waiting" else None)(client.get(start.headers["location"] + "/status")))
@@ -373,7 +376,7 @@ def test_only_the_claude_app_or_this_machine_can_be_returned_to(client):
         "http://example.org/cb",  # plain http off this machine
         "https://claude.ai.example.org/cb",  # a host that starts like the app's
         "https://evilclaude.ai/cb",  # or ends like it
-        "https://claude.ai@example.org/cb",  # the app's name as a user name, another host behind it
+        "https://claude.ai" + "@example.org/cb",  # the app's name as a user name, another host behind it (split, as below)
         "https://user@" + "claude.ai/cb",  # any user name at all (split so it does not read as an email address)
         "https://claude.ai:8443/cb",  # the app's host on another port
         "http://claude.ai/cb",  # the app's host without https
@@ -417,14 +420,22 @@ def test_one_app_asking_again_and_again_cannot_flood_the_phone(client):
     asked = [p for p in client.get("/v1/proposals").json() if p["title"].startswith("Connect ")]
     assert len(asked) == MOST_ASKED_PER_HOUR
     assert client.get(started[-1].headers["location"] + "/status").json()["status"] == "waiting"  # the refused ones left it alone
-    # Another app still gets in: one app spending its share blocks only itself.
+    # Another app still gets in once the waiting card is answered: one app spending its share blocks only itself.
+    assert decide(client, waiting_proposal(client), "deny").status_code == 200
     other = authorize(client, register(client, name="Claude")["client_id"], challenge, state="other")
     assert other.headers["location"].startswith("/oauth/approve/")
 
 
+def connected(client, name="Claude"):
+    """An app that signed in and has its tokens."""
+    app, verifier, final = sign_in(client, name=name)
+    assert exchange(client, app, verifier, where_to(final)[1]["code"]).status_code == 200
+    return app
+
+
 def test_a_flood_of_sign_ins_cannot_flood_the_phone(client):
     _, challenge = pkce()
-    apps = [register(client, name=f"App {n}") for n in range(7)]
+    apps = [connected(client, name=f"App {n}") for n in range(7)]  # connected, so they may sign in again together
     answers = [authorize(client, app["client_id"], challenge, state=str(n)) for n, app in enumerate(apps)]
     assert [a.status_code for a in answers] == [302] * 7
     started = [a for a in answers if a.headers["location"].startswith("/oauth/approve/")]
@@ -436,6 +447,37 @@ def test_a_flood_of_sign_ins_cannot_flood_the_phone(client):
     assert decide(client, next(p for p in waiting if p["title"] == "Connect App 0 to June"), "deny").status_code == 200
     again = authorize(client, apps[5]["client_id"], challenge, state="later")
     assert again.headers["location"].startswith("/oauth/approve/")
+
+
+def test_only_one_new_app_waits_on_the_phone_at_a_time(client):
+    _, challenge = pkce()
+    first, second = register(client, name="Claude"), register(client, name="Claude")
+    started = authorize(client, first["client_id"], challenge, state="mine")
+    assert started.headers["location"].startswith("/oauth/approve/")
+    # A second new app can't put a second card next to it.
+    busy = authorize(client, second["client_id"], challenge, state="theirs")
+    assert busy.status_code == 409 and "Another app is waiting for approval in June" in busy.text
+    assert "location" not in busy.headers and len(connect_waiting(client)) == 1
+    # The first one asking again is still let through, and replaces its own card.
+    retried = authorize(client, first["client_id"], challenge, state="mine-again")
+    assert retried.headers["location"].startswith("/oauth/approve/") and len(connect_waiting(client)) == 1
+    # Once its card is answered, the next one can start.
+    assert decide(client, waiting_proposal(client), "deny").status_code == 200
+    assert authorize(client, second["client_id"], challenge, state="theirs").headers["location"].startswith("/oauth/approve/")
+
+
+def test_each_sign_in_has_its_own_code(client):
+    _, challenge = pkce()
+    codes = set()
+    for n in range(4):
+        start = authorize(client, register(client)["client_id"], challenge, state=str(n))
+        page = client.get(start.headers["location"]).text
+        proposal = waiting_proposal(client)
+        (code,) = [detail["value"] for detail in proposal["details"] if detail["id"] == "match"]
+        assert f'<p class="code">{code}</p>' in page  # the page that started it shows the card's code
+        codes.add(code)
+        assert decide(client, proposal, "deny").status_code == 200
+    assert len(codes) > 1
 
 
 def test_an_app_that_asks_again_replaces_its_earlier_request(client):
@@ -709,6 +751,39 @@ def test_a_connected_app_is_a_device_listed_and_removed_with_the_phones(client, 
     assert client.app.state.connect.store.connections() == []
     assert rpc(client, issued["access_token"], "tools/list").status_code == 401
     assert refreshed(client, app, issued["refresh_token"]).status_code == 400
+
+
+def test_an_app_with_two_return_addresses_lists_both(client, settings, tmp_path):
+    from june_server.control import run as control
+    from june_server.devices import Devices
+    from june_server.checks import Tools
+
+    app = register(client, redirect=[REDIRECT, "http://localhost:3118/callback"])
+    verifier, challenge = pkce()
+    start = authorize(client, app["client_id"], challenge)
+    assert decide(client, waiting_proposal(client), "approve").status_code == 200
+    final = until(lambda: (lambda r: r if r.json()["status"] != "waiting" else None)(client.get(start.headers["location"] + "/status")))
+    assert exchange(client, app, verifier, where_to(final)[1]["code"]).status_code == 200
+    (signed_in,) = [item for item in Devices(settings.server.data_dir).listing() if item.get("via") == "sign_in"]
+    assert signed_in["returns_to"] == "https://claude.ai, http://localhost:3118"
+    config = tmp_path / "june.toml"
+    config.write_text(f'[server]\ndata_dir = "{settings.server.data_dir}"\n')
+    said: list[str] = []
+    assert control("devices", ["--config", str(config)], Tools(say=said.append)) == 0
+    assert any("Claude (app, returns to claude.ai, localhost)" in line for line in said), said
+
+
+def test_an_app_named_like_the_phone_does_not_take_its_approvals(client, settings):
+    from june_server.devices import Devices
+    from june_server.routes.proposals import approver
+
+    phone = pair(client, name="Sam's iPhone")
+    connected(client, name="Sam's iPhone")
+    devices = Devices(settings.server.data_dir)  # it has no id_of yet, so the id comes from the listing, by name
+    (paired,) = [item for item in devices.listing() if item["device_name"] == "Sam's iPhone" and item.get("via") != "sign_in"]
+    state = type("S", (), {"devices": devices})()
+    request = type("R", (), {"headers": {"authorization": f"Bearer {phone}"}, "app": type("A", (), {"state": state})()})()
+    assert approver(request).device_id == paired["id"]
 
 
 def test_the_connections_command_will_not_remove_a_phone(client, tokens, settings, tmp_path):

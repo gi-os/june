@@ -70,6 +70,13 @@ class Pending:
     proposal_id: str
     deadline: float
     code: str | None = None
+    match: str = ""  # shown on the page that started the sign-in and on the phone's card, to check they are the same request
+
+
+def match_code() -> str:
+    """Six digits, as ``482 193``: a stranger's sign-in shows other ones than the page you started."""
+    number = secrets.randbelow(10**6)
+    return f"{number // 1000:03d} {number % 1000:03d}"
 
 
 def client_name(client: OAuthClientInformationFull) -> str:
@@ -169,6 +176,7 @@ class JuneOAuth:
             params=params,
             proposal_id="prop_connect_" + secrets.token_hex(4),
             deadline=now + APPROVE_SECONDS,
+            match=match_code(),
         )
 
         async def approve() -> tuple[bool, str]:
@@ -197,6 +205,7 @@ class JuneOAuth:
                 details=[
                     ProposalDetail(id="app", label="App", value=name, editable=False),
                     ProposalDetail(id="returns", label="Returns to", value=where or "the app", editable=False),
+                    ProposalDetail(id="match", label="Code", value=pending.match, editable=False),
                 ],
                 revision=1,
                 can_undo=False,
@@ -212,6 +221,11 @@ class JuneOAuth:
 
     def _waits(self, item: Pending) -> bool:
         return item.code is None and self.proposals.get(item.proposal_id).status in ("waiting", "approved")
+
+    def waiting(self) -> list[Pending]:
+        """Sign-ins the phone has not answered yet."""
+        now = _now()
+        return [item for item in self._pending.values() if item.deadline > now and self._waits(item)]
 
     def pending(self, pending_id: str) -> Pending | None:
         return self._pending.get(pending_id)
@@ -321,12 +335,14 @@ PAGE = """<!doctype html>
   h1 {{ margin: 0 0 12px; font: 400 30px/1.15 "New York", ui-serif, Georgia, serif; }}
   p {{ margin: 0 0 14px; }}
   .status {{ color: #645A51; font-size: 15px; }}
+  .code {{ font: 600 30px/1.2 ui-monospace, Menlo, monospace; letter-spacing: .06em; }}
 </style>
 </head>
 <body>
 <main id="box" class="waiting">
   <h1>Approve in June on your phone</h1>
-  <p>{name} wants to connect to June. Open June and tap Approve.</p>
+  <p>{name} wants to connect to June. Open June, check it shows this code, and tap Approve.</p>
+  <p class="code">{match}</p>
   <p class="status" id="status">Waiting…</p>
   <noscript><p>Turn on JavaScript to finish connecting.</p></noscript>
 </main>
@@ -355,5 +371,5 @@ HEADERS = {
 }
 
 
-def approve_page(name: str) -> str:
-    return PAGE.format(name=html.escape(name), script=_SCRIPT)
+def approve_page(name: str, match: str = "") -> str:
+    return PAGE.format(name=html.escape(name), match=html.escape(match), script=_SCRIPT)

@@ -15,11 +15,11 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from . import CONTRACT_VERSION, __version__, hardening, sandbox
-from .checks import Tools, chromium_installed, claude_answers, healthy, playwright_present, reaches
+from .checks import Tools, answer, chromium_installed, claude_answers, healthy, playwright_present
 from .config import KeyFileError, Settings, claude_key, claude_key_file, load_settings
 from .home import View, load_view, resolve_config
 from .probe import models_at
-from .tunnel import CONFIG_FILE, CONNECT_PATHS, is_public_tunnel
+from .tunnel import CONFIG_FILE, CONNECT_PATHS, is_public_tunnel, read_routes, restart_hint, running_tunnel
 from .voice import find_soul
 from .wizard import real_tools
 
@@ -160,17 +160,42 @@ class Doctor:
 
     def tunnel(self) -> list[Line]:
         """The Claude app's public address carries /mcp, /oauth and /.well-known, and none of the rest of June.
-        Checked from outside, so it holds whatever the tunnel's config says, a dashboard's included."""
+
+        Read from the config of a cloudflared running here, when it has a route for that address, and
+        fetched through the tunnel from this machine. Cloudflare may refuse a fetch from a server (403):
+        then the config is the only answer, and without one the doctor says it could not tell."""
         address = self.view.connect_url or (self.view.public_url if is_public_tunnel(self.view.public_url) else "")
         if not address:
             return []
-        if reaches(address, "/healthz"):
-            fix = f"june setup (option 3), or give the tunnel the path {CONNECT_PATHS} and no other route"
-            return [fail("Tunnel", f"{address} lets the internet reach all of June, not only what the Claude app needs", fix)]
-        if not reaches(address, "/.well-known/oauth-protected-resource"):
-            config = self.view.path.parent / CONFIG_FILE
-            return [fail("Tunnel", f"{address} does not answer for the Claude app", f"cloudflared tunnel --config {config} run <tunnel name>")]
-        return [ok("Tunnel", f"{address} carries only what the Claude app needs")]
+        host = urlsplit(address).hostname or ""
+        found = running_tunnel(self.t.processes())
+        config = found.config if found else None
+        routes = read_routes(config, host) if config else None
+        if routes:
+            narrow = f"in {config}, give the rule for {host} the line  path: '{CONNECT_PATHS}'  then {restart_hint()}"
+        elif found:
+            narrow = f"in Cloudflare's dashboard, give {host} the path {CONNECT_PATHS} and no other route"
+        else:
+            narrow = f"june setup (option 3), or give the tunnel the path {CONNECT_PATHS} and no other route"
+        if routes and routes.everything:
+            return [fail("Tunnel", f"{config} sends all of {address} to June, not only what the Claude app needs", narrow)]
+        health = answer(address, "/healthz")
+        if health == 200:
+            return [fail("Tunnel", f"{address} lets the internet reach all of June, not only what the Claude app needs", narrow)]
+        carried = answer(address, "/.well-known/oauth-protected-resource")
+        if carried is None or carried == 404 or carried >= 500:
+            if routes and not routes.connect:
+                fix = narrow
+            elif found:
+                fix = f"check that {host} points to the tunnel running here, in Cloudflare's dashboard"
+            else:
+                fix = f"cloudflared tunnel --config {self.view.path.parent / CONFIG_FILE} run <tunnel name>"
+            return [fail("Tunnel", f"{address} does not answer for the Claude app", fix)]
+        if health != 404 and routes is None:
+            said = f"it answered {health}" if health else "nothing answered"
+            return [warn("Tunnel", f"could not tell from here whether {address} lets the internet reach all of June ({said})",
+                         f'open {address}/healthz in a browser. A blank page or Not Found is right; {{"ok":true}} means all of June is open')]
+        return [ok("Tunnel", f"{address} carries only what the Claude app needs" + (f" ({config})" if routes else ""))]
 
     def browser(self) -> Line:
         if not playwright_present():

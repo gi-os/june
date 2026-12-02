@@ -7,7 +7,8 @@ The server is reached through a tunnel, so every request needs a token June know
 - an OAuth token, for the Claude app's custom connector, which you approve on your phone.
 
 A new app can only register, and start its first sign-in, while you have opened that with
-``june connections open`` (see ``store``). The address apps use is ``[server] connect_url`` when it
+``june connections open`` (see ``store``), and only one waits on your phone at a time. The page that
+started a sign-in and its card on the phone show the same code. The address apps use is ``[server] connect_url`` when it
 is set (a tunnel that carries only ``/mcp``, ``/oauth/`` and ``/.well-known/``), else ``public_url``.
 
 The pieces: ``store`` keeps the tokens (hashed), ``oauth`` is the sign-in, ``tools`` is what
@@ -51,6 +52,8 @@ CLOSED_PAGE = f"""<!doctype html>
 <body style="font: 17px/1.45 -apple-system, system-ui, sans-serif; margin: 32px 16px">
 <p>{CLOSED}</p></body></html>
 """
+BUSY = "Another app is waiting for approval in June. If it isn't yours, deny it on your phone. Then try again."
+BUSY_PAGE = CLOSED_PAGE.replace(CLOSED, BUSY)
 
 
 def _cors(app: ASGIApp, methods: list[str]) -> ASGIApp:
@@ -166,7 +169,7 @@ class Connect:
         pending = self.provider.pending(request.path_params["pending_id"])
         if pending is None:
             return HTMLResponse(GONE, status_code=404, headers=HEADERS)
-        return HTMLResponse(approve_page(pending.name), headers=HEADERS)
+        return HTMLResponse(approve_page(pending.name, pending.match), headers=HEADERS)
 
     async def _approve_status(self, request: Request) -> Response:
         pending = self.provider.pending(request.path_params["pending_id"])
@@ -188,19 +191,18 @@ class Connect:
         return gated
 
     def _signing_in(self, handler):
-        """A sign-in from an app you never approved (or whose connection you ended) also needs the window open.
-        An app with a connection can sign in again at any time: that is one more approval on your phone."""
+        """A sign-in from an app you never approved (or whose connection you ended) also needs the window open,
+        and waits alone: while one such app waits on your phone, another can't start. Its card and its page show
+        the same code. An app with a connection can sign in again at any time: that is one more approval on your phone."""
 
         async def gated(request: Request) -> Response:
             asked = request.query_params if request.method == "GET" else await request.form()  # the form is kept for the handler
             client_id = str(asked.get("client_id") or "")
-            if (
-                client_id
-                and self.store.client(client_id) is not None
-                and not self.store.has_connection(client_id)
-                and self.store.registration_until() is None
-            ):
-                return HTMLResponse(CLOSED_PAGE, status_code=403, headers=HEADERS)
+            if client_id and self.store.client(client_id) is not None and not self.store.has_connection(client_id):
+                if self.store.registration_until() is None:
+                    return HTMLResponse(CLOSED_PAGE, status_code=403, headers=HEADERS)
+                if any(item.client_id != client_id and not self.store.has_connection(item.client_id) for item in self.provider.waiting()):
+                    return HTMLResponse(BUSY_PAGE, status_code=409, headers=HEADERS)
             return await handler(request)
 
         return gated

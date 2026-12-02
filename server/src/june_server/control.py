@@ -78,7 +78,8 @@ def devices_command(argv: list[str], tools: Tools) -> int:
         return 0
     for item in found:  # an app that signed in over MCP says where its sign-in returns to
         if item.get("via") == "sign_in":
-            item["device_name"] += f" (app, returns to {urlsplit(item['returns_to']).hostname or item['returns_to'] or 'unknown'})"
+            hosts = [urlsplit(origin).hostname or origin for origin in item["returns_to"].split(", ") if origin]
+            item["device_name"] += f" (app, returns to {', '.join(hosts) or 'unknown'})"
     width = max(len(item["device_name"]) for item in found)
     say(f"{'ID':<12} {'NAME':<{max(width, 4)}}  {'PAIRED':<10}  LAST SEEN")
     for item in found:

@@ -406,7 +406,7 @@ class Devices:
                 "last_seen": stamp(link.get("last_used")),
                 "scope": "mcp",
                 "via": "sign_in",
-                "returns_to": (link.get("returns_to") or [""])[0],
+                "returns_to": ", ".join(link.get("returns_to") or []),  # every origin it registered, most often one
             }
             for link in self._connections().connections()
         ]

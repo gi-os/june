@@ -2,7 +2,7 @@
 
 June's home server speaks [MCP](https://modelcontextprotocol.io) at `/mcp`, so Claude can read June's memory and write into it. The point: Claude already knows a lot about you. Ask it to tell June, and June starts with all of it, with no new AI to train.
 
-The Claude app needs a public https address, so June has a tunnel for it that carries only `/mcp`, `/oauth/` and `/.well-known/oauth-`, never the phone's `/v1`. `june setup` sets it up (option 3, for Cloudflare) and saves it as `[server] connect_url`; without one, `public_url` is used. The MCP address is that plus `/mcp`. It is outside `/v1`, so the app's [contract](api.md) does not change. Every request needs a token June knows. `june doctor` checks from outside that the tunnel lets nothing else through.
+The Claude app needs a public https address, so June has a tunnel for it that carries only `/mcp`, `/oauth/` and `/.well-known/oauth-`, never the phone's `/v1`. `june setup` sets it up (option 3, for Cloudflare) and saves it as `[server] connect_url`; without one, `public_url` is used. The MCP address is that plus `/mcp`. It is outside `/v1`, so the app's [contract](api.md) does not change. Every request needs a token June knows. If cloudflared already runs on this machine, `june setup` names the config file it uses and the line to add there. `june doctor` reads that file's routes and fetches the address through the tunnel to check it lets nothing else through. When Cloudflare refuses a check from a server and there is no config file to read, it says it could not tell, and you open `<connect_url>/healthz` in a browser: a blank page or Not Found is right.
 
 ## Add June to Claude Code
 
@@ -27,10 +27,10 @@ Adding an app is closed unless you open it, like pairing.
 1. On the machine that runs June, run `june connections open`. It stays open for ten minutes, and closes again as soon as one app is connected.
 2. In the Claude app: Settings, Connectors, Add custom connector.
 3. Name it June, and use `https://june.example.com/mcp` as the URL (your `connect_url` plus `/mcp`).
-4. Connect. A page says "Approve in June on your phone".
-5. Open June. In Today there is a card, "Connect Claude to June". Look, then Approve.
+4. Connect. A page says "Approve in June on your phone" and shows a six-digit code.
+5. Open June. In Today there is a card, "Connect Claude to June". Approve only if its code is the one on the page.
 
-Denying it, or waiting five minutes, fails the sign-in. A sign-in can only return to the Claude app (`claude.ai` or `claude.com`, over https) or to this machine, and the card shows where, next to the app's name: any app can call itself Claude. Only the address the app registered is ever used. An app that is already connected can sign in again without step 1.
+Denying it, or waiting five minutes, fails the sign-in. While one new app waits on your phone, another can't start a sign-in: if a card you didn't start is waiting, deny it. A sign-in can only return to the Claude app (`claude.ai` or `claude.com`, over https) or to this machine, and the card shows where, next to the app's name: any app can call itself Claude. Only the address the app registered is ever used. An app that is already connected can sign in again without step 1.
 
 ## See and end connections
 

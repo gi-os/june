@@ -12,6 +12,7 @@ import importlib.util
 import json
 import os
 import shutil
+import subprocess
 import sys
 import time
 import urllib.error
@@ -108,11 +109,31 @@ def healthy(address: str, timeout: float = 3.0) -> bool:
 
 def reaches(address: str, path: str, timeout: float = 5.0) -> bool:
     """True if ``path`` at ``address`` answers 200."""
+    return answer(address, path, timeout) == 200
+
+
+def answer(address: str, path: str, timeout: float = 5.0) -> int | None:
+    """The HTTP status ``path`` at ``address`` answers with, or None when nothing answers.
+
+    Sent with June's own user agent: Cloudflare refuses Python's default one (403) before the tunnel sees it."""
+    request = urllib.request.Request(address.rstrip("/") + path, headers={"user-agent": USER_AGENT})
     try:
-        with urllib.request.urlopen(address.rstrip("/") + path, timeout=timeout) as response:
-            return response.status == 200
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return response.status
+    except urllib.error.HTTPError as problem:
+        return problem.code
     except (OSError, ValueError):
-        return False
+        return None
+
+
+def running_commands() -> str:
+    """The command lines of the programs running here, one per line, to find a running cloudflared.
+
+    Read and never shown: a tunnel started with a token has it on its command line."""
+    try:
+        return subprocess.run(["ps", "-axo", "command="], capture_output=True, text=True, timeout=10, check=False).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
 
 
 def lan_address() -> str | None:
@@ -207,5 +228,6 @@ class Tools:
     sleep: Callable[[float], None] = time.sleep
     lan_address: Callable[[], str | None] = lan_address
     fetch_soul: Callable[[], str] = fetch_soul
+    processes: Callable[[], str] = running_commands
     container: bool = False
     color: bool = False

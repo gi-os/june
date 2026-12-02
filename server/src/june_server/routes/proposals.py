@@ -54,7 +54,9 @@ def approver(request: Request) -> Approver | None:
     if hasattr(devices, "id_of"):
         device_id = devices.id_of(token)
     elif name and hasattr(devices, "listing"):
-        same = [device["id"] for device in devices.listing() if device.get("device_name") == name and device.get("id")]
+        # Apps that signed in over MCP name themselves, and never approve anything: only paired devices count.
+        paired = [device for device in devices.listing() if device.get("via") != "sign_in"]
+        same = [device["id"] for device in paired if device.get("device_name") == name and device.get("id")]
         device_id = same[0] if len(same) == 1 else None
     return Approver(device_id=device_id, name=name) if device_id or name else None
 
