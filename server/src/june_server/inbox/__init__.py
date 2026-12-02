@@ -394,13 +394,12 @@ class Inbox:
                             continue
                         entry = self._mail_entry(account, folder, prefix, fetched, mail)
                         entries.append(entry)
-                        if entry.me:
+                        if entry.me and folder.role == "sent":  # not mail that only says it is from the owner
                             sent_to += mail.to
 
                     def keep() -> None:
                         if sent_to:
                             self.store.note_wrote_to(sent_to)
-                            self._reread_held()
                         self.store.add(entries)
 
                     self._commit("mail", gen, keep)
@@ -408,13 +407,6 @@ class Inbox:
                     self._commit("mail", gen, self._promote)
         finally:
             session.close()
-
-    def _reread_held(self) -> None:
-        """Having written to a sender (found in older mail) ends the wait for their other threads: they are read again."""
-        for key in {item["key"] for item in self.held.all()}:
-            thread = self.store.thread(key)
-            if thread is not None and not self.store.first_time(key):
-                self.store.reread(key)
 
     def _promote(self) -> None:
         """Having written to a sender can make an earlier newsletter of theirs worth reading. Its text was never

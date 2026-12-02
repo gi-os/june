@@ -146,14 +146,14 @@ class InboxStore:
             self._db.executemany("INSERT OR IGNORE INTO wrote_to VALUES (?)", [(a.lower(),) for a in addresses if a])
 
     def first_time(self, key: str) -> bool:
-        """Whether a mail thread is from someone you have never written to: you wrote nothing in it, and none of
-        its senders is in the list of people you have written to."""
+        """Whether a mail thread is from someone you have never written to: none of its senders, and none of the
+        people you wrote to in it, is in the list of people you have written to."""
         with self._lock:
             rows = self._db.execute("SELECT me, addr FROM messages WHERE thread = ?", (key,)).fetchall()
-            if not rows or any(me for me, _ in rows):
-                return False
             wrote = {a for (a,) in self._db.execute("SELECT addr FROM wrote_to")}
-        return not any(addr.lower() in wrote for _, addr in rows)
+        if not rows:
+            return False
+        return not any(a.strip().lower() in wrote for _, addr in rows for a in addr.split(","))
 
     # --- taking in and dropping ---
 
@@ -406,11 +406,6 @@ class InboxStore:
         with self._lock, self._db:
             self._db.execute("UPDATE threads SET learned = ? WHERE key = ?", (version, key))
             self._db.execute("UPDATE messages SET body = '' WHERE thread = ?", (key,))
-
-    def reread(self, key: str) -> None:
-        """Have the thread read again, as if it had grown (what was noted from it before is the model's start)."""
-        with self._lock, self._db:
-            self._db.execute("UPDATE threads SET learned = '' WHERE key = ?", (key,))
 
     def count(self, source: str) -> int:
         with self._lock:

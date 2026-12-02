@@ -184,19 +184,28 @@ def test_a_sender_name_with_brackets_can_still_be_kept(rig):
     assert held(rig).all() == [] and any(page.facts for page in rig.state.mine.store.pages())
 
 
-def test_older_sent_mail_ends_the_wait_for_that_sender(rig):
+def test_older_sent_mail_does_not_file_what_waits(rig):
     box = rig.box = rig.mailbox()
     dinner(rig, box)
     add_account(rig)
     rig.cycle()
-    assert held(rig).all()
-    rig.brain.carry = True
-    key = held(rig).all()[0]["key"]
+    waiting = held(rig).all()
     rig.inbox.store.note_wrote_to([address_of("robin")])
-    rig.inbox._reread_held()
-    rig.cycle(refresh=False)
-    assert held(rig).all() == [] and len(rig.facts("Robin Vale")) == 2
-    assert key
+    rig.cycle()
+    assert held(rig).all() == waiting and pages(rig) == []  # only the owner's decision files it
+
+
+def test_mail_that_only_says_it_is_from_the_owner_does_not_make_a_sender_known(rig):
+    login = address_of("owner")
+    box = rig.box = rig.mailbox(login)
+    dinner(rig, box)
+    add_account(rig, box_user=login)
+    # An inbox message that claims to come from the owner, to the stranger, is not proof of having written to them.
+    box.add("INBOX", when(days=1), make_mail("owner", "robin", "Re: Saturday dinner?", "Sure.", when(days=1), "d9", reply_to="d1"))
+    rig.cycle()
+    assert rig.inbox.store.thread(held(rig).all()[0]["key"]) is not None
+    assert address_of("robin") not in {a for (a,) in rig.inbox.store._db.execute("SELECT addr FROM wrote_to")}
+    assert pages(rig) == [] and held(rig).all()
 
 
 def test_the_held_file_is_private(rig):

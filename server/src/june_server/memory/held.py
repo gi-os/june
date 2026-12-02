@@ -69,10 +69,15 @@ class HeldFacts:
     def fact_id(key: str, title: str, text: str) -> str:
         return "hld_" + hashlib.sha256(f"{key}|{title}|{text}".encode()).hexdigest()[:12]
 
+    @staticmethod
+    def words_id(key: str, text: str) -> str:
+        """A fact by its words and thread only: the page it is meant for can change between two readings."""
+        return hashlib.sha256(f"{key}|{text}".encode()).hexdigest()[:12]
+
     def allowed(self, key: str, facts: list[tuple]) -> list[tuple]:
         """The facts of a thread without the ones you removed from the list before."""
-        gone = {item.get("id") for item in self._load()[1]}
-        return [fact for fact in facts if self.fact_id(key, fact[0], fact[2]) not in gone]
+        gone = {item.get("words") for item in self._load()[1]}
+        return [fact for fact in facts if self.words_id(key, fact[2]) not in gone]
 
     def hold(self, key: str, facts: list[tuple]) -> int:
         """Replace what a thread had waiting with these facts: ``(page title, page kind, text, day, Source, at)``.
@@ -117,7 +122,7 @@ class HeldFacts:
             found = next((item for item in items if item.get("id") == ident), None)
             if found is not None:
                 if declined:
-                    gone = [*gone, {"id": found["id"], "key": found.get("key", "")}]
+                    gone = [*gone, {"id": found["id"], "key": found.get("key", ""), "words": self.words_id(found.get("key", ""), found["text"])}]
                 self._write([item for item in items if item is not found], gone)
             return found
 
