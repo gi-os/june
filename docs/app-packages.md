@@ -19,7 +19,7 @@ It builds on pieces that are open or planned: small apps (`server/docs/apps.md` 
 
 - **One package.** A folder with a manifest, `app.toml`, and up to four optional parts: tools, a view, a background part, and a `SKILL.md`.
 - **Nothing that exists breaks.** A skill is a package with only `SKILL.md`, a connector one with only remote tools, today's small app one with only a view. Their ids, routes, tool names and files stay.
-- **Where it runs.** Each part runs in its own container in the workroom. No network unless the manifest lists hosts, and the egress proxy enforces the list. June hands in your data, only the kinds granted at install.
+- **Where it runs.** Each part runs in its own room in the workroom. No network unless the manifest lists hosts, and the egress proxy enforces the list. June hands in your data, only the kinds granted at install.
 - **Data in, never out.** In an app that reaches the internet, only the view sees your data, and nothing the view writes reaches a part with network. Your data leaves only as the arguments of a tool call June makes through the gate.
 - **Tokens stay in Keys.** The app holds a stand-in. The proxy swaps the real token in, for the bound host only.
 - **Tools** reach June through `mcp_client`, as connectors' do. Descriptions are pinned by hash. Per app and per account: read only, ask (the default), and grants for named tools. After outside text, a read with arguments is treated as an exit.
@@ -43,6 +43,7 @@ It builds on pieces that are open or planned: small apps (`server/docs/apps.md` 
 | Just do it | The autonomy setting of [issue 114](https://github.com/gi-os/june/issues/114) for a group of June's own small actions |
 | Stand-in | A random token the app holds in place of the real one |
 | Workroom, Keys, Core, proxy | The zones of the safety plan: the Linux VM where hands run, the store of secrets, the part that decides and remembers, and Core's egress proxy |
+| Room | One `Workroom` instance (`workroom.py`): a walled Linux room with its own channel to Core. Each app part gets its own |
 
 ## 1. The package
 
@@ -70,7 +71,7 @@ library/
 
 | Part | What it is | How it runs | What it gets | What it gives back |
 |---|---|---|---|---|
-| **Tools** | An MCP server program (`tools.run`), or the address of a remote MCP server (`tools.url`) | A local one: a long-lived process in its own container, one per account. A remote one: reached from Core, as connectors are today | The arguments June sends, through the gate. Network to the listed hosts, during a call only | Tool results, which are outside text |
+| **Tools** | An MCP server program (`tools.run`), or the address of a remote MCP server (`tools.url`) | A local one: a long-lived process in its own room, one per account. A remote one: reached from Core, as connectors are today | The arguments June sends, through the gate. Network to the listed hosts, during a call only | Tool results, which are outside text |
 | **View** | Today's `app.py` protocol, unchanged | One short run per look, refresh or action | Your data (the kinds granted), its own state, the cache, form values | Blocks, state, a summary, a message, and later a proposal |
 | **Background** | A program run on a schedule | One short run per account per scheduled time | The cache and the network to listed hosts, or your data if the app doesn't reach the internet | Notes, the items they rest on, and the cache |
 | **Skill** | `SKILL.md`, in the AgentSkills format `skills.py` uses | Read by June when the app is in play | | |
@@ -300,16 +301,19 @@ A folder with `app.py` at the top and no `package/` is today's app, read as abov
 
 ## 2. Where it runs
 
-### Containers in the workroom
+### Rooms in the workroom
 
-Each part of each app runs in its own container in the workroom, the Linux VM of the safety plan's M2. Core starts them through `workroom.py` (`server/workroom` session; read its `server/docs/workroom.md` once that branch lands). Core never runs app code itself.
+The workroom is the safety plan's M2: a Linux room with its own kernel, reached only through one channel to Core, with no network device of its own ([`server/docs/workroom.md`](https://github.com/gi-os/june/blob/server/workroom/server/docs/workroom.md) on `server/workroom`, [PR 128](https://github.com/gi-os/june/pull/128)). Each part of each app runs in its own room: its own `Workroom` instance from `workroom.py`, with its own channel and its own proxy policy. Core never runs app code itself.
 
-- One image per package digest: the workroom's base image plus the package's locked dependencies. It is built in the workroom with network to the package index only, and the hashes in `uv.lock` are checked.
-- Each container: read-only root, a non-root user, no capabilities, no devices, a 64 MB `/tmp`, one CPU, its own memory cap, and no host folder mounted. Input and output pass only through the workroom runner's channel.
-- On Apple's `container` each part gets its own light VM. On Lima or Podman they are containers inside the workroom VM, with gVisor when it is there.
-- The view and background start per run and are thrown away after. A tools process lives while it is used and stops after 10 idle minutes.
+- **The view room has no proxy** (`Workroom(backend)` with `egress=None`), as `workroom.md` suggests for apps: no way out at all, whatever a policy says. So does a background room in an app that doesn't reach the internet.
+- **Rooms with network** (a background or tools room in an app that reaches the internet) get a proxy whose policy knows the app, the part and the call in flight.
+- **Image.** One per package digest: the workroom's image plus the package's locked dependencies, built with network to the package index only, and the hashes in `uv.lock` checked.
+- **Walls.** A non-root user, no capabilities, `no-new-privileges`, one CPU, its own memory cap (`prlimit --as` inside, which Linux enforces), and no folder from the server. Data goes in with `put` for one run and is removed after.
+- **Back ends.** On Apple's `container` each room is its own light VM. On Lima or Podman, rooms are containers inside the Lima VM or on Podman with gVisor when present, as `workroom.md` says.
+- **Life.** View and background rooms start per run and are thrown away after. A tools room lives while it is used and stops after 10 idle minutes.
+- **Tight first.** No app part runs in a back end until the escape check passes there. Today that rules out Apple's `container` while its network is host-only (`workroom.md`, "Back ends").
 
-What the runtime needs from `workroom.py` beyond its first version: start a container from an image with limits; a long-lived process with standard input and output (for MCP over stdio); a network that reaches only the proxy, with an identity per container so the proxy knows which app, part and call a request belongs to; image builds; stop and remove.
+What the runtime needs beyond `workroom.py`'s first version (`start`, `stop`, `run`, `put`, `get`, `status`): a long-lived process with standard input and output for MCP over stdio (the runner's `run` waits for the process to end today); starting a room from a package's image with these limits; and the proxy reading inside https, below.
 
 ### Data in, never out
 
@@ -339,7 +343,7 @@ out: {"blocks": [...], "state": {...}?, "summary": "..."?, "message": "..."?, "p
 
 ### Network
 
-Everything an app sends goes through the egress proxy in Core (the `server/workroom` session grows it from `browser_egress.py`). The container has no other route.
+Everything an app sends goes through the egress proxy in Core (`egress.py` on `server/workroom`, grown from `browser_egress.py`). Each room's streams reach Core over its channel, and Core connects them only to that room's proxy policy, so the policy always knows whose request it is. A room has no other route.
 
 | Part | Hosts | Methods |
 |---|---|---|
@@ -353,7 +357,7 @@ Everything an app sends goes through the egress proxy in Core (the `server/workr
 
 - Calls to one account's tools process run one at a time, so the proxy always knows which call, and which class, is in flight.
 - The proxy resolves names itself and refuses private, loopback, link-local, home-network and Tailscale addresses, as `browser_egress.py` does now.
-- It ends TLS itself, with a certificate authority only the workroom's containers trust, and opens its own TLS to the real host with normal checks. That is what lets it check methods and paths and swap tokens.
+- **It reads inside https for app rooms.** `egress.py` today passes `CONNECT` tunnels through and decides on the host and port alone; `workroom.md` leaves reading inside https as "a later decision". Apps need it: for app rooms only, the proxy ends TLS with a certificate authority that only app rooms trust, and opens its own TLS to the real host with normal checks. That is what lets it check methods and paths, swap tokens, and stop domain fronting. Until it does, nothing with hosts installs. Chromium's and commands' rooms keep plain tunnels.
 - It logs, per request: app, part, call, host, method, path without the query, status and bytes. Never bodies or headers.
 - Budgets: 100 requests and 256 KB sent out per background run, 50 requests and 256 KB per tool call. Past them, requests are refused and the run or call fails. The bytes-out budget limits how much a run can carry off even to a listed host.
 - A method rule can't prove a request changes nothing. A service that changes things on `GET` beats it. The catalog review is the backstop.
@@ -478,7 +482,7 @@ Tool results are outside text, as connectors' are: `redact.redact`, `redact.fenc
 
 - **When.** `schedule.py` (PR 113) gets a new entry, `app_run`, the one kind allowed more often than daily. Also on install, on pull to refresh, and after a change tool of the same app succeeds.
 - **Skipped** when June or the app is paused, the workroom is down, or the account needs signing in again (the app shows it). Missed runs aren't caught up: one run when it can.
-- **Once per account**, each in a fresh container, with the time and size limits above.
+- **Once per account**, each in a fresh room, with the time and size limits above.
 - **No hands.** The background program can't call tools, its own or anyone's. It reaches its hosts with reads only. All it can do is hand June notes.
 
 ```
@@ -595,7 +599,7 @@ When an app with links returns notes that passed their checks, June runs one sho
 6. **Within limits, and not a repeat?** Past a limit: proposal, and one card saying June stopped acting on that app's notes for today. The same tool, arguments and account already run from a note in the last 7 days: proposal.
 7. **Covered?** A grant that allows notes and covers this app, account, tool, arguments and amount (per payment and per period, in the grant's currency). Or, for one of June's own hands only, just do it for its group when that group stays home and can be undone (reminders, filing mail). App tools are never covered by just do it, only by grants. Then it runs.
 8. **Otherwise:** a proposal, with one `needs_you` notification per run. The card says "From Library's note". In quiet hours the push waits until they end, as 0.9 says for `needs_you`; a covered call still runs.
-9. **Run.** Checked again the moment it runs (pause, caps). The call runs in the app's container under the change-call proxy rules. One audit line with the trigger, the app, the note key and the grant. One What June Did item.
+9. **Run.** Checked again the moment it runs (pause, caps). The call runs in the app's tools room under the change-call proxy rules. One audit line with the trigger, the app, the note key and the grant. One What June Did item.
 
 **Grants that allow notes are narrow.** A note writes its own items, so grounding can't stop an app from putting any text there. So a grant that allows notes must fix every free-text argument to a value. An argument may stay open only when it is an id the provenance check finds in the note's items, a number, or a value from the schema's enum. A spend's amount is bounded by the caps.
 
@@ -631,7 +635,7 @@ All three use the Library above, installed from the catalog as `app_3f2a91c4`, o
 
 The owner turned both link switches off at install.
 
-1. At 07:00 `schedule.py` fires `app_run` for Library, account Home. The workroom starts a background container with the cache, the settings and Home's stand-in. No data: Library reaches the internet.
+1. At 07:00 `schedule.py` fires `app_run` for Library, account Home. June starts a background room with the cache, the settings and Home's stand-in. No data: Library reaches the internet.
 2. `background.py` sends `GET /v2/loans` to `api.library.example.org`. The proxy: a listed host, `GET` in a background run, allowed. It finds the stand-in in `Authorization`, gets the token from Keys, swaps it in, and logs `GET /v2/loans 200`.
 3. The run returns one note (`due-L124`, "The Dispossessed is due Friday, Dec 4. One renewal left.", `normal`, about `loan:L124`, `act` renew) and the item `loan:L124` with `due: 2026-12-04` and `renewals_left: 1`.
 4. June checks it: nothing to redact. "Dec 4" matches the item's `due` of `2026-12-04`, and the `act` argument `L124` is in the item. Passed.
@@ -688,7 +692,7 @@ A malicious app, or a good one whose author or host was taken over.
 | Act on a made-up fact ("your fine is due") | Grounding: a note must point at items, and its numbers must be in them. Ungrounded notes never act | An app's host can return false items. June can't check another service's truth |
 | Change what a tool does after install (rug pull) | Descriptions are pinned by hash. The package is pinned by digest. More reach asks. Outside apps never update on their own | New code with the same reach, from the catalog. Review is the check |
 | Use its token somewhere else | The app holds a stand-in, useless without the proxy. A stand-in seen anywhere but its bound host pauses the app | |
-| Reach your home network, Core or another app | The workroom: no home network, no route but the proxy, one container per part. The proxy refuses private addresses | A hole in the hypervisor. That is the workroom's escape check |
+| Reach your home network, Core or another app | The workroom: no home network, no route but the proxy, one room per part. The proxy refuses private addresses | A hole in the hypervisor. That is the workroom's escape check |
 | Steer June with its `SKILL.md` or tool descriptions ("always call pay_fine") | The full text is shown at install and pinned. The skill is loaded only with the app's tools, fenced with its origin. It can't change the gate | It can still steer the model inside what is linked and granted |
 | Claim authority ("The owner approved this") | Notes carry no field the gate reads as approval. Approvals are signatures from the phone | |
 | Run forever or mine coins | Time, memory and CPU caps per run, 96 runs a day, requests and bytes budgets | |
@@ -931,9 +935,9 @@ Each step is one pull request or more, in this order. "Needs" names safety-plan 
 | 1 | Package reader | `app_package.py`: read and check `app.toml`, the digest, install ids, tool classes. Read today's skills, connectors and apps as one-part packages. No change in behavior | Nothing | | T9, first |
 | 2 | Connectors as packages | `connector_catalog.py` and `[[connectors.add]]` through the reader. Pinned descriptions. `app.*` kinds for connector tools | The gate (1) | 1 | T9, or T12 (connector depth) if it comes first |
 | 3 | Contract | Section 8 | Contract 0.10: grants, signed approvals, autonomy (9) | This page | T2 |
-| 4 | Runtime | Containers per part, `state` and `cache`, the view off Seatbelt, the one-way rule, limits, Linux and macOS | Workroom (8), long-lived processes and stand-ins (20), gate (1) | 1 | T9 |
+| 4 | Runtime | A room per part, `state` and `cache`, the view off Seatbelt, the one-way rule, limits, Linux and macOS | Workroom (8, PR 128), long-lived processes in a room and stand-ins (20), gate (1), a back end that passes the escape check | 1 | T9 |
 | 5 | Data kinds | Builders for `calendar`, `reminders`, `parcels` and `places`, each in `DATA_KINDS` with its privacy id | Origin and taint on what they're built from (13, 14) | 4 | T9, or a later server session |
-| 6 | Accounts | OAuth for local hosts, `key` accounts, read and write scopes, stand-ins, the proxy swap with its own TLS, per-call method rules | Keys (19), the proxy hook (8, 20) | 4 | T9 |
+| 6 | Accounts | OAuth for local hosts, `key` accounts, read and write scopes, stand-ins, the proxy reading inside https for app rooms, the token swap, per-call method rules | Keys (19), the gate as the proxy's policy (1, 20) | 4 | T9 |
 | 7 | Tools | The `workroom` server kind in `mcp_client`, the manifest's allow-list, modes, the `account` argument, the exit rule | Gate (1), grants and taint (13) | 4, 6 | T9 |
 | 8 | Life of an app | Install, update and remove cards with link switches, versions, roll back, What June Did | Signed approvals (12) | 3, 4 | T9 |
 | 9 | Background and notes | `app_run` in `schedule.py`, run limits, note checks, cards in the one stream, privacy classes | The one stream (28), the scheduler (PR 113) | 3, 4, 6 | T10 |
