@@ -571,7 +571,7 @@ final class AppStore {
             await loadTask?.value
             func current() -> Bool { !Task.isCancelled && version == apiVersion }
             guard current() else { return }
-            // The card is stamped when the check-in starts, in the server's day.
+            // The server stamps the card no later than the linked message.
             let earliest = cardDate ?? DayKey.calendar.startOfDay(for: DayKey.date(todayKey) ?? .now)
             var before: String?
             var seenCursors: Set<String> = []

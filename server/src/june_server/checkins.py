@@ -352,15 +352,18 @@ class Checkins:
         wrote = self._last_wrote()
         if wrote is not None and wrote >= now:
             return "chatting"  # they started talking to June while the model was thinking
-        if _same(said) in {_same(c.text) for c in self.today(now)}:
+        posted_at = clock.now()
+        if (reason := self._skip(posted_at)) is not None:
+            return reason
+        if _same(said) in {_same(c.text) for c in self.today(posted_at)}:
             return "repeat"
         self._number += 1
         message = state._june_says(said, message_id=f"{MESSAGE_PREFIX}{uuid4().hex}", model=brain.model)
-        entry = Checkin(now, said, f"{CARD_PREFIX}{self._number}", message.id)
+        entry = Checkin(posted_at, said, f"{CARD_PREFIX}{self._number}", message.id)
         self.entries.append(entry)
         state.today.put(self._card(entry))
         self._append(entry)
-        log.info("Checked in (%s today)", len(self.today(now)))
+        log.info("Checked in (%s today)", len(self.today(posted_at)))
         return "posted"
 
     # --- what the model is shown ---

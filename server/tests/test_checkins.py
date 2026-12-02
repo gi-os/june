@@ -351,6 +351,24 @@ def test_a_recent_chat_skips_the_look(make, fake_model, when):
     assert look(client) == "nothing"
 
 
+def test_a_check_in_is_dropped_if_quiet_hours_start_while_thinking(make, fake_model, when, monkeypatch):
+    client = make()
+    when(21, 59)
+    model = june(client).fast_brain
+    real_call = model.call
+
+    async def call(*args, **kwargs):
+        answer = await real_call(*args, **kwargs)
+        when(22)
+        return answer
+
+    monkeypatch.setattr(model, "call", call)
+    fake_model.replies.append("your appointment moved to tomorrow")
+    assert look(client) == "quiet hours"
+    assert len(fake_model.calls) == 1
+    assert chat(client) == [] and cards(client) == [] and saved(client) == []
+
+
 def test_a_chat_that_starts_while_the_model_thinks_wins(make, fake_model):
     client = make()
     state = june(client)
