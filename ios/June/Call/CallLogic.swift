@@ -152,9 +152,10 @@ struct SentenceSplitter: Equatable {
                 cut(at: next, into: &out)                    // "yeah," goes now ("1,000" stays whole)
             } else if c.isWhitespace, !Self.joiners.contains(c) {
                 if inWord { words += 1; inWord = false }
-                // Only once the next word has begun with a letter or digit, so "50 %" isn't cut from its unit.
-                if early, let most = firstClauseWords, words >= most, next < buffer.endIndex,
-                   buffer[next].isLetter || buffer[next].isNumber {
+                // Only where the next word has begun, so "50 %" keeps its unit, and never inside a number grouped
+                // with spaces ("1 200", "€1 200").
+                if early, let most = firstClauseWords, words >= most, wordStarts(at: next) == true,
+                   !(i > buffer.startIndex && buffer[buffer.index(before: i)].isNumber && buffer[next].isNumber) {
                     cut(at: i, into: &out)
                 }
             } else {
@@ -189,6 +190,19 @@ struct SentenceSplitter: Equatable {
     private static let pauses: Set<Character> = [",", ";", ":", "—", "–"]
     /// Spaces inside one value ("50 %", "1 000"): part of the word, never a place to cut.
     private static let joiners: Set<Character> = ["\u{00A0}", "\u{202F}", "\u{2007}"]
+    private static let signs: Set<Character> = ["+", "-", "−"]
+
+    /// Whether a word that can start a new piece begins at `j`: a letter, a digit, or a sign or currency symbol
+    /// before a digit ("€12", "-3"). Nil while the text so far can't tell.
+    private func wordStarts(at j: String.Index) -> Bool? {
+        guard j < buffer.endIndex else { return nil }
+        let c = buffer[j]
+        if c.isLetter || c.isNumber { return true }
+        guard c.isCurrencySymbol || Self.signs.contains(c) else { return false }
+        let k = buffer.index(after: j)
+        guard k < buffer.endIndex else { return nil }
+        return buffer[k].isNumber
+    }
 
     private func emit(_ range: Range<String.Index>, into out: inout [String]) {
         let s = buffer[range].trimmingCharacters(in: .whitespacesAndNewlines)

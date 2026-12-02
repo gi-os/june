@@ -217,6 +217,19 @@ struct FirstClauseTests {
         #expect(s.add("we copied about five more 1\u{00A0}000 photos ") == ["we copied about five more 1\u{00A0}000"])
     }
 
+    @Test func aPriceStaysWhole() {
+        var s = SentenceSplitter()
+        #expect(s.add("the total for this repair is €1 200. ") == ["the total for this repair is", "€1 200."])
+        var t = SentenceSplitter()
+        #expect(t.add("the total for this repair is €") == [])    // can't tell yet
+        #expect(t.add("1 200. ") == ["the total for this repair is", "€1 200."])
+    }
+
+    @Test func aNumberGroupedWithSpacesStaysWhole() {
+        var s = SentenceSplitter()
+        #expect(s.add("we copied about five more 1 200 photos ") == ["we copied about five more 1 200"])
+    }
+
     @Test func aNewAnswerStartsEarlyAgain() {
         var s = SentenceSplitter()
         #expect(s.add("sure, ") == ["sure,"])
