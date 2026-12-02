@@ -197,7 +197,11 @@ final class JuneUITests: XCTestCase {
         let fact = "Moved to the top shelf."
         field.typeText(fact)
         app.buttons["Add"].tap()
-        XCTAssertTrue(app.staticTexts[fact].waitForExistence(timeout: 10), "The new fact didn't show")
+        // The new fact goes to the top of the list, which may have scrolled out of view with its rows unbuilt.
+        let added = app.staticTexts[fact]
+        swipes = 0
+        while !added.waitForExistence(timeout: 2) && swipes < 6 { app.swipeDown(); swipes += 1 }
+        XCTAssertTrue(added.waitForExistence(timeout: 10), "The new fact didn't show")
         noErrors(app)
     }
 
