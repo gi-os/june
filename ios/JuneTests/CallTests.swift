@@ -136,6 +136,53 @@ struct SentenceSplitterTests {
     }
 }
 
+/// June starts talking before her first sentence is written: the first piece of an answer is its first clause.
+struct FirstClauseTests {
+
+    @Test func theFirstPieceEndsAtAComma() {
+        var s = SentenceSplitter()
+        #expect(s.add("yeah, it's at ") == ["yeah,"])
+        // Later pieces are whole sentences: this comma doesn't cut.
+        #expect(s.add("71 percent, done around two. Then ") == ["it's at 71 percent, done around two."])
+        #expect(s.flush() == ["Then"])
+    }
+
+    @Test func theFirstPieceEndsAfterSixWords() {
+        var s = SentenceSplitter()
+        #expect(s.add("the longer cable lands on") == [])
+        #expect(s.add(" thursday morning ") == ["the longer cable lands on thursday"])
+        #expect(s.add("at nine. ") == ["morning at nine."])
+    }
+
+    @Test func aShortFirstSentenceStillGoesWhole() {
+        var s = SentenceSplitter()
+        #expect(s.add("it still needs ethernet. the longer ") == ["it still needs ethernet."])
+    }
+
+    @Test func numbersAndTimesStayWhole() {
+        var s = SentenceSplitter()
+        #expect(s.add("about 1,000 at 3:30 ") == [])
+        #expect(s.add("today. ") == ["about 1,000 at 3:30 today."])
+    }
+
+    @Test func aNewAnswerStartsEarlyAgain() {
+        var s = SentenceSplitter()
+        #expect(s.add("sure, ") == ["sure,"])
+        #expect(s.add("one, two ") == [])
+        #expect(s.flush() == ["one, two"])       // the answer is done
+        #expect(s.add("okay, ") == ["okay,"])
+        s.reset()                                // or it was cut off
+        #expect(s.add("right, ") == ["right,"])
+    }
+
+    @Test func itCanBeTurnedOff() {
+        var s = SentenceSplitter()
+        s.firstClauseWords = nil
+        #expect(s.add("yeah, the longer cable lands on thursday morning ") == [])
+        #expect(s.add("at nine. ") == ["yeah, the longer cable lands on thursday morning at nine."])
+    }
+}
+
 
 /// Words sent early (after the wait for unfinished text) aren't sent again when they're finished.
 struct TurnTakerLateFinishTests {

@@ -82,23 +82,41 @@ struct TurnTaker: Equatable {
     }
 }
 
-/// Cuts June's answer into sentences as the pieces arrive. A sentence is complete once its
+/// Cuts June's answer into pieces to speak as the text arrives. A sentence is complete once its
 /// ending mark is followed by white space ("3.5" and "71.2%" stay whole). The rest stays buffered
 /// until more arrives or `flush` is called.
+///
+/// The first piece of an answer goes sooner: at the first comma (or semicolon, colon or dash) followed by white space,
+/// or after `firstClauseWords` words, whichever comes first, so June starts talking before her first sentence is
+/// written. Every later piece is a whole sentence, which sounds better. `flush` (the answer is done) and `reset`
+/// (it was cut off) start a new answer.
 struct SentenceSplitter: Equatable {
+    /// The most words the first piece waits for. Nil: the first piece is a whole sentence too.
+    var firstClauseWords: Int? = 6
     private var buffer = ""
+    /// Whether this answer has handed out a piece yet.
+    private var started = false
 
-    /// Adds a piece and returns the sentences it completed, trimmed.
+    /// Adds a piece and returns the pieces it completed, trimmed.
     mutating func add(_ piece: String) -> [String] {
         buffer += piece
         var out: [String] = []
         var start = buffer.startIndex
         var i = buffer.startIndex
+        var words = 0          // words finished since `start`
+        var inWord = false
+        func cut(at end: String.Index, into out: inout [String]) {
+            emit(start..<end, into: &out)
+            start = end
+            words = 0
+            inWord = false
+        }
         while i < buffer.endIndex {
             let c = buffer[i]
             let next = buffer.index(after: i)
+            let early = !started && out.isEmpty && firstClauseWords != nil
             if c == "\n" {
-                emit(start..<i, into: &out)
+                cut(at: i, into: &out)
                 start = next
             } else if Self.enders.contains(c) {
                 // Take a run of enders and closing quotes, then require white space after it.
@@ -107,33 +125,44 @@ struct SentenceSplitter: Equatable {
                     end = buffer.index(after: end)
                 }
                 guard end < buffer.endIndex else { break }   // might continue ("3." then "5")
-                if buffer[end].isWhitespace {
-                    emit(start..<end, into: &out)
-                    start = end
-                }
+                if buffer[end].isWhitespace { cut(at: end, into: &out) } else { inWord = true }
                 i = end
                 continue
+            } else if early, Self.pauses.contains(c), next < buffer.endIndex, buffer[next].isWhitespace {
+                cut(at: next, into: &out)                    // "yeah," goes now ("1,000" stays whole)
+            } else if c.isWhitespace {
+                if inWord { words += 1; inWord = false }
+                if early, let most = firstClauseWords, words >= most { cut(at: i, into: &out) }
+            } else {
+                inWord = true
             }
             i = next
         }
         buffer = String(buffer[start...])
+        if !out.isEmpty { started = true }
         return out
     }
 
-    /// Whatever is left, as a last sentence.
+    /// Whatever is left, as the answer's last piece. The next piece added starts a new answer.
     mutating func flush() -> [String] {
         var out: [String] = []
         emit(buffer.startIndex..<buffer.endIndex, into: &out)
         buffer = ""
+        started = false
         return out
     }
 
-    mutating func reset() { buffer = "" }
+    /// Drops what's buffered and starts a new answer, whose first piece goes early again.
+    mutating func reset() {
+        buffer = ""
+        started = false
+    }
 
     var pending: String { buffer }
 
     private static let enders: Set<Character> = [".", "!", "?", "…"]
     private static let closers: Set<Character> = ["\"", "'", "”", "’", ")"]
+    private static let pauses: Set<Character> = [",", ";", ":", "—", "–"]
 
     private func emit(_ range: Range<String.Index>, into out: inout [String]) {
         let s = buffer[range].trimmingCharacters(in: .whitespacesAndNewlines)
