@@ -400,6 +400,12 @@ class State:
         time, so a key that was missing or not private yet counts as soon as it's fixed)."""
         return self.claude_brain(self.settings.claude.default_model) if self.on_claude else self._local
 
+    @brain.setter
+    def brain(self, model) -> None:
+        """Put another model in the place of the one at home (a test does this with a fake). A server that
+        runs on Claude has no model at home, and its brain stays Claude."""
+        self._local = model
+
     @property
     def light_brain(self) -> LocalModel | ClaudeBrain | None:
         """The brain for small jobs in the background (check-ins, the line on a day page): the same one as
