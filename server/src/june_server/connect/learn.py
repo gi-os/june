@@ -248,17 +248,23 @@ class Journal:
         from Claude has an id made from its title and its day (``source_for``), and a fact is filed on the day of
         its source, so a chat fact whose source id is exactly that is Claude's: it is checked, not guessed from the
         title. A chat fact from June's own chat has another kind of id and is never marked."""
-        with self._lock:
-            if self._legacy_marked:
-                return
-            self._legacy_marked = True
-        for page in self.state.mine.store.pages():
-            for fact in page.facts:
-                source = fact.source
-                if source is None or source.kind != "chat" or source.id in self.state.cloud_chat_sources():
-                    continue
-                if source.id == _source_id(source.title, fact.date):
-                    self.state._note_cloud_source(source.id)
+        if self._legacy_marked:
+            return
+        try:
+            mine = self.state.mine
+            with mine.store._lock:  # a sync adding a page can't change the pages while they are copied (see publish)
+                pages = mine.store.pages()
+            for page in pages:
+                for fact in page.facts:
+                    source = fact.source
+                    if source is None or source.kind != "chat" or source.id in self.state.cloud_chat_sources():
+                        continue
+                    if source.id == _source_id(source.title, fact.date):
+                        self.state._note_cloud_source(source.id)
+        except Exception as problem:  # not done: the next read tries again
+            log.warning("Could not mark Claude's earlier notes: %s", problem)
+            return
+        self._legacy_marked = True
 
     def _read(self) -> list[dict]:
         try:

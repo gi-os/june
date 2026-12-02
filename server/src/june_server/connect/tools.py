@@ -129,14 +129,22 @@ def build_server(state, journal: Journal, limit: WriteLimit) -> MCPServer:
             return lambda page: None
         journal.mark_legacy_writes()  # before the first read: Claude's earlier notes are Claude's to read back
         kept_home = withheld()
-        visits = state.importer.visit_facts() if "location" in kept_home else frozenset()
+        started = clock.now()
         contacts = state.importer.contact_pages() if "contacts" in kept_home else frozenset()
         claude_chats = state.cloud_chat_sources()
 
         def see(page: Page) -> Page | None:
             if not kept_home:
                 return page
-            kept = shielded([page], kept_home, visit_facts=visits, contact_pages=contacts, cloud_sources=claude_chats)
+            # The marks of visits are looked up for each page (a cheap lookup), so they are never older than the page.
+            visits = state.importer.visit_facts() if "location" in kept_home else frozenset()
+            here = contacts
+            if page.updated > started:
+                # A sync changed this page after this call began. A visit is a note until it is marked, and a contact
+                # page is unmarked until then: for this call, every note counts as a visit and the page as a contact's.
+                visits = visits | {fact.id for fact in page.facts if fact.source is not None and fact.source.kind == "note"}
+                here = contacts | {page.id}
+            kept = shielded([page], kept_home, visit_facts=visits, contact_pages=here, cloud_sources=claude_chats)
             return dataclasses.replace(kept[0], history=[]) if kept else None
 
         return see
