@@ -50,8 +50,7 @@ final class BrowserModel {
         return note
     }
 
-    /// The server only takes `hand_back` while the browser is yours; input makes it yours.
-    var canHandBack: Bool { connected && state == .yours }
+    var canHandBack: Bool { connected && (state == .yours || state == .needsYou) }
 
     func start() {
         guard run == nil else { return }
@@ -343,7 +342,7 @@ private struct BrowserContent: View {
                 }
             }
             if model.canHandBack {
-                Button("Hand back") { model.send(.handBack) }
+                Button(model.state == .needsYou ? "Let June continue" : "Hand back") { model.send(.handBack) }
                     .buttonStyle(PillButtonStyle(fill: .clay, foreground: .white, height: 48))
                     .frame(maxWidth: .infinity)
                     .accessibilityIdentifier("browserHandBack")

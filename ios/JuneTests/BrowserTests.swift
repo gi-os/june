@@ -184,7 +184,7 @@ struct BrowserModelTests {
         maker.made[0].push(.state(.needsYou, note: "Enter the code"))
         #expect(await eventually { model.connected })
         #expect(model.needsNote == "Enter the code")
-        #expect(!model.canHandBack)                 // the server only takes hand_back while it's yours
+        #expect(model.canHandBack)
 
         for n in 0..<20 { model.send(.text("\(n)")) }
         model.send(.key(.enter))
@@ -198,6 +198,22 @@ struct BrowserModelTests {
         #expect(await eventually { maker.made[0].sent.last == .handBack })
         maker.made[0].push(.state(.working, note: nil))
         #expect(await eventually { model.state == .working })
+        #expect(!model.canHandBack)
+        model.stop()
+    }
+
+    @Test func resumesFromNeedsYouWithoutInput() async {
+        let maker = Maker()
+        let model = model(maker)
+        model.start()
+        #expect(await eventually { maker.made.count == 1 })
+        maker.made[0].push(.state(.needsYou, note: "Check this page"))
+        #expect(await eventually { model.canHandBack })
+        model.send(.handBack)
+        #expect(await eventually { maker.made[0].sent == [.handBack] })
+        #expect(model.state == .needsYou)
+        maker.made[0].push(.state(.idle, note: nil))
+        #expect(await eventually { model.state == .idle })
         #expect(!model.canHandBack)
         model.stop()
     }

@@ -29,7 +29,7 @@ final class BrowserUITests: XCTestCase {
         let state = app.staticTexts["browserState"]
         XCTAssertTrue(state.waitForLabel("June needs you", timeout: 10), "June didn't ask for help")
         XCTAssertEqual(app.staticTexts["browserNote"].label, "Enter the code")
-        XCTAssertFalse(app.buttons["browserHandBack"].exists, "Hand back is for when you have it")
+        XCTAssertEqual(app.buttons["browserHandBack"].label, "Let June continue")
 
         image.tap()
         XCTAssertTrue(state.waitForLabel("You have it", timeout: 5), "A tap didn't take the browser")
