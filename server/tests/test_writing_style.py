@@ -9,7 +9,7 @@ from conftest import PAIR_CODE
 from helpers import until
 from june_server import clock
 from june_server.app import create_app
-from june_server.models import Draft, Message
+from june_server.models import Draft, Message, Privacy
 from june_server.proposals import Drafts
 from june_server.style import CHECK, GPUStyleModel, Writing, WritingStyle, edit_fraction
 
@@ -66,6 +66,32 @@ class StubLocalModel:
             })
         self.evaluations.append(inputs)
         return "b"
+
+
+def test_cloud_style_note_requires_consent_for_every_teaching_source(settings):
+    style = WritingStyle(settings.server.data_dir)
+    for source in ("mail", "notes"):
+        write_export(settings, source, {"id": "own", "text": "Thanks!", "authored_by_you": True})
+        style.connect(source)
+    asyncio.run(style.train(GPUStyleModel(StubLocalModel())))
+
+    privacy = Privacy(cloud="allowed", never_send=[], remembered=[])
+    shares = frozenset({"mail", "messages", "notes"})
+    assert style.note() == "Uses a more formal tone"
+    assert style.note(cloud_shares=shares) is None
+    assert style.note(cloud_shares=shares - {"messages"}, privacy=privacy) is None
+    assert style.note(cloud_shares=shares - {"mail"}, privacy=privacy) is None
+    assert style.note(cloud_shares=shares - {"notes"}, privacy=privacy) is None
+    assert style.note(cloud_shares=shares, privacy=privacy) == "Uses a more formal tone"
+
+    privacy.never_send = ["notes"]
+    assert style.note(cloud_shares=shares, privacy=privacy) is None
+    privacy.never_send = ["messages"]
+    assert style.note(cloud_shares=shares, privacy=privacy) is None
+    privacy.never_send = []
+    privacy.cloud = "never"
+    assert style.note(cloud_shares=shares, privacy=privacy) is None
+    assert style.note() == "Uses a more formal tone"
 
 
 def test_private_style_learning_matching_review_and_forget(settings, tmp_path, monkeypatch):

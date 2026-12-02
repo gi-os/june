@@ -18,10 +18,11 @@ from pydantic import BaseModel, Field, ValidationError
 from . import clock
 from .brain import LocalModel
 from .errors import ApiError, not_found
-from .models import DraftEditScore, StyleCheck, StyleChoice, StyleItem
+from .models import DraftEditScore, Privacy, StyleCheck, StyleChoice, StyleItem
 
 EXPORTS = ("mail", "notes", "docs")
 SOURCES = (*EXPORTS, "chat")
+SOURCE_SHARES = {"mail": "mail", "chat": "messages", "notes": "notes"}
 MAX_EXAMPLES = 24
 
 TRAITS = {
@@ -267,7 +268,16 @@ class WritingStyle:
             self._save()
             return item
 
-    def note(self, recipients: Iterable[str] = (), *, thread: str = "", place: str = "") -> str | None:
+    def note(
+        self, recipients: Iterable[str] = (), *, thread: str = "", place: str = "",
+        cloud_shares: frozenset[str] | None = None, privacy: Privacy | None = None,
+    ) -> str | None:
+        if cloud_shares is not None:
+            if privacy is None or privacy.cloud == "never":
+                return None
+            cloud_shares = cloud_shares.difference(privacy.never_send)
+            if not {"mail", "messages"}.issubset(cloud_shares):
+                return None
         people = {identity(person) for person in recipients} - {""}
         person = next(iter(people)) if len(people) == 1 else ""
         with self._lock:
@@ -280,7 +290,10 @@ class WritingStyle:
                 continue
             selected = [entry["item"]["text"] for entry in entries
                         if entry["item"]["scope"] == scope and entry["key"] == key and entry["thread"] == thread_key
-                        and entry["item"]["status"] != "hidden"]
+                        and entry["item"]["status"] != "hidden"
+                        and (cloud_shares is None or (entry["sources"] and all(
+                            SOURCE_SHARES.get(source) in cloud_shares for source in entry["sources"]
+                        )))]
             if selected:
                 return " · ".join(selected)
         return None
