@@ -116,7 +116,7 @@ class MeetingServiceSettings:
         if not (address.scheme == "https" and address.hostname) and not local:
             raise ValueError("meeting_services: url must be https (or http on this machine)")
         # Only a variable meant for June: a typo must not send another key to the service.
-        if self.token_env and not re.fullmatch(r"JUNE_[A-Z0-9_]+", self.token_env):
+        if self.token_env and not re.fullmatch(r"JUNE_[A-Za-z0-9_]+", self.token_env):
             raise ValueError("meeting_services: token_env must be a variable named JUNE_…")
 
 

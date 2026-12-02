@@ -289,7 +289,11 @@ def test_local_addresses_are_fine():
         MeetingServiceSettings(id="svc_notes", name="Notes", url=url)
 
 
-@pytest.mark.parametrize("name", ["ANTHROPIC_API_KEY", "HOME", "june_lower"])
+@pytest.mark.parametrize("name", ["ANTHROPIC_API_KEY", "HOME", "june_lower", "JUNE_"])
 def test_the_token_variable_must_be_june_s(name):
     with pytest.raises(ValueError):
         MeetingServiceSettings(id="svc_notes", name="Notes", url="https://notes.example.com/mcp", token_env=name)
+
+
+def test_any_june_variable_name_is_fine():
+    MeetingServiceSettings(id="svc_notes", name="Notes", url="https://notes.example.com/mcp", token_env="JUNE_notes_token")
