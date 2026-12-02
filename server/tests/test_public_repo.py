@@ -19,7 +19,7 @@ ALLOWED_ADDRESSES = {"127.0.0.1", "0.0.0.0", "100.64.0.0", "100.64.0.1", "203.0.
 
 PATTERNS = {
     "IP address": re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])"),
-    "email address": re.compile(r"[\w.+-]+@[\w-]+\.[A-Za-z]{2,}"),
+    "email address": re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[A-Za-z]{2,}(?![\w-])"),
     "Tailscale name": re.compile(r"[\w-]+\.ts\.net"),
     "local hostname": re.compile(r"\b[\w-]+\.(?:local|lan|home|internal)\b(?![.\w])"),
     "home folder": re.compile(r"/(?:home|Users)/[\w.-]+"),
@@ -51,5 +51,7 @@ def test_no_personal_data_or_secrets(path):
     for what, pattern in PATTERNS.items():
         for found in pattern.findall(text):
             if what == "IP address" and found in ALLOWED_ADDRESSES:
+                continue
+            if what == "email address" and found.rsplit("@", 1)[1].lower() == "users.noreply.github.com":
                 continue
             raise AssertionError(f"{path.relative_to(REPO)} has what looks like a real {what}: {found!r}")

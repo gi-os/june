@@ -92,7 +92,9 @@ class State:
         self._mine: WikiMemory | None = None
         self._importer: Importer | None = None
         self._skills: SkillStore | None = None
-        self.commands = Commands(settings.server.data_dir / "workspace")
+        self.commands = Commands(
+            settings.server.data_dir / "workspace", git_commit_email=settings.server.git_commit_email
+        )
         self._command_count = 0
         self._skill_changes: dict[str, tuple[str, bool, str]] = {}  # change id -> (skill, was new, commit)
         self._wiki_lock = threading.Lock()
