@@ -1,4 +1,4 @@
-"""The shapes in docs/api.md v0.4, as Pydantic models.
+"""The shapes in docs/api.md, as Pydantic models.
 
 Rules that hold for every response:
 
@@ -492,6 +492,11 @@ class VoiceCount(Model):
     test_questions: int | None = None
 
 
+class DraftEditScore(Model):
+    percent: int = Field(ge=0, le=100)
+    drafts: int = Field(gt=0)
+
+
 class Night(Model):
     date: dt.date
     pebble: Pebble
@@ -500,6 +505,37 @@ class Night(Model):
     voice: VoiceCount | None = None
     changes: list[Change]
     score: Score | None = None
+    draft_edit_score: DraftEditScore | None = None
+
+
+StyleScope = Literal["general", "place", "person"]
+
+
+class StyleItem(Model):
+    id: str
+    text: str
+    scope: StyleScope
+    label: str | None = None
+    status: Literal["learned", "fixed", "hidden"] = "learned"
+
+
+class StyleDecision(Body):
+    decision: Literal["fix", "hide"]
+    text: str | None = Field(default=None, max_length=240)
+
+
+class StyleChoice(Model):
+    id: str
+    text: str
+
+
+class StyleCheck(Model):
+    id: str
+    choices: tuple[StyleChoice, StyleChoice]
+
+
+class StyleAnswer(Body):
+    choice_id: str
 
 
 # --- Desk -------------------------------------------------------------------
@@ -651,6 +687,9 @@ class Draft(Model):
     subject: str | None = None
     text: str
     updated_at: IsoTime
+    style_note: str | None = None
+    style_thread: str = Field(default="", exclude=True)
+    style_place: str = Field(default="", exclude=True)
 
 
 class DraftPatch(Body):

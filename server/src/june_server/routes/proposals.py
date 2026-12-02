@@ -66,14 +66,14 @@ async def decide(proposal_id: str, body: ProposalDecision, request: Request, sta
 
 @router.get("/drafts/{draft_id}", response_model=Draft, **OUT)
 async def draft(draft_id: str, state: State = Depends(get_state)) -> Draft:
-    return state.drafts.get(draft_id)
+    return state.styled_draft(state.drafts.get(draft_id))
 
 
 @router.patch("/drafts/{draft_id}", response_model=Draft, **OUT)
 async def edit_draft(draft_id: str, patch: DraftPatch, state: State = Depends(get_state)) -> Draft:
     edited = state.drafts.patch(draft_id, patch)
     state.signals["edits"] += 1
-    return edited
+    return state.styled_draft(edited)
 
 
 @router.post("/drafts/{draft_id}/send", response_model=Proposal, **OUT)

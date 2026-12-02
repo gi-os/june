@@ -265,8 +265,8 @@ class Inbox:
                 store.close()
 
     def wake(self) -> None:
-        if self._wake is not None:
-            self._wake.set()
+        if (task := self._task) is not None and self._wake is not None:
+            task.get_loop().call_soon_threadsafe(self._wake.set)
 
     async def _run(self) -> None:
         while True:

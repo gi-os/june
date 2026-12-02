@@ -12,7 +12,7 @@ import json
 import re
 from pathlib import Path
 
-VERSION = "0.7"
+VERSION = "0.8"
 
 API_DOC = Path(__file__).resolve().parents[2] / "docs" / "api.md"
 
@@ -396,6 +396,7 @@ NIGHT = {
         }
     ],
     "score": Opt({"before": integer, "after": integer, "questions": integer}),
+    "draft_edit_score": Opt({"percent": integer, "drafts": integer}),
     "voice": Opt(
         {
             "checked": integer,
@@ -461,6 +462,7 @@ DRAFT = {
     "subject": Opt(text),
     "text": text,
     "updated_at": iso_time,
+    "style_note": Opt(text),
 }
 PRIVACY = {
     "cloud": OneOf("never", "ask", "allowed"),

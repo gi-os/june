@@ -13,6 +13,7 @@ pretending to connect, and there are no invented questions or profile items.
 from __future__ import annotations
 
 import json
+import logging
 import time
 
 from pydantic import ValidationError
@@ -35,6 +36,8 @@ from .models import (
     Source,
 )
 from .uploads import Uploads
+
+log = logging.getLogger("june.setup")
 
 # The server's config can turn a source off for good: source id -> its switch.
 CONFIG_SWITCH = {"mail": "mail", "calendar": "calendar", "messages": "messages", "notes": "notes", "photos": "photos_metadata"}
@@ -62,8 +65,12 @@ class Onboarding:
         uploads: Uploads,
         imported: Callable[[str], int] | None = None,
         pages_made: Callable[[], int] | None = None,
+        style_source: Callable[[str], bool] | None = None,
+        style_enabled: Callable[[str], bool] | None = None,
+        style_connect: Callable[[str], None] | None = None,
         more_sources: Callable[[], list[Source]] | None = None,
         reader=None,
+        offer_style: bool = True,
     ) -> None:
         self._more_sources = more_sources or list
         self._delay = settings.sample_delay
@@ -74,7 +81,15 @@ class Onboarding:
         self._reader = reader if self.real else None
         self._sources = sample_life.sources()
         self._not_built: set[str] = set()
+        self._style_source = style_source or (lambda source: False)
+        self._style_enabled = style_enabled or (lambda source: False)
+        self._style_connect = style_connect
+        self._hidden_sources: set[str] = set()
         if self.real:
+            for source_id, name in (("docs", "Documents"), ("chat", "Chats with June")):
+                self._sources[source_id] = Source(id=source_id, name=name, where="server", status="off")
+                if not offer_style:
+                    self._hidden_sources.add(source_id)
             for source in self._sources.values():
                 if source.where == "phone":
                     count = imported(source.id) if imported else 0
@@ -83,7 +98,10 @@ class Onboarding:
                     self._turn_off(source)  # its real status comes from the reader
                 else:
                     self._not_built.add(source.id)
-                    self._turn_off(source, NOT_BUILT)
+                    if self._style_enabled(source.id):
+                        source.status, source.detail = "on", None
+                    else:
+                        self._turn_off(source, None if self._style_source(source.id) else NOT_BUILT)
         self._blocked = {
             source_id for source_id, switch in CONFIG_SWITCH.items() if not getattr(settings.privacy, switch)
         }
@@ -128,14 +146,32 @@ class Onboarding:
     def _refresh(self, source: Source) -> None:
         """A source the server reads itself says for itself how it is doing."""
         source.status, source.detail, source.items = self._reader.view(source.id)
+        if source.id == "mail" and source.status == "off" and self._style_enabled("mail"):
+            source.status = "connecting"
+            source.detail = "Writing style is on. No mail account is connected."
 
     def connect(self, source_id: str, base: str = "") -> ConnectResult:
+        if source_id in self._hidden_sources:
+            raise not_found("Source")
         source = self._source(source_id)
         if source_id in self._blocked:
             raise ApiError(409, "conflict", f"{source.name} is turned off in the server's config")
+        reads = self._reads(source_id)
+        if self._style_source(source_id):
+            if self._style_connect is not None:
+                try:
+                    self._style_connect(source_id)
+                except ApiError as error:
+                    if not reads or error.status != 409:
+                        raise
+                    log.warning("Could not import writing for %s", source_id)
+            if not reads:
+                self._turn_on(source)
+                source.detail = None
+                return ConnectResult(next="done")
         if source_id in self._not_built:
             raise ApiError(409, "conflict", f"June can't read {source.name} yet")
-        if self._reads(source_id):
+        if reads:
             self._refresh(source)
             if source.status == "on" and source_id != "mail":  # mail can always take another account
                 return ConnectResult(next="done")
@@ -159,7 +195,7 @@ class Onboarding:
         detail = "Turned off in the server's config" if source_id in self._blocked else None
         if self._reads(source_id):
             self._reader.disconnect(source_id)
-        self._turn_off(source, NOT_BUILT if source_id in self._not_built else detail)
+        self._turn_off(source, NOT_BUILT if source_id in self._not_built and not self._style_source(source_id) else detail)
         self._connecting_since.pop(source_id, None)
         if forget:
             # Here there is little to forget, so it is quick. The real thing
@@ -211,7 +247,7 @@ class Onboarding:
 
     def setup(self) -> Setup:
         self._settle()
-        sources = list(self._sources.values())
+        sources = [source for source in self._sources.values() if source.id not in self._hidden_sources]
         for source in sources:
             if self._reads(source.id):
                 self._refresh(source)
