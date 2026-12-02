@@ -1,0 +1,33 @@
+{
+  "id": "pg_mac_mini",
+  "title": "Mac mini",
+  "summary": "Sits on the shelf by the router. Ethernet is the likely fix.",
+  "facts": [
+    {
+      "id": "f_mm1",
+      "date": "2026-11-30",
+      "text": "Dropped off Wi-Fi overnight.",
+      "source": {
+        "kind": "note",
+        "id": "src_router_log",
+        "title": "Router log",
+        "at": "2026-11-30T07:35:00-05:00"
+      },
+      "set_by": "june"
+    }
+  ],
+  "history": [
+    {
+      "date": "2026-11-20",
+      "text": "Sits on the desk, connected over Wi-Fi.",
+      "replaced_by": "f_mm1"
+    }
+  ],
+  "links": [
+    {
+      "id": "pg_home_server",
+      "title": "Home server"
+    }
+  ],
+  "updated_at": "2026-11-30T07:40:00-05:00"
+}

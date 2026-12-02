@@ -1,0 +1,16 @@
+[
+  {
+    "id": "agent_local",
+    "name": "June",
+    "model": "local-model",
+    "where": "local",
+    "ready": true
+  },
+  {
+    "id": "agent_claude",
+    "name": "Claude",
+    "model": "claude",
+    "where": "cloud",
+    "ready": true
+  }
+]

@@ -1,0 +1,12 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "date": {"type": "string", "format": "date"},
+    "greeting": {"type": "string"},
+    "summary": {"type": "string"},
+    "cards": {"type": "array", "items": {"$ref": "card.json"}}
+  },
+  "required": ["date", "greeting", "summary", "cards"],
+  "additionalProperties": false
+}

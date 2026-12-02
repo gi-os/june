@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "array",
+  "items": {
+    "type": "object",
+    "properties": {
+      "date": {"type": "string", "format": "date"},
+      "entry_count": {"type": "integer", "minimum": 0},
+      "mood": {"$ref": "pebble.json"}
+    },
+    "required": ["date", "entry_count"],
+    "additionalProperties": false
+  }
+}
