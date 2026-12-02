@@ -104,6 +104,11 @@ def build_server(state, journal: Journal, limit: WriteLimit) -> MCPServer:
         """What stays home from Claude: never_send, recordings, and any space whose cloud rule is not "allowed"."""
         return state.withheld_for(_CLOUD)
 
+    async def ready() -> None:
+        """Before a read: Claude's earlier notes are Claude's to read back (once per start). It waits for the wiki's
+        lock, which a phone sync holds through a whole batch, so it runs in a thread, not on the event loop."""
+        await asyncio.to_thread(journal.mark_legacy_writes)
+
     def viewer() -> Callable[[Page], Page | None]:
         """How Claude may see a page, made once per tool call: the same rules as any cloud model (``brain.shielded``).
         A fact from a source kept at home is gone, and so are a summary that may have been written from it and the
@@ -112,17 +117,18 @@ def build_server(state, journal: Journal, limit: WriteLimit) -> MCPServer:
         The result is None for a page with nothing left to show."""
         if cloud_off():
             return lambda page: None
-        journal.mark_legacy_writes()  # before the first read: Claude's earlier notes are Claude's to read back
         kept_home = withheld()
         started = clock.now()
+        visits_then = state.importer.visit_facts() if "location" in kept_home else frozenset()
         contacts = state.importer.contact_pages() if "contacts" in kept_home else frozenset()
         claude_chats = state.cloud_chat_sources()
 
         def see(page: Page) -> Page | None:
             if not kept_home:
                 return page
-            # The marks of visits are looked up for each page (a cheap lookup), so they are never older than the page.
-            visits = state.importer.visit_facts() if "location" in kept_home else frozenset()
+            # The marks of visits from before this call and from just now: the page was copied between the two, and a
+            # sync that replaced a visit since has dropped the old fact's mark, which only the first set still holds.
+            visits = visits_then | state.importer.visit_facts() if "location" in kept_home else frozenset()
             here = contacts
             if page.updated > started:
                 # A sync changed this page after this call began. A visit is a note until it is marked, and a contact
@@ -166,12 +172,14 @@ def build_server(state, journal: Journal, limit: WriteLimit) -> MCPServer:
         if not query:
             raise ToolError("Say what to look for.")
         words = meaningful_words(query)
+        await ready()
         found = recall_for_claude(query)
         return "\n\n".join(describe(page, words) for page in found) or "Nothing about that."
 
     @mcp.tool(title="List June's pages", annotations=reading)
     async def list_pages(kind: Kind | None = None) -> str:
         """List the pages in June's memory with a line about each, optionally only one kind."""
+        await ready()
         pages = [page for page in state.memory.store.pages() if kind is None or page.kind == kind]
         pages = [page for page in map(viewer(), pages) if page is not None]
         pages.sort(key=lambda page: page.title.casefold())
@@ -183,6 +191,7 @@ def build_server(state, journal: Journal, limit: WriteLimit) -> MCPServer:
     @mcp.tool(title="Read a page", annotations=reading)
     async def read_page(name: str) -> str:
         """Read one page of June's memory in full, by its title or another name it goes by."""
+        await ready()
         store = state.memory.store
         found = store.find(name)
         see = viewer()
@@ -245,6 +254,7 @@ def build_server(state, journal: Journal, limit: WriteLimit) -> MCPServer:
         model = brain()
         if cloud_off():
             raise ToolError("June can't answer: the cloud is turned off in her privacy settings, so Claude may not read her notes.")
+        await ready()
         kept_home = withheld()  # the answer goes to Claude, the one that asked, so it is built as for any cloud model
         pages = recall_for_claude(question)
         system = system_prompt(state.voice.system_prompt(), clock.today(), pages, state.settings.you.name, question, withheld=kept_home)

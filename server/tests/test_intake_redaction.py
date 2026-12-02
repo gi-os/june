@@ -334,3 +334,37 @@ def test_a_failed_recovery_of_older_notes_is_tried_again_on_the_next_read(rig, m
     assert "cello" not in said(rig.client, token, "read_page", name="Maya")  # served, without the older note
     monkeypatch.setattr(store, "pages", state_pages)
     assert "cello" in said(rig.client, token, "read_page", name="Maya")
+
+
+def test_a_visit_replaced_by_a_sync_after_the_page_was_copied_is_not_shown(rig, monkeypatch):  # noqa: F811
+    state = rig.state
+    store = state.mine.store
+    place = store.create("place", "Dock Nine")
+    visit = store.add_fact(place.id, "Visited", source=Source(kind="note", id="src_visit", title="Location at Dock Nine"))
+    state.mine.index.rebuild(store.pages(), store.head())
+    marks = [frozenset({visit.id})]  # the first lookup, when the call begins, knows the visit; later ones don't (a sync replaced it)
+    monkeypatch.setattr(state.importer, "visit_facts", lambda: marks.pop(0) if marks else frozenset())
+    token = pair(rig.client)
+    assert said(rig.client, token, "search_memory", query="Dock Nine") == "Nothing about that."
+
+
+def test_the_recovery_of_older_notes_runs_off_the_event_loop(rig, monkeypatch):  # noqa: F811
+    import asyncio
+
+    from june_server.connect.learn import Journal
+
+    on_the_loop = []
+    real = Journal.mark_legacy_writes
+
+    def watch(self):
+        try:
+            asyncio.get_running_loop()
+            on_the_loop.append(True)
+        except RuntimeError:  # no loop runs in this thread
+            on_the_loop.append(False)
+        return real(self)
+
+    monkeypatch.setattr(Journal, "mark_legacy_writes", watch)
+    token = pair(rig.client)
+    said(rig.client, token, "list_pages")
+    assert on_the_loop and not any(on_the_loop)

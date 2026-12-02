@@ -237,6 +237,7 @@ class Journal:
         self._path = folder / "changes.json"
         self._lock = threading.Lock()  # a save and a removal can run on different threads
         self._legacy_marked = False
+        self._legacy_lock = threading.Lock()  # one recovery at a time
         for record in self._read():
             if not record.get("undone"):
                 self._show(record)
@@ -248,6 +249,10 @@ class Journal:
         from Claude has an id made from its title and its day (``source_for``), and a fact is filed on the day of
         its source, so a chat fact whose source id is exactly that is Claude's: it is checked, not guessed from the
         title. A chat fact from June's own chat has another kind of id and is never marked."""
+        with self._legacy_lock:
+            self._mark_legacy_writes()
+
+    def _mark_legacy_writes(self) -> None:
         if self._legacy_marked:
             return
         try:
