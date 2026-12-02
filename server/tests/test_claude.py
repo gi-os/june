@@ -953,31 +953,57 @@ def test_a_desk_task_waiting_for_an_ok_stops_when_more_is_kept_home_but_not_when
 
 
 def test_the_line_for_a_day_leaves_out_facts_noted_in_chats_at_home(on_claude, fake_claude):
-    mine = june(on_claude).mine
-    page = mine.store.create("person", "Maya")
-    for number, (text, title) in enumerate((("is moving to Lisbon", "what I told the model at home"), ("likes green tea", "what I told Claude"))):
-        source = PageSource(kind="chat", id=f"src_chat_{number}", title=title)
-        mine.index.remember_source(source.id, source.kind, source.title, iso(clock.now()))
-        mine.store.add_fact(page.id, text, source=source, by="june", date=clock.now().date())
-    mine.index.rebuild(mine.store.pages(), mine.store.head())
-    june(on_claude).messages.extend(
-        [
-            _message(on_claude, "you", "what I told Claude", "msg_c1"),
-            _message(on_claude, "june", "noted", "msg_c1a", where="cloud"),
-            _message(on_claude, "you", "what I told the model at home", "msg_h1"),
-            _message(on_claude, "june", "noted", "msg_h1a", where="local"),
-        ]
-    )
+    state = june(on_claude)
+    state.remember("Maya", "person", "is moving to Lisbon", "what I told the model at home")  # noted at home
+    state.remember("Maya", "person", "likes green tea", "what I told Claude", cloud=True)  # noted while Claude answered
     fake_claude.replies.append("A quiet one.")
-    on_claude.get("/v1/days/2026-12-01")
+    on_claude.get("/v1/days/" + state.mine.store.find("Maya").facts[0].date.isoformat())  # the day they were noted
     until(lambda: fake_claude.calls)
     asked = fake_claude.calls[-1].body["messages"][-1]["content"][0]["text"]
     assert "green tea" in asked and "Lisbon" not in asked
-    # Her notes on a page are shown the same way when Claude looks the page up.
+    # Claude's lookups are held to the same.
     fake_claude.replies.append("ok")
     send(on_claude, text="what do you know about Maya")
     prompt = json.dumps(fake_claude.calls[-1].body)
     assert "green tea" in prompt and "Lisbon" not in prompt
+
+
+def test_a_fact_claude_noted_stays_known_to_claude_from_a_desk_task_and_after_a_restart(claude_settings, fake_claude, frozen):
+    first = start(claude_settings)
+    try:
+        fake_claude.replies += [tool_call("remember", about="Maya", kind="person", fact="Maya likes green tea"), "noted"]
+        task = new_task(first, "remember that Maya likes green tea", agent="claude")
+        until(lambda: task_status(first, task["id"]) == "done")
+    finally:
+        first.__exit__(None, None, None)
+    again = start(claude_settings)  # no chat history here: the fact doesn't depend on any
+    try:
+        assert june(again).messages == []
+        fake_claude.replies.append("She likes green tea.")
+        send(again, text="what does Maya like")
+        assert "green tea" in json.dumps(fake_claude.calls[-1].body)
+    finally:
+        again.__exit__(None, None, None)
+
+
+def test_a_key_that_goes_away_between_lookups_never_lets_private_day_entries_out(on_claude, fake_claude, monkeypatch):
+    import datetime as dt
+
+    from june_server.state import State
+
+    send_items(on_claude, "calendar", {"id": "e1", "kind": "event", "at": local(15), "title": "Dentist"})
+    send_items(on_claude, "photos", {"id": "p1", "kind": "photo", "at": local(10), "data": {"lat": 40.7, "lon": -74.0}, "place": "Prospect Park"})
+    on_claude.patch("/v1/settings/privacy", json={"never_send": ["calendar"]})
+    state = june(on_claude)
+    lookups = iter([state.light_brain, state.light_brain])  # the first two, then the key file is gone
+    monkeypatch.setattr(State, "light_brain", property(lambda self: next(lookups, None)))
+    fake_claude.replies.append("A walk in the park.")
+    on_claude.portal.call(state.life.write_note, dt.date(2026, 12, 1))
+    asked = fake_claude.calls[-1].body["messages"][-1]["content"][0]["text"]
+    assert "Prospect Park" in asked and "Dentist" not in asked
+    # And with no brain at all there is nothing to send to.
+    assert on_claude.portal.call(state.life.write_note, dt.date(2026, 12, 1)) is None
+    assert state.withheld_for(None) == state.withheld_for(state.cloud_brain())  # no brain on a Claude server counts as Claude
 
 
 def test_the_line_for_a_day_is_written_again_when_what_may_leave_home_changes(on_claude, fake_claude):

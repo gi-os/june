@@ -316,12 +316,12 @@ class Life:
         if chats:
             first = chats[0].created_at.astimezone(clock.now().tzinfo)
             entries.append(DayEntry(time=_hhmm(first), text=f"Talked with June ({len(chats)} message{'s' if len(chats) != 1 else ''})", ink="mist"))
-        # A cloud model is told only of facts noted in a chat it took part in: one from a chat at home may hold anything.
-        claude_chats = self.state.chats_with_claude() if withheld else None
+        # A cloud model is told only of facts noted while Claude answered: one from a chat at home may hold anything.
+        claude_chats = self.state.cloud_chat_sources() if withheld else None
         for page in self.state.mine.store.pages():
             for fact in page.facts:
                 if fact.date == day and fact.source is not None and fact.source.kind == "chat":
-                    if claude_chats is None or fact.source.title in claude_chats:
+                    if claude_chats is None or fact.source.id in claude_chats:
                         entries.append(DayEntry(time="23:59", text=f"Noted on {page.title}: {fact.text}", ink="ochre"))
         return sorted(entries, key=lambda entry: entry.time)
 
@@ -412,11 +412,11 @@ class Life:
     def _entries_key(entries: list[DayEntry]) -> str:
         return _id(*(f"{e.time} {e.text}" for e in entries))
 
-    def _seen(self, day: dt.date) -> list[DayEntry]:
-        """The entries the day's line is written from: all of them for a model at home, and for a cloud model
-        only those that may leave home. A line is kept against these, so it's written again when they change
-        (a category let out or kept home again), not only when the day does."""
-        return self._entries(day, self.state.withheld_for(self.state.light_brain))
+    def _seen(self, day: dt.date, brain) -> list[DayEntry]:
+        """The entries the day's line is written from by ``brain``: all of them for a model at home, and for a
+        cloud model only those that may leave home. A line is kept against these, so it's written again when
+        they change (a category let out or kept home again), not only when the day does."""
+        return self._entries(day, self.state.withheld_for(brain))
 
     def _saved_note(self, day: dt.date) -> dict | None:
         """What was kept for what the model sees now: {"note": line} or {"note": None} after a line that wasn't kept."""
@@ -424,7 +424,7 @@ class Life:
             saved = json.loads(self._note_path(day).read_text())
         except (OSError, ValueError):
             return None
-        return saved if saved.get("entries") == self._entries_key(self._seen(day)) else None
+        return saved if saved.get("entries") == self._entries_key(self._seen(day, self.state.light_brain)) else None
 
     def written_note(self, day: dt.date) -> str | None:
         """June's own line for the day, if it has written one for what the model sees now."""
@@ -450,8 +450,10 @@ class Life:
             self._writing.discard(day)
 
     async def _write_note(self, day: dt.date) -> str | None:
-        brain = self.state.light_brain
-        shown = self._seen(day)  # a cloud model is shown only the entries that may leave home
+        brain = self.state.light_brain  # one lookup: what is private is decided for the model that will be sent to
+        if brain is None:
+            return None
+        shown = self._seen(day, brain)  # a cloud model is shown only the entries that may leave home
         listing = "\n".join(f"- {e.time} {e.text}" for e in shown)
         prompt = [
             {"role": "system", "content": self.state.voice.system_prompt()},
