@@ -155,6 +155,7 @@ private struct DaySheet: View {
                         }
                     }
                     .foregroundStyle(Color.ink3)
+                    .background(Color.gridPaper)
                     .padding(.top, 12)
 
                     Group {
@@ -203,15 +204,18 @@ private struct DaySheet: View {
     private var meetingsSection: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text("MEETINGS").font(.caption.weight(.semibold)).tracking(0.6).foregroundStyle(Color.ink3)
+                .background(Color.gridPaper)
                 .accessibilityAddTraits(.isHeader)
             ForEach(meetings) { meeting in
                 Button { onOpenMeeting(meeting.id) } label: {
                     HStack(alignment: .top, spacing: 8) {
                         Text(meeting.timeText).font(.caption.weight(.semibold)).foregroundStyle(Color.ink3)
+                            .background(Color.gridPaper)
                             .frame(width: 58, alignment: .leading)
                         VStack(alignment: .leading, spacing: 3) {
                             Text(meeting.title).font(.subheadline.weight(.semibold)).foregroundStyle(Color.ink)
                                 .multilineTextAlignment(.leading)
+                                .background(Color.gridPaper)
                             if !meeting.people.isEmpty {
                                 Text(meeting.people.map(\.name).joined(separator: ", "))
                                     .font(.caption).foregroundStyle(Color.ink3)
@@ -257,6 +261,7 @@ private struct DaySheet: View {
     private func row(time: String, text: String, sub: String?, color: Color, minHeight: CGFloat) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 0) {
             Text(time).font(.caption.weight(.semibold)).foregroundStyle(Color.ink3)
+                .background(Color.gridPaper)
                 .frame(width: 42, alignment: .leading)
             VStack(alignment: .leading, spacing: 1) {
                 Text(text).font(.hand(19, relativeTo: .title3)).foregroundStyle(color)

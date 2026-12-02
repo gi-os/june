@@ -13,11 +13,12 @@ struct RootView: View {
     /// One sheet at a time. Setup and Settings come first; the detail routes only present on the phone
     /// layout (the spread shows them on the right page), in the same order as `AppStore.detail`.
     private enum RootSheet: Identifiable, Equatable {
-        case setup, settings
+        case welcome, setup, settings
         case proposal(String), draft(DraftRoute), money, browser, wiki(WikiRoute)
 
         var id: String {
             switch self {
+            case .welcome: "welcome"
             case .setup: "setup"
             case .settings: "settings"
             case .proposal(let id): "proposal:\(id)"
@@ -30,6 +31,7 @@ struct RootView: View {
     }
 
     private func activeSheet(wide: Bool) -> RootSheet? {
+        if store.showWelcome { return .welcome }
         if setupBinding.wrappedValue { return .setup }
         if store.showSettings { return .settings }
         if wide { return nil }
@@ -44,6 +46,7 @@ struct RootView: View {
     private func dismissSheet(wide: Bool) {
         guard let current = activeSheet(wide: wide) else { return }
         switch current {
+        case .welcome: store.showWelcome = false
         case .setup: store.setupDismissed = true
         case .settings: store.showSettings = false
         case .proposal: store.proposalRoute = nil
@@ -57,6 +60,7 @@ struct RootView: View {
     @ViewBuilder
     private func sheetContent(_ sheet: RootSheet) -> some View {
         switch sheet {
+        case .welcome: WelcomeView()
         case .setup: SetupView()
         case .settings: SettingsView()
         case .proposal(let id): ProposalSheet(proposalID: id)
