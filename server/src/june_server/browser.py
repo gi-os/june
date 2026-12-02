@@ -131,6 +131,7 @@ _USER_FIELDS = (
     "input[id*=login i]:visible",
 )
 _PASSWORD_FIELD = "input[type=password]:visible"
+PRIVATE_PAGE = "This sign-in tab is private. The owner can use it, or open a fresh page to continue."
 
 
 class BrowserBusy(Exception):
@@ -162,7 +163,12 @@ class Backend:
     async def tap(self, x: float, y: float) -> None: ...
     async def type_text(self, text: str) -> None: ...
     async def press(self, key: str) -> None: ...
-    async def fill_login(self, username: str, password: str, origin: str) -> str: ...
+
+    @property
+    def model_private(self) -> bool:
+        return False
+
+    async def fill_login(self, username: str, password: str, approved_url: str) -> str: ...
 
 
 class PlaywrightBackend(Backend):
@@ -179,10 +185,15 @@ class PlaywrightBackend(Backend):
         self._on_page = None
         self._stopping = False
         self._egress = None
+        self._private_pages = set()
 
     @property
     def url(self) -> str:
         return self._page.url if self._page else ""
+
+    @property
+    def model_private(self) -> bool:
+        return self._page in self._private_pages
 
     async def page_title(self) -> str:
         return await self._page.title() if self._page else ""
@@ -226,6 +237,8 @@ class PlaywrightBackend(Backend):
             with contextlib.suppress(Exception):
                 await page.close()
             return
+        if self._private_pages:
+            self._private_pages.add(page)
         self._page = page
         page.on("framenavigated", lambda frame: frame == page.main_frame and self._navigated(page))
         page.on("close", lambda _closed: asyncio.ensure_future(self._closed(page)))
@@ -243,6 +256,7 @@ class PlaywrightBackend(Backend):
 
     async def _closed(self, page) -> None:
         """A page closed itself (a sign-in popup, say): go back to the newest one still open."""
+        self._private_pages.discard(page)
         if self._page is not page or self._context is None or self._stopping:
             return
         open_pages = [other for other in self._context.pages if not other.is_closed()]
@@ -302,9 +316,23 @@ class PlaywrightBackend(Backend):
         if self._egress:
             await self._egress.stop()
         self._context = self._page = self._playwright = self._egress = None
+        self._private_pages.clear()
 
     async def goto(self, url: str) -> None:
-        await self._page.goto(url, wait_until="domcontentloaded", timeout=30_000)
+        page = self._page
+        if page in self._private_pages:
+            # Explicit navigation starts a new tab, with the same session cookies but no credential history.
+            previous = page
+            if len(self._context.pages) >= MOST_PAGES:
+                await next(tab for tab in self._context.pages if tab is not previous).close()
+            page = await self._context.new_page()
+            self._private_pages.add(page)
+            await page.goto(url, wait_until="domcontentloaded", timeout=30_000)
+            if self._page is page:
+                self._private_pages.discard(page)
+            await previous.close()
+        else:
+            await page.goto(url, wait_until="domcontentloaded", timeout=30_000)
         await self.settle()
 
     async def back(self) -> None:
@@ -319,44 +347,61 @@ class PlaywrightBackend(Backend):
             await self._page.wait_for_load_state("networkidle", timeout=3_000)
 
     async def read(self) -> dict:
-        page = await self._page.evaluate(_READ_PAGE.replace("LIMIT", str(MOST_ELEMENTS)))
-        page["title"] = page.get("title") or await self.page_title()
-        return page
+        page = self._page
+        if self._model_can_read(page):
+            result = await page.evaluate(_READ_PAGE.replace("LIMIT", str(MOST_ELEMENTS)))
+            if self._model_can_read(page):
+                return result
+        return {"text": PRIVATE_PAGE}
+
+    def _model_can_read(self, page) -> bool:
+        return page is not None and page is self._page and page not in self._private_pages
 
     async def all_text(self) -> str:
         """The whole page's text, scrolled or not: for checking an approved total."""
-        return await self._page.evaluate("() => document.body ? document.body.innerText : ''")
+        page = self._page
+        if not self._model_can_read(page):
+            return ""
+        result = await page.evaluate("() => document.body ? document.body.innerText : ''")
+        return result if self._model_can_read(page) else ""
 
     def _ref(self, ref: str):
         return self._page.locator(f'[data-june-ref="{ref}"]').first
 
     async def element(self, ref: str) -> dict | None:
-        if not re.fullmatch(r"e\d{1,4}", ref):
+        page = self._page
+        if not re.fullmatch(r"e\d{1,4}", ref) or not self._model_can_read(page):
             return None
         locator = self._ref(ref)
         if await locator.count() == 0:
             return None
-        return await locator.evaluate(_DESCRIBE)
+        result = await locator.evaluate(_DESCRIBE)
+        return result if self._model_can_read(page) else None
 
     async def mark(self, ref: str) -> str | None:
         """Pin this very element for an approval. Gone if the page reloads or changes it."""
-        if not re.fullmatch(r"e\d{1,4}", ref):
+        page = self._page
+        if not re.fullmatch(r"e\d{1,4}", ref) or not self._model_can_read(page):
             return None
         locator = self._ref(ref)
         if await locator.count() == 0:
             return None
         pin = secrets.token_hex(8)
         await locator.evaluate("(el, pin) => el.setAttribute('data-june-approved', pin)", pin)
-        return pin
+        return pin if self._model_can_read(page) else None
 
     def _marked(self, pin: str):
         return self._page.locator(f'[data-june-approved="{pin}"]').first
 
     async def marked_print(self, pin: str) -> str | None:
+        page = self._page
+        if not self._model_can_read(page):
+            return None
         target = self._marked(pin)
         if not re.fullmatch(r"[0-9a-f]{16}", pin) or await target.count() != 1:
             return None
-        return await target.evaluate(_FINGERPRINT)
+        result = await target.evaluate(_FINGERPRINT)
+        return result if self._model_can_read(page) else None
 
     async def click_ref(self, ref: str) -> None:
         await self._ref(ref).click(timeout=10_000)
@@ -411,104 +456,75 @@ class PlaywrightBackend(Backend):
                 return locator
         return None
 
-    async def fill_login(self, username: str, password: str, origin: str) -> str:
-        """Fill the page's sign-in form: "signed_in", "no_form", "moved" or "unsafe" (not https, or a form
-        that sends the password to another site).
-
-        The password goes straight from here into the field, and only while the page is on ``origin``
-        (scheme, host and port): checked again right before each fill, since the user name step can move
-        to another site. Handles the two-step kind too (user name, Next, then the password)."""
+    async def fill_login(self, username: str, password: str, approved_url: str) -> str:
+        """Fill and submit a sign-in only on the approved HTTPS page."""
         page = self._page
-        if origin_of(page.url) != origin:
+        if page.url != approved_url or not safe_for_password(approved_url, ""):
             return "moved"
-        secret = await self._first((_PASSWORD_FIELD,))
-        name = None
-        if secret is not None:
-            form = secret.locator("xpath=ancestor::form[1]")
-            if await form.count():
-                name = await self._first(_USER_FIELDS, within=form)  # this form's user name, not a newsletter box
-        else:
-            name = await self._first(_USER_FIELDS)
-        if secret is None:
-            if name is None or not username:
-                return "no_form"
-            await name.fill(username)
-            await name.press("Enter")
-            try:
-                await self._page.locator(_PASSWORD_FIELD).first.wait_for(state="visible", timeout=10_000)
-            except Exception:
-                return "moved" if origin_of(self._page.url) != origin else "no_form"
-            secret, name = await self._first((_PASSWORD_FIELD,)), None
-            if secret is None:
-                return "no_form"
-        if name is not None and username:
-            await name.fill(username)
-        if self._page is not page or origin_of(self._page.url) != origin:
+        secret = page.locator(_PASSWORD_FIELD).first
+        if not await secret.count():
+            return "username_first" if await self._first(_USER_FIELDS, within=page) else "no_form"
+        field = await secret.element_handle(timeout=2_000)
+        if field is None:
+            return "no_form"
+        if self._page is not page or page.url != approved_url:
             return "moved"
-        if not safe_for_password(self._page.url, await secret.evaluate(_FORM_ACTION)):
-            return "unsafe"
-        await secret.fill(password)
-        box = await secret.element_handle()
-
-        async def still_waiting() -> bool:
-            """The very box we filled is still on the page with the password in: nothing was sent."""
-            try:
-                return bool(await box.evaluate("el => el.isConnected && el.value.length > 0"))
-            except Exception:
-                return False  # the page went away: it was sent
-
-        sent: list[str] = []
-
-        def watch(request) -> None:
-            if request.method != "GET":
-                sent.append(request.method)
-
-        page.on("request", watch)
-        try:
-            await secret.press("Enter")
+        # Keep both the sign-in tab and any redirects or popups out of the model's page bridge.
+        self._private_pages.update(self._context.pages)
+        result = await field.evaluate(_SIGN_IN, {"approved": approved_url, "username": username, "password": password})
+        if result == "signed_in":
             await self.settle()
-        finally:
-            page.remove_listener("request", watch)
-        # Only if Enter sent nothing at all: a site that turned the sign-in down in place gets no second try.
-        if self._page is page and not sent and await still_waiting():
-            # This form only sends on its button.
-            form = secret.locator("xpath=ancestor::form[1]")
-            button = await self._first(
-                ("button[type=submit]:visible", "button:not([type]):visible", "input[type=submit]:visible"), within=form
-            ) if await form.count() else None
-            if button is None:
-                return "filled"
-            await button.click(timeout=10_000)
-            await self.settle()
-            if self._page is page and await still_waiting():
-                return "filled"
-        return "signed_in"
+        return result
 
 
-# Where the field's form sends it, and how: "" when it has no form or no action. A submit button's own
-# formaction and formmethod win over the form's, so they count too.
-_FORM_ACTION = """
-el => {
+_SIGN_IN = """
+(el, {approved, username, password}) => {
   // A form's fields show up as its properties (a field named "method" hides form.method), so
   // everything is read through the built-in getters.
   const own = (proto, name) => Object.getOwnPropertyDescriptor(proto, name);
-  const form = el.form;  // the field's own property: only a form's are taken over by names
-  if (!form) return '';
-  const attr = (name) => own(Element.prototype, 'getAttribute').value.call(form, name);
-  // No method means GET, which puts what's typed in the address. Most such forms are sent by a
-  // script anyway; for the rest, POST keeps it out of the address.
-  if (attr('method') === null) own(Element.prototype, 'setAttribute').value.call(form, 'method', 'post');
-  const method = own(HTMLFormElement.prototype, 'method').get.call(form);
-  // The form's controls, with the ones outside it that name it (form="..."), and image buttons,
-  // which form.elements leaves out.
-  const controls = [...own(HTMLFormElement.prototype, 'elements').get.call(form)];
-  const images = [...document.querySelectorAll('input')].filter(i => i.type === 'image' && i.form === form);
-  const buttons = [...controls, ...images].filter(b =>
-    (b.tagName === 'BUTTON' || b.tagName === 'INPUT') && (b.type === 'submit' || b.type === 'image'));
-  if (method !== 'post' || buttons.some(b => b.hasAttribute('formmethod') && b.formMethod !== 'post')) return 'not-post:';
-  const targets = buttons.filter(b => b.hasAttribute('formaction')).map(b => b.formAction);
-  const action = attr('action') ? own(HTMLFormElement.prototype, 'action').get.call(form) : '';
-  return [action, ...new Set(targets)].join(' ');
+  const form = el.form;
+  if (location.href !== approved) return 'moved';
+  if (!form) return 'unsafe';
+  const elements = () => [...own(HTMLFormElement.prototype, 'elements').get.call(form)];
+  // Include controls outside the form that name it; form.elements omits image submitters.
+  const submitters = () => [...document.querySelectorAll('button, input')].filter(b =>
+    b.form === form && (b.type === 'submit' || b.type === 'image'));
+  const sameOrigin = value => {
+    const target = new URL(value || location.href);
+    return target.protocol === 'https:' && target.origin === location.origin && !target.username && !target.password;
+  };
+  const usable = input => input.isConnected && !input.matches(':disabled') && !input.readOnly &&
+    input.getClientRects().length > 0 && getComputedStyle(input).visibility === 'visible';
+  const action = () => own(HTMLFormElement.prototype, 'action').get.call(form);
+  const approvedForm = () => location.href === approved && usable(el) && el.type === 'password' &&
+    el.form === form && own(HTMLFormElement.prototype, 'method').get.call(form) === 'post' &&
+    sameOrigin(action()) &&
+    submitters().every(b => (!b.hasAttribute('formmethod') || b.formMethod === 'post') &&
+      (!b.hasAttribute('formaction') || sameOrigin(b.formAction)));
+  const fill = (field, value) => {
+    own(HTMLInputElement.prototype, 'value').set.call(field, value);
+    field.dispatchEvent(new Event('input', {bubbles: true}));
+    field.dispatchEvent(new Event('change', {bubbles: true}));
+  };
+  if (!approvedForm()) return 'unsafe';
+  const firstSubmitter = () => submitters().find(b => !b.matches(':disabled'));
+  const submitter = firstSubmitter();
+  const formAction = action();
+  const buttonAction = submitter?.getAttribute('formaction');
+  const unchanged = () => approvedForm() && submitter === firstSubmitter() &&
+    formAction === action() && buttonAction === submitter?.getAttribute('formaction');
+  const names = elements().filter(input => input instanceof HTMLInputElement && usable(input) &&
+    ['text', 'email', 'tel'].includes(input.type));
+  const name = ['[autocomplete~="username"]', '[type=email]', '[name*=email i], [name*=user i], [name*=login i]',
+    '[id*=email i], [id*=user i], [id*=login i]'].map(s => names.find(input => input.matches(s))).find(Boolean);
+  if (username && name) fill(name, username);
+  if (!unchanged()) return 'unsafe';
+  own(HTMLInputElement.prototype, 'value').set.call(el, password);
+  if (!HTMLFormElement.prototype.checkValidity.call(form) || !unchanged()) return 'filled';
+  if (submitter?.type === 'image') return 'filled';
+  if (submitter) HTMLFormElement.prototype.requestSubmit.call(form, submitter);
+  else HTMLFormElement.prototype.requestSubmit.call(form);
+  return 'signed_in';
 }
 """
 

@@ -71,6 +71,7 @@ from .brain import (
     tidy,
 )
 from .browser import (
+    PRIVATE_PAGE,
     BrowserBusy,
     JuneBrowser,
     PlaywrightBackend,
@@ -716,6 +717,8 @@ class State:
             if url is None:
                 return "That isn't a web address.", None, None, None
             return await go(url)
+        if backend.model_private:
+            return PRIVATE_PAGE, None, None, None
         if name == "browser_read":
             return await page(f"read {domain_of(backend.url) or 'the page'}")
         if name == "browser_scroll":
@@ -824,6 +827,8 @@ class State:
             details.append(ProposalDetail(id="goes_to", label="Goes to", value=goes_to, editable=False))
 
         fingerprint = await backend.marked_print(pin)
+        if fingerprint is None:
+            return "The page changed. Read it again before trying another way.", None, None, None
 
         async def act() -> tuple[bool, str]:
             browser = await self.browser.approved()
@@ -903,12 +908,13 @@ class State:
         )
 
     async def _sign_in(self, backend, wanted: str, approver):
-        domain, origin = domain_of(backend.url), origin_of(backend.url)
+        page_url = backend.url
+        domain, origin = domain_of(page_url), origin_of(page_url)
         if not domain:
             return "Open the site's sign-in page first.", None, None, None
         if not origin.startswith("https://"):
             return "That page isn't https, so their password can't go in. Don't sign in here.", None, None, None
-        site = origin + (urlsplit(backend.url).path or "/")  # never the query: it can hold tokens
+        site = origin + (urlsplit(page_url).path or "/")  # never the query: it can hold tokens
         try:
             accounts = await asyncio.to_thread(self.passwords.accounts, site)
         except PasswordsUnavailable as problem:
@@ -924,11 +930,9 @@ class State:
         account = accounts[0]
         shown = f"{account.name} ({account.username})" if account.username else account.name
 
-        page_url = backend.url
-
         async def sign_in() -> tuple[bool, str]:
             browser = await self.browser.approved()
-            if browser.url != page_url:
+            if browser is not backend or browser.url != page_url:
                 return False, f"The browser left the page you approved on {origin}, so June didn't sign in."
             try:
                 password = await asyncio.to_thread(self.passwords.password, account.id)
@@ -936,7 +940,7 @@ class State:
                 return False, str(problem)
             try:
                 # Checked again inside, right before the password goes in: the page can move meanwhile.
-                outcome = await browser.fill_login(account.username, password, origin)
+                outcome = await browser.fill_login(account.username, password, page_url)
             except Exception as problem:
                 # A browser error can quote what it was typing: only its kind is kept.
                 log.warning("A sign-in fill failed: %s", type(problem).__name__)
@@ -946,19 +950,22 @@ class State:
             if outcome == "failed":
                 return False, "The sign-in form didn't take it. Try it yourself in the browser."
             if outcome == "moved":
-                return False, f"The page left {origin}, so June didn't put the password in."
+                return False, "The browser left the approved page, so June didn't put the password in."
             if outcome == "unsafe":
                 return False, f"The form on {domain} would send the password somewhere else, or not over https, so June didn't put it in."
             if outcome == "filled":
                 self.browser.ask_for_help("Check the sign-in and send it")
                 return False, "June filled in the sign-in, but the page didn't send it. Finish it in the browser."
+            if outcome == "username_first":
+                self.browser.ask_for_help("Open the password step and hand the browser back")
+                return False, "Open the password step in the browser. June needs a new approval for that page."
             if outcome != "signed_in":
                 return False, "There was no sign-in form on the page."
             return True, f"Sent the sign-in to {domain}. The site hasn't confirmed it yet."
 
         title = f"Sign in to {domain}"
         if approver is not None:
-            title = f"Sign in to {origin}"
+            title = f"Sign in on {site}"
             decision = await approver(f"{title} as {shown}", title, explain="The password goes from Bitwarden into the page. June never sees it.")
             if decision != "approve":
                 return "They said no. Don't sign in.", ToolLine(summary=f"skipped signing in to {domain}"), None, None
@@ -969,7 +976,7 @@ class State:
             title,
             "With your password manager. June never sees the password.",
             [
-                ProposalDetail(id="site", label="Site", value=origin, editable=False),
+                ProposalDetail(id="site", label="Page", value=site, editable=False),
                 ProposalDetail(id="account", label="Account", value=shown[:200], editable=False),
             ],
             sign_in,
