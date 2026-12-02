@@ -79,8 +79,10 @@ final class AccessibilityAuditTests: XCTestCase {
             if self.ignoresHiddenScreen || onlyVisible, issue.element == nil { return true }
             // Wide layouts only: Dynamic Type reports on the system tab bar (no element) and on the right page's text
             // (system text styles, the same views as on the phone, where the check passes).
-            if issue.auditType == .dynamicType, app.buttons["Desk"].firstMatch.exists,
-               issue.element == nil || (issue.element?.frame.minX ?? 0) >= app.windows.firstMatch.frame.midX { return true }
+            if issue.auditType == .dynamicType, app.buttons["Desk"].firstMatch.exists {
+                guard let elementMinX = issue.element?.frame.minX else { return true }
+                if elementMinX >= app.windows.firstMatch.frame.midX { return true }
+            }
             if self.ignored.contains(where: { $0.screen == screen && label.contains($0.label) }) { return true }
             if onlyVisible, let frame = issue.element?.frame, !visible.contains(frame) { return true }
             print("A11Y-ISSUE | \(screen) | \(issue.auditType) | \(issue.compactDescription) | \(label) | \(issue.element?.elementType.rawValue ?? 0) | \(issue.element?.frame ?? .zero) | \(issue.detailedDescription.prefix(300))")
