@@ -125,6 +125,7 @@ struct MockJuneAPI: JuneAPI {
 
     func status() async throws -> ServerStatus {
         ServerStatus(version: "0.1.0",
+                     brain: .init(where: .local, model: "local-model"),
                      machines: [.init(role: .gpu, online: true, detail: "GPU box, model ready"),
                                 .init(role: .server, online: true, detail: "Home server, up 12 days"),
                                 .init(role: .mac, online: false, detail: "Mac mini, offline")],

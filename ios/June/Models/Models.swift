@@ -94,7 +94,13 @@ struct ServerStatus: Codable, Sendable {
         var `where`: Place
         var ready: Bool
     }
+    /// Which model answers by default (contract 0.7). Older servers leave it out: they run at home.
+    struct Brain: Codable, Hashable, Sendable {
+        var `where`: Place
+        var model: String
+    }
     var version: String
+    var brain: Brain?
     var machines: [Machine]
     var models: [Model]
 }
