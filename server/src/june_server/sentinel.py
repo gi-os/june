@@ -85,6 +85,7 @@ class Kind:
     escalate: bool = False  # allow becomes ask when the turn has read outside content
     spends: bool = False  # money; checked against the caps
     limit: tuple[int, int] | None = None  # at most this many in this many seconds
+    also: str = ""  # another kind whose owner settings (verdict, rules, profile) apply too, when stricter
 
 
 # What June does today, as kinds. The names are what the calling code passes to ``check``.
@@ -100,8 +101,10 @@ KINDS: dict[str, Kind] = {
     "browser.read": Kind("allow", reads=True),  # the text of a page already open
     "owner.ask": Kind("allow", reads=True),  # June asks the owner for help; nothing leaves June
     # Commands and files.
-    "command.run": Kind("ask", limit=(60, HOUR)),
-    "command.workspace": Kind("allow", limit=(300, HOUR)),  # a safe line that changes the workspace (local git): not while paused
+    # A command June composed: after outside text, even one the owner allowed asks.
+    "command.run": Kind("ask", escalate=True, limit=(60, HOUR)),
+    # A safe line that changes the workspace (local git). What the owner set for command.safe applies to it too.
+    "command.workspace": Kind("allow", also="command.safe", limit=(300, HOUR)),  # a safe line that changes the workspace (local git): not while paused
     "file.write": Kind("allow", escalate=True, limit=(300, HOUR)),
     # What June writes down about itself and the owner. These feed later prompts, so a
     # poisoned one steers June later; strict mode asks first.
@@ -134,7 +137,7 @@ KINDS: dict[str, Kind] = {
     "message.send": Kind("ask", floor="ask", limit=(20, HOUR)),
     "calendar.write": Kind("ask", limit=(30, HOUR)),
     # Other servers and secrets.
-    "mcp.call": Kind("ask", limit=(300, HOUR)),
+    "mcp.call": Kind("ask", escalate=True, limit=(300, HOUR)),  # allowed by the owner, it still asks after outside text
     # A tool the owner set to run at once in the config. Once the turn has read outside text, what June sends it
     # is something she composed, and the tool's server is outside: it asks.
     "mcp.trusted": Kind("allow", escalate=True, limit=(300, HOUR)),
@@ -277,6 +280,7 @@ class Sentinel:
         self.audit_path = self.data_dir / "audit.jsonl"
         self.policy_path = self.data_dir / "sentinel.json"
         self.pause_path = self.data_dir / "paused.json"
+        self._bad_caps = [name for name, value in (("daily_spending_cap", cap), ("per_purchase_cap", per_purchase)) if self._is_bad_amount(value)]
         self._config_cap = self._config_amount("daily_spending_cap", cap)
         self._config_per_purchase = self._config_amount("per_purchase_cap", per_purchase)
         self._external_spent = external_spent
@@ -296,16 +300,20 @@ class Sentinel:
         self._start_audit()
 
     @staticmethod
-    def _config_amount(name: str, value: str) -> Decimal | None:
-        """A cap from the config. Empty is no cap; one that isn't an amount ("50 EUR") is a cap of 0, which
-        refuses every purchase until it is fixed: never no cap at all."""
+    def _is_bad_amount(value: Any) -> bool:
         if value is None or str(value).strip() == "":
-            return None
+            return False
         amount = _money(value)
-        if amount is None or amount < 0:
+        return amount is None or amount < 0
+
+    @classmethod
+    def _config_amount(cls, name: str, value: str) -> Decimal | None:
+        """A cap from the config, or None. One that isn't an amount ("50 EUR") is not a cap: it is listed in
+        ``_bad_caps``, and then June buys nothing at all until it is fixed (``_spending_problem``)."""
+        if cls._is_bad_amount(value):
             log.warning("[actions] %s is not an amount, so June buys nothing until it is fixed", name)
-            return Decimal(0)
-        return amount
+            return None
+        return _money(value) if value not in (None, "") and str(value).strip() else None
 
     @classmethod
     def from_settings(cls, settings, external_spent: Callable[[], Decimal] | None = None) -> Sentinel:
@@ -534,6 +542,8 @@ class Sentinel:
             if (item["kind"] == kind or (item["kind"].endswith(".*") and kind.startswith(item["kind"][:-1]))) and fnmatchcase(target, item["target"]):
                 verdict, rule = item["verdict"], "rule"
                 break
+        if spec.also and (said := self._owner_says(spec.also, target)) and ORDER[said[0]] > ORDER[verdict]:
+            verdict, rule = said
         if ORDER[verdict] < ORDER[spec.floor]:
             verdict, rule = spec.floor, "floor"
         reason = {"default": "", "unknown": "June does not know this kind of action", "policy": "Your settings say so", "rule": "A rule of yours says so", "floor": "This always needs your OK"}[rule]
@@ -547,6 +557,18 @@ class Sentinel:
                 return "deny", problem, "spending", spec
         return verdict, reason, rule, spec
 
+    def _owner_says(self, kind: str, target: str) -> tuple[str, str] | None:
+        """What the owner set for ``kind`` (profile, verdict, a rule for this target), or None: not its default."""
+        policy, said = self._policy, None
+        if kind in PROFILES.get(policy.profile, {}):
+            said = (PROFILES[policy.profile][kind], "policy")
+        if kind in policy.verdicts:
+            said = (policy.verdicts[kind], "policy")
+        for item in policy.rules:
+            if (item["kind"] == kind or (item["kind"].endswith(".*") and kind.startswith(item["kind"][:-1]))) and fnmatchcase(target, item["target"]):
+                return item["verdict"], "rule"
+        return said
+
     def _caps(self) -> tuple[Decimal | None, Decimal | None]:
         """The daily cap and the per-purchase cap: the policy file's, or else the config's."""
         policy = self._policy
@@ -557,6 +579,8 @@ class Sentinel:
     def _spending_problem(self, cost: Any, *, own_only: bool = False) -> str:
         """Why ``cost`` may not be spent, or "". ``own_only`` counts only what this log saw committed:
         at the moment an approved proposal runs, the proposals' total already holds its own cost."""
+        if self._bad_caps:  # a cap the owner wrote that can't be read: nothing is bought, whatever it costs
+            return f"[actions] {self._bad_caps[0]} is not an amount, so June buys nothing until it is fixed"
         if cost is None or cost == "":
             return ""  # no amount to weigh; the floor already makes it ask
         amount = _money(cost)
@@ -575,7 +599,7 @@ class Sentinel:
         with self._lock:
             self._load_policy()
             cap, per_purchase = self._caps()
-            return cap is not None and per_purchase is not None
+            return not self._bad_caps and cap is not None and per_purchase is not None
 
     def recheck(self, kind: str, target: str = "", *, cost: Any = None, hold: bool = False) -> str:
         """Checked again at the moment an action runs, after its first check (and maybe an approval that

@@ -958,6 +958,11 @@ class State:
             if name.startswith("browser_"):
                 return await self._browser_tool(name, args, approver, turn, read_before)
             if name in AGENT_TOOL_NAMES:
+                if name == "search_messages" and not str(args.get("source") or "").strip():
+                    # No source means mail and Messages: Messages must be allowed too (mail is checked below).
+                    decision = await self.gate.check("messages.read", name, turn=turn)
+                    if not decision.allowed:
+                        return self._not_done(decision.reason)
                 kind, target = hands.agent_kind(name, args)
                 acted = await self.gate.act(kind, target, "", turn, hands.agent_tool(self.agent_tools, name, args, turn))
                 if not acted.ran:
@@ -1018,27 +1023,28 @@ class State:
             return "Say which command.", None, None, None
         if self.commands.folder(folder) is None:
             return "That folder leaves the workspace.", None, None, None
-        if self.commands.is_safe(command):
-            kind = hands.safe_kind(command)  # a read, or local git that changes the workspace
-            acted = await self.gate.act(kind, command, why, turn, hands.command(self.commands, command, shell=False, folder=folder))
-            if not acted.ran:
-                return self._not_done(acted.why_not)
-            code, output = acted.value
-            return f"exit {code}\n{output or '(no output)'}", ToolLine(summary=f"ran {command[:60]}"), None, None
-        if len(command) > MOST_COMMAND:
-            # An approval shows the whole command, so it has to be short enough to read.
+        # A read-only basic passes as command.safe, local git that changes the workspace as command.workspace (both
+        # without a card unless the owner says otherwise), anything else as command.run, which asks.
+        safe = self.commands.is_safe(command)
+        too_long = len(command) > MOST_COMMAND  # an approval shows the whole command, so it has to be short enough to read
+        if too_long and not safe:
             return f"That command is too long to ask about ({len(command)} characters). Split it, or write a script with write_file and run that.", None, None, None
-        hand = hands.command(self.commands, command, shell=True, folder=folder)
-        acted = await self.gate.act("command.run", command, why, turn, hand, ask=self._desk_ask(approver, command, why, folder))
+        hand = hands.command(self.commands, command, shell=not safe, folder=folder)
+        kind = hands.safe_kind(command) if safe else "command.run"
+        acted = await self.gate.act(kind, command, why, turn, hand, ask=None if too_long else self._desk_ask(approver, command, why, folder))
         if acted.declined:
             return "They said no. Don't run it; tell them what you'd do instead, or stop.", ToolLine(summary=f"skipped {command[:60]}"), None, None
         if acted.ran:
-            self.gate.taint(turn, "command")  # a command can fetch from anywhere: what it printed is outside text
             code, output = acted.value
+            if safe:
+                return f"exit {code}\n{output or '(no output)'}", ToolLine(summary=f"ran {command[:60]}"), None, None
+            self.gate.taint(turn, "command")  # a command can fetch from anywhere: what it printed is outside text
             shown = fence(output, "command output") if output else "(no output)"  # redacted, and fenced as data
             return f"exit {code}\n{shown}", ToolLine(summary=f"ran {command[:60]}"), None, None
         if not acted.waiting:
             return self._not_done(acted.why_not)
+        if too_long:
+            return f"That command needs their OK and is too long to ask about ({len(command)} characters). Split it.", None, None, None
         decision = acted.decision
         self._command_count += 1
         proposal = Proposal(
@@ -1131,9 +1137,11 @@ class State:
             # June doesn't put a card into a checkout ([actions] pay_with_saved_card): checkout is theirs.
             amount, currency = str(args.get("amount", "")).strip(), str(args.get("currency", "")).strip().upper()
             total = f" ({amount} {currency})" if re.fullmatch(r"\d{1,7}(?:\.\d{1,2})?", amount) and re.fullmatch(r"[A-Z]{3}", currency) else ""
-            said, _, chip, proposal = await self._browser_tool(
+            said, line, chip, proposal = await self._browser_tool(
                 "browser_ask_for_help", {"note": f"Check out and pay{total}, then hand the browser back"}, approver, turn, read_before
             )
+            if line is None:  # the gate held the hand-off back: nothing was handed over
+                return said, None, chip, proposal
             if approver is None:
                 said = (
                     "June doesn't pay with a saved card, so checkout is theirs: they have a card on Today and can take over "
@@ -1517,7 +1525,7 @@ class State:
             browser = await self.browser.approved()
             if browser is not backend or browser.url != page_url:
                 return False, f"The browser left the page you approved on {origin}, so June didn't sign in."
-            if why_not := self.gate.sentinel.recheck("browser.signin"):  # before the password is even fetched
+            if why_not := self.gate.sentinel.recheck("browser.signin", site):  # before the password is even fetched
                 return False, why_not
             try:
                 password = await asyncio.to_thread(self.passwords.password, account.id)
@@ -1635,7 +1643,7 @@ class State:
                 return False, f"The total on the page isn't {amount} {currency} anymore, so nothing was paid. Ask June again."
             if not (self.settings.actions.pay_with_saved_card and self.gate.sentinel.caps_set()):
                 return False, "Paying with a saved card needs both spending caps set, so nothing was paid. Check out in the browser."
-            if why_not := self.gate.sentinel.recheck("browser.checkout", cost=amount):  # before the card is even fetched
+            if why_not := self.gate.sentinel.recheck("browser.checkout", url, cost=amount):  # before the card is even fetched
                 return False, why_not
             try:
                 details = await asyncio.to_thread(self.passwords.card, card.id)
