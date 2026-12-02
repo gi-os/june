@@ -162,3 +162,34 @@ def test_read_only_commands_that_write_or_leak_are_not_safe(tmp_path, command):
 @pytest.mark.parametrize("command", ["ps", "ps aux", "ps -ax", "git status", "git diff", "git log -3", "git diff --stat"])
 def test_the_plain_forms_stay_safe(tmp_path, command):
     assert Commands(tmp_path).is_safe(command)
+
+
+def test_git_is_not_blocked_by_a_file_that_shares_a_word_with_it(linked):
+    """A link named ``log`` or ``main`` in the workspace must not stop ``git log`` or ``git switch main``."""
+    import subprocess
+
+    workspace, outside = linked
+    subprocess.run(["git", "init", "-q", "-b", "main", str(workspace)], check=True)
+    (workspace / "log").symlink_to(outside)
+    (workspace / "main").symlink_to(outside / "secret.txt")
+    subprocess.run(["git", "-C", str(workspace), "add", "log", "main"], check=True)
+    subprocess.run(["git", "-C", str(workspace), "-c", "user.name=t", "-c", "user.email=t@users.noreply.github.com", "commit", "-qm", "links"], check=True)
+    commands = Commands(workspace)
+    assert commands.is_safe("git log") and commands.run("git log", shell=False)[0] == 0
+    (workspace / "main").unlink()  # the tracked link is edited, and a diff of it is fine too
+    code, output = commands.run("git diff -- main", shell=False)
+    assert code == 0 and "outside-data" not in output  # the link's own text, never what it points to
+
+
+def test_dash_names_after_double_dash_are_checked_and_following_options_ask(linked):
+    workspace, outside = linked
+    (workspace / "-link").symlink_to(outside / "secret.txt")
+    commands = Commands(workspace)
+    assert commands.run("cat -- -link", shell=False) == (2, "that path leaves the workspace")
+    assert commands.run("cat -- notes/today.md", shell=False) == (0, "inside-data")
+    for command in ("ls -R -L", "ls -LR", "ls -H", "du -L", "du -sH", "ls --dereference", "wc --files0-from=names.txt"):
+        assert not commands.is_safe(command), command
+    for command in ("ls -la", "ls -R", "ls -lah", "du -sh", "du -h notes"):
+        assert commands.is_safe(command), command
+    listing = commands.run("ls -R", shell=False)[1]
+    assert "folder-link" in listing and "secret.txt" not in listing  # a link to a folder is listed, not walked into

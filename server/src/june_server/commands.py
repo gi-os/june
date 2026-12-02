@@ -15,6 +15,7 @@ limit, and only the end of a long output is kept.
 from __future__ import annotations
 
 import os
+import re
 import shlex
 import subprocess
 from pathlib import Path
@@ -35,6 +36,7 @@ READS_FILES = {"cat", "du", "head", "ls", "tail", "wc"}
 # each process's environment, which holds the server's own secrets.
 PS_ARGS = {"aux", "-A", "-a", "-x", "-ax", "-axu", "-u", "-l"}
 # Git options that write a file, read outside the repository, or run another program.
+_FOLLOWS_LINKS = re.compile(r"^-[A-Za-z]*[LH][A-Za-z]*$")
 _GIT_UNSAFE = ("--output", "--no-index", "--exec-path", "--upload-pack", "--receive-pack", "--ext-diff", "--textconv", "-O")
 # Local git, all undoable and none of it leaves the machine. Pushing, cloning,
 # remotes and config always ask.
@@ -102,6 +104,9 @@ class Commands:
         if program == "ps":
             return all(arg in PS_ARGS for arg in args)
         if program in READS_FILES:
+            # Options that make them follow links (ls -L, du -H, --dereference) or read names from a file.
+            if any(_FOLLOWS_LINKS.match(arg) or arg.startswith(("--dereference", "--files0-from")) for arg in args):
+                return False
             for arg in args:
                 if arg.startswith("-"):
                     continue
@@ -110,10 +115,19 @@ class Commands:
         return True
 
     def _leaves(self, argv: list[str], where: Path) -> bool:
-        """True if a file named in a read-only command leads out of the workspace by a link."""
-        if argv[0] not in READS_FILES and argv[0] != "git":
+        """True if a file named in a read-only command leads out of the workspace by a link.
+
+        Git is left out on purpose: it never follows a link in the working tree (it treats it as
+        a link), and the options that read or write elsewhere are refused in ``_is_safe_one``."""
+        if argv[0] not in READS_FILES:
             return False
-        return any(not self.inside(where / arg) for arg in argv[1:] if not arg.startswith("-"))
+        operands, after_dashes = [], False
+        for arg in argv[1:]:
+            if after_dashes or not arg.startswith("-"):
+                operands.append(arg)
+            elif arg == "--":
+                after_dashes = True  # everything after it is a file name, even if it starts with a dash
+        return any(not self.inside(where / arg) for arg in operands)
 
     def run(self, command: str, *, shell: bool, folder: str = "") -> tuple[int, str]:
         """Run in the workspace (or a folder in it). Returns the exit code and the output (the end of it, if long)."""
