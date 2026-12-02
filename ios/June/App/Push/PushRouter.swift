@@ -125,6 +125,20 @@ final class PushRouter {
     }
 }
 
+/// Silent pushes (`{"aps": {"content-available": 1}, ...}`) wake the app in the background. The server uses them to say
+/// "there is work for the phone". Features hook in here with one line, so this file doesn't need to know them.
+/// Reminders (#161) sets it once at launch:
+/// `PushWake.handler = { info in if PhoneTasks.wants(info) { await PhoneTasks.run() } }`
+@MainActor
+enum PushWake {
+    /// Gets the notification's `userInfo`. Runs while iOS keeps the app awake, so it should finish within about 30 seconds.
+    static var handler: (@MainActor ([AnyHashable: Any]) async -> Void)?
+
+    static func run(_ userInfo: [AnyHashable: Any]) async {
+        await handler?(userInfo)
+    }
+}
+
 /// UIKit's side: the token, and what happens when a notification arrives or is tapped.
 final class PushAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     func application(_ application: UIApplication,
@@ -138,6 +152,13 @@ final class PushAppDelegate: NSObject, UIApplicationDelegate, UNUserNotification
 
     func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
         MainActor.assumeIsolated { PushRouter.shared.tokenArrived(deviceToken) }
+    }
+
+    /// A silent push, or a visible one while the app is in the background. Hands it to `PushWake.handler`.
+    func application(_ application: UIApplication,
+                     didReceiveRemoteNotification userInfo: [AnyHashable: Any]) async -> UIBackgroundFetchResult {
+        await PushWake.run(userInfo)
+        return .newData
     }
 
     func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {

@@ -265,3 +265,30 @@ struct PushActionRunnerTests {
         #expect(try await api.proposal(id: "prop_latte").status == .waiting)
     }
 }
+
+/// Silent pushes: the app wakes and hands the notification to whoever registered.
+@MainActor
+@Suite(.serialized)
+struct PushWakeTests {
+    private final class Seen: @unchecked Sendable { var tasks: [Bool] = [] }
+
+    @Test func aSilentPushReachesTheHandlerWithItsPayload() async {
+        let seen = Seen()
+        PushWake.handler = { info in seen.tasks.append((info["june"] as? [String: Any])?["tasks"] as? Bool ?? false) }
+        defer { PushWake.handler = nil }
+        await PushWake.run(["aps": ["content-available": 1], "june": ["tasks": true]])
+        await PushWake.run(["aps": ["content-available": 1]])
+        #expect(seen.tasks == [true, false])
+    }
+
+    @Test func withNoHandlerASilentPushDoesNothing() async {
+        PushWake.handler = nil
+        await PushWake.run(["aps": ["content-available": 1], "june": ["tasks": true]])
+    }
+
+    @Test func theAppAsksIosForSilentPushes() throws {
+        let modes = try #require(Bundle.main.object(forInfoDictionaryKey: "UIBackgroundModes") as? [String])
+        #expect(modes.contains("remote-notification"))
+        #expect(modes.contains("audio"))   // still there
+    }
+}

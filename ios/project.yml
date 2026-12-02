@@ -57,6 +57,8 @@ targets:
           - UIInterfaceOrientationLandscapeRight
         UIBackgroundModes:
           - audio
+          # Silent pushes: the server wakes the phone for work it has for it (PushWake).
+          - remote-notification
         NSCameraUsageDescription: June uses the camera when you take a photo to show it.
         NSMicrophoneUsageDescription: June listens during calls and when you record a meeting.
         NSSpeechRecognitionUsageDescription: June turns what you say into text on your phone during calls.
