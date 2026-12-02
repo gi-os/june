@@ -124,10 +124,15 @@ def main(argv: list[str] | None = None) -> None:
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv[:1] == ["check"]:
         return check(argv[1:])
+    if argv[:1] == ["connections"]:
+        from .connect.admin import run as connections
+
+        return connections(argv[1:])
     parser = argparse.ArgumentParser(
         prog="june-server",
         description="June's home server.",
-        epilog="`june-server check` looks at the config and the home machines without starting the server.",
+        epilog="`june-server check` looks at the config and the home machines without starting the server. "
+        "`june-server connections` lists the Claude apps signed in to MCP, and ends one.",
     )
     parser.add_argument(
         "--config",

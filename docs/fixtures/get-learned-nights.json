@@ -1,0 +1,39 @@
+[
+  {
+    "date": "2026-11-28",
+    "pebble": "lilac",
+    "note": "I noticed you skip weather cards, so I dropped them.",
+    "changes": [
+      {
+        "id": "chg_c1",
+        "kind": "habit",
+        "text": "Weather cards are off.",
+        "undo_label": "Undo"
+      }
+    ]
+  },
+  {
+    "date": "2026-11-29",
+    "pebble": "clay",
+    "note": "I'll keep the morning brief short.",
+    "changes": [
+      {
+        "id": "chg_d2",
+        "kind": "style",
+        "text": "You like short answers.",
+        "undo_label": "Undo"
+      },
+      {
+        "id": "chg_d4",
+        "kind": "model",
+        "text": "Test score 71 to 76.",
+        "undo_label": "Roll back"
+      }
+    ],
+    "score": {
+      "before": 71,
+      "after": 76,
+      "questions": 42
+    }
+  }
+]

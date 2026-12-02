@@ -15,7 +15,7 @@ import logging
 import re
 import threading
 from collections import Counter
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from functools import partial
 
 from . import clock, sample, sample_life
@@ -120,7 +120,9 @@ class State:
         self._mine: WikiMemory | None = None
         self._importer: Importer | None = None
         self._skills: SkillStore | None = None
-        self.commands = Commands(settings.server.data_dir / "workspace")
+        self.commands = Commands(
+            settings.server.data_dir / "workspace", git_commit_email=settings.server.git_commit_email
+        )
         self._command_count = 0
         self._skill_changes: dict[str, tuple[str, bool, str]] = {}  # change id -> (skill, was new, commit)
         self._wiki_lock = threading.Lock()
@@ -1328,10 +1330,24 @@ class State:
             nights = [night for night in nights if night.changes]
         return nights[-limit:]
 
+    def show_change(self, change: Change, day: dt.date, undo: Callable[[], None] | None = None) -> None:
+        """Put something June learned in Learned, on the night of ``day``. ``undo`` runs when it is taken back."""
+        night = next((night for night in self.nights if night.date == day), None)
+        if night is None:
+            night = Night(date=day, pebble="sage", note="Picked up some new things.", changes=[])
+            self.nights.append(night)
+            self.nights.sort(key=lambda night: night.date)
+        night.changes.append(change)
+        if undo is not None:
+            self.__dict__.setdefault("_undoers", {})[change.id] = undo
+
     def undo(self, change_id: str) -> None:
         known = {change.id for night in self.nights for change in night.changes}
         if change_id not in known:
             raise not_found("Change")
+        undoer = self.__dict__.get("_undoers", {}).get(change_id)
+        if undoer is not None and change_id not in self.undone:
+            undoer()  # may refuse (a 409); then nothing is marked undone
         if change_id in self._skill_changes and change_id not in self.undone:
             name, new, commit = self._skill_changes[change_id]
             # A new skill is put away; a changed one goes back to how it was.

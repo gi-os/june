@@ -1,0 +1,196 @@
+"""June as an MCP server, so Claude can read June's memory and write into it.
+
+``/mcp`` (outside ``/v1``, so the app's contract is untouched) speaks MCP over Streamable HTTP.
+The server is reached through a tunnel, so every request needs a token June knows:
+
+- a device token, from pairing a device named "Claude Code" (``claude mcp add ... --header``);
+- an OAuth token, for the Claude app's custom connector, which you approve on your phone.
+
+The pieces: ``store`` keeps the tokens (hashed), ``oauth`` is the sign-in, ``tools`` is what
+Claude can do, ``learn`` files what Claude writes in your own wiki.
+"""
+
+from __future__ import annotations
+
+from contextlib import asynccontextmanager
+
+from mcp.server.auth.handlers.authorize import AuthorizationHandler
+from mcp.server.auth.handlers.register import RegistrationHandler
+from mcp.server.auth.handlers.token import TokenHandler
+from mcp.server.auth.json_response import PydanticJSONResponse
+from mcp.server.auth.middleware.client_auth import AuthenticationError, ClientAuthenticator
+from mcp.server.auth.settings import ClientRegistrationOptions
+from mcp.server.streamable_http_manager import StreamableHTTPASGIApp
+from mcp.server.transport_security import DEFAULT_MAX_REQUEST_BODY_SIZE, RequestBodyLimitMiddleware, TransportSecuritySettings
+from mcp.shared.auth import OAuthMetadata, ProtectedResourceMetadata
+from starlette.datastructures import Headers
+from starlette.middleware.cors import CORSMiddleware
+from starlette.requests import Request
+from starlette.responses import HTMLResponse, JSONResponse, Response
+from starlette.routing import Route, request_response
+from starlette.types import ASGIApp, Receive, Scope, Send
+
+from .. import clock
+from ..deps import bearer_token
+from ..pair_page import base_address
+from .learn import Journal, WriteLimit
+from .oauth import GONE, HEADERS, JuneOAuth, approve_page
+from .store import SCOPE, Connections
+from .tools import Caller, build_server, caller_var
+
+__all__ = ["Connect"]
+
+
+def _cors(app: ASGIApp, methods: list[str]) -> ASGIApp:
+    return CORSMiddleware(app, allow_origins=["*"], allow_methods=methods, allow_headers=["mcp-protocol-version", "content-type", "authorization"])
+
+
+def _limited(app: ASGIApp) -> ASGIApp:
+    return RequestBodyLimitMiddleware(app, DEFAULT_MAX_REQUEST_BODY_SIZE)
+
+
+class Gate:
+    """In front of ``/mcp``: no known token, no further."""
+
+    def __init__(self, connect: Connect, inner: ASGIApp) -> None:
+        self.connect = connect
+        self.inner = inner
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        headers = Headers(scope=scope)
+        token = bearer_token(headers.get("authorization"))
+        caller = self.connect.caller(token) if token else None
+        if caller is None:
+            await self._refuse(scope, receive, send, presented=token is not None)
+            return
+        reset = caller_var.set(caller)
+        try:
+            await self.inner(scope, receive, send)
+        finally:
+            caller_var.reset(reset)
+
+    async def _refuse(self, scope: Scope, receive: Receive, send: Send, presented: bool) -> None:
+        # The address of the resource's metadata is how a connector finds out where to sign in.
+        found = f'resource_metadata="{self.connect.base(scope)}/.well-known/oauth-protected-resource/mcp"'
+        said = f'Bearer error="invalid_token", error_description="Missing or unknown token", {found}' if presented else f"Bearer {found}"
+        response = JSONResponse({"error": "invalid_token", "error_description": "Missing or unknown token"}, status_code=401, headers={"WWW-Authenticate": said})
+        await response(scope, receive, send)
+
+
+class Connect:
+    def __init__(self, settings, state, devices) -> None:
+        folder = settings.server.data_dir / "connect"
+        self.public_url = base_address(settings.server.public_url)
+        self.devices = devices
+        self.store = Connections(folder, now=lambda: clock.now().timestamp())
+        self.provider = JuneOAuth(self.store, state.proposals, self.public_url)
+        self.limit = WriteLimit()
+        self.journal = Journal(state, folder)
+        self.server = build_server(state, self.journal, self.limit)
+        # Stateless and plain JSON: a restart (June updates itself) loses nothing, and a tunnel
+        # has no long-lived stream to cut. The bearer token guards the door, so the Host check is off.
+        self.server.streamable_http_app(
+            streamable_http_path="/mcp",
+            json_response=True,
+            stateless_http=True,
+            transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
+        )
+
+    # --- starting and stopping ---
+
+    @asynccontextmanager
+    async def running(self):
+        async with self.server.session_manager.run():
+            yield
+
+    # --- who is asking ---
+
+    def base(self, scope_or_request: Scope | Request) -> str:
+        """June's address as the caller sees it: ``public_url``, or the address this request came to."""
+        if self.public_url:
+            return self.public_url
+        scope = scope_or_request.scope if isinstance(scope_or_request, Request) else scope_or_request
+        host = Headers(scope=scope).get("host") or "localhost"
+        return f"{scope.get('scheme', 'http')}://{host}"
+
+    def caller(self, token: str) -> Caller | None:
+        found = self.store.access(token)
+        if found:
+            return Caller(name=(found.claims or {}).get("name") or "Claude", how="connection")
+        if self.devices.knows(token):
+            return Caller(name=self.devices.name_of(token) or "Claude", how="device")
+        return None
+
+    # --- the sign-in pages and endpoints ---
+
+    def _metadata(self, base: str) -> OAuthMetadata:
+        return OAuthMetadata(
+            issuer=base,
+            authorization_endpoint=f"{base}/oauth/authorize",
+            token_endpoint=f"{base}/oauth/token",
+            registration_endpoint=f"{base}/oauth/register",
+            revocation_endpoint=f"{base}/oauth/revoke",
+            scopes_supported=[SCOPE],
+            response_types_supported=["code"],
+            grant_types_supported=["authorization_code", "refresh_token"],
+            token_endpoint_auth_methods_supported=["none"],
+            revocation_endpoint_auth_methods_supported=["none"],
+            code_challenge_methods_supported=["S256"],
+        )
+
+    async def _authorization_server(self, request: Request) -> Response:
+        return PydanticJSONResponse(self._metadata(self.base(request)), headers={"Cache-Control": "public, max-age=300"})
+
+    async def _protected_resource(self, request: Request) -> Response:
+        base = self.base(request)
+        found = ProtectedResourceMetadata(resource=f"{base}/mcp", authorization_servers=[base], scopes_supported=[SCOPE], resource_name="June")
+        return PydanticJSONResponse(found, headers={"Cache-Control": "public, max-age=300"})
+
+    async def _approve_page(self, request: Request) -> Response:
+        pending = self.provider.pending(request.path_params["pending_id"])
+        if pending is None:
+            return HTMLResponse(GONE, status_code=404, headers=HEADERS)
+        return HTMLResponse(approve_page(pending.name), headers=HEADERS)
+
+    async def _approve_status(self, request: Request) -> Response:
+        pending = self.provider.pending(request.path_params["pending_id"])
+        if pending is None:
+            return JSONResponse({"status": "expired", "redirect": None}, status_code=404, headers={"Cache-Control": "no-store"})
+        status, redirect = self.provider.outcome(pending)
+        return JSONResponse({"status": status, "redirect": redirect}, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
+
+    async def _revoke(self, request: Request) -> Response:
+        """RFC 7009 for public clients: the app says which token to end, and the whole connection ends."""
+        try:
+            client = await ClientAuthenticator(self.provider).authenticate_request(request)
+        except AuthenticationError as problem:
+            return JSONResponse({"error": "invalid_client", "error_description": problem.message}, status_code=401)
+        token = str((await request.form()).get("token") or "")
+        found = await self.provider.load_access_token(token) or await self.provider.load_refresh_token(client, token)
+        if found and found.client_id == client.client_id:
+            await self.provider.revoke_token(found)
+        return Response(status_code=200, headers={"Cache-Control": "no-store", "Pragma": "no-cache"})
+
+    def routes(self) -> list[Route]:
+        provider = self.provider
+        authenticator = ClientAuthenticator(provider)
+        registering = RegistrationHandler(provider, options=ClientRegistrationOptions(enabled=True, default_scopes=[SCOPE]))
+        get_only = ["GET", "OPTIONS"]
+        post_only = ["POST", "OPTIONS"]
+
+        def open_to_apps(handler, methods: list[str]) -> ASGIApp:
+            return _cors(_limited(request_response(handler)), methods)
+
+        return [
+            Route("/.well-known/oauth-authorization-server", _cors(request_response(self._authorization_server), get_only), methods=get_only),
+            Route("/.well-known/oauth-protected-resource", _cors(request_response(self._protected_resource), get_only), methods=get_only),
+            Route("/.well-known/oauth-protected-resource/mcp", _cors(request_response(self._protected_resource), get_only), methods=get_only),
+            Route("/oauth/register", open_to_apps(registering.handle, post_only), methods=post_only),
+            # Not for browsers' scripts: an app sends the user's browser here, it doesn't fetch it.
+            Route("/oauth/authorize", _limited(request_response(AuthorizationHandler(provider).handle)), methods=["GET", "POST"]),
+            Route("/oauth/token", open_to_apps(TokenHandler(provider, authenticator).handle, post_only), methods=post_only),
+            Route("/oauth/revoke", open_to_apps(self._revoke, post_only), methods=post_only),
+            Route("/oauth/approve/{pending_id}", self._approve_page, methods=["GET"]),
+            Route("/oauth/approve/{pending_id}/status", self._approve_status, methods=["GET"]),
+            Route("/mcp", Gate(self, StreamableHTTPASGIApp(self.server.session_manager))),
+        ]

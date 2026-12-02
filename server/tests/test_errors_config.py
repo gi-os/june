@@ -76,6 +76,14 @@ def test_the_environment_can_name_the_config(tmp_path, monkeypatch):
     assert config.load_settings().server.port == 9100
 
 
+@pytest.mark.parametrize("email", ['"june"', '7', '"sample@users.noreply.github.com' + '.invalid"'])
+def test_a_non_noreply_commit_email_is_rejected(tmp_path, email):
+    path = tmp_path / "june.toml"
+    path.write_text(f"[server]\ngit_commit_email = {email}\n")
+    with pytest.raises(ValueError, match=r"server\.git_commit_email must be a GitHub noreply address"):
+        config.load_settings(path)
+
+
 def test_the_command_explains_itself(capsys):
     with pytest.raises(SystemExit) as stopped:
         main(["--help"])

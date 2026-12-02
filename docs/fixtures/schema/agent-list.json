@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "array",
+  "items": {
+    "type": "object",
+    "properties": {
+      "id": {"type": "string"},
+      "name": {"type": "string"},
+      "model": {"type": "string"},
+      "where": {"type": "string", "enum": ["local", "cloud"]},
+      "ready": {"type": "boolean"}
+    },
+    "required": ["id", "name", "model", "where", "ready"],
+    "additionalProperties": false
+  }
+}

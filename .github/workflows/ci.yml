@@ -1,0 +1,87 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  detect:
+    runs-on: ubuntu-latest
+    outputs:
+      ios: ${{ steps.projects.outputs.ios }}
+      server: ${{ steps.projects.outputs.server }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Detect projects
+        id: projects
+        run: |
+          if [[ -f ios/project.yml ]]; then
+            echo 'ios=true' >> "$GITHUB_OUTPUT"
+          else
+            echo '::notice::Skipping ios: ios/project.yml is missing.'
+          fi
+          if [[ -f server/pyproject.toml ]]; then
+            echo 'server=true' >> "$GITHUB_OUTPUT"
+          else
+            echo '::notice::Skipping server: server/pyproject.toml is missing.'
+          fi
+
+  ios:
+    name: ${{ matrix.name }}
+    needs: detect
+    if: needs.detect.outputs.ios == 'true'
+    runs-on: macos-26
+    continue-on-error: ${{ matrix.allow_failure }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: ios
+            test_filter: -skip-testing:JuneUITests
+            allow_failure: false
+          - name: ios-ui
+            test_filter: -only-testing:JuneUITests
+            allow_failure: true
+    defaults:
+      run:
+        working-directory: ios
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Build and test
+        env:
+          TEST_FILTER: ${{ matrix.test_filter }}
+        run: |
+          xcodebuild -version
+          xcodegen
+          simulator=$(xcrun simctl list devices available --json | python3 -c '
+          import json, sys
+          runtimes = json.load(sys.stdin)["devices"]
+          ios = (runtime for runtime in runtimes if runtime.startswith("com.apple.CoreSimulator.SimRuntime.iOS-"))
+          newest_first = sorted(ios, key=lambda runtime: tuple(map(int, runtime.split("-")[1:])), reverse=True)
+          print(next(device["udid"] for runtime in newest_first for device in runtimes[runtime] if device["name"].startswith("iPhone ")))
+          ')
+          xcodebuild -scheme June -destination "platform=iOS Simulator,id=$simulator" "$TEST_FILTER" build test
+
+  server:
+    needs: detect
+    if: needs.detect.outputs.server == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        with:
+          python-version: '3.12'
+      - name: Test
+        working-directory: server
+        run: uv run pytest
