@@ -293,7 +293,7 @@ class Checkins:
         try:
             saved = json.loads(self._looks_path.read_text(encoding="utf-8"))
             count = int(saved["looks"]) if saved["day"] == day else 0
-        except FileNotFoundError:
+        except (FileNotFoundError, ValueError, KeyError, TypeError):
             count = 0
         if count >= self.settings.most_looks_per_day:
             return False

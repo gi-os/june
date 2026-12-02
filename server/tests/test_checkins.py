@@ -297,6 +297,18 @@ def test_look_budget_counts_no_posts_and_persists_until_next_day(make, fake_mode
     assert len(fake_model.calls) == 3
 
 
+@pytest.mark.parametrize("damaged", ["{not json", '{"day": "2026-12-01"}', '{"day": "2026-12-01", "looks": null}'])
+def test_a_damaged_look_budget_is_rewritten(make, fake_model, damaged):
+    client = make(most_looks_per_day=1)
+    path = data_dir(client) / "checkin-looks.json"
+    path.write_text(damaged, encoding="utf-8")
+    fake_model.replies.append("NOTHING")
+    assert look(client) == "nothing"
+    assert json.loads(path.read_text(encoding="utf-8")) == {"day": at(9).date().isoformat(), "looks": 1}
+    assert look(client) == "look limit"
+    assert len(fake_model.calls) == 1
+
+
 @pytest.mark.parametrize("hour,minute", [(7, 59), (22, 0), (23, 30), (3, 0)])
 def test_quiet_hours(make, fake_model, when, hour, minute):
     client = make()
