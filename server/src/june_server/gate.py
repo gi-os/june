@@ -245,25 +245,29 @@ class Gate:
             raise Refused(decision.reason)
         if decision.needs_approval and not approval:
             raise Refused("This needs their OK first.")
-        if why := self.sentinel.recheck(kind, cost=cost):
+        spending = spends and KINDS.get(kind, UNKNOWN).spends and cost not in (None, "")
+        if why := self.sentinel.recheck(kind, cost=cost, hold=spending):
             self.sentinel.record(kind, target, f"stopped: {why}", ref=decision.id, approval=approval)
             raise Refused(why)
         try:
-            value = await hand._go()
-        except asyncio.CancelledError:
-            self.sentinel.record(kind, target, "cancelled", ref=decision.id, approval=approval)
-            raise
-        except Exception as problem:
-            self.sentinel.record(kind, target, f"failed: {type(problem).__name__}", ref=decision.id, approval=approval)
-            raise
-        result = "ok"
-        if hand._outcome is not None:
             try:
-                result = hand._outcome(value)
-            except Exception:  # the log's word for it must never stop the action
-                result = "ok"
-        commits = spends and KINDS.get(kind, UNKNOWN).spends and result == "ok"
-        self.sentinel.record(kind, target, result, ref=decision.id, approval=approval, spent=cost if commits else None)
+                value = await hand._go()
+            except asyncio.CancelledError:
+                self.sentinel.record(kind, target, "cancelled", ref=decision.id, approval=approval)
+                raise
+            except Exception as problem:
+                self.sentinel.record(kind, target, f"failed: {type(problem).__name__}", ref=decision.id, approval=approval)
+                raise
+            result = "ok"
+            if hand._outcome is not None:
+                try:
+                    result = hand._outcome(value)
+                except Exception:  # the log's word for it must never stop the action
+                    result = "ok"
+            self.sentinel.record(kind, target, result, ref=decision.id, approval=approval, spent=cost if spending and result == "ok" else None)
+        finally:
+            if spending:
+                self.sentinel.release(cost)  # after it was recorded: counted as spent, or not at all
         return value
 
     async def act(

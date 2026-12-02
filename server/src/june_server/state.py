@@ -168,6 +168,7 @@ PURCHASE = re.compile(
     re.IGNORECASE,
 )
 MOST_SEND = 1000  # longer than this can't be shown in full on an approval card
+ASK = "ask"  # a browser step the gate wants their OK for: it gets a card
 
 log = logging.getLogger("june.state")
 
@@ -1203,8 +1204,11 @@ class State:
             return describe_page(await backend.read()), ToolLine(summary=line[:70]), None, None
 
         async def now(kind: str, target: str, hand) -> str | None:
-            """A step with no card of its own: done now if the gate allows it. Returns why not, or None."""
+            """A step with no card of its own: done now if the gate allows it. Returns why not, ASK when the
+            gate wants their OK (the caller then asks with a card), or None."""
             decision = await self.gate.check(kind, target, why, tainted=read_before)
+            if decision.needs_approval:
+                return ASK
             if not decision.allowed:
                 return decision.reason or "This needs their OK"
             try:
@@ -1248,7 +1252,7 @@ class State:
             return await page(f"scrolled {domain_of(backend.url) or 'the page'}")
         if name == "browser_back":
             if why_not := await now("browser.navigate", backend.url, hands.back(backend)):
-                return self._not_done(why_not)
+                return self._not_done("This needs their OK" if why_not == ASK else why_not)
             return await page(f"went back to {domain_of(backend.url) or 'the last page'}")
         if name == "browser_sign_in":
             return await self._sign_in(backend, str(args.get("account", "")).strip().lower(), approver)
@@ -1268,7 +1272,10 @@ class State:
             if info.get("search") and not read_before:
                 # A search goes at once, until the turn has read outside text: then the query is something June
                 # composed, and could carry what she knows to the site, so it gets a card like any other typing.
-                if why_not := await now("browser.search", backend.url, hands.type_into(backend, ref, text, submit)):
+                why_not = await now("browser.search", backend.url, hands.type_into(backend, ref, text, submit))
+                if why_not == ASK:
+                    return await self._ask_first(backend, ref, label, why, approver, text=text, submit=submit, hold=hold, kind="browser.search")
+                if why_not:
                     return self._not_done(why_not)
                 if submit:
                     return await page(f"searched on {domain_of(backend.url)}")
@@ -1314,7 +1321,10 @@ class State:
                 backend, ref, label, why, approver, cost=cost, goes_to=info.get("href") or origin_of(info.get("sends_to") or ""), hold=hold,
                 kind="browser.checkout" if cost else "browser.click", tainted=read_before,
             )
-        if why_not := await now("browser.click", backend.url, hands.click(backend, ref)):
+        why_not = await now("browser.click", backend.url, hands.click(backend, ref))
+        if why_not == ASK:  # the strict profile, say: a card like any other click
+            return await self._ask_first(backend, ref, label, why, approver, hold=hold, kind="browser.click", tainted=read_before)
+        if why_not:
             return self._not_done(why_not)
         return await page(f"clicked {label}")
 
@@ -1602,6 +1612,8 @@ class State:
                 return False, "The page changed, so nothing was paid. Ask June again."
             if not shows_total(await browser.all_text(), amount, currency):
                 return False, f"The total on the page isn't {amount} {currency} anymore, so nothing was paid. Ask June again."
+            if not (self.settings.actions.pay_with_saved_card and self.gate.sentinel.caps_set()):
+                return False, "Paying with a saved card needs both spending caps set, so nothing was paid. Check out in the browser."
             if why_not := self.gate.sentinel.recheck("browser.checkout", cost=amount):  # before the card is even fetched
                 return False, why_not
             try:

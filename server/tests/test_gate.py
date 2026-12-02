@@ -1,12 +1,15 @@
 """The gate (gate.py): the one door every action June takes passes through."""
 
+import asyncio
 import ast
 import dataclasses
 import json
 import tomllib
+from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 from fastapi.testclient import TestClient
 
 from june_server import brain, gate, sentinel
@@ -218,6 +221,52 @@ def test_an_approved_purchase_stops_if_june_was_paused_meanwhile(browsing):
     done = approve(client, proposal)
     assert done["status"] == "failed" and "June is paused" in done["result"]
     assert fake.cards_filled == [] and fake.clicked == []
+
+
+def test_two_purchases_running_at_once_cannot_both_fit_under_the_cap(tmp_path):
+    sentinel = Sentinel(tmp_path, cap="50", per_purchase="50")
+    door = gate.Gate(sentinel)
+    bought: list[str] = []
+
+    async def main():
+        decision = await door.check("purchase", "https://shop.example/checkout", cost="42.50")
+        go_on = asyncio.Event()
+
+        async def buy():
+            bought.append("lamp")
+            await go_on.wait()
+            return True
+
+        first = asyncio.create_task(door.do(decision, gate.Hand("buy", buy), approval="prop_1", cost="42.50"))
+        await asyncio.sleep(0)  # the first is now spending, not yet recorded
+        with pytest.raises(gate.Refused, match="spending cap"):
+            await door.do(decision, gate.Hand("buy", buy), approval="prop_2", cost="42.50")
+        go_on.set()
+        await first
+
+    asyncio.run(main())
+    assert bought == ["lamp"] and sentinel.spent_today() == Decimal("42.50")
+
+
+def test_a_purchase_stops_if_a_cap_was_removed_while_its_card_waited(browsing):
+    client, june, fake = browsing
+    with_actions(june, pay_with_saved_card=True)
+    policy = client.app.state.settings.server.data_dir / "sentinel.json"
+    policy.write_text(json.dumps({"daily_spending_cap": "100", "per_purchase_cap": "50"}))  # caps set from the policy file only
+    client.portal.call(june._use_tool, call("browser_open", url="https://shop.example/checkout"), "asked", None)
+    _, _, _, proposal = client.portal.call(june._use_tool, call("browser_pay", ref="e2", amount="42.50", currency="USD"), "asked", None)
+    assert proposal is not None
+    policy.write_text(json.dumps({"daily_spending_cap": "100"}))  # the per-purchase cap is gone
+    done = approve(client, proposal)
+    assert done["status"] == "failed" and "both spending caps" in done["result"] and fake.cards_filled == []
+
+
+def test_in_strict_mode_a_toggle_gets_a_card(browsing):
+    client, june, fake = browsing
+    june.gate.sentinel.set_profile("strict")
+    client.portal.call(june._use_tool, call("browser_open", url="https://shop.example"), "asked", None)
+    _, _, _, proposal = client.portal.call(june._use_tool, call("browser_click", ref="e7"), "asked", None)
+    assert proposal is not None and proposal.title == "Click \u201cShow more\u201d on shop.example" and fake.clicked == []
 
 
 # --- taint: what June composes after reading outside text ---------------------------------------

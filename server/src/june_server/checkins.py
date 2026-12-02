@@ -346,7 +346,7 @@ class Checkins:
         ]
 
         async def rewrite(words: str, hits) -> str:
-            if not self._reserve_look(clock.now()):
+            if not self._reserve_look(clock.now()) or state.gate.holds("model.background", "check-in rewrite"):
                 raise _LookLimit
             return await brain.rewrite(prompt, words, hits)
 

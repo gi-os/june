@@ -285,6 +285,7 @@ class Sentinel:
         self._windows: dict[str, deque[float]] = defaultdict(deque)
         self._head = (0, GENESIS, 0)  # seq, hash and size of the audit file as last seen
         self._spent: list[tuple[str, Decimal]] = []  # (day, amount) committed today
+        self._holding: list[Decimal] = []  # amounts that passed ``recheck(hold=True)`` and are being spent now
         self._audit_error = ""
         self._pending_repair = False
         self._mark: tuple[tuple[int, int] | None, dict | None] = (None, None)  # the pause file as last read
@@ -553,9 +554,12 @@ class Sentinel:
             cap, per_purchase = self._caps()
             return cap is not None and per_purchase is not None
 
-    def recheck(self, kind: str, *, cost: Any = None) -> str:
+    def recheck(self, kind: str, *, cost: Any = None, hold: bool = False) -> str:
         """Checked again at the moment an action runs, after its first check (and maybe an approval that
-        waited): why it must not run now, or "". Looks at the pause and the caps; writes nothing to the log."""
+        waited): why it must not run now, or "". Looks at the pause and the caps; writes nothing to the log.
+
+        ``hold`` keeps a cost that passes counted until ``release``: two approved purchases running at once
+        can't both fit under a cap that holds only one."""
         spec = KINDS.get(kind_name(kind), UNKNOWN)
         with self._lock:
             self._load_policy()
@@ -564,8 +568,19 @@ class Sentinel:
                 why = clean_text(pause.get("reason") or "", 120)
                 return "June is paused. Reading still works." + (f" {why}" if why else "")
             if spec.spends:
-                return self._spending_problem(cost, own_only=True)
+                problem = self._spending_problem(cost, own_only=True)
+                amount = _money(cost) if cost not in (None, "") else None
+                if not problem and hold and amount is not None:
+                    self._holding.append(amount)
+                return problem
         return ""
+
+    def release(self, cost: Any) -> None:
+        """A held cost is done with: recorded as spent, or not spent at all."""
+        amount = _money(cost) if cost not in (None, "") else None
+        with self._lock:
+            if amount is not None and amount in self._holding:
+                self._holding.remove(amount)
 
     def _within_limit(self, kind: str, spec: Kind) -> str:
         limit = self._policy.limits.get(kind) or spec.limit
@@ -708,8 +723,9 @@ class Sentinel:
     # --- spending -----------------------------------------------------------------------------
 
     def _spent_own(self) -> Decimal:
+        """What this log saw committed today, and what is being spent right now."""
         today = self._now().date().isoformat()
-        return sum((amount for day, amount in self._spent if day == today), Decimal(0))
+        return sum((amount for day, amount in self._spent if day == today), Decimal(0)) + sum(self._holding, Decimal(0))
 
     def spent_today(self) -> Decimal:
         """What has been committed today: this log's own record, or what the proposals say, whichever is more."""
