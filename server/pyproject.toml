@@ -12,11 +12,13 @@ dependencies = [
     "pillow>=11",
     "pillow-heif>=0.20",
     "playwright>=1.50",
+    "segno>=1.6.6",
     "uvicorn>=0.32",
     "websockets>=13",
 ]
 
 [project.scripts]
+june = "june_server.cli:june"
 june-server = "june_server.cli:main"
 
 [dependency-groups]
