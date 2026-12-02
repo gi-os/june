@@ -121,14 +121,14 @@ class SandboxRunner:
         self.most_output = most_output
         # The program itself, not a virtual environment's link to it: the profile lets it read the install only.
         self.python = Path(getattr(sys, "_base_executable", sys.executable)).resolve()
-        self.home = Path(sys.base_prefix).resolve()
+        self.install = Path(sys.base_prefix).resolve()
 
     def ready(self) -> bool:
         return sandbox.available()
 
     def command(self, folder: Path) -> list[str]:
         """The program to start, inside the sandbox profile for apps."""
-        return sandbox.wrap_app([str(self.python), "-I", "-S", "-B", "app.py"], folder=folder, python=self.python, python_home=self.home)
+        return sandbox.wrap_app([str(self.python), "-I", "-S", "-B", "app.py"], folder=folder, python=self.python, python_home=self.install)
 
     def run(self, folder: Path, request: dict) -> Outcome:
         if not self.ready():
@@ -454,7 +454,7 @@ class Apps:
             meta = self._meta(app_id)
             return self._run(meta, *self._snapshot(meta)).view
 
-    def act(self, app_id: str, action_id: str, values: dict[str, str] | None) -> ActionResult:
+    def act(self, app_id: str, action_id: str, values: dict | None) -> ActionResult:
         with self._lock(app_id):
             meta = self._meta(app_id)
             known = actions_in(self._blocks(app_id))

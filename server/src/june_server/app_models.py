@@ -280,7 +280,7 @@ def _missing(kind: str, label: str) -> str:
     )
 
 
-def check_values(form: dict | None, values: dict[str, str] | None) -> dict[str, str]:
+def check_values(form: dict | None, values: dict[str, Any] | None) -> dict[str, str]:
     """What the phone sent for a form, checked against its fields. Returns the values to give the app.
 
     A tap with no form takes no values. Every field of the form that has a value is checked by its
@@ -292,9 +292,11 @@ def check_values(form: dict | None, values: dict[str, str] | None) -> dict[str, 
             raise _invalid("This takes no values", name)
         return {}
     fields = {field["id"]: field for field in form["fields"]}
-    for name in values:
+    for name, raw in values.items():
         if name not in fields:
             raise _invalid("This form has no such field", name)
+        if not isinstance(raw, str):  # a form sends text, as typed: a number or a true here is a mistake, and it names the field
+            raise _invalid("Send this as text", name)
     checked: dict[str, str] = {}
     for field in form["fields"]:
         name, label, kind = field["id"], field["label"].lower(), field["kind"]
@@ -370,4 +372,4 @@ class ActionBody(BaseModel):
     """The body of an action. Unknown keys are ignored, like every request body."""
 
     model_config = ConfigDict(extra="ignore")
-    values: dict[str, str] | None = None
+    values: dict[str, Any] | None = None  # strings, as typed; checked against the form so a bad one names its field

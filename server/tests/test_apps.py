@@ -688,7 +688,11 @@ def test_a_bad_form_value_is_a_422_that_names_the_field(real):
     assert body["error"]["field"] == "amount" and body["error"]["message"] == "Enter an amount"
     body = fails(real.post(f"/v1/apps/{app_id}/actions/add", json={"values": {"amount": "5", "extra": "1"}}), 422, "invalid_request")
     assert body["error"]["field"] == "extra"
-    fails(real.post(f"/v1/apps/{app_id}/actions/add", json={"values": {"amount": 5}}), 422, "invalid_request")  # strings, as typed
+    body = fails(real.post(f"/v1/apps/{app_id}/actions/add", json={"values": {"amount": 5}}), 422, "invalid_request")  # strings, as typed
+    assert body["error"]["field"] == "amount"
+    body = fails(real.post(f"/v1/apps/{app_id}/actions/add", json={"values": {"amount": "5", "paid": True}}), 422, "invalid_request")
+    assert body["error"]["field"] == "paid"
+    fails(real.post(f"/v1/apps/{app_id}/actions/add", json={"values": ["5"]}), 422, "invalid_request")
     fails(real.post(f"/v1/apps/{app_id}/actions/tap", json={"values": {"x": "1"}}), 422, "invalid_request")
     assert real.get(f"/v1/apps/{app_id}").json()["blocks"][0]["text"] == "runs: 1"  # nothing ran
 
