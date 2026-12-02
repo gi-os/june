@@ -111,6 +111,12 @@ sudo -H -u june /var/lib/june/.local/bin/june doctor
 sudo -H -u june /var/lib/june/.local/bin/june pair
 ```
 
+**`june doctor` will report the public URL as not answering, and exit with an error, on a healthy machine.** Its check uses Python's normal certificate trust, and this machine's certificate is one it made for itself. The other lines are still true. To check the front the way the phone does, trust that one certificate explicitly, which keeps certificate checking on (not run on a real machine; the same `curl --cacert` form was run against a throwaway TLS server and answered 200, and without `--cacert` it refused):
+
+```bash
+sudo curl --cacert /etc/june-cloud/tls/cert.pem https://<server-tunnel-address>/healthz
+```
+
 The link it prints has no `pin`. Add it yourself, from the line the machine printed, as [network.md](network.md) explains ("The pairing link and `pin`"), and open the link on the phone with the tunnel on. The app and the server both need contract 0.10 for the pin. Until then, an app from before it will not accept a self-made certificate, and approvals will not work. Pairing and approvals are the two things that need it.
 
 ### 6. Update June
@@ -121,7 +127,7 @@ June does not update itself here. When you sign a new release (see [deploy.md](d
 sudo june-cloud release v0.2.0
 ```
 
-It fetches that tag, checks its signature against `allowed_signers`, and only then installs it and restarts June. A tag with no good signature, a branch, or a tag from another key is refused, and the version that runs stays. (The refusals were run on a made-up repository; installing was not.) To update the system itself, Ubuntu images normally turn on automatic security updates; check with `systemctl status unattended-upgrades`.
+It fetches that tag, checks its signature against `allowed_signers`, and only then installs it and restarts June. It installs the exact commit it checked, not the tag's name, so a tag that someone moves a moment later is not followed. A tag with no good signature, a branch, or a tag from another key is refused, and the version that runs stays. June's `SOUL.md` is copied from that release the first time; an edited copy is kept. (The refusals were run on a made-up repository; installing was not.) To update the system itself, Ubuntu images normally turn on automatic security updates; check with `systemctl status unattended-upgrades`.
 
 ## What changes away from home
 
@@ -129,7 +135,7 @@ It fetches that tag, checks its signature against `allowed_signers`, and only th
 - **The brain is a cloud model.** There is no GPU on a small machine. See "The brain".
 - **What your phone sends is stored there.** Health, places and calendar items that the app sends to the server are saved on the rented machine's disk.
 - **Mail, if you connect it,** puts its app password and its messages on that disk too. By default `mail` is in `never_send`, so June does not send it to Claude, but the provider could still read the disk.
-- **The browser** runs on a data centre address. Some sites treat those differently. Chromium needs system libraries that the first boot tries to install; if it could not, it says so in the log, and June's browser will not start.
+- **The browser** runs on a data centre address. Some sites treat those differently. Chromium needs system libraries (nss, cups, drm, xkbcommon, gbm, asound, pango, cairo, fonts and a few more). The first boot does **not** install them, so June's browser will not start until you do. Playwright has an installer for them (`playwright install-deps`), but it would run as root from a folder that June's account can change, so the cloud-init file leaves it out on purpose. Install them with `apt` yourself, with the package names for your release: Playwright's `nativeDeps.ts` file lists them by release. Not run. `june doctor` reports the browser as missing until then.
 - **Another place to look after.** A machine on the internet needs updates, a backup, and someone watching the bill.
 
 ## The brain
@@ -185,6 +191,6 @@ Not run, since there is no cloud machine here. The data folder moves; the addres
 
 - `server/tests/test_cloud_deploy_files.py`: the cloud-init file reads as YAML (the test has its own small reader, and its result matches Ruby's YAML parser on this file); opens no port to the world except the tunnel's; holds no key and no real address; runs June as a user without sudo; binds June to `127.0.0.1`; and the embedded script passes `sh -n`.
 - The script's settings checks, with made-up values: a missing key, a branch where a tag should be, a value with a command stuck on, a tunnel address with no mask, an unset signer file and an unset SSH key all stop it with one line saying which. A value with `; reboot` on the end is read as text, never run.
-- The signed-release check on a made-up repository: a good tag installs (up to the point where the installer would run), and an unsigned tag, a tag from another key and a branch named like a tag are refused.
+- The signed-release check on a made-up repository: a good tag installs (up to the point where the installer would run, which got the checked commit's hash, not the tag name), and an unsigned tag, a tag from another key and a branch named like a tag are refused. The config and `SOUL.md` were written as the `june` account in a test folder, and an edited `SOUL.md` was kept.
 
 Not run: first boot on a provider, WireGuard, nginx, the installer on Linux, Chromium's libraries, the phone, `june doctor` and `june pair` on the machine, backup and move-home commands.

@@ -255,7 +255,6 @@ def test_june_listens_on_this_machine_only(files, script):
     assert "--host 127.0.0.1" in start
     assert "User=june" in unit and "User=root" not in unit
     assert "WorkingDirectory=/var/lib/june/.june" in unit and "Environment=JUNE_HOME=/var/lib/june/.june" in unit
-    assert 'echo \'host = "127.0.0.1"\'' in script
     for text in (unit, script):
         assert "0.0.0.0" not in text.replace("listen 80", "")
 
@@ -269,7 +268,11 @@ def test_a_release_is_checked_before_anything_from_it_runs(script):
     release = script[script.index("release() {") : script.index("configure() {")]
     assert release.index("verify-tag") < release.index("install.sh")
     assert "refs/tags/" in release  # a branch with a tag's name is not a release
-    assert "JUNE_ALLOWED_SIGNERS=" in release and "JUNE_REF=" in release and "JUNE_SKIP_SETUP=1" in release
+    assert "JUNE_ALLOWED_SIGNERS=" in release and "JUNE_SKIP_SETUP=1" in release
+    # the commit that was checked is installed, not the tag's name, which could move in between
+    assert 'commit="$(git -C "$work/june" rev-parse "$tag^{commit}")"' in release
+    assert release.index("verify-tag") < release.index("rev-parse \"$tag^{commit}\"") < release.index("install.sh")
+    assert 'JUNE_REF="$commit"' in release and 'JUNE_REF="$tag"' not in release
     assert "curl" not in release and "| sh" not in script and "|sh" not in script
 
 
@@ -314,3 +317,53 @@ def test_the_docs_are_there_and_their_links_work(doc):
     text = doc.read_text()
     for target in re.findall(r"\]\((?!https?://|#|mailto:)([^)\s#]+)", text):
         assert (doc.parent / target).exists(), f"{doc.name} links to {target}, which is not there"
+
+
+def test_root_never_runs_or_writes_inside_the_june_account(script):
+    # `playwright install-deps` from June's tool folder would be root running code June can change,
+    # and a root write into June's folder follows any link June planted there.
+    assert "install-deps" not in script and "tooldir" not in script
+    for line in script.splitlines():
+        if "JUNE_ACCOUNT" in line:
+            assert "runuser" in line or line.strip().startswith("JUNE_ACCOUNT="), line
+        assert "$JUNE_ACCOUNT/" not in line, line
+    assert not re.search(r"install\s+(-d\s+)?-o june", script)
+    assert "chown" not in script
+
+
+def test_setup_order(script):
+    setup = script[script.index("        setup)\n") if "        setup)\n" in script else script.index("  setup)\n") :]
+    steps = [line.strip() for line in setup.split("release)")[0].splitlines() if line.strip() and not line.strip().startswith("#")]
+    wanted = [
+        "firewall",
+        "apt-get install -y --no-install-recommends wireguard git curl ca-certificates openssl",
+        "tunnel",
+        "reload_ssh",
+        "apt-get install -y --no-install-recommends nginx",
+        "front",
+        'release "$JUNE_TAG"',
+    ]
+    positions = [steps.index(step) for step in wanted]
+    assert positions == sorted(positions), "nginx waits for the tunnel, so the tunnel comes first"
+    assert not any("nginx" in step for step in steps[: positions[3] + 1])
+
+
+def test_ssh_reload_works_with_socket_activation(script):
+    reload = script[script.index("reload_ssh() {") :].split("}")[0]
+    assert "sshd -t" in reload
+    assert "try-reload-or-restart" in reload and "systemctl reload" not in reload
+    assert reload.rstrip().endswith("|| true")
+
+
+def test_the_personality_file_is_seeded_and_kept(script):
+    assert '[ -e "$HOME/.june/SOUL.md" ] || cp "$1" "$HOME/.june/SOUL.md"' in script
+    assert '"$work/june/SOUL.md"' in script
+
+
+def test_the_config_is_made_by_the_june_account_and_never_replaced(files, script):
+    toml = files["/etc/june-cloud/june.toml.in"]["content"]
+    assert 'host = "127.0.0.1"' in toml and "0.0.0.0" not in toml
+    assert 'provider = "claude"' in toml and "docs = false" in toml
+    configure = script[script.index("configure() {") :].split("\n      }")[0]
+    assert "runuser -u june" in configure
+    assert '[ -e "$HOME/.june/config/june.local.toml" ] ||' in configure

@@ -67,6 +67,23 @@ write_files:
     content: |
       june-releases namespaces="git" ssh-ed25519 REPLACE_ME
 
+  - path: /etc/june-cloud/june.toml.in
+    owner: root:root
+    permissions: '0644'
+    content: |
+      [server]
+      host = "127.0.0.1"
+      port = 8787
+      data_dir = "data"
+      docs = false
+      public_url = "https://@TUNNEL_IP@"
+
+      [brain]
+      provider = "claude"
+
+      [claude]
+      api_key_file = "secrets/anthropic_key"
+
   - path: /etc/june-cloud/nginx.conf.in
     owner: root:root
     permissions: '0644'
@@ -242,9 +259,12 @@ write_files:
         say "the certificate pin: $(cat "$STATE/pin")" | tee /dev/console || true
       }
 
+      # Ubuntu 24.04 may run ssh only when someone connects (ssh.socket). Then there is no daemon to
+      # reload, and the one that starts next reads the new file. try-reload-or-restart does nothing
+      # for a service that is not running, so this works in both cases.
       reload_ssh() {
         sshd -t
-        systemctl reload ssh 2>/dev/null || systemctl reload sshd
+        systemctl try-reload-or-restart ssh.service 2>/dev/null || systemctl try-reload-or-restart sshd.service 2>/dev/null || true
       }
 
       release() {
@@ -257,44 +277,32 @@ write_files:
         git -C "$work/june" rev-parse --verify --quiet "refs/tags/$tag" > /dev/null || stop "$tag is not a tag."
         git -C "$work/june" -c gpg.ssh.allowedSignersFile="$SIGNERS" verify-tag "$tag" > /dev/null 2>&1 ||
           stop "the tag $tag has no good signature from an allowed key, so it was not installed."
+        # Install the commit that was just checked, not the tag's name: a tag moved after this point
+        # would otherwise be followed.
+        commit="$(git -C "$work/june" rev-parse "$tag^{commit}")"
         chmod -R a+rX "$work"
-        runuser -u june -- env HOME=$JUNE_ACCOUNT JUNE_REF="$tag" JUNE_SKIP_SETUP=1 JUNE_ALLOWED_SIGNERS="$SIGNERS" \
+        runuser -u june -- env HOME=$JUNE_ACCOUNT JUNE_REF="$commit" JUNE_SKIP_SETUP=1 JUNE_ALLOWED_SIGNERS="$SIGNERS" \
           sh "$work/june/server/deploy/install.sh"
-        # Chromium needs system libraries that only root can install. A failure here only costs the browser.
-        tooldir="$(runuser -u june -- env HOME=$JUNE_ACCOUNT $JUNE_ACCOUNT/.local/bin/uv tool dir)"
-        if [ -x "$tooldir/june-server/bin/playwright" ]; then
-          "$tooldir/june-server/bin/playwright" install-deps chromium || say "the browser's system libraries did not install, so June's browser will not start."
-        else
-          say "playwright was not found in $tooldir, so the browser's system libraries were not installed."
-        fi
         configure
+        # June's personality file, from the checked release. An edited copy is kept.
+        if [ -f "$work/june/SOUL.md" ]; then
+          runuser -u june -- env HOME="$JUNE_ACCOUNT" sh -c '[ -e "$HOME/.june/SOUL.md" ] || cp "$1" "$HOME/.june/SOUL.md"' sh "$work/june/SOUL.md"
+        fi
         systemctl daemon-reload
         systemctl enable june
         systemctl restart june
         say "June $tag is installed and running on 127.0.0.1."
       }
 
+      # Everything inside June's account is written by that account, never by root: root following a
+      # link that the account planted would write wherever the link points.
       configure() {
-        home=$JUNE_ACCOUNT/.june
-        install -d -o june -g june -m 700 "$home" "$home/config"
-        if [ ! -e "$home/config/june.local.toml" ]; then
+        runuser -u june -- env HOME="$JUNE_ACCOUNT" TUNNEL_IP="$TUNNEL_IP" sh -c '
           umask 077
-          {
-            echo "[server]"
-            echo 'host = "127.0.0.1"'
-            echo "port = 8787"
-            echo 'data_dir = "data"'
-            echo "docs = false"
-            echo "public_url = \"https://$TUNNEL_IP\""
-            echo
-            echo "[brain]"
-            echo 'provider = "claude"'
-            echo
-            echo "[claude]"
-            echo 'api_key_file = "secrets/anthropic_key"'
-          } > "$home/config/june.local.toml"
-          chown june:june "$home/config/june.local.toml"
-        fi
+          mkdir -p "$HOME/.june/config"
+          [ -e "$HOME/.june/config/june.local.toml" ] ||
+            sed "s/@TUNNEL_IP@/$TUNNEL_IP/" /etc/june-cloud/june.toml.in > "$HOME/.june/config/june.local.toml"
+        '
       }
 
       case "${1:-}" in
@@ -304,9 +312,11 @@ write_files:
           mkdir -p "$STATE"
           export DEBIAN_FRONTEND=noninteractive
           firewall
-          apt-get install -y --no-install-recommends wireguard nginx git curl ca-certificates openssl
+          apt-get install -y --no-install-recommends wireguard git curl ca-certificates openssl
           tunnel
           reload_ssh
+          # nginx comes after the tunnel: its service waits for wg0, and on Debian it starts during install.
+          apt-get install -y --no-install-recommends nginx
           front
           release "$JUNE_TAG"
           touch "$STATE/done"
