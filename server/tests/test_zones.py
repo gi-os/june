@@ -296,6 +296,50 @@ def test_a_card_the_gate_approved_is_given_under_the_caps(start_keys):
     no_secrets_in((running.keys.cfg.folder / "keys.log").read_text())
 
 
+def test_two_cards_asked_for_at_once_cannot_both_fit_under_one_cap(start_keys):
+    running = start_keys(caps=("100", "60"))
+    slow_card = running.keys.vault.card
+    both_in = threading.Barrier(2, timeout=3)  # with the cap held right, only one gets here
+
+    def card(item):  # the vault is slow: both requests are past their checks before either card comes back
+        try:
+            both_in.wait()
+        except threading.BrokenBarrierError:
+            pass
+        return slow_card(item)
+
+    running.keys.vault.card = card
+    records = [approved(start_keys.sentinel, "browser.checkout", "https://shop.example/pay", cost="60") for _ in range(2)]
+    results: list = []
+
+    def ask(record):
+        try:
+            results.append(running.client.card("card_1", "https://shop.example", "60", record)["number"])
+        except KeysError as no:
+            results.append(str(no))
+
+    threads = [threading.Thread(target=ask, args=(record,)) for record in records]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(30)
+    assert sorted(results) == [CARD_NUMBER, "That would go past today's cap of 100."]
+    assert running.keys.ledger.spent_today() == Decimal("60")
+
+
+def test_a_card_that_could_not_be_handed_out_is_not_counted(start_keys):
+    running = start_keys(caps=("100", "60"))
+
+    def locked(item):
+        raise PasswordsUnavailable("Bitwarden didn't answer. It may be locked again.")
+
+    running.keys.vault.card = locked
+    record = approved(start_keys.sentinel, "browser.checkout", "https://shop.example/pay", cost="60")
+    with pytest.raises(KeysError, match="locked again"):
+        running.client.card("card_1", "https://shop.example", "60", record)
+    assert running.keys.ledger.spent_today() == Decimal("0") and running.keys.ledger._data["used"] == {}
+
+
 # --- Core's vault through Keys ------------------------------------------------------------------
 
 
@@ -485,6 +529,10 @@ def test_the_doctor_and_hardening_when_the_split_is_on(start_keys, messages, sho
     (data / "secrets").mkdir(parents=True)
     (data / "secrets" / "bw_session").write_text("left behind")
     assert any("a copy is still in the server's folder" in f.what for f in hardening.check_zones(settings))
+    # While Keys hasn't been unlocked, the advice is to unlock it first, not to delete the only copy.
+    (running.keys.cfg.secrets / "bw_session").unlink()
+    (left,) = [f for f in hardening.check_zones(settings) if "server's folder" in f.what]
+    assert left.what == "This secret is still in the server's folder, and Keys doesn't have it yet." and not left.fix.startswith("rm")
     running.close()
     line = doctor.Doctor(None, None, settings).split()
     assert line.state == "fail" and "Keys does not answer" in line.text

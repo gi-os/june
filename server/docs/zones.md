@@ -71,10 +71,10 @@ The first makes Core's own account, if June doesn't have one yet. `--zones --app
 2. Makes the folders: `~junekeys/keys` with `secrets/` and `bitwarden/` (700, Keys'), `/var/june/keys` (710, Keys', group `junecore`), `/var/june/readers` (710, the reader's, group `junecore`), and `/usr/local/libexec/june` and `/Library/Application Support/June` (755, root's).
 3. Installs June's code for Keys and the reader in `/usr/local/libexec/june`, owned by root, so Core can't change what they run. It makes `june-reader-python`, a copy of Python signed for this Mac only, so Full Disk Access names that program and no other.
 4. Writes `keys.toml` (root, 644), with the spending caps from June's settings.
-5. Moves the Claude key from Core's `secrets/` to Keys' `secrets/`, and deletes Core's Bitwarden session.
+5. Moves the Claude key file that `[claude] api_key_file` names into Keys' `secrets/`, and deletes Core's Bitwarden session. A key that comes from an environment variable is yours to move (below).
 6. Adds read rules: Keys may read Core's `audit.jsonl` (and pass through the folders above it); the reader may read your Messages folder. Your Terminal needs Full Disk Access for that step.
 7. Installs and starts the two launch daemons, `io.github.gi-os.june-keys` and `io.github.gi-os.june-reader`.
-8. Points June's settings at them (it keeps a `.bak` of the file) and restarts June:
+8. Points June's settings at them (it keeps a `.bak` of the file, and a `chat_db` you had set as `[zones] chat_db_before`) and restarts June:
 
    ```toml
    [zones]
@@ -101,8 +101,8 @@ sh server/deploy/dedicated-user.sh --check
 zone runs as an account of its own, from code Core can't change, Keys can read the audit log and has both
 caps, and no copy of what Keys holds is left in Core's folder.
 
-To move back, `--undo-zones --apply` takes the settings out, stops and removes the two services, moves the
-Claude key back, and takes the read rules off. The accounts and folders stay until you remove them (the
+To move back, `--undo-zones --apply` takes the settings out (and puts back a `chat_db` you had), stops and
+removes the two services, moves the Claude key back to the file your settings name, and takes the read rules off. The accounts and folders stay until you remove them (the
 script prints how). Unlock Bitwarden for June again afterwards.
 
 With nothing in `[zones]` and no `.sock` in `chat_db`, June works as she always has, and `june doctor`
@@ -150,7 +150,9 @@ shows it. If it keeps happening, run the reader as yourself (`JUNE_READER_USER="
 needed then, but the reader could read all your files. It still only answers its four requests.
 
 **Updates.** Keys and the reader run their own root-owned copy. June's updater updates Core only: run
-`--zones --apply` again after an update to bring them along.
+`--zones --apply` again after an update to bring them along. Running it again is safe: it reinstalls June's
+code, reloads the two services, and adds no read rule twice. It makes `june-reader-python` only once, since a
+new copy would need Full Disk Access again.
 
 **Not tried on the real machine yet.** The `--apply` steps were never run (they need `sudo` on the home server),
 nor were Full Disk Access for a launch daemon with no one logged in, the inherited read rules in

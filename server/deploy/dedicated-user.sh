@@ -102,10 +102,64 @@ install_from() {  # example, destination, mode[, what to call it]
   fi
 }
 
-# June's settings, changed as June's account with June's own writer (it keeps a .bak of the file).
-core_settings() {  # a Python dict of changes
-  run sudo -u "$NAME" "$PY" -I -c "from pathlib import Path; from june_server.tomlwrite import update_file, DELETE; update_file(Path('$CORE_CONFIG'), $1)"
+# A read rule, added once (running again adds no second copy), and taken off however many there are.
+allow() {  # [sudo] account rights path...
+  pre=""; [ "$1" != sudo ] || { pre=sudo; shift; }
+  who="$1"; rights="$2"; shift 2
+  for path in "$@"; do
+    if [ "$APPLY" = 1 ] && $pre ls -led "$path" 2>/dev/null | grep -q "user:$who allow $rights\$"; then continue; fi
+    run $pre chmod +a "user:$who allow $rights" "$path"
+  done
 }
+disallow() {  # [sudo] account rights path...
+  pre=""; [ "$1" != sudo ] || { pre=sudo; shift; }
+  who="$1"; rights="$2"; shift 2
+  for path in "$@"; do
+    if [ "$APPLY" = 1 ]; then
+      while $pre chmod -a "user:$who allow $rights" "$path" 2>/dev/null; do :; done
+    else
+      printf '+ %s chmod -a "user:%s allow %s" %s\n' "$pre" "$who" "$rights" "$path"
+    fi
+  done
+}
+
+# A launch daemon, loaded again if it already is (running --zones again after an update).
+load() {  # label
+  if [ "$APPLY" = 1 ] && sudo launchctl print "system/$1" >/dev/null 2>&1; then
+    sudo launchctl bootout "system/$1" || true
+  fi
+  run sudo launchctl bootstrap system "/Library/LaunchDaemons/$1.plist"
+}
+
+# June's settings, changed as June's account with June's own writer (it keeps a .bak of the file).
+# Turning zones on keeps a chat_db that was set as [zones] chat_db_before; turning them off puts it back.
+ZONES_ON='
+import sys
+from pathlib import Path
+from june_server.tomlwrite import read, update_file
+path = Path(sys.argv[1])
+before = str(read(path).get("inbox", {}).get("chat_db") or "")
+zones = {"keys_socket": sys.argv[2], "claude_key": "anthropic"}
+if before and not before.endswith(".sock"):
+    zones["chat_db_before"] = before
+update_file(path, {"zones": zones, "inbox": {"chat_db": sys.argv[3]}})
+'
+ZONES_OFF='
+import sys
+from pathlib import Path
+from june_server.tomlwrite import DELETE, read, update_file
+path = Path(sys.argv[1])
+before = read(path).get("zones", {}).get("chat_db_before")
+update_file(path, {"zones": DELETE, "inbox": {"chat_db": before or DELETE}})
+'
+# The Claude key file June's settings name ([claude] api_key_file, under the data folder when relative), or "".
+KEY_FILE='
+import sys, tomllib
+from pathlib import Path
+name = str(tomllib.load(open(sys.argv[1], "rb")).get("claude", {}).get("api_key_file") or "").strip()
+path = Path(name).expanduser() if name else None
+print("" if path is None else path if path.is_absolute() else Path(sys.argv[2]) / path)
+'
 
 if [ "$CHECK" = 1 ]; then
   id "$NAME" >/dev/null 2>&1 || { echo "There is no account named $NAME yet." >&2; exit 1; }
@@ -178,11 +232,14 @@ if [ "$ZONES" = 1 ]; then
 
   # 3. June's own copy for Keys and the reader, owned by root, so June's server can't change the code
   #    they run. Only June's packages: they use the standard library and nothing else.
-  run sudo env UV_PYTHON_INSTALL_DIR="$LIBEXEC/python" "$UV" venv --python 3.12 --python-preference only-managed "$LIBEXEC/venv"
-  run sudo "$UV" pip install --python "$PY" --no-deps "$SOURCE"
+  [ "$APPLY" = 1 ] && [ -x "$PY" ] || run sudo env UV_PYTHON_INSTALL_DIR="$LIBEXEC/python" "$UV" venv --python 3.12 --python-preference only-managed "$LIBEXEC/venv"
+  run sudo "$UV" pip install --python "$PY" --no-deps --reinstall "$SOURCE"
   #    The reader's own Python: a copy only the reader runs, signed for this Mac alone, so the Full Disk
   #    Access you give it names this program and no other (not the Python June's server runs).
-  if [ "$APPLY" = 1 ]; then
+  #    Made once: a new copy would be a new program to macOS, and would need Full Disk Access again.
+  if [ "$APPLY" = 1 ] && [ -e "$LIBEXEC/bin/june-reader-python" ]; then
+    :
+  elif [ "$APPLY" = 1 ]; then
     REAL="$(readlink -f "$PY")"
     sudo cp "$REAL" "$(dirname "$REAL")/june-reader-python"
     sudo codesign --force --sign - --identifier io.github.gi-os.june-reader "$(dirname "$REAL")/june-reader-python"
@@ -203,34 +260,48 @@ if [ "$ZONES" = 1 ]; then
     echo "Note: June's settings lack daily_spending_cap or per_purchase_cap, so Keys gives out no card until both are set in $ETC/keys.toml."
   fi
 
-  # 5. The secrets move to Keys: the Claude key, and the Bitwarden session goes (you unlock it again as Keys).
-  run sudo sh -c "if [ -f '$CORE_DATA/secrets/anthropic_key' ]; then mv '$CORE_DATA/secrets/anthropic_key' '$KEYS_DIR/secrets/anthropic_key' && chown '$KEYS' '$KEYS_DIR/secrets/anthropic_key' && chmod 600 '$KEYS_DIR/secrets/anthropic_key'; fi"
+  # 5. The secrets move to Keys: the Claude key file June's settings name, and the Bitwarden session goes
+  #    (you unlock it again as Keys).
+  if [ "$APPLY" = 1 ]; then
+    CLAUDE_FILE="$(sudo -u "$NAME" "$PY" -I -c "$KEY_FILE" "$CORE_CONFIG" "$CORE_DATA")"
+    if [ -n "$CLAUDE_FILE" ]; then
+      sudo sh -c "if [ -f '$CLAUDE_FILE' ]; then mv '$CLAUDE_FILE' '$KEYS_DIR/secrets/anthropic_key' && chown '$KEYS' '$KEYS_DIR/secrets/anthropic_key' && chmod 600 '$KEYS_DIR/secrets/anthropic_key'; fi"
+    elif ! sudo test -f "$KEYS_DIR/secrets/anthropic_key"; then
+      echo "Note: June's settings name no Claude key file (it comes from an environment variable). Give it to Keys by hand: see server/docs/zones.md."
+    fi
+  else
+    echo "+ move the Claude key file that [claude] api_key_file names (under $CORE_DATA when relative) to $KEYS_DIR/secrets/anthropic_key ($KEYS, 600)"
+  fi
   run sudo rm -f "$CORE_DATA/secrets/bw_session"
 
   # 6. Read rules. Keys reads June's audit log (to check the gate's records) and nothing else of hers.
   run sudo -u "$NAME" sh -c "umask 077; touch '$CORE_DATA/audit.jsonl'"
-  run sudo chmod +a "user:$KEYS allow search" "$HOMEDIR" "$HOMEDIR/june" "$CORE_DATA"
-  run sudo chmod +a "user:$KEYS allow read,readattr" "$CORE_DATA/audit.jsonl"
+  allow sudo "$KEYS" search "$HOMEDIR" "$HOMEDIR/june" "$CORE_DATA"
+  allow sudo "$KEYS" read,readattr "$CORE_DATA/audit.jsonl"
   #    The reader reads your Messages folder and nothing else of yours. Your Terminal needs Full Disk
   #    Access for this step (System Settings, Privacy & Security), since macOS guards that folder.
   if [ "$READER" != "$OWNER" ]; then
-    run chmod +a "user:$READER allow search" "$HOME" "$HOME/Library"
-    run chmod +a "user:$READER allow list,search,readattr" "$MESSAGES"
-    run chmod +a "user:$READER allow read,readattr,file_inherit,only_inherit" "$MESSAGES"
+    allow "$READER" search "$HOME" "$HOME/Library"
+    allow "$READER" list,search,readattr "$MESSAGES"
+    allow "$READER" read,readattr,file_inherit,only_inherit "$MESSAGES"
     for file in "$MESSAGES/chat.db" "$MESSAGES/chat.db-wal" "$MESSAGES/chat.db-shm"; do
       [ "$APPLY" = 0 ] || [ -e "$file" ] || continue
-      run chmod +a "user:$READER allow read,readattr" "$file"
+      allow "$READER" read,readattr "$file"
     done
   fi
 
   # 7. The two services, as launch daemons under their accounts.
   install_from "$DEPLOY/june-keys.example.plist" "/Library/LaunchDaemons/$KEYS_LABEL.plist" 644
   install_from "$DEPLOY/june-reader.example.plist" "/Library/LaunchDaemons/$READER_LABEL.plist" 644
-  run sudo launchctl bootstrap system "/Library/LaunchDaemons/$KEYS_LABEL.plist"
-  run sudo launchctl bootstrap system "/Library/LaunchDaemons/$READER_LABEL.plist"
+  load "$KEYS_LABEL"
+  load "$READER_LABEL"
 
   # 8. June's settings: ask Keys and the reader. Then restart June.
-  core_settings "{'zones': {'keys_socket': '$RUNDIR/keys/keys.sock', 'claude_key': 'anthropic'}, 'inbox': {'chat_db': '$RUNDIR/readers/messages.sock'}}"
+  if [ "$APPLY" = 1 ]; then
+    sudo -u "$NAME" "$PY" -I -c "$ZONES_ON" "$CORE_CONFIG" "$RUNDIR/keys/keys.sock" "$RUNDIR/readers/messages.sock"
+  else
+    echo "+ set [zones] keys_socket = \"$RUNDIR/keys/keys.sock\" and [inbox] chat_db = \"$RUNDIR/readers/messages.sock\" in $CORE_CONFIG (as $NAME; a chat_db set before is kept as [zones] chat_db_before)"
+  fi
   run sudo launchctl kickstart -k "system/$LABEL"
 
   echo
@@ -249,25 +320,35 @@ if [ "$UNDO" = 1 ]; then
   echo "Plan: move June's secrets and Messages back into '$NAME', and stop Keys and the reader"
   [ "$APPLY" = 1 ] || echo "(dry run: nothing is changed. Pass --apply to do it.)"
   # 1. June's settings first, so nothing asks a zone that is about to stop.
-  core_settings "{'zones': DELETE, 'inbox': {'chat_db': DELETE}}"
+  if [ "$APPLY" = 1 ]; then
+    sudo -u "$NAME" "$PY" -I -c "$ZONES_OFF" "$CORE_CONFIG"
+  else
+    echo "+ take [zones] out of $CORE_CONFIG and put back the chat_db it replaced (as $NAME)"
+  fi
   # 2. Stop the services and take them away.
-  run sudo launchctl bootout "system/$KEYS_LABEL"
-  run sudo launchctl bootout "system/$READER_LABEL"
+  run sudo launchctl bootout "system/$KEYS_LABEL" || true
+  run sudo launchctl bootout "system/$READER_LABEL" || true
   run sudo rm -f "/Library/LaunchDaemons/$KEYS_LABEL.plist" "/Library/LaunchDaemons/$READER_LABEL.plist"
   # 3. The Claude key back to June's folder; the Bitwarden session is dropped (unlock it again as June).
-  run sudo sh -c "if [ -f '$KEYS_DIR/secrets/anthropic_key' ]; then mv '$KEYS_DIR/secrets/anthropic_key' '$CORE_DATA/secrets/anthropic_key' && chown '$NAME' '$CORE_DATA/secrets/anthropic_key' && chmod 600 '$CORE_DATA/secrets/anthropic_key'; fi"
+  if [ "$APPLY" = 1 ]; then
+    CLAUDE_FILE="$(sudo -u "$NAME" "$PY" -I -c "$KEY_FILE" "$CORE_CONFIG" "$CORE_DATA")"
+    CLAUDE_FILE="${CLAUDE_FILE:-$CORE_DATA/secrets/anthropic_key}"
+    sudo sh -c "if [ -f '$KEYS_DIR/secrets/anthropic_key' ]; then mv '$KEYS_DIR/secrets/anthropic_key' '$CLAUDE_FILE' && chown '$NAME' '$CLAUDE_FILE' && chmod 600 '$CLAUDE_FILE'; fi"
+  else
+    echo "+ move $KEYS_DIR/secrets/anthropic_key back to the file [claude] api_key_file names ($NAME, 600)"
+  fi
   run sudo rm -f "$KEYS_DIR/secrets/bw_session"
   # 4. The read rules off.
-  run sudo chmod -a "user:$KEYS allow read,readattr" "$CORE_DATA/audit.jsonl"
-  run sudo chmod -a "user:$KEYS allow search" "$CORE_DATA" "$HOMEDIR/june" "$HOMEDIR"
+  disallow sudo "$KEYS" read,readattr "$CORE_DATA/audit.jsonl"
+  disallow sudo "$KEYS" search "$CORE_DATA" "$HOMEDIR/june" "$HOMEDIR"
   if [ "$READER" != "$OWNER" ]; then
     for file in "$MESSAGES/chat.db" "$MESSAGES/chat.db-wal" "$MESSAGES/chat.db-shm"; do
       [ "$APPLY" = 0 ] || [ -e "$file" ] || continue
-      run chmod -a "user:$READER allow read,readattr" "$file"
+      disallow "$READER" read,readattr "$file"
     done
-    run chmod -a "user:$READER allow read,readattr,file_inherit,only_inherit" "$MESSAGES"
-    run chmod -a "user:$READER allow list,search,readattr" "$MESSAGES"
-    run chmod -a "user:$READER allow search" "$HOME/Library" "$HOME"
+    disallow "$READER" read,readattr,file_inherit,only_inherit "$MESSAGES"
+    disallow "$READER" list,search,readattr "$MESSAGES"
+    disallow "$READER" search "$HOME/Library" "$HOME"
   fi
   # 5. Restart June, reading her secrets herself again.
   run sudo launchctl kickstart -k "system/$LABEL"

@@ -308,12 +308,19 @@ def check_zones(settings) -> list[Finding]:
             if not status.get("caps"):
                 found.append(Finding("warn", "Keys has no spending caps of its own, so it gives out no card.", fix="Set daily_cap and per_purchase_cap under [card] in keys.toml, then restart Keys: " + restart["Keys"]))
     if zones.keys_on:
-        left = [settings.server.data_dir / "secrets" / "bw_session"]
+        keys = next((state for state in states if state.name == "Keys" and state.answered), None)
+        held = (keys.status or {}) if keys else {}
+        left = [(settings.server.data_dir / "secrets" / "bw_session", held.get("vault") == "set", "Unlock Bitwarden as Keys first (see server/docs/zones.md)")]
         if zones.claude_key and (key_file := claude_key_file(settings)) is not None:
-            left.append(key_file)
-        for path in left:
-            if path.exists():
+            has_key = bool((held.get("keys") or {}).get(zones.claude_key))
+            left.append((key_file, has_key, "Move it to Keys' secrets folder (sh server/deploy/dedicated-user.sh --zones --apply does)"))
+        for path, keys_has_it, otherwise in left:
+            if not path.exists():
+                continue
+            if keys_has_it:  # only then is this copy safe to delete
                 found.append(Finding("fail", "Keys holds this secret, but a copy is still in the server's folder.", _shown(path), f"rm {_shown(path)}"))
+            else:
+                found.append(Finding("fail", "This secret is still in the server's folder, and Keys doesn't have it yet.", _shown(path), otherwise))
     return found
 
 

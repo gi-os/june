@@ -157,10 +157,23 @@ class Ledger:
         with self._lock:
             return Decimal(self._data["spent"].get(self._now().date().isoformat(), "0"))
 
-    def spend(self, cost: Decimal) -> None:
+    def spend_within(self, cost: Decimal, cap: Decimal) -> bool:
+        """Count ``cost`` as spent today if it fits under ``cap``, in one step: two cards asked for at once
+        can't both fit under a cap that holds one. False, and nothing counted, if it doesn't fit."""
         with self._lock:
             today = self._now().date().isoformat()
-            self._data["spent"][today] = str(Decimal(self._data["spent"].get(today, "0")) + cost)
+            spent = Decimal(self._data["spent"].get(today, "0"))
+            if spent + cost > cap:
+                return False
+            self._data["spent"][today] = str(spent + cost)
+            self._save()
+            return True
+
+    def refund(self, cost: Decimal) -> None:
+        """A card that was counted could not be handed out after all."""
+        with self._lock:
+            today = self._now().date().isoformat()
+            self._data["spent"][today] = str(max(Decimal(self._data["spent"].get(today, "0")) - cost, Decimal(0)))
             self._save()
 
 
@@ -284,14 +297,20 @@ class Keys:
         card_id = str(body.get("card") or "")
         if not self.ledger.use(key):
             raise Refused("That gate record was used already.")
+        counted = False
         try:
             if card_id not in {c.id for c in self.vault.cards()}:
                 raise Refused("There is no such card.")
+            # Counted before the card is handed out, whether or not the order goes through.
+            if not self.ledger.spend_within(cost, self.cfg.daily_cap):
+                raise Refused(f"That would go past today's cap of {self.cfg.daily_cap}.")
+            counted = True
             details = self.vault.card(card_id)
         except BaseException:
             self.ledger.unuse(key)
+            if counted:
+                self.ledger.refund(cost)
             raise
-        self.ledger.spend(cost)  # counted when the card is handed out, whether or not the order goes through
         self.log.write(uid, "card", "given", site=where, card=card_id, cost=str(cost), record=_seq(body))
         return {"card": details}
 
