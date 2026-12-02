@@ -48,7 +48,7 @@ struct NotificationSettingsView: View {
                         .accessibilityIdentifier("kind-\(kind.id)")
                     }
                 } header: {
-                    Text("Tell me about")
+                    Text("Tell me about").foregroundStyle(Color.ink2)
                 }
                 .disabled(!settings.on)
                 quietSection(settings)
@@ -65,6 +65,8 @@ struct NotificationSettingsView: View {
                 Section { Text(message).font(.footnote).foregroundStyle(Color.clayText) }
             }
         }
+        .scrollContentBackground(.hidden)
+        .background(Color.paper.ignoresSafeArea())
         .navigationTitle("Notifications")
         .navigationBarTitleDisplayMode(.inline)
         .task(id: store.apiVersion) {
@@ -78,17 +80,19 @@ struct NotificationSettingsView: View {
         case .notDetermined:
             Section {
                 Button("Allow Notifications") { Task { await notifications.requestPermission() } }
+                    .foregroundStyle(Color.clayText)
                     .frame(minHeight: 44)
                     .accessibilityIdentifier("allowNotifications")
             } footer: {
-                Text("June can tell you when something needs you.")
+                Text("June can tell you when something needs you.").foregroundStyle(Color.ink2)
             }
         case .denied:
             Section {
                 Button("Open iPhone Settings") { notifications.openSystemSettings() }
+                    .foregroundStyle(Color.clayText)
                     .frame(minHeight: 44)
             } footer: {
-                Text("Notifications are off for June on this iPhone.")
+                Text("Notifications are off for June on this iPhone.").foregroundStyle(Color.ink2)
             }
         case .allowed:
             EmptyView()
@@ -116,6 +120,7 @@ struct NotificationSettingsView: View {
             }
         } footer: {
             Text("During quiet hours only reminders come through. Things that need you wait until they end.")
+                .foregroundStyle(Color.ink2)
         }
         .disabled(!settings.on)
     }

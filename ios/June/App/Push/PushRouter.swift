@@ -62,7 +62,7 @@ final class PushRouter {
     private weak var app: AppStore?
     private weak var notifications: NotificationsStore?
     /// What arrived before the stores did (a launch from a tap).
-    private var waiting: [(action: String, payload: PushPayload?)] = []
+    private var waiting: [(action: String, payload: PushPayload?, sent: Date?)] = []
     private var waitingToken: Data?
 
     func attach(app: AppStore, notifications: NotificationsStore) {
@@ -74,7 +74,7 @@ final class PushRouter {
         }
         let queued = waiting
         waiting = []
-        for item in queued { Task { await handle(action: item.action, payload: item.payload) } }
+        for item in queued { Task { await handle(action: item.action, payload: item.payload, sent: item.sent) } }
     }
 
     func tokenArrived(_ data: Data) {
@@ -83,8 +83,8 @@ final class PushRouter {
     }
 
     /// A tap on a notification or one of its buttons.
-    func handle(action identifier: String, payload: PushPayload?) async {
-        guard let app else { waiting.append((identifier, payload)); return }
+    func handle(action identifier: String, payload: PushPayload?, sent: Date?) async {
+        guard let app else { waiting.append((identifier, payload, sent)); return }
         switch identifier {
         case UNNotificationDismissActionIdentifier:
             return
@@ -93,6 +93,11 @@ final class PushRouter {
         default:
             guard let action = PushAction(rawValue: identifier) else { app.open(notification: payload); return }
             guard let api = app.api else { await followUp(.needsApp, payload: payload); return }
+            // A notification from before the phone switched servers or pairings must not decide anything on this one.
+            guard PushConnection.isCurrent(sent: sent, since: app.pushConnectionSince) else {
+                await followUp(.changed, payload: payload)
+                return
+            }
             let outcome = await PushActionRunner(api: api).run(action, payload: payload)
             if outcome != .done { await followUp(outcome, payload: payload) }
         }
@@ -149,6 +154,7 @@ final class PushAppDelegate: NSObject, UIApplicationDelegate, UNUserNotification
                                             didReceive response: UNNotificationResponse) async {
         let action = response.actionIdentifier
         let payload = PushPayload(userInfo: response.notification.request.content.userInfo)
-        await PushRouter.shared.handle(action: action, payload: payload)
+        let sent = response.notification.date
+        await PushRouter.shared.handle(action: action, payload: payload, sent: sent)
     }
 }

@@ -60,11 +60,12 @@ final class PushActivityUITests: XCTestCase {
         let remove = app.buttons["undo-atv_budget"]
         XCTAssertTrue(remove.waitForExistence(timeout: 5))
         remove.tap()
-        XCTAssertTrue(app.buttons["Cancel"].waitForExistence(timeout: 5), "Remove didn't ask first")
-        app.buttons["Cancel"].tap()
+        let asking = app.alerts.firstMatch
+        XCTAssertTrue(asking.waitForExistence(timeout: 5), "Remove didn't ask first")
+        asking.buttons["Cancel"].tap()
         XCTAssertFalse(element(app, "undone-atv_budget").exists)
         remove.tap()
-        let confirm = app.buttons["Remove"]
+        let confirm = app.alerts.firstMatch.buttons["Remove"]
         XCTAssertTrue(confirm.waitForExistence(timeout: 5))
         confirm.tap()
         XCTAssertTrue(element(app, "undone-atv_budget").waitForExistence(timeout: 10), "The item doesn't show as undone")
@@ -134,9 +135,9 @@ final class PushActivityUITests: XCTestCase {
         let quiet = app.switches["quietHours"]
         scrollTo(quiet, in: app)
         XCTAssertEqual(quiet.value as? String, "1")
-        let from = app.datePickers["quietFrom"]
-        XCTAssertTrue(from.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.datePickers["quietTo"].exists)
+        let from = element(app, "quietFrom")
+        XCTAssertTrue(from.waitForExistence(timeout: 5), "No start time:\n\(app.debugDescription)")
+        XCTAssertTrue(element(app, "quietTo").exists)
         let before = from.value as? String
         from.tap()
         // The picker opens as a popover with a wheel for the hour. Move it one hour on.
@@ -150,15 +151,15 @@ final class PushActivityUITests: XCTestCase {
         let away = [app.otherElements["PopoverDismissRegion"], app.buttons["PopoverDismissRegion"]].first { $0.exists }
         (away ?? app.windows.firstMatch).coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.04)).tap()
         let changed = NSPredicate(format: "value != %@", before ?? "")
-        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: changed, object: app.datePickers["quietFrom"])], timeout: 10),
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: changed, object: from)], timeout: 10),
                        .completed, "The start time didn't change")
 
         flip(quiet)
         XCTAssertEqual(quiet.value as? String, "0")
-        XCTAssertFalse(app.datePickers["quietFrom"].exists)
+        XCTAssertFalse(element(app, "quietFrom").exists)
         flip(quiet)
         XCTAssertEqual(quiet.value as? String, "1")
-        XCTAssertTrue(app.datePickers["quietFrom"].waitForExistence(timeout: 5))
+        XCTAssertTrue(element(app, "quietFrom").waitForExistence(timeout: 5))
     }
 
     @MainActor

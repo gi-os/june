@@ -182,7 +182,7 @@ final class AppStore {
     /// Bumps whenever `api` is rebuilt, so the area stores know to forget what they hold.
     private(set) var apiVersion = 0
     private let sampleAPI: MockJuneAPI
-    private let defaults: UserDefaults
+    let defaults: UserDefaults
     private enum Keys {
         static let sample = "useSampleData"
         static let welcomed = "JuneWelcomed"
@@ -248,6 +248,7 @@ final class AppStore {
                 Task { @MainActor in self?.handleUnauthorized(server: address, token: token) }
             }
         }
+        notePushConnection(server: appliedServerURL, token: appliedToken)
     }
 
     /// True when the address in the field is the server the client talks to, however it's spelled.

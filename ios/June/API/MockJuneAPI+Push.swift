@@ -8,6 +8,7 @@ final class MockPushState: @unchecked Sendable {
     private var settings = NotificationSettings(on: true, kinds: .init(), quiet: .standard)
     private var items: [Activity] = MockPushState.seedActivity()
     private var token: PushRegistration?
+    private var delay: Duration = .zero
 
     /// Sample pages are short, so Show more has something to do.
     static let pageSize = 6
@@ -16,6 +17,11 @@ final class MockPushState: @unchecked Sendable {
 
     // MARK: Device
 
+    /// Makes `PUT /devices/push` slow, for tests that switch servers while it runs.
+    var registerDelay: Duration {
+        get { locked { delay } }
+        set { locked { delay = newValue } }
+    }
     var registration: PushRegistration? { locked { token } }
     func register(_ registration: PushRegistration?) { locked { token = registration } }
 
@@ -105,7 +111,11 @@ final class MockPushState: @unchecked Sendable {
 }
 
 extension MockJuneAPI {
-    func registerPush(_ registration: PushRegistration) async throws { pushState.register(registration) }
+    func registerPush(_ registration: PushRegistration) async throws {
+        let wait = pushState.registerDelay
+        if wait > .zero { try? await Task.sleep(for: wait) }
+        pushState.register(registration)
+    }
     func unregisterPush() async throws { pushState.register(nil) }
 
     func notificationSettings() async throws -> NotificationSettings {

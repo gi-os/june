@@ -33,8 +33,8 @@ struct ActivityView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task(id: store.apiVersion) { await activity.load() }
         .refreshable { await activity.load() }
-        .confirmationDialog(asking?.undo?.label ?? "Undo", isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }),
-                            titleVisibility: .visible, presenting: asking) { item in
+        .alert(asking?.undo?.label ?? "Undo", isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }),
+               presenting: asking) { item in
             Button(item.undo?.label ?? "Undo", role: .destructive) { Task { await activity.undo(item) } }
             Button("Cancel", role: .cancel) {}
         } message: { item in
@@ -122,7 +122,7 @@ private struct ActivityRow: View {
                 Text(item.at.formatted(date: .omitted, time: .shortened)).font(.footnote).foregroundStyle(Color.ink2)
                 if item.onHerOwn {
                     Text("On her own")
-                        .font(.caption2.weight(.semibold)).foregroundStyle(Color.ink3)
+                        .font(.footnote.weight(.semibold)).foregroundStyle(Color.ink3)
                         .padding(.horizontal, 8).padding(.vertical, 2)
                         .background(Color.chip, in: Capsule())
                 }

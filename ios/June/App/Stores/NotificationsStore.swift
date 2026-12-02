@@ -58,7 +58,11 @@ final class NotificationsStore {
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private var queue: Task<Void, Never>?
     @ObservationIgnored private var quietTask: Task<Void, Never>?
-    @ObservationIgnored private var generation = 0
+    /// Counts the edits, so only the last answer replaces the screen.
+    @ObservationIgnored private var sequence = 0
+    /// Counts the connections. `reset()` starts a new one, and anything still running for an older one is dropped:
+    /// it must not write to, or remember things about, the server that took over.
+    @ObservationIgnored private var epoch = 0
     /// The token iOS gave us, and the one the server has (for the connection in use).
     @ObservationIgnored private var token: String?
     @ObservationIgnored private var sentToken: String?
@@ -77,10 +81,18 @@ final class NotificationsStore {
         self.system = system; self.environment = environment; self.defaults = defaults
     }
 
+    /// For a connection that changes: `resolveAPI` answers with whichever client is in use now.
+    init(resolveAPI: @escaping @MainActor () -> (any JuneAPI)?, system: any PushSystem,
+         environment: PushEnvironment = .development,
+         defaults: UserDefaults = UserDefaults(suiteName: "NotificationsStore-\(UUID().uuidString)") ?? .standard) {
+        self.resolveAPI = resolveAPI
+        self.system = system; self.environment = environment; self.defaults = defaults
+    }
+
     /// A new connection: the server has nothing of ours yet, and what we hold came from the old one.
     func reset() {
         settings = nil; errorMessage = nil; sentToken = nil
-        queue = nil; quietTask?.cancel(); quietTask = nil; generation += 1
+        queue = nil; quietTask?.cancel(); quietTask = nil; epoch += 1
     }
 
     private func client() throws -> any JuneAPI {
@@ -132,8 +144,11 @@ final class NotificationsStore {
 
     private func sendToken() async {
         guard let token, token != sentToken, let api = resolveAPI() else { return }
+        let mine = epoch
         do {
             try await api.registerPush(PushRegistration(token: token, environment: environment))
+            // Done for the connection that was asked. If another took over meanwhile, it still needs its own.
+            guard epoch == mine else { return }
             sentToken = token
             defaults.set(true, forKey: Self.registeredKey)
         } catch {
@@ -146,7 +161,12 @@ final class NotificationsStore {
     func load() async {
         isLoading = true
         defer { isLoading = false }
-        do { settings = try await client().notificationSettings(); errorMessage = nil } catch { fail(error) }
+        let mine = epoch
+        do {
+            let loaded = try await client().notificationSettings()
+            guard epoch == mine else { return }
+            settings = loaded; errorMessage = nil
+        } catch { if epoch == mine { fail(error) } }
     }
 
     func setOn(_ on: Bool) async {
@@ -181,28 +201,34 @@ final class NotificationsStore {
         if let to { quiet.to = to }
         settings?.quiet = quiet
         quietTask?.cancel()
+        let mine = epoch
         quietTask = Task { [weak self] in
             try? await Task.sleep(for: delay)
-            guard !Task.isCancelled, let self else { return }
+            guard !Task.isCancelled, let self, self.epoch == mine else { return }
             await self.patch(NotificationSettingsPatch(quiet: .set(quiet)))
         }
     }
 
     /// Sends changes one after another, so two PATCHes are never in flight together. Only the last answer
-    /// replaces the screen's state; if one fails, the server's state is loaded again.
+    /// replaces the screen's state; if one fails, the server's state is loaded again. The client is the one in use
+    /// when the change is made: if the connection changes before a queued change gets its turn, it is dropped.
     private func patch(_ change: NotificationSettingsPatch) async {
-        generation += 1
-        let mine = generation
+        guard let api = resolveAPI() else { errorMessage = JuneAPIError.notConfigured.localizedDescription; return }
+        let mine = epoch
+        sequence += 1
+        let seq = sequence
         let previous = queue
         let task = Task { [weak self] in
             await previous?.value
-            guard let self else { return }
+            guard let self, self.epoch == mine else { return }
             do {
-                let result = try await self.client().patchNotificationSettings(change)
-                if self.generation == mine { self.settings = result; self.errorMessage = nil }
+                let result = try await api.patchNotificationSettings(change)
+                guard self.epoch == mine else { return }
+                if self.sequence == seq { self.settings = result; self.errorMessage = nil }
             } catch {
+                guard self.epoch == mine else { return }
                 self.fail(error)
-                if self.generation == mine, let fresh = try? await self.client().notificationSettings() { self.settings = fresh }
+                if self.sequence == seq, let fresh = try? await api.notificationSettings(), self.epoch == mine { self.settings = fresh }
             }
         }
         queue = task

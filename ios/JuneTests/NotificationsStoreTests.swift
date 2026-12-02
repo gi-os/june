@@ -163,6 +163,61 @@ struct NotificationsStoreTests {
         #expect(state.currentSettings().quiet == .init(from: "21:30", to: "06:15"))
     }
 
+    // MARK: A connection that changes
+
+    /// Two servers and a switch between them: what the store talks to follows `current`.
+    @MainActor
+    private final class Switch {
+        let a = MockPushState(), b = MockPushState()
+        var current: MockPushState
+        init() { current = a }
+        func api() -> MockJuneAPI { MockJuneAPI(pushState: current) }
+    }
+
+    @Test func aChangeQueuedBeforeAServerSwitchNeverReachesTheNewServer() async throws {
+        let servers = Switch()
+        let store = NotificationsStore(resolveAPI: { servers.api() }, system: FakePush())
+        await store.load()
+        let first = Task { await store.setKind(\.suggestions, false) }
+        let second = Task { await store.setKind(\.recap, false) }
+        try await Task.sleep(for: .milliseconds(25))   // the first is on its way, the second waits behind it
+        servers.current = servers.b
+        store.reset()
+        await first.value
+        await second.value
+        #expect(servers.b.currentSettings().kinds == .init())   // untouched
+        #expect(servers.a.currentSettings().kinds.recap)         // the queued change was dropped
+        // And the new server takes its own edits.
+        await store.load()
+        await store.setKind(\.done, false)
+        #expect(servers.b.currentSettings().kinds.done == false)
+        #expect(servers.b.currentSettings().kinds.suggestions)
+    }
+
+    @Test func anOldUploadFinishingLateDoesNotStopTheNewServerGettingTheToken() async throws {
+        let servers = Switch()
+        servers.a.registerDelay = .milliseconds(150)
+        let store = NotificationsStore(resolveAPI: { servers.api() }, system: FakePush(status: .allowed))
+        let old = Task { await store.deviceToken(Data([0x01])) }
+        try await Task.sleep(for: .milliseconds(30))   // still on its way to the old server
+        servers.current = servers.b
+        store.reset()
+        await old.value                                  // finishes for the old server
+        #expect(servers.a.registration?.token == "01")
+        await store.deviceToken(Data([0x01]))            // iOS answers again with the same token
+        #expect(servers.b.registration?.token == "01")
+    }
+
+    @Test func settingsLoadedFromTheOldServerAreNotShown() async throws {
+        let servers = Switch()
+        let store = NotificationsStore(resolveAPI: { servers.api() }, system: FakePush())
+        let loading = Task { await store.load() }
+        try await Task.sleep(for: .milliseconds(20))
+        store.reset()
+        await loading.value
+        #expect(store.settings == nil)
+    }
+
     @Test func aPickerDoesNothingWhileQuietHoursAreOff() async {
         let state = MockPushState()
         _ = state.update(NotificationSettingsPatch(quiet: .clear))
@@ -246,10 +301,93 @@ struct PushLinkTests {
         #expect(app.proposalRoute == nil && !app.activityRoute && !app.notificationSettingsRoute)
     }
 
+    @Test func aTapOnALinkClosesWhateverCoversIt() {
+        let app = app()
+        app.showSettings = true
+        app.open(notification: PushPayload(link: "june://days/2026-12-02"))
+        #expect(!app.showSettings)
+        #expect(app.tab == .days)
+        #expect(app.selectedDay == "2026-12-02")
+
+        app.activityRoute = true
+        app.open(notification: PushPayload(link: "june://map"))
+        #expect(!app.activityRoute)
+        #expect(app.tab == .map)
+
+        app.notificationSettingsRoute = true
+        app.open(notification: PushPayload(link: "june://meetings/mtg_1"))
+        #expect(!app.notificationSettingsRoute)
+        #expect(app.meetingRoute == "mtg_1")
+    }
+
+    @Test func aTapOnAProposalClosesSettingsToo() {
+        let app = app()
+        app.showSettings = true
+        app.open(notification: PushPayload(proposalId: "prop_latte", revision: 1, link: "june://today"))
+        #expect(!app.showSettings)
+        #expect(app.proposalRoute == "prop_latte")
+    }
+
     @Test func pairingLinksStillWork() {
         let app = app()
         app.open(URL(string: "june://pair?code=123456")!)
         #expect(app.pairingLinkMessage == "Could not read this pairing link.")
         #expect(app.showSettings)
+    }
+}
+
+/// A notification belongs to the connection that sent it.
+struct PushConnectionTests {
+    private func defaults() -> UserDefaults {
+        let suite = "PushConnectionTests-\(UUID().uuidString)"
+        let d = UserDefaults(suiteName: suite)!
+        d.removePersistentDomain(forName: suite)
+        return d
+    }
+
+    @Test func theIdentityNamesTheServerAndThePairingWithoutTheToken() {
+        let one = PushConnection.identity(server: "https://june.example.com", token: "secret-token-1", sample: false)
+        let again = PushConnection.identity(server: "https://june.example.com", token: "secret-token-1", sample: false)
+        let repaired = PushConnection.identity(server: "https://june.example.com", token: "secret-token-2", sample: false)
+        let other = PushConnection.identity(server: "https://home.example.com", token: "secret-token-1", sample: false)
+        #expect(one == again)
+        #expect(one != repaired && one != other)
+        #expect(!one.contains("secret-token-1"))
+        #expect(PushConnection.identity(server: "https://june.example.com", token: "x", sample: true) == "sample")
+    }
+
+    @Test func switchingConnectionsMovesTheStartAndLaunchingAgainDoesNot() {
+        let d = defaults()
+        let t0 = Date(timeIntervalSince1970: 1_000)
+        #expect(PushConnection.mark(identity: "a", defaults: d, now: t0) == false)   // the first one is not a switch
+        #expect(PushConnection.since(d) == t0)
+        #expect(PushConnection.mark(identity: "a", defaults: d, now: t0 + 500) == false)   // same one, next launch
+        #expect(PushConnection.since(d) == t0)
+        #expect(PushConnection.mark(identity: "b", defaults: d, now: t0 + 900) == true)
+        #expect(PushConnection.since(d) == t0 + 900)
+    }
+
+    @Test func onlyNotificationsFromTheCurrentConnectionMayDecide() {
+        let since = Date(timeIntervalSince1970: 1_000)
+        #expect(PushConnection.isCurrent(sent: since + 1, since: since))
+        #expect(PushConnection.isCurrent(sent: since, since: since))
+        #expect(!PushConnection.isCurrent(sent: since - 1, since: since))   // from before the switch
+        #expect(!PushConnection.isCurrent(sent: nil, since: since))
+        #expect(!PushConnection.isCurrent(sent: since + 1, since: nil))
+    }
+
+    @MainActor
+    @Test func theAppMarksItsConnectionWhenItSwitches() {
+        let suite = "PushConnectionApp-\(UUID().uuidString)"
+        let d = UserDefaults(suiteName: suite)!
+        d.set(true, forKey: "JuneWelcomed")
+        let app = AppStore(defaults: d)
+        let first = app.pushConnectionSince
+        #expect(first != nil)
+        #expect(d.string(forKey: PushConnection.identityKey) == "sample")
+        app.useSampleData = false   // a different connection: the real one, unpaired
+        #expect(d.string(forKey: PushConnection.identityKey) != "sample")
+        #expect((app.pushConnectionSince ?? .distantPast) >= (first ?? .distantFuture))
+        d.removePersistentDomain(forName: suite)
     }
 }
