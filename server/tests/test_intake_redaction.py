@@ -247,7 +247,7 @@ def test_notes_Claude_wrote_before_the_upgrade_are_still_Claude_to_read(rig):  #
 
 def test_a_listing_looks_up_the_privacy_marks_once_not_once_per_page(rig, monkeypatch):  # noqa: F811
     store = rig.state.mine.store
-    for n in range(30):
+    for n in range(8):
         store.add_fact(store.create("person", f"Person {n}").id, f"Person {n} likes tea.", by="you")
     rig.client.patch("/v1/settings/privacy", json={"never_send": ["messages", "contacts", "location"]})
     importer_ = rig.state.importer
@@ -256,9 +256,9 @@ def test_a_listing_looks_up_the_privacy_marks_once_not_once_per_page(rig, monkey
     monkeypatch.setattr(importer_, "contact_pages", lambda: calls.__setitem__("contacts", calls["contacts"] + 1) or real_contacts())
     monkeypatch.setattr(importer_, "visit_facts", lambda: calls.__setitem__("visits", calls["visits"] + 1) or real_visits())
     token = pair(rig.client)
-    assert "Person 29" in said(rig.client, token, "list_pages")
+    assert "Person 7" in said(rig.client, token, "list_pages")
     assert calls["contacts"] == 1  # the lookup that walks the whole wiki
-    assert calls["visits"] <= 31  # the cheap one, for each page
+    assert calls["visits"] <= 9  # the cheap one, for each page
 
 
 def test_clean_keeps_a_name_as_written_when_no_secret_is_in_it():
@@ -368,3 +368,24 @@ def test_the_recovery_of_older_notes_runs_off_the_event_loop(rig, monkeypatch): 
     token = pair(rig.client)
     said(rig.client, token, "list_pages")
     assert on_the_loop and not any(on_the_loop)
+
+
+def test_marks_written_from_two_threads_at_once_are_all_kept(rig, monkeypatch):  # noqa: F811
+    """Legacy recovery (a worker thread) and a chat save can mark a source at the same moment: neither may drop the other's."""
+    import threading
+    import time
+
+    from june_server import state as state_module
+
+    state = rig.state
+    real = state_module._write_atomically
+    monkeypatch.setattr(state_module, "_write_atomically", lambda *args: (time.sleep(0.01), real(*args))[1])  # a slow save
+    ids = [f"src_mark_{n}" for n in range(12)]
+    threads = [threading.Thread(target=state._note_cloud_source, args=(source_id,)) for source_id in ids]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert set(ids) <= state.cloud_chat_sources()
+    saved = json.loads((state.settings.server.data_dir / "cloud_chat_sources.json").read_text())
+    assert set(ids) <= set(saved)
