@@ -12,7 +12,7 @@ final class JuneUITests: XCTestCase {
     private func launch(_ arguments: [String]) -> XCUIApplication {
         let app = XCUIApplication()
         // Debug builds only: skip the system passcode prompt, which a UI test can't answer.
-        app.launchArguments = ["-useSampleData", "YES", "-JuneSkipDeviceAuth", "YES"] + arguments
+        app.launchArguments = ["-useSampleData", "YES", "-JuneSkipDeviceAuth", "YES", "-JuneWelcomed", "YES"] + arguments
         app.launch()
         return app
     }
@@ -116,7 +116,7 @@ final class JuneUITests: XCTestCase {
             throw XCTSkip("No server given")
         }
         let app = XCUIApplication()
-        app.launchArguments = ["-JuneServer", server, "-JunePairCode", code, "-JuneSkipDeviceAuth", "YES",
+        app.launchArguments = ["-JuneServer", server, "-JunePairCode", code, "-JuneSkipDeviceAuth", "YES", "-JuneWelcomed", "YES",
                                "-JuneTab", "today", "-JuneProposal", "prop_latte"]
         app.launch()
 

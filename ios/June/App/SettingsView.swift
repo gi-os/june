@@ -42,11 +42,21 @@ struct SettingsView: View {
                     }
                 }
 
+                ConnectSection()
+
                 Section {
                     NavigationLink("Sources") { SourcesScreen() }
                         .frame(minHeight: 44)
                 } footer: {
                     Text("Choose what June reads, on your phone, home server and Mac.")
+                }
+
+                Section {
+                    Button("June's browser") { store.openBrowser() }
+                        .frame(minHeight: 44)
+                        .accessibilityIdentifier("openBrowser")
+                } footer: {
+                    Text("Watch June's web browser and take it over.")
                 }
 
                 Section {
@@ -149,6 +159,8 @@ struct SettingsView: View {
                         Text(store.isPaired ? "This phone is paired." : "Enter the code your server shows.")
                     }
                 }
+
+                AboutSection()
             }
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)

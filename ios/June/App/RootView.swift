@@ -10,19 +10,21 @@ struct RootView: View {
                 set: { if !$0 { store.setupDismissed = true } })
     }
 
-    /// One sheet at a time. Setup, Settings and meetings can present on any layout.
+    /// One sheet at a time. Welcome, Setup, Settings and meetings can present on any layout.
     /// Other details are sheets on the phone and show on the spread in the same order as `AppStore.detail`.
     private enum RootSheet: Identifiable, Equatable {
-        case setup, settings
-        case proposal(String), draft(DraftRoute), money, wiki(WikiRoute), meeting(String)
+        case welcome, setup, settings
+        case proposal(String), draft(DraftRoute), money, browser, wiki(WikiRoute), meeting(String)
 
         var id: String {
             switch self {
+            case .welcome: "welcome"
             case .setup: "setup"
             case .settings: "settings"
             case .proposal(let id): "proposal:\(id)"
             case .draft(let route): "draft:\(route.id)"
             case .money: "money"
+            case .browser: "browser"
             case .wiki(let route): "wiki:\(route.id)"
             case .meeting(let id): "meeting:\(id)"
             }
@@ -30,6 +32,7 @@ struct RootView: View {
     }
 
     private func activeSheet(wide: Bool) -> RootSheet? {
+        if store.showWelcome { return .welcome }
         if setupBinding.wrappedValue { return .setup }
         if store.showSettings { return .settings }
         if let id = store.meetingRoute { return .meeting(id) }
@@ -37,6 +40,7 @@ struct RootView: View {
         if let id = store.proposalRoute { return .proposal(id) }
         if let draft = store.draftRoute { return .draft(draft) }
         if store.moneyRoute { return .money }
+        if store.browserRoute { return .browser }
         if let page = store.wikiRoute { return .wiki(page) }
         return nil
     }
@@ -44,11 +48,13 @@ struct RootView: View {
     private func dismissSheet(wide: Bool) {
         guard let current = activeSheet(wide: wide) else { return }
         switch current {
+        case .welcome: store.showWelcome = false
         case .setup: store.setupDismissed = true
         case .settings: store.showSettings = false
         case .proposal: store.proposalRoute = nil
         case .draft: store.draftRoute = nil
         case .money: store.moneyRoute = false
+        case .browser: store.browserRoute = false
         case .wiki: store.wikiRoute = nil
         case .meeting: store.meetingRoute = nil
         }
@@ -57,11 +63,13 @@ struct RootView: View {
     @ViewBuilder
     private func sheetContent(_ sheet: RootSheet) -> some View {
         switch sheet {
+        case .welcome: WelcomeView()
         case .setup: SetupView()
         case .settings: SettingsView()
         case .proposal(let id): ProposalSheet(proposalID: id)
         case .draft(let route): DraftSheet(draftID: route.id, fallbackText: route.text)
         case .money: MoneyView()
+        case .browser: BrowserView()
         case .wiki(let route): WikiPageView(pageID: route.id)
         case .meeting(let id): MeetingView(id: id)
         }
