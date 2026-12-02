@@ -6,6 +6,7 @@ from starlette.concurrency import run_in_threadpool
 from ..importer import safe_take
 from ..pair_page import base_address
 from ..deps import OUT, get_state
+from ..errors import not_found
 from ..models import (
     AnswerBody,
     ConnectResult,
@@ -15,6 +16,8 @@ from ..models import (
     ProfileItem,
     Question,
     Setup,
+    StyleAnswer,
+    StyleCheck,
 )
 from ..state import State
 
@@ -41,6 +44,7 @@ def disconnect(source_id: str, forget: bool = False, state: State = Depends(get_
         state.services.disconnect(source_id, forget)
         return
     state.onboarding.disconnect(source_id, forget)
+    state.disconnect_style(source_id, forget)
     if forget:
         # Take out of your wiki what June learned only from this source.
         state.importer.forget(source_id)
@@ -76,3 +80,16 @@ def review(item_id: str, body: ProfileDecision, state: State = Depends(get_state
     reviewed = state.onboarding.review(item_id, body.decision, body.text)
     state.signals["edits"] += 1
     return reviewed
+
+
+@router.get("/setup/style-check", response_model=StyleCheck, responses={204: {"description": "No pending check"}}, **OUT)
+def style_check(state: State = Depends(get_state)) -> StyleCheck | Response:
+    pending = None if state.on_claude else state.style.pending_check()
+    return pending or Response(status_code=204)
+
+
+@router.post("/setup/style-check/{check_id}", status_code=204, response_class=Response)
+def answer_style(check_id: str, answer: StyleAnswer, state: State = Depends(get_state)) -> None:
+    if state.on_claude:
+        raise not_found("Style check")
+    state.style.answer_check(check_id, answer.choice_id)

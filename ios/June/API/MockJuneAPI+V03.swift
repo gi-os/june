@@ -5,7 +5,7 @@ final class MockState: @unchecked Sendable {
     static let shared = MockState()
     private let lock = NSLock()
 
-    private func locked<T>(_ body: () -> T) -> T { lock.lock(); defer { lock.unlock() }; return body() }
+    private func locked<T>(_ body: () throws -> T) rethrows -> T { lock.lock(); defer { lock.unlock() }; return try body() }
 
     private var cards: [Card] = MockState.seedCards()
     private var proposals: [Proposal] = MockState.seedProposals()
@@ -19,6 +19,17 @@ final class MockState: @unchecked Sendable {
     private var setup = MockState.seedSetup()
     private var questions = MockState.seedQuestions()
     private var profile = MockState.seedProfile()
+    private var styleItems: [StyleItem] = [
+        .init(id: "style_general", text: "Lead with the point and keep the rest short.", scope: .general, status: .learned),
+        .init(id: "style_place", text: "Give updates as a short list, with next steps last.", scope: .place,
+              label: "Workshop", status: .learned),
+        .init(id: "style_person", text: "Use a warm greeting and a simple sign-off.", scope: .person,
+              label: "Avery", status: .learned)
+    ]
+    private var styleCheck: StyleCheck? = .init(id: "style_check_sample", choices: [
+        .init(id: "short", text: "Sounds good. See you at two."),
+        .init(id: "warm", text: "Thanks for setting it up! Looking forward to seeing you at two.")
+    ])
     private var consents: [String: Bool] = [:]
     private var orderStep = 1
 
@@ -98,6 +109,36 @@ final class MockState: @unchecked Sendable {
     func currentQuestions() -> [Question] { locked { questions } }
     func removeQuestion(_ id: String) { locked { questions.removeAll { $0.id == id } } }
     func currentProfile() -> [ProfileItem] { locked { profile } }
+    func currentStyleItems() -> [StyleItem] { locked { styleItems } }
+    func currentStyleCheck() -> StyleCheck? { locked { styleCheck } }
+
+    func updateStyleItem(_ id: String, _ decision: StyleDecision) throws -> StyleItem? {
+        try locked {
+            guard let i = styleItems.firstIndex(where: { $0.id == id }) else { return nil }
+            switch decision.decision {
+            case .fix:
+                let text = decision.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                guard !text.isEmpty, text.unicodeScalars.count <= StyleDecision.maxTextLength else {
+                    throw JuneAPIError.server(status: 422, code: "invalid_request", message: "Write a replacement up to 240 characters.")
+                }
+                styleItems[i].text = text
+                styleItems[i].status = .fixed
+            case .hide:
+                styleItems[i].status = .hidden
+            }
+            return styleItems[i]
+        }
+    }
+
+    func answerStyleCheck(_ id: String, _ choiceID: String) -> Bool {
+        locked {
+            guard let styleCheck, styleCheck.id == id, styleCheck.choices.contains(where: { $0.id == choiceID }) else {
+                return false
+            }
+            self.styleCheck = nil
+            return true
+        }
+    }
 
     func updateSource(_ id: String, _ change: (inout Source) -> Void) -> Source? {
         locked {
@@ -161,8 +202,9 @@ final class MockState: @unchecked Sendable {
 
     private static func seedDrafts() -> [String: Draft] {
         let body = "Hi, thanks for the invoice. I'll pay it by Friday. Could you confirm the account number is unchanged? Best, Sam"
-        return ["draft_1": Draft(id: "draft_1", kind: .email, to: ["billing@example.com"], subject: "Re: Invoice 1042",
-                                 text: body, updatedAt: at(7, 45))]
+        return ["draft_1": Draft(id: "draft_1", kind: .email, to: MockJuneAPI.billingRecipients, subject: "Re: Invoice 1042",
+                                 text: body, updatedAt: at(7, 45),
+                                 styleNote: MockJuneAPI.billingStyleNote)]
     }
 
     private static func seedProposals() -> [Proposal] {
@@ -296,6 +338,21 @@ extension MockJuneAPI {
     // MARK: Setup
 
     func setup() async throws -> Setup { await wait(); return MockState.shared.currentSetup() }
+
+    func styleItems() async throws -> [StyleItem] { await wait(); return MockState.shared.currentStyleItems() }
+
+    func decideStyle(id: String, decision: StyleDecision) async throws -> StyleItem {
+        await wait()
+        guard let item = try MockState.shared.updateStyleItem(id, decision) else { throw Self.notFound }
+        return item
+    }
+
+    func styleCheck() async throws -> StyleCheck? { await wait(); return MockState.shared.currentStyleCheck() }
+
+    func answerStyleCheck(id: String, choiceID: String) async throws {
+        await wait()
+        guard MockState.shared.answerStyleCheck(id, choiceID) else { throw Self.notFound }
+    }
 
     func connectSource(id: String) async throws -> ConnectResponse {
         await wait(300)
@@ -470,18 +527,24 @@ extension MockJuneAPI {
 
     // MARK: Drafts
 
+    static let billingRecipients = ["billing@example.com"]
+    static let billingStyleNote = "A short reply that leads with the answer."
+
     func draft(id: String) async throws -> Draft {
         await wait(60)
-        guard let d = MockState.shared.draft(id) else { throw Self.notFound }
+        guard let d = draftState.draft(id) else { throw Self.notFound }
         return d
     }
 
     func patchDraft(id: String, patch: DraftPatch) async throws -> Draft {
         await wait(100)
-        let d = MockState.shared.updateDraft(id) { d in
+        let d = draftState.updateDraft(id) { d in
             if let text = patch.text { d.text = text }
             if let subject = patch.subject { d.subject = subject }
-            if let to = patch.to { d.to = to }
+            if let to = patch.to {
+                d.to = to
+                d.styleNote = to == Self.billingRecipients ? Self.billingStyleNote : nil
+            }
         }
         guard let d else { throw Self.notFound }
         return d
@@ -489,7 +552,7 @@ extension MockJuneAPI {
 
     func sendDraft(id: String) async throws -> Proposal {
         await wait(200)
-        guard MockState.shared.draft(id) != nil else { throw Self.notFound }
+        guard draftState.draft(id) != nil else { throw Self.notFound }
         guard let p = MockState.shared.proposal("prop_email") else { throw Self.notFound }
         return p
     }

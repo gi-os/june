@@ -431,7 +431,7 @@ class MeetingServices:
         if source_id in self._blocked:
             raise ApiError(409, "conflict", f"{name} is a work account, and those are off in the server's config")
         service.callback_url = base + "/connectors/callback"
-        service.turned_off.unlink(missing_ok=True)
+        await asyncio.to_thread(service.turned_off.unlink, missing_ok=True)
         await service.drop_link()
         if service.status == "on" and await self._answers(service):
             self._refresh_soon(source_id)

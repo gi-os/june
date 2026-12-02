@@ -7,10 +7,16 @@ struct SetupView: View {
     @Environment(PrivacyStore.self) private var privacy
     @Environment(\.dismiss) private var dismiss
 
-    enum Step: Int, CaseIterable { case welcome, sources, reading, questions, review, done }
+    enum Step: Int, CaseIterable { case welcome, sources, reading, questions, styleCheck, review, done }
 
     @State private var step: Step = .welcome
     @State private var questionTotal = 0
+    @State private var visitedStyleCheck = false
+    @State private var checkingStyle = false
+
+    private var displayedSteps: [Step] {
+        Step.allCases.filter { $0 != .styleCheck || setup.styleCheck != nil || visitedStyleCheck }
+    }
 
     var body: some View {
         ZStack {
@@ -47,7 +53,7 @@ struct SetupView: View {
                 .frame(width: 56, height: 44)
                 .animation(.easeInOut(duration: 0.3), value: step)
             VStack(alignment: .leading, spacing: 0) {
-                Text("Step \(step.rawValue + 1) of \(Step.allCases.count)")
+                Text("Step \((displayedSteps.firstIndex(of: step) ?? 0) + 1) of \(displayedSteps.count)")
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(.white)
                     .shadow(color: .black.opacity(0.35), radius: 3, y: 1)
@@ -73,7 +79,7 @@ struct SetupView: View {
         case .welcome: .clay
         case .sources: .ochre
         case .reading: .mist
-        case .questions: .lilac
+        case .questions, .styleCheck: .lilac
         case .review, .done: .sage
         }
     }
@@ -84,6 +90,7 @@ struct SetupView: View {
                 Text(primaryTitle).frame(maxWidth: .infinity, minHeight: 44)
             }
             .buttonStyle(PillButtonStyle(fill: .clay, foreground: .white, height: 48))
+            .disabled((step == .reading && setup.isLoading) || checkingStyle || setup.answeringStyleCheck)
             if step != .welcome && step != .done {
                 Button { back() } label: {
                     Text("Back").frame(minHeight: 44).padding(.horizontal, 24)
@@ -92,6 +99,7 @@ struct SetupView: View {
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(.white)
                 .shadow(color: .black.opacity(0.35), radius: 3, y: 1)
+                .disabled(checkingStyle || setup.answeringStyleCheck)
             }
         }
         .padding(.horizontal, 16)
@@ -104,6 +112,7 @@ struct SetupView: View {
         case .sources: "Continue"
         case .reading: "Keep going in the background"
         case .questions: setup.questions.isEmpty ? "Continue" : "Skip all"
+        case .styleCheck: "Skip"
         case .review: "Looks good"
         case .done: "Done"
         }
@@ -118,15 +127,39 @@ struct SetupView: View {
             step = .reading
         case .reading:
             questionTotal = setup.questions.count
-            step = setup.questions.isEmpty ? .review : .questions
-        case .questions: step = .review
+            if setup.questions.isEmpty { advanceToStyleCheck() } else { step = .questions }
+        case .questions: advanceToStyleCheck()
+        case .styleCheck: step = .review
         case .review: step = .done
         case .done: finish()
         }
     }
 
     private func back() {
+        if step == .review {
+            step = setup.styleCheck != nil ? .styleCheck : setup.questions.isEmpty ? .reading : .questions
+            return
+        }
+        if step == .styleCheck {
+            step = setup.questions.isEmpty ? .reading : .questions
+            return
+        }
         if let previous = Step(rawValue: step.rawValue - 1) { step = previous }
+    }
+
+    private func advanceToStyleCheck() {
+        guard !checkingStyle else { return }
+        checkingStyle = true
+        Task {
+            await setup.loadStyleCheck()
+            checkingStyle = false
+            if setup.styleCheck != nil {
+                visitedStyleCheck = true
+                step = .styleCheck
+            } else {
+                step = .review
+            }
+        }
     }
 
     private func finish() {
@@ -141,9 +174,39 @@ struct SetupView: View {
         case .welcome: welcome
         case .sources: sources
         case .reading: ReadingStep()
-        case .questions: QuestionsStep(total: questionTotal) { step = .review }
+        case .questions: QuestionsStep(total: questionTotal) { advanceToStyleCheck() }
+        case .styleCheck:
+            if let check = setup.styleCheck { styleCheck(check) }
         case .review: ReviewStep()
         case .done: done
+        }
+    }
+
+    private func styleCheck(_ check: StyleCheck) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Which sounds more like you?")
+                .serif(26, relativeTo: .title)
+                .foregroundStyle(Color.ink)
+                .accessibilityAddTraits(.isHeader)
+            Text("Pick one way to say the same thing. June uses it to check how well drafts match your writing, not to train on it.")
+                .font(.subheadline).foregroundStyle(Color.ink2)
+            ForEach(check.choices) { choice in
+                Button {
+                    Task {
+                        if await setup.answerStyleCheck(check, choice: choice) { step = .review }
+                    }
+                } label: {
+                    Text(choice.text)
+                        .font(.body)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(12)
+                        .frame(minHeight: 44)
+                        .background(Color.paper, in: RoundedRectangle(cornerRadius: 12))
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(Color.ink)
+                .disabled(setup.answeringStyleCheck)
+            }
         }
     }
 

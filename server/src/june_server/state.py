@@ -23,6 +23,9 @@ from collections import Counter
 from collections.abc import AsyncIterator, Callable
 from functools import partial
 from urllib.parse import urlsplit
+from uuid import uuid4
+
+from pydantic import ValidationError
 
 from . import clock, sample, sample_life
 from .config import KeyFileError, Settings, claude_key
@@ -32,6 +35,7 @@ from .models import (
     Action,
     Board,
     Card,
+    Draft,
     ImageRef,
     MemoryRef,
     Message,
@@ -56,6 +60,7 @@ from .notes_service import MeetingServices
 from .onboarding import Onboarding
 from .privacy import PrivacyStore
 from .proposals import Drafts, Proposals
+from .style import SOURCES as STYLE_SOURCES, GPUStyleModel, StyleModel, Writing, WritingStyle
 from .tasks import TaskStore
 from .today import TodayCards
 from .voice import Voice, chat_tidy, find_soul
@@ -234,6 +239,13 @@ class State:
         self._local = None if self.on_claude or not gpu.base_url else LocalModel(gpu.base_url, gpu.main_model)
         if self.on_claude and self.brain is None:
             log.warning("June runs on Claude, but there is no key she can use. %s", self.claude_problem or "No key is set.")
+        self.style = WritingStyle(settings.server.data_dir if self.real else None)
+        for source in ("mail", "notes"):
+            if not getattr(settings.privacy, source) and self.style.enabled(source):
+                self.style.disconnect(source, forget=False)
+        self.style_model: StyleModel | None = GPUStyleModel(self._local) if self._local is not None else None
+        self._style_wake = asyncio.Event()
+        self._style_job: asyncio.Task | None = None
         if self.real:
             sample_cards = []
         else:
@@ -278,8 +290,12 @@ class State:
             uploads,
             imported=lambda source: len(self.importer.items(source)),
             pages_made=lambda: len(self.mine.store.pages()),
+            style_source=self.style.available,
+            style_enabled=self.style.enabled,
+            style_connect=self.connect_style,
             more_sources=self.services.sources,
             reader=self.inbox,
+            offer_style=not self.on_claude,
         )
         self.meetings = Meetings(settings.sample_delay, sample=not self.real)
         # Today, the day pages and the map from your own data (real servers only).
@@ -318,6 +334,8 @@ class State:
         self.checkins.start()
         self.schedule.start()
         self.worker.start()
+        if self.real and self.style_model is not None:
+            self._style_job = asyncio.create_task(self._style_nights())
 
     def close_streams(self) -> None:
         """Ask every open event stream to end. Safe to call from a signal handler."""
@@ -326,6 +344,10 @@ class State:
 
     async def stop(self) -> None:
         self.close_streams()
+        style_job, self._style_job = self._style_job, None
+        if style_job is not None:
+            style_job.cancel()
+            await asyncio.gather(style_job, return_exceptions=True)
         await self.worker.stop()
         await self.schedule.stop()
         await self.inbox.stop()
@@ -342,6 +364,52 @@ class State:
         for wiki in wikis:
             if wiki is not None:
                 wiki.close()
+
+    def connect_style(self, source: str) -> None:
+        if not self.style.enabled(source):
+            messages = tuple(self.messages) if source == "chat" else ()
+            history = (writing for message in messages if (writing := self._chat_writing(message)) is not None)
+            try:
+                self.style.connect(source, history)
+            except OSError:
+                raise ApiError(409, "conflict", "June couldn't import this writing source. Check the private copy and try again.") from None
+            self._wake_style()
+
+    def disconnect_style(self, source: str, forget: bool) -> None:
+        if source in STYLE_SOURCES:
+            was_enabled = self.style.enabled(source)
+            self.style.disconnect(source, forget)
+            if was_enabled or forget:
+                self._wake_style()
+
+    def _wake_style(self) -> None:
+        if job := self._style_job:
+            job.get_loop().call_soon_threadsafe(self._style_wake.set)
+
+    async def _style_nights(self) -> None:
+        model = self.style_model
+        if model is None:
+            return
+        while True:
+            self._style_wake.clear()
+            try:
+                await asyncio.to_thread(self.style.read_exports)
+                if not await self.style.train(model):
+                    continue
+            except Exception as problem:
+                log.warning("Writing style run failed (%s)", type(problem).__name__)
+            now = clock.now()
+            next_run = clock.at(now.date(), "02:00")
+            if next_run <= now:
+                next_run = clock.at(now.date() + dt.timedelta(days=1), "02:00")
+            try:
+                await asyncio.wait_for(self._style_wake.wait(), timeout=(next_run - now).total_seconds())
+            except TimeoutError:
+                pass
+
+    def styled_draft(self, draft: Draft) -> Draft:
+        note = self.style.note(draft.to or (), thread=draft.style_thread, place=draft.style_place)
+        return draft.model_copy(update={"style_note": note})
 
     # --- feedback ---
 
@@ -409,6 +477,17 @@ class State:
         self._chat_log.parent.mkdir(parents=True, exist_ok=True)
         with self._chat_log.open("a", encoding="utf-8") as log:
             log.write(message.model_dump_json(by_alias=True, exclude_none=True) + "\n")
+        if self.style.enabled("chat") and (writing := self._chat_writing(message)) is not None:
+            self.style.add("chat", writing)
+
+    @staticmethod
+    def _chat_writing(message: Message) -> Writing | None:
+        if message.role == "you":
+            try:
+                return Writing(id=message.id, text=message.text[:32000], authored_by_you=True)
+            except ValidationError:
+                pass
+        return None
 
     # --- Claude, and what may go to it ---
 
@@ -560,6 +639,8 @@ class State:
         return self.messages[max(0, end - limit) : end]
 
     def _next_message_id(self) -> str:
+        if self.real:
+            return f"msg_{uuid4().hex}"
         self._message_count += 1
         return f"msg_{self._message_count:04d}"
 
@@ -921,6 +1002,11 @@ class State:
     # --- June's browser (contract 0.5) ---
 
     def _proposal_changed(self, proposal: Proposal) -> None:
+        if proposal.status == "approved" and (approved := self.drafts.approved(proposal.id)) is not None:
+            try:
+                self.style.approved(*approved)
+            except OSError as problem:
+                log.warning("Could not save draft edit score (%s)", type(problem).__name__)
         self.today.proposal_changed(proposal)
         if self.real and getattr(self, "life", None) is not None:
             # Today's "Waiting on you" card comes and goes with the proposal, on the stream too.
@@ -2009,9 +2095,11 @@ class State:
             night.model_copy(update={"changes": [change for change in night.changes if change.id not in self.undone]})
             for night in self.nights
         ]
-        if self.real:
-            nights = [night for night in nights if night.changes]
-        return nights[-limit:]
+        by_day = {night.date: night for night in nights if not self.real or night.changes}
+        for day, score in self.style.scores().items():
+            night = by_day.get(day) or Night(date=day, pebble="sage", note="Draft edits.", changes=[])
+            by_day[day] = night.model_copy(update={"draft_edit_score": score})
+        return [by_day[day] for day in sorted(by_day)[-limit:]]
 
     def show_change(self, change: Change, day: dt.date, undo: Callable[[], None] | None = None) -> None:
         """Put something June learned in Learned, on the night of ``day``. ``undo`` runs when it is taken back."""

@@ -32,6 +32,7 @@ struct LearnedView: View {
                 }
                 .padding(.top, 6)
             }
+            .contentMargins(.bottom, 32, for: .scrollContent)
             .scrollIndicators(.hidden)
         }
         .toolbarBackground(.hidden, for: .navigationBar)
@@ -45,8 +46,17 @@ struct LearnedView: View {
         let count = selected?.changes.count ?? 0
         return VStack(alignment: .leading, spacing: 6) {
             Text("While you slept").serif(36, relativeTo: .largeTitle).accessibilityAddTraits(.isHeader)
-            Text(count == 0 ? "No changes yet" : "\(Self.words[min(count, 9)]) \(count == 1 ? "change" : "changes") · all can be undone")
-                .font(.footnote).foregroundStyle(Color.ink3)
+            HStack(spacing: 12) {
+                Text(count == 0 ? "No changes yet" : "\(Self.words[min(count, 9)]) \(count == 1 ? "change" : "changes") · all can be undone")
+                    .font(.footnote).foregroundStyle(Color.ink3)
+                Spacer(minLength: 0)
+                NavigationLink {
+                    WritingStyleView()
+                } label: {
+                    Text("How you write")
+                }
+                .buttonStyle(PillButtonStyle(fill: .card, height: 44))
+            }
         }
         .padding(.horizontal, 20)
     }
@@ -124,6 +134,10 @@ struct LearnedView: View {
                     Text(voice).font(.caption).foregroundStyle(Color.ink2)
                         .accessibilityIdentifier("nightVoice")
                 }
+                if let score = night.draftEditScore {
+                    Text(score.summary).font(.caption).foregroundStyle(Color.ink2)
+                        .accessibilityIdentifier("nightDraftEditScore")
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 16).padding(.vertical, 14)
@@ -148,6 +162,12 @@ struct LearnedView: View {
                 .padding(.top, 2)
         }
         .padding(.horizontal, 16)
+    }
+}
+
+extension DraftEditScore {
+    var summary: String {
+        "\(percent)% average edit · \(drafts) approved \(drafts == 1 ? "draft" : "drafts")"
     }
 }
 

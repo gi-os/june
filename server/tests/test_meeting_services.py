@@ -6,7 +6,9 @@ import asyncio
 import dataclasses
 import datetime as dt
 import json
+import threading
 import time
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -376,6 +378,37 @@ def test_due_dates_say_which_day():
 def test_a_notes_service_is_not_what_setup_reads(june):
     setup = ok(june.get("/v1/setup"), contract.SETUP)
     assert setup["stage"] == "connect" and setup["progress"]["items_read"] == 0
+
+
+def test_setup_source_file_operations_run_off_the_event_loop(june, monkeypatch):
+    state = june.app.state.june
+    service = state.services.services["svc_notes"]
+    loop_thread = june.portal.call(threading.get_ident)
+    unlink = Path.unlink
+    threads = {}
+
+    def remove(path, *args, **kwargs):
+        if path == service.turned_off:
+            threads["notes connect"] = threading.get_ident()
+        return unlink(path, *args, **kwargs)
+
+    def track(name, method):
+        def call(*args):
+            threads[name] = threading.get_ident()
+            return method(*args)
+        return call
+
+    monkeypatch.setattr(Path, "unlink", remove)
+    monkeypatch.setattr(state.services, "disconnect", track("notes disconnect", state.services.disconnect))
+    monkeypatch.setattr(state.style, "connect", track("style connect", state.style.connect))
+    monkeypatch.setattr(state.style, "disconnect", track("style disconnect", state.style.disconnect))
+
+    assert june.delete("/v1/sources/svc_notes").status_code == 204
+    assert reconnect(june) == {"next": "done"}
+    assert june.post("/v1/sources/chat/connect").json() == {"next": "done"}
+    assert june.delete("/v1/sources/chat", params={"forget": "true"}).status_code == 204
+    assert set(threads) == {"notes connect", "notes disconnect", "style connect", "style disconnect"}
+    assert loop_thread not in threads.values()
 
 
 def test_a_full_disk_does_not_stop_keeping_up(june, monkeypatch):

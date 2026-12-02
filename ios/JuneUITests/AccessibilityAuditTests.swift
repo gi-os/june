@@ -104,10 +104,16 @@ final class AccessibilityAuditTests: XCTestCase {
     /// Scrolls the list to its end, one swipe at a time. A swipe that does not move the list is not enough to stop:
     /// under load a swipe can be lost or fall short and leave the last lines cut off.
     @MainActor
-    private func scrollToEnd(_ app: XCUIApplication) {
+    private func scrollToEnd(_ app: XCUIApplication, endMarker: XCUIElement? = nil) {
         let list = app.scrollViews.firstMatch
         for _ in 0..<8 {
-            if listIsAtEnd(app) { return }
+            if let endMarker {
+                let clearance: CGFloat = app.tabBars.firstMatch.exists ? 12 : 0
+                let bottom = visibleArea(app, fadedTop: 0).maxY
+                if endMarker.exists, endMarker.frame.maxY + clearance <= bottom { return }
+            } else if listIsAtEnd(app) {
+                return
+            }
             list.swipeUp(velocity: .fast)
             settle(app)
         }
@@ -153,17 +159,21 @@ final class AccessibilityAuditTests: XCTestCase {
 
     /// Audits long screens at each of `stops`, and screens that fit as they open.
     @MainActor
-    private func audit(_ app: XCUIApplication, screen: String, stops: [Stop] = [], fadedTop: CGFloat = 0) throws {
+    private func audit(_ app: XCUIApplication, screen: String, stops: [Stop] = [], fadedTop: CGFloat = 0,
+                       endMarker: XCUIElement? = nil) throws {
         // The tab screens open from their launch arguments, so a retry can start the app again. A sheet is opened by the test.
         let relaunches = !ignoresHiddenScreen
         if stops.isEmpty {
             try audit(app, screen: screen, stop: nil, fadedTop: fadedTop, relaunches: relaunches)
         }
-        for stop in stops { try audit(app, screen: screen, stop: stop, fadedTop: fadedTop, relaunches: relaunches) }
+        for stop in stops {
+            try audit(app, screen: screen, stop: stop, fadedTop: fadedTop, relaunches: relaunches, endMarker: endMarker)
+        }
     }
 
     @MainActor
-    private func audit(_ app: XCUIApplication, screen: String, stop: Stop?, fadedTop: CGFloat, relaunches: Bool) throws {
+    private func audit(_ app: XCUIApplication, screen: String, stop: Stop?, fadedTop: CGFloat, relaunches: Bool,
+                       endMarker: XCUIElement? = nil) throws {
         // Only a part of the screen is audited when a list scrolls or fades at an edge; short screens are audited whole.
         let partial = stop != nil || fadedTop > 0
         var agreed: Set<Found>?
@@ -171,7 +181,7 @@ final class AccessibilityAuditTests: XCTestCase {
         var timeouts = 0
         while finished < 3 {
             // The list is put in place once. Every later audit runs on the screen the one before it left, which no longer needs to move.
-            if stop == .end, finished == 0 { scrollToEnd(app) }
+            if stop == .end, finished == 0 { scrollToEnd(app, endMarker: endMarker) }
             settle(app)
             let area = visibleArea(app, fadedTop: fadedTop)
             let onScreen = partial ? labels(in: area, of: app) : []
@@ -253,7 +263,20 @@ final class AccessibilityAuditTests: XCTestCase {
     @MainActor func testDays() throws { let app = launch(["-JuneTab", "days"]); waitForTabs(app); try audit(app, screen: "Days", stops: [.start, .end], fadedTop: 40) }
     @MainActor func testChat() throws { let app = launch(["-JuneTab", "chat"]); waitForTabs(app); try audit(app, screen: "Chat", stops: [.end], fadedTop: 56) }
     @MainActor func testMap() throws { let app = launch(["-JuneTab", "map"]); waitForTabs(app); try audit(app, screen: "Map", stops: [.start, .end]) }
-    @MainActor func testLearned() throws { let app = launch(["-JuneTab", "learned"]); waitForTabs(app); try audit(app, screen: "Learned") }
+    @MainActor func testLearned() throws {
+        let app = launch(["-JuneTab", "learned"])
+        waitForTabs(app)
+        let badge = app.staticTexts["All of this stays on your devices"]
+        XCTAssertTrue(badge.waitForExistence(timeout: 15))
+        try audit(app, screen: "Learned", stops: [.start, .end], endMarker: badge)
+        let tabs = app.tabBars.firstMatch
+        if tabs.exists {
+            scrollToEnd(app, endMarker: badge)
+            XCTAssertTrue(badge.exists)
+            XCTAssertLessThanOrEqual(badge.frame.maxY + 12, tabs.frame.minY,
+                                     "The Learned badge should clear the tab bar at the end of the scroll.")
+        }
+    }
 
     @MainActor
     func testProposal() throws {

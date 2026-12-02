@@ -2,6 +2,27 @@ import Foundation
 import Testing
 @testable import June
 
+@MainActor
+struct SetupPresentationTests {
+    @Test func firstSourceDoesNotEndFirstRunSetup() {
+        let suite = "SetupPresentationTests"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(false, forKey: "useSampleData")
+        let app = AppStore(defaults: defaults)
+
+        app.setup = Setup(stage: .done, sources: [], phases: [], progress: nil)
+        #expect(!app.needsSetup)
+
+        app.setup?.stage = .connect
+        #expect(app.needsSetup)
+        for stage in [Setup.Stage.reading, .review, .done] {
+            app.setup?.stage = stage
+            #expect(app.needsSetup)
+        }
+    }
+}
+
 /// Keeping up: resending the phone's sources when the app comes to the front.
 @MainActor
 struct KeepUpTests {

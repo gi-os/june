@@ -1,6 +1,6 @@
 # June API contract
 
-**Version 0.7** · the only shared surface between `ios/` and `server/`. Change it only in its own pull request labeled `contract`, and bump the version. Changes are listed at the end.
+**Version 0.8** · the only shared surface between `ios/` and `server/`. Change it only in its own pull request labeled `contract`, and bump the version. Changes are listed at the end.
 
 ## Basics
 
@@ -164,13 +164,22 @@ Board { "id", "title", "pebble": Pebble, "count",
 |---|---|---|
 | GET | `/learned/nights?limit=7` | `[Night]`, newest last |
 | POST | `/learned/changes/{id}/undo` | `204` |
+| GET | `/learned/style` | `[StyleItem]` |
+| POST | `/learned/style/{id}` | `StyleItem`; body: `{ "decision": "fix\|hide", "text"? }` |
 
 ```jsonc
 Night { "date", "pebble": Pebble, "note", "signals": { "edits": 12, "ratings": 5, "chats": 40, "approvals": 3 }?,
         "changes": [ { "id", "kind": "habit|style|skill|model|wiki", "text", "undo_label": "Undo|Remove|Roll back" } ],
         "score": { "before": 71, "after": 76, "questions": 42 }?,
+        "draft_edit_score": { "percent": 12, "drafts": 3 }?,
         "voice": { "checked": 120, "flagged": 3, "rewritten": 3, "test_flagged"?: 1, "test_questions"?: 20 }? }
+StyleItem { "id", "text": "Short and plain", "scope": "general|place|person",
+            "label"?, "status": "learned|fixed|hidden" }
 ```
+
+- `draft_edit_score` is the mean, as a whole percent, of body edit distance divided by the longer body length. Only the first approval for each draft counts, comparing the original body to the approved body on the local date of approval. Autosaves, denied proposals and expired proposals do not count. A lower score means less rewriting; unchanged drafts count as zero. Left out when no drafts were approved. A Night can exist solely to carry `draft_edit_score`, with no changes.
+- A style label identifies a person or place, not a writing sample. `POST /learned/style/{id}` returns `404` for an unknown item and `422` for an invalid decision or if a fix's replacement text is missing, blank, or longer than 240 characters. A hidden item isn't used; fixing it makes the replacement usable.
+- June learns from your own writing in connected sources. Writing samples, the style add-on trained during the nightly GPU run, and the style test set stay on home machines, never on a cloud model. Forgetting a source removes its samples and learned style and stops use of any affected add-on until rebuilt.
 
 `voice` is how often June sounded like a bot that day, measured by the phrase check in `SOUL.md` ("Never like a bot"). `checked` counts the replies, cards and drafts it checked; `flagged` how many failed; `rewritten` how many were rewritten before sending. `test_flagged` of `test_questions` is the same check on the night's test set; both are left out until the server has a test set. A training run that raises `test_flagged` doesn't ship. Left out on servers without the check.
 
@@ -206,6 +215,8 @@ The first run, and connecting more later. June reads your history in stages: the
 | GET | `/setup/questions` | | `[ { "id", "text", "choices": ["…"]? } ]` |
 | POST | `/setup/questions/{id}` | `{ "answer": "…" }` | `204` |
 | GET | `/setup/profile` | | `[ProfileItem]` |
+| GET | `/setup/style-check` | | `StyleCheck`, or `204` if none is pending |
+| POST | `/setup/style-check/{id}` | `{ "choice_id": "…" }` | `204` |
 | POST | `/setup/profile/{id}` | `{ "decision": "confirm|hide|fix", "text"? }` | `ProfileItem` |
 
 ```jsonc
@@ -220,6 +231,10 @@ IngestItem  { "id": "stable id on the phone", "kind": "event|contact|photo|worko
 ProfileItem { "id", "text": "You run on weekday mornings", "kind": "person|place|routine|preference|project|other",
               "source": SourceRef?, "page_id": "pg_…"?, "status": "new|confirmed|fixed|hidden" }
 ```
+
+`StyleCheck` is `{ "id", "choices": [ { "id", "text" }, { "id", "text" } ] }`: two ways of writing the same reply. The user can skip it or pick one; the selection goes into the held-out style test set, not the training set. `POST /setup/style-check/{id}` returns `404` for an unknown check, `422` for an invalid choice, and `409` if the check was already answered with a different choice. Repeating the same choice is allowed and returns `204`.
+
+Some servers offer two more sources in Setup, `docs` (Documents) and `chat` (Chats with June), specifically for style learning. They use the same connect and forget routes as other sources. They aren't phone ingest sources or cloud-sharing categories.
 
 - `next` tells the app what to do: `open_url` opens the sign-in page (server-side accounts like mail), `on_phone` asks for the phone permission and sends items with `POST /ingest`, `on_mac` means the Mac reads it (Messages, Notes) once given Full Disk Access.
 - Phone items are sent in batches; resending an item with the same `id` updates it.
@@ -307,10 +322,11 @@ The app keeps Today open on the stream, so an order moves through its steps and 
 | POST | `/drafts/{id}/send` | | `Proposal` (sending as you always needs approval) |
 
 ```jsonc
-Draft { "id", "kind": "email|message|post|note", "to": ["…"]?, "subject"?, "text", "updated_at" }
+Draft { "id", "kind": "email|message|post|note", "to": ["…"]?, "subject"?, "text", "updated_at", "style_note"? }
 ```
 
 - Editing a draft (`PATCH`) expires its waiting `send` proposal, so the words you approved are the words sent. Send again to get a new proposal. `send` twice without an edit returns the same proposal.
+- `style_note` explains the writing style that matches this draft, without quoting source writing. Prefer the thread and person, then the setting, then general style. Leave it out when no style matches.
 
 ## Learning from your edits (new in 0.3)
 
@@ -435,6 +451,10 @@ June has its own web browser on the home server. You can watch it and take it ov
 - Sign-ins use your password manager. Each one is a proposal (`kind: other`, "Sign in to example.com", with the account name, never the password) and happens only when you approve it. The password goes from the password manager into the page; June's model never sees it.
 
 ## Changes
+
+### 0.8
+
+- **New:** the writing style profile in Learned and the two-way style check in Setup; optional draft style notes and nightly draft-edit scores. Draft sending still requires approval.
 
 ### 0.7
 

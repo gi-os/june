@@ -128,7 +128,11 @@ final class AppStore {
     var undoing: Set<String> = []
     var errorMessage: String?
     /// From `GET /setup`; nil until loaded or when the server has no setup yet.
-    var setup: Setup?
+    var setup: Setup? {
+        didSet {
+            if !useSampleData && setup?.stage == .connect { needsSetup = true }
+        }
+    }
     /// Set when the person closes the setup sheet, so it doesn't come back until the next load.
     var setupDismissed = false
     /// A cloud question waiting for your answer, from the chat stream.
@@ -160,8 +164,8 @@ final class AppStore {
     /// The tab to draw: Desk only exists on wide layouts, so a fold shows Today instead (`tab` stays Desk).
     var visibleTab: JuneTab { tab == .desk && !isWide ? .today : tab }
 
-    /// True on a real server that hasn't been connected to any source yet (never in sample mode).
-    var needsSetup: Bool { !useSampleData && setup?.stage == .connect }
+    /// Once invited, keep first-run setup open as the server progresses through its stages.
+    private(set) var needsSetup = false
 
     /// Photos picked for a message that aren't uploaded yet, by placeholder id.
     private var unsentPhotos: [String: Data] = [:]
@@ -172,7 +176,7 @@ final class AppStore {
     /// Bumps whenever `api` is rebuilt, so the area stores know to forget what they hold.
     private(set) var apiVersion = 0
     private let sampleAPI: MockJuneAPI
-    private let defaults = UserDefaults.standard
+    private let defaults: UserDefaults
     private enum Keys {
         static let sample = "useSampleData"
         static let welcomed = "JuneWelcomed"
@@ -184,13 +188,13 @@ final class AppStore {
         }
     }
 
-    init(sampleAPI: MockJuneAPI = MockJuneAPI()) {
+    init(defaults: UserDefaults = .standard, sampleAPI: MockJuneAPI = MockJuneAPI()) {
+        self.defaults = defaults
         self.sampleAPI = sampleAPI
-        let d = UserDefaults.standard
-        let sample = d.object(forKey: Keys.sample) as? Bool ?? true
+        let sample = defaults.object(forKey: Keys.sample) as? Bool ?? true
         useSampleData = sample
-        serverURL = d.string(forKey: Keys.server) ?? ""
-        showWelcome = sample && !d.bool(forKey: Keys.welcomed)
+        serverURL = defaults.string(forKey: Keys.server) ?? ""
+        showWelcome = sample && !defaults.bool(forKey: Keys.welcomed)
         if launchSearch != nil { tab = .map }
         Keychain.remove(Keys.legacyToken)   // single-slot token from the first builds
         refreshPairing()
@@ -386,7 +390,7 @@ final class AppStore {
     private func loadAll() async {
         let version = apiVersion
         // Clear first, so data from the previous source (sample data or another server) never lingers.
-        today = nil; setup = nil; brain = nil; setupDismissed = false; pendingConsent = nil; messages = []; boards = []; nights = []; dayPages = [:]; agents = []; openBoardID = nil
+        today = nil; setup = nil; brain = nil; needsSetup = false; setupDismissed = false; pendingConsent = nil; messages = []; boards = []; nights = []; dayPages = [:]; agents = []; openBoardID = nil
         failedMessageIDs = []
         unsentPhotos = [:]
         guard let api else {
@@ -596,7 +600,8 @@ final class AppStore {
         guard let api else { return }
         let version = apiVersion
         await loadTask?.value
-        guard version == apiVersion, let loaded = try? await api.nights(limit: 7), version == apiVersion else { return }
+        guard !Task.isCancelled, version == apiVersion,
+              let loaded = try? await api.nights(limit: 7), !Task.isCancelled, version == apiVersion else { return }
         nights = loaded
     }
 
