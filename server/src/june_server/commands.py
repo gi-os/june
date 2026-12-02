@@ -1,7 +1,7 @@
 """Commands June runs on the home server, the way OpenClaw's exec tool does.
 
 June works in ``<data_dir>/workspace``. A few read-only basics run at once:
-disk, uptime, processes, a short ping, and listing or reading files inside the
+disk, uptime, processes, and listing or reading files inside the
 workspace. Anything else is an approval card in chat with the exact command,
 and runs only after you approve it on the phone ("I ask before anything I
 can't take back", SOUL.md).
@@ -15,7 +15,7 @@ An approved command also runs inside a sandbox (``sandbox.py``: Seatbelt on a Ma
 Linux). It can write only in the workspace, read nothing of June's data folder, its ``secrets/``
 or the owner's keys, reach no network unless it was approved with network, and not start ``sudo``,
 ``security`` or ``osascript``. The read-only basics above run as they are: they are checked word
-by word, and ``ping`` needs the network. When the machine has no sandbox, or
+by word. ``ping`` is not one of them: a host name in it is a way to send data out. When the machine has no sandbox, or
 ``JUNE_COMMAND_SANDBOX=off`` is set, commands still run, unsandboxed, and ``june doctor`` says so.
 """
 
@@ -40,7 +40,7 @@ MOST_OUTPUT = 4000
 
 # Read-only basics that run without asking.
 SAFE = {
-    "date", "df", "du", "echo", "head", "hostname", "ls", "ping", "pmset", "ps", "sw_vers",
+    "date", "df", "du", "echo", "head", "hostname", "ls", "pmset", "ps", "sw_vers",
     "tail", "uname", "uptime", "wc", "whoami", "cat",
 }  # fmt: skip
 # These read files: their paths must stay inside the workspace.
@@ -131,9 +131,6 @@ class Commands:
             return not any(a.startswith(("/", "~")) or ".." in Path(a).parts for a in args[1:] if not a.startswith("-"))
         if program not in SAFE:
             return False
-        if program == "ping":
-            # A few pings, never a flood: "-c" with up to 5.
-            return "-c" in args and args.index("-c") + 1 < len(args) and args[args.index("-c") + 1].isdigit() and 0 < int(args[args.index("-c") + 1]) <= 5 and not any(a in ("-f", "-i") for a in args)
         if program == "pmset":
             return args[:1] == ["-g"]
         if program == "ps":
