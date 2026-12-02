@@ -141,3 +141,17 @@ def test_a_command_cannot_stop_other_programs(box):
         victim.send_signal(signal.SIGKILL)
         victim.wait()
         assert os.path.exists("/bin/sleep")
+
+
+@needs_mac
+def test_a_config_file_is_unreadable_even_when_no_config_was_named(box, tmp_path):
+    decoy = tmp_path / "elsewhere" / "june.local.toml"
+    decoy.write_text("decoy config")
+    env_file = tmp_path / "elsewhere" / ".env"
+    env_file.write_text("decoy env")
+    full = sandbox.wrap(["/bin/cat", str(decoy)], workspace=tmp_path / "data" / "workspace", data_dir=tmp_path / "data", home=tmp_path / "home", temp=tmp_path / "tmp")
+    done = subprocess.run(full, capture_output=True, text=True, timeout=20)
+    assert done.returncode != 0 and "decoy" not in done.stdout
+    full = sandbox.wrap(["/bin/cat", str(env_file)], workspace=tmp_path / "data" / "workspace", data_dir=tmp_path / "data", home=tmp_path / "home", temp=tmp_path / "tmp")
+    done = subprocess.run(full, capture_output=True, text=True, timeout=20)
+    assert done.returncode != 0 and "decoy" not in done.stdout

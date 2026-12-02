@@ -255,8 +255,10 @@ class Sentinel:
         external_spent: Callable[[], Decimal] | None = None,
         now: Callable[[], Any] = clock.now,
         monotonic: Callable[[], float] = time.monotonic,
+        repair: bool = True,
     ) -> None:
         self.data_dir = Path(data_dir)
+        self._repair = repair
         self.audit_path = self.data_dir / "audit.jsonl"
         self.policy_path = self.data_dir / "sentinel.json"
         self._config_cap = _money(cap) if cap else None
@@ -301,26 +303,53 @@ class Sentinel:
             log.warning("%s cannot be read (%s). June is paused until it is fixed.", self.policy_path, problem)
             self._policy = _Policy(paused={"since": "", "by": "sentinel", "reason": "The policy file cannot be read"}, broken=str(problem))
             return
+        try:
+            policy = self._parse_policy(raw)
+        except (TypeError, ValueError, AttributeError) as problem:
+            # A shape the code does not expect is as unreadable as bad JSON: pause, do not guess.
+            log.warning("%s is not a valid policy (%s). June is paused until it is fixed.", self.policy_path, problem)
+            self._policy = _Policy(paused={"since": "", "by": "sentinel", "reason": "The policy file is not valid"}, broken=str(problem))
+            return
+        self._policy = policy
+
+    @staticmethod
+    def _parse_policy(raw: dict) -> _Policy:
+        """The policy in a decoded file. Raises ``ValueError`` for anything that is not the right shape."""
+
+        def table(name: str, kind: type) -> Any:
+            value = raw.get(name)
+            if value is None:
+                return kind()
+            if not isinstance(value, kind):
+                raise ValueError(f"{name} must be a {kind.__name__}")
+            return value
+
         policy = _Policy()
         if isinstance(raw.get("paused"), dict):
             policy.paused = raw["paused"]
         policy.profile = raw.get("profile") if raw.get("profile") in PROFILES else "default"
-        for kind, verdict in (raw.get("verdicts") or {}).items():
+        for kind, verdict in table("verdicts", dict).items():
             if verdict in ORDER and isinstance(kind, str):
                 policy.verdicts[kind_name(kind)] = verdict
             else:
                 log.warning("sentinel.json: ignoring verdict for %r", kind)
-        for rule in raw.get("rules") or []:
+        for rule in table("rules", list):
             if isinstance(rule, dict) and rule.get("verdict") in ORDER and isinstance(rule.get("kind"), str):
                 policy.rules.append({"kind": rule["kind"], "target": str(rule.get("target") or "*"), "verdict": rule["verdict"]})
-        for kind, spec in (raw.get("limits") or {}).items():
+        for kind, spec in table("limits", dict).items():
             try:
                 policy.limits[kind_name(kind)] = (int(spec["max"]), int(spec["per"]))
             except (KeyError, TypeError, ValueError):
                 log.warning("sentinel.json: ignoring limit for %r", kind)
-        policy.cap = _money(raw["daily_spending_cap"]) if raw.get("daily_spending_cap") else None
-        policy.per_purchase = _money(raw["per_purchase_cap"]) if raw.get("per_purchase_cap") else None
-        self._policy = policy
+        for name, field_name in (("daily_spending_cap", "cap"), ("per_purchase_cap", "per_purchase")):
+            value = raw.get(name)
+            if value is None or value == "":
+                continue  # not set (a cap of 0 is set: it refuses every purchase)
+            amount = _money(value)
+            if amount is None or amount < 0:
+                raise ValueError(f"{name} is not an amount")
+            setattr(policy, field_name, amount)
+        return policy
 
     def _save_policy(self, change: dict[str, Any]) -> None:
         """Write the policy file with ``change`` applied. Only the owner's controls call this."""
@@ -588,7 +617,7 @@ class Sentinel:
         with self._lock:
             try:
                 self.data_dir.mkdir(parents=True, exist_ok=True)
-                self._head = self._read_head(repair=True)
+                self._head = self._read_head(repair=self._repair)
                 if self._pending_repair:
                     self._append({"ev": "admin", "kind": "audit_repaired", "detail": "the log ended in half a line, which was removed"})
             except (OSError, AuditError) as problem:
@@ -689,22 +718,7 @@ class Sentinel:
 
     def tail(self, count: int = 50) -> list[dict[str, Any]]:
         """The last ``count`` entries, newest last."""
-        try:
-            size = self.audit_path.stat().st_size
-            with open(self.audit_path, "rb") as handle:
-                handle.seek(max(0, size - 200_000))
-                lines = handle.read().split(b"\n")
-        except OSError:
-            return []
-        out: list[dict[str, Any]] = []
-        for raw in lines[-(count + 2) :]:
-            try:
-                item = json.loads(raw)
-                if isinstance(item, dict):
-                    out.append(item)
-            except ValueError:
-                continue
-        return out[-count:]
+        return read_tail(self.audit_path, count)
 
     def summary(self) -> dict[str, Any]:
         """For a status screen: paused or not, today's spending, and the log's last line."""
@@ -723,6 +737,26 @@ class Sentinel:
                 "audit_last_hash": self._head[1],
                 "policy_problem": self._policy.broken or None,
             }
+
+
+def read_tail(path: Path, count: int = 50) -> list[dict[str, Any]]:
+    """The last ``count`` entries of a log file, newest last. Changes nothing."""
+    try:
+        size = path.stat().st_size
+        with open(path, "rb") as handle:
+            handle.seek(max(0, size - 200_000))
+            lines = handle.read().split(b"\n")
+    except OSError:
+        return []
+    out: list[dict[str, Any]] = []
+    for raw in lines[-(count + 2) :]:
+        try:
+            item = json.loads(raw)
+            if isinstance(item, dict):
+                out.append(item)
+        except ValueError:
+            continue
+    return out[-count:]
 
 
 def _span_words(seconds: int) -> str:
@@ -789,16 +823,20 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     settings = load_settings(args.config)
-    sentinel = Sentinel(args.data or settings.server.data_dir, cap=settings.actions.daily_spending_cap)
-    if args.command == "status":
-        print(json.dumps(sentinel.summary(), indent=2))
-    elif args.command == "tail":
-        for item in sentinel.tail(args.n):
-            print(json.dumps({key: item[key] for key in ("seq", "ts", "ev", "kind", "target", "verdict", "result", "approval") if key in item}))
-    elif args.command == "verify":
-        found = sentinel.verify()
+    data_dir = args.data or settings.server.data_dir
+    # Looking never changes anything: `verify` and `tail` do not even open the log for writing, and
+    # `status` leaves a half-written last line alone (a server that starts repairs it and says so).
+    if args.command == "verify":
+        found = verify_file(Path(data_dir) / "audit.jsonl")
         print(f"audit log: {'ok' if found.ok else 'BROKEN'}, {found.lines} lines" + ("" if found.ok else f", line {found.line}: {found.problem}"))
         return 0 if found.ok else 1
+    if args.command == "tail":
+        for item in read_tail(Path(data_dir) / "audit.jsonl", args.n):
+            print(json.dumps({key: item[key] for key in ("seq", "ts", "ev", "kind", "target", "verdict", "result", "approval") if key in item}))
+        return 0
+    sentinel = Sentinel(data_dir, cap=settings.actions.daily_spending_cap, repair=args.command != "status")
+    if args.command == "status":
+        print(json.dumps(sentinel.summary(), indent=2))
     elif args.command == "pause":
         sentinel.pause(" ".join(args.reason), by="terminal")
         print("June is paused. Reading still works. `resume` undoes it.")

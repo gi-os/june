@@ -34,6 +34,8 @@ import tempfile
 from functools import lru_cache
 from pathlib import Path
 
+from .config import find_config
+
 __all__ = ["available", "main", "profile", "wrap"]
 
 SANDBOX_EXEC = "/usr/bin/sandbox-exec"
@@ -75,6 +77,8 @@ def profile(*, network: bool = False) -> str:
         '(deny file-read* (subpath (param "DATA")))',
         '(deny file-read* (literal (param "CONFIG")))',
         '(allow file-read* (subpath (param "WORKSPACE")))',
+        "; config and secret files by name, wherever they are (even if no config file was named)",
+        '(deny file-read* (regex #"/[^/]*\\.local\\.toml$") (regex #"/\\.env($|\\.)"))',
         "; the owner's keys and personal folders",
         *[f'(deny file-read* (subpath (string-append (param "HOME") {_quote("/" + name)})))' for name in HOME_DENY],
         "; tools that reach secrets or other programs",
@@ -117,7 +121,7 @@ def wrap(
         "DATA": real(data_dir),
         "HOME": real(home),
         "TMP": real(temp),
-        "CONFIG": real(config_file) if config_file else "/nonexistent/june-config",
+        "CONFIG": real(config_file or find_config() or "/nonexistent/june-config"),
     }
     command = [SANDBOX_EXEC, "-p", profile(network=network)]
     for name, value in params.items():

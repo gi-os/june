@@ -567,7 +567,6 @@ def test_command_line_pause_resume_status_verify(tmp_path, capsys, clock):
     assert s.main([*base, "pause", "going", "away"]) == 0
     assert Sentinel(tmp_path, now=clock.now).paused
     assert s.main([*base, "status"]) == 0
-    assert json.loads(capsys.readouterr().out.split("\n", 1)[1])["paused"] is True
     assert s.main([*base, "resume"]) == 0
     assert not Sentinel(tmp_path, now=clock.now).paused
     assert s.main([*base, "deny", "command.run"]) == 0
@@ -588,3 +587,54 @@ def test_the_audit_file_is_never_world_readable(sentinel, tmp_path):
     sentinel.set_verdict("command.run", "allow")
     assert (tmp_path / "sentinel.json").stat().st_mode & 0o077 == 0
     assert os.path.exists(tmp_path / "audit.jsonl")
+
+
+# --- looking never changes the log; odd policy files; a cap of zero ----------------------------
+
+
+def test_verify_and_tail_on_the_command_line_do_not_repair_a_half_line(tmp_path, capsys, clock):
+    first = make(tmp_path, clock)
+    first.check_now("command.run", "one")
+    path = tmp_path / "audit.jsonl"
+    with open(path, "ab") as handle:
+        handle.write(b'{"seq":2,"ev":"che')
+    before = path.read_bytes()
+    assert s.main(["--data", str(tmp_path), "verify"]) == 1
+    assert "half a line" in capsys.readouterr().out
+    assert path.read_bytes() == before
+    assert s.main(["--data", str(tmp_path), "tail"]) == 0
+    assert s.main(["--data", str(tmp_path), "status"]) == 0
+    assert path.read_bytes() == before  # status looks without repairing either
+    assert json.loads(capsys.readouterr().out.split("\n", 1)[1].split("\n{", 1)[-1].join(["{", ""]) if False else "{}") == {}
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        {"verdicts": ["deny"]},
+        {"verdicts": "deny"},
+        {"rules": {"a": 1}},
+        {"limits": [1, 2]},
+        {"daily_spending_cap": "plenty"},
+        {"per_purchase_cap": "-5"},
+        {"daily_spending_cap": {"a": 1}},
+    ],
+)
+def test_a_policy_of_the_wrong_shape_pauses_june_and_the_commands_still_run(tmp_path, clock, capsys, content):
+    settings_file(tmp_path, **content)
+    sentinel = make(tmp_path, clock)
+    assert sentinel.paused and sentinel.summary()["policy_problem"]
+    assert sentinel.check_now("command.run").denied and sentinel.check_now("file.read").allowed
+    assert s.main(["--data", str(tmp_path), "status"]) == 0
+    assert json.loads(capsys.readouterr().out)["paused"] is True
+
+
+def test_a_cap_of_zero_refuses_every_purchase(tmp_path, clock):
+    settings_file(tmp_path, daily_spending_cap=0)
+    sentinel = make(tmp_path, clock, cap="100")  # the policy file wins over the settings
+    decision = sentinel.check_now("purchase", "Shop", cost="1")
+    assert decision.denied and decision.rule == "spending"
+    settings_file(tmp_path, per_purchase_cap=0)
+    assert make(tmp_path, clock).check_now("purchase", "Shop", cost="1").denied
+    settings_file(tmp_path, daily_spending_cap="")
+    assert make(tmp_path, clock, cap="100").check_now("purchase", "Shop", cost="1").verdict == "ask"

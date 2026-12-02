@@ -47,14 +47,21 @@ run() {
 }
 
 if [ "$CHECK" = 1 ]; then
-  echo "As $NAME, these should all be refused (each line prints 'blocked' or 'OPEN'):"
+  id "$NAME" >/dev/null 2>&1 || { echo "There is no account named $NAME yet." >&2; exit 1; }
+  # Ask for the password once, up front, so a probe that fails means the account was refused,
+  # not that sudo had no password to work with.
+  sudo -v || exit 1
+  sudo -n -u "$NAME" true || { echo "Could not run a command as $NAME." >&2; exit 1; }
+  OPEN=0
+  echo "As $NAME, your private folders should all be refused:"
   for path in "$HOME/Documents" "$HOME/.ssh" "$HOME/Library/Keychains" "$HOME/Library/Messages" "$HOME/Library/Mail"; do
-    if sudo -n -u "$NAME" ls "$path" >/dev/null 2>&1; then echo "OPEN     $path"; else echo "blocked  $path"; fi
+    if [ ! -e "$path" ]; then echo "none     $path (not there)"; continue; fi
+    if sudo -n -u "$NAME" ls "$path" >/dev/null 2>&1; then echo "OPEN     $path"; OPEN=1; else echo "blocked  $path"; fi
   done
   echo "And these should work:"
-  sudo -u "$NAME" -H sh -c 'cd && ls -d . >/dev/null && echo "ok       own home"'
-  sudo -u "$NAME" -H sh -c 'id -Gn | grep -qw admin && echo "OPEN     account is an admin" || echo "ok       not an admin"'
-  exit 0
+  sudo -n -u "$NAME" -H sh -c 'cd && ls -d . >/dev/null' && echo "ok       its own home" || { echo "FAILED   its own home"; OPEN=1; }
+  if sudo -n -u "$NAME" id -Gn | grep -qw admin; then echo "OPEN     the account is an admin"; OPEN=1; else echo "ok       not an admin"; fi
+  exit "$OPEN"
 fi
 
 echo "Plan: account '$NAME', home $HOMEDIR, service $LABEL (owner: $OWNER)"

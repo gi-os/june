@@ -14,8 +14,18 @@ if uv audit --help >/dev/null 2>&1; then
   exec uv audit --frozen --preview-features audit-command "$@"
 fi
 
-# An older uv: export the lock file and use pip-audit.
+# An older uv: export the lock file and use pip-audit. Only --no-dev is understood here.
 echo "uv audit is not available; using pip-audit." >&2
-uv export --frozen --no-hashes --no-emit-project > "${TMPDIR:-/tmp}/june-requirements.$$"
-trap 'rm -f "${TMPDIR:-/tmp}/june-requirements.$$"' EXIT
-uvx pip-audit --disable-pip --no-deps -r "${TMPDIR:-/tmp}/june-requirements.$$"
+EXPORT_ARGS=""
+for arg in "$@"; do
+  case "$arg" in
+    --no-dev) EXPORT_ARGS="--no-dev" ;;
+    *) echo "unsupported option without uv audit: $arg" >&2; exit 2 ;;
+  esac
+done
+# A private temporary file, not a name another user could have planted a link at.
+REQUIREMENTS="$(mktemp "${TMPDIR:-/tmp}/june-requirements.XXXXXX")"
+trap 'rm -f "$REQUIREMENTS"' EXIT
+# shellcheck disable=SC2086
+uv export --frozen --no-hashes --no-emit-project $EXPORT_ARGS > "$REQUIREMENTS"
+uvx pip-audit --disable-pip --no-deps -r "$REQUIREMENTS"
