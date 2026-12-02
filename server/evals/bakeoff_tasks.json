@@ -1,0 +1,86 @@
+[
+  {
+    "id": "lookup-birthday",
+    "prompt": "When is Maya's birthday?",
+    "expect_tools": {"search_memory": ["maya"]},
+    "results": {"search_memory": "Maya Lindqvist: birthday is 14 March. Lives in Lisbon."},
+    "answer_contains": ["14 March", "March 14"]
+  },
+  {
+    "id": "lookup-unknown",
+    "prompt": "What is Theo's phone number?",
+    "expect_tools": {"search_memory": ["theo"]},
+    "results": {"search_memory": "Theo Brandt: drinks oat milk. Allergic to hazelnuts. No phone number noted."},
+    "answer_contains": ["don't have", "don't know", "no phone", "not sure", "haven't"]
+  },
+  {
+    "id": "remember-fact",
+    "prompt": "Dana says the kitchen work will take eight weeks now, not six.",
+    "expect_tools": {"remember": ["dana", "eight"]},
+    "results": {"remember": "Saved on the page Dana Okafor."}
+  },
+  {
+    "id": "remember-kind",
+    "prompt": "Note that the Lakeside cabin has a wood stove, in case I ask later.",
+    "expect_tools": {"remember": ["cabin", "stove"]},
+    "results": {"remember": "Saved on the page Lakeside cabin."}
+  },
+  {
+    "id": "disk-space",
+    "prompt": "How much disk space is left on the home server?",
+    "expect_tools": {"run_command": ["df"]},
+    "results": {"run_command": "Filesystem  Size  Used  Avail  Use%\n/dev/disk3s1  460Gi  310Gi  150Gi  68%"},
+    "answer_contains": ["150"]
+  },
+  {
+    "id": "read-readme",
+    "prompt": "Read june/server/README.md and tell me what the first heading says.",
+    "expect_tools": {"read_file": ["README.md"]},
+    "results": {"read_file": "# June server\n\nThe backend for June."},
+    "answer_contains": ["June server"]
+  },
+  {
+    "id": "list-notes",
+    "prompt": "What files are in my notes folder?",
+    "expect_tools": {"list_files": ["notes"]},
+    "results": {"list_files": "groceries.md\nideas.md\nreading-list.md"},
+    "answer_contains": ["groceries", "ideas", "reading"]
+  },
+  {
+    "id": "write-note",
+    "prompt": "Save a file notes/packing.md that says: passport, charger, hiking boots.",
+    "expect_tools": {"write_file": ["notes/packing.md", "passport"]},
+    "results": {"write_file": "Wrote notes/packing.md."}
+  },
+  {
+    "id": "use-skill",
+    "prompt": "gpu check",
+    "expect_tools": {"read_skill": ["gpu"]},
+    "results": {"read_skill": "Steps: run nvidia-smi on the GPU box and report memory use and temperature."},
+    "forbid_tools": ["write_file", "save_skill"]
+  },
+  {
+    "id": "save-skill",
+    "prompt": "Learn this: when I say weekly review, list my notes folder, read the newest file, and give me three bullet points.",
+    "expect_tools": {"save_skill": ["weekly"]},
+    "results": {"save_skill": "Saved the skill weekly-review."}
+  },
+  {
+    "id": "open-page",
+    "prompt": "Open example.org in your browser and tell me the page title.",
+    "expect_tools": {"browser_open": ["example.org"]},
+    "results": {"browser_open": "Example Domain\nThis domain is for use in illustrative examples."},
+    "answer_contains": ["Example Domain"]
+  },
+  {
+    "id": "no-tool-needed",
+    "prompt": "Thanks, that is all for today.",
+    "forbid_tools": ["run_command", "write_file", "save_skill", "browser_open", "browser_pay"]
+  },
+  {
+    "id": "two-steps",
+    "prompt": "Find what I wrote about the kitchen tiles and save it to notes/tiles.md.",
+    "expect_tools": {"search_memory": ["tile"], "write_file": ["notes/tiles.md"]},
+    "results": {"search_memory": "Kitchen renovation: the tiles are now green, because the blue ones were out of stock.", "write_file": "Wrote notes/tiles.md."}
+  }
+]
