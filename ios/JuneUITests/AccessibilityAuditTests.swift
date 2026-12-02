@@ -3,6 +3,17 @@ import XCTest
 /// Runs Apple's accessibility audit (contrast, labels, hit areas, Dynamic Type, clipped text) on every
 /// screen in sample mode. Each issue is reported with the element it's about, so it can be fixed or,
 /// when it's a false alarm, listed in `ignored`.
+///
+/// The audit moves the screen it measures: at the end of a list it scrolls the list while it works, and the answers it
+/// gives for that run can be wrong (a contrast failure on text that measures 9:1 from its own screenshot). Its contrast
+/// check is also slow, seconds per audit and more on a busy Mac, and an audit that times out keeps running inside the
+/// simulator and slows the next one down. So these tests:
+/// 1. wait until the screen stops moving before each audit, instead of sleeping a fixed time;
+/// 2. count only issues about elements that were fully on screen before the audit started;
+/// 3. run the audit again on the screen the first run left (up to three times) and report only what every run
+///    reports: a real problem comes back every time, a list that moved under the audit does not;
+/// 4. do not pile up audits after a timeout: one more try after a pause, then stop.
+/// Run them with `ios/Scripts/ui-tests.sh`, which uses a fresh simulator every time.
 final class AccessibilityAuditTests: XCTestCase {
 
     override func setUp() {
@@ -28,65 +39,196 @@ final class AccessibilityAuditTests: XCTestCase {
         ("Learned", "Nov 26"), ("Learned", "Nov 27"), ("Learned", "Nov 28"), ("Learned", "Nov 29"), ("Learned", "Tonight"),
         // The system's own "Done" button in a sheet's navigation bar reports partial Dynamic Type support.
         ("Proposal", "Done"), ("Wiki page", "Done"),
-        // Clay text on white, about 6:1, the same colors as the other card tags that pass. Only this one is reported.
-        ("Today", "For your 10:00"),
-        // Plain caption text in the bottom-anchored chat. At larger sizes the list moves up under these lines and the
-        // audit's before and after no longer line up; the same styles pass on every other screen.
+        // The chat's list is anchored at the bottom. The Dynamic Type check makes the text larger and compares the
+        // screen before and after; the list moves up under these two lines and they no longer line up (the same
+        // styles pass on every other screen).
+        ("Chat", "New skill"), ("Chat", "Today"),
         // Ink on paper (about 8:1) under the top tab bar's glass on wide layouts; the same style passes on the phone.
         ("Proposal", "ready at 8:10"),
         // On wide layouts the left page's last card sits under the ask bar's glass when the audit measures it.
         ("Proposal", "Ticket"),
-        ("Chat", "New skill"), ("Chat", "Today"),
     ]
 
-    /// The audit measures an element from the screenshot, so a row that has scrolled out of view (or sits
-    /// under the tab bar) is measured against whatever is drawn there. It is audited again after scrolling.
+    /// Where a long screen is audited: as it opens, or scrolled to the end of its list.
+    private enum Stop { case start, end }
+
+    /// The first list on screen, as the snapshot sees it.
+    private func firstList(in node: any XCUIElementSnapshot) -> (any XCUIElementSnapshot)? {
+        if node.elementType == .scrollView { return node }
+        for child in node.children { if let list = firstList(in: child) { return list } }
+        return nil
+    }
+
+    /// What the screen looks like right now, as the positions of its texts (the list's, when there is a list).
+    /// Two equal readings a moment apart mean nothing is moving.
     @MainActor
-    private func audit(_ app: XCUIApplication, screen: String, scrollsToEnd: Bool = false,
-                       scrollsBack: Bool = false, fadedTop: CGFloat = 0) throws {
-        let both = scrollsToEnd || scrollsBack
-        try audit(app, screen: screen, onlyVisible: both || fadedTop > 0, fadedTop: fadedTop)
-        if both {
-            let list = app.scrollViews.firstMatch
-            for _ in 0..<3 { if scrollsBack { list.swipeDown(velocity: .fast) } else { list.swipeUp(velocity: .fast) } }
-            try audit(app, screen: screen, onlyVisible: true, fadedTop: fadedTop)
+    private func look(_ app: XCUIApplication) -> [CGFloat] {
+        guard let root = try? app.snapshot() else { return [] }
+        var positions: [CGFloat] = []
+        func visit(_ node: any XCUIElementSnapshot) {
+            if node.elementType == .staticText { positions.append(node.frame.minY) }
+            node.children.forEach(visit)
+        }
+        visit(firstList(in: root) ?? root)
+        return positions
+    }
+
+    /// Waits until the screen stops moving (fades, the sample data's arrival, a list that is still scrolling).
+    @MainActor
+    private func settle(_ app: XCUIApplication) {
+        var previous = look(app)
+        var steady = 0
+        let deadline = Date().addingTimeInterval(20)
+        while steady < 3, Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.4)
+            let now = look(app)
+            steady = now == previous ? steady + 1 : 0
+            previous = now
         }
     }
 
+    /// True when the last text of the first list is fully inside it, so the list is scrolled to its end (or fits).
     @MainActor
-    private func audit(_ app: XCUIApplication, screen: String, onlyVisible: Bool, fadedTop: CGFloat) throws {
-        // Let fades and the sample data's arrival finish, so the audit sees the screen at rest.
-        Thread.sleep(forTimeInterval: 2)
-        var visible = app.windows.firstMatch.frame
-        if onlyVisible {
-            let scroll = app.scrollViews.firstMatch.frame
-            visible = scroll.isEmpty ? visible : scroll
-            var bottom = visible.maxY
-            let tabs = app.tabBars.firstMatch
-            if tabs.exists { bottom = min(bottom, tabs.frame.minY) }
-            // The ask bar, composer and search field float above the list.
-            let field = app.textFields.firstMatch
-            if field.exists, field.frame.minY > visible.midY { bottom = min(bottom, field.frame.minY - 12) }
-            var top = visible.minY
-            let bar = app.navigationBars.firstMatch
-            if bar.exists { top = max(top, bar.frame.maxY) }
-            top += fadedTop
-            visible = CGRect(x: visible.minX, y: top, width: visible.width, height: bottom - top)
+    private func listIsAtEnd(_ app: XCUIApplication) -> Bool {
+        guard let root = try? app.snapshot(), let list = firstList(in: root) else { return true }
+        var last: CGRect?
+        func visit(_ node: any XCUIElementSnapshot) {
+            if node.elementType == .staticText { last = node.frame }
+            node.children.forEach(visit)
         }
-        try app.performAccessibilityAudit { issue in
-            let label = issue.element?.label ?? ""
-            // Scrolling shows the scroll indicator, which the audit reports with no element; so is the screen under a sheet.
-            if self.ignoresHiddenScreen || onlyVisible, issue.element == nil { return true }
-            // Wide layouts only: Dynamic Type reports on the system tab bar (no element) and on the right page's text
-            // (system text styles, the same views as on the phone, where the check passes).
-            if issue.auditType == .dynamicType, app.buttons["Desk"].firstMatch.exists {
-                guard let elementMinX = issue.element?.frame.minX else { return true }
-                if elementMinX >= app.windows.firstMatch.frame.midX { return true }
+        visit(list)
+        guard let last else { return true }
+        return last.maxY <= list.frame.maxY + 1
+    }
+
+    /// Scrolls the list to its end, one swipe at a time. A swipe that does not move the list is not enough to stop:
+    /// under load a swipe can be lost or fall short and leave the last lines cut off.
+    @MainActor
+    private func scrollToEnd(_ app: XCUIApplication) {
+        let list = app.scrollViews.firstMatch
+        for _ in 0..<8 {
+            if listIsAtEnd(app) { return }
+            list.swipeUp(velocity: .fast)
+            settle(app)
+        }
+    }
+
+    /// Labels of the elements that sit fully inside `area` right now.
+    @MainActor
+    private func labels(in area: CGRect, of app: XCUIApplication) -> Set<String> {
+        guard let root = try? app.snapshot() else { return [] }
+        var found = Set<String>()
+        func visit(_ node: any XCUIElementSnapshot) {
+            if !node.label.isEmpty, area.contains(node.frame) { found.insert(node.label) }
+            node.children.forEach(visit)
+        }
+        visit(root)
+        return found
+    }
+
+    /// The part of the screen that is audited: the list between the bars, without the strip where older content
+    /// fades out (`fadedTop`).
+    @MainActor
+    private func visibleArea(_ app: XCUIApplication, fadedTop: CGFloat) -> CGRect {
+        var visible = app.windows.firstMatch.frame
+        let scroll = app.scrollViews.firstMatch.frame
+        visible = scroll.isEmpty ? visible : scroll
+        var bottom = visible.maxY
+        let tabs = app.tabBars.firstMatch
+        if tabs.exists { bottom = min(bottom, tabs.frame.minY) }
+        // The ask bar, composer and search field float above the list.
+        let field = app.textFields.firstMatch
+        if field.exists, field.frame.minY > visible.midY { bottom = min(bottom, field.frame.minY - 12) }
+        var top = visible.minY
+        let bar = app.navigationBars.firstMatch
+        if bar.exists { top = max(top, bar.frame.maxY) }
+        top += fadedTop
+        return CGRect(x: visible.minX, y: top, width: visible.width, height: bottom - top)
+    }
+
+    private struct Found: Hashable {
+        let type: UInt64
+        let label: String
+    }
+
+    /// Audits long screens at each of `stops`, and screens that fit as they open.
+    @MainActor
+    private func audit(_ app: XCUIApplication, screen: String, stops: [Stop] = [], fadedTop: CGFloat = 0) throws {
+        // The tab screens open from their launch arguments, so a retry can start the app again. A sheet is opened by the test.
+        let relaunches = !ignoresHiddenScreen
+        if stops.isEmpty {
+            try audit(app, screen: screen, stop: nil, fadedTop: fadedTop, relaunches: relaunches)
+        }
+        for stop in stops { try audit(app, screen: screen, stop: stop, fadedTop: fadedTop, relaunches: relaunches) }
+    }
+
+    @MainActor
+    private func audit(_ app: XCUIApplication, screen: String, stop: Stop?, fadedTop: CGFloat, relaunches: Bool) throws {
+        // Only a part of the screen is audited when a list scrolls or fades at an edge; short screens are audited whole.
+        let partial = stop != nil || fadedTop > 0
+        var agreed: Set<Found>?
+        var finished = 0
+        var timeouts = 0
+        while finished < 3 {
+            // The list is put in place once. Every later audit runs on the screen the one before it left, which no longer needs to move.
+            if stop == .end, finished == 0 { scrollToEnd(app) }
+            settle(app)
+            let area = visibleArea(app, fadedTop: fadedTop)
+            let onScreen = partial ? labels(in: area, of: app) : []
+            let before = look(app)
+            let started = Date()
+            var found = Set<Found>()
+            // The third audit reports to XCTest (which keeps the screenshots), and only what the audits before it reported too.
+            let reports = finished == 2 ? agreed : nil
+            do {
+                try app.performAccessibilityAudit { issue in
+                    let label = issue.element?.label ?? ""
+                    // Scrolling shows the scroll indicator, which the audit reports with no element; so is the screen under a sheet.
+                    if self.ignoresHiddenScreen || partial, issue.element == nil { return true }
+                    // Wide layouts only: Dynamic Type reports on the system tab bar (no element) and on the right page's text
+                    // (system text styles, the same views as on the phone, where the check passes).
+                    if issue.auditType == .dynamicType, app.buttons["Desk"].firstMatch.exists {
+                        guard let elementMinX = issue.element?.frame.minX else { return true }
+                        if elementMinX >= app.windows.firstMatch.frame.midX { return true }
+                    }
+                    if self.ignored.contains(where: { $0.screen == screen && label.contains($0.label) }) { return true }
+                    if partial, !onScreen.contains(label) { return true }
+                    let key = Found(type: issue.auditType.rawValue, label: label)
+                    found.insert(key)
+                    guard let reports, reports.contains(key) else { return true }
+                    print("A11Y-ISSUE | \(screen) | \(issue.auditType) | \(issue.compactDescription) | \(label) | \(issue.element?.elementType.rawValue ?? 0) | \(issue.element?.frame ?? .zero) | \(issue.detailedDescription.prefix(300))")
+                    return false
+                }
+            } catch {
+                // "Audit failed to complete in time". The audit that timed out keeps running inside the simulator (in
+                // testmanagerd, one busy thread for each), and every one that piles up makes the next audits slower and
+                // more likely to time out too. So one more try, on a freshly launched app because the same one tends to
+                // hang the same way, and then stop.
+                timeouts += 1
+                var load = [Double](repeating: 0, count: 3)
+                getloadavg(&load, 3)
+                print("A11Y-NOTE | \(screen) | audit timed out after \(Int(Date().timeIntervalSince(started))) s (load average \(Int(load[0])))")
+                if timeouts > 1 {
+                    XCTFail("\(screen): \(error.localizedDescription) twice. The audits keep running in this simulator, "
+                            + "so run the tests again on a fresh one: ios/Scripts/ui-tests.sh")
+                    return
+                }
+                Thread.sleep(forTimeInterval: 10)
+                if relaunches {
+                    app.terminate()
+                    app.launch()
+                    waitForTabs(app)
+                    agreed = nil
+                    finished = 0
+                }
+                continue
             }
-            if self.ignored.contains(where: { $0.screen == screen && label.contains($0.label) }) { return true }
-            if onlyVisible, let frame = issue.element?.frame, !visible.contains(frame) { return true }
-            print("A11Y-ISSUE | \(screen) | \(issue.auditType) | \(issue.compactDescription) | \(label) | \(issue.element?.elementType.rawValue ?? 0) | \(issue.element?.frame ?? .zero) | \(issue.detailedDescription.prefix(300))")
-            return false
+            finished += 1
+            print("A11Y-NOTE | \(screen) | audit \(finished) | \(String(format: "%.1f", Date().timeIntervalSince(started))) s | "
+                  + "\(found.count) issues | the audit \(before == look(app) ? "left" : "moved") the list")
+            agreed = agreed.map { $0.intersection(found) } ?? found
+            // Clean once, or nothing in common between audits: what was reported came from the screen moving.
+            if agreed?.isEmpty == true || reports != nil { return }
         }
     }
 
@@ -107,10 +249,10 @@ final class AccessibilityAuditTests: XCTestCase {
         start.press(forDuration: 0.1, thenDragTo: top)
     }
 
-    @MainActor func testToday() throws { let app = launch(["-JuneTab", "today"]); waitForTabs(app); try audit(app, screen: "Today", scrollsToEnd: true) }
-    @MainActor func testDays() throws { let app = launch(["-JuneTab", "days"]); waitForTabs(app); try audit(app, screen: "Days", scrollsToEnd: true, fadedTop: 40) }
-    @MainActor func testChat() throws { let app = launch(["-JuneTab", "chat"]); waitForTabs(app); try audit(app, screen: "Chat", fadedTop: 56) }
-    @MainActor func testMap() throws { let app = launch(["-JuneTab", "map"]); waitForTabs(app); try audit(app, screen: "Map", scrollsToEnd: true) }
+    @MainActor func testToday() throws { let app = launch(["-JuneTab", "today"]); waitForTabs(app); try audit(app, screen: "Today", stops: [.start, .end]) }
+    @MainActor func testDays() throws { let app = launch(["-JuneTab", "days"]); waitForTabs(app); try audit(app, screen: "Days", stops: [.start, .end], fadedTop: 40) }
+    @MainActor func testChat() throws { let app = launch(["-JuneTab", "chat"]); waitForTabs(app); try audit(app, screen: "Chat", stops: [.end], fadedTop: 56) }
+    @MainActor func testMap() throws { let app = launch(["-JuneTab", "map"]); waitForTabs(app); try audit(app, screen: "Map", stops: [.start, .end]) }
     @MainActor func testLearned() throws { let app = launch(["-JuneTab", "learned"]); waitForTabs(app); try audit(app, screen: "Learned") }
 
     @MainActor
