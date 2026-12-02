@@ -5,6 +5,7 @@ import hashlib
 import json
 from collections import defaultdict
 from collections.abc import Iterable
+from itertools import islice, zip_longest
 from pathlib import Path
 from statistics import mean
 from tempfile import NamedTemporaryFile
@@ -20,6 +21,7 @@ from .models import DraftEditScore, StyleCheck, StyleChoice, StyleItem
 
 EXPORTS = ("mail", "notes", "docs")
 SOURCES = (*EXPORTS, "chat")
+MAX_EXAMPLES = 24
 
 TRAITS = {
     "length": {"brief": "Short and plain", "detailed": "Gives a little more detail"},
@@ -81,6 +83,14 @@ class GPUStyleModel:
 
 def identity(value: str | None) -> str:
     return (value or "").strip().casefold()
+
+
+def training_examples(samples: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    by_source = defaultdict(list)
+    for source, text in samples:
+        by_source[source].append((source, text))
+    rounds = zip_longest(*(reversed(group) for group in by_source.values()))
+    return list(islice((sample for group in rounds for sample in group if sample is not None), MAX_EXAMPLES))
 
 
 def edit_fraction(original: str, approved: str) -> float:
@@ -315,7 +325,7 @@ class WritingStyle:
             scope, key, thread = group
             if scope == "person" and len(groups[(scope, key, "")]) < 2:
                 continue
-            examples = samples[-24:]
+            examples = training_examples(samples)
             traits = await model.train([text[:2000] for _, text in examples])
             for dimension, value in traits.items():
                 if not isinstance(value, str) or value not in TRAITS.get(dimension, {}):

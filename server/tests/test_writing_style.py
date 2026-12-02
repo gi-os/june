@@ -132,6 +132,25 @@ def test_forget_invalidates_a_run_thats_in_flight(tmp_path):
     assert style.count("chat") == 0
 
 
+def test_general_style_training_keeps_samples_from_each_source(settings):
+    write_export(settings, "mail", *(
+        {"id": str(number), "authored_by_you": True, "text": f"Mail sample {number}"}
+        for number in range(24)
+    ))
+    style = WritingStyle(settings.server.data_dir)
+    style.connect("chat", [Writing(id="a", authored_by_you=True, text="Chat sample")])
+    style.connect("mail")
+    stub = StubLocalModel()
+    asyncio.run(style.train(GPUStyleModel(stub)))
+    (batch,) = stub.training
+    assert len(batch) == 24
+    assert "Chat sample" in batch
+    assert "Mail sample 23" in batch
+    assert "Mail sample 0" not in batch
+    style.disconnect("chat", forget=True)
+    assert style.items() == []
+
+
 def test_connecting_chat_wakes_training_and_reads_only_your_turns(settings, tmp_path):
     settings = replace(settings, source=tmp_path / "june.local.toml")
     client = paired(settings)
