@@ -1069,6 +1069,32 @@ def test_a_desk_sign_in_returns_only_its_status(browsing):
     assert result == "Sent the sign-in to shop.example. The site hasn't confirmed it yet." and "Page:" not in result
 
 
+def test_a_sign_in_counts_as_sent_by_the_form_or_by_the_pages_own_script():
+    page, frame = "https://shop.example/login", object()
+
+    class Request:
+        def __init__(self, url, method="POST", kind="document", navigation=False, where=frame):
+            self.url, self.method, self.resource_type, self.frame = url, method, kind, where
+            self._navigation = navigation
+
+        def is_navigation_request(self):
+            return self._navigation
+
+    def sends(*args, **kwargs):
+        return browser_module.sends_sign_in(Request(*args, **kwargs), frame, page)
+
+    assert sends("https://shop.example/session", navigation=True)  # the form's own POST
+    assert sends("https://shop.example/api/session", kind="fetch")  # most sign-in pages now
+    assert sends("https://shop.example/api/session", kind="xhr")
+    assert sends("https://shop.example/api/session", method="PUT", kind="fetch")
+    assert not sends("https://collect.other.example/session", kind="fetch")  # another site
+    assert not sends("https://shop.example:8443/session", navigation=True)  # another origin
+    assert not sends("https://shop.example/api/session", method="GET", kind="fetch")
+    assert not sends("https://shop.example/session?next=/", method="GET", navigation=True)
+    assert not sends("https://shop.example/collect", kind="ping")  # a beacon isn't the sign-in
+    assert not sends("https://shop.example/api/session", kind="fetch", where=object())  # a frame inside the page
+
+
 def test_a_sign_in_the_page_didnt_send_asks_for_you(browsing):
     client, june, fake = browsing
     tool(client, june, "browser_open", url="https://shop.example/login")
