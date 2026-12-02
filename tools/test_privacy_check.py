@@ -144,6 +144,28 @@ class PrivacyCheckTest(unittest.TestCase):
         result = self.scan("HEAD^..HEAD")
         self.assertEqual((result.returncode, result.stdout), (1, "sample file.txt:1: private-ipv4\n"))
 
+    @unittest.skipUnless(shutil.which("ssh-keygen"), "SSH signing needs ssh-keygen")
+    def test_checks_signed_commits_when_git_displays_signatures(self):
+        signing_key = self.root / "signing-key"
+        signers = self.root / "allowed-signers"
+        subprocess.run(
+            ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", signing_key],
+            check=True, capture_output=True,
+        )
+        signers.write_text(
+            f"{NOREPLY} {signing_key.with_suffix('.pub').read_text(encoding='utf-8')}",
+            encoding="utf-8",
+        )
+        self.git("config", "gpg.format", "ssh")
+        self.git("config", "user.signingkey", str(signing_key))
+        self.git("config", "gpg.ssh.allowedSignersFile", str(signers))
+        self.git("config", "commit.gpgsign", "true")
+        self.git("config", "log.showSignature", "true")
+        self.commit("signed\n")
+        self.assertIn('Good "git" signature', self.git("show", "-s", "--format=%ae", "HEAD"))
+        result = self.scan("HEAD^..HEAD")
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+
     def test_new_ref_checks_only_commits_not_tracked_on_the_remote(self):
         self.commit("already published\n", author="someone@example.org")
         self.git("update-ref", "refs/remotes/origin/main", "HEAD")

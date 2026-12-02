@@ -73,7 +73,7 @@ def read_allowlist():
 
 def added_lines(commit):
     diff = git(
-        "-c", "core.quotePath=true", "show", "--format=", "--patch", "--no-color",
+        "-c", "core.quotePath=true", "show", "--no-show-signature", "--format=", "--patch", "--no-color",
         "--no-renames", "--no-ext-diff", "--no-textconv", "--diff-merges=first-parent",
         "--src-prefix=a/", "--dst-prefix=b/", "--output-indicator-new=+",
         "--output-indicator-old=-", "--output-indicator-context= ", "--unified=0",
@@ -106,7 +106,7 @@ def added_paths(commit):
 def check_commit(commit, allowlist):
     found = False
     author, committer, message = git(
-        "show", "--no-patch", "--format=%ae%x00%ce%x00%B", commit, "--",
+        "show", "--no-show-signature", "--no-patch", "--format=%ae%x00%ce%x00%B", commit, "--",
     ).split("\0", 2)
     for role, email in (("author", author), ("committer", committer)):
         if not NOREPLY.fullmatch(email) and email.lower() not in BOT_EMAILS:
