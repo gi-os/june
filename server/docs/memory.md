@@ -1,6 +1,6 @@
 # Wiki memory
 
-**Status:** being built in phase 1. In `server/src/june_server/memory/` there is the page format, the git store, and an index with full-text search; the wiki endpoints are served from them. Vectors, the importer and the nightly job do not exist yet. Until the importer does, the wiki holds the sample pages and lives in `data/sample/`, so it can never be mixed with the wiki built from your own data. All names and examples here are invented.
+**Status:** being built in phase 1. In `server/src/june_server/memory/` there is the page format, the git store, and an index with full-text search; the wiki endpoints are served from them. The importer (`importer.py`) and the background worker (`worker.py`, see [worker.md](worker.md)) exist. Vectors and the nightly job as described below do not exist yet; the worker does part of the tidying. The sample pages live in `data/sample/` and your own wiki in `data/mine/`, so they can never be mixed. All names and examples here are invented.
 
 June remembers by keeping a wiki. Each person, device, project and place gets one markdown page. The pages live in their own git repository under `data/wiki/`. A SQLite file next to it makes them searchable. A nightly job keeps the wiki tidy and reports what it changed.
 
@@ -248,6 +248,8 @@ Then one commit for the batch, and the index is updated for the pages in it, all
 - **The first import runs on a branch.** Ninety days of data lands on `import/first` in the wiki repository. We read the diff, run the test set against it, and only then merge. If it is bad, we delete the branch, fix the prompts and run it again. Nothing is lost.
 
 ## Nightly cleanup
+
+*Not built as one job yet. The worker does some of these steps (see [worker.md](worker.md)).*
 
 Runs when the house is quiet. Before it starts, it tags the wiki (`night/2026-11-30`), so the whole night can be undone at once. Each step makes its own commits and its own entries on the Learned screen.
 
