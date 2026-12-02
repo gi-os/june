@@ -51,7 +51,9 @@ If something does not work, run `june doctor` first.
 
 ## Update
 
-Run the install line again, and press Enter through the questions. Your settings and data stay.
+Run the install line again, and press Enter through the questions. Your settings and data stay. It installs the newest release, with the dependency versions in `server/uv.lock`. While no release exists yet it installs `main` and tells you so.
+
+On a Mac that updates itself, June moves only to releases the owner signed. See "Signed updates" in [server/docs/deploy.md](../server/docs/deploy.md).
 
 ## Uninstall
 
