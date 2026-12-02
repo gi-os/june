@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "array",
+  "items": {
+    "oneOf": [
+      {
+        "type": "object",
+        "properties": {"event": {"const": "step"}, "data": {"$ref": "tool-summary.json"}},
+        "required": ["event", "data"],
+        "additionalProperties": false
+      },
+      {
+        "type": "object",
+        "properties": {"event": {"const": "message"}, "data": {"$ref": "message.json"}},
+        "required": ["event", "data"],
+        "additionalProperties": false
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event": {"const": "approval"},
+          "data": {
+            "type": "object",
+            "properties": {
+              "id": {"type": "string"},
+              "title": {"type": "string"},
+              "command": {"type": "string"},
+              "explain": {"type": "string"}
+            },
+            "required": ["id", "title", "command", "explain"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["event", "data"],
+        "additionalProperties": false
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event": {"const": "change"},
+          "data": {
+            "type": "object",
+            "properties": {
+              "label": {"type": "string"},
+              "before": {"type": "string"},
+              "after": {"type": "string"}
+            },
+            "required": ["label", "before", "after"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["event", "data"],
+        "additionalProperties": false
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event": {"const": "status"},
+          "data": {
+            "type": "object",
+            "properties": {
+              "status": {"type": "string", "enum": ["working", "needs_you", "done", "failed"]}
+            },
+            "required": ["status"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["event", "data"],
+        "additionalProperties": false
+      }
+    ]
+  },
+  "minItems": 1
+}

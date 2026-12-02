@@ -8,12 +8,15 @@ same generic defaults as ``config/june.example.toml``, so it runs on any laptop.
 from __future__ import annotations
 
 import os
+import re
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
 CONFIG_ENV = "JUNE_CONFIG"
 LOCAL_CONFIG = Path("config") / "june.local.toml"
+DEFAULT_GIT_COMMIT_EMAIL = "15931917+gi-os@users.noreply.github.com"
+GITHUB_NOREPLY_EMAIL = re.compile(r"[A-Za-z0-9._+\[\]-]+@users\.noreply\.github\.com", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -33,6 +36,11 @@ class ServerSettings:
     # The interactive API docs at /docs and the schema at /openapi.json. Turn them
     # off when the server can be reached from the internet (a tunnel, say).
     docs: bool = True
+    git_commit_email: str = DEFAULT_GIT_COMMIT_EMAIL
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.git_commit_email, str) or not GITHUB_NOREPLY_EMAIL.fullmatch(self.git_commit_email):
+            raise ValueError("server.git_commit_email must be a GitHub noreply address")
 
 
 @dataclass(frozen=True)
