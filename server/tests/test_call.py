@@ -152,3 +152,17 @@ def test_each_turn_logs_how_long_each_step_took(real_call, fake_model, caplog):
     steps = r"asked \+\d+ ms, first token \+\d+ ms, first words sent \+\d+ ms, said \+\d+\.\d\d s, 4 words, prompt [\d,]+ chars"
     assert re.fullmatch(r"call t1: " + steps, lines[0]), lines[0]
     assert "training" not in lines[0]  # what was said never goes in the log
+
+
+def test_a_call_warms_the_model_with_the_first_turns_prompt(real_call, fake_model):
+    """When the call opens, the model reads the start of the prompt, so the first turn finds it cached."""
+    fake_model.replies.append("hey")
+    with real_call.websocket_connect("/v1/call") as socket:
+        socket.receive_json()
+        socket.send_json({"type": "say", "id": "t1", "text": "you there"})
+        until_said(socket)
+    warm, turn = fake_model.calls[-2:]
+    assert warm["max_tokens"] == 1 and not warm["stream"] and warm["model"] == "fast-model"
+    assert warm["messages"][:-1] == turn["messages"][:-1]  # everything but the question is already read
+    assert turn["max_tokens"] > 1 and turn["messages"][-1] == {"role": "user", "content": "you there"}
+

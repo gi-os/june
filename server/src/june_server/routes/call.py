@@ -33,6 +33,7 @@ router = APIRouter()
 
 SAMPLE_ANSWER = "it still needs ethernet. the longer cable lands thursday"
 CALL_HISTORY = 10  # chat messages a call starts with
+WARM_WAIT = 3.0  # most seconds the first turn waits for the warm-up; after that the model server queues it anyway
 MOST_CALL_TURNS = 60  # a long call starts dropping its oldest turns after this many messages
 
 
@@ -56,6 +57,8 @@ async def call(socket: WebSocket) -> None:
     told_to_update = False
     # The call's own history: the last few chat messages when it began, then each turn as it happens.
     history = list(state.messages[-CALL_HISTORY:]) if state.real else []
+    # The model at home reads the start of the prompt while you talk, so the first turn finds it cached.
+    warming = asyncio.create_task(_warm(state, list(history))) if state.real and state.fast_brain is not None else None
 
     async def send(message: dict) -> None:
         with contextlib.suppress(RuntimeError, WebSocketDisconnect):
@@ -70,6 +73,8 @@ async def call(socket: WebSocket) -> None:
                 if state.fast_brain is None:
                     await send({"type": "error", "code": "unavailable", "message": "June has no model set up yet."})
                     return
+                if warming is not None and not warming.done():
+                    await asyncio.wait({warming}, timeout=WARM_WAIT)  # one request after the other: the turn reuses what it read
                 pieces = state.call_words(text, history, timing)
             else:
                 pieces = _sample_words(pause)
@@ -152,6 +157,20 @@ async def call(socket: WebSocket) -> None:
         return
     finally:
         await stop()
+        if warming is not None:
+            warming.cancel()
+
+
+async def _warm(state, history: list) -> None:
+    began = _now()
+    try:
+        await state.warm_call(history)
+    except ModelError as problem:
+        log.info("call warm-up failed: %s", problem)  # the first turn says so if the model is really down
+    except Exception:
+        log.exception("call warm-up failed")
+    else:
+        log.info("call warmed up in %.0f ms", (_now() - began) * 1000)
 
 
 def _now() -> float:
