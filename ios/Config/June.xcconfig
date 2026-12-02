@@ -1,0 +1,19 @@
+// Build settings that change per person or per release. project.yml points both configurations here.
+//
+// Don't put your own values in this file. Copy Signing.example.xcconfig to Signing.xcconfig
+// (git ignores it) and set them there; the include at the bottom wins over the defaults above it.
+// Without a Signing.xcconfig, the defaults build fine, and ios/install.sh signs with a free Apple ID.
+
+// The bundle ID. It must be one you own, and it must match the app in App Store Connect.
+JUNE_BUNDLE_ID = io.github.gi-os.june
+
+// Your Apple Developer team ID (10 characters). Empty means unsigned; install.sh passes its own.
+DEVELOPMENT_TEAM =
+
+// The version people see. Change it by hand for each release (1.0, 1.1, ...).
+MARKETING_VERSION = 1.0
+
+// The build number. ios/release.sh sets it on every upload; this is only for local builds.
+CURRENT_PROJECT_VERSION = 1
+
+#include? "Signing.xcconfig"
