@@ -53,7 +53,7 @@ Whatever is in `never_send` stays home, always. Recordings do too. On a cloud br
 
 What you type goes to Claude when the message goes there: that is the question `auto` asks.
 
-A line for a day is kept against what Claude was allowed to see, so it is written again when that changes. What is private is decided for the model that will be sent to, in one lookup: a key file that goes away halfway sends nothing. A Desk task on Claude that waits for an OK stops, with a plain message, if your settings get stricter meanwhile (the cloud turned off, or more kept home). On a Claude server the saved `cloud` setting from a model at home is left as it was, so going back to a model at home doesn't turn a "never" into "allowed".
+Claude reads the skills that came with June and the ones it saved itself; a skill saved while the model at home answered stays home. A line for a day is kept against what Claude was allowed to see, so it is written again when that changes. What is private is decided for the model that will be sent to, in one lookup: a key file that goes away halfway sends nothing. A Desk task on Claude that waits for an OK stops, with a plain message, if your settings get stricter meanwhile (the cloud turned off, or more kept home). On a Claude server the saved `cloud` setting from a model at home is left as it was, so going back to a model at home doesn't turn a "never" into "allowed".
 
 ## How it talks to Claude
 

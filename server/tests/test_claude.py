@@ -1020,6 +1020,37 @@ def test_the_line_for_a_day_is_written_again_when_what_may_leave_home_changes(on
     assert "Dentist" in fake_claude.calls[-1].body["messages"][-1]["content"][0]["text"]
 
 
+def test_a_schema_with_references_and_alternatives_is_checked_all_the_way_down():
+    point = {"type": "object", "required": ["x"], "properties": {"x": {"type": "integer"}}}
+    schema = {
+        "type": "object",
+        "$defs": {"Point": point},
+        "required": ["at"],
+        "properties": {"at": {"$ref": "#/$defs/Point"}, "tag": {"anyOf": [{"type": "string"}, {"type": "null"}]}},
+    }
+    assert fits(schema, {"at": {"x": 1}, "tag": None}) and fits(schema, {"at": {"x": 1}, "tag": "a"})
+    assert not fits(schema, {"at": {}})  # a required field inside the reference
+    assert not fits(schema, {"at": {"x": "1"}}) and not fits(schema, {"at": {"x": 1}, "tag": 5})
+    assert not fits({"$ref": "#/$defs/Missing"}, {})  # can't follow it: no
+    assert not fits({"$defs": {"A": {"$ref": "#/$defs/A"}}, "$ref": "#/$defs/A"}, {})  # a loop: no
+
+
+def test_a_cloud_model_gets_only_the_skills_that_shipped_or_that_claude_wrote(on_claude, fake_claude):
+    state = june(on_claude)
+    state.skills.save("zebra-report", "When they ask about the zebra report", "Read the zebra numbers from my messages and add them up")
+    shipped = next(iter(state.skills.shipped()))  # one that came with June
+    offered = {skill.name for skill in state.skills_for({"messages"})}
+    assert shipped in offered and "zebra-report" not in offered  # written at home: stays home
+    assert {skill.name for skill in state.skills_for(frozenset())} >= {shipped, "zebra-report"}  # at home, all of them
+    fake_claude.replies += [{"tools": [{"id": "toolu_1", "name": "read_skill", "input": {"name": "zebra-report"}}]}, "I don't have that one"]
+    send(on_claude, text="what's in the zebra report")
+    given = json.dumps(fake_claude.calls[-1].body["messages"][-1])
+    assert "No skill by that name" in given and "Read the zebra numbers" not in json.dumps(fake_claude.calls[0].body)
+    # One Claude saves itself is its own to read.
+    fake_claude.replies += [{"tools": [{"id": "toolu_2", "name": "save_skill", "input": {"name": "tea-order", "description": "When they ask for tea", "instructions": "Make the tea strong"}}]}, "saved"]
+    send(on_claude, text="remember how I like tea")
+    assert "tea-order" in {skill.name for skill in state.skills_for({"messages"})}
+
 # --- spaces (contract 0.7): a space whose cloud isn't allowed keeps its content home, like never_send ----------
 
 
@@ -1100,6 +1131,42 @@ def test_a_chat_turn_stops_when_the_cloud_is_turned_off_in_the_middle(both, fake
     events = send(both, text="what's up with the mac mini", agent="claude")
     assert events[-1] == ("error", {"code": "unavailable", "message": "Your privacy settings changed, so this stopped."})
     assert len(fake_claude.calls) == 1  # no second request went to Claude
+
+
+def test_schemas_that_are_true_or_false_and_ambiguous_choices(on_claude):
+    assert fits({"allOf": [{"type": "object"}, True]}, {}) and not fits({"allOf": [{"type": "object"}, False]}, {})
+    assert fits({"properties": {"a": True}}, {"a": 1}) and not fits({"properties": {"a": False}}, {"a": 1})
+    assert fits({"$defs": {"Any": True}, "properties": {"a": {"$ref": "#/$defs/Any"}}}, {"a": 1})  # a reference to true
+    assert not fits({"$defs": {"No": False}, "properties": {"a": {"$ref": "#/$defs/No"}}}, {"a": 1})  # to false: a no, not "unresolved"
+    assert not fits({"items": False}, [1]) and fits({"items": False}, [])
+    assert not fits({"properties": {"a": 5}}, {"a": 1})  # not a schema at all: a no, never an error
+    assert fits({"oneOf": [{"type": "integer"}, {"type": "string"}]}, 5)
+    assert not fits({"oneOf": [{"type": "integer"}, {"type": ["integer", "string"]}]}, 5)  # two fit: ambiguous
+    assert not fits({"additionalProperties": {"type": "integer"}}, {"x": "no"})
+
+
+def test_a_tool_input_that_a_schema_cant_read_is_refused_not_a_crash(fake_claude):
+    brain = ClaudeBrain(KEY, "claude-opus-5-5")
+    tools = [{"type": "function", "function": {"name": "odd", "description": "x", "parameters": {"type": "object", "required": 5}}}]
+    fake_claude.replies.append({"text": "ok", "tools": [{"id": "toolu_1", "name": "odd", "input": {"a": 1}}]})
+    message = collect(brain, [{"role": "user", "content": "go"}], tools)[-1][1]
+    assert message["tool_calls"][0].get("invalid") is True  # the turn still ends with a reply
+
+
+def test_a_skill_changed_at_home_hides_neither_the_shipped_one_nor_claudes_own_edit(on_claude, fake_claude):
+    state = june(on_claude)
+    shipped = state.skills.shipped()
+    name = next(iter(shipped))
+    original = shipped[name]
+    state.skills.save(name, original.description, "My own steps, written at home: " + original.instructions)  # a local override
+    offered = {skill.name: skill for skill in state.skills_for({"messages"})}
+    assert offered[name].instructions == original.instructions  # Claude gets the shipped copy, not nothing and not the override
+    # A skill Claude wrote counts as it was left. Changed at home afterwards (or put back by an undo), it no longer does.
+    state.skills.save("tea-order", "When they ask for tea", "Make the tea strong")
+    state._note_skill_writer(state.skills.get("tea-order"), True)
+    assert "tea-order" in {skill.name for skill in state.skills_for({"messages"})}
+    state.skills.save("tea-order", "When they ask for tea", "Ask the neighbours first (written at home)")
+    assert "tea-order" not in {skill.name for skill in state.skills_for({"messages"})}
 
 
 def test_the_background_worker_leaves_out_facts_noted_at_home_on_a_claude_brain(on_claude):

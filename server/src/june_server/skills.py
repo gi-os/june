@@ -124,6 +124,10 @@ class SkillStore:
                 found[skill.name] = skill
         return found
 
+    def shipped(self) -> dict[str, Skill]:
+        """The skills that came with June, as they shipped."""
+        return self._read(self.bundled)
+
     def all(self) -> list[Skill]:
         """Every skill in use, by name: the bundled ones, then June's own (which win). Read
         from disk each time, so a change counts at once."""
