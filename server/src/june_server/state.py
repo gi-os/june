@@ -63,7 +63,7 @@ from .proposals import DRAFT_CARD, Drafts, Proposals
 from .style import SOURCES as STYLE_SOURCES, GPUStyleModel, StyleModel, Writing, WritingStyle
 from .tasks import TaskStore
 from .today import TodayCards
-from .voice import Voice, chat_tidy, find_soul
+from .voice import CALL_SOUL, Voice, chat_tidy, find_soul
 from .brain import (
     AGENT_TOOL_NAMES,
     MOST_TOOL_ROUNDS,
@@ -1724,7 +1724,7 @@ class State:
         past = self.history_for(brain, past)
         # The instructions stay the same from turn to turn, so the model server can reuse what it already read
         # (prompt caching); what changes each turn, the notes, goes with the question.
-        system = system_prompt(self.voice.system_prompt(), clock.today(), [], self.settings.you.name, withheld=withheld)
+        system = system_prompt(CALL_SOUL, clock.today(), [], self.settings.you.name, withheld=withheld)  # short: read before every first word
         turns = conversation(past, text, limit=None if history is not None else 10)[:-1]
         return withheld, [{"role": "system", "content": system + "\n\n" + self.CALL_GUIDE}, *turns]
 
