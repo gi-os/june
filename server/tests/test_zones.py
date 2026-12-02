@@ -299,9 +299,9 @@ def test_a_card_the_gate_approved_is_given_under_the_caps(start_keys):
 def test_two_cards_asked_for_at_once_cannot_both_fit_under_one_cap(start_keys):
     running = start_keys(caps=("100", "60"))
     slow_card = running.keys.vault.card
-    both_in = threading.Barrier(2, timeout=3)  # with the cap held right, only one gets here
+    both_in = threading.Barrier(2, timeout=10)
 
-    def card(item):  # the vault is slow: both requests are past their checks before either card comes back
+    def card(item):  # both requests have their card from the vault before either is counted
         try:
             both_in.wait()
         except threading.BrokenBarrierError:
@@ -325,6 +325,24 @@ def test_two_cards_asked_for_at_once_cannot_both_fit_under_one_cap(start_keys):
         thread.join(30)
     assert sorted(results) == [CARD_NUMBER, "That would go past today's cap of 100."]
     assert running.keys.ledger.spent_today() == Decimal("60")
+
+
+def test_a_card_is_counted_on_the_day_it_leaves_keys(start_keys):
+    running = start_keys(caps=("100", "60"), audit=False)
+    day = [dt.datetime(2026, 12, 2, 23, 59, 59, tzinfo=dt.timezone.utc)]
+    running.keys.ledger._now = lambda: day[0]
+    real = running.keys.vault.card
+
+    def card(item):  # the vault lookup runs past midnight
+        day[0] = dt.datetime(2026, 12, 3, 0, 0, 1, tzinfo=dt.timezone.utc)
+        return real(item)
+
+    running.keys.vault.card = card
+    assert running.client.card("card_1", "https://shop.example", "60", {"seq": 1})["number"] == CARD_NUMBER
+    assert running.keys.ledger.spent_today() == Decimal("60")  # on the day it left Keys
+    with pytest.raises(KeysError, match="today's cap"):
+        running.client.card("card_1", "https://shop.example", "60", {"seq": 2})
+    assert running.keys.ledger._data["used"].keys() == {"seq:1"}  # the refused one can be asked for again
 
 
 def test_a_card_that_could_not_be_handed_out_is_not_counted(start_keys):

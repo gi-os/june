@@ -169,13 +169,6 @@ class Ledger:
             self._save()
             return True
 
-    def refund(self, cost: Decimal) -> None:
-        """A card that was counted could not be handed out after all."""
-        with self._lock:
-            today = self._now().date().isoformat()
-            self._data["spent"][today] = str(max(Decimal(self._data["spent"].get(today, "0")) - cost, Decimal(0)))
-            self._save()
-
 
 class AccessLog:
     """One JSON line per request: when, who, what, and how it went. Never a secret."""
@@ -297,19 +290,17 @@ class Keys:
         card_id = str(body.get("card") or "")
         if not self.ledger.use(key):
             raise Refused("That gate record was used already.")
-        counted = False
         try:
             if card_id not in {c.id for c in self.vault.cards()}:
                 raise Refused("There is no such card.")
-            # Counted before the card is handed out, whether or not the order goes through.
-            if not self.ledger.spend_within(cost, self.cfg.daily_cap):
-                raise Refused(f"That would go past today's cap of {self.cfg.daily_cap}.")
-            counted = True
             details = self.vault.card(card_id)
+            # Checked and counted in one step right before the card leaves Keys, on the day it leaves,
+            # whether or not the order goes through. A card that doesn't fit never leaves.
+            if not self.ledger.spend_within(cost, self.cfg.daily_cap):
+                del details
+                raise Refused(f"That would go past today's cap of {self.cfg.daily_cap}.")
         except BaseException:
             self.ledger.unuse(key)
-            if counted:
-                self.ledger.refund(cost)
             raise
         self.log.write(uid, "card", "given", site=where, card=card_id, cost=str(cost), record=_seq(body))
         return {"card": details}

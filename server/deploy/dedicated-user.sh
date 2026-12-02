@@ -103,24 +103,32 @@ install_from() {  # example, destination, mode[, what to call it]
 }
 
 # A read rule, added once (running again adds no second copy), and taken off however many there are.
-allow() {  # [sudo] account rights path...
-  pre=""; [ "$1" != sudo ] || { pre=sudo; shift; }
-  who="$1"; rights="$2"; shift 2
+# The first word is the account whose files they are, and the rule is set as that account, never as
+# root: a link June's account put in place can only lead to what that account could change anyway.
+allow() {  # files-owner account rights path...
+  as=""; [ "$1" = "$OWNER" ] || as="sudo -u $1"
+  who="$2"; rights="$3"; shift 3
   for path in "$@"; do
-    if [ "$APPLY" = 1 ] && $pre ls -led "$path" 2>/dev/null | grep -q "user:$who allow $rights\$"; then continue; fi
-    run $pre chmod +a "user:$who allow $rights" "$path"
+    if [ "$APPLY" = 1 ] && $as ls -led "$path" 2>/dev/null | grep -q "user:$who allow $rights\$"; then continue; fi
+    run $as chmod +a "user:$who allow $rights" "$path"
   done
 }
-disallow() {  # [sudo] account rights path...
-  pre=""; [ "$1" != sudo ] || { pre=sudo; shift; }
-  who="$1"; rights="$2"; shift 2
+disallow() {  # files-owner account rights path...
+  as=""; [ "$1" = "$OWNER" ] || as="sudo -u $1"
+  who="$2"; rights="$3"; shift 3
   for path in "$@"; do
     if [ "$APPLY" = 1 ]; then
-      while $pre chmod -a "user:$who allow $rights" "$path" 2>/dev/null; do :; done
+      while $as chmod -a "user:$who allow $rights" "$path" 2>/dev/null; do :; done
     else
-      printf '+ %s chmod -a "user:%s allow %s" %s\n' "$pre" "$who" "$rights" "$path"
+      printf '+ %s chmod -a "user:%s allow %s" %s\n' "${as:-}" "$who" "$rights" "$path"
     fi
   done
+}
+
+# Copy a secret from one account to another without root ever opening either path: read as the one,
+# written as the other (umask 077), and only kept when it isn't empty.
+hand_over() {  # from-account from-path to-account to-path
+  sudo -u "$1" cat "$2" | sudo -u "$3" sh -c 'umask 077; cat > "$1.new" && [ -s "$1.new" ] && mv "$1.new" "$1"' _ "$4"
 }
 
 # A launch daemon, loaded again if it already is (running --zones again after an update).
@@ -248,45 +256,64 @@ if [ "$ZONES" = 1 ]; then
     echo "+ copy the venv's Python to june-reader-python beside it, sign it (codesign -s -), link it as $LIBEXEC/bin/june-reader-python"
   fi
 
-  # 4. Keys' settings, with the spending caps June's settings have.
-  CAPS=""
+  #    Before anything else changes: the Claude key file June's settings name must be a plain file.
+  #    June's settings are hers to write, so nothing read from them goes into a command line here.
+  CLAUDE_FILE=""
   if [ "$APPLY" = 1 ]; then
-    CAPS="$(sudo -u "$NAME" "$PY" -I -c "import sys, tomllib; a = tomllib.load(open(sys.argv[1], 'rb')).get('actions', {}); print(str(a.get('daily_spending_cap', '')).strip(), str(a.get('per_purchase_cap', '')).strip())" "$CORE_CONFIG" 2>/dev/null || true)"
+    CLAUDE_FILE="$(sudo -u "$NAME" "$PY" -I -c "$KEY_FILE" "$CORE_CONFIG" "$CORE_DATA")"
+    if [ -n "$CLAUDE_FILE" ] && sudo -u "$NAME" test -L "$CLAUDE_FILE"; then
+      echo "The Claude key file June's settings name is a link. Put the key itself there (a plain file, chmod 600), then run this again." >&2
+      exit 1
+    fi
   fi
-  DAILY="$(echo "$CAPS" | awk '{print $1}')"
-  EACH="$(echo "$CAPS" | awk '{print $2}')"
-  install_from "$DEPLOY/keys.example.toml" "$ETC/keys.toml" 644 "keys.example.toml, with the caps under [actions] in June's settings"
-  if [ "$APPLY" = 1 ] && { [ -z "$DAILY" ] || [ -z "$EACH" ]; }; then
-    echo "Note: June's settings lack daily_spending_cap or per_purchase_cap, so Keys gives out no card until both are set in $ETC/keys.toml."
+
+  # 4. Keys' settings, made once, with the spending caps June's settings have. Later runs leave them.
+  if [ "$APPLY" = 1 ] && [ -f "$ETC/keys.toml" ]; then
+    echo "$ETC/keys.toml is there already; left as it is (deploy/keys.example.toml shows any new settings)."
+  else
+    if [ "$APPLY" = 1 ]; then
+      CAPS="$(sudo -u "$NAME" "$PY" -I -c "import sys, tomllib; a = tomllib.load(open(sys.argv[1], 'rb')).get('actions', {}); print(str(a.get('daily_spending_cap', '')).strip(), str(a.get('per_purchase_cap', '')).strip())" "$CORE_CONFIG" 2>/dev/null || true)"
+      DAILY="$(echo "$CAPS" | awk '{print $1}')"
+      EACH="$(echo "$CAPS" | awk '{print $2}')"
+      # Only an amount goes into Keys' settings: anything else from June's settings is dropped.
+      case "$DAILY" in ''|*[!0-9.]*) DAILY="" ;; esac
+      case "$EACH" in ''|*[!0-9.]*) EACH="" ;; esac
+      echo "$DAILY" | grep -Eqx '[0-9]{1,7}(\.[0-9]{1,2})?' || DAILY=""
+      echo "$EACH" | grep -Eqx '[0-9]{1,7}(\.[0-9]{1,2})?' || EACH=""
+    fi
+    install_from "$DEPLOY/keys.example.toml" "$ETC/keys.toml" 644 "keys.example.toml, with the caps under [actions] in June's settings"
+    if [ "$APPLY" = 1 ] && { [ -z "$DAILY" ] || [ -z "$EACH" ]; }; then
+      echo "Note: June's settings have no daily_spending_cap or per_purchase_cap amount, so Keys gives out no card until both are set in $ETC/keys.toml."
+    fi
   fi
 
   # 5. The secrets move to Keys: the Claude key file June's settings name, and the Bitwarden session goes
   #    (you unlock it again as Keys).
   if [ "$APPLY" = 1 ]; then
-    CLAUDE_FILE="$(sudo -u "$NAME" "$PY" -I -c "$KEY_FILE" "$CORE_CONFIG" "$CORE_DATA")"
-    if [ -n "$CLAUDE_FILE" ]; then
-      sudo sh -c "if [ -f '$CLAUDE_FILE' ]; then mv '$CLAUDE_FILE' '$KEYS_DIR/secrets/anthropic_key' && chown '$KEYS' '$KEYS_DIR/secrets/anthropic_key' && chmod 600 '$KEYS_DIR/secrets/anthropic_key'; fi"
-    elif ! sudo test -f "$KEYS_DIR/secrets/anthropic_key"; then
-      echo "Note: June's settings name no Claude key file (it comes from an environment variable). Give it to Keys by hand: see server/docs/zones.md."
+    if [ -n "$CLAUDE_FILE" ] && sudo -u "$NAME" test -f "$CLAUDE_FILE"; then
+      hand_over "$NAME" "$CLAUDE_FILE" "$KEYS" "$KEYS_DIR/secrets/anthropic_key"
+      sudo -u "$NAME" rm -f "$CLAUDE_FILE"
+    elif ! sudo -u "$KEYS" test -s "$KEYS_DIR/secrets/anthropic_key"; then
+      echo "Note: Keys has no Claude key, and June's settings name no key file (it may come from an environment variable). Give it to Keys by hand: see server/docs/zones.md."
     fi
   else
-    echo "+ move the Claude key file that [claude] api_key_file names (under $CORE_DATA when relative) to $KEYS_DIR/secrets/anthropic_key ($KEYS, 600)"
+    echo "+ copy the Claude key file that [claude] api_key_file names (under $CORE_DATA when relative) to $KEYS_DIR/secrets/anthropic_key, read as $NAME and written as $KEYS, then delete it as $NAME"
   fi
-  run sudo rm -f "$CORE_DATA/secrets/bw_session"
+  run sudo -u "$NAME" rm -f "$CORE_DATA/secrets/bw_session"
 
   # 6. Read rules. Keys reads June's audit log (to check the gate's records) and nothing else of hers.
-  run sudo -u "$NAME" sh -c "umask 077; touch '$CORE_DATA/audit.jsonl'"
-  allow sudo "$KEYS" search "$HOMEDIR" "$HOMEDIR/june" "$CORE_DATA"
-  allow sudo "$KEYS" read,readattr "$CORE_DATA/audit.jsonl"
+  run sudo -u "$NAME" sh -c 'umask 077; touch "$1"' _ "$CORE_DATA/audit.jsonl"
+  allow "$NAME" "$KEYS" search "$HOMEDIR" "$HOMEDIR/june" "$CORE_DATA"
+  allow "$NAME" "$KEYS" read,readattr "$CORE_DATA/audit.jsonl"
   #    The reader reads your Messages folder and nothing else of yours. Your Terminal needs Full Disk
   #    Access for this step (System Settings, Privacy & Security), since macOS guards that folder.
   if [ "$READER" != "$OWNER" ]; then
-    allow "$READER" search "$HOME" "$HOME/Library"
-    allow "$READER" list,search,readattr "$MESSAGES"
-    allow "$READER" read,readattr,file_inherit,only_inherit "$MESSAGES"
+    allow "$OWNER" "$READER" search "$HOME" "$HOME/Library"
+    allow "$OWNER" "$READER" list,search,readattr "$MESSAGES"
+    allow "$OWNER" "$READER" read,readattr,file_inherit,only_inherit "$MESSAGES"
     for file in "$MESSAGES/chat.db" "$MESSAGES/chat.db-wal" "$MESSAGES/chat.db-shm"; do
       [ "$APPLY" = 0 ] || [ -e "$file" ] || continue
-      allow "$READER" read,readattr "$file"
+      allow "$OWNER" "$READER" read,readattr "$file"
     done
   fi
 
@@ -333,22 +360,26 @@ if [ "$UNDO" = 1 ]; then
   if [ "$APPLY" = 1 ]; then
     CLAUDE_FILE="$(sudo -u "$NAME" "$PY" -I -c "$KEY_FILE" "$CORE_CONFIG" "$CORE_DATA")"
     CLAUDE_FILE="${CLAUDE_FILE:-$CORE_DATA/secrets/anthropic_key}"
-    sudo sh -c "if [ -f '$KEYS_DIR/secrets/anthropic_key' ]; then mv '$KEYS_DIR/secrets/anthropic_key' '$CLAUDE_FILE' && chown '$NAME' '$CLAUDE_FILE' && chmod 600 '$CLAUDE_FILE'; fi"
+    if sudo -u "$KEYS" test -s "$KEYS_DIR/secrets/anthropic_key"; then
+      sudo -u "$NAME" mkdir -p -m 700 "$(dirname "$CLAUDE_FILE")"
+      hand_over "$KEYS" "$KEYS_DIR/secrets/anthropic_key" "$NAME" "$CLAUDE_FILE"
+      sudo -u "$KEYS" rm -f "$KEYS_DIR/secrets/anthropic_key"
+    fi
   else
-    echo "+ move $KEYS_DIR/secrets/anthropic_key back to the file [claude] api_key_file names ($NAME, 600)"
+    echo "+ copy $KEYS_DIR/secrets/anthropic_key back to the file [claude] api_key_file names, read as $KEYS and written as $NAME, then delete it as $KEYS"
   fi
-  run sudo rm -f "$KEYS_DIR/secrets/bw_session"
+  run sudo -u "$KEYS" rm -f "$KEYS_DIR/secrets/bw_session"
   # 4. The read rules off.
-  disallow sudo "$KEYS" read,readattr "$CORE_DATA/audit.jsonl"
-  disallow sudo "$KEYS" search "$CORE_DATA" "$HOMEDIR/june" "$HOMEDIR"
+  disallow "$NAME" "$KEYS" read,readattr "$CORE_DATA/audit.jsonl"
+  disallow "$NAME" "$KEYS" search "$CORE_DATA" "$HOMEDIR/june" "$HOMEDIR"
   if [ "$READER" != "$OWNER" ]; then
     for file in "$MESSAGES/chat.db" "$MESSAGES/chat.db-wal" "$MESSAGES/chat.db-shm"; do
       [ "$APPLY" = 0 ] || [ -e "$file" ] || continue
-      disallow "$READER" read,readattr "$file"
+      disallow "$OWNER" "$READER" read,readattr "$file"
     done
-    disallow "$READER" read,readattr,file_inherit,only_inherit "$MESSAGES"
-    disallow "$READER" list,search,readattr "$MESSAGES"
-    disallow "$READER" search "$HOME/Library" "$HOME"
+    disallow "$OWNER" "$READER" read,readattr,file_inherit,only_inherit "$MESSAGES"
+    disallow "$OWNER" "$READER" list,search,readattr "$MESSAGES"
+    disallow "$OWNER" "$READER" search "$HOME/Library" "$HOME"
   fi
   # 5. Restart June, reading her secrets herself again.
   run sudo launchctl kickstart -k "system/$LABEL"

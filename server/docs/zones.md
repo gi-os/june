@@ -70,9 +70,9 @@ The first makes Core's own account, if June doesn't have one yet. `--zones --app
 1. Makes the accounts `junekeys` and `junereader` (standard, hidden, no admin, no shell) and the group `junecore` with only `junebox` in it.
 2. Makes the folders: `~junekeys/keys` with `secrets/` and `bitwarden/` (700, Keys'), `/var/june/keys` (710, Keys', group `junecore`), `/var/june/readers` (710, the reader's, group `junecore`), and `/usr/local/libexec/june` and `/Library/Application Support/June` (755, root's).
 3. Installs June's code for Keys and the reader in `/usr/local/libexec/june`, owned by root, so Core can't change what they run. It makes `june-reader-python`, a copy of Python signed for this Mac only, so Full Disk Access names that program and no other.
-4. Writes `keys.toml` (root, 644), with the spending caps from June's settings.
-5. Moves the Claude key file that `[claude] api_key_file` names into Keys' `secrets/`, and deletes Core's Bitwarden session. A key that comes from an environment variable is yours to move (below).
-6. Adds read rules: Keys may read Core's `audit.jsonl` (and pass through the folders above it); the reader may read your Messages folder. Your Terminal needs Full Disk Access for that step.
+4. Writes `keys.toml` (root, 644), with the spending caps from June's settings (amounts only). It does this once: later runs leave your edits alone.
+5. Moves the Claude key file that `[claude] api_key_file` names into Keys' `secrets/`, and deletes Core's Bitwarden session. The key is read as Core's account and written as Keys': root never opens a path from June's settings, and a key file that is a link stops the script before anything changes. A key that comes from an environment variable is yours to move (below).
+6. Adds read rules, each set by the account whose files they are: Keys may read Core's `audit.jsonl` (and pass through the folders above it); the reader may read your Messages folder. Your Terminal needs Full Disk Access for that step.
 7. Installs and starts the two launch daemons, `io.github.gi-os.june-keys` and `io.github.gi-os.june-reader`.
 8. Points June's settings at them (it keeps a `.bak` of the file, and a `chat_db` you had set as `[zones] chat_db_before`) and restarts June:
 
@@ -151,7 +151,7 @@ needed then, but the reader could read all your files. It still only answers its
 
 **Updates.** Keys and the reader run their own root-owned copy. June's updater updates Core only: run
 `--zones --apply` again after an update to bring them along. Running it again is safe: it reinstalls June's
-code, reloads the two services, and adds no read rule twice. It makes `june-reader-python` only once, since a
+code, reloads the two services, leaves `keys.toml` as you left it, and adds no read rule twice. It makes `june-reader-python` only once, since a
 new copy would need Full Disk Access again.
 
 **Not tried on the real machine yet.** The `--apply` steps were never run (they need `sudo` on the home server),
