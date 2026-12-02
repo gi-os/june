@@ -186,19 +186,40 @@ struct SettingsView: View {
 
 struct WorkPrivacyControls: View {
     @Environment(PrivacyStore.self) private var privacy
+    @State private var confirmingCloud = false
     let space: Privacy.Space
+
+    private var cloudLabel: String {
+        switch space.cloud {
+        case .never: "Never"
+        case .ask: "Ask first"
+        case .allowed: "Allowed"
+        }
+    }
 
     var body: some View {
         LabeledContent("Work cloud agents") {
             Picker("Work cloud agents", selection: Binding(
                 get: { space.cloud },
-                set: { value in Task { await privacy.setSpace(.init(id: space.id, cloud: value)) } })) {
+                set: { value in
+                    if value == .allowed {
+                        confirmingCloud = true
+                    } else {
+                        setCloud(value)
+                    }
+                })) {
                 Text("Never").tag(Privacy.Cloud.never)
                 Text("Ask first").tag(Privacy.Cloud.ask)
                 Text("Allowed").tag(Privacy.Cloud.allowed)
             }
             .pickerStyle(.menu)
             .labelsHidden()
+            .accessibilityValue(cloudLabel)
+            .accessibilityIdentifier("workCloud")
+        }
+        .alert("Send work meetings to Claude?", isPresented: $confirmingCloud) {
+            Button("Allow") { setCloud(.allowed) }
+            Button("Cancel", role: .cancel) {}
         }
         Toggle("Keep my action items", isOn: Binding(
             get: { space.keepActionItems },
@@ -207,5 +228,9 @@ struct WorkPrivacyControls: View {
         if let error = privacy.errorMessage {
             Text(error).font(.footnote).foregroundStyle(Color.clayText)
         }
+    }
+
+    private func setCloud(_ cloud: Privacy.Cloud) {
+        Task { await privacy.setSpace(.init(id: space.id, cloud: cloud)) }
     }
 }

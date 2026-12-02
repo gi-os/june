@@ -66,6 +66,47 @@ final class JuneUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Prep"].exists)
     }
 
+    @MainActor
+    func testWorkCloudRequiresConfirmation() {
+        let app = launch(["-JuneSetup", "YES"])
+        let start = app.buttons["Get started"]
+        XCTAssertTrue(start.waitForExistence(timeout: 10))
+        start.tap()
+        let picker = app.descendants(matching: .any)["workCloud"].firstMatch
+        XCTAssertTrue(picker.waitForExistence(timeout: 10))
+        let title = app.staticTexts["Send work meetings to Claude?"]
+
+        func choose(_ option: String) {
+            picker.tap()
+            let button = app.buttons[option]
+            XCTAssertTrue(button.waitForExistence(timeout: 5))
+            button.tap()
+        }
+
+        func expectSelection(_ option: String) {
+            let selected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", option), object: picker)
+            XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 5), .completed)
+        }
+
+        expectSelection("Never")
+        choose("Allowed")
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        app.buttons["Cancel"].tap()
+        expectSelection("Never")
+
+        choose("Allowed")
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        app.buttons["Allow"].tap()
+        expectSelection("Allowed")
+
+        choose("Ask first")
+        expectSelection("Ask first")
+        XCTAssertFalse(title.exists)
+        choose("Never")
+        expectSelection("Never")
+        XCTAssertFalse(title.exists)
+    }
+
     /// Wide layouts only (iPad, open iPhone Duo): the detail opens on the right page, Done empties
     /// that page, and Desk is a tab.
     @MainActor
