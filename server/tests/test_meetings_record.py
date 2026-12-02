@@ -991,3 +991,34 @@ def test_a_link_local_address_keeps_its_interface_when_it_is_dialled(monkeypatch
     connection = type("C", (), {"timeout": 5})()
     assert transcribe._dial(connection, found).family == socket.AF_INET6
     assert dialled == [sockaddr]  # the scope (7, en0) went with it
+
+
+def test_an_address_that_cannot_be_dialled_at_all_goes_on_to_the_next(monkeypatch):
+    """A machine with no IPv6 can't even make the socket for an IPv6 address: the IPv4 one is tried next."""
+    import socket
+
+    made = []
+
+    class Fake:
+        def __init__(self, family, kind):
+            if family == socket.AF_INET6:
+                raise OSError("address family not supported")
+            self.family = family
+            made.append(family)
+
+        def settimeout(self, seconds):
+            pass
+
+        def connect(self, address):
+            self.address = address
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(transcribe.socket, "socket", Fake)
+    connection = type("C", (), {"timeout": 5})()
+    found = [(socket.AF_INET6, ("fe80::1%en0", 8080, 0, 7)), (socket.AF_INET, (ip(192, 168, 1, 20), 8080))]
+    sock = transcribe._dial(connection, found)
+    assert sock.family == socket.AF_INET and sock.address == (ip(192, 168, 1, 20), 8080) and made == [socket.AF_INET]
+    with pytest.raises(OSError):  # and with nothing that works, the last error comes out
+        transcribe._dial(connection, found[:1])

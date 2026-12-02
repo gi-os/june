@@ -111,14 +111,16 @@ def _dial(connection, addresses: list[tuple[int, tuple]]) -> socket.socket:
     keeps its interface). The name is not looked up again."""
     last: OSError | None = None
     for family, sockaddr in addresses:
-        sock = socket.socket(family, socket.SOCK_STREAM)
+        sock = None
         try:
+            sock = socket.socket(family, socket.SOCK_STREAM)  # a machine with no IPv6 can't make this one: go on to the next
             if connection.timeout is not socket._GLOBAL_DEFAULT_TIMEOUT:
                 sock.settimeout(connection.timeout)
             sock.connect(sockaddr)
             return sock
         except OSError as problem:
-            sock.close()
+            if sock is not None:
+                sock.close()
             last = problem
     raise last or OSError("no address")
 
