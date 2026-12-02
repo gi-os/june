@@ -222,6 +222,7 @@ private struct BrowserContent: View {
         }
         .scrollDismissesKeyboard(.interactively)
         .onChange(of: model.url) { _, new in if !addressFocused { address = new } }
+        .onChange(of: addressFocused) { _, focused in if !focused { address = model.url } }
         .onAppear { address = model.url }
     }
 
@@ -229,7 +230,10 @@ private struct BrowserContent: View {
 
     private var addressBar: some View {
         HStack(spacing: 8) {
-            Button { model.send(.back) } label: {
+            Button {
+                addressFocused = false
+                model.send(.back)
+            } label: {
                 Image(systemName: "chevron.left").frame(width: 44, height: 44)
             }
             .accessibilityLabel("Back")

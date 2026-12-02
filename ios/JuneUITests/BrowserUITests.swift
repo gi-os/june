@@ -69,6 +69,23 @@ final class BrowserUITests: XCTestCase {
     }
 
     @MainActor
+    func testBackUpdatesAnAddressThatWasFocused() {
+        let app = launch()
+        app.open(URL(string: "june://browser")!)
+        XCTAssertTrue(app.staticTexts["browserState"].waitForLabel("June needs you", timeout: 10))
+        let address = app.textFields["browserAddress"]
+        address.tap()
+        address.typeText("\n")
+        let help = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "https://example.com/help"), object: address)
+        XCTAssertEqual(XCTWaiter().wait(for: [help], timeout: 5), .completed)
+
+        address.tap()
+        app.buttons["browserBack"].tap()
+        let orders = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "https://example.com/orders"), object: address)
+        XCTAssertEqual(XCTWaiter().wait(for: [orders], timeout: 5), .completed)
+    }
+
+    @MainActor
     func testSettingsOpensIt() {
         let app = launch()
         app.buttons["Settings"].firstMatch.tap()
