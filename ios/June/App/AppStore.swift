@@ -553,16 +553,17 @@ final class AppStore {
             while current() {
                 await sendTask?.value
                 guard current() else { return }
-                // A send can start while we're waiting for a snapshot. Don't replace its local rows.
                 guard !isSending else { continue }
-                let previousIDs = messages.map(\.id)
                 let history = try await chatHistory(from: api)
                 guard current() else { return }
-                guard !isSending, messages.map(\.id) == previousIDs else { continue }
-                let local = messages.filter {
-                    failedMessageIDs.contains($0.id) || ($0.role == .june && $0.id.hasPrefix("local_"))
+                // The stream may still deliver a reply that's already in history.
+                guard !isSending else { continue }
+                let loaded = Set(messages.map(\.id))
+                // Check-ins are June's messages. History can't match a sent question to its local ID.
+                let newReplies = history.filter { $0.role == .june && !loaded.contains($0.id) }
+                if !newReplies.isEmpty {
+                    messages = (messages + newReplies).sorted { $0.createdAt < $1.createdAt }
                 }
-                messages = (history + local).sorted { $0.createdAt < $1.createdAt }
                 return
             }
         } catch { if current() { fail(error) } }
