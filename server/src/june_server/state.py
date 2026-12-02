@@ -1248,11 +1248,14 @@ class State:
         async def page(line: str):
             return describe_page(await backend.read()), ToolLine(summary=line[:70]), None, None
 
+        asked_for: list = []  # the gate's decision when ``now`` says ASK, so the card doesn't check (and count) twice
+
         async def now(kind: str, target: str, hand) -> str | None:
             """A step with no card of its own: done now if the gate allows it. Returns why not, ASK when the
             gate wants their OK (the caller then asks with a card), or None."""
             decision = await self.gate.check(kind, target, why, tainted=read_before)
             if decision.needs_approval:
+                asked_for.append(decision)
                 return ASK
             if not decision.allowed:
                 return decision.reason or "This needs their OK"
@@ -1319,7 +1322,11 @@ class State:
                 # composed, and could carry what she knows to the site, so it gets a card like any other typing.
                 why_not = await now("browser.search", backend.url, hands.type_into(backend, ref, text, submit))
                 if why_not == ASK:
-                    return await self._ask_first(backend, ref, label, why, approver, text=text, submit=submit, hold=hold, kind="browser.search")
+                    if len(text) > MOST_SEND:  # the card must show all of what would be sent
+                        return f"That's too long to ask about ({len(text)} characters). Shorten it to {MOST_SEND} or less.", None, None, None
+                    return await self._ask_first(
+                        backend, ref, label, why, approver, text=text, submit=submit, hold=hold, kind="browser.search", decision=asked_for[-1],
+                    )
                 if why_not:
                     return self._not_done(why_not)
                 if submit:
@@ -1368,7 +1375,7 @@ class State:
             )
         why_not = await now("browser.click", backend.url, hands.click(backend, ref))
         if why_not == ASK:  # the strict profile, say: a card like any other click
-            return await self._ask_first(backend, ref, label, why, approver, hold=hold, kind="browser.click", tainted=read_before)
+            return await self._ask_first(backend, ref, label, why, approver, hold=hold, kind="browser.click", decision=asked_for[-1])
         if why_not:
             return self._not_done(why_not)
         return await page(f"clicked {label}")
@@ -1387,6 +1394,7 @@ class State:
         hold=None,
         kind: str = "browser.click",
         tainted: bool = False,
+        decision=None,
     ):
         """A click or a send that waits for their OK. The OK is for this very element on this very page:
         if the page changes or reloads in between, nothing happens. ``kind`` is what it passes the gate as."""
@@ -1406,7 +1414,7 @@ class State:
         if typing:
             details += [
                 ProposalDetail(id="field", label="Field", value=label[:120], editable=False),
-                ProposalDetail(id="text", label="Text", value=text[:1000], editable=False),
+                ProposalDetail(id="text", label="Text", value=text[:MOST_SEND], editable=False),
             ]
         else:
             details.append(ProposalDetail(id="button", label="Button", value=label[:120], editable=False))
@@ -1418,7 +1426,8 @@ class State:
         if fingerprint is None:
             return "The page changed. Read it again before trying another way.", None, None, None
         amount = cost.amount if cost is not None else None
-        decision = await self.gate.check(kind, url, title, tainted=tainted, cost=amount, ask_anyway=True)
+        if decision is None:  # unless the caller already asked the gate (and it said ask)
+            decision = await self.gate.check(kind, url, title, tainted=tainted, cost=amount, ask_anyway=True)
         if decision.denied:
             return self._not_done(decision.reason)
 
