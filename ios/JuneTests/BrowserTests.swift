@@ -305,6 +305,32 @@ struct BrowserModelTests {
 
 // MARK: The connection
 
+private final class BrowserStatusProtocol: URLProtocol, @unchecked Sendable {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let url = request.url,
+              url.path.hasSuffix("/v1/browser"),
+              request.value(forHTTPHeaderField: "Authorization") == "Bearer sample",
+              let pathStatus = url.pathComponents.dropFirst().first,
+              let status = Int(pathStatus),
+              let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)
+        else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        let body = url.path.contains("/proxy/")
+            ? "Access denied"
+            : #"{"error":{"code":"unauthorized","message":"Missing or unknown device token"}}"#
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
+
 struct BrowserHandshakeTests {
     @Test func opensTheLiveSocketWithTheDeviceToken() throws {
         let base = try #require(URL(string: "https://june.example.com/v1"))
@@ -322,6 +348,22 @@ struct BrowserHandshakeTests {
         #expect(try paired.browserLive() is BrowserConnection)
         let unpaired = try HTTPJuneAPI(serverAddress: "https://june.example.com", token: nil)
         #expect(throws: JuneAPIError.self) { try unpaired.browserLive() }
+    }
+
+    @Test func upgradeFailureIsNotProofOfRevocation() {
+        #expect(BrowserConnection.needsAuthorizationCheck(closeCode: .invalid, status: 403, errorCode: nil))
+        #expect(BrowserConnection.needsAuthorizationCheck(closeCode: .invalid, status: nil, errorCode: .badServerResponse))
+        #expect(BrowserConnection.needsAuthorizationCheck(closeCode: .policyViolation, status: nil, errorCode: nil))
+        #expect(!BrowserConnection.needsAuthorizationCheck(closeCode: .goingAway, status: nil, errorCode: .networkConnectionLost))
+    }
+
+    @Test(arguments: ["403", "404", "401/proxy", "401"])
+    func onlyJuneUnauthorizedConfirmsRevocation(path: String) async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [BrowserStatusProtocol.self]
+        let api = try HTTPJuneAPI(serverAddress: "https://june.example.com/\(path)", token: "sample",
+                                  session: URLSession(configuration: config))
+        #expect(await api.browserUnauthorized() == (path == "401"))
     }
 }
 

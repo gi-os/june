@@ -501,7 +501,16 @@ struct HTTPJuneAPI: JuneAPI {
 
     func browserLive() throws -> any BrowserLive {
         guard let token else { throw JuneAPIError.notPaired }
-        return BrowserConnection(apiBase: baseURL, token: token, onUnauthorized: onUnauthorized)
+        return BrowserConnection(apiBase: baseURL, token: token, session: session) { await browserUnauthorized() }
+    }
+
+    func browserUnauthorized() async -> Bool {
+        do {
+            _ = try await browser()
+        } catch JuneAPIError.server(let status, let code, _) {
+            return status == 401 && code == "unauthorized"
+        } catch {}
+        return false
     }
 }
 

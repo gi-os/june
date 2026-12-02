@@ -139,14 +139,15 @@ final class BrowserConnection: BrowserLive, @unchecked Sendable {
     private let task: URLSessionWebSocketTask
     /// The handshake request, with the device token.
     let request: URLRequest
-    private let onUnauthorized: (@Sendable () -> Void)?
+    private let confirmsUnauthorized: @Sendable () async -> Bool
     private let lock = NSLock()
     private var closing = false
     private var closedByUs: Bool { lock.withLock { closing } }
 
     /// `apiBase` is the API root including `/v1`, as `HTTPJuneAPI.baseURL` holds it.
-    init(apiBase: URL, token: String, session: URLSession = .shared, onUnauthorized: (@Sendable () -> Void)? = nil) {
-        self.onUnauthorized = onUnauthorized
+    init(apiBase: URL, token: String, session: URLSession = .shared,
+         confirmsUnauthorized: @escaping @Sendable () async -> Bool = { false }) {
+        self.confirmsUnauthorized = confirmsUnauthorized
         var parts = URLComponents(url: apiBase.appendingPathComponent("browser/live"), resolvingAgainstBaseURL: false)!
         parts.scheme = parts.scheme == "https" ? "wss" : "ws"
         var request = URLRequest(url: parts.url!)
@@ -172,8 +173,10 @@ final class BrowserConnection: BrowserLive, @unchecked Sendable {
                 } catch {
                     if self.closedByUs { continuation.finish(); return }
                     let status = (task.response as? HTTPURLResponse)?.statusCode
-                    if task.closeCode == .policyViolation || status == 401 || status == 403 {
-                        self.onUnauthorized?()
+                    let rejected = Self.needsAuthorizationCheck(
+                        closeCode: task.closeCode, status: status, errorCode: (error as? URLError)?.code
+                    )
+                    if rejected, await self.confirmsUnauthorized() {
                         continuation.finish(throwing: BrowserError.refused)
                     } else if let reason = task.closeReason, !reason.isEmpty {
                         continuation.finish(throwing: BrowserError.closed(String(decoding: reason, as: UTF8.self)))
@@ -187,6 +190,12 @@ final class BrowserConnection: BrowserLive, @unchecked Sendable {
                 task.cancel(with: .normalClosure, reason: nil)
             }
         }
+    }
+
+    // Older servers may reject the upgrade even when the device token is valid.
+    static func needsAuthorizationCheck(closeCode: URLSessionWebSocketTask.CloseCode, status: Int?,
+                                        errorCode: URLError.Code?) -> Bool {
+        closeCode == .policyViolation || status == 401 || status == 403 || errorCode == .badServerResponse
     }
 
     func send(_ message: BrowserUp) async throws {
