@@ -155,6 +155,135 @@ TOOLS = [
 ]
 
 
+BROWSER_TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "browser_open",
+            "description": (
+                "Open a web page in your browser on the home server, and read it. They can watch it and take it "
+                "over from the app. Use it for things on the web: looking something up on a site, checking an "
+                "order, filling a form they asked for."
+            ),
+            "parameters": {"type": "object", "properties": {"url": {"type": "string"}}, "required": ["url"]},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "browser_read",
+            "description": "Read the page your browser is on again: its text, then its links, buttons and fields, each with a ref like e12.",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "browser_click",
+            "description": (
+                "Click a link or button by its ref from the last read. A click that buys, sends, books, deletes "
+                "or sends a form waits for their OK on a card first. For one that spends money, give the total "
+                "shown on the page as amount and currency."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "ref": {"type": "string"},
+                    "why": {"type": "string", "description": "One line for an approval card, if it needs one"},
+                    "amount": {"type": "string", "description": "The total it spends, as shown on the page, like 42.50"},
+                    "currency": {"type": "string", "description": "Like USD or EUR"},
+                },
+                "required": ["ref"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "browser_type",
+            "description": (
+                "Type into a field by its ref. Set submit to press Enter after: a search goes at once, anything else "
+                "waits for their OK. Never type passwords: use browser_sign_in."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {"ref": {"type": "string"}, "text": {"type": "string"}, "submit": {"type": "boolean"}},
+                "required": ["ref", "text"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "browser_scroll",
+            "description": "Scroll the page down (or up), then read it again.",
+            "parameters": {"type": "object", "properties": {"direction": {"type": "string", "enum": ["down", "up"]}}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "browser_back",
+            "description": "Go back to the previous page.",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "browser_sign_in",
+            "description": (
+                "Sign in on the page you're on with their password manager. You never see the password. It waits "
+                "for their OK on a card. Open the site's sign-in page first. If they have more than one account "
+                "for the site, say which with account."
+            ),
+            "parameters": {"type": "object", "properties": {"account": {"type": "string", "description": "The account's name or user name"}}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "browser_pay",
+            "description": (
+                "On a checkout page with card fields, place the order with a card saved in their password manager. "
+                "Give the ref of the button that places the order and the total shown on the page. It waits for "
+                "their OK (with Face ID); then the card goes into the page and the order is placed. You never see "
+                "the card number. If they have several cards, say which with card (its name or last four digits)."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "ref": {"type": "string", "description": "The button that places the order"},
+                    "amount": {"type": "string", "description": "The total, as shown on the page, like 42.50"},
+                    "currency": {"type": "string", "description": "Like USD or EUR"},
+                    "card": {"type": "string", "description": "Which saved card: its name or last four digits"},
+                    "why": {"type": "string", "description": "One line for the card: what this buys"},
+                },
+                "required": ["ref", "amount", "currency"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "browser_ask_for_help",
+            "description": (
+                "Stop and ask them to take over your browser: for a captcha, a one-time code, or anything you "
+                "mustn't or can't do yourself. They get a card and can do it from the app."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {"note": {"type": "string", "description": "What you need, in a few words, like: Enter the code they texted you"}},
+                "required": ["note"],
+            },
+        },
+    },
+]
+
+TOOLS += BROWSER_TOOLS
+BROWSER_TOOL_NAMES = {tool["function"]["name"] for tool in BROWSER_TOOLS}
+
+
 _INVISIBLE = re.compile("[\u200b\u200c\u200d\u2060\ufeff]")
 
 

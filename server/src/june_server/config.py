@@ -8,12 +8,15 @@ same generic defaults as ``config/june.example.toml``, so it runs on any laptop.
 from __future__ import annotations
 
 import os
+import re
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
 CONFIG_ENV = "JUNE_CONFIG"
 LOCAL_CONFIG = Path("config") / "june.local.toml"
+DEFAULT_GIT_COMMIT_EMAIL = "15931917+gi-os@users.noreply.github.com"
+GITHUB_NOREPLY_EMAIL = re.compile(r"[A-Za-z0-9._+\[\]-]+@users\.noreply\.github\.com", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -33,6 +36,11 @@ class ServerSettings:
     # The interactive API docs at /docs and the schema at /openapi.json. Turn them
     # off when the server can be reached from the internet (a tunnel, say).
     docs: bool = True
+    git_commit_email: str = DEFAULT_GIT_COMMIT_EMAIL
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.git_commit_email, str) or not GITHUB_NOREPLY_EMAIL.fullmatch(self.git_commit_email):
+            raise ValueError("server.git_commit_email must be a GitHub noreply address")
 
 
 @dataclass(frozen=True)
@@ -80,6 +88,30 @@ class ActionSettings:
 
 
 @dataclass(frozen=True)
+class CheckinSettings:
+    # June looks at your day by herself and speaks up, in the app only, when something is worth it.
+    enabled: bool = True
+    every_minutes: int = 30  # how often she looks
+    start: str = "08:00"  # she only speaks between these two times, in the server's timezone
+    end: str = "22:00"
+    most_per_day: int = 4
+    min_gap_minutes: int = 120  # at least this long between two check-ins
+    most_looks_per_day: int = 48  # model looks, even when nothing is posted
+
+
+def _time_of_day(value) -> str:
+    """"HH:MM", checked, so a typo stops the server at startup instead of silencing check-ins."""
+    text = str(value).strip()
+    try:
+        hour, minute = text.split(":")
+        if not (hour.isdigit() and minute.isdigit() and 0 <= int(hour) <= 23 and 0 <= int(minute) <= 59):
+            raise ValueError
+    except ValueError:
+        raise ValueError(f'[checkins] times look like "08:00", not {text!r}') from None
+    return f"{int(hour):02d}:{int(minute):02d}"
+
+
+@dataclass(frozen=True)
 class Settings:
     server: ServerSettings = field(default_factory=ServerSettings)
     you: YouSettings = field(default_factory=YouSettings)
@@ -88,6 +120,7 @@ class Settings:
     claude: ClaudeSettings = field(default_factory=ClaudeSettings)
     privacy: PrivacySettings = field(default_factory=PrivacySettings)
     actions: ActionSettings = field(default_factory=ActionSettings)
+    checkins: CheckinSettings = field(default_factory=CheckinSettings)
 
     # Not from the file: set by the command line, the environment or tests.
     pair_code: str | None = None  # fixed pairing code; None means a random one
@@ -145,5 +178,15 @@ def load_settings(path: Path | None = None) -> Settings:
         claude=_section(ClaudeSettings, raw.get("claude", {})),
         privacy=_section(PrivacySettings, raw.get("privacy", {})),
         actions=_section(ActionSettings, raw.get("actions", {}), daily_spending_cap=str),
+        checkins=_section(
+            CheckinSettings,
+            raw.get("checkins", {}),
+            every_minutes=int,
+            most_per_day=int,
+            most_looks_per_day=int,
+            min_gap_minutes=int,
+            start=_time_of_day,
+            end=_time_of_day,
+        ),
         source=path,
     )

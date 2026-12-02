@@ -70,7 +70,9 @@ The tests check every response against the contract with their own description o
 | `src/june_server/meetings.py` | Meetings and recordings |
 | `src/june_server/memory/` | The wiki: page files, the git store, the search index |
 | `src/june_server/voice.py` | June's voice: loads `SOUL.md`, checks what goes out for bot habits |
+| `src/june_server/checkins.py` | June looks at your day by herself and speaks up when it's worth it |
 | `src/june_server/devices.py` | Pairing and device tokens |
+| `src/june_server/connect/` | June as an MCP server at `/mcp`, with the Claude app's sign-in under `/oauth` ([docs/mcp.md](../docs/mcp.md)) |
 | `src/june_server/probe.py` | Looks at the home machines for `/status` and `check` |
 | `src/june_server/uploads.py` | Uploaded images and their thumbnails |
 | `docs/memory.md` | Design of the wiki memory (phase 1) |
@@ -99,6 +101,12 @@ With a config file loaded (a real home server), nothing sample is shown: no samp
 - **Map:** one board per kind of page in your wiki.
 
 Chat history (`data/chat.jsonl`) and card ratings (`data/ratings.jsonl`, the phase 2 check) are kept across restarts. Chat without a model configured says so instead of answering with sample replies.
+
+### Check-ins
+
+On a real server with a model, June looks at your day by herself and speaks up only when something is worth it, in the app only: a chat message and a Today card, never a push notification ([`checkins.py`](src/june_server/checkins.py)). Every `[checkins] every_minutes` (30) she gathers what's current (now, your next events today and early tomorrow, reminders due or overdue, birthdays soon, proposals waiting, Desk tasks that finished or failed since she last looked, the browser, the last 10 chat messages and what she already said today) and asks the local GPU model, with no tools: is there one thing worth telling them right now? The answer is `NOTHING` or the words to send. The words go through the voice check like a chat reply, without links, are kept as a June chat message, and put a "From June" card on Today (`card_checkin_<n>`, with a Reply link to `june://chat`).
+
+She skips a look when it's outside `start`–`end` (08:00–22:00, the server's timezone), when `most_per_day` (4 posts) or `most_looks_per_day` (48 model looks, even if nothing is posted) is reached, when the last check-in was less than `min_gap_minutes` (120) ago, or when you wrote in chat in the last 15 minutes. If the model can't be reached she logs one line and waits for the next look. The day's look count and each check-in (`data/checkins.jsonl`) are kept across restarts: today's cards come back, nothing is said twice, and older days' cards stay gone. Set `[checkins] enabled = false` to turn it off.
 
 ### The local model and your memory (phase 1)
 

@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "array",
+  "items": {
+    "oneOf": [
+      {
+        "type": "object",
+        "properties": {
+          "event": {"const": "delta"},
+          "data": {
+            "type": "object",
+            "properties": {"text": {"type": "string"}},
+            "required": ["text"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["event", "data"],
+        "additionalProperties": false
+      },
+      {
+        "type": "object",
+        "properties": {"event": {"const": "memory"}, "data": {"$ref": "memory-ref.json"}},
+        "required": ["event", "data"],
+        "additionalProperties": false
+      },
+      {
+        "type": "object",
+        "properties": {"event": {"const": "tool"}, "data": {"$ref": "tool-summary.json"}},
+        "required": ["event", "data"],
+        "additionalProperties": false
+      },
+      {
+        "type": "object",
+        "properties": {"event": {"const": "skill"}, "data": {"$ref": "skill-event.json"}},
+        "required": ["event", "data"],
+        "additionalProperties": false
+      },
+      {
+        "type": "object",
+        "properties": {"event": {"const": "done"}, "data": {"$ref": "message.json"}},
+        "required": ["event", "data"],
+        "additionalProperties": false
+      },
+      {
+        "type": "object",
+        "properties": {"event": {"const": "error"}, "data": {"$ref": "error.json"}},
+        "required": ["event", "data"],
+        "additionalProperties": false
+      }
+    ]
+  },
+  "minItems": 1
+}

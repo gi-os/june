@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "id": {"type": "string"},
+    "title": {"type": "string"},
+    "summary": {"type": "string"},
+    "facts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {"type": "string"},
+          "date": {"type": "string", "format": "date"},
+          "text": {"type": "string"},
+          "source": {"$ref": "source-ref.json"},
+          "set_by": {"type": "string", "enum": ["june", "you"]}
+        },
+        "required": ["id", "date", "text", "set_by"],
+        "additionalProperties": false
+      }
+    },
+    "history": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "date": {"type": "string", "format": "date"},
+          "text": {"type": "string"},
+          "replaced_by": {"type": "string"}
+        },
+        "required": ["date", "text"],
+        "additionalProperties": false
+      }
+    },
+    "links": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {"id": {"type": "string"}, "title": {"type": "string"}},
+        "required": ["id", "title"],
+        "additionalProperties": false
+      }
+    },
+    "updated_at": {"type": "string", "format": "date-time"}
+  },
+  "required": ["id", "title", "summary", "facts", "history", "links", "updated_at"],
+  "additionalProperties": false
+}

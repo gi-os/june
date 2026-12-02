@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "id": {"type": "string"},
+    "title": {"type": "string"},
+    "agent_id": {"type": "string"},
+    "status": {"type": "string", "enum": ["working", "needs_you", "done", "failed"]},
+    "updated_at": {"type": "string", "format": "date-time"}
+  },
+  "required": ["id", "title", "agent_id", "status", "updated_at"],
+  "additionalProperties": false
+}
