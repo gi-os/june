@@ -32,6 +32,7 @@ struct LearnedView: View {
                 }
                 .padding(.top, 6)
             }
+            .contentMargins(.bottom, 32, for: .scrollContent)
             .scrollIndicators(.hidden)
         }
         .toolbarBackground(.hidden, for: .navigationBar)

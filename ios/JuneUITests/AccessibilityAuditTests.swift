@@ -111,7 +111,18 @@ final class AccessibilityAuditTests: XCTestCase {
     @MainActor func testDays() throws { let app = launch(["-JuneTab", "days"]); waitForTabs(app); try audit(app, screen: "Days", scrollsToEnd: true, fadedTop: 40) }
     @MainActor func testChat() throws { let app = launch(["-JuneTab", "chat"]); waitForTabs(app); try audit(app, screen: "Chat", fadedTop: 56) }
     @MainActor func testMap() throws { let app = launch(["-JuneTab", "map"]); waitForTabs(app); try audit(app, screen: "Map", scrollsToEnd: true) }
-    @MainActor func testLearned() throws { let app = launch(["-JuneTab", "learned"]); waitForTabs(app); try audit(app, screen: "Learned") }
+    @MainActor func testLearned() throws {
+        let app = launch(["-JuneTab", "learned"])
+        waitForTabs(app)
+        try audit(app, screen: "Learned", scrollsToEnd: true)
+        let tabs = app.tabBars.firstMatch
+        if tabs.exists {
+            let badge = app.staticTexts["All of this stays on your devices"]
+            XCTAssertTrue(badge.exists)
+            XCTAssertLessThanOrEqual(badge.frame.maxY + 12, tabs.frame.minY,
+                                     "The Learned badge should clear the tab bar at the end of the scroll.")
+        }
+    }
 
     @MainActor
     func testProposal() throws {
