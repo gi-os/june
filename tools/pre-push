@@ -1,9 +1,26 @@
 #!/bin/sh
+# June privacy pre-push hook
 set -eu
 
 remote=$1
+url=$2
 root=$(git rev-parse --show-toplevel)
 cd "$root"
+checker=$(git rev-parse --git-path june-privacy/privacy-check)
+if [ ! -x "$checker" ]; then
+    checker=tools/privacy-check
+fi
+
+if [ "$remote" = "$url" ]; then
+    while IFS= read -r candidate; do
+        if git remote get-url --push --all "$candidate" | grep -Fqx -- "$url"; then
+            remote=$candidate
+            break
+        fi
+    done <<EOF
+$(git remote)
+EOF
+fi
 
 while read -r local_ref local_oid remote_ref remote_oid; do
     case "$local_oid" in
@@ -17,5 +34,5 @@ while read -r local_ref local_oid remote_ref remote_oid; do
         *[!0]*) range="$remote_oid..$tip" ;;
         *) range="$tip" ;;
     esac
-    tools/privacy-check "$range" --remote "$remote"
+    "$checker" "$range" --remote "$remote"
 done

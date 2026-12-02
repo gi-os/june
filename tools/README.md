@@ -2,7 +2,10 @@
 
 Run `tools/install-hooks` from a checkout to install the pre-push hook. If
 you use another pre-push hook, have it run `tools/pre-push` with the same
-arguments and input. The hook checks commits not already tracked on the
+arguments and input. The installer leaves shared hooks directories alone
+and stores its own copy of the checker and allowlist in Git's metadata, so
+it works when you switch to an older branch. Reinstall to update the copy.
+The hook checks commits not already tracked on the
 destination remote. Fetch that remote before pushing if its tracking refs
 are stale. GitHub Actions checks the pull request's base-to-head range
 using the base branch's workflow, checker and allowlist. The pull request

@@ -195,6 +195,7 @@ class PrivacyCheckTest(unittest.TestCase):
         self.git("switch", "-qc", "topic")
         self.commit("safe\n")
         self.git("push", "-q", "origin", "topic")
+        self.git("push", "-q", str(remote), "HEAD:direct-topic")
         self.commit("ghp_" + "FAKECREDENTIAL\n")
         result = subprocess.run(
             ["git", "push", "-q", "origin", "HEAD:new-topic"],
@@ -203,6 +204,38 @@ class PrivacyCheckTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertEqual(result.stdout, "sample file.txt:1: token\n")
         self.assertNotIn("FAKECREDENTIAL", result.stderr)
+
+    def test_installed_hook_survives_checkout_without_tools(self):
+        remote = self.root / "remote"
+        self.git("init", "-q", "--bare", str(remote))
+        self.git("remote", "add", "origin", str(remote))
+        self.git("push", "-q", "origin", "main")
+        self.git("switch", "-qc", "introduce-tools")
+        shutil.copytree(TOOLS, self.repo / "tools")
+        self.git("add", "tools")
+        self.commit_staged("introduce tools")
+        subprocess.run(["tools/install-hooks"], cwd=self.repo, capture_output=True, check=True)
+        self.git("switch", "-qc", "older-topic", "main")
+        self.assertFalse((self.repo / "tools").exists())
+        self.commit("safe\n")
+        self.git("push", "-q", "origin", "older-topic")
+        self.commit("ghp_" + "FAKECREDENTIAL\n")
+        result = subprocess.run(
+            ["git", "push", "-q", "origin", "older-topic"], cwd=self.repo,
+            capture_output=True, text=True,
+        )
+        self.assertEqual((result.returncode, result.stdout), (1, "sample file.txt:1: token\n"))
+
+    def test_installer_does_not_write_to_a_shared_hook_path(self):
+        shared_hooks = self.root / "shared-hooks"
+        self.git("config", "core.hooksPath", str(shared_hooks))
+        shutil.copytree(TOOLS, self.repo / "tools")
+        result = subprocess.run(
+            ["tools/install-hooks"], cwd=self.repo, capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("shared hooks path left untouched", result.stderr)
+        self.assertFalse(shared_hooks.exists())
 
 
 if __name__ == "__main__":
