@@ -10,7 +10,7 @@ struct DraftSheet: View {
     @Environment(ActionsStore.self) private var actions
     @Environment(\.dismiss) private var dismiss
     @Environment(\.closeDetail) private var closeDetail
-    @State private var draft: Draft?
+    @State private var loadedDraft = false
     @State private var loaded = false
     @State private var text: String
     @State private var subject = ""
@@ -30,6 +30,7 @@ struct DraftSheet: View {
         _text = State(initialValue: fallbackText)
     }
 
+    private var draft: Draft? { loadedDraft ? actions.drafts[draftID] : nil }
     private var hasDraft: Bool { draft != nil }
     private var showsRecipients: Bool { draft.map { $0.kind == .email || $0.kind == .message } ?? false }
     private var showsSubject: Bool { draft?.kind == .email }
@@ -114,7 +115,7 @@ struct DraftSheet: View {
     private func load() async {
         guard !loaded else { return }
         if !draftID.isEmpty, let d = await actions.loadDraft(draftID) {
-            draft = d
+            loadedDraft = true
             text = d.text
             subject = d.subject ?? ""
             to = (d.to ?? []).joined(separator: ", ")

@@ -199,9 +199,9 @@ final class MockState: @unchecked Sendable {
 
     private static func seedDrafts() -> [String: Draft] {
         let body = "Hi, thanks for the invoice. I'll pay it by Friday. Could you confirm the account number is unchanged? Best, Sam"
-        return ["draft_1": Draft(id: "draft_1", kind: .email, to: ["billing@example.com"], subject: "Re: Invoice 1042",
+        return ["draft_1": Draft(id: "draft_1", kind: .email, to: MockJuneAPI.billingRecipients, subject: "Re: Invoice 1042",
                                  text: body, updatedAt: at(7, 45),
-                                 styleNote: "A short reply that leads with the answer.")]
+                                 styleNote: MockJuneAPI.billingStyleNote)]
     }
 
     private static func seedProposals() -> [Proposal] {
@@ -512,18 +512,24 @@ extension MockJuneAPI {
 
     // MARK: Drafts
 
+    static let billingRecipients = ["billing@example.com"]
+    static let billingStyleNote = "A short reply that leads with the answer."
+
     func draft(id: String) async throws -> Draft {
         await wait(60)
-        guard let d = MockState.shared.draft(id) else { throw Self.notFound }
+        guard let d = draftState.draft(id) else { throw Self.notFound }
         return d
     }
 
     func patchDraft(id: String, patch: DraftPatch) async throws -> Draft {
         await wait(100)
-        let d = MockState.shared.updateDraft(id) { d in
+        let d = draftState.updateDraft(id) { d in
             if let text = patch.text { d.text = text }
             if let subject = patch.subject { d.subject = subject }
-            if let to = patch.to { d.to = to }
+            if let to = patch.to {
+                d.to = to
+                d.styleNote = to == Self.billingRecipients ? Self.billingStyleNote : nil
+            }
         }
         guard let d else { throw Self.notFound }
         return d
@@ -531,7 +537,7 @@ extension MockJuneAPI {
 
     func sendDraft(id: String) async throws -> Proposal {
         await wait(200)
-        guard MockState.shared.draft(id) != nil else { throw Self.notFound }
+        guard draftState.draft(id) != nil else { throw Self.notFound }
         guard let p = MockState.shared.proposal("prop_email") else { throw Self.notFound }
         return p
     }

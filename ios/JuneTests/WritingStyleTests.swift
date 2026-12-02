@@ -7,6 +7,26 @@ struct WritingStyleTests {
         try JuneCoding.makeDecoder().decode(type, from: Data(json.utf8))
     }
 
+    @MainActor @Test func autosavedRecipientsRefreshTheCachedDraftStyleNote() async throws {
+        let suite = "DraftStyleNoteTests"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(true, forKey: "useSampleData")
+        let app = AppStore(defaults: defaults, sampleAPI: MockJuneAPI(draftState: MockState()))
+        let actions = ActionsStore(app: app)
+        let draft = try #require(await actions.loadDraft("draft_1"))
+        let note = try #require(draft.styleNote)
+
+        let saved = try #require(await actions.updateDraft(draft.id, text: draft.text, subject: draft.subject,
+                                                          to: ["team@example.com"]))
+        #expect(saved.styleNote == nil)
+        #expect(actions.drafts[draft.id] == saved)
+
+        let restored = try #require(await actions.updateDraft(draft.id, text: draft.text, subject: draft.subject, to: draft.to))
+        #expect(restored.styleNote == note)
+        #expect(actions.drafts[draft.id] == restored)
+    }
+
     @MainActor @Test func refreshingNightsReplacesMissingAndStaleDraftScores() async throws {
         let suite = "WritingStyleTests"
         let defaults = UserDefaults(suiteName: suite)!

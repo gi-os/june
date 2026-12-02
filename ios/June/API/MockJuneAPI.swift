@@ -102,6 +102,7 @@ private final class MockWikiStore: @unchecked Sendable {
 struct MockJuneAPI: JuneAPI {
     static let todayKey = "2026-11-30"
     var history: [Message]? = nil
+    var draftState: MockState = .shared
 
     static func at(_ key: String, _ hour: Int, _ minute: Int = 0) -> Date {
         var c = DayKey.calendar.dateComponents([.year, .month, .day], from: DayKey.date(key) ?? .now)
