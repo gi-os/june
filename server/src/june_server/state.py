@@ -104,6 +104,10 @@ MOST_COMMAND = 2000  # longer than this can't be shown in full for approval
 MOST_CARRY_ON = 4000  # characters of a tool's result June is handed when she carries on after an OK
 BROWSER_CARD = "card_browser"
 STANDALONE = ("msg_checkin_", "msg_say_")  # ids of what June says by herself, not as an answer
+
+
+class PrivacyChanged(Exception):
+    """Your privacy settings got stricter while a Desk task waited: it stops rather than go on under the old ones."""
 BROWSER_HELP_WAIT = 15 * 60.0  # how long a Desk task waits for you in the browser, or for a purchase card
 BROWSER_WAIT_STEP = 1.0
 BROWSER_STEP_TIMEOUT = 45.0  # a browser step that takes longer is a page that won't let go
@@ -383,7 +387,10 @@ class State:
         """The pages a model may see: all of them at home, and for a cloud model without what stays home."""
         if not withheld:
             return list(pages)
-        return shielded(pages, withheld, visit_facts=self.importer.visit_facts(), contact_pages=self.importer.contact_pages())
+        return shielded(
+            pages, withheld, visit_facts=self.importer.visit_facts(), contact_pages=self.importer.contact_pages(),
+            chats=self.chats_with_claude(),
+        )
 
     def withheld_for(self, brain) -> frozenset[str]:
         """What must stay home when ``brain`` answers: nothing for a model at home; for Claude, whatever
@@ -398,6 +405,10 @@ class State:
         home, so it stays out, and so do the messages it answered."""
         if getattr(brain, "where", "local") != "cloud":
             return history
+        return self._with_claude(history)
+
+    @staticmethod
+    def _with_claude(history: list[Message]) -> list[Message]:
         kept: list[Message] = []
         asked: Message | None = None
         for message in history:
@@ -412,6 +423,12 @@ class State:
             else:
                 asked = None
         return kept
+
+    def chats_with_claude(self) -> frozenset[str]:
+        """The start of each of your messages that Claude answered. A fact remembered from one of those is
+        Claude's to know; one from a chat with the model at home may hold what never leaves home.
+        (A wiki fact keeps the start of the message it came from as its source title.)"""
+        return frozenset(m.text[:80] for m in self._with_claude(self.messages) if m.role == "you")
 
     def model_down(self, brain, problem: Exception) -> str:
         """What the app is told when the model can't answer."""
@@ -563,6 +580,9 @@ class State:
                     log.warning("Left out an image Claude couldn't be shown: %s", type(problem).__name__)
             if shown:
                 prompt[-1] = {"role": "user", "content": [*shown, {"type": "text", "text": text}]}
+        if images and not text.strip() and isinstance(prompt[-1]["content"], str):
+            # A picture with no words, and it stays home: Claude still gets a turn to answer.
+            prompt[-1] = {"role": "user", "content": "(They sent a picture with no words. It stays at home, so you can't see it.)"}
         tools: list[ToolLine] = []
         proposals: list[Proposal] = []
         turn: dict = {"browsed": outside, "fetched": fetched, "withheld": withheld}  # after outside content a turn saves no skills and writes no files
@@ -1543,9 +1563,20 @@ class State:
                 "explain": explain or f"Runs on the home server, in June's workspace{where}. It only runs if you approve.",
             })
 
+        def check() -> None:
+            """A task can wait a long time for an OK. If your settings got stricter for a cloud model meanwhile
+            (cloud turned off, or more kept home), it stops: what it holds was gathered under the old ones."""
+            if brain.where != "cloud":
+                return
+            if not self.on_claude and self.privacy.settings.cloud == "never":
+                raise PrivacyChanged
+            if not self.withheld_for(brain) <= withheld:
+                raise PrivacyChanged
+
         draft = ""
         try:
             for _ in range(MOST_TASK_ROUNDS):
+                check()
                 answer = await brain.call(messages, offered)
                 calls = answer.get("tool_calls") or []
                 if not calls:
@@ -1553,6 +1584,7 @@ class State:
                     break
                 messages.append(_assistant_turn(answer, calls))
                 for call in calls:
+                    check()
                     name = (call.get("function") or {}).get("name", "")
                     before = None
                     path = ""
@@ -1574,8 +1606,13 @@ class State:
                         now_text = read_file(self.commands.workspace, str(path))
                         run.emit("change", {"label": str(path)[:80], "before": was, "after": f"{len(now_text.splitlines())} lines"})
             if not draft:
+                check()
                 last = await brain.call(messages, offered, choice="none")
                 draft = tidy(last.get("content") or "")
+        except PrivacyChanged:
+            run.emit("message", dump(self._task_message(run, "your privacy settings changed, so this stopped", tools, brain.where)))
+            run.emit("status", {"status": "failed"})
+            return
         except ModelError as problem:
             gone = "couldn't reach the model on the GPU box" if brain.where == "local" else self.model_down(brain, problem).rstrip(".")
             gone = gone[0].lower() + gone[1:]

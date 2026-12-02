@@ -44,19 +44,21 @@ A relative path is under `data_dir`. June refuses a key file that other users ca
 
 Whatever is in `never_send` stays home, always. Recordings do too. On a cloud brain June:
 
-- leaves out the wiki facts that came from those categories, and a page's summary when one of its facts was left out. A page with nothing left is left out whole, in the prompt, in her lookups and in what the app is told she used;
+- leaves out the wiki facts that came from those categories, and a page's summary when one of its facts was left out. A page with nothing left is left out whole, in the prompt, in her lookups and in what the app is told she used. A person page whose summary reads like a contact (a birthday, an employer) counts as contacts even if it was brought in before pages were marked, unless you wrote the summary. A fact June noted in a chat goes to Claude only if that chat was with Claude;
 - leaves out the matching parts of check-ins and day lines (calendar, reminders, birthdays, photos, places, and Desk results from the model at home), and says nothing about them instead of saying "nothing";
-- reads only the conversation Claude took part in. What the model at home said, and the messages it answered, stay out;
+- reads only the conversation Claude took part in. What the model at home said, and the messages it answered, stay out. A chat can open with June's own message (a check-in): it is kept, with a short note in place of the turn the API wants first;
 - tells Claude what it can't see, so June says "can't see that one here" instead of guessing;
 - sends a picture only when you picked it for that message, once, and never recordings.
 
 What you type goes to Claude when the message goes there: that is the question `auto` asks.
 
+A line for a day is kept against what Claude was allowed to see, so it is written again when that changes. A Desk task on Claude that waits for an OK stops, with a plain message, if your settings get stricter meanwhile (the cloud turned off, or more kept home). On a Claude server the saved `cloud` setting from a model at home is left as it was, so going back to a model at home doesn't turn a "never" into "allowed".
+
 ## How it talks to Claude
 
 - The official `anthropic` SDK, streamed, with adaptive thinking (the newest Opus and Fable always think, so quiet means low effort; Haiku and Sonnet 5.5 can turn it off for calls).
 - Thinking blocks go back unchanged during a tool round.
-- Tools stream their input as it is written. The API no longer checks it then, so June checks each input against the tool's schema first. An input cut off at `max_tokens`, or one that doesn't fit, never runs.
+- Tools stream their input as it is written. The API no longer checks it then, so June checks each input against the tool's schema first. An input cut off at `max_tokens`, one that doesn't fit, and any answer whose stream ended before its stop event never runs.
 - A refusal asks the API for a fallback model. Only the official API address gets these two fields: a proxy in front of it may refuse them.
 - Errors are short and plain ("Claude didn't accept the API key."). The key is never in a log or in an error.
 

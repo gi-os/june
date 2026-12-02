@@ -121,8 +121,8 @@ def to_claude(messages: list[dict]) -> tuple[str, list[dict]]:
     """June's messages as ``(system prompt, Claude messages)``.
 
     Tool results from one round share one user turn, and come first in it. A reply with
-    nothing in it is left out (the API refuses empty text), and so is anything before the
-    first user turn."""
+    nothing in it is left out (the API refuses empty text). A chat can open with June's own
+    message (a check-in): the first turn must be the user's, so a short note stands in for it."""
     system: list[str] = []
     turns: list[dict] = []
     for message in messages:
@@ -146,8 +146,8 @@ def to_claude(messages: list[dict]) -> tuple[str, list[dict]]:
                 turns[-1]["content"].append(result)
             else:
                 turns.append({"role": "user", "content": [result]})
-    while turns and turns[0]["role"] != "user":
-        del turns[0]
+    if turns and turns[0]["role"] != "user":
+        turns.insert(0, {"role": "user", "content": [{"type": "text", "text": "(You wrote the next message to them first, on your own.)"}]})
     return "\n\n".join(system), turns
 
 
@@ -305,14 +305,19 @@ class ClaudeBrain:
         """One turn, streamed: ``("text", piece)`` as Claude writes, then ``("message", {...})``
         with the whole text and any tool calls."""
         body = self._request(messages, tools, choice, max_tokens)
+        stopped = False
         try:
             async with self._open(body) as stream:
                 async for event in stream:
                     if event.type == "text" and event.text:
                         yield "text", event.text
+                    elif event.type == "message_stop":
+                        stopped = True
                 final = await stream.get_final_message()
         except (anthropic.AnthropicError, ValueError) as problem:
             raise self._problem(problem) from None
+        if not stopped:
+            raise ModelError("Claude's answer was cut off.")  # a tool input that stopped halfway can still look complete
         yield "message", self._assemble(final, tools)
 
     async def call(
@@ -320,11 +325,17 @@ class ClaudeBrain:
     ) -> dict:
         """One turn, not shown as it goes: Claude's message, which may ask for tools."""
         body = self._request(messages, tools, choice, max_tokens)
+        stopped = False
         try:
             async with self._open(body) as stream:
+                async for event in stream:
+                    if event.type == "message_stop":
+                        stopped = True
                 final = await stream.get_final_message()
         except (anthropic.AnthropicError, ValueError) as problem:
             raise self._problem(problem) from None
+        if not stopped:
+            raise ModelError("Claude's answer was cut off.")
         return self._assemble(final, tools)
 
     async def stream(self, messages: list[dict], *, max_tokens: int = 1200) -> AsyncIterator[str]:
