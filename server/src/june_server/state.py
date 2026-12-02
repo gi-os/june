@@ -754,8 +754,9 @@ class State:
         # something, whatever the page calls it, so it waits for their OK.
         href = web_address(info.get("href") or "") if info.get("link") else None
         # Anything that looks like paying, link or button, or that June gave a cost for, is a purchase.
-        # Only the address's path: a host like pay.example or a ?q=buy says nothing about this link.
-        spends = PURCHASE.search(words_of(label)) or PURCHASE.search(words_of(urlsplit(href or "").path)) or args.get("amount") or args.get("currency")
+        # The address's path and query, which the shop reads: a host like pay.example says nothing about this link.
+        where = urlsplit(href or "")
+        spends = PURCHASE.search(words_of(label)) or PURCHASE.search(words_of(f"{where.path} {where.query}")) or args.get("amount") or args.get("currency")
         if href and not spends and not risky(label) and not risky(href):
             # A plain link: go to its address, so no click script on the page runs.
             return await go(href)
