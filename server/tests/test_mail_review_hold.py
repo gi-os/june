@@ -214,3 +214,12 @@ def test_the_held_file_is_private(rig):
     add_account(rig)
     rig.cycle()
     assert held_path(rig.state.settings.server.data_dir / "mine").stat().st_mode & 0o077 == 0
+
+
+def test_a_sender_address_is_not_split_at_commas(rig):
+    box = rig.box = rig.mailbox()
+    dinner(rig, box, sender='"x,%s,y"' % address_of("robin"))
+    box.add("Sent Messages", when(days=5), make_mail("owner", "robin", "Hello", "Hi.", when(days=5), "s0"))
+    add_account(rig)
+    rig.cycle()
+    assert held(rig).all() and pages(rig) == []

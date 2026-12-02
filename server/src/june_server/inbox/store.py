@@ -153,7 +153,9 @@ class InboxStore:
             wrote = {a for (a,) in self._db.execute("SELECT addr FROM wrote_to")}
         if not rows:
             return False
-        return not any(a.strip().lower() in wrote for _, addr in rows for a in addr.split(","))
+        # A sender's address is taken whole (a quoted address can hold a comma); only the ones you wrote to are a list.
+        names = [a.strip() for me, addr in rows for a in (addr.split(",") if me else [addr])]
+        return not any(a.lower() in wrote for a in names)
 
     # --- taking in and dropping ---
 
