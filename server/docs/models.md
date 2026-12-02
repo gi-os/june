@@ -1,0 +1,171 @@
+# Models
+
+June thinks with a model that runs on your own machine. A model server loads the model and answers June over the OpenAI API. June does not care which one it is, so the default is an open source one:
+
+- **llama.cpp** (`llama-server`). MIT license. The default.
+- **Lemonade**. Apache-2.0 license. AMD's server, made for Ryzen AI machines.
+- **LM Studio**. Free to use, but closed source. Still supported.
+- Anything else that speaks the OpenAI API with tool calls (Ollama, vLLM).
+
+`june setup` asks which one you use, checks that it answers, lists the models it serves and saves the address. It downloads nothing. You start the server and pick the model yourself, as below. (June can also think with Claude instead: see [claude.md](claude.md).)
+
+What the settings in this page were checked against, and what was not run, is at the [end](#what-was-checked).
+
+## What June needs from a server
+
+| June needs | Why |
+|---|---|
+| Tool calls | June works by calling tools: memory lookups, mail, calendar. A model that cannot call tools can chat but cannot do the work. |
+| Enough context | Each chat carries June's instructions, what she remembers and the tool results. Plan for at least 32,768 tokens per chat. |
+| Two chats at once | A reply, a check-in and a background job can overlap. With one slot they wait for each other. |
+| Prompt caching | Most of every prompt is the same as the last one. A server that remembers it answers much sooner. |
+
+## llama.cpp
+
+### Install
+
+On a Mac or Linux:
+
+```bash
+brew install llama.cpp
+```
+
+Without Homebrew, any of these work: `nix profile install nixpkgs#llama-cpp`, `conda install -c conda-forge llama.cpp`, a ready-made build from the [releases page](https://github.com/ggml-org/llama.cpp/releases), or building it yourself:
+
+```bash
+git clone https://github.com/ggml-org/llama.cpp
+cd llama.cpp
+cmake -B build
+cmake --build build --config Release
+```
+
+The program is `build/bin/llama-server`. On a Mac it uses the GPU (Metal) by default. On Linux, add the flag for your graphics card to the first `cmake` line: `-DGGML_CUDA=ON` (NVIDIA), `-DGGML_VULKAN=1` (most others) or `-DGGML_HIP=ON` (AMD, needs ROCm; see llama.cpp's [build guide](https://github.com/ggml-org/llama.cpp/blob/master/docs/build.md) for the extra settings).
+
+### Start it
+
+```bash
+llama-server -hf ggml-org/gpt-oss-20b-GGUF \
+  --alias gpt-oss-20b \
+  --jinja \
+  -c 65536 -np 2 \
+  --cache-reuse 256 \
+  --host 0.0.0.0 --port 9931
+```
+
+The first start downloads the model (about 12 GB) from Hugging Face and keeps it. What each flag does:
+
+| Flag | What it does |
+|---|---|
+| `-hf REPO` | Downloads the model from Hugging Face and runs it. Use `-m FILE` for a file you already have. |
+| `--alias NAME` | The name June uses for the model. Without it the name is the file path. Put the same name in June's settings. |
+| `--jinja` | Tool calls go through the model's chat template. Current llama.cpp has it on already; keep the flag so older builds work too. |
+| `-c 65536` | Context size, in tokens, for the whole server. This is the total, so with `-np 2` plan for 32,768 per slot. |
+| `-np 2` | Two slots: two chats at once. |
+| `--cache-reuse 256` | Reuses part of an earlier prompt even when the start changed a little. Prompt caching itself is on by default (`--cache-prompt`). `-cram` sets how much memory the cache may use (default 8192 MiB). |
+| `--host`, `--port` | `127.0.0.1` is the default host and only this machine can reach it. `0.0.0.0` lets other machines on your network reach it, which you need when June runs on a different machine. The default port is 9931. |
+
+Other flags you may want: `-ngl all` (put every layer on the graphics card; the default is automatic), `-fa on` (flash attention; the default is automatic) and `--reasoning-format deepseek` (keeps the model's thinking out of its answer, in `reasoning_content`). Do not shrink the cache with `-ctk q4_0`: llama.cpp's docs warn that it can hurt tool calls.
+
+June sends no API key to the model server yet, so do not start it with `--api-key`. Keep it on your home network or your Tailscale network, never on the open internet.
+
+### One model per server
+
+A `llama-server` runs one model. June has a main model and a fast one for quick jobs. With one server, give both the same name in June's settings (`june setup` does this when the server lists one model). To keep several models, llama-server also has a router mode: start it with no model and `--models-dir FOLDER` (or `--models-preset FILE`), and every model it knows shows up in `/v1/models`, loaded when a request names it. The request's model name picks the one to run. See the server [README](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md) for the details.
+
+### Check it
+
+```bash
+curl http://localhost:9931/v1/models
+```
+
+It should list the model. While the model loads, the server answers `503`; `june setup` says so and asks you to try again.
+
+## Lemonade on a Ryzen AI Max machine
+
+[Lemonade](https://github.com/lemonade-sdk/lemonade) is an open source server (Apache-2.0) that AMD sponsors. On a machine with a Ryzen AI Max chip (Strix Halo) it runs the model on the built-in graphics unit, which can use most of the machine's memory.
+
+On Ubuntu 24.04 or newer:
+
+```bash
+sudo add-apt-repository ppa:lemonade-team/stable
+sudo apt install lemonade-server
+```
+
+Other systems have a package or installer too: Arch, Debian, Fedora, a snap, and `.msi` and `.pkg` installers for Windows and macOS. See Lemonade's [install pages](https://github.com/lemonade-sdk/lemonade/tree/main/docs/guide/install).
+
+Lemonade runs as a service named `lemond` and starts with the machine. Its address is `http://localhost:13305/v1`. Check it:
+
+```bash
+lemonade status
+```
+
+Let other machines reach it, and give it enough context:
+
+```bash
+lemonade config set host=0.0.0.0
+lemonade config set ctx_size=65536
+sudo systemctl restart lemond
+```
+
+Lemonade's own default for `ctx_size` is `-1`, which means "the largest context that fits in memory". That works too if you have memory to spare.
+
+Get a model and see what it has:
+
+```bash
+lemonade pull Qwen/Qwen3-30B-A3B-GGUF:Q4_K_M
+lemonade list --downloaded
+```
+
+`/v1/models` lists only models that are downloaded, and also lists embedding models; `june setup` leaves those out of its list. Lemonade loads a model when June asks for it by name, so the main model and the fast one can differ.
+
+For speed on a Ryzen AI Max machine, Lemonade's docs say to try the ROCm backend first and use Vulkan if ROCm gives trouble (`lemonade backends` lists what your machine can use, `lemonade backends install llamacpp:rocm` adds one). On Linux, the memory the graphics unit may use is set in the system: follow AMD's [Strix Halo guide](https://rocm.docs.amd.com/en/latest/how-to/system-optimization/strixhalo.html). The NPU mode that mixes the NPU and the graphics unit works on Windows only.
+
+June sends no API key, so leave `LEMONADE_API_KEY` unset and keep the server on your own network.
+
+## LM Studio (closed source)
+
+[LM Studio](https://lmstudio.ai) is free to use and has a nice window for finding models, but its code is not open. June was built against it first and it still works. In LM Studio, turn on the local server (or run `lms server start`); it listens on port 1234, so June's address is `http://localhost:1234/v1`. Set a context length of at least 32,768 when you load the model. It lists every model on disk, embedding models too; `june setup` leaves those out.
+
+Use it if you already do. A stranger setting June up with only open software should use llama.cpp or Lemonade.
+
+## What works on each
+
+| | llama.cpp | Lemonade | LM Studio |
+|---|---|---|---|
+| License | MIT | Apache-2.0 | Closed source, free to use |
+| Address | `http://localhost:9931/v1` | `http://localhost:13305/v1` | `http://localhost:1234/v1` |
+| Tool calls | Yes, through the chat template (`--jinja`). Works only as well as the model's template. | Yes. `tools` is documented on its chat endpoint. A request that names one function is treated as "auto". | Yes. June was built against it. |
+| Images | Yes, with a projector file. `-hf` fetches it by itself when the repo has one (`--no-mmproj` turns it off). The docs call it experimental. | Yes, for models labelled `vision`, as base64 images in the chat request. | Yes for vision models (not checked for this page). |
+| Models at once | One per server, or router mode | Loads by name when asked | Loads by name when asked (not checked) |
+| What `/v1/models` lists | The loaded model, named by file path unless `--alias` is set. Many models in router mode. | Downloaded models only, embedding models included | Every model on disk, embedding models included |
+| Speed notes | Metal on a Mac by default. On Linux build for your card (CUDA, Vulkan, ROCm). Prompt cache is on; add `--cache-reuse`. | On Ryzen AI Max: ROCm first, Vulkan as fallback. NPU mix is Windows only. | Not checked |
+| Starts with the machine | No. Run it from a service you write, or by hand. | Yes, as the `lemond` service | When the app runs |
+
+## Models to start with
+
+Only models whose card names an open license. The license is the one written on the model's own Hugging Face page on 2026-12-02. "Open" here means a license such as Apache-2.0 that lets you use, change and share the model. The sizes are the download sizes of the quantized files named in the table.
+
+| Model | License | Size | Tool calls | Images | Run it with |
+|---|---|---|---|---|---|
+| [gpt-oss-20b](https://huggingface.co/openai/gpt-oss-20b) (21B, 3.6B active) | Apache-2.0 | about 12 GB (MXFP4) | Yes | No | `llama-server -hf ggml-org/gpt-oss-20b-GGUF`. Runs in 16 GB of memory. The best place to start. |
+| [gpt-oss-120b](https://huggingface.co/openai/gpt-oss-120b) (117B, 5.1B active) | Apache-2.0 | about 63 GB (MXFP4) | Yes | No | `llama-server -hf ggml-org/gpt-oss-120b-GGUF`. Needs a machine with about 80 GB free for the model and its context, such as a Ryzen AI Max with 128 GB. |
+| [Qwen3-30B-A3B](https://huggingface.co/Qwen/Qwen3-30B-A3B-GGUF) (30.5B, 3.3B active) | Apache-2.0 | 18.6 GB (Q4_K_M) | Yes, the card says so | No | `llama-server -hf Qwen/Qwen3-30B-A3B-GGUF:Q4_K_M --jinja`. It thinks by default. |
+| [Qwen3-VL-30B-A3B-Instruct](https://huggingface.co/Qwen/Qwen3-VL-30B-A3B-Instruct) (31B, "A3B") | Apache-2.0 | 18.6 GB (Q4_K_M) | The card does not say | Yes | `llama-server -hf Qwen/Qwen3-VL-30B-A3B-Instruct-GGUF:Q4_K_M`. Use it when June should read pictures. |
+| [Qwen3.5-35B-A3B](https://huggingface.co/Qwen/Qwen3.5-35B-A3B) (35B, 3B active) | Apache-2.0 | Not checked | Yes | Yes | The card is for the original weights. Look for a GGUF of it before using llama.cpp. It thinks by default. |
+| [Qwen3-4B-Instruct-2507](https://huggingface.co/Qwen/Qwen3-4B-Instruct-2507) (4B) | Apache-2.0 | Not checked | Yes | No | Small and quick, for a machine without much memory or as the fast model. Look for a GGUF first. |
+| [Mistral-Small-3.2-24B-Instruct-2506](https://huggingface.co/mistralai/Mistral-Small-3.2-24B-Instruct-2506) (24B) | Apache-2.0 | Not checked | Yes | Yes | The official repo has the original weights only. Look for a GGUF first. |
+
+Notes:
+
+- **Not on the list:** Google's Gemma 3. Its card says "License: gemma", Google's own terms with a prohibited use policy, and the files are gated. That is not an open license in the sense above. Newer Gemma releases were not read.
+- **Newer models exist.** On Hugging Face, Qwen has released versions 3.6 and 3.8 and Mistral has a newer Small, after the ones above. Their cards were not read for this page. Read the license on a card before you add a model to the list.
+- Take quantized files from the model's own organization or from `ggml-org` when you can. For other uploaders, read the license on their page too.
+- A model that is not on this list can work. Whether it calls tools well is the thing to test; ask June something that needs her memory and watch whether she uses it.
+
+To use a model, start the server with it, then run `june setup` and pick it. The two names go under `[machines.gpu]` in `config/june.local.toml` as `main_model` and `fast_model`.
+
+## What was checked
+
+Read on 2026-12-02, against the pages themselves and not from memory: llama.cpp's server README (flags, defaults, port 9931, `/v1/models`, router mode) and install and build guides; Lemonade's README, install pages, configuration and API pages (port 13305, `/v1`, `ctx_size`, `lemonade` commands, `/v1/models`); each model's Hugging Face card (license, size, tool calls, images).
+
+Not run: no model runtime was started to write this page. The commands above are copied from those docs and were not tried on a real machine. Not checked: the `lemonade config set` lines follow the docs' own example (`port=9000`), not an example for `ctx_size` or `host`; LM Studio's current behavior (this page repeats what June's earlier setup assumed), which Lemonade model names exist for the models above, and whether the models marked "Not checked" have a GGUF file you can trust. If something here is wrong on your machine, please open an issue.

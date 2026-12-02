@@ -549,8 +549,8 @@ def test_each_kind_of_api_problem_gets_a_short_name(serve, monkeypatch):
 
 def test_first_run_with_a_model_on_the_network(setup, running_june, serve):
     models = serve(model_server)
-    # data, name, brain (2), address, main model (2), fast model (3), phone access, background
-    script = Script(["", "", "2", f"{models.url}/v1", "2", "3", "", ""])
+    # data, name, brain (2), runtime (llama.cpp), address, main model (2), fast model (3), phone access, background
+    script = Script(["", "", "2", "", f"{models.url}/v1", "2", "3", "", ""])
     setup.pair_when_asked(script)
     run_wizard(setup, script, FakeService())
 
@@ -568,14 +568,14 @@ def test_first_run_with_a_model_on_the_network(setup, running_june, serve):
 def test_the_address_can_be_typed_loosely(setup, running_june, serve):
     models = serve(model_server)
     host_and_port = models.url.removeprefix("http://")
-    script = Script(["", "", "2", host_and_port, "", "", "", "n"])  # no scheme, no /v1; the defaults for both models
+    script = Script(["", "", "2", "", host_and_port, "", "", "", "n"])  # no scheme, no /v1; the defaults for both models
     run_wizard(setup, script, FakeService())
     gpu = setup.toml()["machines"]["gpu"]
     assert gpu == {"base_url": f"{models.url}/v1", "main_model": "alpha-70b", "fast_model": "alpha-70b"}
 
 
 def test_a_model_server_that_does_not_answer(setup, running_june):
-    script = Script(["", "", "2", "http://127.0.0.1:9/v1", "n", "", "n"])  # address, no retry, phone access, no background
+    script = Script(["", "", "2", "", "http://127.0.0.1:9/v1", "n", "", "n"])  # runtime, address, no retry, phone access, no background
     run_wizard(setup, script, FakeService())
     assert "Could not reach the model server at http://127.0.0.1:9/v1." in script.out
     assert "machines" not in setup.toml() and "brain" not in setup.toml()
@@ -1387,3 +1387,249 @@ def test_commands_use_the_configured_folder_unless_told_otherwise(tmp_path, monk
     assert "Other phone" not in "\n".join(lines) and "No phones are paired" in "\n".join(lines)
     control.run("devices", ["--config", config, "--data-dir", "data"], Tools(say=lines.append))
     assert "Other phone" in "\n".join(lines)
+
+
+# --- the model runtime: llama.cpp, Lemonade, LM Studio or another server -----------------------------------
+#
+# Each fake below answers the way its program does, quirks included. Nothing here starts a real runtime.
+
+
+def models_answer(ids, **row):
+    return 200, {"object": "list", "data": [{"id": name, "object": "model", **row} for name in ids]}
+
+
+def llamacpp_server(ids=("gpt-oss-20b",), loading=0):
+    """llama-server: answers 503 while it loads, names the model by its file path unless started with --alias,
+    and sends the list under both ``models`` and ``data``."""
+    state = {"loading": loading}
+
+    def answer(method, path, headers, body):
+        if path != "/v1/models":
+            return 404, {}
+        if state["loading"]:
+            state["loading"] -= 1
+            return 503, {"error": {"code": 503, "message": "Loading model", "type": "unavailable_error"}}
+        listed = [{"id": name, "model": name, "object": "model", "owned_by": "llamacpp"} for name in ids]
+        return 200, {"object": "list", "models": listed, "data": listed}
+
+    return answer
+
+
+def lemonade_server(ids=("Qwen3-30B-A3B-GGUF", "nomic-embed-text-v1-GGUF")):
+    """Lemonade: lists only what has been downloaded, each with labels, and its embedding models too."""
+
+    def answer(method, path, headers, body):
+        if path not in ("/v1/models", "/api/v1/models"):
+            return 404, {}
+        rows = [{"id": name, "object": "model", "owned_by": "lemonade", "downloaded": True, "labels": ["embeddings"] if "embed" in name else ["tool-calling"]} for name in ids]
+        return 200, {"object": "list", "data": rows}
+
+    return answer
+
+
+def lmstudio_server(ids=("gpt-oss-20b", "qwen3-30b-a3b", "text-embedding-nomic-embed-text-v1.5")):
+    """LM Studio: lists the models on disk, embedding models included."""
+
+    def answer(method, path, headers, body):
+        return models_answer(ids, owned_by="organization_owner") if path == "/v1/models" else (404, {})
+
+    return answer
+
+
+def keyed_server(method, path, headers, body):
+    return 401, {"error": {"message": "Invalid API Key", "type": "authentication_error"}}
+
+
+real_looks_like_ryzen_ai = wizard.looks_like_ryzen_ai
+
+
+@pytest.fixture(autouse=True)
+def no_ryzen_ai(monkeypatch):
+    """Whether Lemonade is offered must never depend on the machine that runs the tests."""
+    monkeypatch.setattr(wizard, "looks_like_ryzen_ai", lambda *args: False)
+
+
+def lemonade_at(monkeypatch, url):
+    monkeypatch.setattr(wizard, "LEMONADE", dataclasses.replace(wizard.LEMONADE, url=url))
+
+
+def run_runtime_step(setup, *answers, secrets=()):
+    """Choose a local model server, answer the runtime questions, then skip phone access and the service."""
+    script = Script(["", "", "2", *answers, "", "n"], secrets)
+    run_wizard(setup, script, FakeService())
+    return script
+
+
+def test_llamacpp_is_the_default_and_its_address_is_the_one_in_the_docs(setup, running_june, serve):
+    script = run_runtime_step(setup, "", "", "n")  # the runtime, the default address, no retry
+    assert "1. llama.cpp (llama-server). Open source. The default." in script.out
+    assert [line for line in script.lines if line.startswith("Pick one")][1] == "Pick one [1]: "  # the runtime question
+    assert any(line.startswith("Model server address [http://localhost:9931/v1]") for line in script.lines)
+
+
+def test_llamacpp_one_model_is_used_for_both_jobs_and_nothing_is_downloaded(setup, running_june, serve):
+    server = serve(llamacpp_server(["gpt-oss-20b"]))
+    script = run_runtime_step(setup, "1", f"{server.url}/v1", "", "")
+    gpu = setup.toml()["machines"]["gpu"]
+    assert gpu == {"base_url": f"{server.url}/v1", "main_model": "gpt-oss-20b", "fast_model": "gpt-oss-20b"}
+    assert "llama-server serves one model. June uses it for both jobs." in script.out
+    assert [(r.method, r.path) for r in server.requests] == [("GET", "/v1/models")]  # it only looks
+
+
+def test_llamacpp_model_named_by_file_path_gets_a_hint(setup, running_june, serve):
+    server = serve(llamacpp_server(["../models/gpt-oss-20b-mxfp4.gguf"]))
+    script = run_runtime_step(setup, "1", f"{server.url}/v1", "", "")
+    assert setup.toml()["machines"]["gpu"]["main_model"] == "../models/gpt-oss-20b-mxfp4.gguf"
+    assert "The name is a file path. Start llama-server with --alias NAME for a shorter one." in script.out
+
+
+def test_llamacpp_still_loading_is_not_taken_for_down(setup, running_june, serve):
+    server = serve(llamacpp_server(["gpt-oss-20b"], loading=1))
+    script = run_runtime_step(setup, "1", f"{server.url}/v1", "y", "", "", "")  # the first look gets a 503; try again
+    assert "It answers but is still loading its model. Wait until it is ready, then try again." in script.out
+    assert setup.toml()["machines"]["gpu"]["main_model"] == "gpt-oss-20b"
+
+
+def test_llamacpp_router_mode_lists_several_models(setup, running_june, serve):
+    server = serve(llamacpp_server(["ggml-org/gpt-oss-20b-GGUF:MXFP4", "Qwen/Qwen3-30B-A3B-GGUF:Q4_K_M"]))
+    script = run_runtime_step(setup, "1", f"{server.url}/v1", "1", "2")
+    assert "Found 2 models:" in script.out and "llama-server serves one model" not in script.out
+    gpu = setup.toml()["machines"]["gpu"]
+    assert (gpu["main_model"], gpu["fast_model"]) == ("ggml-org/gpt-oss-20b-GGUF:MXFP4", "Qwen/Qwen3-30B-A3B-GGUF:Q4_K_M")
+
+
+def test_nothing_answering_says_what_to_start_and_how(setup, running_june):
+    script = run_runtime_step(setup, "1", "http://127.0.0.1:9/v1", "n")
+    lines = script.lines
+    first = lines.index("Could not reach the model server at http://127.0.0.1:9/v1.")
+    assert lines[first + 1].startswith("Start the server first, for example: llama-server -hf ")
+    assert "--jinja" in lines[first + 1]
+    assert lines[first + 2] == "The settings June needs are in server/docs/models.md."
+    assert lines[first + 3].startswith("Try again?")  # two lines, then the question
+    assert "machines" not in setup.toml()
+
+
+def test_each_runtime_says_its_own_start_line(setup, running_june):
+    script = run_runtime_step(setup, "2", "http://127.0.0.1:9/v1", "n")  # no Lemonade here, so 2 is LM Studio
+    assert "Start the LM Studio server first, for example: lms server start" in script.out
+    script = run_runtime_step(setup, "3", "http://127.0.0.1:9/v1", "n")
+    assert "Ollama is http://localhost:11434/v1." in script.out and "llama-server -hf" not in script.out
+
+
+def test_a_server_that_wants_an_api_key_is_explained(setup, running_june, serve):
+    server = serve(keyed_server)
+    script = run_runtime_step(setup, "1", f"{server.url}/v1", "n")
+    assert "It asks for an API key, and June does not send one to the model server yet. Start it without one." in script.out
+    assert "machines" not in setup.toml()
+
+
+def test_lemonade_is_not_offered_without_a_ryzen_ai_machine_or_an_answer(setup, running_june):
+    script = run_runtime_step(setup, "2", "http://127.0.0.1:9/v1", "n")
+    assert "made by AMD" not in script.out and "2. Lemonade" not in script.out
+    assert "2. LM Studio. Free to use, but not open source." in script.out
+
+
+def test_lemonade_is_offered_on_a_ryzen_ai_machine(setup, running_june, monkeypatch):
+    monkeypatch.setattr(wizard, "looks_like_ryzen_ai", lambda *args: True)
+    script = run_runtime_step(setup, "2", "http://127.0.0.1:9/v1", "n")
+    assert "2. Lemonade. Open source, made by AMD for Ryzen AI machines." in script.out
+    assert "3. LM Studio." in script.out
+    assert any(line.startswith("Model server address [http://localhost:13305/v1]") for line in script.lines)
+    assert "Lemonade runs as a service on this machine. Check it with: lemonade status" in script.out
+
+
+def test_ryzen_ai_is_read_from_the_processor_name(tmp_path):
+    cpuinfo = tmp_path / "cpuinfo"
+    cpuinfo.write_text("processor\t: 0\nmodel name\t: AMD RYZEN AI MAX+ 395 w/ Radeon 8060S\n")
+    assert real_looks_like_ryzen_ai(cpuinfo)
+    cpuinfo.write_text("processor\t: 0\nmodel name\t: AMD Ryzen 7 7840U w/ Radeon 780M\nflags\t: ryzen ai\n")
+    assert not real_looks_like_ryzen_ai(cpuinfo)  # only the processor name counts
+    assert not real_looks_like_ryzen_ai(tmp_path / "missing")  # a Mac, or anything without /proc
+
+
+def test_lemonade_is_offered_when_its_address_answers(setup, running_june, serve, monkeypatch):
+    server = serve(lemonade_server())
+    lemonade_at(monkeypatch, f"{server.url}/v1")
+    script = run_runtime_step(setup, "2", "", "", "")  # Lemonade, its address, then the models
+    assert "2. Lemonade." in script.out
+    assert setup.toml()["machines"]["gpu"]["base_url"] == f"{server.url}/v1"
+
+
+def test_lemonade_lists_downloaded_models_and_leaves_out_embedding_models(setup, running_june, serve, monkeypatch):
+    server = serve(lemonade_server(["Qwen3-30B-A3B-GGUF", "gpt-oss-20b-GGUF", "nomic-embed-text-v1-GGUF"]))
+    lemonade_at(monkeypatch, f"{server.url}/v1")
+    script = run_runtime_step(setup, "2", "", "2", "1")
+    assert "Found 2 models:" in script.out and "nomic" not in script.out
+    gpu = setup.toml()["machines"]["gpu"]
+    assert (gpu["main_model"], gpu["fast_model"]) == ("gpt-oss-20b-GGUF", "Qwen3-30B-A3B-GGUF")
+
+
+def test_lemonade_with_nothing_downloaded_says_how_to_get_a_model(setup, running_june, serve, monkeypatch):
+    server = serve(lemonade_server([]))
+    lemonade_at(monkeypatch, f"{server.url}/v1")
+    script = run_runtime_step(setup, "2", "", "my-model", "")
+    assert "The server answers but lists no models." in script.out
+    assert "Lemonade lists only models it has downloaded. Run lemonade pull with a model name, then run setup again." in script.out
+    assert setup.toml()["machines"]["gpu"]["main_model"] == "my-model"  # an id can still be typed
+
+
+def test_lmstudio_still_works_and_its_embedding_models_are_left_out(setup, running_june, serve, monkeypatch):
+    server = serve(lmstudio_server())
+    monkeypatch.setattr(wizard, "LMSTUDIO", dataclasses.replace(wizard.LMSTUDIO, url=f"{server.url}/v1"))
+    script = run_runtime_step(setup, "2", "", "1", "2")
+    assert "Found 2 models:" in script.out and "embedding" not in script.out
+    gpu = setup.toml()["machines"]["gpu"]
+    assert gpu == {"base_url": f"{server.url}/v1", "main_model": "gpt-oss-20b", "fast_model": "qwen3-30b-a3b"}
+
+
+def test_another_server_is_taken_at_the_address_typed(setup, running_june, serve):
+    server = serve(lmstudio_server(["llama3.2:3b"]))
+    script = run_runtime_step(setup, "3", f"{server.url}/v1", "", "")
+    assert setup.toml()["machines"]["gpu"]["base_url"] == f"{server.url}/v1"
+    assert any(line.startswith("Model server address:") for line in script.lines)  # no default address for "another"
+
+
+def test_a_second_run_defaults_to_the_runtime_of_the_saved_address(setup, running_june, serve, monkeypatch):
+    server = serve(lemonade_server())
+    lemonade_at(monkeypatch, f"{server.url}/v1")
+    setup.seed(f'[server]\nport = {running_june.port}\n[brain]\nprovider = "local"\n[machines.gpu]\nbase_url = "{server.url}/v1"\nmain_model = "Qwen3-30B-A3B-GGUF"\nfast_model = "Qwen3-30B-A3B-GGUF"\n')
+    script = run_runtime_step(setup, "", "", "", "")  # keep the runtime, the address and both models
+    assert any(line.startswith("Pick one [2]") for line in script.lines)  # Lemonade, found again by its port
+    assert any(line.startswith(f"Model server address [{server.url}/v1]") for line in script.lines)
+    gpu = setup.toml()["machines"]["gpu"]
+    assert gpu == {"base_url": f"{server.url}/v1", "main_model": "Qwen3-30B-A3B-GGUF", "fast_model": "Qwen3-30B-A3B-GGUF"}
+
+
+def test_the_saved_address_is_not_offered_for_a_different_runtime(setup, running_june, monkeypatch):
+    setup.seed(f'[server]\nport = {running_june.port}\n[brain]\nprovider = "local"\n[machines.gpu]\nbase_url = "http://localhost:1234/v1"\n')
+    script = run_runtime_step(setup, "1", "n")  # LM Studio was set; llama.cpp is picked, so its own address shows
+    assert any(line.startswith("Model server address [http://localhost:9931/v1]") for line in script.lines)
+
+
+def test_another_server_needs_an_address_typed(setup, running_june):
+    script = run_runtime_step(setup, "3", "", "http://127.0.0.1:9/v1", "n")  # nothing typed, asked again, then no retry
+    assert "Type the address, like http://localhost:11434/v1." in script.out
+    assert "http:///" not in script.out
+
+
+def test_runtimes_are_told_apart_by_port():
+    assert wizard.runtime_of("http://localhost:9931/v1") is wizard.LLAMACPP
+    assert wizard.runtime_of("http://box.example.test:13305/v1") is wizard.LEMONADE
+    assert wizard.runtime_of("http://localhost:1234/v1") is wizard.LMSTUDIO
+    assert wizard.runtime_of("http://localhost:11434/v1") is wizard.OTHER
+    assert wizard.runtime_of("") is wizard.OTHER
+
+
+def test_the_probe_names_how_a_server_answered(serve):
+    from june_server.probe import look_at, models_at
+
+    up = look_at(f"{serve(llamacpp_server(['m'])).url}/v1")
+    assert (up.state, up.models) == ("up", ["m"])
+    assert look_at(f"{serve(llamacpp_server(['m'], loading=1)).url}/v1").state == "loading"
+    assert look_at(f"{serve(keyed_server).url}/v1").state == "needs key"
+    assert look_at("http://127.0.0.1:9/v1").state == "down" and models_at("http://127.0.0.1:9/v1") is None
+    assert look_at("ftp://example.test/v1").state == "down"
+    only_models = serve(lambda method, path, headers, body: (200, {"models": [{"model": "a"}, {"name": "b"}]}))
+    assert look_at(f"{only_models.url}/v1").models == ["a", "b"]  # a list under "models" only
+    not_a_list = serve(lambda method, path, headers, body: (200, {"error": "nope"}))
+    assert look_at(f"{not_a_list.url}/v1").state == "down"
