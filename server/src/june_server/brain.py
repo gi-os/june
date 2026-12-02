@@ -162,7 +162,8 @@ BROWSER_TOOLS = [
             "name": "browser_open",
             "description": (
                 "Open a web page in your browser on the home server, and read it. They can watch it and take it "
-                "over from the app. Use it to look things up. Only the owner can click, type, submit forms or pay."
+                "over from the app. Use it for things on the web: looking something up on a site, checking an "
+                "order, filling a form they asked for."
             ),
             "parameters": {"type": "object", "properties": {"url": {"type": "string"}}, "required": ["url"]},
         },
@@ -173,6 +174,33 @@ BROWSER_TOOLS = [
             "name": "browser_read",
             "description": "Read the page your browser is on again: its text, then its links, buttons and fields, each with a ref like e12.",
             "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "browser_click",
+            "description": (
+                "Click a link or button by its ref from the last read. A click that buys, sends, books, deletes "
+                "or submits waits for their OK on a card first."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {"ref": {"type": "string"}, "why": {"type": "string", "description": "One line for an approval card, if it needs one"}},
+                "required": ["ref"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "browser_type",
+            "description": "Type into a field by its ref. Set submit to press Enter after. Never type passwords: use browser_sign_in.",
+            "parameters": {
+                "type": "object",
+                "properties": {"ref": {"type": "string"}, "text": {"type": "string"}, "submit": {"type": "boolean"}},
+                "required": ["ref", "text"],
+            },
         },
     },
     {
@@ -196,9 +224,9 @@ BROWSER_TOOLS = [
         "function": {
             "name": "browser_sign_in",
             "description": (
-                "Ask permission to fill the current HTTPS sign-in form from their password manager. The owner "
-                "submits it in the browser. Open the site's sign-in page first. If they have more than one "
-                "account for the site, say which with account."
+                "Sign in on the page you're on with their password manager. You never see the password. It waits "
+                "for their OK on a card. Open the site's sign-in page first. If they have more than one account "
+                "for the site, say which with account."
             ),
             "parameters": {"type": "object", "properties": {"account": {"type": "string", "description": "The account's name or user name"}}},
         },
