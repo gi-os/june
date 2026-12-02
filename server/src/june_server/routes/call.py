@@ -62,7 +62,7 @@ async def call(socket: WebSocket) -> None:
         await send({"type": "state", "state": "thinking"})
         try:
             if state.real:
-                if state.brain is None:
+                if state.fast_brain is None:
                     await send({"type": "error", "code": "unavailable", "message": "June has no model set up yet."})
                     return
                 pieces = state.call_words(text, history)
@@ -83,13 +83,13 @@ async def call(socket: WebSocket) -> None:
             if state.real and said and (kept := state.keep_call_answer(said + "…")):
                 history.append(kept)
             raise
-        except ModelError:
+        except ModelError as problem:
             said = "".join(spoken).strip()
             if said:
                 await send({"type": "said", "turn": turn, "text": said, "interrupted": True})
                 if state.real:
                     state.keep_call_answer(said + "…")  # what the phone already spoke stays in the history
-            await send({"type": "error", "code": "unavailable", "message": "Could not reach the model on the GPU box."})
+            await send({"type": "error", "code": "unavailable", "message": state.model_down(state.fast_brain, problem)})
         finally:
             await send({"type": "state", "state": "listening"})
 

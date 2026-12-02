@@ -13,9 +13,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import re
 import secrets
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -28,6 +30,11 @@ from .models import Privacy, PrivacyPatch, Remembered, Space
 CATEGORIES = ("mail", "calendar", "contacts", "photos", "health", "location", "reminders", "messages", "notes", "money")
 DEFAULT_NEVER_SEND = ["messages", "health", "money", "location"]
 CLOUD_AGENT = "claude"
+
+log = logging.getLogger("june.privacy")
+
+# What a message must mention for it to be about a space (its content stays home when the space does).
+_SPACE_WORDS = {"work": re.compile(r"\b(work|meeting|meetings|colleague|colleagues|office)\b", re.IGNORECASE)}
 
 # Stand-in tests. A message "needs the cloud" when it asks for the web.
 _NEEDS_WEB = re.compile(r"\b(search|look up|latest|news|online|the web)\b|https?://", re.IGNORECASE)
@@ -53,12 +60,58 @@ class Route:
 
 
 class PrivacyStore:
-    def __init__(self, consent_seconds: float, spaces_file: Path | None = None) -> None:
-        self.settings = Privacy(cloud="ask", never_send=list(DEFAULT_NEVER_SEND), remembered=[])
+    def __init__(
+        self, consent_seconds: float, on_claude: bool = False, path: Path | None = None, spaces_file: Path | None = None
+    ) -> None:
+        # A server that runs on Claude has no model at home: the cloud is always allowed, and
+        # never_send is what keeps things home. There is nothing to ask and nowhere else to go.
+        self.on_claude = on_claude
+        self.settings = Privacy(cloud="allowed" if on_claude else "ask", never_send=list(DEFAULT_NEVER_SEND), remembered=[])
         self.consent_seconds = consent_seconds
         self._spaces_file = spaces_file  # the spaces' rules, kept across restarts
         self.on_change: Callable[[], None] = lambda: None
         self._asked: dict[str, tuple[asyncio.Future, list[str]]] = {}
+        self._path = path  # where the settings are kept, so a restart doesn't reset them
+        # What was saved for a model at home. A Claude server doesn't use these (the cloud is always allowed
+        # there) but must not overwrite them: on the day the server goes back to a model at home, "never" is still "never".
+        self._home_cloud = "ask"
+        self._home_remembered: list[dict] = []
+        self._lock = threading.RLock()  # requests overlap in threads: a change and its save go in one piece
+        if path is not None:
+            self._load()
+
+    # --- keeping them ---
+
+    def _load(self) -> None:
+        try:
+            saved = json.loads(self._path.read_text(encoding="utf-8"))
+            never = saved["never_send"]
+            if isinstance(never, list) and all(category in CATEGORIES for category in never):
+                self.settings.never_send = [category for category in CATEGORIES if category in never]
+            if saved.get("cloud") in ("never", "ask", "allowed"):
+                self._home_cloud = saved["cloud"]
+            remembered = [Remembered.model_validate(entry) for entry in saved.get("remembered", [])]
+            self._home_remembered = [entry.model_dump(mode="json") for entry in remembered]
+            if not self.on_claude:
+                self.settings.cloud = self._home_cloud
+                self.settings.remembered = remembered
+        except (OSError, ValueError, KeyError, TypeError):
+            return  # nothing kept yet, or unreadable: the careful defaults stay
+
+    def _keep(self) -> None:
+        if self._path is None:
+            return
+        with self._lock:  # the settings as they are right now, written before another change can be
+            try:
+                self._path.parent.mkdir(parents=True, exist_ok=True)
+                scratch = self._path.with_suffix(".tmp")
+                kept = self.settings.model_dump(mode="json")
+                if self.on_claude:
+                    kept["cloud"], kept["remembered"] = self._home_cloud, self._home_remembered
+                scratch.write_text(json.dumps(kept), encoding="utf-8")
+                scratch.replace(self._path)
+            except OSError as problem:
+                log.warning("Couldn't keep the privacy settings: %s", problem.strerror)
 
     # --- settings ---
 
@@ -92,35 +145,41 @@ class PrivacyStore:
         return bool(work and work.keep_action_items)
 
     def patch(self, patch: PrivacyPatch) -> Privacy:
-        for change in patch.spaces or []:
-            space = next((space for space in self.settings.spaces or [] if space.id == change.id), None)
-            if space is None:
-                raise ApiError(422, "invalid_request", f"spaces: unknown space {change.id}")
-        for change in patch.spaces or []:
-            space = next(space for space in self.settings.spaces or [] if space.id == change.id)
-            if change.cloud is not None:
-                space.cloud = change.cloud
-            if change.keep_action_items is not None:
-                space.keep_action_items = change.keep_action_items
-        if patch.spaces:
-            self._save_spaces()
-            self.on_change()
-        if patch.never_send is not None:
-            unknown = [category for category in patch.never_send if category not in CATEGORIES]
-            if unknown:
-                raise ApiError(422, "invalid_request", f"never_send: unknown category {unknown[0]}")
-            self.settings.never_send = [category for category in CATEGORIES if category in patch.never_send]
-        if patch.cloud is not None and patch.cloud != self.settings.cloud:
-            self.settings.cloud = patch.cloud
-            self.settings.remembered = []  # a new rule replaces every "don't ask again"
-        return self.settings
+        if self.on_claude and patch.cloud == "never":
+            raise ApiError(409, "conflict", "June runs on Claude on this server")  # nothing else in the patch applies
+        with self._lock:
+            for change in patch.spaces or []:
+                if not any(space.id == change.id for space in self.settings.spaces or []):
+                    raise ApiError(422, "invalid_request", f"spaces: unknown space {change.id}")
+            if patch.never_send is not None:
+                unknown = [category for category in patch.never_send if category not in CATEGORIES]
+                if unknown:
+                    raise ApiError(422, "invalid_request", f"never_send: unknown category {unknown[0]}")
+            for change in patch.spaces or []:
+                space = next(space for space in self.settings.spaces or [] if space.id == change.id)
+                if change.cloud is not None:
+                    space.cloud = change.cloud
+                if change.keep_action_items is not None:
+                    space.keep_action_items = change.keep_action_items
+            if patch.never_send is not None:
+                self.settings.never_send = [category for category in CATEGORIES if category in patch.never_send]
+            if patch.cloud is not None and not self.on_claude and patch.cloud != self.settings.cloud:
+                self.settings.cloud = patch.cloud
+                self.settings.remembered = []  # a new rule replaces every "don't ask again"
+            self._keep()
+            if patch.spaces:
+                self._save_spaces()
+                self.on_change()
+            return self.settings
 
     def forget_remembered(self, consent_id: str) -> None:
         """Take back a "don't ask again"."""
-        kept = [entry for entry in self.settings.remembered if entry.id != consent_id]
-        if len(kept) == len(self.settings.remembered):
-            raise not_found("Consent")
-        self.settings.remembered = kept
+        with self._lock:
+            kept = [entry for entry in self.settings.remembered if entry.id != consent_id]
+            if len(kept) == len(self.settings.remembered):
+                raise not_found("Consent")
+            self.settings.remembered = kept
+            self._keep()
 
     # --- choosing where a message goes ---
 
@@ -128,7 +187,20 @@ class PrivacyStore:
         """The never-send categories a message is about."""
         return [category for category in self.settings.never_send if _TOUCHES[category].search(text)]
 
+    def kept_spaces(self) -> list[str]:
+        """The spaces whose content stays home from a cloud model. A space has a ``cloud`` rule of its own for
+        what comes from it (the work space, when meetings come from a notes service), and anything but
+        ``allowed`` keeps it home: on a Claude server there is nobody to ask, so ``ask`` keeps it home too."""
+        return [space.id for space in getattr(self.settings, "spaces", None) or [] if space.cloud != "allowed"]
+
+    def touches_spaces(self, text: str) -> list[str]:
+        """The kept spaces a message is about."""
+        return [space for space in self.kept_spaces() if space in _SPACE_WORDS and _SPACE_WORDS[space].search(text)]
+
     def route(self, agent: str, text: str, images: int) -> Route:
+        if self.on_claude:
+            # Everything runs on Claude here. `local` stays "local" so chat can say there is no model at home.
+            return Route("local" if agent == "local" else "cloud")
         if agent == "local":
             return Route("local")
         if agent == CLOUD_AGENT:
@@ -137,7 +209,12 @@ class PrivacyStore:
                 raise ApiError(409, "conflict", "Cloud agents are turned off in your privacy settings")
             return Route("cloud")
         # auto: never-send wins over everything, including a remembered yes.
-        if self.settings.cloud == "never" or not _NEEDS_WEB.search(text) or self.touches(text):
+        if (
+            self.settings.cloud == "never"
+            or not _NEEDS_WEB.search(text)
+            or self.touches(text)
+            or (images and "photos" in self.settings.never_send)  # a picture is a photo
+        ):
             return Route("local")
         work = self.work()
         if work and _TOUCHES["calendar"].search(text):
@@ -171,6 +248,8 @@ class PrivacyStore:
             raise not_found("Consent")  # never asked, already answered, or timed out
         answer, shares = asked
         if allow and remember:
-            self.settings.remembered.append(Remembered(id=consent_id, agent=CLOUD_AGENT, shares=shares, at=clock.now()))
+            with self._lock:
+                self.settings.remembered.append(Remembered(id=consent_id, agent=CLOUD_AGENT, shares=shares, at=clock.now()))
+                self._keep()
         if not answer.done():
             answer.set_result(allow)

@@ -234,8 +234,14 @@ class ModelInfo(Model):
     ready: bool
 
 
+class Brain(Model):
+    where: Where  # "local": the model at home. "cloud": Claude, through the API
+    model: str
+
+
 class Status(Model):
     version: str
+    brain: Brain
     machines: list[Machine]
     models: list[ModelInfo]
 
