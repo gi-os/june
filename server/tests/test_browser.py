@@ -910,6 +910,7 @@ def test_several_cards_means_june_asks_which(browsing):
 def test_a_desk_purchase_with_a_card_waits_for_the_card_in_chat(browsing):
     client, june, fake = browsing
     tool(client, june, "browser_open", url="https://shop.example/checkout")
+    fake.total = "9.99"
     pending = tool_soon(client, june, "browser_pay", yes, ref="e2", amount="9.99", currency="USD")
     try:
         proposal = until(lambda: [p for p in client.get("/v1/proposals").json() if p["id"].startswith("prop_web_")])[0]
