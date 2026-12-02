@@ -309,3 +309,16 @@ def test_install_refuses_a_release_with_a_bad_signature(install_rig):
     assert done.returncode != 0
     assert "no good signature" in done.stderr
     assert "tool install" not in rig.calls()
+
+
+def test_install_uses_the_tag_when_a_branch_has_the_same_name(install_rig):
+    rig = install_rig
+    release = rig.commit("release")
+    rig.tag("v1.0", rig.good)
+    rig.git("checkout", "--quiet", "-b", "v1.0")
+    rig.commit("planted on a branch")
+    rig.git("checkout", "--quiet", "main")
+    rig.git("push", "--quiet", "origin", "refs/heads/v1.0", "refs/heads/main", "refs/tags/v1.0")
+    done = rig.install(JUNE_REF="v1.0")
+    assert done.returncode == 0, done.stderr
+    assert f"@{release}#subdirectory=server" in rig.calls()

@@ -84,13 +84,24 @@ say "Installing June ($REF)..."
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT INT TERM
 git clone --quiet "$REPO" "$WORK/june" || stop "could not download June from $REPO."
-git -C "$WORK/june" checkout --quiet "$REF" || stop "$REF is not a branch, tag or commit of $REPO."
+# A name that is both a tag and a branch means the tag: the tag is what gets checked, so it is
+# also what gets installed.
+if git -C "$WORK/june" rev-parse --verify --quiet "refs/tags/$REF" >/dev/null; then
+  IS_TAG=1
+  git -C "$WORK/june" checkout --quiet --detach "refs/tags/$REF" || stop "could not check out $REF."
+else
+  IS_TAG=
+  git -C "$WORK/june" checkout --quiet "$REF" || stop "$REF is not a branch, tag or commit of $REPO."
+fi
 
-# A release tag has to be signed by an allowed key. Without an allowed-signers file this is
-# skipped, and it says so, because the owner has not set signing up on this machine yet.
-if [ -f "$SIGNERS" ] && [ -s "$SIGNERS" ]; then
-  if git -C "$WORK/june" rev-parse --verify --quiet "refs/tags/$REF" >/dev/null; then
-    git -C "$WORK/june" -c gpg.ssh.allowedSignersFile="$SIGNERS" verify-tag "$REF" >/dev/null 2>&1 ||
+# A release tag has to be signed by an allowed key, under the name it is published as. Without
+# an allowed-signers file this is skipped, and it says so, because the owner has not set
+# signing up on this machine yet.
+if [ -s "$SIGNERS" ]; then
+  if [ -n "$IS_TAG" ]; then
+    INNER="$(git -C "$WORK/june" cat-file tag "refs/tags/$REF" 2>/dev/null | sed -n 's/^tag //p' | head -n 1)"
+    [ "$INNER" = "$REF" ] &&
+      git -C "$WORK/june" -c gpg.ssh.allowedSignersFile="$SIGNERS" verify-tag "refs/tags/$REF" >/dev/null 2>&1 ||
       stop "the tag $REF has no good signature from an allowed key, so it was not installed."
   else
     say "$REF is not a release tag, so its signature was not checked."
