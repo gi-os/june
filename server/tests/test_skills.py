@@ -4,6 +4,7 @@ import json
 
 import pytest
 
+from june_server.brain import MOST_TOOL_ROUNDS
 from june_server.skills import SkillError, SkillStore
 from test_chat import send
 from test_local_model import fake_model, model_chat  # noqa: F401 (fixtures)
@@ -138,7 +139,7 @@ def test_june_looks_things_up(model_chat, fake_model):
 
 
 def test_a_model_that_never_stops_calling_tools_still_answers(model_chat, fake_model):
-    fake_model.replies += [call("search_memory", query="x")] * 6 + ["fine, here's what i've got"]
+    fake_model.replies += [call("search_memory", query="x")] * MOST_TOOL_ROUNDS + ["fine, here's what i've got"]
     events = send(model_chat, text="dig", agent="local")
     assert events[-1][1]["text"] == "fine, here's what i've got"
     assert fake_model.calls[-1]["tool_choice"] == "none"  # the last turn may not call tools
