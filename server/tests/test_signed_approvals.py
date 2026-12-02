@@ -214,12 +214,22 @@ def test_status_says_which_contract(server):
     assert ok(phone.get("/v1/status"), contract.STATUS)["contract"] == CONTRACT_VERSION
 
 
-def test_a_read_token_cant_use_mcp(server):
+def test_mcp_takes_mcp_tokens_and_old_style_app_tokens_until_signed_only(server):
+    """``/mcp`` takes only ``mcp`` tokens, except an ``app`` token without keys while signed only is off (a coding
+    tool paired the old way)."""
+    old_tool = pair(server, "Claude Code")  # app, no keys: the first app device, so signed only stays off
     reader, tools = pair(server, "Dashboard", scope="read"), pair(server, "Claude Code", scope="mcp")
-    asked = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
-    headers = {"Accept": "application/json, text/event-stream"}
-    assert server.post("/mcp", json=asked, headers={**headers, "Authorization": f"Bearer {reader.token}"}).status_code == 401
-    assert server.post("/mcp", json=asked, headers={**headers, "Authorization": f"Bearer {tools.token}"}).status_code == 200
+    phone = pair(server, "iPhone", Phone())
+
+    def status(device: Device) -> int:
+        asked = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+        headers = {"Accept": "application/json, text/event-stream", "Authorization": f"Bearer {device.token}"}
+        return server.post("/mcp", json=asked, headers=headers).status_code
+
+    assert (status(tools), status(old_tool), status(reader), status(phone)) == (200, 200, 401, 401)
+    devices = server.app.state.devices
+    devices.moving.set_signed_only(True, devices)
+    assert (status(tools), status(old_tool)) == (200, 401)
 
 
 def test_unpairing_another_device(server):
@@ -509,6 +519,29 @@ def test_a_new_device_cant_approve_until_one_that_signs_lets_it_in(server):
     assert ok(phone.approve(asked), contract.PROPOSAL)["status"] == "approved"
     assert finished(phone, asked)["status"] == "done"
     assert ok(ipad.approve("prop_table", key="tap"), contract.PROPOSAL)["approved_by"]["device_id"] == ipad.id
+
+
+def test_a_device_without_keys_also_waits_once_a_device_signs(server):
+    """Leaving the keys out doesn't skip being let in: once a device signs, a new app device waits for it."""
+    today = pair(server, "iPhone")  # first, no keys: in at once, signed only stays off
+    phone = pair(server, "New iPhone", Phone())  # nobody signed yet: in at once
+    tablet = pair(server, "iPad")  # no keys, but a device signs now
+    asked = tablet.paired["proposal_id"]
+    assert tablet.paired["can_approve"] is False and asked
+    fails(tablet.approve_unsigned("prop_table"), 403, "signature_required")
+    content = phone.get(f"/v1/proposals/{asked}/content").text
+    assert "Keys: none" in content and tablet.id in content
+    fails(today.approve_unsigned(asked), 403, "signature_required")  # a device.add needs a signature once one signs
+    assert ok(phone.approve(asked), contract.PROPOSAL)["status"] == "approved"
+    assert finished(phone, asked)["status"] == "done"
+    assert ok(tablet.approve_unsigned("prop_table"), contract.PROPOSAL)["approved_by"]["signed_with"] == "none"
+    # Adding keys while waiting replaces the request: the one without keys can't be approved any more.
+    waiting = pair(server, "Old Mac")
+    first = waiting.paired["proposal_id"]
+    waiting.phone = Phone()
+    second = ok(waiting.put("/v1/devices/keys", waiting.phone.keys()), contract.DEVICE)["proposal_id"]
+    assert second != first and phone.proposal(first)["status"] == "expired"
+    assert intents.fingerprint(waiting.phone.keys()["auth"]) in phone.get(f"/v1/proposals/{second}/content").text
 
 
 def test_saying_no_to_a_new_device_unpairs_it(server):

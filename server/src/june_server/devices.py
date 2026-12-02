@@ -22,8 +22,8 @@ wrong codes overall turn pairing off until the server restarts.
 
 Since contract 0.10 a device also has a scope (``app``, ``mcp`` or ``read``) and, when its app
 makes them, two public keys (``tap`` and ``auth``) that sign its approvals. A new ``app`` device
-that signs can approve at once only if no device signs yet; otherwise it waits until one that does
-lets it in (``signing.py`` makes that ``device.add`` proposal). A device without keys approves
+can approve at once only if no device signs yet; otherwise it waits until one that does lets it in
+(``signing.py`` makes that ``device.add`` proposal), whether or not it sent keys. A device without keys approves
 unsigned until signed only is on; the rules are in ``signing.py``.
 """
 
@@ -151,7 +151,7 @@ def _public(record: dict) -> dict:
         "last_seen": record.get("last_seen") or "",
         "scope": scope_of(record),
         "keys": dict(record["keys"]) if record.get("keys") else None,
-        "let_in": bool(record.get("let_in")),
+        "let_in": bool(record.get("let_in", True)),  # a device paired before this field existed was let in
         "waiting_on": record.get("waiting_on"),
     }
 
@@ -323,8 +323,8 @@ class Devices:
     ) -> str:
         """Trade the pairing code for a new device token. ``address`` is where the request came from.
 
-        ``keys`` are the device's two public keys. An ``app`` device with keys can approve at once only when
-        no device that signs is paired yet; otherwise it waits to be let in (``let_in``)."""
+        ``keys`` are the device's two public keys. An ``app`` device can approve at once only when no device that
+        signs is paired yet; otherwise it waits to be let in (``let_in``), with keys or without."""
         with self._changing():
             window = self._open_hash()
             if window is None:
@@ -348,8 +348,9 @@ class Devices:
             }
             if keys:
                 record["keys"] = {"tap": keys["tap"], "auth": keys["auth"]}
-                # The pairing code is the proof while no device signs: the first phone that signs approves at once.
-                record["let_in"] = scope == "app" and not self._signers()
+            # The pairing code is the proof while no device signs. Once one does, a new app device waits for it to
+            # let it in, keys or not: leaving the keys out mustn't skip that step.
+            record["let_in"] = scope == "app" and not self._signers()
             self._devices[_digest(token)] = record
             self._save()
             if scope == "app":
@@ -421,6 +422,16 @@ class Devices:
         found = self.record(token)
         return found["scope"] if found else None
 
+    def takes_mcp(self, token: str) -> bool:
+        """Whether this token may use ``/mcp``: an ``mcp`` token, or an ``app`` token without keys while signed only
+        is off (a coding tool paired the old way). A phone that signs, and a ``read`` token, can't."""
+        found = self.record(token)
+        if found is None:
+            return False
+        if found["scope"] == "mcp":
+            return True
+        return found["scope"] == "app" and not found.get("keys") and not self.moving.signed_only
+
     def by_id(self, device_id: str) -> dict | None:
         with self._lock:
             self._reload()
@@ -435,7 +446,7 @@ class Devices:
         return sorted(found, key=lambda item: item["paired_at"])
 
     def _signers(self) -> list[dict]:
-        return [record for record in self._devices.values() if scope_of(record) == "app" and signs(record) and record.get("let_in")]
+        return [record for record in self._devices.values() if scope_of(record) == "app" and signs(record) and record.get("let_in", True)]
 
     def signers(self) -> list[dict]:
         """The ``app`` devices that sign and were let in: the ones that can let a new device in."""
@@ -452,8 +463,9 @@ class Devices:
                 raise ApiError(401, "unauthorized", "Missing or unknown device token")
             if found.get("keys"):
                 raise ApiError(409, "conflict", "This device already has keys. To change them, pair it again.")
+            others_sign = bool(self._signers())  # before its own keys are set, or it would count itself
             found["keys"] = {"tap": keys["tap"], "auth": keys["auth"]}
-            found["let_in"] = scope_of(found) == "app" and not self._signers()
+            found["let_in"] = scope_of(found) == "app" and not others_sign
             self._save()
             return _public(found)
 
@@ -478,13 +490,11 @@ class Devices:
                     return
 
     def can_approve(self, record: dict | None) -> bool:
-        """Whether a device can approve now: an ``app`` device that signs and was let in, or one without keys
+        """Whether a device can approve now: an ``app`` device that was let in, and either signs or, without keys,
         while signed only is off."""
-        if not record or scope_of(record) != "app":
+        if not record or scope_of(record) != "app" or not record.get("let_in", True):
             return False
-        if signs(record):
-            return bool(record.get("let_in"))
-        return self.moving.may_approve_unsigned(record["id"])
+        return signs(record) or self.moving.may_approve_unsigned(record["id"])
 
     def listing(self) -> list[dict]:
         """The paired devices, oldest first: id, name, paired_at and last_seen. Never a token or its hash."""

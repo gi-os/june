@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import json
 import logging
+import secrets
 import threading
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -155,13 +156,15 @@ def check(proposal: Proposal, body, device: dict | None, devices, *, always_sign
             raise ApiError(403, "signature_required", "Approving needs a signature from a paired device.")
         if always_signed:
             raise ApiError(403, "signature_required", "Letting an app in needs Face ID. Update June on your phone to approve it.")
+        if not device.get("let_in", True):
+            raise ApiError(403, "signature_required", "This device can't approve yet. Let it in from a device you already use.")
         if must_sign(device, devices, intent.kind):
             raise ApiError(403, "signature_required", _why_signed(device, devices, intent.kind))
         if grant != "once" or body.grant_until is not None or body.grant_cap is not None:
             raise ApiError(403, "signature_required", "A grant needs a signed approval.")
         return Approval(device_id, name, "none")
     if device is None or not device.get("keys"):
-        raise ApiError(403, "bad_signature", "This device has no keys to check a signature with. Pair it again.")
+        raise ApiError(403, "bad_signature", "This device has no keys to check a signature with. Update June on your phone.")
     if not device.get("let_in"):
         raise ApiError(403, "signature_required", "This device can't approve yet. Let it in from a device you already use.")
     if body.signed_with not in ("tap", "auth"):
@@ -205,9 +208,11 @@ def let_in_content(record: dict) -> str:
         f"Device: {record['id']}",
         f"Name: {record.get('device_name') or ''}",
         f"Scope: {record.get('scope') or 'app'}",
-        f"Tap key: {intents.fingerprint(keys['tap'])}",
-        f"Auth key: {intents.fingerprint(keys['auth'])}",
     ]
+    if keys:
+        lines += [f"Tap key: {intents.fingerprint(keys['tap'])}", f"Auth key: {intents.fingerprint(keys['auth'])}"]
+    else:
+        lines.append("Keys: none (it approves without a signature until signed only is on)")
     return "".join(f"{line}\n" for line in lines)
 
 
@@ -215,16 +220,16 @@ def ask_to_let_in(proposals, devices, record: dict) -> Proposal:
     """A ``device.add`` proposal (tier ``auth``) on the devices that sign. Approving lets the new device approve;
     denying unpairs it."""
     name = record.get("device_name") or "A new device"
-    short = intents.fingerprint(record["keys"]["auth"])[:8]
+    keys = record.get("keys")
+    short = intents.fingerprint(keys["auth"])[:8] if keys else ""
+    check = f" Check its key ends in {short} on that device." if short else ""
     proposal = Proposal(
-        id=f"prop_dev_{record['id'].removeprefix('dev_')}",
+        id=f"prop_dev_{record['id'].removeprefix('dev_')}_{secrets.token_hex(3)}",
         kind="other",
         title=f"Let {name} approve",
-        summary=f"{name} was just paired and wants to approve things for you. Check its key ends in {short} on that device.",
-        details=[
-            ProposalDetail(id="device", label="Device", value=name, editable=False),
-            ProposalDetail(id="key", label="Key", value=short, editable=False),
-        ],
+        summary=f"{name} was just paired and wants to approve things for you.{check}",
+        details=[ProposalDetail(id="device", label="Device", value=name, editable=False)]
+        + ([ProposalDetail(id="key", label="Key", value=short, editable=False)] if short else []),
         revision=1,
         can_undo=True,
         status="waiting",

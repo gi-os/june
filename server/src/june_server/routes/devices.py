@@ -65,7 +65,10 @@ def add_keys(body: DeviceKeys, request: Request) -> Device:
     registry = request.app.state.devices
     keys = signing.keys_from(body)
     token = request.headers.get("authorization", "").partition(" ")[2].strip()
+    waiting = (registry.record(token) or {}).get("waiting_on")
     record = registry.set_keys(token, keys)
+    if waiting:  # a let-in asked without keys: the new one shows them, so the old one can't be approved
+        request.app.state.june.proposals.expire(waiting)
     if record["scope"] == "app" and not record["let_in"]:
         signing.ask_to_let_in(request.app.state.june.proposals, registry, record)
         record = registry.record(token)

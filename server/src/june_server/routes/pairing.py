@@ -21,7 +21,7 @@ def pair(body: PairBody, request: Request) -> PairResult:
     token = devices.pair(body.code, body.device_name, where, scope=body.scope, keys=keys)
     record = devices.record(token)
     proposal_id = None
-    if keys and record["scope"] == "app" and not record["let_in"]:
+    if record["scope"] == "app" and not record["let_in"]:
         proposal_id = signing.ask_to_let_in(request.app.state.june.proposals, devices, record).id
     return PairResult(
         token=token, device_id=record["id"], scope=record["scope"],
