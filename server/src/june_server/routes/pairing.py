@@ -13,7 +13,8 @@ router = APIRouter(tags=["Pairing and status"])
 
 @open_router.post("/pair", response_model=PairResult, **OUT)
 def pair(body: PairBody, request: Request) -> PairResult:
-    token = request.app.state.devices.pair(body.code, body.device_name)
+    where = request.client.host if request.client else ""
+    token = request.app.state.devices.pair(body.code, body.device_name, where)
     return PairResult(token=token)
 
 
