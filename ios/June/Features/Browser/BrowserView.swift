@@ -151,12 +151,14 @@ final class BrowserModel {
 
 /// June's web browser, live. Taps, drags and typing go to the page; Hand back gives it back to June.
 struct BrowserView: View {
+    @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @Environment(\.closeDetail) private var closeDetail
 
     var body: some View {
         NavigationStack {
             BrowserScreen()
+                .id(store.apiVersion)
                 .toolbar {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button("Done") { if let closeDetail { closeDetail() } else { dismiss() } }.frame(minHeight: 44)
