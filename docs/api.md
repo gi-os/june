@@ -1,12 +1,12 @@
 # June API contract
 
-**Version 0.8** · the only shared surface between `ios/` and `server/`. Change it only in its own pull request labeled `contract`, and bump the version. Changes are listed at the end.
+**Version 0.9** · the only shared surface between `ios/` and `server/`. Change it only in its own pull request labeled `contract`, and bump the version. Changes are listed at the end.
 
 ## Basics
 
 - Base URL: `http://<home-server>:8787/v1`, reached over Tailscale. Behind `tailscale serve` it is `https://<home-server>.<tailnet>.ts.net/v1`, with a path in front if June is served under one.
 - Auth: `Authorization: Bearer <device token>` on every route except `POST /pair`. The app gets the token once, when you pair the phone, and keeps it in the Keychain.
-- JSON, `snake_case` keys, ids are strings. Id prefixes: `src_` source refs, `img_` images, `pg_` wiki pages, `act_` actions, `prop_` proposals, `drf_` drafts, `mtg_` meetings, `acct_` accounts, `txn_` transactions, `cns_` consents, `prf_` profile items.
+- JSON, `snake_case` keys, ids are strings. Id prefixes: `src_` source refs, `img_` images, `pg_` wiki pages, `act_` actions, `prop_` proposals, `drf_` drafts, `mtg_` meetings, `acct_` accounts, `txn_` transactions, `cns_` consents, `prf_` profile items, `app_` apps.
 - Times are ISO 8601 with a numeric offset and no fractional seconds: `2026-11-30T07:45:00-05:00`. Readers accept fractional seconds too. Dates (a day, no time) are `YYYY-MM-DD`. Every field below named `at`, `when`, `eta`, `*_at` or `starts_at`/`ends_at` is a time; `date` is a date.
 - Optional fields (marked `?`) are left out when empty, never sent as `null`. The one exception is `rating` in `POST /feedback`, where `null` clears a rating.
 - Status codes: `200` for any response with a body (including `POST /tasks`), `202` where this document says so (recording upload), `204` where this document says so.
@@ -30,7 +30,7 @@ What an action's `target` means, by `kind`:
 | `kind` | `target` | The app |
 |---|---|---|
 | `open` | A wiki page id (`pg_…`) | Opens that page |
-| `link` | A URL. `june://<screen>` for a screen in the app, else `https://…` | `june://today`, `june://days`, `june://chat`, `june://map`, `june://learned`, `june://browser` switch screens. `june://days/2026-11-30` opens a day, `june://map/<board id>` a board, `june://meetings/<meeting id>` a meeting. Other URLs open in the browser |
+| `link` | A URL. `june://<screen>` for a screen in the app, else `https://…` | `june://today`, `june://days`, `june://chat`, `june://map`, `june://learned`, `june://browser` switch screens. `june://days/2026-11-30` opens a day, `june://map/<board id>` a board, `june://meetings/<meeting id>` a meeting, `june://apps` the apps and `june://apps/<app id>` one app. Other URLs open in the browser |
 | `draft` | A draft id | Opens the draft (`GET /drafts/{id}`) for you to edit and send (see Drafts) |
 | `run` | A task id | Opens that task in Desk |
 | `approve` | A proposal id | Shows the proposal to approve or deny (see Actions) |
@@ -415,6 +415,48 @@ Transaction { "id", "name", "amount": Money, "date", "account_id", "category"? }
 - Read-only. June never moves money on its own; payments are proposals you approve.
 - Money data never goes to a cloud agent (it's in `never_send` by default).
 
+## Apps (new in 0.9)
+
+Small apps June makes for you when you ask in chat ("make me a budget from my card spending"): a page of your numbers, lists and forms. June writes the app on the home server, where it runs in her sandbox. The phone draws it from a fixed set of blocks, in its own design.
+
+| Method | Path | Body | Returns |
+|---|---|---|---|
+| GET | `/apps` | | `[AppSummary]`, most recently updated first |
+| GET | `/apps/{id}` | | `AppView` |
+| POST | `/apps/{id}/refresh` | | `AppView` |
+| POST | `/apps/{id}/actions/{action_id}` | `{ "values": { "<field id>": "…" }? }` | `ActionResult` |
+| DELETE | `/apps/{id}` | | `204` |
+
+```jsonc
+AppSummary   { "id": "app_…", "title": "Budget", "pebble": Pebble, "summary": "$412 left this month"?, "updated_at" }
+AppView      { "id", "title", "pebble": Pebble, "updated_at", "blocks": [Block], "problem": "Couldn't refresh"? }
+ActionResult { "view": AppView, "message": "Added $12 for coffee"?, "proposal": Proposal? }
+
+Block, by "type":
+  { "type": "heading", "text" }
+  { "type": "text", "text", "style": "body|caption"? }
+  { "type": "stats", "items": [ { "label", "value": "$412", "detail": "of $2,000"?, "tone": Tone? } ] }
+  { "type": "progress", "label", "value": 412.5, "max": 600, "detail": "$187 left"?, "tone": Tone? }
+  { "type": "list", "items": [ { "title", "detail"?, "value"?, "tone": Tone?, "action_id"? } ], "empty": "No spending yet"? }
+  { "type": "table", "columns": ["…"], "rows": [ ["…"] ] }
+  { "type": "chart", "kind": "bar|line", "points": [ { "label": "Nov 1", "value": 41.2 } ], "unit": "$"? }
+  { "type": "form", "id", "fields": [Field], "submit": { "action_id", "label": "Add" } }
+  { "type": "buttons", "items": [ { "action_id", "label", "style": "primary|plain|destructive"? } ] }
+  { "type": "divider" }
+
+Field { "id", "label", "kind": "text|number|money|date|choice|toggle", "choices": ["…"]?, "value": "…"?, "required": true? }
+Tone  "neutral|good|warn|bad"
+```
+
+- Blocks are drawn top to bottom. Skip a block whose `type` you don't know, so servers can add types. At most 200 blocks, and `stats` holds 1 to 3 items.
+- All text is plain: no Markdown, HTML or links. Display values (`value` in `stats` and `list`, `detail`) are strings the server has already formatted. `progress` and `chart` values are JSON numbers.
+- A `list` item or button with an `action_id` runs that action when tapped. A `form` sends its fields' values as strings, as typed: `money` as a decimal string, `date` as `YYYY-MM-DD`, `toggle` as `"true"` or `"false"`, and `choice` as one of `choices`. The server checks them. A bad or missing value is `422`, and the error names the field: `{"error": {"code": "invalid_request", "message": "Enter an amount", "field": "amount"}}`.
+- An action only changes the app's own data and returns the new view. Anything that reaches outside the app (spending, sending, booking) comes back as `ActionResult.proposal` and waits for your approval as usual. An app never does it directly. `destructive` buttons are confirmed in the app first.
+- An unknown app or action is `404`. If an app fails to run, the server returns its last good view with `problem` set, not an error.
+- `refresh` runs the app again (pull to refresh). Apps also refresh on their own when the data they read changes.
+- Apps are made, changed and removed in chat ("add a groceries line"). Making or changing an app's code waits for your approval in chat, like a command. Using the app doesn't. `DELETE` removes it from the app's own menu.
+- **Privacy.** An app runs in June's sandbox on the home server with no network. It reads only the data you allowed when it was made (Money, say). What it shows never goes to a cloud agent: a cloud model can write an app's code, but it doesn't see the app's data, and `never_send` still wins.
+
 ## Call (phase 3, new in 0.4)
 
 `GET /call` upgrades to a WebSocket. Send the same `Authorization` header with the handshake; without a known token the server refuses before the upgrade.
@@ -451,6 +493,10 @@ June has its own web browser on the home server. You can watch it and take it ov
 - Sign-ins use your password manager. Each one is a proposal (`kind: other`, "Sign in to example.com", with the account name, never the password) and happens only when you approve it. The password goes from the password manager into the page; June's model never sees it.
 
 ## Changes
+
+### 0.9
+
+- **New: Apps.** Small apps June makes in chat, like a budget: `GET /apps`, `GET /apps/{id}`, `POST /apps/{id}/refresh`, `POST /apps/{id}/actions/{action_id}` and `DELETE /apps/{id}`. The phone draws each app from a fixed set of blocks. `june://apps` and `june://apps/<app id>` open them.
 
 ### 0.8
 
