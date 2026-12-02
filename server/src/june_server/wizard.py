@@ -359,9 +359,13 @@ class Wizard:
     def pick_model(self, label: str, models: list[str], default: str) -> str:
         if not models:
             return self.text(f"{label} (its id)", default)
-        wanted = models.index(default) + 1 if default in models else 1
+        # With several models and no saved choice among them, nothing is picked for the user: a server may list
+        # models that cannot chat (an embedding model) without saying so, and Enter must not save one of those.
+        wanted = str(models.index(default) + 1) if default in models else "1" if len(models) == 1 else ""
+        if not wanted:
+            self.say("Pick a chat model. The list may include models that cannot chat, such as embedding models.")
         while True:
-            answer = self.text(f"{label}, number or id", str(wanted))
+            answer = self.text(f"{label}, number or id", wanted)
             if answer.isdigit() and 1 <= int(answer) <= len(models):
                 return models[int(answer) - 1]
             if answer in models:

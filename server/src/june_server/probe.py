@@ -58,8 +58,9 @@ def _not_chat(listed: dict) -> tuple[str, ...]:
         if not isinstance(row, dict):
             continue
         labels = row.get("labels")
-        outputs = (row.get("architecture") or {}).get("output_modalities")
-        if (isinstance(labels, list) and {"embeddings", "reranking"} & set(labels)) or (isinstance(outputs, list) and "text" not in outputs):
+        architecture = row.get("architecture")
+        outputs = architecture.get("output_modalities") if isinstance(architecture, dict) else None
+        if (isinstance(labels, list) and ("embeddings" in labels or "reranking" in labels)) or (isinstance(outputs, list) and "text" not in outputs):
             skip.append(str(row.get("id") or row.get("model") or row.get("name")))
     return tuple(skip)
 

@@ -568,7 +568,7 @@ def test_first_run_with_a_model_on_the_network(setup, running_june, serve):
 def test_the_address_can_be_typed_loosely(setup, running_june, serve):
     models = serve(model_server)
     host_and_port = models.url.removeprefix("http://")
-    script = Script(["", "", "2", "", host_and_port, "", "", "", "n"])  # no scheme, no /v1; the defaults for both models
+    script = Script(["", "", "2", "", host_and_port, "1", "", "", "n"])  # no scheme, no /v1; the first model, then the same one for fast
     run_wizard(setup, script, FakeService())
     gpu = setup.toml()["machines"]["gpu"]
     assert gpu == {"base_url": f"{models.url}/v1", "main_model": "alpha-70b", "fast_model": "alpha-70b"}
@@ -1715,3 +1715,35 @@ def test_an_address_with_a_bad_port_is_a_server_that_does_not_answer():
 
     assert look_at("http://127.0.0.1:12x/v1").state == "down"
     assert look_at("http://127.0.0.1:99999/v1").state == "down"
+
+
+def test_nothing_is_picked_for_you_among_several_models(setup, running_june, serve):
+    """LM Studio does not say which models are embeddings. With an embedding model first and no saved choice,
+    Enter must not save it."""
+    server = serve(lmstudio_server(["text-embedding-nomic-embed-text-v1.5", "gpt-oss-20b"]))
+    script = run_runtime_step(setup, "2", f"{server.url}/v1", "", "2", "")  # Enter on the main model is refused, 2 is taken, fast follows it
+    assert "Pick a chat model. The list may include models that cannot chat, such as embedding models." in script.out
+    assert "Pick a number from 1 to 2, or an id from the list." in script.out
+    assert any(line.startswith("Main model, number or id: ") for line in script.lines)  # no default shown
+    assert any(line.startswith("Fast model, number or id [2]: ") for line in script.lines)  # the fast one follows the main
+    gpu = setup.toml()["machines"]["gpu"]
+    assert (gpu["main_model"], gpu["fast_model"]) == ("gpt-oss-20b", "gpt-oss-20b")
+
+
+def test_a_saved_model_that_the_server_no_longer_lists_is_not_kept_silently(setup, running_june, serve):
+    server = serve(lmstudio_server(["alpha", "beta"]))
+    setup.seed(f'[server]\nport = {running_june.port}\n[brain]\nprovider = "local"\n[machines.gpu]\nbase_url = "{server.url}/v1"\nmain_model = "gone"\nfast_model = "gone"\n')
+    script = run_runtime_step(setup, "", "", "2", "")  # the saved address is another server's: keep it, then pick 2
+    assert any(line.startswith("Main model, number or id: ") for line in script.lines)
+
+
+def test_odd_model_metadata_does_not_hide_the_server(serve):
+    from june_server.probe import look_at
+
+    rows = [
+        {"id": "a", "architecture": "llama", "labels": [{"name": "x"}]},
+        {"id": "b", "architecture": None, "labels": "vision"},
+        {"id": "c", "labels": ["embeddings"]},
+    ]
+    seen = look_at(f"{serve(lambda *args: (200, {'data': rows})).url}/v1")
+    assert (seen.state, seen.models, seen.not_chat) == ("up", ["a", "b", "c"], ("c",))
