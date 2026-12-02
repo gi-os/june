@@ -47,6 +47,7 @@ targets:
           - audio
         NSCameraUsageDescription: June uses the camera when you show it something.
         NSMicrophoneUsageDescription: June listens during calls.
+        NSSpeechRecognitionUsageDescription: June turns what you say into text on your phone during calls.
         NSCalendarsFullAccessUsageDescription: June reads your calendar to fill in your days and prepare for meetings.
         NSRemindersFullAccessUsageDescription: June reads your reminders to keep track of what you promised.
         NSContactsUsageDescription: June reads your contacts to know who people are.

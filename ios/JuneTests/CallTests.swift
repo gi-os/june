@@ -1,0 +1,191 @@
+import Foundation
+import Testing
+@testable import June
+
+/// Contract 0.4: the call carries text only.
+struct CallCodecTests {
+
+    private func json(_ message: URLSessionWebSocketTask.Message) throws -> [String: Any] {
+        guard case .string(let text) = message else { Issue.record("expected a text frame"); return [:] }
+        return try #require(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+    }
+
+    @Test func encodesWhatYouSay() throws {
+        let body = try json(CallCodec.encode(.say(id: "t1", text: "what's on today")))
+        #expect(body["type"] as? String == "say")
+        #expect(body["id"] as? String == "t1")
+        #expect(body["text"] as? String == "what's on today")
+    }
+
+    @Test func encodesInterruptAndImage() throws {
+        let interrupt = try json(CallCodec.encode(.interrupt))
+        #expect(interrupt["type"] as? String == "interrupt")
+        #expect(interrupt.count == 1)
+        let image = try json(CallCodec.encode(.image(id: "img_1")))
+        #expect(image["type"] as? String == "image")
+        #expect(image["id"] as? String == "img_1")
+    }
+
+    @Test func decodesStateWordsAndSaid() {
+        #expect(CallCodec.decode(#"{"type":"state","state":"speaking"}"#) == .state(.speaking))
+        #expect(CallCodec.decode(#"{"type":"words","turn":"t1","text":"it's at "}"#) == .words(turn: "t1", text: "it's at "))
+        #expect(CallCodec.decode(#"{"type":"said","turn":"t1","text":"It's at 71.","interrupted":false}"#)
+                == .said(turn: "t1", text: "It's at 71.", interrupted: false))
+        #expect(CallCodec.decode(#"{"type":"said","turn":"t1","text":"It's","interrupted":true}"#)
+                == .said(turn: "t1", text: "It's", interrupted: true))
+    }
+
+    @Test func decodesError() {
+        #expect(CallCodec.decode(#"{"type":"error","code":"unavailable","message":"No model"}"#)
+                == .error(code: "unavailable", message: "No model"))
+    }
+
+    @Test func ignoresRemovedAndUnknownTypes() {
+        #expect(CallCodec.decode(#"{"type":"caption","who":"you","text":"hi","final":true}"#) == nil)
+        #expect(CallCodec.decode(#"{"type":"something_new"}"#) == nil)
+        #expect(CallCodec.decode("not json") == nil)
+    }
+}
+
+struct TurnTakerTests {
+
+    @Test func sendsOnceAfterQuietFollowingFinalText() {
+        var t = TurnTaker()
+        t.heard("what's on", final: false, at: 0)
+        t.heard("what's on today", final: true, at: 0.5)
+        #expect(t.tick(at: 0.9) == nil)          // 0.4 s of quiet
+        #expect(t.tick(at: 1.1) == "what's on today")
+        #expect(t.tick(at: 2.0) == nil)          // nothing sent twice
+    }
+
+    @Test func gathersFinalsThatArriveInPieces() {
+        var t = TurnTaker()
+        t.heard("check the weather", final: true, at: 0)
+        t.heard("and my calendar", final: true, at: 0.4)
+        #expect(t.tick(at: 0.8) == nil)
+        #expect(t.tick(at: 1.0) == "check the weather and my calendar")
+    }
+
+    @Test func waitsWhileUnfinishedTextIsPending() {
+        var t = TurnTaker()
+        t.heard("hello", final: true, at: 0)
+        t.heard("how are", final: false, at: 0.3)
+        #expect(t.caption == "hello how are")
+        #expect(t.tick(at: 1.5) == nil)
+        t.heard("how are you", final: true, at: 1.6)
+        #expect(t.tick(at: 2.3) == "hello how are you")
+    }
+
+    @Test func unfinishedTextIsUsedAfterTooLong() {
+        var t = TurnTaker()
+        t.heard("stuck words", final: false, at: 0)
+        #expect(t.tick(at: 1.0) == nil)
+        #expect(t.tick(at: 2.6) == "stuck words")
+    }
+
+    @Test func emptyResultsDoNotCount() {
+        var t = TurnTaker()
+        t.heard("  ", final: true, at: 0)
+        #expect(!t.hasSpeech)
+        #expect(t.tick(at: 5) == nil)
+    }
+}
+
+struct SentenceSplitterTests {
+
+    @Test func speaksCompleteSentencesAndKeepsTheRest() {
+        var s = SentenceSplitter()
+        #expect(s.add("it's at ") == [])
+        #expect(s.add("71 percent. done ") == ["it's at 71 percent."])
+        #expect(s.pending.trimmingCharacters(in: .whitespaces) == "done")
+        #expect(s.add("around two") == [])
+        #expect(s.flush() == ["done around two"])
+        #expect(s.pending == "")
+    }
+
+    @Test func waitsForWhiteSpaceAfterTheMark() {
+        var s = SentenceSplitter()
+        #expect(s.add("It is 3.") == [])           // could be 3.5
+        #expect(s.add("5 degrees. Cold") == ["It is 3.5 degrees."])
+        #expect(s.flush() == ["Cold"])
+    }
+
+    @Test func splitsSeveralSentencesInOnePiece() {
+        var s = SentenceSplitter()
+        #expect(s.add("One. Two! Three? Four") == ["One.", "Two!", "Three?"])
+        #expect(s.flush() == ["Four"])
+    }
+
+    @Test func keepsQuotesAndEllipsesWithTheirSentence() {
+        var s = SentenceSplitter()
+        #expect(s.add("She said \"go.\" Then left... Okay ") == ["She said \"go.\"", "Then left..."])
+        #expect(s.flush() == ["Okay"])
+    }
+
+    @Test func newlinesEndASentence() {
+        var s = SentenceSplitter()
+        #expect(s.add("- milk\n- eggs\nDone") == ["- milk", "- eggs"])
+        #expect(s.flush() == ["Done"])
+    }
+
+    @Test func resetDropsTheBuffer() {
+        var s = SentenceSplitter()
+        _ = s.add("half a sent")
+        s.reset()
+        #expect(s.flush() == [])
+    }
+}
+
+
+/// Words sent early (after the wait for unfinished text) aren't sent again when they're finished.
+struct TurnTakerLateFinishTests {
+
+    @Test func aLateFinishOfTheSameWordsIsNotANewTurn() {
+        var turns = TurnTaker()
+        let first = turns.heard("what's on my", final: false, at: 0)
+        let early = turns.tick(at: 2.6)                            // used early, unfinished
+        let finished = turns.heard("What's on my", final: true, at: 3)   // the same words, finished
+        let after = turns.tick(at: 4)
+        #expect(first && early == "what's on my")
+        #expect(!finished && after == nil && !turns.hasSpeech)
+    }
+
+    @Test func onlyTheNewWordsMakeTheNextTurn() {
+        var turns = TurnTaker()
+        turns.heard("what's on my", final: false, at: 0)
+        _ = turns.tick(at: 2.6)
+        let isNew = turns.heard("What's on my calendar today?", final: true, at: 3)
+        let next = turns.tick(at: 3.7)
+        #expect(isNew && next == "calendar today?")
+    }
+
+    @Test func somethingElseEntirelyIsANewTurn() {
+        var turns = TurnTaker()
+        turns.heard("hang on", final: false, at: 0)
+        _ = turns.tick(at: 2.6)
+        let isNew = turns.heard("never mind", final: true, at: 3)
+        let next = turns.tick(at: 3.7)
+        #expect(isNew && next == "never mind")
+    }
+
+    @Test func aCorrectionAfterAnEarlySendGoesThrough() {
+        var turns = TurnTaker()
+        turns.heard("turn on the lights", final: false, at: 0)
+        _ = turns.tick(at: 2.6)
+        let isNew = turns.heard("turn off the lights", final: true, at: 3)
+        let next = turns.tick(at: 3.7)
+        #expect(isNew && next == "turn off the lights")
+    }
+
+    @Test func aSentenceSentEarlyTwiceIsMatchedWhole() {
+        var turns = TurnTaker()
+        turns.heard("what's on my", final: false, at: 0)
+        let first = turns.tick(at: 2.6)
+        turns.heard("what's on my calendar", final: false, at: 3)
+        let second = turns.tick(at: 5.6)
+        let isNew = turns.heard("What's on my calendar today?", final: true, at: 6)
+        let third = turns.tick(at: 6.7)
+        #expect(first == "what's on my" && second == "calendar")
+        #expect(isNew && third == "today?")
+    }
+}
