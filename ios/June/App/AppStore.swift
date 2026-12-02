@@ -154,6 +154,7 @@ final class AppStore {
     private(set) var api: (any JuneAPI)?
     /// Bumps whenever `api` is rebuilt, so the area stores know to forget what they hold.
     private(set) var apiVersion = 0
+    private let sampleAPI: MockJuneAPI
     private let defaults = UserDefaults.standard
     private enum Keys {
         static let sample = "useSampleData"
@@ -165,7 +166,8 @@ final class AppStore {
         }
     }
 
-    init() {
+    init(sampleAPI: MockJuneAPI = MockJuneAPI()) {
+        self.sampleAPI = sampleAPI
         let d = UserDefaults.standard
         useSampleData = d.object(forKey: Keys.sample) as? Bool ?? true
         serverURL = d.string(forKey: Keys.server) ?? ""
@@ -209,7 +211,7 @@ final class AppStore {
         imageCache.removeAllObjects()
         appliedToken = useSampleData ? nil : currentToken
         if useSampleData {
-            api = MockJuneAPI()
+            api = sampleAPI
         } else {
             let address = serverURL, token = appliedToken
             api = try? HTTPJuneAPI(serverAddress: address, token: token) { [weak self] in
@@ -341,6 +343,7 @@ final class AppStore {
     /// server's answers can't land after a switch.
     func reload() {
         loadTask?.cancel()
+        checkInLoadTask?.cancel()
         loadTask = Task { await loadAll() }
     }
 
@@ -372,7 +375,7 @@ final class AppStore {
         let loadedSetup = try? await api.setup()   // older servers have no /setup; that is fine
         guard current() else { return }
         setup = loadedSetup
-        do { let v = try await api.chatMessages(before: nil, limit: 50); guard current() else { return }; messages = v } catch { if current() { fail(error) } }
+        do { let v = try await chatHistory(from: api); guard current() else { return }; messages = v } catch { if current() { fail(error) } }
         do { let v = try await api.map().boards; guard current() else { return }; boards = v } catch { if current() { fail(error) } }
         do { let v = try await api.nights(limit: 7); guard current() else { return }; nights = v } catch { if current() { fail(error) } }
         do { let v = try await api.agents(); guard current() else { return }; agents = v } catch { if current() { fail(error) } }
@@ -429,6 +432,10 @@ final class AppStore {
             if let screen = JuneTab(rawValue: action.target) { tab = screen } else { openPage(action.target) }
         case .link:
             openLink(action.target)
+            let checkInReplyPrefix = "act_checkin_reply_"
+            if action.target == "june://chat", action.id.hasPrefix(checkInReplyPrefix) {
+                loadCheckIn(String(action.id.dropFirst(checkInReplyPrefix.count)), cardDate: card?.createdAt)
+            }
         case .draft:
             // The sheet loads the draft from the server (target is the draft id); the card's body is the fallback.
             clearDetailRoutes()
@@ -543,6 +550,62 @@ final class AppStore {
     }
 
     // MARK: Chat
+
+    private var checkInLoadTask: Task<Void, Never>?
+
+    private func chatHistory(from api: any JuneAPI, before: String? = nil) async throws -> [Message] {
+        try await api.chatMessages(before: before, limit: 50)
+    }
+
+    func refreshChatCheckIns() async {
+        guard let api else { return }
+        let version = apiVersion
+        await loadTask?.value
+        func current() -> Bool { !Task.isCancelled && version == apiVersion }
+        guard current() else { return }
+        do {
+            let history = try await chatHistory(from: api)
+            guard current() else { return }
+            // Chat sends keep their own local IDs; don't import duplicate copies of those turns.
+            for message in history where message.role == .june && message.id.hasPrefix("msg_checkin_") {
+                insertCheckIn(message)
+            }
+        } catch { if current() { fail(error) } }
+    }
+
+    private func insertCheckIn(_ checkIn: Message) {
+        guard !messages.contains(where: { $0.id == checkIn.id }) else { return }
+        let index = messages.firstIndex { $0.createdAt > checkIn.createdAt } ?? messages.endIndex
+        messages.insert(checkIn, at: index)
+    }
+
+    private func loadCheckIn(_ id: String, cardDate: Date?) {
+        checkInLoadTask?.cancel()
+        guard let api else { return }
+        let version = apiVersion
+        checkInLoadTask = Task {
+            await loadTask?.value
+            func current() -> Bool { !Task.isCancelled && version == apiVersion }
+            guard current() else { return }
+            // The server stamps the card no later than the linked message.
+            let earliest = cardDate ?? DayKey.calendar.startOfDay(for: DayKey.date(todayKey) ?? .now)
+            var before: String?
+            var seenCursors: Set<String> = []
+            do {
+                while !messages.contains(where: { $0.id == id }) {
+                    let history = try await chatHistory(from: api, before: before)
+                    guard current(), !messages.contains(where: { $0.id == id }) else { return }
+                    if let checkIn = history.first(where: { $0.id == id && $0.role == .june }) {
+                        insertCheckIn(checkIn)
+                        return
+                    }
+                    guard let oldest = history.first, oldest.createdAt >= earliest,
+                          seenCursors.insert(oldest.id).inserted else { return }
+                    before = oldest.id
+                }
+            } catch { if current() { fail(error) } }
+        }
+    }
 
     /// Starts sending if it can. Returns false, and the caller keeps the user's text and photos, when a
     /// reply is still coming or there's no connection. Text may be empty when there are photos.

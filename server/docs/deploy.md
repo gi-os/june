@@ -22,6 +22,7 @@ On the home server, make a folder for June with `config/` and `data/` inside it.
 | `[machines.gpu] base_url` | The GPU box's Tailscale name, the model server's port, and `/v1` |
 | `[machines.gpu] main_model`, `fast_model` | The ids exactly as the model server lists them |
 | `[machines.mac] ssh_host` | The Mac's Tailscale name |
+| `[checkins]` | Optional. How June checks your day by herself: `enabled` (`true`), `every_minutes` (`30`), `start` and `end` (`"08:00"`, `"22:00"`, the server's timezone), `most_per_day` (`4` posts), `most_looks_per_day` (`48` model looks, even without a post), `min_gap_minutes` (`120`). In the app only, never a push. Uses the local GPU model only. |
 
 The cloud agent's key is not in this file. If you want the cloud agent, put `ANTHROPIC_API_KEY=...` in a `.env` file next to `compose.yaml`, readable only by you.
 

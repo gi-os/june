@@ -44,3 +44,14 @@ work_accounts = false
 # The most that approved proposals may spend in one day, as a decimal string
 # in the currency of the costs. Leave empty for no cap.
 daily_spending_cap = ""
+
+[checkins]
+# June looks at your day by herself and speaks up only when something is worth it:
+# a chat message and a Today card, never a push notification. Needs the model on the GPU box.
+enabled = true
+every_minutes = 30         # how often she looks
+start = "08:00"            # she only speaks between these times (the server's timezone)
+end = "22:00"
+most_per_day = 4
+most_looks_per_day = 48    # model looks per day, even if nothing is posted
+min_gap_minutes = 120      # at least this long between two check-ins
