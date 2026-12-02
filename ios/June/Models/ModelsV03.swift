@@ -148,6 +148,26 @@ struct Source: Codable, Hashable, Identifiable, Sendable {
     var status: Status
     var detail: String?
     var items: Int?
+    var kind: String?
+    var space: String?
+
+    init(id: String, name: String, where host: Host, status: Status, detail: String? = nil, items: Int? = nil,
+         kind: String? = nil, space: String? = nil) {
+        self.id = id; self.name = name; self.where = host; self.status = status
+        self.detail = detail; self.items = items; self.kind = kind; self.space = space
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        self.where = try c.decode(Host.self, forKey: .where)
+        status = try c.decode(Status.self, forKey: .status)
+        detail = try c.decodeIfPresent(String.self, forKey: .detail)
+        items = try c.decodeIfPresent(Int.self, forKey: .items)
+        kind = try? c.decode(String.self, forKey: .kind)
+        space = try? c.decode(String.self, forKey: .space)
+    }
 }
 
 /// Answer to `POST /sources/{id}/connect`.
@@ -535,16 +555,38 @@ struct Privacy: Codable, Hashable, Sendable {
         case never, ask, allowed
         static var fallback: Cloud { .ask }
     }
+    struct Space: Codable, Hashable, Identifiable, Sendable {
+        var id: String
+        var label: String
+        var cloud: Cloud
+        var keepActionItems: Bool
+        var sources: [String]
+
+        init(id: String, label: String, cloud: Cloud, keepActionItems: Bool, sources: [String]) {
+            self.id = id; self.label = label; self.cloud = cloud
+            self.keepActionItems = keepActionItems; self.sources = sources
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            id = try c.decode(String.self, forKey: .id)
+            label = try c.decode(String.self, forKey: .label)
+            cloud = (try? c.decode(String.self, forKey: .cloud)).flatMap(Cloud.init(rawValue:)) ?? .never
+            keepActionItems = (try? c.decode(Bool.self, forKey: .keepActionItems)) ?? false
+            sources = (try? c.decode([String].self, forKey: .sources)) ?? []
+        }
+    }
     var cloud: Cloud
     /// What stays on the home server: `messages`, `health`, `money`, `location`.
     var neverSend: [String]
     /// Clouds you said yes to and told June to remember. Read-only; take one back with `DELETE /consents/{id}`.
     var remembered: [RememberedConsent]
+    var spaces: [Space]?
 
     static let categories = ["messages", "health", "money", "location"]
 
-    init(cloud: Cloud, neverSend: [String], remembered: [RememberedConsent] = []) {
-        self.cloud = cloud; self.neverSend = neverSend; self.remembered = remembered
+    init(cloud: Cloud, neverSend: [String], remembered: [RememberedConsent] = [], spaces: [Space]? = nil) {
+        self.cloud = cloud; self.neverSend = neverSend; self.remembered = remembered; self.spaces = spaces
     }
 
     init(from decoder: Decoder) throws {
@@ -552,6 +594,7 @@ struct Privacy: Codable, Hashable, Sendable {
         cloud = try c.decodeIfPresent(Cloud.self, forKey: .cloud) ?? .ask
         neverSend = try c.decodeIfPresent([String].self, forKey: .neverSend) ?? []
         remembered = (try? c.decodeIfPresent([RememberedConsent].self, forKey: .remembered)) ?? []
+        spaces = try? c.decode([Space].self, forKey: .spaces)
     }
 }
 
@@ -575,8 +618,14 @@ struct RememberedConsent: Codable, Hashable, Identifiable, Sendable {
 }
 
 struct PrivacyPatch: Codable, Sendable {
+    struct SpacePatch: Codable, Sendable {
+        var id: String
+        var cloud: Privacy.Cloud?
+        var keepActionItems: Bool?
+    }
     var cloud: Privacy.Cloud?
     var neverSend: [String]?
+    var spaces: [SpacePatch]?
 }
 
 /// The `consent` chat event: June asks before a message goes to a cloud agent.
@@ -636,12 +685,29 @@ struct Meeting: Codable, Hashable, Identifiable, Sendable {
         }
     }
     struct Notes: Codable, Hashable, Sendable {
+        struct Owed: Codable, Hashable, Sendable {
+            var text: String
+            var due: String?
+            var to: String?
+
+            init(text: String, due: String? = nil, to: String? = nil) {
+                self.text = text; self.due = due; self.to = to
+            }
+
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                text = try c.decode(String.self, forKey: .text)
+                due = try? c.decode(String.self, forKey: .due)
+                to = try? c.decode(String.self, forKey: .to)
+            }
+        }
         var summary: String
         var decisions: [String]
         var actionItems: [String]
+        var owed: [Owed]?
 
-        init(summary: String, decisions: [String], actionItems: [String]) {
-            self.summary = summary; self.decisions = decisions; self.actionItems = actionItems
+        init(summary: String, decisions: [String], actionItems: [String], owed: [Owed]? = nil) {
+            self.summary = summary; self.decisions = decisions; self.actionItems = actionItems; self.owed = owed
         }
 
         init(from decoder: Decoder) throws {
@@ -649,6 +715,23 @@ struct Meeting: Codable, Hashable, Identifiable, Sendable {
             summary = try c.decodeIfPresent(String.self, forKey: .summary) ?? ""
             decisions = try c.decodeIfPresent([String].self, forKey: .decisions) ?? []
             actionItems = try c.decodeIfPresent([String].self, forKey: .actionItems) ?? []
+            owed = try? c.decode([Owed].self, forKey: .owed)
+        }
+    }
+    struct Service: Codable, Hashable, Sendable {
+        var sourceId: String
+        var name: String
+        var url: String?
+
+        init(sourceId: String, name: String, url: String? = nil) {
+            self.sourceId = sourceId; self.name = name; self.url = url
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            sourceId = try c.decode(String.self, forKey: .sourceId)
+            name = try c.decode(String.self, forKey: .name)
+            url = try? c.decode(String.self, forKey: .url)
         }
     }
     var id: String
@@ -661,11 +744,14 @@ struct Meeting: Codable, Hashable, Identifiable, Sendable {
     var prep: Prep?
     var notes: Notes?
     var recording: Recording
+    var space: String?
+    var service: Service?
 
     init(id: String, title: String, startsAt: Date, endsAt: Date, location: String? = nil, people: [Person] = [],
-         prep: Prep? = nil, notes: Notes? = nil, recording: Recording = .none) {
+         prep: Prep? = nil, notes: Notes? = nil, recording: Recording = .none, space: String? = nil, service: Service? = nil) {
         self.id = id; self.title = title; self.startsAt = startsAt; self.endsAt = endsAt; self.location = location
         self.people = people; self.prep = prep; self.notes = notes; self.recording = recording
+        self.space = space; self.service = service
     }
 
     private enum LegacyKeys: String, CodingKey { case `where` }
@@ -683,5 +769,7 @@ struct Meeting: Codable, Hashable, Identifiable, Sendable {
         prep = try c.decodeIfPresent(Prep.self, forKey: .prep)
         notes = try c.decodeIfPresent(Notes.self, forKey: .notes)
         recording = try c.decodeIfPresent(Recording.self, forKey: .recording) ?? .none
+        space = try? c.decode(String.self, forKey: .space)
+        service = try? c.decode(Service.self, forKey: .service)
     }
 }

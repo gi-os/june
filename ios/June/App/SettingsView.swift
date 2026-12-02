@@ -100,6 +100,16 @@ struct SettingsView: View {
                          : "June answers with models on your machines at home. Cloud agents see only what you allow here.")
                 }
 
+                if let work = privacy.privacy?.spaces?.first(where: { $0.id == "work" }) {
+                    Section {
+                        WorkPrivacyControls(space: work)
+                    } header: {
+                        Text("\(work.label) privacy")
+                    } footer: {
+                        Text("These settings apply only to work meetings. Check your company’s rules before connecting a work account.")
+                    }
+                }
+
                 Section {
                     Toggle("Use sample data", isOn: $store.useSampleData)
                         .tint(.clay)
@@ -171,5 +181,56 @@ struct SettingsView: View {
             store.pairingLinkMessage = nil
         }
         .presentationDetents([.medium, .large])
+    }
+}
+
+struct WorkPrivacyControls: View {
+    @Environment(PrivacyStore.self) private var privacy
+    @State private var confirmingCloud = false
+    let space: Privacy.Space
+
+    private var cloudLabel: String {
+        switch space.cloud {
+        case .never: "Never"
+        case .ask: "Ask first"
+        case .allowed: "Allowed"
+        }
+    }
+
+    var body: some View {
+        LabeledContent("Work cloud agents") {
+            Picker("Work cloud agents", selection: Binding(
+                get: { space.cloud },
+                set: { value in
+                    if value == .allowed {
+                        confirmingCloud = true
+                    } else {
+                        setCloud(value)
+                    }
+                })) {
+                Text("Never").tag(Privacy.Cloud.never)
+                Text("Ask first").tag(Privacy.Cloud.ask)
+                Text("Allowed").tag(Privacy.Cloud.allowed)
+            }
+            .pickerStyle(.menu)
+            .labelsHidden()
+            .accessibilityValue(cloudLabel)
+            .accessibilityIdentifier("workCloud")
+        }
+        .alert("Send work meetings to Claude?", isPresented: $confirmingCloud) {
+            Button("Allow") { setCloud(.allowed) }
+            Button("Cancel", role: .cancel) {}
+        }
+        Toggle("Keep my action items", isOn: Binding(
+            get: { space.keepActionItems },
+            set: { value in Task { await privacy.setSpace(.init(id: space.id, keepActionItems: value)) } }))
+            .tint(.clay)
+        if let error = privacy.errorMessage {
+            Text(error).font(.footnote).foregroundStyle(Color.clayText)
+        }
+    }
+
+    private func setCloud(_ cloud: Privacy.Cloud) {
+        Task { await privacy.setSpace(.init(id: space.id, cloud: cloud)) }
     }
 }

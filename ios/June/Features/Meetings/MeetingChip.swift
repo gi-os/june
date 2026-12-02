@@ -9,6 +9,10 @@ extension Meeting {
         return nil
     }
 
+    var chipLabels: [String] {
+        [service?.name, space == "work" ? "Work" : nil, statusLabel].compactMap { $0 }
+    }
+
     var timeText: String {
         startsAt.formatted(.dateTime.hour().minute())
     }

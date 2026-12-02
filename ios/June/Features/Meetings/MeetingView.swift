@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// One meeting: prep, notes, and a Record button.
+/// One meeting: prep, notes, and recording for meetings June records.
 struct MeetingView: View {
     @Environment(AppStore.self) private var store
     @Environment(MeetingsStore.self) private var meetings
@@ -10,14 +10,24 @@ struct MeetingView: View {
     @State private var recorder = MeetingRecorder()
     @State private var waiting = false
     @State private var uploadFailed = false
+    @State private var loadError: String?
 
     private var meeting: Meeting? { meetings.details[id] ?? meetings.meetings.first { $0.id == id } }
+
+    static func serviceLink(_ target: String?) -> URL? {
+        guard let target, let url = URL(string: target), url.scheme?.lowercased() == "https",
+              let host = url.host(), !host.isEmpty else { return nil }
+        return url
+    }
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 if let meeting {
                     content(meeting).padding(20)
+                } else if let loadError {
+                    ContentUnavailableView("Could not load meeting", systemImage: "calendar.badge.exclamationmark",
+                                           description: Text(loadError))
                 } else {
                     ProgressView().padding(.top, 60).frame(maxWidth: .infinity)
                 }
@@ -27,10 +37,11 @@ struct MeetingView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
-        .consentSheet()
         .task(id: id) {
             recorder.adoptPending(meetingID: id)
-            await meetings.load(meeting: id)
+            if await meetings.load(meeting: id) == nil {
+                loadError = meetings.errorMessage
+            }
         }
         .task(id: waiting) {
             guard waiting else { return }
@@ -53,7 +64,18 @@ struct MeetingView: View {
                     .font(.subheadline).foregroundStyle(Color.ink2)
             }
             if !m.people.isEmpty { peopleRow(m.people) }
-            recordSection(m)
+            if let service = m.service {
+                if let url = Self.serviceLink(service.url) {
+                    Link(destination: url) {
+                        Label("Open in \(service.name)", systemImage: "arrow.up.right")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(minHeight: 44)
+                    }
+                    .tint(.clayText)
+                }
+            } else {
+                recordSection(m)
+            }
             if let notes = m.notes { notesSection(notes) }
             if let prep = m.prep { prepSection(prep) }
         }
@@ -156,6 +178,20 @@ struct MeetingView: View {
             if !notes.actionItems.isEmpty {
                 Text("Action items").font(.subheadline.weight(.semibold)).padding(.top, 4)
                 bullets(notes.actionItems)
+            }
+            if let owed = notes.owed, !owed.isEmpty {
+                Text("What you owe").font(.subheadline.weight(.semibold)).padding(.top, 4)
+                ForEach(Array(owed.enumerated()), id: \.offset) { _, item in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(item.text).font(.subheadline).foregroundStyle(Color.ink)
+                        if let to = item.to { Text("To \(to)").font(.footnote).foregroundStyle(Color.ink2) }
+                        if let due = item.due {
+                            let date = DayKey.date(due)?.formatted(date: .abbreviated, time: .omitted) ?? due
+                            Text("Due \(date)").font(.footnote).foregroundStyle(Color.ink2)
+                        }
+                    }
+                    .accessibilityElement(children: .combine)
+                }
             }
         }
     }

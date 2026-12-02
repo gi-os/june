@@ -43,6 +43,70 @@ final class JuneUITests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testWorkMeetingOpensFromTodayAndDays() {
+        let app = launch(["-JuneTab", "today"])
+        XCTAssertTrue(app.staticTexts["You owe Robin the quote by Friday."].waitForExistence(timeout: 15))
+        let open = app.buttons["Open meeting"].firstMatch
+        XCTAssertTrue(open.waitForExistence(timeout: 15))
+        open.tap()
+        XCTAssertTrue(app.staticTexts["What you owe"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "To Robin")).firstMatch.exists)
+        XCTAssertTrue(app.staticTexts["Decisions"].exists)
+        XCTAssertFalse(app.buttons["Record"].exists)
+        XCTAssertFalse(app.buttons["Record again"].exists)
+        app.buttons["Done"].tap()
+
+        tab(app, "Days").tap()
+        let workMeeting = app.buttons.matching(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@ AND label CONTAINS %@",
+                                                            "Project check-in", "Notes", "Work")).firstMatch
+        XCTAssertTrue(workMeeting.waitForExistence(timeout: 10))
+        workMeeting.tap()
+        XCTAssertTrue(app.staticTexts["What you owe"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Prep"].exists)
+    }
+
+    @MainActor
+    func testWorkCloudRequiresConfirmation() {
+        let app = launch(["-JuneSetup", "YES"])
+        let start = app.buttons["Get started"]
+        XCTAssertTrue(start.waitForExistence(timeout: 10))
+        start.tap()
+        let picker = app.descendants(matching: .any)["workCloud"].firstMatch
+        XCTAssertTrue(picker.waitForExistence(timeout: 10))
+        let title = app.staticTexts["Send work meetings to Claude?"]
+
+        func choose(_ option: String) {
+            picker.tap()
+            let button = app.buttons[option]
+            XCTAssertTrue(button.waitForExistence(timeout: 5))
+            button.tap()
+        }
+
+        func expectSelection(_ option: String) {
+            let selected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", option), object: picker)
+            XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 5), .completed)
+        }
+
+        expectSelection("Never")
+        choose("Allowed")
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        app.buttons["Cancel"].tap()
+        expectSelection("Never")
+
+        choose("Allowed")
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        app.buttons["Allow"].tap()
+        expectSelection("Allowed")
+
+        choose("Ask first")
+        expectSelection("Ask first")
+        XCTAssertFalse(title.exists)
+        choose("Never")
+        expectSelection("Never")
+        XCTAssertFalse(title.exists)
+    }
+
     /// Wide layouts only (iPad, open iPhone Duo): the detail opens on the right page, Done empties
     /// that page, and Desk is a tab.
     @MainActor

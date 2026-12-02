@@ -82,6 +82,9 @@ private struct SourceRow: View {
             HStack(alignment: .center, spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(source.name).font(.body.weight(.medium)).foregroundStyle(Color.ink)
+                    if source.space == "work" {
+                        chip("Work", fill: .chip, text: .ink2)
+                    }
                     if let detail = detailLine {
                         Text(detail).font(.footnote).foregroundStyle(Color.ink2)
                     }
