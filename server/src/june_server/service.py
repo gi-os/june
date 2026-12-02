@@ -60,8 +60,8 @@ class Service:
 
     what = "service"
 
-    def __init__(self, home: Path, run: Run = run_command) -> None:
-        self.home = home
+    def __init__(self, user_home: Path, run: Run = run_command) -> None:
+        self.user_home = user_home
         self.run = run
 
     def file(self) -> Path:
@@ -120,8 +120,8 @@ class Service:
 class LaunchAgent(Service):
     what = "LaunchAgent"
 
-    def __init__(self, home: Path, run: Run = run_command, uid: int | None = None) -> None:
-        super().__init__(home, run)
+    def __init__(self, user_home: Path, run: Run = run_command, uid: int | None = None) -> None:
+        super().__init__(user_home, run)
         self.uid = os.getuid() if uid is None else uid
 
     @property
@@ -129,10 +129,10 @@ class LaunchAgent(Service):
         return f"gui/{self.uid}/{LABEL}"
 
     def file(self) -> Path:
-        return self.home / "Library" / "LaunchAgents" / f"{LABEL}.plist"
+        return self.user_home / "Library" / "LaunchAgents" / f"{LABEL}.plist"
 
     def log_file(self) -> Path:
-        return self.home / "Library" / "Logs" / "june-server.log"
+        return self.user_home / "Library" / "Logs" / "june-server.log"
 
     def render(self, job: Job) -> bytes:
         log = str(self.log_file())
@@ -189,7 +189,7 @@ class SystemdUser(Service):
     what = "systemd user service"
 
     def file(self) -> Path:
-        return self.home / ".config" / "systemd" / "user" / UNIT
+        return self.user_home / ".config" / "systemd" / "user" / UNIT
 
     def render(self, job: Job) -> bytes:
         text = "\n".join(
@@ -249,17 +249,17 @@ def _quote_unit(text: str) -> str:
     return '"' + plain.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
-def for_this_machine(home: Path | None = None, run: Run = run_command) -> Service | None:
+def for_this_machine(user_home: Path | None = None, run: Run = run_command) -> Service | None:
     """The background service this machine can have, or None (a container, or another system)."""
     from .home import in_container
 
     if in_container():
         return None
-    home = home or Path.home()
+    user_home = user_home or Path("~").expanduser()
     if sys.platform == "darwin":
-        return LaunchAgent(home, run)
+        return LaunchAgent(user_home, run)
     if sys.platform.startswith("linux"):
-        return SystemdUser(home, run)
+        return SystemdUser(user_home, run)
     return None
 
 

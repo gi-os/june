@@ -408,7 +408,7 @@ class Wizard:
         port = self.view.port
         self.say("A Cloudflare tunnel gives June a web address on a domain you own, with no open ports.")
         self.say(f"Install cloudflared, then make a tunnel that points a name at http://localhost:{port}.")
-        self.say("Steps: developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/")
+        self.say("Cloudflare's guide: search for Cloudflare Tunnel at developers.cloudflare.com")
         if not self.t.which("cloudflared"):
             self.say("cloudflared is not installed here. On a Mac: brew install cloudflared")
         existing = "" if self.is_tailscale(self.view.public_url) else self.view.public_url

@@ -44,7 +44,8 @@ if ! command -v uv >/dev/null 2>&1; then
 fi
 
 say "Installing June..."
-uv tool install --force --reinstall "git+${REPO}@${REF}#subdirectory=server"
+# --compile-bytecode: the first `june` command then starts at once, not after a long compile.
+uv tool install --force --reinstall --compile-bytecode "git+${REPO}@${REF}#subdirectory=server"
 
 # Where uv puts the june command. If your shell does not look there yet, add it.
 BIN="$(uv tool dir --bin 2>/dev/null || printf '%s' "$HOME/.local/bin")"

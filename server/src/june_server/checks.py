@@ -164,9 +164,9 @@ def browsers_dir() -> Path:
     if chosen:
         return Path(chosen).expanduser()
     if sys.platform == "darwin":
-        return Path.home() / "Library" / "Caches" / "ms-playwright"
+        return Path("~/Library/Caches/ms-playwright").expanduser()
     cache = os.environ.get("XDG_CACHE_HOME")
-    return (Path(cache).expanduser() if cache else Path.home() / ".cache") / "ms-playwright"
+    return (Path(cache).expanduser() if cache else Path("~/.cache").expanduser()) / "ms-playwright"
 
 
 def chromium_installed() -> bool:
