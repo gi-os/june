@@ -45,6 +45,7 @@ import json
 import logging
 import os
 import re
+import sys
 import threading
 import time
 from collections import defaultdict, deque
@@ -351,16 +352,21 @@ class Sentinel:
             setattr(policy, field_name, amount)
         return policy
 
-    def _save_policy(self, change: dict[str, Any]) -> None:
-        """Write the policy file with ``change`` applied. Only the owner's controls call this."""
+    def _edit_policy(self, edit: Callable[[dict], None]) -> None:
+        """Change the policy file: read what is on disk now, let ``edit`` change it, write it back.
+
+        Works from the file, never from what was last loaded, so repairing one entry cannot drop
+        the others. A file that cannot be read is not overwritten: ``ValueError`` says to fix it."""
         self.data_dir.mkdir(parents=True, exist_ok=True)
-        try:
-            current = json.loads(self.policy_path.read_text()) if self.policy_path.is_file() else {}
-            if not isinstance(current, dict):
-                current = {}
-        except (OSError, ValueError):
-            current = {}
-        current.update(change)
+        current: dict = {}
+        if self.policy_path.is_file():
+            try:
+                current = json.loads(self.policy_path.read_text())
+                if not isinstance(current, dict):
+                    raise ValueError("not an object")
+            except (OSError, ValueError) as problem:
+                raise ValueError(f"{self.policy_path.name} cannot be read ({problem}). Fix it or delete it first.") from None
+        edit(current)
         scratch = self.policy_path.with_suffix(".tmp")
         scratch.write_text(json.dumps(current, indent=2, sort_keys=True) + "\n")
         os.chmod(scratch, 0o600)
@@ -379,12 +385,15 @@ class Sentinel:
         """June stops acting. Reading still works. Lasts until ``resume``, across restarts."""
         with self._lock:
             since = self._now().isoformat()
-            self._save_policy({"paused": {"since": since, "by": clean_text(by, 60), "reason": clean_text(reason, 200)}})
+            try:
+                self._edit_policy(lambda c: c.update(paused={"since": since, "by": clean_text(by, 60), "reason": clean_text(reason, 200)}))
+            except ValueError as problem:
+                log.warning("%s June is already paused because of it.", problem)  # a file that cannot be read pauses her
             self._append({"ev": "admin", "kind": "pause", "detail": clean_text(reason, MOST_DETAIL), "by": clean_text(by, 60)})
 
     def resume(self, by: str = "owner") -> None:
         with self._lock:
-            self._save_policy({"paused": None})
+            self._edit_policy(lambda c: c.update(paused=None))
             self._append({"ev": "admin", "kind": "resume", "by": clean_text(by, 60)})
 
     def set_verdict(self, kind: str, verdict: str, by: str = "owner") -> None:
@@ -395,17 +404,20 @@ class Sentinel:
         if name == "unknown":
             raise ValueError("not a kind of action")
         with self._lock:
-            self._load_policy()
-            verdicts = dict(self._policy.verdicts)
-            verdicts[name] = verdict
-            self._save_policy({"verdicts": verdicts})
+            def edit(current: dict) -> None:
+                verdicts = current.get("verdicts")
+                verdicts = dict(verdicts) if isinstance(verdicts, dict) else {}
+                verdicts[name] = verdict
+                current["verdicts"] = verdicts
+
+            self._edit_policy(edit)
             self._append({"ev": "admin", "kind": "set_verdict", "target": name, "detail": verdict, "by": clean_text(by, 60)})
 
     def set_profile(self, profile: str, by: str = "owner") -> None:
         if profile not in PROFILES:
             raise ValueError("profile must be one of " + ", ".join(PROFILES))
         with self._lock:
-            self._save_policy({"profile": profile})
+            self._edit_policy(lambda c: c.update(profile=profile))
             self._append({"ev": "admin", "kind": "set_profile", "detail": profile, "by": clean_text(by, 60)})
 
     def add_rule(self, kind: str, target: str, verdict: str, by: str = "owner") -> None:
@@ -413,9 +425,13 @@ class Sentinel:
         if verdict not in ORDER:
             raise ValueError("verdict must be allow, ask or deny")
         with self._lock:
-            self._load_policy()
-            rules = [*self._policy.rules, {"kind": kind, "target": target, "verdict": verdict}]
-            self._save_policy({"rules": rules})
+            def edit(current: dict) -> None:
+                rules = current.get("rules")
+                rules = list(rules) if isinstance(rules, list) else []
+                rules.append({"kind": kind, "target": target, "verdict": verdict})
+                current["rules"] = rules
+
+            self._edit_policy(edit)
             self._append({"ev": "admin", "kind": "add_rule", "target": clean_text(f"{kind} {target}", MOST_TARGET), "detail": verdict, "by": clean_text(by, 60)})
 
     # --- the gate -----------------------------------------------------------------------------
@@ -800,7 +816,6 @@ def verify_file(path: Path) -> Verification:
 
 def main(argv: list[str] | None = None) -> int:
     import argparse
-    import sys
 
     from .config import load_settings
 
@@ -835,6 +850,14 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps({key: item[key] for key in ("seq", "ts", "ev", "kind", "target", "verdict", "result", "approval") if key in item}))
         return 0
     sentinel = Sentinel(data_dir, cap=settings.actions.daily_spending_cap, repair=args.command != "status")
+    try:
+        return _run(args, sentinel)
+    except ValueError as problem:
+        print(problem, file=sys.stderr)
+        return 2
+
+
+def _run(args, sentinel: Sentinel) -> int:
     if args.command == "status":
         print(json.dumps(sentinel.summary(), indent=2))
     elif args.command == "pause":

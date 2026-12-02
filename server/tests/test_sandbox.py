@@ -155,3 +155,14 @@ def test_a_config_file_is_unreadable_even_when_no_config_was_named(box, tmp_path
     full = sandbox.wrap(["/bin/cat", str(env_file)], workspace=tmp_path / "data" / "workspace", data_dir=tmp_path / "data", home=tmp_path / "home", temp=tmp_path / "tmp")
     done = subprocess.run(full, capture_output=True, text=True, timeout=20)
     assert done.returncode != 0 and "decoy" not in done.stdout
+
+
+@needs_mac
+def test_a_config_file_inside_the_workspace_is_unreadable_too(box, tmp_path):
+    inside = tmp_path / "data" / "workspace" / "my-settings.cfg"
+    inside.write_text("decoy config")
+    full = sandbox.wrap(["/bin/cat", str(inside)], workspace=tmp_path / "data" / "workspace", data_dir=tmp_path / "data", config_file=inside, home=tmp_path / "home", temp=tmp_path / "tmp")
+    done = subprocess.run(full, capture_output=True, text=True, timeout=20)
+    assert done.returncode != 0 and "decoy" not in done.stdout
+    other = subprocess.run(sandbox.wrap(["/bin/cat", str(tmp_path / "data" / "workspace" / "note.txt")], workspace=tmp_path / "data" / "workspace", data_dir=tmp_path / "data", config_file=inside, home=tmp_path / "home", temp=tmp_path / "tmp"), capture_output=True, text=True, timeout=20)
+    assert other.returncode == 0 and "hello" in other.stdout  # the rest of the workspace still reads

@@ -638,3 +638,44 @@ def test_a_cap_of_zero_refuses_every_purchase(tmp_path, clock):
     assert make(tmp_path, clock).check_now("purchase", "Shop", cost="1").denied
     settings_file(tmp_path, daily_spending_cap="")
     assert make(tmp_path, clock, cap="100").check_now("purchase", "Shop", cost="1").verdict == "ask"
+
+
+# --- changing one entry never drops the others; a file that cannot be read is not overwritten ---
+
+
+def test_repairing_one_entry_keeps_the_other_verdicts_and_rules(tmp_path, clock):
+    settings_file(tmp_path, verdicts={"command.run": "deny", "file.write": []}, rules=[{"kind": "mcp.call", "target": "docs/*", "verdict": "allow"}], profile="strict")
+    sentinel = make(tmp_path, clock)
+    assert sentinel.paused  # the broken entry pauses June
+    sentinel.set_verdict("file.write", "deny")
+    saved = json.loads((tmp_path / "sentinel.json").read_text())
+    assert saved["verdicts"] == {"command.run": "deny", "file.write": "deny"}
+    assert saved["rules"] == [{"kind": "mcp.call", "target": "docs/*", "verdict": "allow"}] and saved["profile"] == "strict"
+    sentinel.resume()
+    assert not sentinel.paused and sentinel.check_now("command.run").denied and sentinel.check_now("mcp.call", "docs/a").allowed
+
+
+def test_a_wrong_shaped_table_is_replaced_not_extended(tmp_path, clock):
+    settings_file(tmp_path, verdicts=["deny"], rules="nope")
+    sentinel = make(tmp_path, clock)
+    sentinel.set_verdict("command.run", "deny")
+    sentinel.add_rule("mcp.call", "a/*", "allow")
+    saved = json.loads((tmp_path / "sentinel.json").read_text())
+    assert saved["verdicts"] == {"command.run": "deny"} and len(saved["rules"]) == 1
+
+
+def test_a_policy_file_that_cannot_be_read_is_never_overwritten(tmp_path, clock, capsys):
+    path = tmp_path / "sentinel.json"
+    path.write_text("{ the owner's own half-typed edit")
+    before = path.read_bytes()
+    sentinel = make(tmp_path, clock)
+    assert sentinel.paused
+    for change in (lambda: sentinel.set_verdict("command.run", "deny"), lambda: sentinel.add_rule("mcp.call", "*", "allow"), lambda: sentinel.set_profile("strict"), sentinel.resume):
+        with pytest.raises(ValueError, match="Fix it or delete it"):
+            change()
+        assert path.read_bytes() == before
+    sentinel.pause("again")  # already paused because of the file: no error, no change to it
+    assert path.read_bytes() == before
+    assert s.main(["--data", str(tmp_path), "deny", "command.run"]) == 2
+    assert s.main(["--data", str(tmp_path), "resume"]) == 2
+    assert "cannot be read" in capsys.readouterr().err
