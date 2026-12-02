@@ -3,6 +3,8 @@
 import asyncio
 import datetime as dt
 import os
+import re
+from pathlib import Path
 
 import pytest
 
@@ -12,7 +14,7 @@ from june_server import sample, voice
 from june_server.cli import main
 from june_server.voice import Hit, Voice
 
-# Lines from the examples in SOUL.md, and ordinary card text. None may be flagged.
+# Lines a person would send, and ordinary card text. None may be flagged.
 FINE = [
     "done",
     "no",
@@ -148,6 +150,21 @@ def test_the_repository_has_a_soul_and_the_server_finds_it(client):
     assert prompt.startswith("# SOUL.md") and "Never like a bot" in prompt
 
 
+REPO_SOUL = Path(__file__).resolve().parents[2] / "SOUL.md"
+
+
+def test_soul_is_the_short_core_and_its_examples_pass_the_check():
+    # The fixed core and the plain day-one voice. What grows with each owner lives
+    # in their data folder, not here (docs/personality.md), so this stays short.
+    soul = REPO_SOUL.read_text(encoding="utf-8")
+    assert len(soul) <= 3500
+    said = re.findall(r"(?m)^> \*\*me:\*\* (.+)$", soul)
+    assert len(said) >= 5
+    for line in said:
+        assert voice.check(line) == [], line
+        assert not line.endswith(".")  # no full stop at the end of a text
+
+
 def test_soul_is_read_again_when_the_file_changes(tmp_path):
     soul = tmp_path / "SOUL.md"
     soul.write_text("I'm June.")
@@ -215,8 +232,9 @@ def test_nothing_the_server_sends_sounds_like_a_bot(client):
     # The canned chat replies and the scripted agent's messages too.
     for text, *_ in sample.REPLIES:
         assert voice.check(text) == []
-        # Chat is in June's voice: no capital to start, no full stop to end.
-        assert text[0].islower() and not text.endswith(".")
+        # A chat text has no full stop at the end (SOUL.md). Case is not a rule:
+        # it grows with each owner (docs/personality.md).
+        assert not text.endswith(".")
 
 
 def test_chat_replies_go_through_the_check(client, monkeypatch):
