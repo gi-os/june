@@ -570,8 +570,38 @@ def test_paused_source_fix_does_not_shadow_rebuilt_style(settings):
     assert rebuilt.status == "learned"
     assert style.note() == "Keeps it casual"
     assert "Keeps it casual" in str(stub.evaluations)
+    style.review(rebuilt.id, "fix", "My chat tone")
+    style = WritingStyle(settings.server.data_dir)
+    assert style.note() == "My chat tone"
     style.connect("mail")
+    style.disconnect("chat", forget=False)
     assert style.note() == "My mail tone"
+    style.disconnect("mail", forget=True)
+    style.connect("chat")
+    assert style.note() == "My chat tone"
+
+
+def test_hide_still_applies_when_another_source_rebuilds_the_trait(settings):
+    style = WritingStyle(settings.server.data_dir)
+    write_export(settings, "mail", {"id": "mail", "text": "A sent message.", "authored_by_you": True})
+    style.connect("mail")
+    asyncio.run(style.train(GPUStyleModel(StubLocalModel())))
+    item, = style.items()
+    style.review(item.id, "hide", None)
+    style.disconnect("mail", forget=False)
+    style.connect("chat", [Writing(id="chat", text="My chat writing.", authored_by_you=True)])
+    style.answer_check(CHECK.id, "b")
+    stub = StubLocalModel()
+    asyncio.run(style.train(GPUStyleModel(stub)))
+
+    style = WritingStyle(settings.server.data_dir)
+    hidden, = style.items()
+    assert hidden.id == item.id
+    assert hidden.status == "hidden"
+    assert style.note() is None
+    assert stub.evaluations == []
+    style.review(hidden.id, "fix", "My chat tone")
+    assert style.note() == "My chat tone"
 
 
 def test_connecting_chat_wakes_training_and_reads_only_your_turns(settings, tmp_path):

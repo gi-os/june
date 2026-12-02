@@ -325,13 +325,23 @@ class WritingStyle:
         return {"item": item.model_dump(exclude_none=True), "key": key, "thread": thread, "sources": sorted(sources)}
 
     def _items(self, learned: dict) -> dict:
-        overrides = self._data["overrides"]
         enabled = set(self._data["enabled"])
-        return learned | {
-            key: entry for key, entry in overrides.items()
-            if key not in learned or not enabled.issuperset(learned[key]["sources"])
-            or enabled.issuperset(entry["sources"])
-        }
+        items = learned.copy()
+        priorities = {item_id: int(enabled.issuperset(entry["sources"])) for item_id, entry in learned.items()}
+        for entry in self._data["overrides"].values():
+            item_id = entry["item"]["id"]
+            if entry["item"]["status"] == "hidden":
+                priority = 4
+            elif not enabled.issuperset(entry["sources"]):
+                priority = 0
+            elif item_id in learned and entry["sources"] == learned[item_id]["sources"]:
+                priority = 3
+            else:
+                priority = 2
+            if priority >= priorities.get(item_id, -1):
+                items[item_id] = entry
+                priorities[item_id] = priority
+        return items
 
     def _enabled_entries(self, entries: dict) -> list[dict]:
         enabled = set(self._data["enabled"])
@@ -343,17 +353,30 @@ class WritingStyle:
 
     def review(self, item_id: str, decision: str, text: str | None) -> StyleItem:
         with self._lock:
-            entry = self._items(self._data["items"]).get(item_id)
+            learned = self._data["items"]
+            entry = self._items(learned).get(item_id)
             if entry is None:
                 raise not_found("Style item")
             item = StyleItem.model_validate(entry["item"])
+            overrides = self._data["overrides"]
             if decision == "fix":
                 if not text or not text.strip():
                     raise ApiError(422, "invalid_request", "text: write a replacement")
+                if item.status == "hidden" and (rebuilt := learned.get(item_id)) is not None:
+                    if set(self._data["enabled"]).issuperset(rebuilt["sources"]):
+                        entry = rebuilt
+                        item = StyleItem.model_validate(entry["item"])
                 item.text, item.status = text.strip(), "fixed"
+                for key, previous in list(overrides.items()):
+                    if previous["item"]["id"] == item_id and (
+                        previous["item"]["status"] == "hidden" or previous["sources"] == entry["sources"]
+                    ):
+                        del overrides[key]
+                key = json.dumps([item_id, *entry["sources"]])
             else:
                 item.status = "hidden"
-            self._data["overrides"][item_id] = entry | {"item": item.model_dump(exclude_none=True)}
+                key = item_id
+            overrides[key] = entry | {"item": item.model_dump(exclude_none=True)}
             self._save()
             return item
 
