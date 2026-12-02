@@ -955,10 +955,14 @@ class State:
                 return await self._browser_tool(name, args, approver, turn, read_before)
             if name in AGENT_TOOL_NAMES:
                 if name == "search_messages" and not str(args.get("source") or "").strip():
-                    # No source means mail and Messages: Messages must be allowed too (mail is checked below).
-                    decision = await self.gate.check("messages.read", name, turn=turn)
-                    if not decision.allowed:
-                        return self._not_done(decision.reason)
+                    # No source means mail and Messages. Each is searched only if the gate allows it: one the owner
+                    # turned off narrows the search to the other, and the gate checks that one again below.
+                    # Peeked, not checked: the search itself is checked once below, so it counts once.
+                    allowed = [source for source in ("mail", "messages") if self.gate.sentinel.peek(f"{source}.read", name) == "allow"]
+                    if not allowed:
+                        return self._not_done((await self.gate.check("mail.read", name, turn=turn)).reason)
+                    if len(allowed) == 1:
+                        args = {**args, "source": allowed[0]}
                 kind, target = hands.agent_kind(name, args)
                 acted = await self.gate.act(kind, target, "", turn, hands.agent_tool(self.agent_tools, name, args, turn))
                 if not acted.ran:

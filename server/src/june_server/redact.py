@@ -307,7 +307,9 @@ _PASSWORD = re.compile(
 # ``name = value`` where the name holds a secret word (api_key, client_secret, X-Auth-Token). Found run by run
 # (``_named_secrets``), not with one pattern: a pattern that looks for the word anywhere in a name tries every
 # start in a long run of name characters ("a.1a.1a.1…"), which is slow on purpose-made text.
-_NAME_RUN = re.compile(r"[A-Za-z0-9_.-]+")
+# İ ı ſ and the Kelvin sign K count as i, s and k when matching without case, so they can sit inside a
+# secret word ("apİ_key") and must not split a name in two.
+_NAME_RUN = re.compile(r"[A-Za-z0-9_.\-\u0130\u0131\u017f\u212a]+")
 _SECRET_NAME = re.compile(r"(?i)api[_-]?key|secret|token|passwd|password|credential|private[_-]?key|access[_-]?key|authorization|auth[_-]?token|oauth")
 _NAMED_VALUE = re.compile(r"[\"']?[ \t]*[:=][ \t]*[\"']?([^\s\"'<>,;)\]}]{8,})")
 _NOT_SECRET_VALUE = re.compile(r"(?i)^(?:true|false|none|null|nil|undefined|required|optional|hidden|empty|redacted|string|\$\{?\w+\}?|\$\(.*|<.*>|\*+|•+|x{3,}|\.{3,}|os\.environ.*|env\(.*|getenv.*)$")
