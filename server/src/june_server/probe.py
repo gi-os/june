@@ -9,7 +9,6 @@ Every look has a short timeout and is remembered for a few seconds, so
 from __future__ import annotations
 
 import json
-import os
 import socket
 import time
 import urllib.error
@@ -17,8 +16,8 @@ import urllib.request
 from urllib.parse import urlsplit
 
 from . import clock
-from .config import Settings
-from .models import Machine, ModelInfo, Status
+from .config import KeyFileError, Settings, claude_key
+from .models import Brain, Machine, ModelInfo, Status
 
 REMEMBER_SECONDS = 10.0
 
@@ -76,7 +75,11 @@ class Probes:
         return bool(host) and self._look("mac", lambda: answers(host))
 
     def cloud_key_is_set(self) -> bool:
-        return bool(os.environ.get(self._settings.claude.api_key_env))
+        """Whether there is a Claude key June can use (a key file counts only if it's private). Never the key itself."""
+        try:
+            return claude_key(self._settings) is not None
+        except KeyFileError:
+            return False
 
     def status(self, version: str) -> Status:
         """The machines and models as they are right now."""
@@ -95,17 +98,30 @@ class Probes:
         else:
             mac = Machine(role="mac", online=False, detail=f"No answer at {clock.now():%H:%M}")
         cloud = self.cloud_key_is_set()
+        on_claude = settings.brain.provider == "claude"
+        claude = settings.claude
+        # A server that runs on Claude has no model at home to list; it lists the three it uses.
+        models = (
+            [
+                ModelInfo(id=claude.default_model, where="cloud", ready=cloud),
+                ModelInfo(id=claude.hard_model, where="cloud", ready=cloud),
+                *([ModelInfo(id=claude.fast_model, where="cloud", ready=cloud)] if claude.fast_model else []),
+            ]
+            if on_claude
+            else [
+                ModelInfo(id=settings.gpu.main_model, where="local", ready=settings.gpu.main_model in (served or [])),
+                ModelInfo(id=settings.gpu.fast_model, where="local", ready=settings.gpu.fast_model in (served or [])),
+                ModelInfo(id=claude.default_model, where="cloud", ready=cloud),
+                ModelInfo(id=claude.hard_model, where="cloud", ready=cloud),
+            ]
+        )
         return Status(
             version=version,
+            brain=Brain(where="cloud", model=claude.default_model) if on_claude else Brain(where="local", model=settings.gpu.main_model),
             machines=[
                 gpu,
                 Machine(role="server", online=True, detail=uptime(time.monotonic() - self._started)),
                 mac,
             ],
-            models=[
-                ModelInfo(id=settings.gpu.main_model, where="local", ready=settings.gpu.main_model in (served or [])),
-                ModelInfo(id=settings.gpu.fast_model, where="local", ready=settings.gpu.fast_model in (served or [])),
-                ModelInfo(id=settings.claude.default_model, where="cloud", ready=cloud),
-                ModelInfo(id=settings.claude.hard_model, where="cloud", ready=cloud),
-            ],
+            models=models,
         )

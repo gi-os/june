@@ -21,6 +21,7 @@ client of its own, and one request at a time per message doesn't need one.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import datetime as dt
 import json
 import re
@@ -334,6 +335,59 @@ def recall(wiki, text: str, limit: int = RECALL_PAGES) -> list[Page]:
     return pages
 
 
+# The privacy category each wiki source kind belongs to, for what may go to a cloud model.
+SOURCE_CATEGORY = {
+    "mail": "mail",
+    "calendar": "calendar",
+    "note": "notes",
+    "photo": "photos",
+    "message": "messages",
+    "task": "reminders",
+    "meeting": "recordings",
+}
+
+
+def shielded(
+    pages: Iterable[Page],
+    withheld: Iterable[str],
+    *,
+    visit_facts: Iterable[str] = (),
+    contact_pages: Iterable[str] = (),
+    cloud_sources: Iterable[str] | None = None,
+) -> list[Page]:
+    """The pages a cloud model may see: with what came from a withheld category taken out.
+
+    A fact is dropped when its source is in a withheld category. Visits are stored as notes, so
+    ``visit_facts`` names them for the location category; ``contact_pages`` names the pages whose
+    summary came from contacts. A page that lost a fact, or whose summary came from a withheld
+    category, also loses its summary (it may have been written from what was dropped), unless you
+    wrote that summary yourself. A page with nothing left is dropped whole. Pages that lost nothing
+    come through as they are.
+
+    ``cloud_sources`` (when given) names the chat sources noted while a cloud model answered: a fact noted
+    in any other chat stays home."""
+    withheld, visits, contacts = set(withheld), set(visit_facts), set(contact_pages)
+    cloud_chats = None if cloud_sources is None else set(cloud_sources)
+    if not withheld:
+        return list(pages)
+    kept = []
+    for page in pages:
+        facts = [
+            f
+            for f in page.facts
+            if not (f.source and SOURCE_CATEGORY.get(f.source.kind) in withheld)
+            and not ("location" in withheld and f.id in visits)
+            and not (cloud_chats is not None and f.source and f.source.kind == "chat" and f.source.id not in cloud_chats)
+        ]
+        mine = page.summary_by == "you"  # a summary you wrote yourself isn't from a contact or from a dropped fact
+        lost = len(facts) != len(page.facts) or ("contacts" in withheld and page.id in contacts and not mine)
+        if not lost:
+            kept.append(page)
+        elif facts or (mine and page.summary):
+            kept.append(dataclasses.replace(page, summary=page.summary if mine else "", facts=facts, history=[]))
+    return kept
+
+
 def describe(page: Page, words: list[str] = ()) -> str:
     """A page for the prompt: its summary, then the facts that share words with the message, then the newest."""
     lines = [f"### {page.title}"]
@@ -405,6 +459,8 @@ def system_prompt(
     name: str = "",
     message: str = "",
     skills: Iterable | None = None,
+    withheld: Iterable[str] = (),
+    touched: Iterable[str] = (),
 ) -> str:
     parts = [soul.strip()] if soul.strip() else []
     who = (
@@ -425,6 +481,17 @@ def system_prompt(
             "Notes from your wiki that may bear on this message, newest facts first. "
             "Use what helps and ignore the rest. Don't mention the wiki or these notes.\n\n" + "\n\n".join(described)
         )
+    withheld, touched = sorted(withheld), sorted(touched)
+    if withheld:
+        # A cloud model: say what it can't see, so it says so too instead of guessing.
+        blind = (
+            "## What you can't see\n\nThis is kept at home and never sent to you: " + ", ".join(withheld) + ". "
+            "Your notes leave it out. If they ask about any of it, say you can't see that here, in a few words. "
+            "Never guess at it."
+        )
+        if touched:
+            blind += " This message is about " + ", ".join(touched) + ", so say that."
+        parts.append(blind)
     if skills is not None:
         skills = list(skills)
         for skill in fitting_skills(skills, message):
@@ -448,6 +515,8 @@ def conversation(history: Iterable, text: str, limit: int | None = HISTORY_TURNS
 
 
 class LocalModel:
+    where = "local"
+
     def __init__(self, base_url: str, model: str, *, timeout: float = 120.0, effort: str = "medium") -> None:
         self.base_url = base_url.rstrip("/")
         self.model = model

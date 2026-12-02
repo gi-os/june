@@ -63,8 +63,16 @@ class TodayCards:
         for watcher in self._watchers:
             watcher.put_nowait(event)
 
-    async def follow(self) -> AsyncIterator[Event | None]:
-        """Every card as it is now, then `ready`, then each change. Yields None as a keep-alive.
+    def show(self, card: Card) -> None:
+        """Send a card that lives elsewhere (Today's own, like "Waiting on you") to the app, without keeping it."""
+        self._tell(("card", dump(card)))
+
+    def hide(self, card_id: str) -> None:
+        self._tell(("remove", {"id": card_id}))
+
+    async def follow(self, first: list[Card] | None = None) -> AsyncIterator[Event | None]:
+        """Every card as it is now (``first``, or the live cards), then `ready`, then each change. Yields None
+        as a keep-alive.
 
         The stream has no end of its own; it stops when the reader leaves or
         the server shuts down.
@@ -73,7 +81,7 @@ class TodayCards:
         # Listen before sending the current cards, so no change slips between.
         self._watchers.add(mine)
         try:
-            for card in list(self.cards.values()):
+            for card in list(self.cards.values()) if first is None else first:
                 yield "card", dump(card)
             # Everything before this is Today as it stands; everything after is news.
             yield "ready", {}

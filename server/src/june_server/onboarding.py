@@ -51,6 +51,8 @@ class _Refuse(Exception):
 
 
 NOT_BUILT = "Not built yet"
+# Sources the server and the Mac read themselves (see inbox/), when a reader is given.
+READ_BY_JUNE = ("mail", "messages")
 
 
 class Onboarding:
@@ -60,12 +62,14 @@ class Onboarding:
         uploads: Uploads,
         imported: Callable[[str], int] | None = None,
         pages_made: Callable[[], int] | None = None,
+        reader=None,
     ) -> None:
         self._delay = settings.sample_delay
         self._uploads = uploads
         # A config file means a real home server: real sources, no invented ones.
         self.real = settings.source is not None
         self._pages_made = pages_made or (lambda: 0)
+        self._reader = reader if self.real else None
         self._sources = sample_life.sources()
         self._not_built: set[str] = set()
         if self.real:
@@ -73,6 +77,8 @@ class Onboarding:
                 if source.where == "phone":
                     count = imported(source.id) if imported else 0
                     source.status, source.detail, source.items = ("on", None, count) if count else ("off", None, None)
+                elif self._reader is not None and source.id in READ_BY_JUNE:
+                    self._turn_off(source)  # its real status comes from the reader
                 else:
                     self._not_built.add(source.id)
                     self._turn_off(source, NOT_BUILT)
@@ -114,12 +120,28 @@ class Onboarding:
                 source.items = source.items or 0
                 self._turn_on(source)
 
-    def connect(self, source_id: str) -> ConnectResult:
+    def _reads(self, source_id: str) -> bool:
+        return self._reader is not None and source_id in READ_BY_JUNE and source_id not in self._blocked
+
+    def _refresh(self, source: Source) -> None:
+        """A source the server reads itself says for itself how it is doing."""
+        source.status, source.detail, source.items = self._reader.view(source.id)
+
+    def connect(self, source_id: str, base: str = "") -> ConnectResult:
         source = self._source(source_id)
         if source_id in self._blocked:
             raise ApiError(409, "conflict", f"{source.name} is turned off in the server's config")
         if source_id in self._not_built:
             raise ApiError(409, "conflict", f"June can't read {source.name} yet")
+        if self._reads(source_id):
+            self._refresh(source)
+            if source.status == "on" and source_id != "mail":  # mail can always take another account
+                return ConnectResult(next="done")
+            result = self._reader.connect(source_id, base)
+            self._refresh(source)
+            if source.status == "off":
+                source.status = "connecting"
+            return result
         self._settle()
         if source.status == "on":
             return ConnectResult(next="done")
@@ -133,6 +155,8 @@ class Onboarding:
     def disconnect(self, source_id: str, forget: bool) -> None:
         source = self._source(source_id)
         detail = "Turned off in the server's config" if source_id in self._blocked else None
+        if self._reads(source_id):
+            self._reader.disconnect(source_id)
         self._turn_off(source, NOT_BUILT if source_id in self._not_built else detail)
         self._connecting_since.pop(source_id, None)
         if forget:
@@ -186,8 +210,11 @@ class Onboarding:
     def setup(self) -> Setup:
         self._settle()
         sources = list(self._sources.values())
+        for source in sources:
+            if self._reads(source.id):
+                self._refresh(source)
         on = [source for source in sources if source.status == "on"]
-        reading = bool(on) and time.monotonic() < self._reading_until
+        reading = bool(on) and (time.monotonic() < self._reading_until or (self._reader is not None and self._reader.phase() == "recent"))
         if not on:
             stage, states = "connect", ("waiting", "waiting", "waiting")
         elif reading:
@@ -220,6 +247,11 @@ class Onboarding:
 
     def open_questions(self) -> list[Question]:
         return [question for question in self._questions if question.id not in self.answers]
+
+    def ask(self, question: Question) -> None:
+        """A new question for you, from June (the background worker). The same id is not asked twice."""
+        if all(known.id != question.id for known in self._questions):
+            self._questions.append(question)
 
     def answer(self, question_id: str, answer: str) -> None:
         question = next((question for question in self._questions if question.id == question_id), None)

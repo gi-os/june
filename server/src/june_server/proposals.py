@@ -60,6 +60,7 @@ class Proposals:
         quantity = next((detail for detail in proposal.details if detail.id == "quantity"), None)
         if proposal.cost and quantity and quantity.value.isdigit() and int(quantity.value) > 0:
             self._each[proposal.id] = Decimal(proposal.cost.amount) / int(quantity.value)
+        self._changed(proposal)  # the app hears of it on the Today stream, not only when it looks
         return proposal
 
     def _changed(self, proposal: Proposal) -> None:
