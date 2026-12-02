@@ -1,0 +1,18 @@
+#!/bin/sh
+set -eu
+
+root=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
+cd "$root"
+hook=$(git rev-parse --git-path hooks/pre-push)
+
+if [ -e "$hook" ] || [ -L "$hook" ]; then
+    if ! cmp -s tools/pre-push "$hook"; then
+        echo "install-hooks: existing pre-push hook left in place; chain tools/pre-push from it" >&2
+        exit 1
+    fi
+else
+    mkdir -p "$(dirname "$hook")"
+    cp tools/pre-push "$hook"
+fi
+chmod +x "$hook"
+echo "Installed June's pre-push privacy check."

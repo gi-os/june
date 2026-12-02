@@ -1,0 +1,134 @@
+import hashlib
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+
+TOOLS = Path(__file__).resolve().parent
+NOREPLY = "sample@users.noreply.github.com"
+
+
+class PrivacyCheckTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.repo = self.root / "repo"
+        self.repo.mkdir()
+        self.git("init", "-q", "--initial-branch=main")
+        self.checker = self.root / "privacy-check"
+        shutil.copy2(TOOLS / self.checker.name, self.checker)
+        self.allowlist = self.root / "privacy-allow.txt"
+        self.allowlist.touch()
+        self.commit("baseline\n")
+
+    def git(self, *args, **kwargs):
+        return subprocess.run(
+            ["git", *args], cwd=self.repo, capture_output=True, text=True, check=True, **kwargs
+        ).stdout.strip()
+
+    def commit(self, text, author=NOREPLY, committer=NOREPLY):
+        (self.repo / "sample file.txt").write_text(text, encoding="utf-8")
+        self.git("add", "sample file.txt")
+        self.git(
+            "commit", "-qm", "sample", env={
+                **os.environ,
+                "GIT_AUTHOR_NAME": "Sample Author",
+                "GIT_AUTHOR_EMAIL": author,
+                "GIT_COMMITTER_NAME": "Sample Committer",
+                "GIT_COMMITTER_EMAIL": committer,
+                "GIT_CONFIG_COUNT": "0",
+            },
+        )
+
+    def scan(self, revision, *args):
+        return subprocess.run(
+            [self.checker, revision, *args], cwd=self.repo, capture_output=True, text=True
+        )
+
+    def test_rejects_non_noreply_author_and_committer_without_printing_addresses(self):
+        author = "someone@example.org"
+        committer = "other@example.net"
+        self.commit("changed\n", author, committer)
+        result = self.scan("HEAD^..HEAD")
+        commit = self.git("rev-parse", "HEAD")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(
+            result.stdout.splitlines(),
+            [f"commit {commit}:0: author-email", f"commit {commit}:0: committer-email"],
+        )
+        self.assertEqual(result.stderr, "")
+
+    def test_flags_sensitive_additions_even_if_removed_by_a_later_commit(self):
+        payloads = [
+            ("email", "sample" + "@mail.invalid"),
+            *[("private-ipv4", ".".join(parts)) for parts in [
+                ("10", "0", "0", "3"), ("172", "31", "0", "3"),
+                ("192", "168", "0", "3"), ("100", "127", "0", "3"),
+            ]],
+            ("home-path", "/Users/" + "example"), ("home-path", "/home/" + "example"),
+            *[("token", prefix + "EXAMPLE" * 2) for prefix in ("ghp_", "gho_", "github_pat_", "sk-ant-")],
+            ("token", "AKIA" + "EXAMPLE012345678"),
+            ("private-key", "-----BEGIN OPENSSH " + "PRIVATE KEY-----"),
+        ]
+        self.commit("baseline\n" + "\n".join(value for _, value in payloads) + "\n")
+        self.commit("baseline\n")
+        result = self.scan("HEAD~2..HEAD")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(
+            result.stdout.splitlines(),
+            [f"sample file.txt:{number}: {kind}" for number, (kind, _) in enumerate(payloads, 2)],
+        )
+        self.assertEqual(result.stderr, "")
+        self.assertEqual(self.scan("HEAD^..HEAD").returncode, 0)
+
+    def test_accepts_intentional_examples_and_known_bot(self):
+        address = ".".join(("100", "64", "0", "1"))
+        self.allowlist.write_text(
+            f"private-ipv4\t{hashlib.sha256(address.encode()).hexdigest()}\tsample file.txt\n",
+            encoding="utf-8",
+        )
+        self.commit(
+            f"{address} 100.63.0.1 172.32.0.1 203.0.113.7 {NOREPLY}\n"
+            "person@example.com person@EXAMPLE.ORG person@example.net\n",
+            committer="noreply" + "@github.com",
+        )
+        self.assertEqual(self.scan("HEAD^..HEAD").returncode, 0)
+        self.commit("person@sub." + "example.org\n")
+        self.assertEqual(self.scan("HEAD^..HEAD").stdout, "sample file.txt:1: email\n")
+
+    def test_new_ref_checks_only_commits_not_tracked_on_the_remote(self):
+        self.commit("already published\n", author="someone@example.org")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.commit("safe\n")
+        self.assertEqual(self.scan("HEAD", "--remote", "origin").returncode, 0)
+        self.commit("ghp_" + "FAKECREDENTIAL\n")
+        result = self.scan("HEAD", "--remote", "origin")
+        self.assertEqual((result.returncode, result.stdout), (1, "sample file.txt:1: token\n"))
+
+    def test_installed_hook_blocks_a_push_to_a_new_branch(self):
+        remote = self.root / "remote"
+        self.git("init", "-q", "--bare", str(remote))
+        self.git("remote", "add", "origin", str(remote))
+        self.commit("already published\n", author="someone@example.org")
+        self.git("push", "-q", "origin", "main")
+        shutil.copytree(TOOLS, self.repo / "tools")
+        subprocess.run(["tools/install-hooks"], cwd=self.repo, capture_output=True, check=True)
+        self.git("switch", "-qc", "topic")
+        self.commit("safe\n")
+        self.git("push", "-q", "origin", "topic")
+        self.commit("ghp_" + "FAKECREDENTIAL\n")
+        result = subprocess.run(
+            ["git", "push", "-q", "origin", "HEAD:new-topic"],
+            cwd=self.repo, capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, "sample file.txt:1: token\n")
+        self.assertNotIn("FAKECREDENTIAL", result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
