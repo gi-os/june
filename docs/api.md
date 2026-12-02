@@ -1,6 +1,6 @@
 # June API contract
 
-**Version 0.5** · the only shared surface between `ios/` and `server/`. Change it only in its own pull request labeled `contract`, and bump the version. Changes are listed at the end.
+**Version 0.8** · the only shared surface between `ios/` and `server/`. Change it only in its own pull request labeled `contract`, and bump the version. Changes are listed at the end.
 
 ## Basics
 
@@ -411,7 +411,7 @@ Speech stays on the phone: it turns what you say into text and speaks June's ans
 
 ## Changes
 
-### 0.5
+### 0.8
 
 - **New:** the writing style profile in Learned and the two-way style check in Setup; optional draft style notes and nightly draft-edit scores. Draft sending still requires approval.
 
