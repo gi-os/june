@@ -440,8 +440,10 @@ class MeetingServices:
             for meeting in meetings:
                 known = service.found.get(meeting.ext_id)
                 if not meeting.has_notes and meeting.starts_at <= now:
-                    # Past meetings' notes feed prep and what you owe; each is read once.
-                    meeting = known if known and known.has_notes else await service.read_one(meeting.ext_id) or meeting
+                    # Past meetings' notes feed prep and what you owe. Recent ones are read
+                    # every time (notes still change); older ones once.
+                    settled = known and known.has_notes and known.starts_at < now - dt.timedelta(days=OWED_DAYS)
+                    meeting = known if settled else await service.read_one(meeting.ext_id) or meeting
                 fresh[meeting.ext_id] = meeting
             # A meeting gone from the service is gone here too.
             service.found = fresh
@@ -453,7 +455,7 @@ class MeetingServices:
             log.warning("couldn't read meetings from %s", service.settings.name, exc_info=True)
             service.detail = f"Couldn't reach {service.settings.name}"
             return
-        self._keep_owed(service)
+        self._keep_owed(service, since=now - WINDOW_BACK)
 
     # your own action items
 
@@ -467,12 +469,17 @@ class MeetingServices:
     def _owed_file(self, source_id: str) -> Path:
         return self._folder / "connectors" / f"{source_id}.owed.json"
 
-    def _keep_owed(self, service: Service) -> None:
+    def _keep_owed(self, service: Service, since: dt.datetime) -> None:
         path = self._owed_file(service.settings.id)
         if not self._keeps(service):
             path.unlink(missing_ok=True)
             return
-        kept = {}
+        try:
+            saved = json.loads(path.read_text())
+        except (OSError, ValueError):
+            saved = {}
+        # Items from meetings older than the window June reads stay saved.
+        kept = {key: entry for key, entry in saved.items() if (_time(entry.get("at")) or since) < since}
         for meeting in service.found.values():
             owed = [item for item in meeting.items or [] if self._mine(item)]
             if owed:

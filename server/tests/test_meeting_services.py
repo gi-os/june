@@ -191,3 +191,30 @@ def test_a_meeting_deleted_in_the_service_is_gone_here(june, monkeypatch):
     assert all(m["title"] != "Pricing review" for m in june.get("/v1/meetings", params={"date": day(-1)}).json())
     fails(june.get(f"/v1/meetings/{meeting['id']}"), 404, "not_found")
     assert not [c for c in june.get("/v1/today").json()["cards"] if "quote" in c["title"]]
+
+
+def test_saved_items_outlast_the_window_june_reads(june):
+    june.patch("/v1/settings/privacy", json={"spaces": [{"id": "work", "keep_action_items": True}]})
+    owed_file = june.data_dir / "connectors" / "svc_notes.owed.json"
+    old = {"m-1": {"title": "Kickoff", "at": "2020-01-06T10:00:00+00:00", "url": None, "owed": [{"text": "Old promise", "due": None, "to": None}]}}
+    owed_file.parent.mkdir(parents=True, exist_ok=True)
+    owed_file.write_text(json.dumps(old))
+    june.post("/v1/sources/svc_notes/connect", json={})
+    saved = json.loads(owed_file.read_text())
+    assert "m-1" in saved and "m-101" in saved
+
+
+def test_changed_notes_reach_today(june, monkeypatch):
+    from june_server.notes_service import Service
+
+    reading = Service.read_one
+
+    async def edited(self, ext_id):
+        meeting = await reading(self, ext_id)
+        if meeting and ext_id == "m-101":
+            meeting.items = [item for item in meeting.items if "quote" not in item.text]
+        return meeting
+
+    monkeypatch.setattr(Service, "read_one", edited)
+    june.post("/v1/sources/svc_notes/connect", json={})
+    assert not [c for c in june.get("/v1/today").json()["cards"] if "quote" in c["title"]]
