@@ -57,6 +57,14 @@ work_accounts = false
 # poll_seconds = 300        # how often to look for new mail and messages
 # wait_hours = 20           # a reply is "waiting" after about a day
 
+[push]
+# Push notifications through Apple, when the app is closed (see server/docs/notifications.md). Create an
+# APNs key in your Apple Developer account, download its .p8 once, and fill this in. Left out, no pushes.
+# key_file = "secrets/apns.p8"     # chmod 600; a relative path is under data_dir
+# key_id = "ABC123DEFG"            # the key's 10-character id
+# team_id = "TEAM123456"           # your team's 10-character id
+# bundle_id = "com.example.june"   # the app's bundle id
+
 [actions]
 # The most that approved proposals may spend in one day, as a decimal string
 # in the currency of the costs. Leave empty for no cap.

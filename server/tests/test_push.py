@@ -1,0 +1,594 @@
+"""Push notifications (contract 0.9) against a fake APNs: tokens, the provider token, Apple's answers, quiet hours,
+one push per card, what stays home, and approving from a notification."""
+
+import base64
+import dataclasses
+import datetime as dt
+import json
+import os
+
+import pytest
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
+from fastapi.testclient import TestClient
+
+import contract
+from conftest import PAIR_CODE
+from fake_apns import FakeApns
+from helpers import empty, fails, ok, until
+from june_server import clock, push
+from june_server.app import create_app
+from june_server.config import PushSettings, YouSettings
+from june_server.models import Money, Proposal, ProposalDetail
+from june_server.push import Apns, Note
+
+TOKEN = "ab" * 32
+OTHER_TOKEN = "cd" * 32
+KEY_ID, TEAM_ID, BUNDLE = "ABC123DEFG", "TEAM123456", "com.example.june"
+
+
+def at(hour, minute=0, day=2):
+    return dt.datetime(2026, 12, day, hour, minute).astimezone()
+
+
+@pytest.fixture
+def now(monkeypatch):
+    """Wednesday noon, and the clock stays there until a test moves it."""
+    moment = {"now": at(12)}
+    monkeypatch.setattr(clock, "now", lambda: moment["now"])
+    return moment
+
+
+@pytest.fixture
+def key(tmp_path):
+    private = ec.generate_private_key(ec.SECP256R1())
+    path = tmp_path / "secrets" / "AuthKey_TEST.p8"
+    path.parent.mkdir()
+    path.write_bytes(
+        private.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+    )
+    os.chmod(path, 0o600)
+    return private, path
+
+
+@pytest.fixture
+def fake(monkeypatch):
+    server = FakeApns().start()
+    monkeypatch.setitem(push.APNS_HOSTS, "development", server.url)
+    monkeypatch.setitem(push.APNS_HOSTS, "production", server.url)
+    # The pushes are found by hand (sweep), not on a timer.
+    monkeypatch.setattr(push, "SWEEP_SECONDS", 3600.0)
+    yield server
+    server.stop()
+
+
+def real_settings(settings, tmp_path, **more):
+    config = tmp_path / "june.local.toml"
+    config.write_text("")
+    return dataclasses.replace(settings, source=config, you=YouSettings(name="Sam"), **more)
+
+
+@pytest.fixture
+def push_settings(settings, tmp_path, key):
+    _, path = key
+    return real_settings(settings, tmp_path, push=PushSettings(key_file=str(path), key_id=KEY_ID, team_id=TEAM_ID, bundle_id=BUNDLE))
+
+
+def start(settings, token: str | None = TOKEN):
+    client = TestClient(create_app(settings), client=("127.0.0.1", 50000))
+    client.__enter__()
+    paired = client.post("/v1/pair", json={"code": PAIR_CODE, "device_name": "Test phone"})
+    client.headers["Authorization"] = f"Bearer {paired.json()['token']}"
+    if token:
+        empty(client.put("/v1/devices/push", json={"token": token, "environment": "development"}))
+    return client
+
+
+@pytest.fixture
+def phone(push_settings, fake, now):
+    client = start(push_settings)
+    yield client
+    client.__exit__(None, None, None)
+
+
+def june(client):
+    return client.app.state.june
+
+
+def run(client, call, *args):
+    """Run a coroutine on the server's own event loop and wait for it."""
+    return client.portal.call(call, *args)
+
+
+def sweep(client):
+    return run(client, june(client).notifier.sweep)
+
+
+def waiting(client, proposal_id="prop_x", title="Run a backup", cost=None, kind="other", summary="Copies your files", **more):
+    proposal = Proposal(
+        id=proposal_id,
+        kind=kind,
+        title=title,
+        summary=summary,
+        details=[ProposalDetail(id="what", label="What", value="Backup", editable=True)],
+        revision=1,
+        cost=cost,
+        can_undo=False,
+        status="waiting",
+        **more,
+    )
+    june(client).proposals.add(proposal)
+    return proposal
+
+
+# --- tokens, settings and quiet hours ------------------------------------------------------------------------------------
+
+
+def test_a_push_token_is_kept_for_the_device_that_sent_it(phone, push_settings):
+    stored = push_settings.server.data_dir / "push.json"
+    assert oct(stored.stat().st_mode & 0o777) == "0o600"
+    saved = json.loads(stored.read_text())
+    assert [entry["token"] for entry in saved["devices"].values()] == [TOKEN]
+    # The device is known by a hash of its bearer token, never by the token itself.
+    assert phone.headers["Authorization"].split()[1] not in stored.read_text()
+
+    # Sending it again replaces it; a second phone has its own.
+    empty(phone.put("/v1/devices/push", json={"token": OTHER_TOKEN.upper(), "environment": "production"}))
+    assert [(d.token, d.environment) for d in june(phone).notifier.store.devices()] == [(OTHER_TOKEN, "production")]
+    second = start(push_settings, token=TOKEN)
+    assert {d.token for d in june(second).notifier.store.devices()} == {TOKEN, OTHER_TOKEN}
+    # The same push token sent by a phone that paired again belongs to the new one only.
+    third = TestClient(second.app, client=("127.0.0.1", 50000))
+    token = third.post("/v1/pair", json={"code": PAIR_CODE, "device_name": "Again"}).json()["token"]
+    third.headers["Authorization"] = f"Bearer {token}"
+    empty(third.put("/v1/devices/push", json={"token": TOKEN, "environment": "development"}))
+    assert sorted(d.token for d in june(second).notifier.store.devices()) == sorted([TOKEN, OTHER_TOKEN])
+    assert len(june(second).notifier.store.devices()) == 2
+    second.__exit__(None, None, None)
+
+
+def test_a_push_token_goes_when_the_device_asks_or_is_unpaired(phone):
+    empty(phone.delete("/v1/devices/push"))
+    assert june(phone).notifier.store.devices() == []
+    empty(phone.put("/v1/devices/push", json={"token": TOKEN, "environment": "production"}))
+    assert len(june(phone).notifier.store.devices()) == 1
+    empty(phone.delete("/v1/pair"))
+    assert june(phone).notifier.store.devices() == []
+
+
+def test_a_bad_push_token_or_environment_is_refused(phone):
+    fails(phone.put("/v1/devices/push", json={"token": "not hex", "environment": "development"}), 422, "invalid_request")
+    fails(phone.put("/v1/devices/push", json={"token": TOKEN, "environment": "staging"}), 422, "invalid_request")
+
+
+def test_notification_settings_and_quiet_hours(phone, push_settings):
+    settings = ok(phone.get("/v1/notifications"), contract.NOTIFICATION_SETTINGS)
+    assert settings["on"] is True and all(settings["kinds"].values())
+    assert settings["quiet"] == {"from": "22:00", "to": "07:00"}
+
+    changed = ok(phone.patch("/v1/notifications", json={"kinds": {"recap": False}, "quiet": {"from": "23:30", "to": "06:00"}}), contract.NOTIFICATION_SETTINGS)
+    assert changed["kinds"] == {"needs_you": True, "reminders": True, "done": True, "suggestions": True, "recap": False}
+    assert changed["quiet"] == {"from": "23:30", "to": "06:00"}
+    assert ok(phone.patch("/v1/notifications", json={"on": False}), contract.NOTIFICATION_SETTINGS)["on"] is False
+    # Quiet hours are cleared by sending null, and then they are left out.
+    cleared = ok(phone.patch("/v1/notifications", json={"quiet": None}), contract.NOTIFICATION_SETTINGS)
+    assert "quiet" not in cleared
+
+    fails(phone.patch("/v1/notifications", json={"kinds": {"gossip": True}}), 422, "invalid_request")
+    fails(phone.patch("/v1/notifications", json={"quiet": {"from": "25:00", "to": "07:00"}}), 422, "invalid_request")
+
+    # They are kept across a restart.
+    phone.__exit__(None, None, None)
+    again = start(push_settings, token=None)
+    try:
+        kept = ok(again.get("/v1/notifications"), contract.NOTIFICATION_SETTINGS)
+        assert kept["on"] is False and kept["kinds"]["recap"] is False and "quiet" not in kept
+    finally:
+        again.__exit__(None, None, None)
+
+
+# --- the provider token and Apple's answers -------------------------------------------------------------------------------
+
+
+def decode(token):
+    header, claims, signature = token.split(".")
+    pad = lambda part: base64.urlsafe_b64decode(part + "=" * (-len(part) % 4))
+    return json.loads(pad(header)), json.loads(pad(claims)), pad(signature), f"{header}.{claims}".encode()
+
+
+def test_the_provider_token_is_es256_and_refreshed_before_it_expires(key):
+    private, _ = key
+    clockwork = {"t": 1_000_000.0}
+    apns = Apns(private, KEY_ID, TEAM_ID, BUNDLE, now=lambda: clockwork["t"])
+    first = apns.token()
+    header, claims, signature, signed = decode(first)
+    assert header == {"alg": "ES256", "kid": KEY_ID}
+    assert claims == {"iss": TEAM_ID, "iat": 1_000_000}
+    assert len(signature) == 64
+    r, s = int.from_bytes(signature[:32], "big"), int.from_bytes(signature[32:], "big")
+    private.public_key().verify(encode_dss_signature(r, s), signed, ec.ECDSA(hashes.SHA256()))  # raises if wrong
+
+    clockwork["t"] += 49 * 60  # Apple refuses a token under 20 minutes old being replaced, and one over an hour old
+    assert apns.token() == first
+    clockwork["t"] += 2 * 60
+    renewed = apns.token()
+    assert renewed != first and decode(renewed)[1]["iat"] == 1_000_000 + 51 * 60
+
+
+def test_a_push_goes_over_one_http2_connection_with_apples_headers(phone, fake, key):
+    waiting(phone, "prop_a", "Run a backup")
+    waiting(phone, "prop_b", "Clean the cache")
+    waiting(phone, "prop_c", "Rotate the logs")
+    sweep(phone)
+    assert [push.body["june"]["proposal_id"] for push in fake.pushes] == ["prop_a", "prop_b", "prop_c"]
+    assert fake.connections == 1, "one client for every push: the deploy machine has few file descriptors"
+    first = fake.pushes[0]
+    assert first.token == TOKEN
+    assert first.headers[":method"] == "POST" and first.headers[":path"] == f"/3/device/{TOKEN}"
+    assert first.headers["apns-topic"] == BUNDLE
+    assert first.headers["apns-push-type"] == "alert"
+    scheme, jwt = first.headers["authorization"].split()
+    assert scheme == "bearer"
+    header, claims, signature, signed = decode(jwt)
+    assert (header["kid"], claims["iss"]) == (KEY_ID, TEAM_ID)
+    r, s = int.from_bytes(signature[:32], "big"), int.from_bytes(signature[32:], "big")
+    key[0].public_key().verify(encode_dss_signature(r, s), signed, ec.ECDSA(hashes.SHA256()))
+    assert len({push.headers["authorization"] for push in fake.pushes}) == 1  # the same provider token, reused
+
+
+def test_an_expired_provider_token_is_made_again_and_the_push_retried(phone, fake):
+    fake.answer(TOKEN, (403, "ExpiredProviderToken"))
+    waiting(phone)
+    sweep(phone)
+    assert len(fake.pushes) == 2
+    assert june(phone).notifier.store.sent("card_" + fake.pushes[0].body["june"]["card_id"].removeprefix("card_")) == {"needs_you"}
+
+
+@pytest.mark.parametrize("status, reason", [(410, "Unregistered"), (400, "BadDeviceToken")])
+def test_a_token_apple_does_not_know_is_dropped(phone, fake, push_settings, status, reason):
+    fake.answer(TOKEN, (status, reason))
+    waiting(phone)
+    sweep(phone)
+    assert june(phone).notifier.store.devices() == []
+    saved = json.loads((push_settings.server.data_dir / "push.json").read_text())
+    assert saved["devices"] == {}
+
+
+def test_other_refusals_keep_the_token(phone, fake):
+    fake.answer(TOKEN, (400, "PayloadTooLarge"))
+    waiting(phone)
+    sweep(phone)
+    assert len(june(phone).notifier.store.devices()) == 1 and len(fake.pushes) == 1
+    # Not tried again at every sweep either: it was handled.
+    sweep(phone)
+    assert len(fake.pushes) == 1
+
+
+def test_a_busy_apple_is_asked_again_once(phone, fake, monkeypatch):
+    async def no_wait(seconds):
+        return None
+
+    monkeypatch.setattr(june(phone).notifier.apns, "_sleep", no_wait)
+    fake.answer(TOKEN, (503, "ServiceUnavailable"))
+    waiting(phone)
+    sweep(phone)
+    assert len(fake.pushes) == 2
+
+
+def test_the_key_never_appears_in_the_log_or_a_message(push_settings, key, caplog):
+    caplog.set_level("DEBUG")
+    apns, problem = push.load_apns(push_settings)
+    assert apns is not None and problem == ""
+    bad = dataclasses.replace(push_settings, push=dataclasses.replace(push_settings.push, key_id="short"))
+    assert push.load_apns(bad)[0] is None
+    os.chmod(key[1], 0o644)
+    apns, problem = push.load_apns(push_settings)
+    assert apns is None and "chmod 600" in problem
+    assert str(key[1].parent) not in problem and KEY_ID not in problem and TEAM_ID not in problem
+    assert KEY_ID not in caplog.text and TEAM_ID not in caplog.text
+
+
+# --- when a push goes -----------------------------------------------------------------------------------------------------
+
+
+def test_a_proposal_waiting_for_you_is_pushed_once_with_approve_and_deny(phone, fake):
+    proposal = waiting(phone, "prop_backup", "Run a backup", summary="Copies your files to the disk")
+    sweep(phone)
+    sweep(phone)
+    assert len(fake.pushes) == 1
+    sent = fake.pushes[0].body
+    assert sent["aps"]["alert"] == {"title": "Run a backup", "body": "Copies your files to the disk"}
+    assert sent["aps"]["category"] == push.CATEGORY_APPROVE == "june.needs_you"
+    assert sent["aps"]["thread-id"] == "needs_you"
+    assert sent["june"] == {"card_id": sent["june"]["card_id"], "proposal_id": "prop_backup", "revision": 1, "link": "june://today"}
+    assert sent["june"]["card_id"].startswith("card_")
+    # The card changing (an edit gives it a new revision) doesn't push again.
+    ok(phone.patch(f"/v1/proposals/{proposal.id}", json={"edits": [{"detail_id": "what", "value": "Backup, then check"}]}), contract.PROPOSAL)
+    sweep(phone)
+    assert len(fake.pushes) == 1
+
+
+def test_approving_from_a_notification_uses_the_revision(phone, fake):
+    waiting(phone, "prop_backup", "Run a backup")
+    sweep(phone)
+    shown = fake.pushes[0].body["june"]
+    # The proposal changed after the push, so the revision in it is stale: the approval is refused, as usual.
+    phone.patch("/v1/proposals/prop_backup", json={"edits": [{"detail_id": "what", "value": "Backup, then check"}]})
+    fails(phone.post(f"/v1/proposals/{shown['proposal_id']}", json={"decision": "approve", "revision": shown["revision"]}), 409, "conflict")
+    now_revision = phone.get("/v1/proposals/prop_backup").json()["revision"]
+    approved = ok(phone.post("/v1/proposals/prop_backup", json={"decision": "approve", "revision": now_revision}), contract.PROPOSAL)
+    assert approved["status"] in ("approved", "done")
+    # What it was is done: a "done" push comes, a different note from the one that asked.
+    until(lambda: len(fake.pushes) >= 2)
+    done = fake.pushes[1].body
+    assert done["aps"]["thread-id"] == "done" and done["aps"]["alert"]["title"] == "Done: run a backup"
+    assert done["aps"]["category"] == push.CATEGORY_INFO and done["june"]["link"] == "june://activity"
+
+
+def test_a_proposal_with_a_cost_opens_the_app_instead(phone, fake):
+    waiting(phone, "prop_cost", "Order a latte", cost=Money(amount="6.75", currency="USD"), kind="order", summary="From the corner café")
+    sweep(phone)
+    sent = fake.pushes[0].body
+    # A cost is Money, which stays home, and approving it needs Face ID in the app.
+    assert sent["aps"]["category"] == push.CATEGORY_OPEN == "june.needs_you.cost"
+    assert sent["aps"]["alert"] == {"title": push.GENERIC_TITLE}
+    assert "revision" not in sent["june"]
+    assert b"latte" not in fake.pushes[0].raw and b"6.75" not in fake.pushes[0].raw
+
+
+def test_a_failed_proposal_is_a_done_push_too(phone, fake):
+    async def breaks():
+        raise RuntimeError("no disk")
+
+    proposal = Proposal(id="prop_bad", kind="other", title="Run a backup", summary="x", details=[], revision=1, can_undo=False, status="waiting")
+    june(phone).proposals.add(proposal, action=breaks)
+    sweep(phone)
+    ok(phone.post("/v1/proposals/prop_bad", json={"decision": "approve", "revision": 1}), contract.PROPOSAL)
+    until(lambda: len(fake.pushes) >= 2)
+    assert fake.pushes[1].body["aps"]["alert"]["title"] == "Failed: run a backup"
+
+
+def test_quiet_hours_hold_what_needs_you_and_drop_the_rest(phone, fake, now):
+    waiting(phone, "prop_late", "Run a backup", expires_at=at(23, 0, day=3))
+    waiting(phone, "prop_short", "Rotate the logs", expires_at=at(6, 30, day=3))
+    june(phone).notifier.notify(Note(kind="suggestions", key="offer", title="Keep the Budget app?"))
+    june(phone).notifier.notify(Note(kind="reminders", key="r1", title="Call the dentist"))
+    now["now"] = at(23, 30)
+    sweep(phone)
+    until(lambda: len(fake.pushes) >= 1)
+    sweep(phone)
+    # Only the reminder came through; what needs you waits, and the offer was dropped (it is on Today still).
+    assert [push.body["aps"]["alert"]["title"] for push in fake.pushes] == ["Call the dentist"]
+    now["now"] = at(7, 30, day=3)
+    sweep(phone)
+    # The quiet hours ended: the one that is still waiting is pushed. The other expired at 06:30 and never is.
+    assert [push.body["june"].get("proposal_id") for push in fake.pushes[1:]] == ["prop_late"]
+    sweep(phone)
+    assert len(fake.pushes) == 2
+
+
+def test_a_quiet_hours_window_across_midnight():
+    quiet = push.NotificationSettings(quiet={"from": "22:00", "to": "07:00"})
+    assert [push.in_quiet_hours(quiet, at(hour, minute)) for hour, minute in ((21, 59), (22, 0), (3, 0), (6, 59), (7, 0), (12, 0))] == [False, True, True, True, False, False]
+    daytime = push.NotificationSettings(quiet={"from": "13:00", "to": "14:00"})
+    assert push.in_quiet_hours(daytime, at(13, 30)) and not push.in_quiet_hours(daytime, at(14, 0))
+    assert not push.in_quiet_hours(push.NotificationSettings(quiet=None), at(3))
+
+
+def test_a_kind_turned_off_or_everything_off_sends_nothing(phone, fake):
+    ok(phone.patch("/v1/notifications", json={"kinds": {"needs_you": False}}), contract.NOTIFICATION_SETTINGS)
+    waiting(phone, "prop_one", "Run a backup")
+    sweep(phone)
+    assert fake.pushes == []
+    # Turned on again later, it doesn't send what it skipped.
+    phone.patch("/v1/notifications", json={"kinds": {"needs_you": True}})
+    sweep(phone)
+    assert fake.pushes == []
+    phone.patch("/v1/notifications", json={"on": False})
+    waiting(phone, "prop_two", "Rotate the logs")
+    sweep(phone)
+    assert fake.pushes == []
+
+
+def test_the_browser_asking_for_help_is_one_push_until_it_asks_again(phone, fake):
+    browser = june(phone).browser
+    browser.ask_for_help("Enter the code from your text")
+    sweep(phone)
+    sweep(phone)
+    assert len(fake.pushes) == 1
+    body = fake.pushes[0].body
+    assert body["aps"]["alert"] == {"title": "June needs you in the browser", "body": "Enter the code from your text"}
+    assert body["june"]["link"] == "june://browser" and body["june"]["card_id"] == "card_browser"
+    assert body["aps"]["category"] == push.CATEGORY_INFO
+    browser._set("idle", None)
+    until(lambda: not june(phone).notifier.store.sent("card_browser"))
+    browser.ask_for_help("Solve the sign-in")
+    sweep(phone)
+    assert len(fake.pushes) == 2  # it started needing you again
+
+
+def test_a_desk_task_that_needs_you_or_finishes_is_pushed(phone, fake):
+    import asyncio
+
+    async def work(task):
+        task.emit("status", {"status": "needs_you"})
+        await asyncio.sleep(0.05)
+        task.emit("status", {"status": "working"})
+        task.emit("status", {"status": "done"})
+
+    async def start_it():
+        return june(phone).tasks.create_real("Tidy the downloads", "agent", "model", work)
+
+    task = run(phone, start_it)
+    until(lambda: len(fake.pushes) >= 2)
+    sweep(phone)
+    titles = [(push.body["aps"]["thread-id"], push.body["aps"]["alert"]["title"]) for push in fake.pushes]
+    assert titles == [("needs_you", "Tidy the downloads needs your OK"), ("done", "Done: Tidy the downloads")]
+    assert task.id
+
+
+def send_reminders(client, *items):
+    assert client.post("/v1/sources/reminders/connect", json={}).status_code == 200
+    assert client.post("/v1/ingest", json={"source": "reminders", "items": list(items)}).status_code == 200
+
+
+def test_a_reminder_comes_through_when_it_is_due_even_in_quiet_hours(phone, fake, now):
+    send_reminders(
+        phone,
+        {"id": "r1", "kind": "reminder", "at": at(11, 30).isoformat(), "title": "Call the dentist", "data": {"due": True}},
+        {"id": "r2", "kind": "reminder", "at": at(15).isoformat(), "title": "Water the plants", "data": {"due": True}},
+        {"id": "r3", "kind": "reminder", "at": at(11).isoformat(), "title": "Pay the rent", "data": {"due": True}},
+        {"id": "r4", "kind": "reminder", "at": at(11).isoformat(), "title": "Done already", "data": {"due": True, "done": True}},
+    )
+    sweep(phone)
+    sweep(phone)
+    # Due: the dentist. Not yet: the plants. Money stays home, and a finished one isn't a reminder.
+    # In the order they came due: the rent (11:00), then the dentist (11:30).
+    assert [push.body["aps"]["alert"] for push in fake.pushes] == [{"title": push.GENERIC_TITLE}, {"title": "Call the dentist", "body": "Reminder"}]
+    assert fake.pushes[1].body["aps"]["thread-id"] == "reminders"
+    now["now"] = at(23, 0)  # quiet hours
+    send_reminders(phone, {"id": "r5", "kind": "reminder", "at": at(22, 55).isoformat(), "title": "Take the pill", "data": {"due": True}})
+    sweep(phone)
+    assert fake.pushes[-1].body["aps"]["alert"]["title"] == "Take the pill"
+
+
+def test_a_reminder_with_a_day_and_no_time_waits_for_the_morning(phone, fake, now):
+    send_reminders(phone, {"id": "r1", "kind": "reminder", "at": at(0).isoformat(), "title": "Renew the library card", "data": {"due": True}})
+    now["now"] = at(8, 0)
+    sweep(phone)
+    assert fake.pushes == []
+    now["now"] = at(9, 1)
+    sweep(phone)
+    assert [push.body["aps"]["alert"]["title"] for push in fake.pushes] == ["Renew the library card"]
+
+
+# --- what stays home -------------------------------------------------------------------------------------------------------
+
+SECRET = "Moonshot"  # a word that must never reach Apple in these tests
+
+
+@pytest.mark.parametrize(
+    "kind, title, summary, never_send, cost",
+    [
+        ("message", f"Reply to {SECRET}", "Sounds good", ["messages"], None),  # a source in never_send (the default)
+        ("email", f"Send {SECRET} the notes", "Here they are", ["mail"], None),
+        ("other", "Look at it", f"{SECRET}: you spent too much on lunch", [], None),  # Money, said in words
+        ("payment", f"Pay {SECRET}", "Invoice", [], Money(amount="40.00", currency="USD")),  # Money, with money not in never_send
+        ("other", f"Prepare for the {SECRET} work meeting", "Notes ready", ["work-space"], None),  # a kept space
+    ],
+)
+def test_what_stays_home_never_goes_through_apple(phone, fake, kind, title, summary, never_send, cost):
+    notifier = june(phone).notifier
+    privacy = june(phone).privacy
+    privacy.settings.never_send = [name for name in never_send if name != "work-space"]
+    if "work-space" in never_send:
+        privacy.kept_spaces = lambda: ["work"]  # a space whose cloud is not allowed
+    waiting(phone, "prop_secret", title, kind=kind, summary=summary, cost=cost)
+    sweep(phone)
+    assert len(fake.pushes) == 1
+    assert fake.pushes[0].body["aps"]["alert"] == {"title": "June has something for you"}
+    assert SECRET.encode() not in fake.pushes[0].raw
+    assert b"spent" not in fake.pushes[0].raw and b"revision" not in fake.pushes[0].raw
+    assert fake.pushes[0].body["aps"]["category"] != push.CATEGORY_APPROVE, "an unread proposal can't be approved from the lock screen"
+    done = notifier.done_note(Proposal(id="prop_secret", kind=kind, title=title, summary=summary, details=[], revision=1, cost=cost, can_undo=False, status="done", result=f"{SECRET} done"))
+    assert done.private
+
+
+def test_cards_from_what_stays_home_say_only_that_june_has_something(phone):
+    from june_server.models import Card, SourceRef
+
+    notifier = june(phone).notifier
+
+    def card(kind="other", source=None, title="Lunch with Sam", body=None):
+        sources = [SourceRef(kind=source, id="src_1", title="x", at=clock.now())] if source else []
+        return Card(id="card_1", kind=kind, tag="t", pebble="sage", title=title, body=body, actions=[], sources=sources, created_at=clock.now())
+
+    assert not notifier.card_private(card())
+    assert not notifier.card_private(card(source="calendar"))
+    assert notifier.card_private(card(source="message"))  # Messages is in never_send by default
+    assert notifier.card_private(card(source="meeting"))  # recordings always stay home
+    assert notifier.card_private(card(kind="money"))  # Money, whatever never_send says
+    june(phone).privacy.settings.never_send = []
+    assert notifier.card_private(card(kind="money"))
+    assert not notifier.card_private(card(source="message"))  # no longer in never_send
+    june(phone).privacy.settings.never_send = ["calendar"]
+    assert notifier.card_private(card(source="calendar"))
+
+
+def test_a_note_for_a_private_card_carries_no_words_and_no_revision():
+    note = Note(kind="needs_you", key="k", title="Secret title", body="Secret body", card_id="card_1", proposal_id="prop_1", revision=3, category=push.CATEGORY_APPROVE, link="june://browser", private=True)
+    payload = push.payload_for(note)
+    assert payload["aps"]["alert"] == {"title": "June has something for you"}
+    assert payload["aps"]["category"] == push.CATEGORY_OPEN
+    assert payload["june"] == {"card_id": "card_1", "proposal_id": "prop_1", "link": "june://today"}
+    assert b"Secret" not in json.dumps(payload).encode()
+
+
+def test_a_payload_is_short_plain_and_one_line():
+    note = Note(kind="done", key="k", title="A" * 300, body="line one\nline two\x07 " + "b" * 400)
+    alert = push.payload_for(note)["aps"]["alert"]
+    assert len(alert["title"]) <= push.MOST_TITLE and len(alert["body"]) <= push.MOST_BODY
+    assert "\n" not in alert["body"] and "\x07" not in alert["body"]
+    assert len(json.dumps(push.payload_for(note)).encode()) < 4096
+
+
+# --- no key, no pushes ---------------------------------------------------------------------------------------------------
+
+
+def test_with_no_key_nothing_is_sent_and_nothing_breaks(settings, tmp_path, fake, now):
+    client = start(real_settings(settings, tmp_path))
+    try:
+        notifier = june(client).notifier
+        assert notifier.apns is None and not notifier.on and notifier.problem == ""
+        waiting(client)
+        sweep(client)
+        assert fake.pushes == []
+        # The phone can still register, so push starts working the day a key is set up.
+        assert len(notifier.store.devices()) == 1
+        assert notifier.store.sent("anything") == set()
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_a_key_that_cannot_be_used_turns_push_off_and_says_why(settings, tmp_path, key):
+    os.chmod(key[1], 0o644)
+    client = start(
+        real_settings(settings, tmp_path, push=PushSettings(key_file=str(key[1]), key_id=KEY_ID, team_id=TEAM_ID, bundle_id=BUNDLE)),
+        token=None,
+    )
+    try:
+        notifier = june(client).notifier
+        assert notifier.apns is None and "can be read by other people" in notifier.problem
+        assert str(key[1].parent) not in notifier.problem
+    finally:
+        client.__exit__(None, None, None)
+
+
+# --- june doctor ----------------------------------------------------------------------------------------------------------
+
+
+def push_line(settings):
+    from june_server.doctor import Doctor
+
+    return Doctor(None, None, settings).push()
+
+
+def test_doctor_says_push_is_off_when_no_key_is_set(settings):
+    line = push_line(settings)
+    assert (line.state, line.what) == ("skip", "Push")
+    assert "no APNs key is set" in line.text and "can't notify you when the app is closed" in line.text
+
+
+def test_doctor_checks_the_key_and_never_shows_it(push_settings, key):
+    assert push_line(push_settings).state == "ok"
+    os.chmod(key[1], 0o644)
+    line = push_line(push_settings)
+    assert line.state == "fail" and "chmod 600" in line.text
+    shown = f"{line.text} {line.fix}"
+    assert str(key[1].parent) not in shown and KEY_ID not in shown and TEAM_ID not in shown
+    half = dataclasses.replace(push_settings, push=PushSettings(key_file=str(key[1])))
+    assert "is missing key_id, team_id, bundle_id" in push_line(half).text
+    key[1].write_text("not a key")
+    os.chmod(key[1], 0o600)
+    assert "isn't a .p8 key" in push_line(push_settings).text

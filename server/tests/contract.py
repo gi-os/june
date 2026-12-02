@@ -12,7 +12,7 @@ import json
 import re
 from pathlib import Path
 
-VERSION = "0.8"
+VERSION = "0.9"
 
 API_DOC = Path(__file__).resolve().parents[2] / "docs" / "api.md"
 
@@ -95,7 +95,7 @@ def size(value, path):
     assert value > 0, f"{path}: expected a size in pixels, got {value!r}"
 
 
-_SCREEN = re.compile(r"^june://(today|days|chat|map|learned|days/\d{4}-\d{2}-\d{2}|map/[^/]+|meetings/mtg_[^/]+)$")
+_SCREEN = re.compile(r"^june://(today|days|chat|map|learned|activity|settings/notifications|days/\d{4}-\d{2}-\d{2}|map/[^/]+|meetings/mtg_[^/]+)$")
 
 
 def action(value, path):
@@ -169,6 +169,27 @@ def check(value, spec, path: str = "$") -> None:
     else:
         spec(value, path)
 
+
+# --- notifications and What June did (0.9) ------------------------------------
+
+NOTIFICATION_SETTINGS = {
+    "on": boolean,
+    "kinds": {"needs_you": boolean, "reminders": boolean, "done": boolean, "suggestions": boolean, "recap": boolean},
+    "quiet": Opt({"from": clock, "to": clock}),
+}
+ACTIVITY = {
+    "id": prefixed("atv_"),
+    "at": iso_time,
+    "kind": OneOf("made", "changed", "removed", "sent", "filed", "scheduled", "connected", "remembered", "ran", "bought", "other"),
+    "title": text,
+    "detail": Opt(text),
+    "why": Opt(text),
+    "on_her_own": boolean,
+    "link": Opt(text),
+    "undo": Opt({"label": text, "until": Opt(iso_time)}),
+    "undone_at": Opt(iso_time),
+}
+ACTIVITY_PAGE = {"items": [ACTIVITY], "more": Opt(boolean)}
 
 # --- shared types -----------------------------------------------------------
 

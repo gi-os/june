@@ -27,7 +27,9 @@ from uuid import uuid4
 
 from pydantic import ValidationError
 
-from . import clock, sample, sample_life
+from . import clock, sample, sample_activity, sample_life
+from .activity import ActivityLog
+from .changes import Changes
 from .config import KeyFileError, Settings, claude_key
 from .errors import ApiError, not_found
 from .memory.wiki import WikiMemory
@@ -101,6 +103,7 @@ from .inbox import Inbox
 from .life import Life
 from .mcp_client import McpHub, McpUnavailable
 from .passwords import Bitwarden, PasswordsUnavailable
+from .push import Notifier
 from .memory.pagefile import Source as PageSource
 from .skills import SkillError, SkillStore
 from .uploads import Uploads
@@ -312,6 +315,13 @@ class State:
         self.checkins = Checkins(self)
         # And keeps working while nobody is using the model: tidying memory, getting ready for the day.
         self.worker = Worker(self)
+        # What June did, as a log with Undo, and push notifications (see activity.py, changes.py, push.py).
+        self.activity = ActivityLog(settings.server.data_dir / "activity.jsonl" if self.real else None)
+        if not self.real:
+            sample_activity.seed(self.activity)
+        self.changes = Changes(self)
+        self.notifier = Notifier(self)
+        self.tasks.on_status = self._task_status
 
     # --- starting and stopping ---
 
@@ -323,6 +333,7 @@ class State:
             self.inbox.start()
         self.checkins.start()
         self.worker.start()
+        self.notifier.start()
         if self.real and self.style_model is not None:
             self._style_job = asyncio.create_task(self._style_nights())
 
@@ -337,6 +348,7 @@ class State:
         if style_job is not None:
             style_job.cancel()
             await asyncio.gather(style_job, return_exceptions=True)
+        await self.notifier.stop()
         await self.worker.stop()
         await self.inbox.stop()
         await self.checkins.stop()
@@ -894,7 +906,8 @@ class State:
                 skill, new, commit = self.skills.save(
                     str(args.get("name", "")), str(args.get("description", "")), str(args.get("instructions", ""))
                 )
-                self._learned_skill(skill, new, commit)
+                change_id = self._learned_skill(skill, new, commit)
+                self.changes.skill_saved(skill, new, change_id)
                 self._note_skill_writer(skill, bool(turn.get("withheld")))
                 word = "learned" if new else "updated"
                 event = "new" if new else "used"
@@ -916,7 +929,11 @@ class State:
                 return read_file(self.commands.workspace, path), ToolLine(summary=f"read {path[:60]}"), None, None
             if name == "write_file":
                 path = str(args.get("path", "")).strip()
-                said = write_file(self.commands.workspace, path, str(args.get("content", "")))
+                content = str(args.get("content", ""))
+                before = self.changes.file_before(path)
+                said = write_file(self.commands.workspace, path, content)
+                if said.startswith("Wrote"):
+                    self.changes.file_written(path, before, content)
                 line = ToolLine(summary=f"wrote {path[:60]}") if said.startswith("Wrote") else None
                 return said, line, None, None
             if name.startswith("browser_"):
@@ -979,7 +996,16 @@ class State:
 
     # --- June's browser (contract 0.5) ---
 
+    def _task_status(self, task: Task) -> None:
+        self.notifier.task_changed(task)
+        if task.status == "done":
+            self.changes.task_done(task)
+
     def _proposal_changed(self, proposal: Proposal) -> None:
+        if getattr(self, "notifier", None) is not None:  # not yet, while the sample proposals are being added
+            self.notifier.proposal_changed(proposal)
+            if proposal.status == "done":
+                self.changes.proposal_done(proposal)
         if proposal.status == "approved" and (approved := self.drafts.approved(proposal.id)) is not None:
             try:
                 self.style.approved(*approved)
@@ -996,6 +1022,7 @@ class State:
 
     def _browser_changed(self, state: str, note: str | None) -> None:
         """A card on Today while June needs you in the browser, gone once it doesn't."""
+        self.notifier.browser_changed(state, note)
         if state != "needs_you":
             self.today.remove(BROWSER_CARD)
             return
@@ -1900,8 +1927,9 @@ class State:
         self.mine.index.remember_source(source.id, source.kind, source.title, iso(clock.now()))
         if cloud:
             self._note_cloud_source(source.id)  # before the fact exists: it is never there without its mark
-        store.add_fact(page.id, fact, source=source)
+        added = store.add_fact(page.id, fact, source=source)
         self.mine.index.rebuild(store.pages(), store.head())
+        self.changes.fact_remembered(about, page.id, added.id, fact)
 
     # --- skills ---
 
@@ -1949,7 +1977,7 @@ class State:
                 allowed[skill.name] = skill  # one Claude wrote, exactly as it was left
         return [allowed[name] for name in sorted(allowed)]
 
-    def _learned_skill(self, skill, new: bool, commit: str) -> None:
+    def _learned_skill(self, skill, new: bool, commit: str) -> str:
         """A new or changed skill shows in Learned, where it can be removed or put back."""
         record = {
             "id": f"chg_skill_{len(self._skill_changes) + 1}",
@@ -1967,6 +1995,7 @@ class State:
             saved = []
         saved.append(record)
         path.write_text(json.dumps(saved, indent=1))
+        return record["id"]
 
     def _show_skill_change(self, record: dict) -> None:
         day = dt.date.fromisoformat(record["date"])

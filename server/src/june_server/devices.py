@@ -69,6 +69,8 @@ class Devices:
         self._devices: dict[str, dict] = {}
         # Called with the new code whenever it changes, so the pairing link can be printed again.
         self.on_new_code: Callable[[str], None] | None = None
+        # Called with a token when it is revoked, so what is kept for that device (its push token) goes too.
+        self.on_revoke: Callable[[str], None] | None = None
         if self._path.is_file():
             try:
                 self._devices = json.loads(self._path.read_text())
@@ -143,6 +145,8 @@ class Devices:
         with self._lock:
             if self._devices.pop(_digest(token), None) is not None:
                 self._save()
+                if self.on_revoke:
+                    self.on_revoke(token)
 
     def knows(self, token: str) -> bool:
         return _digest(token) in self._devices

@@ -19,6 +19,7 @@ import logging
 import math
 
 from . import clock
+from .activity import RECAP_AT
 from .voice import check
 from .notes_service import meeting_id
 from .models import (
@@ -137,6 +138,7 @@ class Life:
         cards: list[Card] = []
         cards += list(self.state.today.cards.values())  # live ones: June needs you in the browser, a check-in
         cards += self._waiting_cards()
+        cards += self._recap_cards(now)
         cards += self._next_event_card(now)
         cards += self._agenda_card(now)
         cards += self._reminder_cards(now)
@@ -182,6 +184,24 @@ class Life:
 
     def _waiting_cards(self) -> list[Card]:
         return [self.waiting_card(proposal) for proposal in self.state.proposals.all("waiting")]
+
+    def _recap_cards(self, now: dt.datetime) -> list[Card]:
+        """In the evening, if June did anything on her own today: a line about it, and a way to the whole list."""
+        if _hhmm(now) < RECAP_AT:
+            return []
+        sentence = self.state.activity.recap(now.date())
+        if sentence is None:
+            return []
+        return [
+            self._card(
+                f"recap:{now.date()}",
+                kind="other",
+                tag="What June did",
+                pebble="sage",
+                title=sentence,
+                actions=[Action(id="act_activity", label="See", kind="link", target="june://activity")],
+            )
+        ]
 
     def waiting_card(self, proposal: Proposal) -> Card:
         """Today's card for a proposal that waits for your yes."""

@@ -77,6 +77,7 @@ The tests check every response against the contract with their own description o
 | `src/june_server/probe.py` | Looks at the home machines for `/status` and `check` |
 | `src/june_server/uploads.py` | Uploaded images and their thumbnails |
 | `docs/memory.md` | Design of the wiki memory (phase 1) |
+| `docs/notifications.md` | Push notifications (APNs setup, categories, privacy) and What June Did (the activity log, Undo) |
 
 ## What the skeleton does
 
@@ -105,7 +106,7 @@ Chat history (`data/chat.jsonl`) and card ratings (`data/ratings.jsonl`, the pha
 
 ### Check-ins
 
-On a real server with a model, June looks at your day by herself and speaks up only when something is worth it, in the app only: a chat message and a Today card, never a push notification ([`checkins.py`](src/june_server/checkins.py)). Every `[checkins] every_minutes` (30) she gathers what's current (now, your next events today and early tomorrow, reminders due or overdue, birthdays soon, proposals waiting, Desk tasks that finished or failed since she last looked, the browser, the last 10 chat messages and what she already said today) and asks the local GPU model (the fast Claude model on a server that runs on Claude, see [docs/claude.md](docs/claude.md)), with no tools: is there one thing worth telling them right now? The answer is `NOTHING` or the words to send. The words go through the voice check like a chat reply, without links, are kept as a June chat message, and put a "From June" card on Today (`card_checkin_<n>`, with a Reply link to `june://chat`).
+On a real server with a model, June looks at your day by herself and speaks up only when something is worth it, in the app only: a chat message and a Today card, never a push notification (see [docs/notifications.md](docs/notifications.md) for what is pushed) ([`checkins.py`](src/june_server/checkins.py)). Every `[checkins] every_minutes` (30) she gathers what's current (now, your next events today and early tomorrow, reminders due or overdue, birthdays soon, proposals waiting, Desk tasks that finished or failed since she last looked, the browser, the last 10 chat messages and what she already said today) and asks the local GPU model (the fast Claude model on a server that runs on Claude, see [docs/claude.md](docs/claude.md)), with no tools: is there one thing worth telling them right now? The answer is `NOTHING` or the words to send. The words go through the voice check like a chat reply, without links, are kept as a June chat message, and put a "From June" card on Today (`card_checkin_<n>`, with a Reply link to `june://chat`).
 
 She skips a look when it's outside `start`–`end` (08:00–22:00, the server's timezone), when `most_per_day` (4 posts) or `most_looks_per_day` (48 model looks, even if nothing is posted) is reached, when the last check-in was less than `min_gap_minutes` (120) ago, or when you wrote in chat in the last 15 minutes. If the model can't be reached she logs one line and waits for the next look. The day's look count and each check-in (`data/checkins.jsonl`) are kept across restarts: today's cards come back, nothing is said twice, and older days' cards stay gone. Set `[checkins] enabled = false` to turn it off.
 

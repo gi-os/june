@@ -40,6 +40,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.probes = Probes(settings)
     app.state.uploads = Uploads(settings.server.data_dir)
     app.state.june = State(settings, app.state.uploads)
+    app.state.devices.on_revoke = app.state.june.notifier.store.unregister  # unpairing drops the phone's push token
     # June as an MCP server at /mcp (outside /v1), with its own sign-in under /oauth.
     app.state.connect = Connect(settings, app.state.june, app.state.devices)
 

@@ -36,6 +36,7 @@ class TaskRun:
         self.approvals: dict[str, str | None] = {}  # id -> decision, None while waiting
         self.waiting: dict[str, asyncio.Future] = {}  # a real agent waiting on an approval
         self.on_change: Callable[[TaskRun], None] | None = None  # saves the run on a real server
+        self.on_status: Callable[[Task], None] | None = None  # told when the task's status changes (push, What June Did)
         self.tick = asyncio.Event()
 
     def emit(self, name: str, data: dict, when: dt.datetime | None = None) -> None:
@@ -43,6 +44,11 @@ class TaskRun:
         self.task.updated_at = when or clock.now()
         if name == "status":
             self.task.status = data["status"]
+            if self.on_status:
+                try:
+                    self.on_status(self.task)
+                except Exception as problem:  # a listener that fails never stops a task
+                    log.warning("A status listener failed (%s)", type(problem).__name__)
         if name == "approval":
             self.approvals[data["id"]] = None
         if self.on_change:
@@ -108,6 +114,7 @@ class TaskStore:
         self._count = 0
         self._to_start: list[TaskRun] = []
         self.closing = False  # set when the server is asked to stop
+        self.on_status: Callable[[Task], None] | None = None  # given to each task made from now on
         # On a real server tasks are kept in `folder`, one file each, and come back after a restart.
         self._folder = folder
         if folder is not None:
@@ -186,6 +193,7 @@ class TaskStore:
             updated_at=when or clock.now(),
         )
         run = TaskRun(task, model)
+        run.on_status = self.on_status
         self._runs[task.id] = run
         return run
 
