@@ -600,8 +600,9 @@ class MeetingServices:
 
     def _prep(self, service: Service, meeting: Found) -> Prep | None:
         people = {p.casefold() for p in meeting.people} - {n.casefold() for n in self._me() if n}
+        now = clock.now()  # only meetings that happened: another one still ahead has no notes to prep from
         earlier = sorted(
-            (m for m in service.found.values() if m.starts_at < meeting.starts_at and people & {p.casefold() for p in m.people}),
+            (m for m in service.found.values() if m.starts_at < min(meeting.starts_at, now) and people & {p.casefold() for p in m.people}),
             key=lambda m: m.starts_at,
             reverse=True,
         )[:3]
