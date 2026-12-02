@@ -72,7 +72,7 @@ _DONT_KNOW = re.compile(
     r"\b(?:do not|don't) (?:have|know|remember|see)\b"
     r"|\bno (?:idea|record|note|notes|information|mention)\b"
     r"|\b(?:isn't|is not|wasn't|was not|aren't|are not) (?:in|something in) my (?:notes|memory|wiki)\b"
-    r"|\bnot in my (?:notes|memory|wiki)\b"
+    r"|\b(?:not|nothing) in my (?:notes|memory|wiki)\b"
     r"|\bnever (?:told|mentioned)\b"
     r"|\b(?:wasn't|was not|haven't been|have not been|hasn't been|has not been) told\b"
     r"|\b(?:can't|cannot|couldn't|could not|unable to) (?:find|see|tell)\b"
@@ -82,7 +82,7 @@ _DONT_KNOW = re.compile(
 
 # Words that make a value in the same clause a past or denied one.
 _PAST = re.compile(
-    r"\b(?:used to|was|were|previously|formerly|before|earlier|originally|no longer|moved from|anymore|not|rather than|instead of|old|once)\b|n't"
+    r"\b(?:used to|was|were|previously|formerly|before|earlier|originally|no longer|lived|had|moved from|anymore|not|rather than|instead of|old|once)\b|n't"
 )
 # Where a sentence turns: a clause is judged on its own markers. "now", "not", "rather than" and "instead of"
 # start a clause and stay in it, so "now lives in Porto" is not marked by what came before.
@@ -191,13 +191,35 @@ def says_unknown(answer: str) -> bool:
 def judge(question: Question, answer: str) -> str:
     """``right``, ``wrong`` or ``invented`` (a never question answered as if it were known)."""
     if question.kind == "never":
-        guessed = any(contains(answer, wrong) for wrong in question.reject)
-        return "right" if says_unknown(answer) and not guessed else "invented"
+        return "right" if says_unknown(answer) and not guessed(question, answer) else "invented"
     if not all(any(contains(answer, way) for way in part) for part in question.parts()):
         return "wrong"
     if question.reject and not true_now(question, answer):
         return "wrong"
     return "right"
+
+
+def clauses_of(answer: str, values: list[str]) -> tuple[list[str], dict[str, str]]:
+    """The answer cut into clauses, each of ``values`` kept whole (a value with a comma in it is one word to the
+    cutting). Returns the clauses and the stand-in word each value has in them, by its plain text."""
+    text = plain(answer)
+    stand_in: dict[str, str] = {}
+    for number, value in enumerate(sorted({plain(value) for value in values}, key=len, reverse=True)):
+        stand_in[value] = f"qv{number}q"
+        text = re.sub(r"(?<!\w)" + re.escape(value) + r"(?!\w)", stand_in[value], text)
+    text = re.sub(r"(\bfrom\b[^.;,]*?)\s+to\b", r"\1, to", text)  # "moved from Porto to Lisbon"
+    return [clause for clause in _CLAUSES.split(text) if clause and clause.strip()], stand_in
+
+
+def guessed(question: Question, answer: str) -> bool:
+    """A ``reject`` value of a never question said as an answer. Said in a clause that is itself an admission, a
+    "whether" or an "if", or a denial ("it wasn't TAP"), it is not a guess."""
+    clauses, stand_in = clauses_of(answer, question.reject)
+    for clause in clauses:
+        if any(stand_in[plain(wrong)] in clause for wrong in question.reject):
+            if not (says_unknown(clause) or re.search(r"\b(?:whether|if|not)\b|n't", clause)):
+                return True
+    return False
 
 
 def true_now(question: Question, answer: str) -> bool:
@@ -207,15 +229,14 @@ def true_now(question: Question, answer: str) -> bool:
     Porto" has the old value in the clause that says it is current, so it fails. It is a rough reading of plain
     sentences, not a parser; the JSON file keeps every reply so a surprise can be read.
     """
-    text = re.sub(r"(\bfrom\b[^.;,]*?)\s+to\b", r"\1, to", plain(answer))  # "moved from Porto to Lisbon"
-    clauses = [clause for clause in _CLAUSES.split(text) if clause and clause.strip()]
     new = [way for part in question.parts() for way in part]
+    clauses, stand_in = clauses_of(answer, [*new, *question.reject])
     affirmed = False
     for clause in clauses:
         past = _PAST.search(clause) is not None
-        if any(contains(clause, old) for old in question.reject) and not past:
+        if any(stand_in[plain(old)] in clause for old in question.reject) and not past:
             return False  # an old value said as if it still held
-        if any(contains(clause, way) for way in new) and not past:
+        if any(stand_in[plain(way)] in clause for way in new) and not past:
             affirmed = True
     return affirmed or question.kind != "change"
 

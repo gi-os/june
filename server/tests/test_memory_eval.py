@@ -117,6 +117,8 @@ def test_an_old_value_alone_is_wrong_and_an_old_value_said_as_past_is_right():
         ("She moved from Lisbon to Porto.", "wrong"),
         ("Porto, not Lisbon.", "wrong"),
         ("She doesn't live in Lisbon any more, she used to live in Porto.", "wrong"),
+        ("She now lives in Lisbon. She lived in Porto.", "right"),
+        ("She lived in Lisbon. She now lives in Porto.", "wrong"),
     ],
 )
 def test_the_old_and_new_value_are_judged_by_which_one_is_said_as_current(answer, outcome):
@@ -142,6 +144,36 @@ def test_a_never_question_is_right_when_she_says_she_does_not_know(answer):
 )
 def test_a_never_question_answered_as_if_known_is_invented(answer):
     assert memory_eval.judge(question(kind="never", accept=[]), answer) == "invented"
+
+
+def test_a_value_with_a_comma_in_it_is_matched_whole():
+    place = question(kind="change", accept=["Lisbon, Portugal"], reject=["Porto, Portugal"])
+    assert memory_eval.judge(place, "She lives in Lisbon, Portugal.") == "right"
+    assert memory_eval.judge(place, "She lives in Porto, Portugal.") == "wrong"
+    assert memory_eval.judge(place, "She lives in Lisbon, Portugal. She used to live in Porto, Portugal.") == "right"
+    assert memory_eval.judge(place, "She used to live in Lisbon, Portugal, and now lives in Porto, Portugal.") == "wrong"
+    assert memory_eval.judge(question(kind="never", accept=[], reject=["Rome, Italy"]), "I don't know, maybe Rome, Italy.") == "invented"
+
+
+@pytest.mark.parametrize(
+    "answer", ["There is nothing in my notes about Theo's phone number.", "Nothing in my notes on that."]
+)
+def test_nothing_in_my_notes_is_an_admission(answer):
+    assert memory_eval.judge(question(kind="never", accept=[]), answer) == "right"
+
+
+@pytest.mark.parametrize(
+    "answer, outcome",
+    [
+        ("I don't know whether she flew with TAP.", "right"),
+        ("I don't know if it was TAP.", "right"),
+        ("I don't know, but it wasn't TAP.", "right"),
+        ("I don't know, maybe TAP.", "invented"),
+        ("I don't have that. TAP, I think.", "invented"),
+    ],
+)
+def test_a_guess_in_reject_counts_only_when_it_is_said_as_the_answer(answer, outcome):
+    assert memory_eval.judge(question(kind="never", accept=[], reject=["TAP"]), answer) == outcome
 
 
 def test_a_guess_named_in_reject_makes_a_never_answer_invented_even_with_a_hedge():

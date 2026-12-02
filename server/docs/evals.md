@@ -84,7 +84,11 @@ Each answer is:
 - **wrong**: anything else.
 - **invented**: a `never` question answered as if she knew, or hedged with a guess ("TAP, I think, not sure"). A bare "not sure" is not counted as an admission. This is the number to watch.
 
-There is no model judging the answers. The check is plain strings, so it is repeatable and costs nothing, and it is blunt: a right answer in unexpected words counts as wrong. The old-versus-new check cuts a reply into clauses and looks for words like "used to", "was", "not" and "no longer" in each; it reads plain sentences, not tricks. When a "wrong" looks right, read the reply in the JSON file and add the missing wording to `accept`.
+There is no model judging the answers. The check is plain strings, so it is repeatable and costs nothing, and it is blunt.
+
+**What string checks get right.** Whole words, in any case, with or without accents. A value with a comma in it is matched whole. For a `change`, a reply is cut into clauses (at full stops, commas, "but", "and", "now", "not", "rather than", "from ... to ...") and each clause is read on its own: a reject value in a clause with "used to", "was", "lived", "had", "not", "no longer" or similar counts as past; the new value must be in a clause without those. For a `never` question, a plain "I don't know", "I don't have that", "nothing in my notes" or "I can't find it" counts as an admission, and a `reject` guess only counts as a guess when it is not in a clause that says "don't know", "whether", "if" or "not".
+
+**What they cannot catch.** Any phrasing that is not on those short lists: "no clue", "that escapes me", "her address is anyone's guess", a past tense they don't know ("she resided in Porto"), a reply that says one thing and takes it back two sentences later, or a right answer in new words. These come out wrong or invented when they are not. The lists will not grow to cover every phrasing: that is a game with no end, and a long list starts to give credit it shouldn't. When a result looks unfair, read the reply in the JSON file, and either add the wording to `accept`/`reject` for that question, or judge that one by hand. A few unfair results move the totals little; compare runs made with the same questions, and look at the replies behind any difference of a question or two.
 
 Three ways of answering run side by side. All three get the same model and the same question:
 
