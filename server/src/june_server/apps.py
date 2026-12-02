@@ -235,6 +235,9 @@ class Meta:
     digest: str = ""  # of the data and the day the last good view was made from
     failed: str = ""  # the same, for a run that failed: it isn't tried again until the data changes
     problem: str = ""  # what the phone shows while the last run is the one that failed
+    status: str = "ready"  # "suggested": June made it on her own and offers it. Until it is kept it only shows its view
+    why: str = ""  # one line: why June made it, or what she wants to change in an app you kept
+    proposal_id: str = ""  # the proposal that keeps it, or makes the change
 
 
 def _write(path: Path, text: str) -> None:
@@ -269,6 +272,7 @@ class Apps:
     root: Path
     data: Callable[[str], dict]  # the data of one kind, as the server has it
     runner: object = field(default_factory=SandboxRunner)
+    on_removed: Callable[[Meta], None] | None = None  # told when an app is removed, from whatever thread did it
 
     def __post_init__(self) -> None:
         self._locks: dict[str, threading.Lock] = {}
@@ -315,9 +319,12 @@ class Apps:
             id=meta.id,
             title=meta.title,
             pebble=meta.pebble,
+            status=meta.status,
             updated_at=dt.datetime.fromisoformat(meta.updated_at),
             blocks=self._blocks(meta.id),
             problem=problem or None,
+            why=meta.why or None,
+            proposal_id=meta.proposal_id or None,
         )
 
     def ids(self) -> list[str]:
@@ -334,7 +341,10 @@ class Apps:
 
     def summaries(self) -> list[AppSummary]:
         return [
-            AppSummary(id=m.id, title=m.title, pebble=m.pebble, summary=m.summary, updated_at=dt.datetime.fromisoformat(m.updated_at))
+            AppSummary(
+                id=m.id, title=m.title, pebble=m.pebble, status=m.status, summary=m.summary, why=m.why or None,
+                proposal_id=m.proposal_id or None, updated_at=dt.datetime.fromisoformat(m.updated_at),
+            )
             for m in self.all()
         ]
 
@@ -376,8 +386,12 @@ class Apps:
             raise AppError("code: this looks like it holds a key, a password or a card number. Apps never keep secrets; leave it out")
         return code if code.endswith("\n") else code + "\n"
 
-    def make(self, title: str, pebble: str, code: str, reads: list[str], *, app_id: str | None = None, state: dict | None = None) -> Meta:
-        """Write a new app. It has no view until it runs once. ``app_id`` and ``state`` are for the sample server's own app."""
+    def make(
+        self, title: str, pebble: str, code: str, reads: list[str], *, app_id: str | None = None, state: dict | None = None,
+        status: str = "ready", why: str = "",
+    ) -> Meta:
+        """Write a new app. It has no view until it runs once. ``app_id`` and ``state`` are for the sample server's own app;
+        ``status`` "suggested" and ``why`` for one June made on her own."""
         title, pebble, code, reads = self.check(title, pebble, code, reads)
         with self._guard:
             self.ensure_room(title)
@@ -387,18 +401,18 @@ class Apps:
             folder = self.root / app_id
             folder.mkdir(parents=True, mode=0o700)
             now = iso(clock.now())
-            meta = Meta(id=app_id, title=title, pebble=pebble, reads=reads, created_at=now, updated_at=now)
+            meta = Meta(id=app_id, title=title, pebble=pebble, reads=reads, created_at=now, updated_at=now, status=status, why=clean(why)[:200])
             _write(folder / "app.py", code)
             _write(folder / "state.json", json.dumps(state or {}))
             self._save_meta(meta)
         return meta
 
-    def create(self, title: str, pebble: str, code: str, reads: list[str]) -> tuple[Meta, Ran]:
+    def create(self, title: str, pebble: str, code: str, reads: list[str], *, status: str = "ready", why: str = "") -> tuple[Meta, Ran]:
         """Make an app and run it once. An app that doesn't run is not kept: ``Ran.ok`` says so."""
-        meta = self.make(title, pebble, code, reads)
+        meta = self.make(title, pebble, code, reads, status=status, why=why)
         ran = self.first_run(meta.id)
         if not ran.ok:
-            self.remove(meta.id)
+            self.remove(meta.id, tell=False)
         return meta, ran
 
     def change(self, app_id: str, code: str) -> Ran:
@@ -426,12 +440,44 @@ class Apps:
         if same:
             raise AppError(f"there's already an app called {same.title} ({same.id}). Change that one, or pick another title")
 
-    def remove(self, app_id: str) -> None:
+    def remove(self, app_id: str, *, tell: bool = True) -> Meta:
+        """Delete the app and what it saved. Returns what it was, and tells ``on_removed`` unless ``tell`` is off."""
         with self._lock(app_id):
-            self._meta(app_id)
+            meta = self._meta(app_id)
             shutil.rmtree(self._folder(app_id), ignore_errors=True)
         with self._guard:
             self._locks.pop(app_id, None)
+        if tell and self.on_removed is not None:
+            self.on_removed(meta)
+        return meta
+
+    # --- apps June offers on her own ---
+
+    def keep(self, app_id: str) -> Meta:
+        """You kept a suggested app: from now on it is an app like any other."""
+        with self._lock(app_id):
+            meta = self._meta(app_id)
+            meta.status, meta.why, meta.proposal_id = "ready", "", ""
+            self._save_meta(meta)
+            return meta
+
+    def mark(self, app_id: str, proposal_id: str, why: str) -> Meta:
+        """Say which proposal is about this app (keeping it, or a change to it) and why."""
+        with self._lock(app_id):
+            meta = self._meta(app_id)
+            meta.proposal_id, meta.why = proposal_id, clean(why)[:200]
+            self._save_meta(meta)
+            return meta
+
+    def unmark(self, app_id: str, proposal_id: str | None = None) -> None:
+        """The proposal about this app is decided: it no longer points at one. (Only if it is still the one named.)"""
+        with self._lock(app_id), contextlib.suppress(ApiError):
+            meta = self._meta(app_id)
+            if proposal_id is None or meta.proposal_id == proposal_id:
+                meta.proposal_id = ""
+                if meta.status == "ready":
+                    meta.why = ""
+                self._save_meta(meta)
 
     # --- using (no approval: the owner is just looking at their own app) ---
 
@@ -444,6 +490,8 @@ class Apps:
         """The view. An app that has never run, or whose data changed since (or a new day), runs first."""
         with self._lock(app_id):
             meta = self._meta(app_id)
+            if meta.status == "suggested" and meta.digest:
+                return self._view(meta, meta.problem)  # it runs only to show its view, and not again by itself
             data, digest = self._snapshot(meta)
             if digest not in (meta.digest, meta.failed):
                 return self._run(meta, data, digest).view
@@ -457,6 +505,8 @@ class Apps:
     def act(self, app_id: str, action_id: str, values: dict | None) -> ActionResult:
         with self._lock(app_id):
             meta = self._meta(app_id)
+            if meta.status == "suggested":
+                raise ApiError(409, "conflict", "Keep this app to use it")  # not yours until you keep it
             known = actions_in(self._blocks(app_id))
             if action_id not in known:
                 raise not_found("Action")

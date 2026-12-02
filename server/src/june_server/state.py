@@ -94,6 +94,7 @@ from .browser import (
     web_address,
     words_of,
 )
+from .app_suggestions import AppSuggestions
 from .app_tools import use_app_tool
 from .apps import Apps, SandboxRunner, sample_root
 from .sample_apps import money_data as sample_money, sample_apps
@@ -223,6 +224,7 @@ class State:
             if self.real
             else sample_apps(pathlib.Path(self._sample_apps_folder.name), self.app_data)
         )
+        self.suggestions = AppSuggestions(self)  # the apps June offers on her own: a proposal and a Today card each
         self._skill_changes: dict[str, tuple[str, bool, str]] = {}  # change id -> (skill, was new, commit)
         self._cloud_sources: set[str] | None = None  # chat sources noted while Claude answered (read when first needed)
         self._wiki_lock = threading.Lock()
@@ -338,6 +340,7 @@ class State:
         self.tasks.start()
         self.services.start()
         if self.real:
+            self.suggestions.resume()
             self.inbox.start()
         self.checkins.start()
         self.worker.start()
@@ -1007,12 +1010,15 @@ class State:
                 self.style.approved(*approved)
             except OSError as problem:
                 log.warning("Could not save draft edit score (%s)", type(problem).__name__)
+        if (suggestions := getattr(self, "suggestions", None)) is not None:
+            suggestions.proposal_changed(proposal)  # an app June offered: its card goes once it's decided
         self.today.proposal_changed(proposal)
         if self.real and getattr(self, "life", None) is not None:
             # Today's "Waiting on you" card comes and goes with the proposal, on the stream too.
             card = self.life.waiting_card(proposal)
             if proposal.status == "waiting":
-                self.today.show(card)
+                if not self.suggestions.owns(proposal.id):  # an offered app has a card of its own
+                    self.today.show(card)
             else:
                 self.today.hide(card.id)
 

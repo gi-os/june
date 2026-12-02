@@ -345,11 +345,17 @@ def money_of(value: str) -> Decimal | None:
 # --- what the routes send ------------------------------------------------------------------------
 
 
+AppStatus = Literal["ready", "suggested"]
+
+
 class AppSummary(Model):
     id: str
     title: str
     pebble: Pebble
+    status: AppStatus = "ready"  # `suggested`: June made it and offers it; it isn't yours until you keep it
     summary: str | None = None
+    why: str | None = None  # one line: why June made it, or what she wants to change
+    proposal_id: str | None = None  # the proposal that keeps it (or makes the change) when you approve
     updated_at: IsoTime
 
 
@@ -357,9 +363,12 @@ class AppView(Model):
     id: str
     title: str
     pebble: Pebble
+    status: AppStatus = "ready"
     updated_at: IsoTime
     blocks: list[dict]  # already checked by ``clean_blocks``
     problem: str | None = None  # the app couldn't run: these blocks are the last good ones
+    why: str | None = None
+    proposal_id: str | None = None
 
 
 class ActionResult(Model):

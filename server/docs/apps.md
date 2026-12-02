@@ -42,6 +42,17 @@ After a web page was read in the same turn, or a tool from outside answered, no 
 
 The bundled skill [`make-an-app`](../src/june_server/bundled_skills/make-an-app/SKILL.md) tells June the protocol and the blocks, and holds the budget to start from ([`bundled_apps/budget.py`](../src/june_server/bundled_apps/budget.py): spending by category this month against limits you set with a form). A test keeps the skill's copy and the file the same.
 
+## June builds apps on her own, too
+
+[`app_suggestions.py`](../src/june_server/app_suggestions.py). When June sees a use for an app she makes it and offers it, and nothing is kept until you say so:
+
+- The app is made with `status` `suggested` and one line of `why`, and runs once so it has a view to show. Its `proposal_id` points at a proposal "Keep the Budget app?" (`kind` `other`), and Today gets one card with a `link` to `june://apps/<id>` and an `approve` action (not also the generic "Waiting on you"). Approving keeps it (`ready`); denying removes it; deleting it from the phone counts as a no.
+- Until it's kept it only shows its view: `POST /apps/{id}/actions/...` is `409`, and `GET` doesn't run it again when the data changes (an explicit `refresh` just shows it again).
+- A change June wants to make to an app you kept is a proposal on that app (`propose_change`, "Add a groceries line?"): the app's `proposal_id` and `why` say so, nothing changes until you approve, and a change that doesn't run leaves the app as it was. Nothing proposes one by itself yet.
+- **Rare.** At most one offer is open at a time (a suggested app, or a change waiting), and an app of one kind is offered once, ever, so a denial, a deletion or a keep all mean she never asks again (`apps/suggestions.json`). The worker looks every 10 minutes at most, only when it's allowed to run (not while you are using the model, not in quiet hours), and not again the same day if the first run failed or the sandbox can't run here.
+- **Local, and the data stays home.** The worker's `apps` job is the last one ([`worker.md`](worker.md)). The first trigger (Money is here and there is no app called Budget) reads the data an app would and offers the program that ships with the server: no model is asked anything, so nothing is spent on Claude, even on a server that runs on Claude. A trigger that needs a model must ask through `Worker._ask` with the categories it draws on, which a cloud brain never gets when they're on the never-send list. What runs before you approve is only a shipped program; code a model wrote waits for your OK (`make_app`).
+- After a restart proposals and cards are gone, so `resume()` gives an offer that is still open its proposal and card again.
+
 ## Privacy
 
 What an app reads and shows stays on this machine. A model gets back "made", "changed", "removed", or a short reason a run failed made of fixed words: the kind of built-in error and its line (`KeyError on line 12`), never the message, which could hold a number from the data, and never a class name the code chose. `list_apps` gives ids, titles and what each reads (the code only for one id), never the summary. So a cloud model can write an app's code, but never sees what the app shows, and `never_send` still wins. On a Claude server the same tools run; the tests check that nothing an app showed is in anything sent to Claude.

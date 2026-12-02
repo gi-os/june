@@ -9,7 +9,9 @@ time. A background loop, started with the server, uses that time. Its jobs, high
 3. **tidy**: merge duplicate pages, fill empty summaries, make pages for people and places that are
    mentioned but have none, and ask one profile question when it would really help;
 4. **ahead**: look at tomorrow, what to prepare and what's still open, and leave notes for check-ins;
-5. **tasks**: start Desk tasks again that failed only because the model was down.
+5. **tasks**: start Desk tasks again that failed only because the model was down;
+6. **apps**: when she sees a use for an app (Money is here and there's no budget yet), make it and offer it as a
+   suggestion you can keep or deny. It asks no model, and nothing goes to Claude (``app_suggestions.py``).
 
 Each job takes one step at a time (one model call), and the loop starts again from the top after
 every step, so new work always goes before older work.
@@ -77,6 +79,7 @@ CALM = 4.0  # quiet after chat, a call or a Desk task ends, before work starts a
 CALL_LIMIT = 240.0  # one background call that takes longer than this has failed
 NOTE_EVERY = 20 * 60.0  # least time between two tries at one day's line
 AHEAD_EVERY = 45 * 60.0  # least time between two looks ahead
+APPS_EVERY = 10 * 60.0  # least time between two looks for a use for an app
 
 # --- sizes ---
 
@@ -451,6 +454,7 @@ class Worker:
         self.settings = state.settings.worker
         self.first_after, self.idle_gap, self.poll, self.calm = FIRST_AFTER, IDLE_GAP, POLL, CALM
         self.call_limit, self.note_every, self.ahead_every = CALL_LIMIT, NOTE_EVERY, AHEAD_EVERY
+        self.apps_every, self._apps_looked = APPS_EVERY, -1e9
         self.mono = time.monotonic  # a test may swap it
         self.pace = Pace(GAPS, PAUSE)
         self.job: str | None = None  # the job taking a step now
@@ -462,6 +466,7 @@ class Worker:
             ("tidy", self._tidy),
             ("ahead", self._ahead),
             ("tasks", self._tasks),
+            ("apps", self._apps),
         ]
         self._folder = state.settings.server.data_dir / "worker"
         self._kept_lock = threading.RLock()
@@ -1505,6 +1510,15 @@ class Worker:
         return []
 
     # --- 5. Desk tasks the model let down ---
+
+    async def _apps(self) -> str | None:
+        """Offer an app when there is a use for one, not often. The first use looks at Money and asks no model;
+        a use that does ask goes through ``_ask`` with the categories it draws on, so a cloud brain never gets them."""
+        now = self.mono()
+        if now - self._apps_looked < self.apps_every:
+            return None
+        self._apps_looked = now
+        return await self.state.suggestions.look()
 
     def task_started(self, task_id: str, agent_id: str, title: str, prompt: str) -> None:
         """A Desk task began (`State.start_task`). Its prompt is kept, for starting it again if the model fails."""

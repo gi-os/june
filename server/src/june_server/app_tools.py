@@ -25,11 +25,11 @@ MOST_DESCRIPTION = 200
 SANDBOX_LINE = "Runs in June's sandbox on the home server: no network, no files outside the app. It sees only the data it reads."
 
 
-def _reads_text(reads: list[str]) -> str:
+def reads_text(reads: list[str]) -> str:
     return ", ".join(DATA_KINDS.get(kind, kind) for kind in reads) or "Nothing from your data"
 
 
-def _lines(code: str) -> int:
+def lines_of(code: str) -> int:
     return code.count("\n") + (0 if code.endswith("\n") or not code else 1)
 
 
@@ -125,10 +125,10 @@ async def _make(state, apps: Apps, args: dict, approver):
         title=f"Make the app {title}",
         why=why,
         details=[
-            ProposalDetail(id="reads", label="Reads", value=_reads_text(reads), editable=False),
-            ProposalDetail(id="code", label="Code", value=f"{_lines(code)} lines of Python, run in the sandbox", editable=False),
+            ProposalDetail(id="reads", label="Reads", value=reads_text(reads), editable=False),
+            ProposalDetail(id="code", label="Code", value=f"{lines_of(code)} lines of Python, run in the sandbox", editable=False),
         ],
-        command=f"Make the app {title}. Reads: {_reads_text(reads)}. {_lines(code)} lines of Python.",
+        command=f"Make the app {title}. Reads: {reads_text(reads)}. {lines_of(code)} lines of Python.",
         explain=SANDBOX_LINE,
         do=do,
     )
@@ -142,7 +142,7 @@ async def _change(state, apps: Apps, args: dict, approver):
     why = " ".join(clean(args.get("description", "")).split())[:MOST_DESCRIPTION]
     if not why:
         return "Say in one line what changes: it goes on the approval card.", None, None, None
-    before = _lines(apps.code(meta.id))
+    before = lines_of(apps.code(meta.id))
 
     def do() -> tuple[bool, str]:
         try:
@@ -159,10 +159,10 @@ async def _change(state, apps: Apps, args: dict, approver):
         title=f"Change the app {meta.title}",
         why=why,
         details=[
-            ProposalDetail(id="reads", label="Reads", value=_reads_text(meta.reads), editable=False),
-            ProposalDetail(id="code", label="Code", value=f"{before} lines become {_lines(code)} lines of Python", editable=False),
+            ProposalDetail(id="reads", label="Reads", value=reads_text(meta.reads), editable=False),
+            ProposalDetail(id="code", label="Code", value=f"{before} lines become {lines_of(code)} lines of Python", editable=False),
         ],
-        command=f"Change the app {meta.title}. Reads: {_reads_text(meta.reads)}. {before} lines become {_lines(code)}.",
+        command=f"Change the app {meta.title}. Reads: {reads_text(meta.reads)}. {before} lines become {lines_of(code)}.",
         explain=SANDBOX_LINE,
         do=do,
     )

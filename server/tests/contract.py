@@ -95,7 +95,7 @@ def size(value, path):
     assert value > 0, f"{path}: expected a size in pixels, got {value!r}"
 
 
-_SCREEN = re.compile(r"^june://(today|days|chat|map|learned|days/\d{4}-\d{2}-\d{2}|map/[^/]+|meetings/mtg_[^/]+)$")
+_SCREEN = re.compile(r"^june://(today|days|chat|map|learned|apps|days/\d{4}-\d{2}-\d{2}|map/[^/]+|meetings/mtg_[^/]+|apps/app_[0-9a-f]{8})$")
 
 
 def action(value, path):
@@ -630,6 +630,13 @@ def blocks(value, path):
         block(item, f"{path}[{index}]")
 
 
-APP_SUMMARY = {"id": prefixed("app_"), "title": text, "pebble": PEBBLE, "summary": Opt(text), "updated_at": iso_time}
-APP_VIEW = {"id": prefixed("app_"), "title": text, "pebble": PEBBLE, "updated_at": iso_time, "blocks": blocks, "problem": Opt(text)}
+APP_STATUS = OneOf("ready", "suggested")
+APP_SUMMARY = {
+    "id": prefixed("app_"), "title": text, "pebble": PEBBLE, "status": APP_STATUS, "summary": Opt(text), "why": Opt(text),
+    "proposal_id": Opt(prefixed("prop_")), "updated_at": iso_time,
+}
+APP_VIEW = {
+    "id": prefixed("app_"), "title": text, "pebble": PEBBLE, "status": APP_STATUS, "updated_at": iso_time, "blocks": blocks,
+    "problem": Opt(text), "why": Opt(text), "proposal_id": Opt(prefixed("prop_")),
+}
 ACTION_RESULT = {"view": APP_VIEW, "message": Opt(text), "proposal": Opt(PROPOSAL)}
