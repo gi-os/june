@@ -230,7 +230,7 @@ struct MockJuneAPI: JuneAPI {
     func chatMessages(before: String?, limit: Int) async throws -> [Message] {
         await pause()
         let tue = "2026-11-24", mon = Self.todayKey
-        let messages = history ?? [
+        let sample = [
             Message(id: "msg_1", role: .june, text: "So the GPU box runs the model, and the Mac mini goes on the shelf by the router.",
                     createdAt: Self.at("2026-11-23", 21, 10), memory: [], tools: [], skills: [], model: "local-model"),
             Message(id: "msg_2", role: .you, text: "Where did I leave the GPU box setup?",
@@ -251,8 +251,32 @@ struct MockJuneAPI: JuneAPI {
             Message(id: "msg_7", role: .june, text: "Saved it to your Ideas board.",
                     createdAt: Self.at(mon, 9, 20), memory: [], tools: [], skills: [], model: "local-model")
         ]
+        let messages = history ?? (Self.checkInDemo ? Self.withCheckIn(sample) : sample)
         let end = before.flatMap { id in messages.firstIndex { $0.id == id } } ?? messages.endIndex
         return Array(messages[..<end].suffix(limit))
+    }
+
+    /// `-JuneCheckIn YES` adds a morning check-in to Today and puts it behind a long conversation,
+    /// so its Reply has to page back through the chat (for UI tests).
+    static let checkInDemo = UserDefaults.standard.bool(forKey: "JuneCheckIn")
+    static let checkInMessage = Message(id: "msg_checkin_morning", role: .june,
+                                        text: "The GPU box is still offline. Want the SSH steps before tonight?",
+                                        createdAt: at(todayKey, 7, 45), memory: [], tools: [], skills: [], model: "local-model")
+
+    /// The sample chat with the check-in before today's messages, then a packing list long enough to fill
+    /// more than one page.
+    private static func withCheckIn(_ sample: [Message]) -> [Message] {
+        let start = at(todayKey, 7, 50)
+        let list = (0..<60).map { index in
+            let you = index.isMultiple(of: 2)
+            return Message(id: "msg_list_\(index)", role: you ? .you : .june,
+                           text: you ? "Add item \(index / 2 + 1) to the packing list" : "Added it.",
+                           createdAt: start.addingTimeInterval(Double(index * 30)),
+                           memory: [], tools: [], skills: [], model: you ? nil : "local-model")
+        }
+        let earlier = sample.filter { $0.createdAt < checkInMessage.createdAt }
+        let later = sample.filter { $0.createdAt >= checkInMessage.createdAt }
+        return earlier + [checkInMessage] + list + later
     }
 
     func sendMessage(text: String, agent: SendMessageRequest.Agent?, images: [String]) -> AsyncThrowingStream<ChatEvent, Error> {
