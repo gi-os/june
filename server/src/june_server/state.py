@@ -11,6 +11,7 @@ import asyncio
 import datetime as dt
 import hashlib
 import json
+import logging
 import re
 import threading
 from collections import Counter
@@ -22,7 +23,9 @@ from .config import Settings
 from .errors import not_found
 from .memory.wiki import WikiMemory
 from .models import (
+    Action,
     Board,
+    Card,
     ImageRef,
     MemoryRef,
     Message,
@@ -62,9 +65,11 @@ from .brain import (
     system_prompt,
     tidy,
 )
+from .browser import RISKY, BrowserBusy, JuneBrowser, PlaywrightBackend, describe_page, domain_of, web_address
 from .commands import Commands, list_files, read_file, write_file
 from .importer import Importer, clean, clean_fact
 from .life import Life
+from .passwords import Bitwarden, PasswordsUnavailable
 from .memory.pagefile import Source as PageSource
 from .skills import SkillError, SkillStore
 from .uploads import Uploads
@@ -75,6 +80,9 @@ _ASKS_FOR_BOOKING = re.compile(r"\b(book|reserve)\b", re.IGNORECASE)
 
 MOST_TASK_ROUNDS = 30  # a Desk task can take many more steps than a chat reply
 MOST_COMMAND = 2000  # longer than this can't be shown in full for approval
+BROWSER_CARD = "card_browser"
+
+log = logging.getLogger("june.state")
 
 
 class State:
@@ -143,6 +151,12 @@ class State:
         self._proposal_count = 0
         self._message_count = len(self.messages)
         self._reply_count = 0
+        # June's own browser (contract 0.5), and the password manager for its sign-ins.
+        browser_profile = settings.server.data_dir / "browser"
+        self.browser = JuneBrowser(lambda: PlaywrightBackend(browser_profile))
+        self.browser.on_change = self._browser_changed
+        self.passwords = Bitwarden(settings.server.data_dir / "secrets" / "bw_session")
+        self._browser_asks = 0
 
     # --- starting and stopping ---
 
@@ -161,6 +175,7 @@ class State:
         await self.today.stop()
         await self.proposals.stop()
         await self.meetings.stop()
+        await self.browser.stop()
 
     # --- feedback ---
 
@@ -458,6 +473,8 @@ class State:
                 said = write_file(self.commands.workspace, path, str(args.get("content", "")))
                 line = ToolLine(summary=f"wrote {path[:60]}") if said.startswith("Wrote") else None
                 return said, line, None, None
+            if name.startswith("browser_"):
+                return await self._browser_tool(name, args, approver)
             if name == "list_files":
                 path = str(args.get("path", "")).strip()
                 return list_files(self.commands.workspace, path), ToolLine(summary=f"looked in {path or 'the workspace'}"[:70]), None, None
@@ -511,6 +528,208 @@ class State:
             None,
             proposal,
         )
+
+    # --- June's browser (contract 0.5) ---
+
+    def _browser_changed(self, state: str, note: str | None) -> None:
+        """A card on Today while June needs you in the browser, gone once it doesn't."""
+        if state != "needs_you":
+            self.today.remove(BROWSER_CARD)
+            return
+        self.today.put(
+            Card(
+                id=BROWSER_CARD,
+                kind="other",
+                tag="Needs you",
+                pebble="clay",
+                title="June needs you in the browser",
+                body=note,
+                actions=[Action(id="open_browser", label="Open", kind="link", target="june://browser")],
+                sources=[],
+                created_at=clock.now(),
+            )
+        )
+
+    def _june_says(self, text: str) -> None:
+        """A message from June in the chat, outside a reply (from a Desk task, say)."""
+        self.keep(
+            Message(
+                id=self._next_message_id(),
+                role="june",
+                text=text,
+                created_at=clock.now(),
+                where="local",
+                memory=[],
+                tools=[],
+                skills=[],
+                model=self.brain.model if self.brain else "",
+            )
+        )
+
+    async def _browser_tool(self, name: str, args: dict, approver=None):
+        """One of June's browser tools. In chat a risky step becomes an approval card; in a Desk task, an approval."""
+        if name == "browser_ask_for_help":
+            note = self.browser.ask_for_help(str(args.get("note", "")))
+            if approver is not None:
+                self._june_says(f"I need you in the browser: {note[0].lower() + note[1:]}")
+            return (
+                "They have a card on Today and can take over from the app. Tell them what you need in a few words, "
+                "and don't use the browser until they hand it back.",
+                ToolLine(summary="asked for help in the browser"),
+                None,
+                None,
+            )
+        try:
+            backend = await self.browser.use()
+        except BrowserBusy:
+            return "They have the browser right now. Don't use it until they hand it back.", None, None, None
+        except Exception as problem:
+            log.warning("The browser didn't start: %s", problem)
+            return "The browser couldn't start on the home server. Tell them it needs setting up.", None, None, None
+        try:
+            return await self._browse(name, args, backend, approver)
+        except Exception as problem:
+            first = (str(problem).strip().splitlines() or [type(problem).__name__])[0][:200]
+            return f"That didn't work: {first}", None, None, None
+        finally:
+            self.browser.done()
+
+    async def _browse(self, name: str, args: dict, backend, approver):
+        async def page(line: str):
+            return describe_page(await backend.read()), ToolLine(summary=line[:70]), None, None
+
+        if name == "browser_open":
+            url = web_address(str(args.get("url", "")))
+            if url is None:
+                return "That isn't a web address.", None, None, None
+            await backend.goto(url)
+            return await page(f"opened {domain_of(url)}")
+        if name == "browser_read":
+            return await page(f"read {domain_of(backend.url) or 'the page'}")
+        if name == "browser_scroll":
+            await backend.scroll(0, -700 if args.get("direction") == "up" else 700)
+            return await page(f"scrolled {domain_of(backend.url) or 'the page'}")
+        if name == "browser_back":
+            await backend.back()
+            return await page(f"went back to {domain_of(backend.url) or 'the last page'}")
+        if name in ("browser_click", "browser_type"):
+            ref = str(args.get("ref", "")).strip()
+            label = await backend.element(ref)
+            if label is None:
+                return f"There's no {ref or 'ref'} on this page now. Read it again for fresh refs.", None, None, None
+            if name == "browser_type":
+                text = str(args.get("text", ""))
+                await backend.type_ref(ref, text, bool(args.get("submit")))
+                if args.get("submit"):
+                    return await page(f"typed and sent on {domain_of(backend.url)}")
+                return f"Typed into {label or ref}.", ToolLine(summary=f"typed on {domain_of(backend.url)}"[:70]), None, None
+            if RISKY.search(label):
+                return await self._risky_click(backend, ref, label, str(args.get("why", "")).strip(), approver)
+            await backend.click_ref(ref)
+            return await page(f"clicked {label or ref}")
+        if name == "browser_sign_in":
+            return await self._sign_in(backend, str(args.get("account", "")).strip().lower(), approver)
+        return f"There's no tool called {name}.", None, None, None
+
+    async def _risky_click(self, backend, ref: str, label: str, why: str, approver):
+        domain = domain_of(backend.url)
+
+        async def click() -> tuple[bool, str]:
+            browser = await self.browser.approved()
+            if domain_of(browser.url) != domain or await browser.element(ref) != label:
+                return False, "The page changed, so nothing was clicked. Ask June again."
+            await browser.click_ref(ref)
+            return True, f"Clicked {label}."
+
+        title = f"Click \u201c{label[:60]}\u201d on {domain}"
+        if approver is not None:
+            decision = await approver(title, why or title, explain=f"In June's browser, on {backend.url[:200]}. It only happens if you approve.")
+            if decision != "approve":
+                return "They said no. Don't click it.", ToolLine(summary=f"skipped {label[:50]}"), None, None
+            ok, said = await click()
+            return (describe_page(await backend.read()) if ok else said), ToolLine(summary=f"clicked {label[:50]}"), None, None
+        proposal = self._browser_proposal(
+            title,
+            why or "June wants to click this",
+            [ProposalDetail(id="page", label="Page", value=backend.url[:300], editable=False),
+             ProposalDetail(id="button", label="Button", value=label, editable=False)],
+            click,
+        )
+        return (
+            "Waiting for their OK on the card in this chat. Tell them what it does in a few words, and that you'll go on when they say so.",
+            ToolLine(summary=f"asked to click {label[:50]}"),
+            None,
+            proposal,
+        )
+
+    async def _sign_in(self, backend, wanted: str, approver):
+        domain = domain_of(backend.url)
+        if not domain:
+            return "Open the site's sign-in page first.", None, None, None
+        try:
+            accounts = await asyncio.to_thread(self.passwords.accounts, domain)
+        except PasswordsUnavailable as problem:
+            return f"{problem} Tell them.", None, None, None
+        if wanted:
+            accounts = [a for a in accounts if wanted in a.name.lower() or wanted in a.username.lower()]
+        if not accounts:
+            return f"There's no matching login for {domain} in their password manager.", None, None, None
+        if len(accounts) > 1:
+            names = "; ".join(f"{a.name} ({a.username})" if a.username else a.name for a in accounts[:8])
+            return f"They have more than one login for {domain}: {names}. Call browser_sign_in again with account.", None, None, None
+        account = accounts[0]
+        shown = f"{account.name} ({account.username})" if account.username else account.name
+
+        async def sign_in() -> tuple[bool, str]:
+            browser = await self.browser.approved()
+            if domain_of(browser.url) != domain:
+                return False, f"The browser left {domain}, so June didn't sign in."
+            try:
+                password = await asyncio.to_thread(self.passwords.password, account.id)
+            except PasswordsUnavailable as problem:
+                return False, str(problem)
+            try:
+                filled = await browser.fill_login(account.username, password)
+            finally:
+                del password  # filled and dropped: never logged, never in a prompt
+            if not filled:
+                return False, "There was no sign-in form on the page."
+            return True, f"Sent the sign-in to {domain}."
+
+        title = f"Sign in to {domain}"
+        if approver is not None:
+            decision = await approver(f"{title} as {shown}", title, explain="The password goes from Bitwarden into the page. June never sees it.")
+            if decision != "approve":
+                return "They said no. Don't sign in.", ToolLine(summary=f"skipped signing in to {domain}"), None, None
+            ok, said = await sign_in()
+            return (describe_page(await backend.read()) if ok else said), ToolLine(summary=f"signed in to {domain}"), None, None
+        proposal = self._browser_proposal(
+            title,
+            "With your password manager. June never sees the password.",
+            [ProposalDetail(id="account", label="Account", value=shown[:200], editable=False)],
+            sign_in,
+        )
+        return (
+            "Waiting for their OK on the card in this chat. Tell them, and that you'll go on when they say so.",
+            ToolLine(summary=f"asked to sign in to {domain}"),
+            None,
+            proposal,
+        )
+
+    def _browser_proposal(self, title: str, summary: str, details: list, action) -> Proposal:
+        self._browser_asks += 1
+        proposal = Proposal(
+            id=f"prop_web_{self._browser_asks}",
+            kind="other",
+            title=title,
+            summary=summary[:200],
+            details=details,
+            revision=1,
+            can_undo=False,
+            status="waiting",
+        )
+        self.proposals.add(proposal, action=action)
+        return proposal
 
     # --- calls (contract 0.4): the fast model, talking ---
 
@@ -615,7 +834,7 @@ class State:
         tools: list[ToolLine] = []
         approvals = 0
 
-        async def approver(command: str, why: str, folder: str) -> str:
+        async def approver(command: str, why: str, folder: str = "", explain: str | None = None) -> str:
             nonlocal approvals
             approvals += 1
             where = f" in {folder}" if folder else ""
@@ -623,7 +842,7 @@ class State:
                 "id": f"apr_{run.task.id.removeprefix('task_')}_{approvals}",
                 "title": (why or "Run a command")[:120],
                 "command": command,  # the whole command: what's approved is exactly what runs
-                "explain": f"Runs on the home server, in June's workspace{where}. It only runs if you approve.",
+                "explain": explain or f"Runs on the home server, in June's workspace{where}. It only runs if you approve.",
             })
 
         draft = ""

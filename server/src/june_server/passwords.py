@@ -1,0 +1,90 @@
+"""Sign-ins with Bitwarden, without June's model ever seeing a password.
+
+June looks up which accounts the vault has for a site (names only), asks you
+on an approval card, and only then reads the password, in this process, to
+fill it straight into the page. The password is never logged, never put in a
+prompt or a chat message, and never kept after the fill.
+
+The vault is unlocked by you, on the home server, with Bitwarden's command-line
+tool; the session key it prints goes in a file only your user can read:
+
+    bw unlock --raw > ~/june-data/secrets/bw_session && chmod 600 ~/june-data/secrets/bw_session
+
+Without that file (or without ``bw``), sign-ins say they aren't set up.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+SYNC_EVERY = 3600.0
+
+
+@dataclass(frozen=True)
+class Account:
+    id: str
+    name: str
+    username: str
+
+
+class PasswordsUnavailable(Exception):
+    """Bitwarden isn't set up or locked; the message says which, for the model."""
+
+
+class Bitwarden:
+    def __init__(self, session_file: Path, program: str = "bw") -> None:
+        self.session_file = session_file
+        self.program = shutil.which(program) or shutil.which(program, path="/opt/homebrew/bin:/usr/local/bin")
+        self._synced = 0.0
+
+    def _session(self) -> str:
+        if not self.program:
+            raise PasswordsUnavailable("Bitwarden's command-line tool isn't installed on the home server.")
+        try:
+            session = self.session_file.read_text().strip()
+        except OSError:
+            raise PasswordsUnavailable("Bitwarden is locked. Unlock it on the home server.") from None
+        if not session:
+            raise PasswordsUnavailable("Bitwarden is locked. Unlock it on the home server.")
+        return session
+
+    def _run(self, *args: str) -> str:
+        env = {**os.environ, "BW_SESSION": self._session(), "BITWARDENCLI_APPDATA_DIR": os.environ.get("BITWARDENCLI_APPDATA_DIR", "")}
+        env = {k: v for k, v in env.items() if v}
+        done = subprocess.run([self.program, *args, "--nointeraction"], env=env, capture_output=True, text=True, timeout=60)
+        if done.returncode != 0:
+            # Never pass on what bw printed: it can echo what it was asked for.
+            raise PasswordsUnavailable("Bitwarden didn't answer. It may be locked again.")
+        return done.stdout
+
+    def _sync(self) -> None:
+        if time.monotonic() - self._synced > SYNC_EVERY:
+            try:
+                self._run("sync")
+                self._synced = time.monotonic()
+            except PasswordsUnavailable:
+                pass  # an old copy of the vault is still worth trying
+
+    def accounts(self, domain: str) -> list[Account]:
+        """The vault's logins for a site: names and user names only."""
+        self._sync()
+        items = json.loads(self._run("list", "items", "--url", f"https://{domain}") or "[]")
+        found = []
+        for item in items:
+            login = item.get("login") or {}
+            found.append(Account(id=str(item.get("id", "")), name=str(item.get("name", ""))[:80], username=str(login.get("username") or "")[:120]))
+        return [account for account in found if account.id]
+
+    def password(self, account_id: str) -> str:
+        """The password itself, for filling. Callers fill it and drop it."""
+        item = json.loads(self._run("get", "item", account_id) or "{}")
+        password = ((item.get("login") or {}).get("password")) or ""
+        if not password:
+            raise PasswordsUnavailable("That login has no password saved.")
+        return password

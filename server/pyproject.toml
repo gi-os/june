@@ -8,6 +8,7 @@ dependencies = [
     "fastapi>=0.115",
     "pillow>=11",
     "pillow-heif>=0.20",
+    "playwright>=1.50",
     "uvicorn>=0.32",
     "websockets>=13",
 ]
