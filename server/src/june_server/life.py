@@ -166,10 +166,10 @@ class Life:
                     title=found.title, body="; ".join(found.decisions), actions=link, sources=[ref],
                 ))
             for owed in services.owed(found):
-                due = f" by {owed.due:%A}" if owed.due and owed.due >= now.date() else f", due {owed.due:%b %-d}" if owed.due else ""
                 cards.append(self._card(
                     f"owed:{ref.id}:{owed.text}", kind="promise", tag=f"You owe · {service.settings.name}", pebble="ochre",
-                    title=f"{owed.text}{due}", body=f"From {found.title}, {found.starts_at.astimezone():%b %-d}",
+                    title=f"{owed.text}{_due(owed.due, now.date())}",
+                    body=(f"For {owed.to}, from " if owed.to else "From ") + f"{found.title}, {found.starts_at.astimezone():%b %-d}",
                     actions=link, sources=[ref],
                 ))
         return cards
@@ -524,3 +524,12 @@ class Life:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({"entries": self._entries_key(shown), "note": note}))
         return note
+
+
+def _due(due: dt.date | None, today: dt.date) -> str:
+    """" by Friday" this week, " by Dec 18" later, ", was due Dec 1" when it's late."""
+    if due is None:
+        return ""
+    if due < today:
+        return f", was due {due:%b %-d}"
+    return f" by {due:%A}" if (due - today).days < 7 else f" by {due:%b %-d}"

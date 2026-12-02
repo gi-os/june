@@ -1,6 +1,7 @@
 """Setup: sources, items from the phone, first-run questions, profile review."""
 
 from fastapi import APIRouter, Depends, Request, Response
+from starlette.concurrency import run_in_threadpool
 
 from ..importer import safe_take
 from ..pair_page import base_address
@@ -31,7 +32,7 @@ async def connect(source_id: str, request: Request, state: State = Depends(get_s
     base = base_address(state.settings.server.public_url) or str(request.base_url).rstrip("/")
     if source_id in state.services:
         return await state.services.connect(source_id, base)
-    return state.onboarding.connect(source_id, base)
+    return await run_in_threadpool(state.onboarding.connect, source_id, base)  # it may wait on files: off the event loop
 
 
 @router.delete("/sources/{source_id}", status_code=204, response_class=Response)

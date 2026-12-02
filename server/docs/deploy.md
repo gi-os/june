@@ -2,6 +2,36 @@
 
 The server runs on the always-on home server and talks to the model server on the GPU box. Everything reaches everything else over Tailscale. This page uses roles, not names: real hostnames and addresses go in `config/june.local.toml` on the home server and nowhere else.
 
+## The quick way: `june setup`
+
+For one machine that runs everything, with Claude or a model server as the brain, use the installer and the guided setup. It asks a few questions, writes `config/june.local.toml` for you, starts June in the background and pairs the phone. [docs/setup.md](../../docs/setup.md) walks through it, and the rest of this page is the manual way, for several machines or for Docker.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/gi-os/june/main/server/deploy/install.sh | sh
+```
+
+`june doctor` checks the result and prints the command that fixes each problem.
+
+### With Docker
+
+The same setup runs in the container. In the folder with `compose.yaml` (step 2 below), start with the wizard, which writes `config/june.local.toml` and the API key into `data/`:
+
+```bash
+docker compose run --rm june june setup
+```
+
+It skips the background step, because compose keeps June running. If the model server runs on the Docker host, give its address on your network, not `localhost`, which is the container itself. When it says June is not running, start it, then pair:
+
+```bash
+docker compose up -d
+```
+
+```bash
+docker compose run --rm june june pair
+```
+
+The config folder is mounted so the wizard can write to it, and `data/` holds the key. Both must be writable by the container's user (see "`data/` must be writable" below). `docker compose run --rm june june doctor` checks everything.
+
 ## Before you start
 
 | Machine | Needs |
@@ -24,7 +54,7 @@ On the home server, make a folder for June with `config/` and `data/` inside it.
 | `[machines.mac] ssh_host` | The Mac's Tailscale name |
 | `[checkins]` | Optional. How June checks your day by herself: `enabled` (`true`), `every_minutes` (`30`), `start` and `end` (`"08:00"`, `"22:00"`, the server's timezone), `most_per_day` (`4` posts), `most_looks_per_day` (`48` model looks, even without a post), `min_gap_minutes` (`120`). In the app only, never a push. Uses the local GPU model, or the fast Claude model on a server that runs on Claude. |
 
-The cloud agent's key is not in this file. If you want the cloud agent, put `ANTHROPIC_API_KEY=...` in a `.env` file next to `compose.yaml`, readable only by you.
+The Claude key is not in this file. `june setup` saves it to `data/secrets/anthropic_key`, readable only by you, and sets `[claude] api_key_file` to it. Or put `ANTHROPIC_API_KEY=...` in a `.env` file next to `compose.yaml`, also readable only by you. The file wins when both are set (see [claude.md](claude.md)).
 
 ## 2. Start it
 
