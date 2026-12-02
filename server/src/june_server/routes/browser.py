@@ -15,6 +15,7 @@ from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
 from ..deps import OUT, bearer_token, get_state, token_is_known
 from ..models import BrowserStatus
 from ..state import State
+from .proposals import came_privately
 
 log = logging.getLogger("june.browser")
 
@@ -32,6 +33,9 @@ TOKEN_CHECK = 10.0  # seconds between checks that this device is still paired
 
 @socket_router.websocket("/browser/live")
 async def live(socket: WebSocket) -> None:
+    if not came_privately(socket):
+        await socket.close(code=1008, reason="The live browser needs Tailscale or wss")
+        return
     token = bearer_token(socket.headers.get("authorization"))
     if not token_is_known(socket, token):
         await socket.close(code=1008, reason="Missing or unknown device token")

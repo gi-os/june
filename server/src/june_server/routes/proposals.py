@@ -4,6 +4,7 @@ import ipaddress
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends, Request
+from starlette.requests import HTTPConnection
 
 from ..deps import OUT, get_state
 from ..errors import ApiError
@@ -16,20 +17,18 @@ router = APIRouter(tags=["Actions and drafts"])
 TAILSCALE = (ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48"))
 
 
-def came_privately(request: Request) -> bool:
-    """True if nobody on the network in between could have read or forged this request:
-    it used https, came from this machine, or came over Tailscale."""
-    if request.url.scheme == "https":
+def came_privately(connection: HTTPConnection) -> bool:
+    if connection.url.scheme in ("https", "wss"):
         return True
     try:
-        address = ipaddress.ip_address(request.client.host if request.client else "")
+        address = ipaddress.ip_address(connection.client.host if connection.client else "")
     except ValueError:
         return False
     return address.is_loopback or any(address in network for network in TAILSCALE)
 
 
 def may_spend(request: Request, state: State, proposal: Proposal) -> None:
-    """Approving a cost is the one thing plain http on the home network is not good enough for."""
+    """Approving a cost requires private transport."""
     if not came_privately(request):
         raise ApiError(403, "forbidden", "Approving a cost needs Tailscale or https")
     cap = state.settings.actions.daily_spending_cap

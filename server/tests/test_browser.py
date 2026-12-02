@@ -587,6 +587,14 @@ def test_the_live_view_needs_a_token(anon):
             pass
 
 
+def test_the_live_view_rejects_cleartext_connections_from_non_private_peers(settings):
+    with TestClient(create_app(settings), client=("203.0.113.7", 50000)) as client:
+        with pytest.raises(WebSocketDisconnect) as denied:
+            with client.websocket_connect("/v1/browser/live"):
+                pass
+        assert "needs Tailscale or wss" in denied.value.reason
+
+
 def test_input_from_you_takes_the_browser_until_you_hand_it_back(browsing):
     client, june, fake = browsing
     with client.websocket_connect("/v1/browser/live") as socket:
