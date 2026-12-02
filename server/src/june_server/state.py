@@ -13,6 +13,7 @@ import hashlib
 import json
 import logging
 import re
+import secrets
 import threading
 from collections import Counter
 from collections.abc import AsyncIterator, Callable
@@ -67,7 +68,7 @@ from .brain import (
     system_prompt,
     tidy,
 )
-from .browser import RISKY, BrowserBusy, JuneBrowser, PlaywrightBackend, describe_page, domain_of, origin_of, web_address
+from .browser import RISKY, BrowserBusy, JuneBrowser, PlaywrightBackend, describe_page, domain_of, origin_of, shows_total, web_address
 from .commands import Commands, list_files, read_file, write_file
 from .importer import Importer, clean, clean_fact
 from .life import Life
@@ -170,6 +171,7 @@ class State:
         self.passwords = Bitwarden(settings.server.data_dir / "secrets" / "bw_session")
         self._browser_asks = 0
         self._carrying: set[asyncio.Task] = set()  # chat turns that carry on after an approval
+        self._asking = ""  # what they asked for in the turn now using the browser
 
     # --- starting and stopping ---
 
@@ -438,9 +440,11 @@ class State:
         function = call.get("function") or {}
         name = function.get("name", "")
         turn = turn if turn is not None else {}
+        turn.setdefault("asked", asked)
         if name.startswith("browser_"):
             turn["browsed"] = True
-        elif name in ("save_skill", "write_file") and turn.get("browsed"):
+            self._asking = str(turn.get("asked", ""))
+        elif name in ("save_skill", "write_file", "remember") and turn.get("browsed"):
             return (
                 "You read a web page in this turn, so that waits: tell them what you'd save, and do it when they ask.",
                 None,
@@ -532,7 +536,7 @@ class State:
             return f"exit {code}\n{output or '(no output)'}", ToolLine(summary=f"ran {command[:60]}"), None, None
         self._command_count += 1
         proposal = Proposal(
-            id=f"prop_cmd_{self._command_count}",
+            id=f"prop_cmd_{self._command_count}_{secrets.token_hex(4)}",
             kind="other",
             title="Run a command on the home server",
             summary=why[:200] or "June wants to run this",
@@ -618,6 +622,7 @@ class State:
                 if run is not None:
                     run.emit("status", {"status": "working"})
             if not handed_back:
+                self.browser.stop_waiting()
                 return "They didn't take over in time. Stop, and say in your summary what you needed.", line, None, None
             try:
                 backend = await self.browser.use()
@@ -695,7 +700,9 @@ class State:
             return await page(f"opened {domain_of(href)}")
         free = info.get("toggle") and not RISKY.search(label)
         searches = info.get("submits") and info.get("search")
-        spends = PURCHASE.search(label) and not info.get("link")
+        spends = (PURCHASE.search(label) and not info.get("link")) or args.get("amount") or args.get("currency")
+        if spends:
+            free = searches = False  # a cost always gets its card, its cap and Face ID
         if not (free or searches):
             cost = None
             if spends:
@@ -741,6 +748,8 @@ class State:
             browser = await self.browser.approved()
             if browser.url != url or await browser.marked_print(pin) != fingerprint:
                 return False, "The page changed, so nothing happened. Ask June again."
+            if cost is not None and not shows_total((await browser.read()).get("text", ""), cost.amount):
+                return False, f"The total on the page isn't {cost.amount} {cost.currency} anymore, so nothing was bought. Ask June again."
             try:
                 done = await (browser.type_marked(pin, text, submit) if typing else browser.click_marked(pin))
             except Exception as problem:
@@ -795,7 +804,8 @@ class State:
         except PasswordsUnavailable as problem:
             return f"{problem} Tell them.", None, None, None
         if wanted:
-            accounts = [a for a in accounts if wanted in a.name.lower() or wanted in a.username.lower()]
+            exact = [a for a in accounts if wanted in (a.name.lower(), a.username.lower())]
+            accounts = exact or [a for a in accounts if wanted in a.name.lower() or wanted in a.username.lower()]
         if not accounts:
             return f"There's no matching login for {domain} in their password manager.", None, None, None
         if len(accounts) > 1:
@@ -829,9 +839,12 @@ class State:
                 return False, f"The page left {origin}, so June didn't put the password in."
             if outcome == "unsafe":
                 return False, f"The form on {domain} would send the password somewhere else, or not over https, so June didn't put it in."
+            if outcome == "filled":
+                self.browser.ask_for_help("Check the sign-in and send it")
+                return False, "June filled in the sign-in, but the page didn't send it. Finish it in the browser."
             if outcome != "signed_in":
                 return False, "There was no sign-in form on the page."
-            return True, f"Sent the sign-in to {domain}."
+            return True, f"Sent the sign-in to {domain}. The site hasn't confirmed it yet."
 
         title = f"Sign in to {domain}"
         if approver is not None:
@@ -840,7 +853,8 @@ class State:
             if decision != "approve":
                 return "They said no. Don't sign in.", ToolLine(summary=f"skipped signing in to {domain}"), None, None
             ok, said = await sign_in()
-            return (describe_page(await backend.read()) if ok else said), ToolLine(summary=f"signed in to {domain}"), None, None
+            # Only the status: the page right after a sign-in is the one place a password could still show.
+            return said, ToolLine(summary=f"signed in to {domain}" if ok else f"couldn't sign in to {domain}"), None, None
         proposal = self._browser_proposal(
             title,
             "With your password manager. June never sees the password.",
@@ -862,7 +876,7 @@ class State:
     ) -> Proposal:
         self._browser_asks += 1
         proposal = Proposal(
-            id=f"prop_web_{self._browser_asks}",
+            id=f"prop_web_{self._browser_asks}_{secrets.token_hex(4)}",
             kind="purchase" if cost else "other",
             title=title,
             summary=summary[:200],
@@ -874,10 +888,12 @@ class State:
             status="waiting",
         )
 
+        asked = self._asking
+
         async def run() -> tuple[bool, str]:
             ok, said = await action()
             if ok and carry_on:
-                self._carry_on()
+                self._carry_on(asked)
             return ok, said
 
         self.proposals.add(proposal, action=run)
@@ -893,7 +909,7 @@ class State:
             await asyncio.sleep(BROWSER_WAIT_STEP)
         return "waiting"
 
-    def _carry_on(self) -> None:
+    def _carry_on(self, asked: str = "") -> None:
         """After an OK in chat, June goes on with what you asked from where it stopped, as a new message.
 
         The prompt holds nothing from the page, and the turn counts as one that read a page: no skills
@@ -902,7 +918,8 @@ class State:
             return
 
         async def go_on() -> None:
-            text = "(They approved the step you asked about, and it went through. Read the page again if you need it, and carry on with what they asked. If nothing is left, say how it went in a line.)"
+            request = f" What they asked for: {asked[:500]}" if asked else ""
+            text = f"(They approved the step you asked about, and it went through.{request} Read the page again if you need it, and carry on with what they asked. If nothing is left, say how it went in a line.)"
             try:
                 async for kind, value in self.think(text, outside=True):
                     if kind == "done":

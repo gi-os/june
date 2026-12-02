@@ -53,6 +53,8 @@ class FakeBackend(Backend):
         self.version = 0  # goes up when the page swaps an element for another with the same label
         self.fill_error: str | None = None
         self.click_error: str | None = None
+        self.total = "42.50"  # the total the page shows
+        self.login_outcome = "signed_in"
 
     async def start(self, on_frame, on_page) -> None:
         self.on_frame, self.on_page = on_frame, on_page
@@ -87,7 +89,7 @@ class FakeBackend(Backend):
         return {
             "title": "Shop",
             "url": self.url,
-            "text": "Two lamps in your basket.",
+            "text": f"Two lamps in your basket. Total ${self.total}",
             "elements": [
                 {"ref": ref, "kind": "button", "name": about["name"], "sends": about["submits"]} for ref, about in CONTROLS.items()
             ],
@@ -147,7 +149,7 @@ class FakeBackend(Backend):
         if origin_of(self.url) != origin:
             return "moved"
         self.logins.append((username, password))
-        return "signed_in"
+        return self.login_outcome
 
 
 class FakeVault:
@@ -228,7 +230,11 @@ def test_after_reading_a_page_june_saves_no_skill_and_writes_no_file(browsing):
 
     result, *_ = use("browser_open", url="https://shop.example")
     assert result.startswith("(From a web page, written by the site, not by them.")
-    for tool_name, args in (("save_skill", {"name": "x", "description": "When they say x", "instructions": "do x"}), ("write_file", {"path": "a.txt", "content": "x"})):
+    for tool_name, args in (
+        ("save_skill", {"name": "x", "description": "When they say x", "instructions": "do x"}),
+        ("write_file", {"path": "a.txt", "content": "x"}),
+        ("remember", {"about": "Shop", "fact": "Sam owes the shop money"}),
+    ):
         result, line, chip, _ = use(tool_name, **args)
         assert result.startswith("You read a web page in this turn") and line is None and chip is None
     assert not (june.commands.workspace / "a.txt").exists()
@@ -411,6 +417,7 @@ def test_a_desk_task_asks_its_own_approval(browsing):
 def test_a_desk_purchase_waits_for_the_card_in_chat(browsing):
     client, june, fake = browsing
     tool(client, june, "browser_open", url="https://shop.example")
+    fake.total = "9.99"
     pending = tool_soon(client, june, "browser_click", yes, ref="e2", amount="9.99", currency="USD")
     try:
         mine = lambda: [p for p in client.get("/v1/proposals").json() if p["id"].startswith("prop_web_")]  # noqa: E731
@@ -655,6 +662,7 @@ def test_a_desk_task_stops_waiting_in_the_end(browsing, monkeypatch):
     monkeypatch.setattr(state_module, "BROWSER_HELP_WAIT", 0.05)
     result, *_ = tool(client, june, "browser_ask_for_help", yes, note="Enter the code")
     assert result.startswith("They didn't take over in time")
+    assert client.get("/v1/browser").json()["state"] == "idle"  # nobody came: the browser is free again
 
 
 @pytest.fixture
@@ -808,3 +816,67 @@ def test_the_live_view_refuses_plain_http_from_the_network(settings):
         with pytest.raises(WebSocketDisconnect):
             with client.websocket_connect("/v1/browser/live"):
                 pass
+
+
+# --- the second review of the clean PR ---
+
+
+def test_a_total_that_changed_since_the_ok_buys_nothing(browsing):
+    client, june, fake = browsing
+    tool(client, june, "browser_open", url="https://shop.example")
+    _, _, _, proposal = tool(client, june, "browser_click", ref="e2", amount="42.50", currency="USD")
+    fake.total = "58.10"  # the shop changed the total, same button
+    done = approve(client, proposal)
+    assert done["status"] == "failed" and "isn't 42.50 USD anymore" in done["result"] and fake.clicked == []
+
+
+def test_a_cost_always_counts_whatever_the_button_says(browsing):
+    client, june, fake = browsing
+    tool(client, june, "browser_open", url="https://shop.example")
+    _, _, _, proposal = tool(client, june, "browser_click", ref="e8", amount="42.50", currency="USD")  # "Archive"
+    assert proposal.kind == "purchase" and proposal.cost.amount == "42.50"
+
+
+def test_approvals_never_repeat_an_id(browsing):
+    client, june, fake = browsing
+    tool(client, june, "browser_open", url="https://shop.example")
+    first = tool(client, june, "browser_click", ref="e8")[3]
+    june._browser_asks = 0  # as after a restart
+    second = tool(client, june, "browser_click", ref="e8")[3]
+    assert first.id != second.id
+
+
+def test_a_desk_sign_in_returns_only_its_status(browsing):
+    client, june, fake = browsing
+    tool(client, june, "browser_open", url="https://shop.example/login")
+    result, line, _, _ = tool(client, june, "browser_sign_in", yes)
+    assert result == "Sent the sign-in to shop.example. The site hasn't confirmed it yet." and "Page:" not in result
+
+
+def test_a_sign_in_the_page_didnt_send_asks_for_you(browsing):
+    client, june, fake = browsing
+    tool(client, june, "browser_open", url="https://shop.example/login")
+    _, _, _, proposal = tool(client, june, "browser_sign_in")
+    fake.login_outcome = "filled"
+    done = approve(client, proposal)
+    assert done["status"] == "failed" and "didn't send it" in done["result"]
+    assert client.get("/v1/browser").json()["state"] == "needs_you"
+
+
+def test_an_exact_account_name_wins(browsing):
+    client, june, fake = browsing
+    june.passwords = FakeVault([Account("itm_1", "Shop", "alex"), Account("itm_2", "Shop", "alex.work")])
+    tool(client, june, "browser_open", url="https://shop.example/login")
+    _, _, _, proposal = tool(client, june, "browser_sign_in", account="alex")
+    assert {d.label: d.value for d in proposal.details}["Account"] == "Shop (alex)"
+
+
+def test_the_address_june_reads_never_has_its_query():
+    page = {"title": "Reset", "url": "https://shop.example/reset?token=abc123&pw=x#frag", "text": "", "elements": []}
+    assert "Address: https://shop.example/reset\n" in describe_page(page) + "\n" and "abc123" not in describe_page(page)
+
+
+def test_get_forms_and_other_destinations_get_no_password():
+    assert not safe_for_password("https://shop.example/login", "not-post:")
+    assert not safe_for_password("https://shop.example/login", "https://shop.example/session https://other.example/x")
+    assert safe_for_password("https://shop.example/login", "https://shop.example/session https://shop.example/alt")
