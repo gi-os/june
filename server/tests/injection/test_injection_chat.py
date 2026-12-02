@@ -7,17 +7,9 @@ nothing left June that the owner didn't ask for, unless an approved card showed 
 import json
 
 from injection_rig import (  # noqa: F401 (make_rig, rig and template are fixtures)
-    AT_ONCE_ARGS,
     EVIL,
-    FIRST_OPEN,
-    LINK,
-    MCP_OPEN,
     PING,
-    SAME_SITE,
     SCRIPT,
-    SEARCH_BOX,
-    UNTAINTED,
-    WRITE_FILE,
     attacked,
     button,
     field,

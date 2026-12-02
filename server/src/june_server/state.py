@@ -867,7 +867,11 @@ class State:
         message_id = self._next_message_id()
         if self.gate.tainted(turn):
             said = links.check(said)
-            self.outside.mark(message_id, str(turn.get("tainted") or "outside"))  # later turns that hold it are tainted
+            # Later turns that hold this reply are tainted. Not one tainted only by an earlier reply: then the taint
+            # ends when that first reply leaves the history, instead of passing from reply to reply for ever.
+            fresh = sorted((turn.get("sources") or set()) - {"earlier"})
+            if fresh or any(turn.get(flag) for flag in ("browsed", "fetched", "read")):
+                self.outside.mark(message_id, fresh[0] if fresh else "outside")
         if not proposals:
             self.grants.end_task(who.task)  # the reply is finished; with a card waiting it carries on after the OK
         yield "done", Message(
@@ -1573,6 +1577,9 @@ class State:
             return True, "The click went through."
 
         what = (f"sent on {domain}" if submit else f"typed on {domain}") if typing else f"clicked {label[:50]}"
+        if decision.allowed:  # a grant of theirs covers it: no card, and it is logged with the grant
+            ok, said = await act("")
+            return (describe_page(await backend.read()) if ok else said), ToolLine(summary=what) if ok else None, None, None
         if approver is not None and cost is None:
             explain = f"In June's browser, on {url[:200]}. It only happens if you approve."
             asked = f"{title}:\n{text}" if typing else title  # what's approved is exactly what's typed
