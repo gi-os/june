@@ -523,6 +523,18 @@ def test_a_search_checks_only_the_sources_it_can_read(browsing):
     assert result.startswith("That didn't happen") and len(searched) == 1  # mail, the only source it could read, is off
 
 
+def test_a_messages_only_search_is_checked_as_messages(browsing):
+    client, june, fake = browsing
+    june.inbox.readable = lambda withheld=(): {"messages"}  # no mail account
+    june.gate.sentinel.set_verdict("mail.read", "deny")
+    result, *_ = client.portal.call(june._use_tool, call("search_messages", query="invoice"), "asked", None)
+    assert not result.startswith("That didn't happen")  # turning mail off doesn't stop a search of Messages
+    june.gate.sentinel.set_verdict("mail.read", "allow")
+    june.gate.sentinel.set_verdict("messages.read", "deny")
+    result, *_ = client.portal.call(june._use_tool, call("search_messages", query="invoice"), "asked", None)
+    assert result.startswith("That didn't happen: Your settings say so")  # Messages' own reason
+
+
 def test_a_search_of_both_counts_against_each_limit(browsing):
     client, june, fake = browsing
     june.inbox.readable = lambda withheld=(): {"mail", "messages"}

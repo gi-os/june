@@ -959,8 +959,9 @@ class State:
                     # not checked: the search itself is checked once below, so it counts once.
                     readable = self.inbox.readable(frozenset(turn.get("withheld") or ())) or {"mail", "messages"}  # none: the tool says why
                     allowed = [source for source in ("mail", "messages") if source in readable and self.gate.sentinel.peek(f"{source}.read", name) == "allow"]
-                    if not allowed:
-                        return self._not_done((await self.gate.check("mail.read", name, turn=turn)).reason)
+                    if not allowed:  # the gate's own reason, for a source the search could have read
+                        blocked = next(source for source in ("mail", "messages") if source in readable)
+                        return self._not_done((await self.gate.check(f"{blocked}.read", name, turn=turn)).reason)
                     if len(allowed) < len(readable):  # the gate turned one off: search only the other
                         args = {**args, "source": allowed[0]}
                     elif allowed == ["messages"]:
