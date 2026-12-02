@@ -29,7 +29,7 @@ from june_server.memory.store import OwnersWord, WikiError, WikiStore
 from june_server.models import IngestItem
 from june_server.state import State
 from june_server.uploads import Uploads
-from june_server.worker import Pace, Paused, grounded, in_window, merge_candidates, parse_json, safe_to_repeat, title_words
+from june_server.worker import Pace, Paused, grounded, in_window, merge_candidates, parse_json, review_digest, safe_to_repeat, title_words, verdict
 from test_checkins import at, when  # noqa: F401 (fixture)
 from test_real_server import local, real_settings, send_items, start  # noqa: F401 (fixtures)
 
@@ -1606,3 +1606,122 @@ def test_a_desk_task_that_saved_something_isnt_started_over(june, lm, when):
     june.tasks.get(failed.id).events.insert(1, ("step", {"summary": "noted on Mara"}))
     assert "tasks" not in steps(june)
     assert len(june.tasks.all()) == 1
+
+
+# --- a yes is a yes, about these pages ---
+
+
+@pytest.mark.parametrize(
+    "answer, said",
+    [
+        ("SAME", "same"),
+        ("same.", "same"),
+        ('"Same"\n', "same"),
+        ("DIFFERENT", "different"),
+        ("Different!", "different"),
+        ("Not the same", None),  # a no must never read as a yes
+        ("Not same", None),
+        ("They are not the same person", None),
+        ("The same", None),
+        ("Same page, probably", None),
+        ("same or different", None),
+        ("", None),
+    ],
+)
+def test_only_the_word_itself_is_an_answer(answer, said):
+    assert verdict(answer) == said
+
+
+def _two_cabins(june):
+    june.importer.take(
+        "calendar",
+        [event(1, "Pick up the keys", 10, place="Cabin"), event(2, "Paint the door", 11, place="The cabin")],
+    )
+
+
+def test_a_no_in_other_words_merges_nothing_and_an_unclear_answer_is_asked_again_once(june, lm):
+    _two_cabins(june)
+    answering(lm, **{"Are these two": "Not the same"})
+    steps(june)
+    assert june.mine.store.find("The cabin").id != june.mine.store.find("Cabin").id
+    assert len(asked(lm, "Are these two")) == 2  # asked again, once
+    steps(june)
+    assert len(asked(lm, "Are these two")) == 2 and june.mine.store.find("The cabin").id != june.mine.store.find("Cabin").id
+
+
+def test_a_yes_about_pages_that_have_changed_since_merges_nothing_and_asks_again(june, lm):
+    _two_cabins(june)
+    edits = iter([lambda: june.importer.take("calendar", [event(2, "Paint the fence", 11, place="The cabin")]), lambda: None])
+
+    def answer(body):
+        if "Are these two" not in prompt_text(body):
+            return default_answer(body)
+        next(edits)()  # the phone sends a corrected event while the model is thinking
+        return "SAME"
+
+    lm.answer = answer
+    steps(june)
+    asked_now = asked(lm, "Are these two")
+    assert len(asked_now) == 2  # the first yes was about the old words, so it was asked again about the new ones
+    assert "Paint the fence" in prompt_text({"messages": asked_now[-1]["messages"]})
+    assert june.mine.store.find("The cabin").id == june.mine.store.find("Cabin").id  # and the second yes counted
+
+
+def test_a_corrected_fact_is_a_new_question_but_a_sync_that_changes_nothing_is_not(june, lm):
+    _two_cabins(june)
+    steps(june)  # DIFFERENT
+    assert len(asked(lm, "Are these two")) == 1
+    june.importer.take("calendar", [event(2, "Paint the door", 11, place="The cabin")])  # sent again: new fact ids, same words
+    steps(june)
+    assert len(asked(lm, "Are these two")) == 1
+    june.importer.take("calendar", [event(2, "Fix the roof", 11, place="The cabin")])  # corrected: same number of facts
+    steps(june)
+    assert len(asked(lm, "Are these two")) == 2
+
+
+def test_the_digest_of_pages_ignores_fact_ids_and_sees_every_word():
+    from june_server.memory.pagefile import Fact, Page
+    import datetime
+
+    def page(text, fact_id):
+        return Page(
+            id="pg_1", kind="place", title="Cabin", created=datetime.date(2026, 12, 1), updated=datetime.datetime(2026, 12, 1),
+            facts=[Fact(id=fact_id, date=datetime.date(2026, 12, 1), text=text)],
+        )
+
+    assert review_digest(page("Paint the door", "fact_a")) == review_digest(page("Paint the door", "fact_b"))
+    assert review_digest(page("Paint the door", "fact_a")) != review_digest(page("Paint the fence", "fact_a"))
+
+
+def test_a_group_of_photos_that_grew_is_read_again_and_the_smaller_reading_goes(june, lm, when):
+    when(18, 0)
+    june.importer.take("photos", [photo(1, "Corner Clinic"), photo(2, "Corner Clinic")])
+
+    def answer(body):
+        text = prompt_text(body)
+        if "New items from" not in text:
+            return "ok"
+        return finds(lm, about="Corner Clinic", kind="place", fact="Took 3 photos during the visit" if "3 photos" in text else "Took 2 photos during the visit")
+
+    lm.answer = answer
+    step(june)
+    assert "Took 2 photos during the visit" in facts_on(june, "Corner Clinic")
+    june.importer.take("photos", [photo(1, "Corner Clinic")])  # sent again: nothing new, nothing to read
+    steps(june)
+    assert len(asked(lm, "New items from")) == 1
+    june.importer.take("photos", [photo(1, "Corner Clinic"), photo(2, "Corner Clinic"), photo(3, "Corner Clinic")])  # one more
+    steps(june)
+    facts = [text for text in facts_on(june, "Corner Clinic") if "during the visit" in text]
+    assert facts == ["Took 3 photos during the visit"]  # not both
+    assert len(asked(lm, "New items from")) == 2
+
+
+def test_a_new_first_photo_also_replaces_the_older_reading(june, lm, when):
+    when(18, 0)
+    june.importer.take("photos", [photo(2, "Corner Clinic", hour=15), photo(3, "Corner Clinic", hour=16)])
+    lm.answer = lambda body: finds(lm, about="Corner Clinic", kind="place", fact="Took 3 photos during the visit" if "3 photos" in prompt_text(body) else "Took 2 photos during the visit") if "New items from" in prompt_text(body) else "ok"
+    step(june)
+    june.importer.take("photos", [photo(1, "Corner Clinic", hour=13), photo(2, "Corner Clinic", hour=15), photo(3, "Corner Clinic", hour=16)])
+    steps(june)
+    assert [t for t in facts_on(june, "Corner Clinic") if "during the visit" in t] == ["Took 3 photos during the visit"]
+    assert len([k for k in june.worker.kept["seen"] if k.startswith("photos:")]) == 1  # one reading of the group, not two

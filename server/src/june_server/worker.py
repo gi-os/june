@@ -61,7 +61,7 @@ from .errors import ApiError
 from .importer import CALENDAR_PAGE, REMINDERS_PAGE, _LOOKS_LIKE_A_NAME, _local, _source_id, clean, clean_fact
 from .life import _event_line, _hhmm
 from .memory.pagefile import Page, Source as PageSource
-from .memory.store import NoSuchPage, OwnersWord, UndoConflict, WikiError
+from .memory.store import ChangedSince, NoSuchPage, OwnersWord, UndoConflict, WikiError
 from .models import Change, Question
 
 log = logging.getLogger("june.worker")
@@ -185,6 +185,30 @@ def title_words(title: str) -> list[str]:
     if word:
         words.append("".join(word))
     return words[1:] if len(words) > 1 and words[0] in ("the", "a", "an") else words
+
+
+def review_digest(*pages: Page) -> str:
+    """A fingerprint of what pages say: names, summaries and facts, without fact ids (a sync that rewrites
+    a fact gives it a new id and says the same). A decision about pages is for these words only."""
+    body = [
+        [
+            page.kind,
+            page.title,
+            sorted(page.aliases),
+            page.summary,
+            page.summary_by,
+            [(fact.date.isoformat(), fact.text, fact.set_by, fact.source.id if fact.source else None) for fact in page.facts],
+        ]
+        for page in pages
+    ]
+    return hashlib.sha256(json.dumps(body, ensure_ascii=False).encode()).hexdigest()[:16]
+
+
+def verdict(answer: str) -> str | None:
+    """``same`` or ``different`` if that, and only that, is the answer (case and punctuation aside).
+    Anything else, such as "Not the same", is no verdict, and never counts as a yes."""
+    word = re.sub(r"[\W_]+", " ", answer.casefold()).strip()
+    return word if word in ("same", "different") else None
 
 
 def has_yours(page: Page) -> bool:
@@ -828,9 +852,7 @@ class Worker:
         """
         if not (self.settings.enabled and self.state.real) or source in SKIP_SOURCES:
             return
-        ids = list(dict.fromkeys(ids))
-        self._enqueue(source, ids)
-        self._regroup(source, ids)
+        self._enqueue(source, dict.fromkeys(ids))
 
     def _enqueue(self, source: str, ids: Iterable[str]) -> None:
         with self._kept_lock:
@@ -953,8 +975,7 @@ class Worker:
                     done += group.ids  # read before, and nothing it was given has changed: its facts are still there
                     continue
                 fresh.append(group)
-                if seen is not None:
-                    stale += group.ids  # given something else now (the calendar of that day, say): what it found goes
+                stale += group.ids  # not what was read before (a photo added, the calendar of that day edited): what it found goes
             if stale:
                 await asyncio.to_thread(importer.drop_derived, source, stale)
             if done:
@@ -997,6 +1018,8 @@ class Worker:
         with self._kept_lock:
             seen = self.kept.setdefault("seen", {})
             for group in groups:
+                for other in [k for k, v in seen.items() if k.startswith(f"{source}:") and k != group.key and set(v.get("members", ())) & set(group.ids)]:
+                    del seen[other]  # an older reading of some of the same photos
                 seen[group.key] = {"rev": group.rev, "members": group.ids[:MOST_MEMBERS]}
             while len(seen) > MOST_SEEN:
                 del seen[next(iter(seen))]
@@ -1129,11 +1152,13 @@ class Worker:
         return "\n".join(f"- {fact.date.isoformat()}: {fact.text}" for fact in newest)
 
     async def _merge(self, pages: list[Page]) -> str | None:
-        """One pair of pages that may be the same, if a model is clear that they are. Nothing is merged on
-        a guess, however close the names: it is always asked."""
+        """One pair of pages that may be the same, if a model is clear that they are. Nothing is merged on a
+        guess, however close the names: only an answer that is exactly SAME, about the pages as they are
+        when the merge is made, counts. Anything else merges nothing, and an unclear answer is asked again."""
         withheld = self._withheld()
         for _, keep, drop in merge_candidates(pages):
-            key = f"merge:{keep.id}:{drop.id}:{len(keep.facts)}.{len(drop.facts)}"
+            digest = review_digest(keep, drop)
+            key = f"merge:{keep.id}:{drop.id}:{digest}"  # new words on either page are a new question
             if self._tried(key):
                 continue
             if has_yours(keep) or has_yours(drop):
@@ -1146,23 +1171,32 @@ class Worker:
                 {
                     "role": "user",
                     "content": f"Are these two {keep.kind} pages about the same {keep.kind}? Answer SAME only if the facts make it clear. "
-                    "If you're in doubt, answer DIFFERENT. One word.\n\n"
+                    "If you're in doubt, answer DIFFERENT. Answer with that one word and nothing else.\n\n"
                     f"Page A: {keep.title}\n{self._facts_text(keep, 8)}\n\nPage B: {drop.title}\n{self._facts_text(drop, 8)}",
                 },
             ]
             answer = await self._ask("merge", messages, uses=categories_of(keep) | categories_of(drop))
+            said = verdict(answer)
+            if said is None:
+                self._bad_answers[key] = self._bad_answers.get(key, 0) + 1
+                if self._bad_answers[key] >= 2:
+                    self._mark(key)  # asked twice and no clear answer: left alone
+                return f"no clear answer about {drop.title} and {keep.title}: not merged"
             self._mark(key)
-            words = set(re.findall(r"[a-z]+", answer.casefold()))
-            if "same" not in words or "different" in words:
+            if said != "same":
                 return f"{drop.title} and {keep.title} are different pages"
-            return await asyncio.to_thread(self._do_merge, keep, drop, key)
+            return await asyncio.to_thread(self._do_merge, keep, drop, key, digest)
         return None
 
-    def _do_merge(self, keep: Page, drop: Page, key: str) -> str | None:
+    def _do_merge(self, keep: Page, drop: Page, key: str, digest: str) -> str | None:
         change = f"chg_worker_merge_{secrets.token_hex(4)}"
         store = self.state.mine.store
         try:
-            _, moved = store.merge(keep.id, drop.id, change=change, job="worker")  # what moved is what was merged
+            # What moved is what was merged. The yes was for these words: if either page has changed since, nothing is merged.
+            _, moved = store.merge(keep.id, drop.id, agree=lambda a, b: review_digest(a, b) == digest, change=change, job="worker")
+        except ChangedSince as problem:
+            log.info("Didn't merge %s into %s: %s", drop.title, keep.title, problem)
+            return None  # asked again about the pages as they are now
         except (OwnersWord, WikiError) as problem:
             self._mark(key)
             log.info("Didn't merge %s into %s: %s", drop.title, keep.title, problem)

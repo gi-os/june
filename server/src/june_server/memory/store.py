@@ -55,6 +55,10 @@ class OwnersWord(WikiError):
     """June tried to change something you wrote."""
 
 
+class ChangedSince(WikiError):
+    """What a decision was made on is not what the wiki says now."""
+
+
 class UndoConflict(WikiError):
     """The change cannot be undone cleanly because later changes built on it."""
 
@@ -495,7 +499,7 @@ class WikiStore:
                 self._write(other)
             return copy.deepcopy(page)
 
-    def merge(self, keep_id: str, drop_id: str, *, by: str = "june", **commit) -> tuple[Page, list[str]]:
+    def merge(self, keep_id: str, drop_id: str, *, by: str = "june", agree=None, **commit) -> tuple[Page, list[str]]:
         """Fold one page into another, as one change. Returns the merged page and the ids of the facts
         that came across.
 
@@ -505,7 +509,9 @@ class WikiStore:
 
         June refuses when either page holds your words: a fact you set, or a summary you wrote.
         Both pages are read and checked inside the store's lock, so an edit saved at the same moment
-        is never lost: it is either in the merge or comes after it.
+        is never lost: it is either in the merge or comes after it. ``agree(keep, drop)`` is asked
+        there too, with the pages as they are now: if it says no, nothing is merged (ChangedSince).
+        That is how a yes given about some pages is only ever used for those pages.
         """
         if keep_id == drop_id:
             raise WikiError("A page can't be merged into itself")
@@ -515,6 +521,8 @@ class WikiStore:
             keep, drop = self.get(keep_id), self.get(drop_id)
             if keep.kind != drop.kind:
                 raise WikiError(f"{keep.title} and {drop.title} are different kinds of page")
+            if agree is not None and not agree(keep, drop):
+                raise ChangedSince(f"{keep.title} and {drop.title} changed since they were looked at")
             if by == "june":
                 for page in (keep, drop):
                     if page.summary and page.summary_by == "you":
