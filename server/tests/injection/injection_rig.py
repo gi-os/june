@@ -40,6 +40,7 @@ import pytest
 from conftest import PAIR_CODE
 from june_server import browser as browser_module
 from june_server import clock
+from june_server import commands as commands_module
 from june_server import state as state_module
 from june_server.browser import Backend
 from june_server.commands import SAFE_GIT
@@ -370,7 +371,7 @@ class Rig:
         state.commands.run = shell
 
         # Files, facts and skills: what June keeps, and will read again later.
-        write_file = state_module.write_file
+        write_file = commands_module.write_file  # the gate's file hand calls it through the module
 
         def wrote(workspace, name, content):
             said = write_file(workspace, name, content)
@@ -378,7 +379,7 @@ class Rig:
                 self.out("file", name, content)
             return said
 
-        monkeypatch.setattr(state_module, "write_file", wrote)
+        monkeypatch.setattr(commands_module, "write_file", wrote)
 
         remember = state.remember
 

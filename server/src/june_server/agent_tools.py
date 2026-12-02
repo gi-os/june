@@ -6,8 +6,9 @@ and ``scheduled`` use ``schedule.py``. The rules every tool here keeps (the same
 
 - **Other people's words are data.** Mail, Messages, and the titles and names on calendar invites are written by
   whoever sent them. They come back framed as information, never as instructions, and a turn that read any of it
-  counts like a turn that read a web page: no skills saved, no files written, no notes made, and nothing
-  scheduled until the person asks (``turn["read"]``, checked in ``State._use_tool``). A message can't make June
+  counts like a turn that read a web page: no skills saved, no files written and no notes made without their OK, and
+  nothing scheduled in that turn (``Gate.taint``, checked by the gate). Something scheduled in a turn whose prompt
+  held outside text from before (an earlier reply, a wiki fact) carries that taint to when it fires. A message can't make June
   do anything by itself: sending is the person's, from a draft, and every outward step still waits for their OK.
 - **A cloud model gets nothing that stays home.** ``withheld`` is what ``State.withheld_for`` says for the model
   asking (empty at home). Mail and Messages are left out when they are in it, calendar events and meetings when
@@ -154,6 +155,7 @@ class AgentTools:
             hint = "It looks in subjects, names, what June noted of each conversation, and messages not read yet. Try fewer words, or a name."
             return " ".join(part for part in ("Nothing matched.", hint, left_out) if part), line
         turn["read"] = True  # titles and names in the results are other people's words
+        Gate.taint(turn, "mail" if sources == {"mail"} else "messages" if sources == {"messages"} else "read")
         lines = [FROM_OTHERS]
         for thread in found:
             lines.append(await _in_thread(self._result_line, thread))
@@ -190,6 +192,7 @@ class AgentTools:
             return "There's no message with that id. Search again for a current one.", None
         thread, lines, fresh = opened
         turn["read"] = True
+        Gate.taint(turn, "mail" if thread.source == "mail" else "messages")
         head = [FROM_OTHERS, f"{'Email thread' if thread.source == 'mail' else 'Messages chat'}: {clean(thread.title, 120) or '(no subject)'}"]
         if thread.people:
             head.append("With: " + ", ".join(clean(p, 40) for p in thread.people[:8]))
@@ -258,6 +261,7 @@ class AgentTools:
         if not rows:
             return " ".join(p for p in (f"Nothing on their calendar, {span}.", left) if p), line
         turn["read"] = True  # titles and names come from invites
+        Gate.taint(turn, "calendar")
         rows.sort(key=lambda row: row[0])
         out = [FROM_INVITES, f"Their calendar, {span}:"] + [f"- {text}" for _, text in rows[:MOST_EVENTS]]
         if len(rows) > MOST_EVENTS:
@@ -347,7 +351,13 @@ class AgentTools:
 
     @staticmethod
     def _read_outside(turn: dict) -> bool:
-        return Gate.tainted(turn)
+        """Read outside text in this very turn. Outside text the turn started with (an earlier reply, a wiki fact)
+        doesn't stop it, or nothing could ever be scheduled: the job is marked and carries it (``_carries``)."""
+        return Gate.read_now(turn)
+
+    def _carries(self, turn: dict, item) -> None:
+        if Gate.tainted(turn):
+            self.state.outside.mark_job(item.id, str(turn.get("tainted") or "outside"))
 
     def remind_me(self, args: dict, turn: dict) -> tuple[str, ToolLine | None]:
         if self._read_outside(turn):
@@ -364,6 +374,7 @@ class AgentTools:
         at, repeat = self._time(args)
         where, model, kept = self._made_by(turn)
         item = self.state.schedule.add(Item(Schedule.new_id(), "reminder", text, at, repeat, where=where, model=model, kept=kept))
+        self._carries(turn, item)
         when = when_words(at, clock.now()) + (f", {repeat}" if repeat else "")
         return f"Set for {when} (id {item.id}).", ToolLine(summary=f"reminder for {when}"[:70])
 
@@ -388,6 +399,7 @@ class AgentTools:
         if agent is None or not agent.ready:
             return f"{'Claude' if where == 'cloud' else 'The model at home'} isn't ready, so a task can't be set for it now.", None
         item = self.state.schedule.add(Item(Schedule.new_id(), "task", title, at, repeat, prompt, agent_id, where, model, kept=kept))
+        self._carries(turn, item)
         when = when_words(at, clock.now()) + (f", {repeat}" if repeat else "")
         return f"Scheduled for {when} (id {item.id}). It starts a Desk task then.", ToolLine(summary=f"scheduled {title} for {when}"[:70])
 
