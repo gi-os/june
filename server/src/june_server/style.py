@@ -236,6 +236,7 @@ class WritingStyle:
                 if start_chat:
                     self._data["chat_started"] = True
                 self._data["enabled"].append(source)
+                self._revision += 1
                 self._save()
             except Exception:
                 if self.enabled(source):
@@ -256,7 +257,8 @@ class WritingStyle:
         if source not in SOURCES:
             return
         with self._lock:
-            if self.enabled(source):
+            was_enabled = self.enabled(source)
+            if was_enabled:
                 self._data["enabled"].remove(source)
             if forget:
                 if source in EXPORTS and self._folder is not None:
@@ -267,6 +269,7 @@ class WritingStyle:
                 for key in ("items", "overrides"):
                     self._data[key] = {k: v for k, v in self._data[key].items() if source not in v["sources"]}
                 self._data.pop("evaluated", None)
+            if was_enabled or forget:
                 self._revision += 1
             self._save()
 
@@ -324,6 +327,10 @@ class WritingStyle:
     def _items(self) -> dict:
         return self._data["items"] | self._data["overrides"]
 
+    def _enabled_entries(self, entries: dict) -> list[dict]:
+        enabled = set(self._data["enabled"])
+        return [entry for entry in entries.values() if enabled.issuperset(entry["sources"])]
+
     def items(self) -> list[StyleItem]:
         with self._lock:
             return [StyleItem.model_validate(entry["item"]) for entry in self._items().values()]
@@ -358,7 +365,7 @@ class WritingStyle:
         people = {identity(person) for person in recipients} - {""}
         person = next(iter(people)) if len(people) == 1 else ""
         with self._lock:
-            entries = list(self._items().values())
+            entries = self._enabled_entries(self._items())
         for scope, key, thread_key in (
             ("person", person, identity(thread)), ("person", person, ""),
             ("place", identity(place), ""), ("general", "", ""),
@@ -402,6 +409,8 @@ class WritingStyle:
             revision = self._revision
             answer = self._data.get("answer")
             for source, samples in self._data["samples"].items():
+                if not self.enabled(source):
+                    continue
                 for value in samples.values():
                     writing = clean_sample(Writing.model_validate(value))
                     if writing is None:
@@ -438,7 +447,7 @@ class WritingStyle:
             if revision != self._revision:
                 return
             entries = entries | self._data["overrides"]
-            general = [entry["item"]["text"] for entry in entries.values()
+            general = [entry["item"]["text"] for entry in self._enabled_entries(entries)
                        if entry["item"]["scope"] == "general" and entry["item"]["status"] != "hidden"]
         evaluated = await model.evaluate(general, CHECK) == answer if answer is not None and general else None
         with self._lock:

@@ -236,14 +236,17 @@ def test_failed_connect_does_not_keep_or_train_on_imported_writing(settings, mon
                 style.connect(source, chat if source == "chat" else ())
             assert not style.enabled(source)
 
-    stub = StubLocalModel()
-    asyncio.run(style.train(GPUStyleModel(stub)))
-    assert stub.training == [["Previously approved."]]
     restarted = WritingStyle(data_dir)
     assert restarted.count("mail") == 1
     assert restarted.count("chat") == 0
     assert not restarted.enabled("mail")
     assert not restarted.enabled("chat")
+
+    (data_dir / "style" / "mail.jsonl").unlink()
+    style.connect("mail")
+    stub = StubLocalModel()
+    asyncio.run(style.train(GPUStyleModel(stub)))
+    assert stub.training == [["Previously approved."]]
 
     style.connect("chat", chat)
     assert style.count("chat") == 1
@@ -380,6 +383,23 @@ def test_general_style_training_keeps_samples_from_each_source(settings):
     assert "Mail sample 0" not in batch
     style.disconnect("chat", forget=True)
     assert style.items() == []
+
+
+def test_disabled_writing_is_retained_but_not_used_for_training_or_notes(settings):
+    style = WritingStyle(settings.server.data_dir)
+    write_export(settings, "mail", {"id": "mail", "text": "Private mail sample.", "authored_by_you": True})
+    style.connect("mail")
+    style.connect("chat", [Writing(id="chat", text="Chat sample.", authored_by_you=True)])
+    asyncio.run(style.train(GPUStyleModel(StubLocalModel())))
+    assert style.note() is not None
+
+    style.disconnect("mail", forget=False)
+    assert style.count("mail") == 1
+    assert style.note() is None
+    stub = StubLocalModel()
+    asyncio.run(style.train(GPUStyleModel(stub)))
+    assert stub.training == [["Chat sample."]]
+    assert style.note() == "Keeps it casual"
 
 
 def test_connecting_chat_wakes_training_and_reads_only_your_turns(settings, tmp_path):
