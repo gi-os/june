@@ -150,6 +150,15 @@ class PrivacyCheckTest(unittest.TestCase):
         result = self.scan("HEAD^..HEAD")
         self.assertEqual((result.returncode, result.stdout), (1, "sample file.txt:1: token\n"))
 
+    def test_checks_binary_paths_without_scanning_binary_content(self):
+        filename = "ghp_" + "FAKECREDENTIAL"
+        (self.repo / filename).write_bytes(b"\0" + b"gho_" + b"FAKECREDENTIAL\n")
+        self.git("add", filename)
+        self.commit_staged("add sample binary")
+        commit = self.git("rev-parse", "HEAD")
+        result = self.scan("HEAD^..HEAD")
+        self.assertEqual((result.returncode, result.stdout), (1, f"commit {commit}:path: token\n"))
+
     def test_detects_tailscale_hostnames_but_not_documentation_placeholders(self):
         host = "sample-device.sample-tailnet" + ".ts.net"
         self.commit(

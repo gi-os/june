@@ -34,6 +34,10 @@ PATTERNS = {
     "private-key": re.compile(r"-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----"),
 }
 HUNK = re.compile(r"^@@ -[0-9]+(?:,[0-9]+)? \+([0-9]+)(?:,[0-9]+)? @@")
+DIFF_OPTIONS = (
+    "--no-show-signature", "--format=", "--no-color", "--no-renames", "--no-ext-diff",
+    "--no-textconv", "--root", "--diff-merges=first-parent", "--diff-filter=AMT",
+)
 
 
 def git(*args):
@@ -72,13 +76,32 @@ def read_allowlist():
     return entries
 
 
+def binary_paths(commit):
+    stats = git("show", *DIFF_OPTIONS, "--numstat", "-z", commit, "--")
+    for entry in stats.split("\0"):
+        if not entry.startswith("-\t-\t"):
+            continue
+        path = entry[4:]
+        with subprocess.Popen(
+            ["git", "cat-file", "blob", f"{commit}:{path}"],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        ) as blob:
+            prefix = blob.stdout.read(8000)
+            if len(prefix) == 8000:
+                blob.stdout.close()
+            elif blob.wait():
+                raise subprocess.CalledProcessError(blob.returncode, blob.args)
+        if b"\0" in prefix:
+            yield path
+
+
 def added_lines(commit):
+    exclusions = [f":(exclude,literal){path}" for path in binary_paths(commit)]
     diff = git(
-        "-c", "core.quotePath=true", "show", "--no-show-signature", "--format=", "--patch", "--no-color",
-        "--no-renames", "--no-ext-diff", "--no-textconv", "--text", "--diff-merges=first-parent",
+        "-c", "core.quotePath=true", "show", *DIFF_OPTIONS, "--patch", "--text",
         "--src-prefix=a/", "--dst-prefix=b/", "--output-indicator-new=+",
         "--output-indicator-old=-", "--output-indicator-context= ", "--unified=0",
-        commit, "--",
+        commit, "--", *exclusions,
     )
     number = None
     filename = ""
