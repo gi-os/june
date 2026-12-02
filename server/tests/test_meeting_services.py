@@ -504,3 +504,18 @@ def test_not_keeping_action_items_deletes_them_even_when_signed_out(june):
     assert june.delete("/v1/sources/svc_notes").status_code == 204
     june.patch("/v1/settings/privacy", json={"spaces": [{"id": "work", "keep_action_items": False}]})
     assert not owed_file.exists()
+
+
+def test_prep_comes_only_from_meetings_that_happened(tmp_path, settings):
+    service = MeetingServiceSettings(id="svc_notes", name="Notes", url="https://notes.example.com/mcp")
+    services = notes_service.MeetingServices((service,), tmp_path, settings, me=lambda: ["Sam"], keep_work_items=lambda: False, work_allowed=True)
+    now = dt.datetime.now(dt.timezone.utc)
+
+    def at(ext_id, days, summary=None):
+        return found({"id": ext_id, "title": ext_id, "start": (now + dt.timedelta(days=days)).isoformat(), "attendees": ["Sam", "Robin"], "summary": summary})
+
+    past = at("past", -3, "Robin wants two plans")
+    ahead = [at(f"ahead{n}", n) for n in (1, 2, 3)]
+    services.services["svc_notes"].found = {m.ext_id: m for m in [past, *ahead]}
+    prep = services._prep(services.services["svc_notes"], at("next", 7))
+    assert [doc.title for doc in prep.docs] == ["past"] and "Robin wants two plans" in prep.summary
