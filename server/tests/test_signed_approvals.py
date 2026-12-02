@@ -404,6 +404,7 @@ def test_a_commands_content_follows_cd_and_fingerprints_the_workspace(tmp_path):
     outside = tmp_path / "secret.sh"
     outside.write_text("never shown\n")
     assert "never shown" not in intents.command_content("sh ../secret.sh", "", workspace, workspace)
+    assert "echo" in intents.command_content("echo " + "x" * 900 + " > made.txt", "", workspace, workspace)  # no file can be named that
 
 
 def test_a_proposal_nobody_described_needs_face_id_unless_it_can_be_undone():

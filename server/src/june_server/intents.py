@@ -310,7 +310,7 @@ def command_content(command: str, folder: str, base: Path | None, workspace: Pat
     for before, word in zip(["", *words], words):
         if before in ("cd", "pushd"):
             place = _inside(places[-1], word, root)
-            if place is not None and place.is_dir():
+            if place is not None and _is(place, Path.is_dir):
                 places.append(place)
     shown: set[Path] = set()
     for word in words:
@@ -318,7 +318,7 @@ def command_content(command: str, folder: str, base: Path | None, workspace: Pat
             continue
         for place in places:
             path = _inside(place, word, root)
-            if path is None or path in shown or not path.is_file():
+            if path is None or path in shown or not _is(path, Path.is_file):
                 continue
             shown.add(path)
             lines.extend(_written_out(path, path.relative_to(root).as_posix()))
@@ -332,6 +332,14 @@ def _inside(place: Path, word: str, root: Path) -> Path | None:
     except (OSError, ValueError, RuntimeError):
         return None
     return path if path.is_relative_to(root) else None
+
+
+def _is(path: Path, test) -> bool:
+    """``Path.is_file`` or ``is_dir``, False instead of an error (a word too long to be a file name, say)."""
+    try:
+        return test(path)
+    except (OSError, ValueError):
+        return False
 
 
 def _written_out(path: Path, name: str) -> list[str]:
