@@ -123,6 +123,21 @@ class PrivacyCheckTest(unittest.TestCase):
         result = self.scan("HEAD^..HEAD")
         self.assertEqual((result.returncode, result.stdout), (1, f"commit {commit}:path: token\n"))
 
+    def test_detects_tailscale_hostnames_but_not_documentation_placeholders(self):
+        host = "sample-device.sample-tailnet" + ".ts.net"
+        self.commit(
+            f"{host}\nhttps://{host}:8787/june\nhttps%3A%2F%2F{host}%3A8787\n"
+            "https://<host>.<tailnet>.ts.net\n"
+            f"https://{host}.example.org\n"
+        )
+        result = self.scan("HEAD^..HEAD")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(
+            result.stdout.splitlines(),
+            [f"sample file.txt:{number}: tailscale-hostname" for number in (1, 2, 3)],
+        )
+        self.assertEqual(result.stderr, "")
+
     def test_new_ref_checks_only_commits_not_tracked_on_the_remote(self):
         self.commit("already published\n", author="someone@example.org")
         self.git("update-ref", "refs/remotes/origin/main", "HEAD")
