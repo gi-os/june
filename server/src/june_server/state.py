@@ -787,7 +787,7 @@ class State:
             browser = await self.browser.approved()
             if browser.url != url or await browser.marked_print(pin) != fingerprint:
                 return False, "The page changed, so nothing happened. Ask June again."
-            if cost is not None and not shows_total((await browser.read()).get("text", ""), cost.amount):
+            if cost is not None and not shows_total(await browser.all_text(), cost.amount):
                 return False, f"The total on the page isn't {cost.amount} {cost.currency} anymore, so nothing was bought. Ask June again."
             try:
                 done = await (browser.type_marked(pin, text, submit) if typing else browser.click_marked(pin))

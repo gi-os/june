@@ -95,6 +95,9 @@ class FakeBackend(Backend):
             ],
         }
 
+    async def all_text(self) -> str:
+        return f"Your order. Total ${self.total}. Place order below."
+
     async def element(self, ref: str):
         return dict(CONTROLS[ref]) if ref in CONTROLS else None
 
