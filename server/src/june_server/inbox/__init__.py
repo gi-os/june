@@ -706,4 +706,5 @@ class Inbox:
                         found.append({"at": fetched.arrived, "sender": who, "me": me, "text": redact(mail.text)})
             finally:
                 session.close()
+                session.dispose()  # this thread is the one that was reading: closing is safe here, and it also ends an aborted read
         return sorted(found, key=lambda line: line["at"])

@@ -497,7 +497,7 @@ def test_claude_gets_no_work_meetings_and_never_a_meeting_s_notes(on_claude):
     state.services.work_sources = lambda: ["notes_work"]
     said = use(on_claude, state, "calendar", on_cloud(state), **{"from": "2026-12-01"})
     assert "Lunch with Sam" in said and "Budget review" not in said and SECRET not in said
-    assert "(Work meetings are kept at home, so left out.)" in said
+    assert "(Work meetings are kept at home, so left out, and so are events at the same time.)" in said
     home_said = use(on_claude, state, "calendar", {"withheld": frozenset()}, **{"from": "2026-12-01"})
     assert f"Budget review {SECRET}" in home_said and "Lunch with Sam" in home_said
     assert "decided" not in home_said  # notes come from recordings: no model gets them from this tool
@@ -1104,14 +1104,23 @@ def test_a_phone_event_at_the_time_of_a_work_meeting_stays_home_with_it(on_claud
     assert "(Work meetings are kept at home, so left out, and so are events at the same time.)" in said
     home_said = use(on_claude, state, "calendar", {"withheld": frozenset()}, **{"from": "2026-12-01"})
     assert home_said.count("Budget review") == 2 and "Dentist" in home_said  # at home both copies
+    # What overlapped isn't something to tell: the same words whether or not a phone event was left out.
+    note = "(Work meetings are kept at home, so left out, and so are events at the same time.)"
+    state.services.on = lambda day: [work_meeting(day)] if day == dt.date(2026, 12, 2) else []  # a day with a work meeting and no phone event
+    send_items(on_claude, "calendar", {"id": "e3", "kind": "event", "at": local(11, day=3), "title": "Lunch"})
+    quiet = use(on_claude, state, "calendar", on_cloud(state), **{"from": "2026-12-02"})
+    busy = use(on_claude, state, "calendar", on_cloud(state), **{"from": "2026-12-01"})
+    assert quiet.endswith(note) and busy.endswith(note) and quiet.startswith("Nothing on their calendar, 2026-12-02.")
 
 
 class Hanging:
-    """A mail server that says hello and then stops answering, at the first command or at the sign-in. It tells when
-    the other end has hung up."""
+    """A mail server that says hello and then stops answering: at the first command ("capability"), at the sign-in
+    ("login") or when a folder is opened ("select"). It tells when the other end has hung up."""
+
+    ANSWERS = {"capability": [], "login": ["CAPABILITY"], "select": ["CAPABILITY", "LOGIN"]}
 
     def __init__(self, stage):
-        self.stage = stage  # "capability": never answers the first command; "login": answers it, never the sign-in
+        self.answers = self.ANSWERS[stage]
         self.listener = socket.socket()
         self.listener.bind(("127.0.0.1", 0))
         self.listener.listen(1)
@@ -1124,12 +1133,16 @@ class Hanging:
             conn, _ = self.listener.accept()
             conn.sendall(b"* OK ready\r\n")
             conn.settimeout(10)
-            first = True
+            waiting = b""
             while data := conn.recv(1024):
-                if first and self.stage == "login":
-                    tag = data.split()[0]
-                    conn.sendall(b"* CAPABILITY IMAP4rev1\r\n" + tag + b" OK done\r\n")
-                first = False  # everything after that is never answered
+                waiting += data
+                while b"\r\n" in waiting:
+                    line, waiting = waiting.split(b"\r\n", 1)
+                    tag, _, command = line.partition(b" ")
+                    name = command.split(b" ")[0].decode().upper()
+                    if name in self.answers:  # answered; anything after that never is
+                        extra = b"* CAPABILITY IMAP4rev1\r\n" if name == "CAPABILITY" else b""
+                        conn.sendall(extra + tag + b" OK done\r\n")
         except OSError:
             pass
         finally:
@@ -1156,6 +1169,35 @@ def test_a_mail_server_that_never_answers_ends_by_itself_and_leaves_no_socket(ri
     assert "The words of this conversation aren't available right now." in said
     assert hang.closed.wait(2)  # and the connection was dropped, not left open
     assert rig.inbox._looking == 0
+
+
+def test_a_read_that_hits_its_deadline_in_a_socket_read_returns_at_once_and_blocks_nothing(rig, monkeypatch):
+    box = rig.mailbox()
+    add_account(rig)
+    fill_mail(box)
+    teach(rig.brain)
+    rig.cycle()
+    hang = Hanging("select")  # signed in, then a folder that never opens: the worker is in a real buffered read
+    monkeypatch.setattr(inbox_module, "LOOK_SOCKET", 6.0)  # far longer than the deadline: only the abort can end the read early
+    monkeypatch.setattr(inbox_module, "LOOK_SECONDS", 0.4)
+    rig.inbox.connect_mail = lambda host, port: imaplib.IMAP4("127.0.0.1", hang.port)
+    answered = []
+
+    async def meanwhile():  # another coroutine on the server's loop: it keeps running while the read is cut off
+        import asyncio
+
+        for _ in range(20):
+            await asyncio.sleep(0.05)
+            answered.append(time.monotonic())
+
+    started = time.monotonic()
+    rig.client.portal.start_task_soon(meanwhile)
+    said = use(rig.client, rig.state, "read_message", id=thread_id(rig.state, "mail", "Saturday dinner?"))
+    assert time.monotonic() - started < 2.0  # not the 6 s a read stuck in the socket takes, nor a loop waiting on its lock
+    assert "aren't available right now" in said
+    assert hang.closed.wait(2) and rig.inbox._looking == 0  # the worker woke by itself and closed its end
+    until(lambda: len(answered) == 20)
+    assert max(b - a for a, b in zip(answered, answered[1:])) < 0.5  # the loop was never held up
 
 
 def test_a_read_that_runs_out_of_time_drops_its_connection_and_no_more_run_at_once(rig, monkeypatch):

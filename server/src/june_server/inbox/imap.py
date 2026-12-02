@@ -17,6 +17,7 @@ from __future__ import annotations
 import datetime as dt
 import imaplib
 import re
+import socket
 import ssl
 import time
 from collections.abc import Callable, Iterator
@@ -146,7 +147,16 @@ class Session:
             pass
 
     def abort(self) -> None:
-        """Drop the connection now, without saying goodbye to a server that isn't answering. A read blocked on it ends."""
+        """Cut the connection from outside, without waiting for anything: a call blocked on it (in another thread) ends at once.
+        Only the socket is shut down. Its buffered reader is not closed here, because closing it waits for the thread that is
+        reading: that thread ends the session itself (``dispose``) when it wakes, so nothing blocks the caller."""
+        try:
+            self._client.sock.shutdown(socket.SHUT_RDWR)
+        except (AttributeError, OSError):  # already gone
+            pass
+
+    def dispose(self) -> None:
+        """Close the client and its socket, from the thread that was using it (never while another is reading)."""
         try:
             self._client.shutdown()
         except Exception:  # already gone
@@ -178,7 +188,7 @@ def sign_in(account: Account, connect: Callable[[str, int], imaplib.IMAP4] = tls
             pass
         raise MailError(f"Could not sign in to {account.name}. Check the app password.", "sign_in") from problem
     except (OSError, ssl.SSLError) as problem:
-        Session(client).abort()  # a server that stopped answering: the connection is closed, not left open
+        Session(client).dispose()  # a server that stopped answering: the connection is closed, not left open
         raise MailError(f"Could not reach {account.name}.") from problem
     return Session(client)
 

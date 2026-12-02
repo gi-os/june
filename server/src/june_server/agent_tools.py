@@ -242,17 +242,16 @@ class AgentTools:
                     kept_home.add(meeting.starts_at.astimezone().replace(second=0, microsecond=0))  # a work meeting follows the work space's own rule
                     continue
                 rows.append((meeting.starts_at, self._meeting(meeting)))
-        mirrored = 0
         for moment, item in state.life._dated("calendar"):
             if first <= moment.date() <= last:
                 if moment.astimezone().replace(second=0, microsecond=0) in kept_home:
-                    mirrored += 1  # the same meeting from a work calendar on the phone: nothing says which calendar an event is from
-                    continue
+                    continue  # the same meeting from a work calendar on the phone: nothing says which calendar an event is from
                 rows.append((moment, self._event(item, moment)))
         span = f"{first.isoformat()}" if first == last else f"{first.isoformat()} to {last.isoformat()}"
         line = ToolLine(summary=f"looked at the calendar, {span}"[:70])
+        # Said whenever work is kept home, the same words whether or not an event was left out: what overlapped is no one's to know.
         left = (
-            "(Work meetings are kept at home, so left out" + (", and so are events at the same time." if mirrored else ".") + ")"
+            "(Work meetings are kept at home, so left out, and so are events at the same time.)"
             if "work" in withheld and state.services.work_sources() else ""
         )
         if not rows:
