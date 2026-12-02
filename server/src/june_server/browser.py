@@ -29,6 +29,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from .browser_egress import BrowserEgress
+
 log = logging.getLogger("june.browser")
 
 VIEWPORT = (1280, 800)
@@ -96,9 +98,29 @@ _READ_PAGE = """
     const parent = node.parentElement;
     if (!parent || !node.textContent.trim() ||
         parent.closest('script, style, noscript, input, textarea, select, [contenteditable]:not([contenteditable=false])')) continue;
-    const r = parent.getBoundingClientRect();
-    if (r.bottom < 0 || r.width === 0 || r.height === 0) continue;
-    parts.push(node.textContent.replace(/\\s+/g, ' ').trim());
+    if (!shown(parent)) continue;
+    let top = 0;
+    for (let ancestor = parent; ancestor; ancestor = ancestor.parentElement) {
+      if (ancestor.scrollTop && ['auto', 'scroll', 'hidden'].includes(getComputedStyle(ancestor).overflowY)) {
+        top = Math.max(top, ancestor.getBoundingClientRect().top + ancestor.clientTop);
+      }
+    }
+    const range = document.createRange();
+    const text = node.textContent;
+    range.selectNodeContents(node);
+    const bounds = range.getBoundingClientRect();
+    if (bounds.bottom <= top || !bounds.height) continue;
+    let start = 0;
+    if (bounds.top < top) {
+      let end = text.length;
+      while (start < end) {
+        const mid = (start + end) >>> 1;
+        range.setEnd(node, mid + 1);
+        if (range.getBoundingClientRect().bottom <= top) start = mid + 1;
+        else end = mid;
+      }
+    }
+    parts.push(text.slice(start).replace(/\\s+/g, ' ').trim());
   }
   return {title: document.title, url: location.origin + location.pathname, text: parts.join('\\n'),
     elements: seen, scrolled: window.scrollY > 0};
@@ -163,6 +185,7 @@ class PlaywrightBackend(Backend):
         self._context = None
         self._page = None
         self._cdp = None
+        self._egress: BrowserEgress | None = None
         self._watching = False
         self._on_frame = None
         self._on_page = None
@@ -180,15 +203,22 @@ class PlaywrightBackend(Backend):
         from playwright.async_api import async_playwright
 
         self._on_frame, self._on_page = on_frame, on_page
-        self._playwright = await async_playwright().start()
-        self.profile.mkdir(parents=True, exist_ok=True)
+        self._egress = BrowserEgress()
         try:
+            proxy = await self._egress.start()
+            self._playwright = await async_playwright().start()
+            self.profile.mkdir(parents=True, exist_ok=True)
             self._context = await self._playwright.chromium.launch_persistent_context(
-                str(self.profile), headless=True, viewport={"width": VIEWPORT[0], "height": VIEWPORT[1]}
+                str(self.profile), headless=True, viewport={"width": VIEWPORT[0], "height": VIEWPORT[1]},
+                proxy={"server": proxy, "bypass": "<-loopback>"},
+                args=[
+                    "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
+                    "--disable-quic",
+                    "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+                ],
             )
-        except Exception:
-            await self._playwright.stop()
-            self._playwright = None
+        except BaseException:
+            await self.stop()
             raise
         self._context.on("page", lambda page: asyncio.ensure_future(self._use(page)))
         await self._use(self._context.pages[0] if self._context.pages else await self._context.new_page())
@@ -244,13 +274,19 @@ class PlaywrightBackend(Backend):
         await self._screencast(on)
 
     async def stop(self) -> None:
-        await self._screencast(False)
-        if self._context:
-            await self._context.close()
-        if self._playwright:
-            await self._playwright.stop()
-        self._context = self._page = self._playwright = None
-        self._private_documents.clear()
+        try:
+            await self._screencast(False)
+            if self._context:
+                await self._context.close()
+        finally:
+            try:
+                if self._playwright:
+                    await self._playwright.stop()
+            finally:
+                if self._egress:
+                    await self._egress.stop()
+                self._context = self._page = self._playwright = self._egress = None
+                self._private_documents.clear()
 
     async def goto(self, url: str) -> None:
         await self._page.goto(url, wait_until="domcontentloaded", timeout=30_000)

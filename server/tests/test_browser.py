@@ -480,6 +480,68 @@ def test_credential_document_stays_private_until_navigation(tmp_path):
     asyncio.run(check())
 
 
+def test_reading_a_scrolled_log_skips_the_lines_above_the_screen(tmp_path):
+    async def check():
+        backend = PlaywrightBackend(tmp_path / "profile")
+        try:
+            await backend.start(lambda *_: None, lambda: None)
+        except Exception as error:
+            if "Executable doesn't exist" in str(error):
+                pytest.skip("Playwright Chromium is not installed")
+            raise
+        try:
+            lines = "\n".join(f"Log entry {line:04d}" for line in range(750))
+            await backend._page.set_content(f"<pre>{lines}</pre>")
+            await backend._page.evaluate("window.scrollBy(0, document.body.scrollHeight)")
+            text = describe_page(await backend.read())
+            assert "Log entry 0000" not in text and "Log entry 0749" in text
+        finally:
+            await backend.stop()
+
+    asyncio.run(check())
+
+
+def test_chromium_cannot_reach_local_http(tmp_path):
+    async def check():
+        hits = []
+
+        async def local(reader, writer):
+            hits.append(await reader.read(1024))
+            writer.close()
+
+        server = await asyncio.start_server(local, "127.0.0.1", 0)
+        async with server:
+            target = f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}/"
+            backend = PlaywrightBackend(tmp_path / "profile")
+            try:
+                await backend.start(lambda *_: None, lambda: None)
+            except Exception as error:
+                if "Executable doesn't exist" in str(error):
+                    pytest.skip("Playwright Chromium is not installed")
+                raise
+            try:
+                page = backend._page
+                async def public_page(route):
+                    await route.fulfill(content_type="text/html", body=f'<img src="{target}">')
+
+                async def redirect(route):
+                    await route.fulfill(status=302, headers={"location": target})
+
+                await page.route("http://public.example/", public_page)
+                async with page.expect_event("requestfailed", predicate=lambda req: req.url == target):
+                    await page.goto("http://public.example/", timeout=5000)
+                await page.route("http://public.example/redirect", redirect)
+                with pytest.raises(Exception, match="ERR_SOCKS_CONNECTION_FAILED"):
+                    await page.goto("http://public.example/redirect", timeout=5000)
+                with pytest.raises(Exception, match="ERR_SOCKS_CONNECTION_FAILED"):
+                    await page.goto(target, timeout=5000)
+                assert not hits
+            finally:
+                await backend.stop()
+
+    asyncio.run(check())
+
+
 @pytest.mark.parametrize(("button", "expected"), [
     ('<button name="operation" value="login">Sign in</button>', "requested"),
     ('<button formaction="https://other.example">Sign in</button>', "unsafe"),
