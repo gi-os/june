@@ -92,8 +92,14 @@ for test in manifest:
 print(count, "pictures")
 PY
 
-  # App Store Connect refuses pictures with an alpha channel; a round trip through BMP drops it.
   for picture in screenshots/$folder/*.png; do
+    # XCUIScreen gives the display as it sits in the device, so a landscape iPad comes out turned a quarter.
+    # The tests rotate to landscape left, so turn it back (counterclockwise).
+    got="$(sips -g pixelWidth -g pixelHeight "$picture" | awk '/pixelWidth/ {w=$2} /pixelHeight/ {h=$2} END {print w "x" h}')"
+    if [[ $got != $size && $got == ${size#*x}x${size%x*} ]]; then
+      sips -r 270 "$picture" --out "$picture" >/dev/null
+    fi
+    # App Store Connect refuses pictures with an alpha channel; a round trip through BMP drops it.
     if [[ "$(sips -g hasAlpha "$picture" | awk '/hasAlpha/ {print $2}')" == yes ]]; then
       sips -s format bmp "$picture" --out "$work/flat.bmp" >/dev/null
       sips -s format png "$work/flat.bmp" --out "$picture" >/dev/null

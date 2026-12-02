@@ -39,7 +39,9 @@ fail() { print -P "%F{red}$1%f" >&2; exit 1; }
 
 command -v xcodegen >/dev/null || fail "Install XcodeGen first: brew install xcodegen"
 
+# --check works in its own folder, so it never clears a signed archive or .ipa from an earlier release.
 out=release-build
+[[ $mode == check ]] && out=release-build/check
 archive="$out/June.xcarchive"
 mkdir -p "$out"
 
