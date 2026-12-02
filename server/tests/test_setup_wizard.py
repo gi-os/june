@@ -1169,6 +1169,11 @@ def test_the_running_cloudflared_s_own_config_is_read_without_asking_the_interne
     script = Script()
     run_doctor(setup, script, FakeService(installed=True, running=True), processes=lambda: cloudflared_with(config))
     assert "ok  Tunnel" in script.out and f"carries only what the Claude app needs ({config})" in script.out
+    # If the address still answers for everything, something other than this file carries it.
+    monkeypatch.setattr(doctor, "answer", answers({"/healthz": 200, WELL_KNOWN: 200}))
+    script = Script()
+    assert run_doctor(setup, script, FakeService(installed=True, running=True), processes=lambda: cloudflared_with(config)) == 1
+    assert f"Fix: {config} has the path, so another route serves june.example.test: look for it in Cloudflare's dashboard" in script.out
 
 
 def test_every_failure_comes_with_its_fix(setup, serve, claude, monkeypatch):

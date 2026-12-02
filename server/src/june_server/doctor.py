@@ -181,6 +181,8 @@ class Doctor:
             return [fail("Tunnel", f"{config} sends all of {address} to June, not only what the Claude app needs", narrow)]
         health = answer(address, "/healthz")
         if health == 200:
+            if routes:  # the file is narrow, so something else carries the address
+                narrow = f"{config} has the path, so another route serves {host}: look for it in Cloudflare's dashboard"
             return [fail("Tunnel", f"{address} lets the internet reach all of June, not only what the Claude app needs", narrow)]
         carried = answer(address, "/.well-known/oauth-protected-resource")
         if carried is None or carried == 404 or carried >= 500:
