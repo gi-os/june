@@ -34,7 +34,7 @@ from mcp.server.auth.provider import (
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 from pydantic import AnyUrl
 
-from .. import clock
+from .. import clock, intents
 from ..importer import clean
 from ..models import Proposal, ProposalDetail
 from ..proposals import Proposals
@@ -201,6 +201,11 @@ class JuneOAuth:
             ),
             outcome="Connected",
             action=approve,
+            # A program that will hold a token: letting it in is adding a device (contract 0.10), signed with Face ID.
+            intent=intents.parts(
+                "device.add", f"{name} ({client.client_id})"[:200],
+                f"App: {name}\nClient: {client.client_id}\nScope: mcp\nReturns to: {where or 'the app'}\n",
+            ),
         )
         self.proposals.announce(added)  # the app hears of it on the Today stream, not only when it looks
         self._pending[pending.id] = pending

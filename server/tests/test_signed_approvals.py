@@ -382,6 +382,33 @@ def test_content_changed_after_approval_fails_and_nothing_runs(tmp_path):
     assert heard_no == ["no"]  # whoever waited on it (a Desk task) hears no
 
 
+def test_a_commands_content_follows_cd_and_fingerprints_the_workspace(tmp_path):
+    workspace = tmp_path / "workspace"
+    (workspace / "repo").mkdir(parents=True)
+    (workspace / "repo" / "setup.sh").write_text("echo setting up\n")
+    (workspace / "notes.txt").write_text("hello\n")
+    before = intents.command_content("cd repo && sh setup.sh", "", workspace, workspace)
+    assert "echo setting up" in before and "repo/setup.sh" in before  # the script behind the cd is shown and signed
+    assert "Workspace fingerprint:" in before
+    assert intents.command_content("cd repo && sh setup.sh", "", workspace, workspace) == before  # nothing changed: the same
+    (workspace / "notes.txt").write_text("changed, and longer\n")  # any file in the workspace changed stops the run
+    assert intents.command_content("cd repo && sh setup.sh", "", workspace, workspace) != before
+    outside = tmp_path / "secret.sh"
+    outside.write_text("never shown\n")
+    assert "never shown" not in intents.command_content("sh ../secret.sh", "", workspace, workspace)
+
+
+def test_a_proposal_nobody_described_needs_face_id_unless_it_can_be_undone():
+    def tier(**fields):
+        made = Proposal(id="prop_x", kind="other", title="T", summary="S", details=[], revision=1, can_undo=True, status="waiting")
+        made = made.model_copy(update=fields)
+        return intents.tier_for(intents.from_proposal(made).kind, None, intents.from_proposal(made).at_least)
+
+    assert tier() == "auth"  # other: Face ID
+    assert tier(kind="booking", can_undo=False) == "auth"
+    assert tier(kind="booking", can_undo=True) == "tap"
+
+
 def test_a_cart_total_that_changed_stops_the_purchase(server):
     phone = pair(server, "iPhone", Phone())
     june = server.app.state.june

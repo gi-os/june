@@ -23,6 +23,7 @@ import binascii
 import datetime as dt
 import hashlib
 import json
+import os
 import re
 import secrets
 from collections.abc import Callable
@@ -255,10 +256,13 @@ def describe(proposal: Proposal) -> str:
 
 def from_proposal(proposal: Proposal) -> Parts:
     """Parts for a proposal nobody described: its kind from ``Proposal.kind``, its target from who it goes
-    to or its title, and its content from its own title, details and cost, read again when it changes."""
+    to or its title, and its content from its own title, details and cost, read again when it changes.
+    Its tier is ``auth`` unless it is a known kind that can be undone."""
     kind = _FROM_PROPOSAL_KIND.get(proposal.kind, "other")
     to = next((detail.value for detail in proposal.details if detail.id == "to"), "")
-    return parts(kind, to or proposal.title, lambda: describe(proposal))
+    # Nobody said what this is: Face ID unless it is a known kind that can be undone.
+    careful = "auth" if kind == "other" or not proposal.can_undo else None
+    return parts(kind, to or proposal.title, lambda: describe(proposal), at_least=careful)
 
 
 def make(proposal: Proposal, made: Parts, content: str) -> Intent:
@@ -286,36 +290,79 @@ def make(proposal: Proposal, made: Parts, content: str) -> Intent:
 # --- content for the kinds that run something -----------------------------------------------------
 
 MOST_SCRIPT = 64 * 1024  # a script longer than this is listed by its SHA-256, not written out
+MOST_FILES = 20_000  # files the workspace fingerprint looks at, at most
 
 
-def command_content(command: str, folder: str, base: Path | None) -> str:
-    """A command's content: the line, the folder, and each file in the folder that the line names,
-    written out (or listed by name and SHA-256 when it isn't short text). Read again just before it runs,
-    so a script edited after you approved it is caught."""
+def command_content(command: str, folder: str, base: Path | None, workspace: Path | None = None) -> str:
+    """A command's content: the line, the folder, each file the line names (written out, or listed by name and
+    SHA-256 when it isn't short text), and a fingerprint of the whole workspace. Files are looked for in the
+    folder and in every folder the line moves into (``cd repo && sh setup.sh``). Written out again just before
+    the command runs, so a script edited after you approved it, or any other file changed in the workspace,
+    stops it."""
     lines = [f"Command: {command}", f"In: {folder or '.'}"]
-    if base is not None:
-        seen: set[str] = set()
-        for word in re.findall(r"[\w./-]+", command):
-            word = word.removeprefix("./")
-            if not word or word in seen or word.startswith("-"):
+    if base is None:
+        return "".join(f"{line}\n" for line in lines)
+    root = (workspace or base).resolve()
+    words = re.findall(r"[^\s;&|()<>'\"`$]+", command)
+    places = [base.resolve()]
+    for before, word in zip(["", *words], words):
+        if before in ("cd", "pushd"):
+            place = _inside(places[-1], word, root)
+            if place is not None and place.is_dir():
+                places.append(place)
+    shown: set[Path] = set()
+    for word in words:
+        if word.startswith("-"):
+            continue
+        for place in places:
+            path = _inside(place, word, root)
+            if path is None or path in shown or not path.is_file():
                 continue
-            seen.add(word)
-            try:
-                path = (base / word).resolve()
-                if not path.is_file() or not path.is_relative_to(base.resolve()):
-                    continue
-                data = path.read_bytes()
-            except (OSError, ValueError):
-                continue
-            sha = hashlib.sha256(data).hexdigest()
-            try:
-                text = data.decode("utf-8")
-            except UnicodeDecodeError:
-                text = None
-            if text is None or len(data) > MOST_SCRIPT:
-                lines.append(f"File {word}: sha256 {sha}")
-            else:
-                lines.append(f"--- {word} (sha256 {sha})")
-                lines.extend(text.splitlines())
-                lines.append(f"--- end of {word}")
+            shown.add(path)
+            lines.extend(_written_out(path, path.relative_to(root).as_posix()))
+    lines.append(fingerprint_folder(root))
     return "".join(f"{line}\n" for line in lines)
+
+
+def _inside(place: Path, word: str, root: Path) -> Path | None:
+    try:
+        path = (place / word).resolve()
+    except (OSError, ValueError, RuntimeError):
+        return None
+    return path if path.is_relative_to(root) else None
+
+
+def _written_out(path: Path, name: str) -> list[str]:
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return [f"File {name}: can't be read"]
+    sha = hashlib.sha256(data).hexdigest()
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        text = None
+    if text is None or len(data) > MOST_SCRIPT:
+        return [f"File {name}: sha256 {sha}"]
+    return [f"--- {name} (sha256 {sha})", *text.splitlines(), f"--- end of {name}"]
+
+
+def fingerprint_folder(root: Path) -> str:
+    """One line that changes when any file under ``root`` is added, removed, resized or rewritten (its path, size
+    and modification time). Git's own index and lock files are left out: reading a repository rewrites them."""
+    entries: list[str] = []
+    for top, folders, files in os.walk(root, followlinks=False):
+        folders.sort()
+        for name in sorted(files):
+            if name.endswith(".lock") or (name == "index" and Path(top).name == ".git"):
+                continue
+            path = Path(top) / name
+            try:
+                info = path.lstat()
+            except OSError:
+                continue
+            entries.append(f"{path.relative_to(root).as_posix()}\0{info.st_size}\0{info.st_mtime_ns}")
+            if len(entries) > MOST_FILES:
+                return f"Workspace: more than {MOST_FILES} files, only the files named above are checked"
+    sha = hashlib.sha256("\n".join(entries).encode("utf-8", "surrogateescape")).hexdigest()
+    return f"Workspace fingerprint: {sha} ({len(entries)} files)"

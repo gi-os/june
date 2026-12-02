@@ -1011,7 +1011,8 @@ class State:
         if kind == "command.run":
             commands = getattr(self, "commands", None)
             base = commands.folder(folder) if commands is not None and self.real else None
-            write = lambda: intents.command_content(command, folder, base)  # noqa: E731 - read again just before it runs
+            room = commands.workspace if commands is not None and self.real else None
+            write = lambda: intents.command_content(command, folder, base, room)  # noqa: E731 - read again just before it runs
             target = folder or "."
         else:
             write = f"{command}\n{data.get('explain') or ''}\n"
@@ -1093,7 +1094,7 @@ class State:
         base = self.commands.folder(folder)
         self.proposals.add(
             proposal, action=run,
-            intent=intents.parts("command.run", folder or ".", lambda: intents.command_content(command, folder, base)),
+            intent=intents.parts("command.run", folder or ".", lambda: intents.command_content(command, folder, base, self.commands.workspace)),
         )
         return (
             "Waiting for their OK: the card is in this chat, and it runs when they approve. Tell them in a few words what it does.",
