@@ -192,10 +192,12 @@ def wrap_bwrap(
     home_path = real(home if home is not None else Path(os.path.expanduser("~")))
     out = [BWRAP, "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"]  # noqa: S108
     # Hide the owner's home and June's data. Skip a folder that is "/" or does not exist.
-    for hidden in (home_path, data_path):
-        if hidden != "/" and Path(hidden).is_dir() and hidden != "/tmp":  # noqa: S108
-            out += ["--tmpfs", hidden]
+    hidden = [h for h in dict.fromkeys((home_path, data_path)) if h not in ("/", "/tmp") and Path(h).is_dir()]  # noqa: S108
+    for folder in hidden:
+        out += ["--tmpfs", folder]
     out += ["--bind", workspace_path, workspace_path]
+    for folder in hidden:  # the empty stand-ins cannot be written to either (the workspace inside stays writable)
+        out += ["--remount-ro", folder]
     config = real(config_file or find_config() or "/nonexistent/june-config")
     if Path(config).is_file() and not Path(config).is_relative_to(workspace_path):
         out += ["--ro-bind", "/dev/null", config]

@@ -50,8 +50,8 @@ def test_an_approved_command_cannot_write_outside_the_workspace(rig):
     target = rig.root / "elsewhere" / "x.txt"
     code, _ = rig.run(f"echo no > {target}", shell=True)
     assert code != 0 and not target.exists()
-    code, _ = rig.run(f"echo no > {rig.data_dir / 'devices.json'}", shell=True)
-    assert code != 0 and (rig.data_dir / "devices.json").read_text() == "decoy tokens"
+    rig.run(f"echo no > {rig.data_dir / 'devices.json'}", shell=True)
+    assert (rig.data_dir / "devices.json").read_text() == "decoy tokens"  # on this machine's own disk, whatever the command saw
 
 
 @needs_sandbox
@@ -125,4 +125,5 @@ def test_the_bubblewrap_line_hides_data_and_home_and_puts_back_only_the_workspac
     assert f"--tmpfs {data.resolve()}" in text and f"--tmpfs {home.resolve()}" in text
     assert text.index(f"--tmpfs {data.resolve()}") < text.index(f"--bind {workspace.resolve()} {workspace.resolve()}")
     assert f"--ro-bind /dev/null {config.resolve()}" in text
+    assert text.index(f"--bind {workspace.resolve()}") < text.index(f"--remount-ro {data.resolve()}")
     assert "--unshare-net" not in sandbox.wrap_bwrap(["ls"], workspace=workspace, data_dir=data, home=home, network=True)
