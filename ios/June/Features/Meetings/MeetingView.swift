@@ -32,9 +32,8 @@ struct MeetingView: View {
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
         .task(id: id) {
-            if let loaded = await meetings.load(meeting: id) ?? meeting {
-                if loaded.service == nil { recorder.adoptPending(meetingID: id) }
-            } else {
+            recorder.adoptPending(meetingID: id)
+            if await meetings.load(meeting: id) == nil {
                 loadError = meetings.errorMessage
             }
         }
