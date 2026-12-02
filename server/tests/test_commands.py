@@ -32,7 +32,7 @@ def test_read_only_basics_run_at_once(tmp_path, command):
         "echo $(whoami)",
         "cat notes > copy",
         "ping example.com",  # a host name is a way out: the name itself carries data in the DNS lookup
-        "ping -c 1 203.0.113.9",  # so does an address
+        "ping -c 1 2001:db8::9",  # so does an address
         "ping -c 1 secret-value.evil.example",
         "pmset sleepnow",
         "",
