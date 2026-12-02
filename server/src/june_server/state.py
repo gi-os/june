@@ -65,6 +65,7 @@ from .brain import (
     system_prompt,
     tidy,
 )
+from .checkins import Checkins
 from .browser import RISKY, BrowserBusy, JuneBrowser, PlaywrightBackend, describe_page, domain_of, web_address
 from .commands import Commands, list_files, read_file, write_file
 from .importer import Importer, clean, clean_fact
@@ -157,12 +158,15 @@ class State:
         self.browser.on_change = self._browser_changed
         self.passwords = Bitwarden(settings.server.data_dir / "secrets" / "bw_session")
         self._browser_asks = 0
+        # June looks at your day by herself and speaks up when it's worth it (real servers with a model).
+        self.checkins = Checkins(self)
 
     # --- starting and stopping ---
 
     def start(self) -> None:
         """Begin the scripted background work. Needs a running event loop."""
         self.tasks.start()
+        self.checkins.start()
 
     def close_streams(self) -> None:
         """Ask every open event stream to end. Safe to call from a signal handler."""
@@ -171,6 +175,7 @@ class State:
 
     async def stop(self) -> None:
         self.close_streams()
+        await self.checkins.stop()
         await self.tasks.stop()
         await self.today.stop()
         await self.proposals.stop()
