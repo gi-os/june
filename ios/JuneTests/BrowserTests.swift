@@ -103,3 +103,270 @@ struct BrowserGeometryTests {
         #expect(BrowserGeometry.frameDistance(CGSize(width: 1, height: 1), view: .zero, frame: frame) == .zero)
     }
 }
+
+// MARK: The model
+
+/// A browser connection the test drives by hand.
+private final class FakeBrowser: BrowserLive, @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: AsyncThrowingStream<BrowserDown, Error>.Continuation?
+    private var sentMessages: [BrowserUp] = []
+    private var isClosed = false
+    /// When set, the connection fails as soon as it opens.
+    var failOnOpen: Error?
+
+    var sent: [BrowserUp] { lock.withLock { sentMessages } }
+    var closed: Bool { lock.withLock { isClosed } }
+
+    func messages() -> AsyncThrowingStream<BrowserDown, Error> {
+        AsyncThrowingStream { continuation in
+            lock.withLock { self.continuation = continuation }
+            if let failOnOpen { continuation.finish(throwing: failOnOpen) }
+        }
+    }
+    func send(_ message: BrowserUp) async throws { lock.withLock { sentMessages.append(message) } }
+    func close() { lock.withLock { isClosed = true; continuation?.finish() } }
+
+    func push(_ message: BrowserDown) { lock.withLock { continuation }?.yield(message) }
+    func end(with error: Error? = nil) { lock.withLock { continuation }?.finish(throwing: error) }
+}
+
+/// Collects the connections a model asks for.
+@MainActor
+private final class Maker {
+    var made: [FakeBrowser] = []
+    var failWith: Error?
+    var failOnOpen: Error?
+    func make() throws -> any BrowserLive {
+        if let failWith { throw failWith }
+        let fake = FakeBrowser()
+        fake.failOnOpen = failOnOpen
+        made.append(fake)
+        return fake
+    }
+}
+
+@MainActor
+private func eventually(_ what: String = "", _ check: () -> Bool) async -> Bool {
+    for _ in 0..<300 {
+        if check() { return true }
+        try? await Task.sleep(for: .milliseconds(10))
+    }
+    return check()
+}
+
+@MainActor
+struct BrowserModelTests {
+    let fast: (Int) -> Duration = { _ in .milliseconds(5) }
+
+    private func model(_ maker: Maker) -> BrowserModel {
+        BrowserModel(retryDelay: fast) { try maker.make() }
+    }
+
+    @Test func sendsNothingWhileDisconnected() async {
+        let maker = Maker()
+        let model = model(maker)
+        model.send(.tap(x: 1, y: 2))               // before start
+        #expect(model.state == .idle)
+        model.start()
+        #expect(await eventually { maker.made.count == 1 })
+        model.send(.tap(x: 1, y: 2))               // started, nothing heard yet
+        #expect(model.state == .idle)
+        #expect(maker.made[0].sent.isEmpty)
+        model.stop()
+    }
+
+    @Test func inputTakesTheBrowserAndGoesOutInOrder() async {
+        let maker = Maker()
+        let model = model(maker)
+        model.start()
+        #expect(await eventually { maker.made.count == 1 })
+        maker.made[0].push(.state(.needsYou, note: "Enter the code"))
+        #expect(await eventually { model.connected })
+        #expect(model.needsNote == "Enter the code")
+        #expect(!model.canHandBack)                 // the server only takes hand_back while it's yours
+
+        for n in 0..<20 { model.send(.text("\(n)")) }
+        model.send(.key(.enter))
+        #expect(await eventually { maker.made[0].sent.count == 21 })
+        #expect(maker.made[0].sent == (0..<20).map { .text("\($0)") } + [.key(.enter)])
+        #expect(model.state == .yours)
+        #expect(model.needsNote == nil)
+        #expect(model.canHandBack)
+
+        model.send(.handBack)
+        #expect(await eventually { maker.made[0].sent.last == .handBack })
+        maker.made[0].push(.state(.working, note: nil))
+        #expect(await eventually { model.state == .working })
+        #expect(!model.canHandBack)
+        model.stop()
+    }
+
+    @Test func readsPageFramesAndState() async {
+        let maker = Maker()
+        let model = model(maker)
+        model.start()
+        #expect(await eventually { maker.made.count == 1 })
+        maker.made[0].push(.page(url: "https://example.com", title: "Example"))
+        maker.made[0].push(.state(.working, note: nil))
+        #expect(await eventually { model.title == "Example" && model.state == .working })
+        #expect(model.url == "https://example.com")
+        #expect(model.stateLine == "June is browsing")
+        model.stop()
+    }
+
+    @Test func reconnectsWhenTheSocketDrops() async {
+        let maker = Maker()
+        let model = model(maker)
+        model.start()
+        #expect(await eventually { maker.made.count == 1 })
+        maker.made[0].push(.state(.working, note: nil))
+        #expect(await eventually { model.connected })
+        maker.made[0].end(with: URLError(.networkConnectionLost))
+        #expect(await eventually { maker.made.count == 2 })
+        #expect(!model.failed)
+        // Sending waits for the new connection to say something.
+        model.send(.tap(x: 1, y: 1))
+        #expect(maker.made[1].sent.isEmpty)
+        maker.made[1].push(.state(.idle, note: nil))
+        #expect(await eventually { model.connected })
+        model.send(.tap(x: 1, y: 1))
+        #expect(await eventually { maker.made[1].sent == [.tap(x: 1, y: 1)] })
+        #expect(maker.made[0].sent.isEmpty)
+        model.stop()
+    }
+
+    @Test func givesUpAfterAFewTries() async {
+        let maker = Maker()
+        maker.failOnOpen = URLError(.cannotConnectToHost)
+        let model = model(maker)
+        model.start()
+        #expect(await eventually { model.failed })
+        #expect(maker.made.count == 4)
+        #expect(model.failure == "Could not connect.")
+        model.retry()
+        #expect(!model.failed)
+        #expect(await eventually { model.failed })
+        #expect(maker.made.count == 8)
+    }
+
+    @Test func doesNotRetryWhenRefused() async {
+        let maker = Maker()
+        maker.failOnOpen = BrowserError.refused
+        let model = model(maker)
+        model.start()
+        #expect(await eventually { model.failed })
+        #expect(maker.made.count == 1)
+        #expect(model.failure == "Pair this phone in Settings.")
+    }
+
+    @Test func doesNotRetryWhenThePhoneIsNotPaired() async {
+        let maker = Maker()
+        maker.failWith = JuneAPIError.notPaired
+        let model = model(maker)
+        model.start()
+        #expect(await eventually { model.failed })
+        #expect(model.failure == "Pair this phone in Settings.")
+    }
+
+    @Test func stopClosesTheConnectionAndStaysStopped() async {
+        let maker = Maker()
+        let model = model(maker)
+        model.start()
+        #expect(await eventually { maker.made.count == 1 })
+        maker.made[0].push(.state(.yours, note: nil))
+        #expect(await eventually { model.connected })
+        model.stop()
+        #expect(maker.made[0].closed)
+        #expect(!model.connected)
+        model.send(.tap(x: 1, y: 1))
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(maker.made.count == 1)              // no reconnect after stop
+        #expect(maker.made[0].sent.isEmpty)
+        #expect(!model.failed)
+    }
+
+    @Test func startingAgainRightAfterStoppingRunsOneConnection() async {
+        let maker = Maker()
+        let model = model(maker)
+        model.start()
+        #expect(await eventually { maker.made.count == 1 })
+        model.stop()
+        model.start()
+        #expect(await eventually { maker.made.count == 2 })
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(maker.made.count == 2)
+        #expect(!maker.made[1].closed)              // the old loop left the new connection alone
+        maker.made[1].push(.state(.idle, note: nil))
+        #expect(await eventually { model.connected })
+        model.stop()
+    }
+}
+
+// MARK: The connection
+
+struct BrowserHandshakeTests {
+    @Test func opensTheLiveSocketWithTheDeviceToken() throws {
+        let base = try #require(URL(string: "https://june.example.com/v1"))
+        let connection = BrowserConnection(apiBase: base, token: "device-token")
+        #expect(connection.request.url?.absoluteString == "wss://june.example.com/v1/browser/live")
+        #expect(connection.request.value(forHTTPHeaderField: "Authorization") == "Bearer device-token")
+        connection.close()
+        let plain = BrowserConnection(apiBase: try #require(URL(string: "http://home.example.com:8787/v1")), token: "t")
+        #expect(plain.request.url?.absoluteString == "ws://home.example.com:8787/v1/browser/live")
+        plain.close()
+    }
+
+    @Test func theAPIHandsOutAConnectionOnlyWhenPaired() throws {
+        let paired = try HTTPJuneAPI(serverAddress: "https://june.example.com", token: "t")
+        #expect(try paired.browserLive() is BrowserConnection)
+        let unpaired = try HTTPJuneAPI(serverAddress: "https://june.example.com", token: nil)
+        #expect(throws: JuneAPIError.self) { try unpaired.browserLive() }
+    }
+}
+
+// MARK: Opening it
+
+@MainActor
+struct BrowserRoutingTests {
+    private func store(wide: Bool = false) -> AppStore {
+        let app = AppStore()
+        app.isWide = wide
+        return app
+    }
+
+    @Test func aTodayCardLinkOpensIt() {
+        let app = store()
+        app.perform(Action(id: "a1", label: "Take a look", kind: .link, target: "june://browser"))
+        #expect(app.browserRoute)
+        #expect(app.detail == .browser)
+    }
+
+    @Test func theAppLinkOpensItAndClosesSettings() {
+        let app = store()
+        app.showSettings = true
+        app.open(URL(string: "june://browser")!)
+        #expect(app.browserRoute)
+        #expect(!app.showSettings)
+        #expect(app.pairingLink == nil)
+    }
+
+    @Test func settingsOpensItAndTheNewestPickWinsOnTheSpread() {
+        let app = store(wide: true)
+        app.moneyRoute = true
+        app.showSettings = true
+        app.openBrowser()
+        #expect(app.detail == .browser)
+        #expect(!app.moneyRoute)
+        #expect(!app.showSettings)
+        app.closeDetail()
+        #expect(!app.browserRoute)
+    }
+
+    @Test func aNewConnectionClosesIt() {
+        let app = store()
+        app.openBrowser()
+        app.resetForNewConnection()
+        #expect(!app.browserRoute)
+    }
+}

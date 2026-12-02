@@ -137,6 +137,8 @@ enum BrowserError: Error, LocalizedError, Sendable {
 /// `GET /v1/browser/live` (a WebSocket). Sends the device token with the handshake.
 final class BrowserConnection: BrowserLive, @unchecked Sendable {
     private let task: URLSessionWebSocketTask
+    /// The handshake request, with the device token.
+    let request: URLRequest
     private let onUnauthorized: (@Sendable () -> Void)?
     private let lock = NSLock()
     private var closing = false
@@ -149,6 +151,7 @@ final class BrowserConnection: BrowserLive, @unchecked Sendable {
         parts.scheme = parts.scheme == "https" ? "wss" : "ws"
         var request = URLRequest(url: parts.url!)
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        self.request = request
         task = session.webSocketTask(with: request)
         // Frames are base64 JPEGs, well past the 1 MB default.
         task.maximumMessageSize = 16 * 1024 * 1024

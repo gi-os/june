@@ -11,35 +11,62 @@ final class BrowserModel {
     private(set) var url = ""
     private(set) var state: BrowserState = .idle
     private(set) var note: String?
-    private(set) var failed = false
+    /// Why the connection gave up, or nil while it is working or trying again.
+    private(set) var failure: String?
     private(set) var connected = false
+    /// True once something came through, so a later drop reads "Reconnecting" and not "Connecting".
+    private var hasConnected = false
 
     private var live: (any BrowserLive)?
+    private var outbox: AsyncStream<BrowserUp>.Continuation?
     private var run: Task<Void, Never>?
+    /// Bumped by every start and stop. A loop that no longer holds the current number leaves everything alone.
+    private var generation = 0
     private let make: () throws -> any BrowserLive
+    private let retryDelay: (Int) -> Duration
 
-    init(make: @escaping () throws -> any BrowserLive) { self.make = make }
+    /// `retryDelay` is how long to wait before the given try (1, 2, ...).
+    init(retryDelay: @escaping (Int) -> Duration = { .seconds(min($0, 3)) },
+         make: @escaping () throws -> any BrowserLive) {
+        self.retryDelay = retryDelay
+        self.make = make
+    }
+
+    var failed: Bool { failure != nil }
 
     var stateLine: String {
+        guard connected else { return hasConnected ? "Reconnecting" : "Connecting" }
         switch state {
-        case .idle: "Idle"
-        case .working: "June is browsing"
-        case .needsYou: note.map { $0.isEmpty ? "June needs you" : "June needs you: \($0)" } ?? "June needs you"
-        case .yours: "You have it"
+        case .idle: return "Idle"
+        case .working: return "June is browsing"
+        case .needsYou: return "June needs you"
+        case .yours: return "You have it"
         }
     }
 
-    var canHandBack: Bool { state == .yours || state == .needsYou }
+    /// What June needs, in a few words, while it waits for you.
+    var needsNote: String? {
+        guard connected, state == .needsYou, let note, !note.isEmpty else { return nil }
+        return note
+    }
+
+    /// The server only takes `hand_back` while the browser is yours; input makes it yours.
+    var canHandBack: Bool { connected && state == .yours }
 
     func start() {
         guard run == nil else { return }
-        failed = false
-        run = Task { [weak self] in await self?.loop() }
+        failure = nil
+        generation &+= 1
+        let id = generation
+        run = Task { [weak self] in await self?.loop(id) }
     }
 
     func stop() {
+        generation &+= 1
         run?.cancel()
         run = nil
+        outbox?.finish()
+        outbox = nil
         live?.close()
         live = nil
         connected = false
@@ -50,36 +77,53 @@ final class BrowserModel {
         start()
     }
 
+    private func isCurrent(_ id: Int) -> Bool { id == generation && !Task.isCancelled }
+
     /// Connects, reads until the socket ends, and tries again a few times before giving up.
-    private func loop() async {
+    private func loop(_ id: Int) async {
         var attempt = 0
-        while !Task.isCancelled, attempt < 4 {
+        var giveUp: String?
+        while isCurrent(id), attempt < 4 {
+            let connection: any BrowserLive
+            do { connection = try make() } catch { giveUp = error.localizedDescription; break }
+            // One sender keeps input in the order it was made.
+            let (queue, outbox) = AsyncStream<BrowserUp>.makeStream()
+            let sender = Task { for await message in queue { try? await connection.send(message) } }
+            live = connection
+            self.outbox = outbox
             do {
-                let connection = try make()
-                live = connection
                 for try await message in connection.messages() {
+                    guard isCurrent(id) else { break }
+                    await apply(message)
+                    guard isCurrent(id) else { break }
                     connected = true
+                    hasConnected = true
                     attempt = 0
-                    apply(message)
                 }
-            } catch let error as BrowserError {
-                if case .refused = error { break }
+            } catch BrowserError.refused {
+                giveUp = BrowserError.refused.localizedDescription
             } catch {}
-            live?.close()
+            outbox.finish()
+            sender.cancel()
+            connection.close()
+            guard isCurrent(id) else { return }
             live = nil
+            self.outbox = nil
             connected = false
-            if Task.isCancelled { return }
+            if giveUp != nil { break }
             attempt += 1
-            try? await Task.sleep(for: .seconds(min(attempt, 3)))
+            try? await Task.sleep(for: retryDelay(attempt))
         }
-        if !Task.isCancelled { failed = true }
+        guard isCurrent(id) else { return }
+        failure = giveUp ?? BrowserError.closed("").localizedDescription
         run = nil
     }
 
-    private func apply(_ message: BrowserDown) {
+    private func apply(_ message: BrowserDown) async {
         switch message {
         case .frame(let data, let width, let height):
-            if let image = UIImage(data: data) {
+            // Decode off the main actor: frames come about ten times a second.
+            if let image = await Self.decode(data) {
                 frame = image
                 frameSize = CGSize(width: width, height: height)
             }
@@ -92,11 +136,17 @@ final class BrowserModel {
         }
     }
 
+    nonisolated private static func decode(_ data: Data) async -> UIImage? {
+        guard let image = UIImage(data: data) else { return nil }
+        return await image.byPreparingForDisplay() ?? image
+    }
+
+    /// Sends input to the page. Nothing is sent, and nothing changes here, while the socket is down.
     func send(_ message: BrowserUp) {
+        guard connected, let outbox else { return }
         // Input takes the browser straight away; the server confirms with a state message.
         if message != .handBack, state != .yours { state = .yours; note = nil }
-        guard let live else { return }
-        Task { try? await live.send(message) }
+        outbox.yield(message)
     }
 }
 
@@ -119,9 +169,10 @@ struct BrowserView: View {
     }
 }
 
-/// The browser itself, without its own navigation stack, so Settings can push it.
+/// The browser itself, without its own navigation stack.
 struct BrowserScreen: View {
     @Environment(AppStore.self) private var store
+    @Environment(\.scenePhase) private var scenePhase
     @State private var model: BrowserModel?
 
     var body: some View {
@@ -139,6 +190,10 @@ struct BrowserScreen: View {
             m.start()
         }
         .onDisappear { model?.stop(); model = nil }
+        // The socket doesn't survive the background, so close it there and open it again on return.
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background { model?.stop() } else if phase == .active { model?.start() }
+        }
     }
 }
 
@@ -156,12 +211,13 @@ private struct BrowserContent: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 addressBar
-                Text(model.stateLine)
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(model.state == .needsYou ? Color.clayText : Color.ink2)
-                    .accessibilityIdentifier("browserState")
+                    .disabled(!model.connected)
+                // The page stays where it is when the state line below it changes.
                 if model.failed { failedView } else { picture }
+                status
                 controls
+                    .disabled(!model.connected)
+                    .opacity(model.connected ? 1 : 0.5)
             }
             .padding(16)
         }
@@ -179,24 +235,37 @@ private struct BrowserContent: View {
             }
             .accessibilityLabel("Back")
             .accessibilityIdentifier("browserBack")
-            VStack(alignment: .leading, spacing: 2) {
-                if !model.title.isEmpty {
-                    Text(model.title).font(.footnote.weight(.semibold)).foregroundStyle(Color.ink).lineLimit(1)
-                        .accessibilityIdentifier("browserTitle")
-                }
-                TextField("Address", text: $address)
-                    .font(.footnote)
-                    .keyboardType(.URL)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .submitLabel(.go)
-                    .focused($addressFocused)
-                    .onSubmit { goToAddress() }
-                    .accessibilityIdentifier("browserAddress")
+            TextField("Address", text: $address)
+                .font(.footnote)
+                .keyboardType(.URL)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(.go)
+                .focused($addressFocused)
+                .onSubmit { goToAddress() }
+                .padding(.horizontal, 12).frame(minHeight: 44)
+                .background(Color.card, in: RoundedRectangle(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.line, lineWidth: 1))
+                .accessibilityIdentifier("browserAddress")
+        }
+    }
+
+    private var status: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            if !model.title.isEmpty {
+                Text(model.title)
+                    .font(.footnote).foregroundStyle(Color.ink2).lineLimit(1)
+                    .accessibilityIdentifier("browserTitle")
             }
-            .padding(.horizontal, 12).padding(.vertical, 6)
-            .background(Color.card, in: RoundedRectangle(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.line, lineWidth: 1))
+            Text(model.stateLine)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(model.state == .needsYou && model.connected ? Color.clayText : Color.ink)
+                .accessibilityIdentifier("browserState")
+            if let note = model.needsNote {
+                Text(note)
+                    .font(.subheadline).foregroundStyle(Color.ink2)
+                    .accessibilityIdentifier("browserNote")
+            }
         }
     }
 
@@ -219,21 +288,24 @@ private struct BrowserContent: View {
         .onGeometryChange(for: CGSize.self) { $0.size } action: { viewSize = $0 }
         .contentShape(Rectangle())
         .gesture(SpatialTapGesture().onEnded { tap($0.location) })
-        .simultaneousGesture(
+        // Not simultaneous: a drag on the page scrolls the page, not this screen.
+        .highPriorityGesture(
             DragGesture(minimumDistance: 10)
                 .onChanged { drag($0) }
-                .onEnded { _ in flushScroll(force: true); dragLast = nil }
+                .onEnded { _ in flushScroll(); dragLast = nil }
         )
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("June's browser, \(model.title.isEmpty ? "loading" : model.title)")
-        .accessibilityAddTraits(.isImage)
+        .accessibilityHint("Tap or drag to use the page.")
+        .accessibilityAddTraits([.isImage, .allowsDirectInteraction])
         .accessibilityIdentifier("browserFrame")
     }
 
     private var failedView: some View {
         VStack(spacing: 12) {
-            Text("Could not connect")
+            Text(model.failure ?? "Could not connect")
                 .font(.subheadline).foregroundStyle(Color.ink2)
+                .multilineTextAlignment(.center)
             Button("Try again") { model.retry() }
                 .buttonStyle(PillButtonStyle(height: 44))
                 .accessibilityIdentifier("browserRetry")
@@ -244,7 +316,7 @@ private struct BrowserContent: View {
     private var controls: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
-                TextField("Type here", text: $typed)
+                TextField("Type into the page", text: $typed)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .submitLabel(.send)
@@ -315,10 +387,10 @@ private struct BrowserContent: View {
             dragAccum.height -= value.location.y - last.y
         }
         dragLast = value.location
-        if Date.now.timeIntervalSince(lastScroll) >= 0.25 { flushScroll(force: false, at: value.startLocation) }
+        if Date.now.timeIntervalSince(lastScroll) >= 0.25 { flushScroll(at: value.startLocation) }
     }
 
-    private func flushScroll(force: Bool, at start: CGPoint? = nil) {
+    private func flushScroll(at start: CGPoint? = nil) {
         guard dragAccum != .zero else { return }
         let origin = start ?? CGPoint(x: viewSize.width / 2, y: viewSize.height / 2)
         let distance = BrowserGeometry.frameDistance(dragAccum, view: viewSize, frame: model.frameSize)
