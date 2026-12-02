@@ -32,6 +32,14 @@ struct AppsView: View {
         }
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
+        // The page you are on is kept in the route, so folding or unfolding the Duo opens the same page, and a link to
+        // another app while this is open moves to it.
+        .onChange(of: path) { _, now in
+            if store.appsRoute != nil, store.appsRoute?.app != now.last { store.appsRoute = AppsRoute(app: now.last) }
+        }
+        .onChange(of: store.appsRoute) { _, route in
+            if let route, route.app != path.last { path = route.app.map { [$0] } ?? [] }
+        }
     }
 
     private var list: some View {

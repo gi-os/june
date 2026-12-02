@@ -432,6 +432,38 @@ struct AppsStoreTests {
         #expect(store.loadErrors[MockApps.coffeeID] == "App not found")
     }
 
+    @Test func anExpenseFromAnotherMonthIsKeptButNotCounted() async throws {
+        let (_, store) = makeStore()
+        var october = goodExpense
+        october["date"] = "2026-10-10"
+        #expect(await store.run(MockApps.budgetID, action: "add_expense", values: october) == .done(message: "Added $25.00 for Coffee beans"))
+        let view = try #require(store.views[MockApps.budgetID])
+        #expect(stat(view, "Spent") == "$919" && stat(view, "Entries") == "16")
+        let week2 = view.blocks.compactMap { block -> Double? in
+            if case .chart(_, let points, _) = block { return points.first { $0.label == "Nov 8" }?.value } else { return nil }
+        }.first
+        #expect(week2 == 168.8)
+        // It still shows in Recent.
+        let recent = view.blocks.compactMap { block -> [Block.Row]? in
+            if case .list(let rows, let empty) = block, empty == "No spending yet" { return rows } else { return nil }
+        }.first
+        #expect(recent?.contains { $0.title == "Coffee beans" } == true)
+    }
+
+    @Test func theCoffeeChartCountsWhatIsLogged() async throws {
+        let (_, store) = makeStore()
+        func lastWeek() -> Double? {
+            store.views[MockApps.coffeeID]?.blocks.compactMap { block -> Double? in
+                if case .chart(_, let points, _) = block { return points.last?.value } else { return nil }
+            }.first
+        }
+        await store.load(MockApps.coffeeID)
+        #expect(lastWeek() == 19.0)
+        #expect(await store.decide(MockApps.coffeeID, keep: true))
+        #expect(await store.run(MockApps.coffeeID, action: "log_coffee") == .done(message: "Added $4.50 for coffee"))
+        #expect(lastWeek() == 23.5)
+    }
+
     @Test func deletingAnAppRemovesItFromTheList() async throws {
         let (_, store) = makeStore()
         await store.loadList()
@@ -473,6 +505,14 @@ struct AppsLinkTests {
         #expect(app.detail == .apps(AppsRoute(app: nil)))
     }
 
+    @Test func theRouteKeepsTheAppYouAreOn() {
+        let app = makeApp()
+        app.openApps()
+        // Moving into an app keeps its place in the route, so a sheet built after folding shows the same page.
+        app.appsRoute = AppsRoute(app: "app_budget")
+        #expect(app.appsRoute?.app == "app_budget" && app.detail == .apps(AppsRoute(app: "app_budget")))
+    }
+
     @Test func appLinkOpensThatApp() {
         let app = makeApp()
         app.open(URL(string: "june://apps/app_budget")!)
@@ -501,6 +541,22 @@ struct AppsLinkTests {
         app.openApps("app_budget")
         app.useSampleData = false
         #expect(app.appsRoute == nil)
+    }
+}
+
+// MARK: Charts
+
+struct AppChartDescriptorTests {
+    @Test func theAudioGraphFollowsAChartThatChangesInPlace() throws {
+        let before = AppChartDescriptor(kind: .bar, points: [.init(label: "A", value: 10), .init(label: "B", value: 20)], unit: "$")
+        let descriptor = before.makeChartDescriptor()
+        #expect(descriptor.series.first?.dataPoints.compactMap { $0.yValue?.__number } == [10, 20])
+
+        let after = AppChartDescriptor(kind: .bar, points: [.init(label: "A", value: 10), .init(label: "B", value: 24.5), .init(label: "C", value: 3)], unit: "$")
+        after.updateChartDescriptor(descriptor)
+        #expect(descriptor.series.first?.dataPoints.compactMap { $0.yValue?.__number } == [10, 24.5, 3])
+        #expect(descriptor.series.first?.dataPoints.map { $0.xValue.__category } == ["A", "B", "C"])
+        #expect(descriptor.summary == after.summary)
     }
 }
 

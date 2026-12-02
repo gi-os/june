@@ -25,7 +25,7 @@ struct RootView: View {
             case .draft(let route): "draft:\(route.id)"
             case .money: "money"
             case .browser: "browser"
-            case .apps(let route): "apps:\(route.id)"
+            case .apps: "apps"   // one sheet while you move between apps, so folding keeps your place
             case .wiki(let route): "wiki:\(route.id)"
             case .meeting(let id): "meeting:\(id)"
             }

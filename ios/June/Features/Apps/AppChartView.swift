@@ -108,7 +108,8 @@ struct AppChartDescriptor: AXChartDescriptorRepresentable {
             + "\(AppUnit.format(low, unit: unit, compact: false)) to \(AppUnit.format(high, unit: unit, compact: false))"
     }
 
-    func makeChartDescriptor() -> AXChartDescriptor {
+    /// The axes and the one series, from the current points.
+    private func parts() -> (x: AXCategoricalDataAxisDescriptor, y: AXNumericDataAxisDescriptor, series: AXDataSeriesDescriptor) {
         // The audio graph needs distinct category names.
         var seen: [String: Int] = [:]
         let names = points.map { point -> String in
@@ -124,10 +125,20 @@ struct AppChartDescriptor: AXChartDescriptorRepresentable {
                                             range: low...high, gridlinePositions: []) { AppUnit.format($0, unit: unit, compact: false) }
         let series = AXDataSeriesDescriptor(name: "", isContinuous: kind == .line,
                                             dataPoints: zip(names, values).map { AXDataPoint(x: $0, y: $1) })
-        return AXChartDescriptor(title: "Chart", summary: summary, xAxis: x, yAxis: y, additionalAxes: [], series: [series])
+        return (x, y, series)
     }
 
+    func makeChartDescriptor() -> AXChartDescriptor {
+        let p = parts()
+        return AXChartDescriptor(title: "Chart", summary: summary, xAxis: p.x, yAxis: p.y, additionalAxes: [], series: [p.series])
+    }
+
+    /// The chart changed in place (an action moved a number): the audio graph follows, not just the summary.
     func updateChartDescriptor(_ descriptor: AXChartDescriptor) {
+        let p = parts()
         descriptor.summary = summary
+        descriptor.xAxis = p.x
+        descriptor.yAxis = p.y
+        descriptor.series = [p.series]
     }
 }
