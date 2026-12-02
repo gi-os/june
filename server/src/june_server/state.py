@@ -257,7 +257,7 @@ class State:
             cards[1].view = sample_life.photos_view()
             sample_cards = [*cards, *sample_life.live_cards()]
         self.today = TodayCards(sample_cards, settings.sample_delay, review=self.voice.review)
-        self.proposals = Proposals(settings.sample_delay, on_change=self._proposal_changed)
+        self.proposals = Proposals(settings.sample_delay, self._proposal_changed, settings.server.data_dir / "proposals.json" if self.real else None)
         if not self.real:
             for proposal, outcome in sample_life.proposals():
                 self.proposals.add(proposal, outcome)

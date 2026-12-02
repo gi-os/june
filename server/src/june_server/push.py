@@ -482,7 +482,9 @@ class Notifier:
         self._jobs: list[asyncio.Task] = []
         self._tries: Counter[str] = Counter()
         self._suggested: set[str] = set()
-        self._waiting_now: set[str] = set()
+        # Whether a phone, by its key in the store, is still paired. Set by the app; a phone that was unpaired, here or
+        # with ``june devices revoke``, gets nothing and its token goes.
+        self.paired: Callable[[str], bool] = lambda owner: True
 
     @property
     def on(self) -> bool:
@@ -772,6 +774,9 @@ class Notifier:
         collapse = hashlib.sha256(note.key.encode()).hexdigest()[:32]
         sent, retry = 0, False
         for device in devices:
+            if not self.paired(device.owner):
+                self.store.drop_token(device.token)
+                continue
             result = await self.apns.send(device.token, device.environment, payload, topic_expires=int(expires.timestamp()), collapse=collapse)
             if result.ok:
                 sent += 1

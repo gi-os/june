@@ -690,3 +690,13 @@ def test_only_a_reminder_with_no_time_waits_for_the_morning(phone, fake, now, da
     sweep(phone)
     assert [push.body["aps"]["alert"]["title"] for push in fake.pushes] == ["Renew the library card"] if midnight_push_at == "09:00" else expected
     assert len(fake.pushes) == 1
+
+
+def test_a_phone_removed_while_the_server_runs_is_never_pushed_to(phone, fake, push_settings):
+    """``june devices revoke`` is another process: it changes devices.json, and the server only sees the file change."""
+    path = push_settings.server.data_dir / "devices.json"
+    path.write_text("{}")  # every phone is unpaired
+    waiting(phone)
+    sweep(phone)
+    assert fake.pushes == []
+    assert june(phone).notifier.store.devices() == []  # and its push token went with it

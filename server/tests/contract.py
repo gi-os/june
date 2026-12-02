@@ -83,7 +83,7 @@ def clock(value, path):
     assert isinstance(value, str) and _CLOCK.match(value), f"{path}: expected HH:MM, got {value!r}"
 
 
-ERROR_CODES = ("unauthorized", "invalid_code", "forbidden", "not_found", "method_not_allowed", "conflict", "invalid_request", "unavailable")
+ERROR_CODES = ("unauthorized", "invalid_code", "forbidden", "not_found", "method_not_allowed", "conflict", "invalid_request", "expired", "unavailable")
 
 
 def code(value, path):
@@ -237,6 +237,7 @@ PROPOSAL = {
     "image": Opt(IMAGE_REF),
     "status": OneOf("waiting", "approved", "denied", "done", "failed", "expired"),
     "result": Opt(text),
+    "approved_by": Opt({"device_id": Opt(ident), "name": Opt(text), "signed_with": OneOf("tap", "auth", "none"), "at": iso_time}),
 }
 
 _VIEWS = {
