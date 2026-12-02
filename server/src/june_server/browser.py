@@ -150,6 +150,7 @@ class Backend:
     async def back(self) -> None: ...
     async def settle(self) -> None: ...
     async def read(self) -> dict: ...
+    async def all_text(self) -> str: ...
     async def element(self, ref: str) -> dict | None: ...
     async def mark(self, ref: str) -> str | None: ...
     async def click_ref(self, ref: str) -> None: ...
@@ -322,6 +323,10 @@ class PlaywrightBackend(Backend):
         page["title"] = page.get("title") or await self.page_title()
         return page
 
+    async def all_text(self) -> str:
+        """The whole page's text, scrolled or not: for checking an approved total."""
+        return await self._page.evaluate("() => document.body ? document.body.innerText : ''")
+
     def _ref(self, ref: str):
         return self._page.locator(f'[data-june-ref="{ref}"]').first
 
@@ -452,9 +457,20 @@ class PlaywrightBackend(Backend):
             except Exception:
                 return False  # the page went away: it was sent
 
-        await secret.press("Enter")
-        await self.settle()
-        if self._page is page and await still_waiting():
+        sent: list[str] = []
+
+        def watch(request) -> None:
+            if request.method != "GET":
+                sent.append(request.method)
+
+        page.on("request", watch)
+        try:
+            await secret.press("Enter")
+            await self.settle()
+        finally:
+            page.remove_listener("request", watch)
+        # Only if Enter sent nothing at all: a site that turned the sign-in down in place gets no second try.
+        if self._page is page and not sent and await still_waiting():
             # This form only sends on its button.
             form = secret.locator("xpath=ancestor::form[1]")
             button = await self._first(
