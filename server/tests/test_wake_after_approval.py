@@ -407,3 +407,16 @@ def test_a_chat_turn_the_app_walks_away_from_lets_the_next_one_run(model_chat, f
     assert events[-1][0] == "done" and events[-1][1]["text"] == "hi again"
     # The model at home finishes the walked-away answer by itself: let it, before the server stops.
     until(lambda: not any(thread.name == "june-model" for thread in threading.enumerate()), WAIT)
+
+
+def test_a_no_to_a_card_asked_with_only_a_photo_still_holds(model_chat, fake_model):
+    from test_images import picture, upload
+
+    ref = upload(model_chat, picture()).json()
+    fake_model.replies += [call("run_command", command="touch nope.txt", why="Save the photo's notes"), "asked"]
+    proposal = dict(send(model_chat, text="", images=[ref["id"]], agent="local"))["proposal"]
+    fake_model.replies += [call("run_command", command="touch nope.txt", why="Again"), "ok, I won't"]
+    answer(model_chat, proposal, "deny")
+    settled(model_chat)
+    assert fake_model.calls[-1]["messages"][-1]["content"].startswith("They said no to that command. Don't ask again")
+    assert [p for p in model_chat.get("/v1/proposals?status=waiting").json() if p["id"].startswith("prop_cmd_")] == []

@@ -766,7 +766,7 @@ class State:
         assert brain is not None
         withheld = self.withheld_for(brain)
         history = self.messages
-        if request:  # carrying on after a card: what they wrote meanwhile gets its own turn next, not this one
+        if request is not None:  # carrying on after a card (even one asked with only a photo): what they wrote meanwhile waits its turn
             history = [m for m in history if m.role != "you" or m.text not in self._queued]
         else:
             self._said_no.clear()  # they said something new in chat: June may ask again
@@ -823,7 +823,7 @@ class State:
         turn: dict = {"browsed": outside, "fetched": fetched, "withheld": withheld, "brain": brain}  # after outside content a turn saves no skills and writes no files
         offered = await self._offered()
         draft = ""
-        if request:  # ``text`` is June's own note to carry on (see _carry_on): a card raised now names what they asked for
+        if request is not None:  # ``text`` is June's own note to carry on (see _carry_on): a card raised now names what they asked for
             turn["asked"] = request
 
         def check() -> None:
