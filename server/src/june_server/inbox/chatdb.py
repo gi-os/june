@@ -157,12 +157,16 @@ def opened(path: Path) -> Iterator[sqlite3.Connection]:
     if state == "missing":
         raise ChatDbError("missing", "There is no Messages database here")
     scratch: Path | None = None
+    db: sqlite3.Connection | None = None
     try:
         try:
             db = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=10)
             db.execute("PRAGMA query_only = ON")
             db.execute("SELECT 1 FROM message LIMIT 1").fetchall()  # fails now if the WAL can't be read
         except sqlite3.Error:
+            if db is not None:  # the first try is closed before the second opens
+                db.close()
+                db = None
             # Messages has it open in a way a read-only open can't share: read a copy, WAL files too.
             scratch = Path(tempfile.mkdtemp(prefix="june-chat-"))
             for suffix in ("", "-wal", "-shm"):
@@ -171,10 +175,7 @@ def opened(path: Path) -> Iterator[sqlite3.Connection]:
                     shutil.copy2(source, scratch / ("chat.db" + suffix))
             db = sqlite3.connect(f"{(scratch / 'chat.db').as_uri()}?mode=ro", uri=True, timeout=10)
             db.execute("PRAGMA query_only = ON")
-        try:
-            yield db
-        finally:
-            db.close()
+        yield db
     except PermissionError as problem:
         raise ChatDbError("no_access", "Full Disk Access is missing") from problem
     except sqlite3.Error as problem:
@@ -182,6 +183,8 @@ def opened(path: Path) -> Iterator[sqlite3.Connection]:
         kind = "no_access" if "not permitted" in text or "authorization" in text or "unable to open" in text else "broken"
         raise ChatDbError(kind, "The Messages database can't be read") from problem
     finally:
+        if db is not None:
+            db.close()
         if scratch is not None:
             shutil.rmtree(scratch, ignore_errors=True)
 

@@ -28,6 +28,7 @@ from .redact import redact
 
 SCHEMA = "2"
 EXCERPT = 1500  # characters kept of each message until its thread is read
+MOST_TO_SCAN = 20_000  # characters of one message looked at for codes: the rest is not kept anyway
 
 _TABLES = """
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -112,6 +113,11 @@ class InboxStore:
                 self._db.executescript(_TABLES)
                 self._db.execute("INSERT INTO meta VALUES ('schema', ?)", (SCHEMA,))
 
+    def close(self) -> None:
+        """Let go of the file. The store can't be used after this."""
+        with self._lock:
+            self._db.close()
+
     # --- cursors ---
 
     def cursor(self, key: str) -> str | None:
@@ -142,13 +148,17 @@ class InboxStore:
     def add(self, entries: list[Entry]) -> set[str]:
         """Keep messages (ones already kept are left alone). Returns the threads that changed."""
         touched: set[str] = set()
+        # Codes and sign-in links never get past here: not kept, so never read, filed or shown. Done before the
+        # lock is taken, so a long text can't hold up the other readers and writers.
+        rows = [
+            (
+                e.id, e.source, e.account, e.folder, e.thread, redact(e.title[:500]), stamp(e.at), e.sender, e.addr,
+                int(e.me), e.flag, json.dumps(e.people), redact(e.body[:MOST_TO_SCAN])[:EXCERPT], e.idate,
+            )
+            for e in entries
+        ]  # fmt: skip
         with self._lock, self._db:
-            for e in entries:
-                # Codes and sign-in links never get past here: not kept, so never read, filed or shown.
-                row = (
-                    e.id, e.source, e.account, e.folder, e.thread, redact(e.title), stamp(e.at), e.sender, e.addr,
-                    int(e.me), e.flag, json.dumps(e.people), redact(e.body)[:EXCERPT], e.idate,
-                )  # fmt: skip
+            for e, row in zip(entries, rows):
                 added = self._db.execute("INSERT OR IGNORE INTO messages VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)", row)
                 if added.rowcount:
                     touched.add(e.thread)

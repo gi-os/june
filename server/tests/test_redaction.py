@@ -84,6 +84,17 @@ def test_ordinary_words_are_left_alone(text):
     assert redact(text) == text
 
 
+def test_a_text_made_to_make_the_matching_slow_is_not_slow():
+    import time
+
+    # Many code words, each followed by digits stuck to letters: the shape that made an earlier pattern try
+    # about a million ways per word.
+    for text in (("code " + "a1" * 20 + " ") * 200, ("verification " + "1a" * 20 + " ") * 200, "pin " + "1 " * 5000, "code " + "a.1" * 3000):
+        started = time.perf_counter()
+        redact(text)
+        assert time.perf_counter() - started < 1.0
+
+
 def mailbox_with_secrets(rig):
     box = rig.mailbox()
     box.add(

@@ -259,6 +259,10 @@ class Inbox:
         if task is not None:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+        with self._guard:  # nothing reads or writes the store after this; it is opened again if something asks
+            store, self._store = self._store, None
+            if store is not None:
+                store.close()
 
     def wake(self) -> None:
         if self._wake is not None:

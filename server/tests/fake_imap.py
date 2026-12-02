@@ -158,5 +158,12 @@ def serve(box: Mailbox):
     """Start the server. Returns (port, stop)."""
     server = _Server(("127.0.0.1", 0), _Handler)
     server.box = box
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    return server.server_address[1], server.shutdown
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    def stop() -> None:
+        server.shutdown()
+        server.server_close()  # the listening socket too, or it stays open until the test run ends
+        thread.join(timeout=5)
+
+    return server.server_address[1], stop

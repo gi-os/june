@@ -30,7 +30,15 @@ _NOT_A_LABEL = "".join(f"(?<!{label} )" for label in ("postal", "zip", "post", "
 # and the digits there are at most 40 characters of one phrase: no sentence end (a full stop inside "example.test"
 # is not one), nothing from a marker, and numbers only as part of how long the code lasts ("valid for 10 minutes")
 # or of a name ("app2.example.test", "1Password"): not an option number, a floor or an order number.
-_GAP = r"(?:[^\d.!?\[\]]|\.(?!\s|$)|(?<=[A-Za-z.-])\d{1,3}(?!\d)|\d{1,3}(?=[A-Za-z])|\d{1,3}\s?(?:minutes?|mins?|seconds?|secs?|hours?|hrs?|days?)\b){0,40}?"
+_GAP = (
+    r"(?:(?>"  # atomic: the first way an element matches is the only one tried, so a bad text can't make the match backtrack
+    r"\d{1,3}\s?(?:minutes?|mins?|seconds?|secs?|hours?|hrs?|days?)\b"  # how long it lasts
+    r"|(?<=[A-Za-z.-])\d{1,3}(?!\d)"  # a number inside a name: app2, x1.example
+    r"|(?<![A-Za-z.-])\d{1,3}(?=[A-Za-z])"  # a name that starts with one: 1Password
+    r"|\.(?!\s|$)"  # a full stop that is not a sentence end
+    r"|[^\d.!?\[\]]"  # anything else but a number, a sentence end or a marker
+    r")){0,40}?"
+)
 _CODE_AFTER = re.compile(
     r"(?i)(\b(?:" + _NOT_A_LABEL + r"code|passcode|pin|otp|verification|one[- ]time)\b" + _GAP + r")(?:[A-Z]-)?" + _NOT_A_DATE + r"(" + _DIGITS + r")"
 )

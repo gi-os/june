@@ -51,6 +51,11 @@ class WikiIndex:
             if self._meta("schema") != SCHEMA:
                 self._start_over()
 
+    def close(self) -> None:
+        """Let go of the file. The index can't be used after this."""
+        with self._lock:
+            self._db.close()
+
     def _meta(self, key: str) -> str | None:
         try:
             row = self._db.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()

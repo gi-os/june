@@ -27,6 +27,9 @@ class WikiMemory:
             # The wiki moved on without the index: edits by hand, an undo, a new index.
             self.index.rebuild(self.store.pages(), self.store.head())
 
+    def close(self) -> None:
+        self.index.close()
+
     # --- bringing pages in ---
 
     def seed(self, pages: list[models.Page], kinds: dict[str, str]) -> None:

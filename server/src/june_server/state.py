@@ -246,6 +246,11 @@ class State:
         await self.proposals.stop()
         await self.meetings.stop()
         await self.browser.stop()
+        with self._wiki_lock:  # the search indexes are files: let go of them (they open again if something asks)
+            wikis, self._wiki, self._mine, self._importer = (self._wiki, self._mine), None, None, None
+        for wiki in wikis:
+            if wiki is not None:
+                wiki.close()
 
     # --- feedback ---
 
