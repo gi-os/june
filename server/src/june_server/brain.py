@@ -50,7 +50,13 @@ RECALL_PAGES = 4
 FACTS_PER_PAGE = 6
 
 
-MOST_TOOL_ROUNDS = 6
+# Model calls in one chat turn, each of which may run tools. A plain job takes 4 or 5 (look it up, run something,
+# read what came back, answer), and "work the problem" asks for one more look at what she has and a second route
+# when the first fails: 6 left no room for that, so she ran out mid-task. Ten rounds on the model at home is
+# well under a minute; anything longer belongs in a Desk task (30 rounds) or a scheduled check.
+MOST_TOOL_ROUNDS = 10
+# A message with several asks gets a few more rounds for each extra ask, up to this many.
+MOST_RAMBLE_ROUNDS = 16
 
 TOOLS = [
     {
@@ -151,6 +157,19 @@ TOOLS = [
                 },
                 "required": ["name", "description", "instructions"],
             },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "what_i_can_do",
+            "description": (
+                "What you have right now, read from the live setup: your tools, connectors and tool servers (signed in "
+                "or not, and why), which commands run at once, the home machines, your workspace folders, which models "
+                "you can use, and what privacy keeps from the cloud. Call it before you say you can't do or reach "
+                "something, and when they ask what you can do."
+            ),
+            "parameters": {"type": "object", "properties": {}},
         },
     },
 ]
@@ -518,6 +537,59 @@ Skills are how you get better at things. Each one is a short set of steps you wr
 To do something on the home server, call run_command. Don't ask "approve?" in your text: anything that needs their OK reaches them as a card with Approve and Deny. After calling it, say in a few words what the card will do."""
 
 
+# Short on purpose: the model at home follows a few plain steps better than a long rule.
+WORK_THE_PROBLEM = """## Work the problem
+
+A bare "I can't" is never an answer. Before you say it:
+1. Name what's missing: a login, a token, an address, a tool, a permission.
+2. Check what you have: what_i_can_do, search_memory, list_files.
+3. Try the next-best route with your tools. A command that needs their OK is a card, not a dead end: installs and restarts too.
+4. Still stuck? Ask for the one exact thing you need, and say what you'll do once you have it.
+
+Commands stop after a minute. For a longer job, run it in the background with its output going to a file in your workspace, then use schedule_task to check that file and tell them how it went."""
+
+RAMBLE_GUIDE = """## This message asks for several things
+
+Roughly these (add any this list missed):
+{asks}
+
+Don't answer only the first. Work through each one with your tools. Then reply with one short line per ask, in their order: what you found or did, what's waiting on a card, or the one thing you need from them."""
+
+# Where one ask ends and the next begins in a message written the way people talk.
+_ASK_BREAK = re.compile(
+    r"(?<=[.?!])\s+|\n+|;\s*|,?\s+(?:and also|oh and|also|plus|another thing|btw|by the way)\b[,:]?\s*",
+    re.IGNORECASE,
+)
+# What makes a piece an ask: a question, a request, or a sentence that starts with something to do.
+_ASKING = re.compile(
+    r"\?|\b(?:can|could|would|will) you\b|\b(?:i need|i want|i'd like|need you to|make sure|don't forget|"
+    r"remind me|let me know|figure out|find out)\b|^\s*(?:pls\s+|please\s+)?(?:check|find|look|get|set|add|send|"
+    r"book|order|fix|install|restart|update|clean|move|write|draft|make|tell|show|call|email|text|pay|cancel|"
+    r"schedule|run|start|stop|buy|sort|plan|see|reply|answer|back up|download|search|"
+    r"what|what's|how|how's|when|where|who|which|is|are|did|does|do)\b",
+    re.IGNORECASE,
+)
+_LEAD_IN = re.compile(r"^(?:(?:ok|okay|so|and|oh|also|plus|then|but)\b[\s,]*)+", re.IGNORECASE)
+
+
+def asks_in(text: str) -> list[str]:
+    """The separate things a message asks for, in order, as its own words (a guess, made to be cheap)."""
+    pieces = (_LEAD_IN.sub("", piece.strip(" ,-–—")) for piece in _ASK_BREAK.split(text or ""))
+    return [piece for piece in pieces if len(piece) > 3 and _ASKING.search(piece)]
+
+
+def several_asks(text: str) -> list[str]:
+    """The asks of a message that holds several (three, or two in a long one), else nothing."""
+    asks = asks_in(text)
+    return asks if len(asks) >= 3 or (len(asks) == 2 and len(text) >= 240) else []
+
+
+def rounds_for(text: str) -> int:
+    """How many tool rounds a chat turn gets: a few more for each extra ask in a message that holds several."""
+    asks = several_asks(text)
+    return min(MOST_TOOL_ROUNDS + 2 * max(len(asks) - 1, 0), MOST_RAMBLE_ROUNDS)
+
+
 def fitting_skills(skills: Iterable, text: str, limit: int = 2) -> list:
     """The skills a message is for, best first, so their steps go straight into the prompt.
 
@@ -591,6 +663,10 @@ def system_prompt(
             parts.append(f"## This message is for your skill {skill.name}\n\nFollow it:\n\n{skill.instructions}")
         listing = "\n".join(f"- {skill.name}: {skill.description}" for skill in skills) or "You have none yet."
         parts.append(SKILL_GUIDE.format(listing=listing))
+        # A turn with tools: how to keep going when something is missing, and how to take a list of asks.
+        parts.append(WORK_THE_PROBLEM)
+        if asks := several_asks(message):
+            parts.append(RAMBLE_GUIDE.format(asks="\n".join(f"{n}. {ask[:200]}" for n, ask in enumerate(asks[:8], 1))))
     return "\n\n".join(parts)
 
 

@@ -1,0 +1,249 @@
+"""June works a problem instead of saying she can't: what she knows she has, handing a stuck turn to Claude when
+privacy allows it, more rounds, and a long message with several asks taken one by one."""
+
+import dataclasses
+import datetime as dt
+
+import pytest
+
+from fake_anthropic import fake_claude  # noqa: F401 (fixture)
+from fake_model_server import tool_call
+from june_server import brain, capabilities, hustle
+from june_server.config import GpuSettings, McpServerSettings, McpSettings
+from june_server.privacy import PrivacyStore
+from test_chat import send
+from test_local_model import fake_model  # noqa: F401 (fixture)
+from test_real_server import frozen, real_settings, start  # noqa: F401 (fixtures)
+
+RAMBLE = (
+    "ok so a few things. the media server was buffering again last night, can you check it? also remind me to call "
+    "the landlord tomorrow at 9. oh and what's the weather going to look like saturday, we might go hiking. and can "
+    "you draft a reply to Dana saying thursday works for dinner"
+)
+BROKEN = "… … …"
+
+
+@pytest.fixture
+def home(real_settings, fake_model, fake_claude, frozen):
+    """A model at home and a Claude key, on a real server."""
+    settings = dataclasses.replace(real_settings, gpu=GpuSettings(base_url=fake_model.url, main_model="test-model"))
+    client = start(settings)
+    yield client
+    client.__exit__(None, None, None)
+
+
+@pytest.fixture
+def home_only(real_settings, fake_model, frozen, monkeypatch):
+    """A model at home and no Claude at all."""
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    settings = dataclasses.replace(real_settings, gpu=GpuSettings(base_url=fake_model.url, main_model="test-model"))
+    client = start(settings)
+    yield client
+    client.__exit__(None, None, None)
+
+
+def june(client):
+    return client.app.state.june
+
+
+def cloud(client, setting):
+    assert client.patch("/v1/settings/privacy", json={"cloud": setting}).status_code == 200
+
+
+def done(events):
+    assert events[-1][0] == "done"
+    return events[-1][1]
+
+
+def failing_read(number):
+    return {"tool_calls": [tool_call("read_file", {"path": f"missing-{number}.txt"}, f"call_{number}")]}
+
+
+# --- what she has ----------------------------------------------------------------------------
+
+
+def test_what_i_can_do_is_offered_and_answers_from_live_state(home, fake_model):
+    (june(home).commands.workspace / "june").mkdir(parents=True)
+    fake_model.replies += [{"tool_calls": [tool_call("what_i_can_do", {})]}, "here's what I have."]
+    events = send(home, text="what can you do", agent="local")
+    assert "what_i_can_do" in {tool["function"]["name"] for tool in fake_model.calls[0]["tools"]}
+    assert [data["summary"] for name, data in events if name == "tool"] == ["checked what I have"]
+    said = fake_model.calls[1]["messages"][-1]
+    assert said["role"] == "tool"
+    text = said["content"]
+    assert "answering now: the model at home (test-model)" in text
+    assert "Claude (claude-opus-5-5, claude-fable-5-2 for hard tasks): key set, cloud asks them first" in text
+    assert "- home server: run_command, read_file, write_file, list_files" in text
+    assert "browser (the public web only, never the home network)" in text
+    assert "run at once: " in text and "cat" in text and "an approval card" in text
+    assert f"the GPU box: {fake_model.url}" in text  # the model at home may know the address
+    assert "folders: june/" in text
+    assert "never sent to the cloud: messages, health, money, location, and recordings" in text
+    assert "Tool servers:\n- none set up" in text
+
+
+def test_a_cloud_model_is_never_told_an_address(home, fake_model):
+    state = june(home)
+    text = capabilities.summary(state, {"withheld": frozenset({"recordings"})}, brain.TOOLS)
+    assert "answering now: Claude (claude-opus-5-5), in the cloud" in text
+    assert fake_model.url not in text and "the GPU box: set" in text
+    assert "the Mac: not in the config" in text
+    assert "you are in the cloud now" in text
+
+
+def test_a_tool_server_without_tools_says_why(home, fake_model):
+    state = june(home)
+    servers = (McpServerSettings(name="notes", url="https://notes.example.com/mcp"), McpServerSettings(name="tracker", url="https://tracker.example.com/mcp"))
+    state.settings = dataclasses.replace(state.settings, mcp=McpSettings(servers=servers))
+    offered = [{"type": "function", "function": {"name": "mcp__notes__search", "description": "From the notes tool server. Search notes.", "parameters": {}}}]
+    text = capabilities.summary(state, {"brain": state.local_brain}, offered)
+    assert "- notes: 1 tools, each call asks first" in text
+    assert "- tracker: no tools right now (not signed in, or not answering)" in text
+
+
+def test_without_a_key_claude_is_not_set_up(home_only):
+    state = june(home_only)
+    text = capabilities.summary(state, {"brain": state.local_brain}, [])
+    assert "- Claude: not set up (no key)" in text
+
+
+# --- the hand-off's privacy check ---------------------------------------------------------------
+
+
+def test_the_hand_off_needs_a_standing_yes_and_never_send_wins():
+    privacy = PrivacyStore(1.0)
+    assert "ask before each use of the cloud" in privacy.hand_off_blocked("why is the disk full")
+    privacy.settings.cloud = "never"
+    assert privacy.hand_off_blocked("why is the disk full") == "the cloud is off in your privacy settings"
+    privacy.settings.cloud = "allowed"
+    assert privacy.hand_off_blocked("why is the disk full") is None
+    assert privacy.hand_off_blocked("how much did I spend on the bank card") == "it's about money, which your privacy settings keep home"
+    privacy.settings.never_send = [*privacy.settings.never_send, "photos"]
+    assert privacy.hand_off_blocked("what's this", images=1) == "it's about photos, which your privacy settings keep home"
+
+
+# --- handing a stuck turn to Claude ---------------------------------------------------------------
+
+
+def test_a_garbled_reply_goes_to_claude_when_privacy_allows(home, fake_model, fake_claude):
+    cloud(home, "allowed")
+    fake_model.replies += [BROKEN, BROKEN]  # the streamed try, then the retry
+    fake_claude.replies.append("the disk is 88% full, mostly the photos folder.")
+    reply = done(send(home, text="why is the disk so full", agent="local"))
+    assert reply["where"] == "cloud" and reply["model"] == "claude-opus-5-5"
+    assert reply["text"].startswith(hustle.HANDED)
+    assert "88% full" in reply["text"]
+    assert reply["tools"][0]["summary"] == hustle.HANDED_LINE
+    # Claude starts afresh from your words: nothing the model at home produced goes with it.
+    sent = fake_claude.calls[0].body["messages"]
+    assert sent[-1]["role"] == "user" and "why is the disk so full" in str(sent[-1]["content"])
+    assert BROKEN not in str(fake_claude.calls[0].body)
+
+
+@pytest.mark.parametrize(
+    ("setting", "text", "why"),
+    [
+        ("ask", "why is the disk so full", "your privacy settings ask before each use of the cloud"),
+        ("never", "why is the disk so full", "the cloud is off in your privacy settings"),
+        ("allowed", "how much money is left in the bank account", "it's about money, which your privacy settings keep home"),
+    ],
+)
+def test_a_garbled_reply_says_which_setting_keeps_claude_out(home, fake_model, fake_claude, setting, text, why):
+    cloud(home, setting)
+    fake_model.replies += [BROKEN, BROKEN]
+    reply = done(send(home, text=text, agent="local"))
+    assert reply["where"] == "local"
+    assert reply["text"].startswith("hm, that came out garbled, and Claude can't step in: " + why)
+    assert fake_claude.calls == []
+
+
+def test_without_claude_a_garbled_reply_says_nothing_about_it(home_only, fake_model):
+    fake_model.replies += [BROKEN, BROKEN]
+    assert done(send(home_only, text="why is the disk so full", agent="local"))["text"] == hustle.GARBLED
+
+
+def test_the_same_tool_failing_twice_goes_to_claude(home, fake_model, fake_claude):
+    cloud(home, "allowed")
+    fake_model.replies += [failing_read(1), failing_read(2)]
+    fake_claude.replies.append("found it: the notes are in june/notes.md.")
+    reply = done(send(home, text="open my notes file", agent="local"))
+    assert reply["where"] == "cloud" and "june/notes.md" in reply["text"]
+    assert len(fake_model.calls) == 2  # no third try at home
+    assert "missing-1" not in str(fake_claude.calls[0].body)  # what failed at home stays home
+
+
+def test_once_claude_takes_over_the_rest_of_the_round_is_not_run_at_home(home, fake_model, fake_claude):
+    cloud(home, "allowed")
+    card = tool_call("run_command", {"command": "touch made-at-home.txt", "why": "a test"}, "call_3")
+    fake_model.replies.append({"tool_calls": [*failing_read(1)["tool_calls"], *failing_read(2)["tool_calls"], card]})
+    fake_claude.replies.append("sorted.")
+    events = send(home, text="open my notes file", agent="local")
+    assert done(events)["where"] == "cloud"
+    assert "proposal" not in [name for name, _ in events]  # the card at home was never made
+    assert home.get("/v1/proposals").json() == []
+
+
+def test_the_same_tool_failing_twice_without_claude_says_try_another_route(home, fake_model, fake_claude):
+    fake_model.replies += [failing_read(1), failing_read(2), "I need the file's name: which folder is it in?"]
+    reply = done(send(home, text="open my notes file", agent="local"))
+    assert reply["where"] == "local"
+    told = fake_model.calls[2]["messages"][-1]
+    assert told["role"] == "tool" and "That's the second time read_file failed" in told["content"]
+    assert fake_claude.calls == []
+
+
+def test_running_out_of_rounds_goes_to_claude(home, fake_model, fake_claude):
+    cloud(home, "allowed")
+    fake_model.replies += [{"tool_calls": [tool_call("search_memory", {"query": f"step {n}"}, f"call_{n}")]} for n in range(brain.MOST_TOOL_ROUNDS)]
+    fake_claude.replies.append("done in one go.")
+    reply = done(send(home, text="sort out the backups", agent="local"))
+    assert reply["where"] == "cloud" and "done in one go" in reply["text"]
+    assert len(fake_model.calls) == brain.MOST_TOOL_ROUNDS
+
+
+def test_running_out_of_rounds_without_claude_says_what_is_left_and_why(home, fake_model, fake_claude):
+    fake_model.replies += [{"tool_calls": [tool_call("search_memory", {"query": f"step {n}"}, f"call_{n}")]} for n in range(brain.MOST_TOOL_ROUNDS)]
+    fake_model.replies.append("got through half: the rest needs a look at the drive.")
+    reply = done(send(home, text="sort out the backups", agent="local"))
+    assert reply["where"] == "local"
+    last = fake_model.calls[-1]["messages"][-1]["content"]
+    assert "You're out of steps for this message" in last
+    assert "Claude can't take this over: your privacy settings ask before each use of the cloud" in last
+    assert fake_claude.calls == []
+
+
+def test_a_turn_on_claude_is_never_handed_on(home, fake_model, fake_claude):
+    fake_claude.replies.append(BROKEN)
+    fake_claude.replies.append(BROKEN)
+    reply = done(send(home, text="why is the disk so full", agent="claude"))
+    assert reply["where"] == "cloud" and reply["text"] == hustle.GARBLED
+    assert len(fake_claude.calls) == 2 and fake_model.calls == []
+
+
+# --- rounds and rambles ---------------------------------------------------------------------------
+
+
+def test_a_ramble_is_split_into_its_asks_and_gets_more_rounds():
+    asks = brain.several_asks(RAMBLE)
+    assert len(asks) == 4
+    assert [word in ask for word, ask in zip(("media server", "landlord", "weather", "Dana"), asks)] == [True] * 4
+    assert brain.rounds_for(RAMBLE) == brain.MOST_RAMBLE_ROUNDS
+    for plain in ("is the media server ok? it's been buffering all night", "What did I promise Sam?", "check the disk"):
+        assert brain.several_asks(plain) == [] and brain.rounds_for(plain) == brain.MOST_TOOL_ROUNDS
+
+
+def test_the_prompt_says_work_the_problem_and_lists_a_ramble():
+    today = dt.date(2026, 12, 1)
+    plain = brain.system_prompt("", today, [], message="check the disk", skills=[])
+    assert "## Work the problem" in plain and "A bare \"I can't\" is never an answer" in plain
+    assert "## This message asks for several things" not in plain
+    rambled = brain.system_prompt("", today, [], message=RAMBLE, skills=[])
+    assert "## This message asks for several things" in rambled
+    assert "4. can you draft a reply to Dana" in rambled
+    # A call has no tools, so it gets neither.
+    assert "## Work the problem" not in brain.system_prompt("", today, [], message=RAMBLE)
+
+
+def test_a_ramble_reaches_the_model_as_a_list(home, fake_model):
+    send(home, text=RAMBLE, agent="local")
+    assert "## This message asks for several things" in fake_model.calls[0]["messages"][0]["content"]

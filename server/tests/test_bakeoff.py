@@ -226,3 +226,25 @@ def test_two_reports_made_in_the_same_second_do_not_replace_each_other(tmp_path)
     first = bakeoff.new_report(tmp_path, "bakeoff-2026-12-02T120000", "one")
     second = bakeoff.new_report(tmp_path, "bakeoff-2026-12-02T120000", "two")
     assert first != second and first.read_text() == "one" and second.read_text() == "two"
+
+
+# --- the hustle set: asks where June used to give up ---
+
+
+def test_the_hustle_tasks_load_and_cover_the_ten_asks():
+    tasks = bakeoff.load_tasks(bakeoff.HERE / "hustle_tasks.json")
+    assert len(tasks) == 10 and all(task.id.startswith("hustle-") for task in tasks)
+    known = {tool["function"]["name"] for tool in brain.TOOLS}
+    for task in tasks:
+        assert {*task.expect_tools, *task.results, *task.forbid_tools} <= known
+    ramble = next(task for task in tasks if task.id == "hustle-ramble")
+    assert ramble.max_rounds == brain.MOST_RAMBLE_ROUNDS  # as many rounds as chat gives that message
+
+
+def test_a_reply_that_gives_up_fails_the_task(tmp_path):
+    path = tmp_path / "t.json"
+    path.write_text(json.dumps([{"id": "media", "prompt": "is the media server ok?", "answer_excludes": ["I can't"]}]))
+    with model_server(lambda body: "Sorry, I can't check that.") as server:
+        report = bakeoff.asyncio.run(bakeoff.run(args_for(server.url, path, tmp_path / "o.json", "m")))
+    task = report["models"][0]["tasks"][0]
+    assert not task["finished"] and "the reply says \"I can't\"" in task["why"]

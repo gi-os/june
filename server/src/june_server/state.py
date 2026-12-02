@@ -66,7 +66,6 @@ from .today import TodayCards
 from .voice import Voice, chat_tidy, find_soul
 from .brain import (
     AGENT_TOOL_NAMES,
-    MOST_TOOL_ROUNDS,
     SCHEDULED,
     ModelError,
     TOOLS,
@@ -96,6 +95,8 @@ from .browser import (
     words_of,
 )
 from .agent_tools import AgentTools
+from . import capabilities
+from .hustle import Trouble
 from .checkins import Checkins
 from .claude import RAW, ClaudeBrain, prepared_image
 from .commands import Commands, list_files, read_file, write_file
@@ -787,7 +788,8 @@ class State:
             if self._tightened(brain, withheld):  # asked again before each cloud call and each tool, not once at the start
                 raise ModelError("Your privacy settings changed, so this stopped.")
 
-        for _ in range(MOST_TOOL_ROUNDS):
+        trouble = Trouble(self, brain, text, images, may_hand_off=not (outside or fetched))  # stuck at home: Claude may take it
+        for _ in range(trouble.rounds):
             # Streamed: the reply reaches the phone as it's written. The checked version
             # replaces it in `done` if the voice check changes anything.
             answer: dict = {}
@@ -808,6 +810,7 @@ class State:
             for call in calls:
                 check()
                 result, line, chip, proposal = await self._use_tool(call, text, turn=turn)
+                result = trouble.saw(call, result, line)
                 prompt.append({"role": "tool", "tool_call_id": call.get("id", ""), "content": result})
                 if line:
                     tools.append(line)
@@ -819,13 +822,23 @@ class State:
                     shown.add(chip.name)
                     skills.append(chip)
                     yield "skill", chip
-        if not draft:
+                if trouble.helper is not None:
+                    break  # Claude takes it from here: the rest of this round isn't run at home
+            if trouble.helper is not None:
+                break
+        else:
+            trouble.out_of_rounds(prompt)
+        if not draft and trouble.helper is None:
             # Out of rounds, or a turn with nothing to say: one last answer without tools.
             check()
             last = await brain.call(prompt, offered, choice="none")
             draft = tidy(last.get("content") or "")
-        if looks_broken(draft):
-            draft = "hm, that came out garbled. say it again?"
+        if looks_broken(draft) and trouble.helper is None:
+            draft = trouble.garbled()
+        if trouble.helper is not None:
+            async for event in trouble.hand_off(self.think):
+                yield event
+            return
 
         async def rewrite(words: str, hits) -> str:
             check()
@@ -948,6 +961,8 @@ class State:
                 return said, line, None, None
             if self.mcp.owns(name):
                 return await self._mcp_tool(name, args, approver, turn)
+            if name == "what_i_can_do":
+                return capabilities.summary(self, turn, await self._offered()), ToolLine(summary="checked what I have"), None, None
             if name == "list_files":
                 path = str(args.get("path", "")).strip()
                 return list_files(self.commands.workspace, path), ToolLine(summary=f"looked in {path or 'the workspace'}"[:70]), None, None
