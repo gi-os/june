@@ -110,8 +110,13 @@ def _apart(text: str, mask) -> str:
     return "".join(piece if n % 2 else mask(piece) for n, piece in enumerate(_MARKERS.split(text)))
 
 
+_LONG_RUN = re.compile(r"\S{1500,}")  # no word, address or key is this long: it is a blob (an inline image, a pasted dump)
+
+
 def _rest(piece: str) -> str:
     """The full redactor's work on a piece, except its one-time code rule: codes in mail are this module's call (its
     rules are tuned to mail and texts, and leave "the door code is with reception, room 1204" alone)."""
+    # A long run with no space in it is taken out first: the full redactor's time grows with the square of such a run.
+    piece = _LONG_RUN.sub("[long text removed]", piece)
     found = _scan(piece)
     return piece if set(found.kinds) <= {"otp"} else found.text

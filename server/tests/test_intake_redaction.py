@@ -109,6 +109,15 @@ def test_the_small_mail_redactor_keeps_its_markers_and_now_takes_cards_and_keys_
     assert redact(once) == once
 
 
+def test_a_long_blob_is_taken_out_and_does_not_make_redaction_slow():
+    import time
+
+    started = time.perf_counter()
+    out = redact("Hi " + "a.1" * 4000 + " bye")
+    assert time.perf_counter() - started < 1.0
+    assert out == "Hi [long text removed] bye" and redact(out) == out
+
+
 def test_a_card_a_key_and_a_code_in_a_mail_never_reach_a_fact(rig):  # noqa: F811
     box = rig.mailbox()
     body = f"Hello. My card is {CARD}. The key is {KEY}. Your verification code is {ONE_TIME}."
