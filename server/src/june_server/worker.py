@@ -58,7 +58,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 
 from . import clock
-from .brain import ModelError, describe, looks_broken, recall, tidy
+from .brain import ModelError, describe, looks_broken, recall, scheduled, tidy
 from .errors import ApiError
 from .importer import CALENDAR_PAGE, REMINDERS_PAGE, _LOOKS_LIKE_A_NAME, _local, _source_id, clean, clean_fact
 from .life import _event_line, _hhmm
@@ -1447,7 +1447,7 @@ class Worker:
             done = [f"“{task.title}” {task.status}" for task in state.tasks.all() if task.status in ("done", "failed") and now - task.updated_at < dt.timedelta(days=1)]
             section("Desk tasks from the last day:", done[:5])
             section("Waiting for their OK:", [f"{p.title}: {p.summary}"[:160] for p in state.proposals.all("waiting")][:5])
-            chat = [f"{'them' if m.role == 'you' else 'you'}: {m.text.strip()[:240]}" for m in state.messages[-40:] if m.text.strip()]
+            chat = [f"{'them' if m.role == 'you' else 'a note from their schedule' if scheduled(m) else 'you'}: {m.text.strip()[:240]}" for m in state.messages[-40:] if m.text.strip()]
             section("The last of your chat, newest last:", chat)
         return "\n\n".join(parts), uses
 
