@@ -334,6 +334,7 @@ final class AppStore {
     /// server's answers can't land after a switch.
     func reload() {
         loadTask?.cancel()
+        chatRefreshTask?.cancel()
         loadTask = Task { await loadAll() }
     }
 
@@ -365,7 +366,7 @@ final class AppStore {
         let loadedSetup = try? await api.setup()   // older servers have no /setup; that is fine
         guard current() else { return }
         setup = loadedSetup
-        do { let v = try await api.chatMessages(before: nil, limit: 50); guard current() else { return }; messages = v } catch { if current() { fail(error) } }
+        do { let v = try await chatHistory(from: api); guard current() else { return }; messages = v } catch { if current() { fail(error) } }
         do { let v = try await api.map().boards; guard current() else { return }; boards = v } catch { if current() { fail(error) } }
         do { let v = try await api.nights(limit: 7); guard current() else { return }; nights = v } catch { if current() { fail(error) } }
         do { let v = try await api.agents(); guard current() else { return }; agents = v } catch { if current() { fail(error) } }
@@ -461,6 +462,7 @@ final class AppStore {
         case "june":
             guard let screen = url.host(), let tab = JuneTab(rawValue: screen.lowercased()) else { return }
             self.tab = tab
+            if tab == .chat { refreshChat() }
             let rest = url.pathComponents.filter { $0 != "/" }.first
             if tab == .days, let day = rest, DayKey.date(day) != nil { selectedDay = day }
             if tab == .map, let board = rest { openBoardID = board }
@@ -528,6 +530,44 @@ final class AppStore {
 
     // MARK: Chat
 
+    private var chatRefreshTask: Task<Void, Never>?
+    private var sendTask: Task<Void, Never>?
+
+    private func chatHistory(from api: any JuneAPI) async throws -> [Message] {
+        try await api.chatMessages(before: nil, limit: 50)
+    }
+
+    private func refreshChat() {
+        chatRefreshTask?.cancel()
+        let version = apiVersion
+        chatRefreshTask = Task {
+            await loadTask?.value
+            await refreshChatHistory(version: version)
+        }
+    }
+
+    private func refreshChatHistory(version: Int) async {
+        guard let api else { return }
+        func current() -> Bool { !Task.isCancelled && version == apiVersion }
+        do {
+            while current() {
+                await sendTask?.value
+                guard current() else { return }
+                // A send can start while we're waiting for a snapshot. Don't replace its local rows.
+                guard !isSending else { continue }
+                let previousIDs = messages.map(\.id)
+                let history = try await chatHistory(from: api)
+                guard current() else { return }
+                guard !isSending, messages.map(\.id) == previousIDs else { continue }
+                let local = messages.filter {
+                    failedMessageIDs.contains($0.id) || ($0.role == .june && $0.id.hasPrefix("local_"))
+                }
+                messages = (history + local).sorted { $0.createdAt < $1.createdAt }
+                return
+            }
+        } catch { if current() { fail(error) } }
+    }
+
     /// Starts sending if it can. Returns false, and the caller keeps the user's text and photos, when a
     /// reply is still coming or there's no connection. Text may be empty when there are photos.
     @discardableResult
@@ -549,7 +589,7 @@ final class AppStore {
 
     private func start(_ text: String, images: [ImageRef], api: any JuneAPI) -> Bool {
         isSending = true
-        Task { await send(text, images: images, api: api) }
+        sendTask = Task { await send(text, images: images, api: api) }
         return true
     }
 
