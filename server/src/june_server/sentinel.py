@@ -707,10 +707,11 @@ class Sentinel:
 
     def check_now(
         self, kind: str, target: str = "", detail: str = "", *, cost: Any = None, tainted: bool = False, source: str = "",
-        at_least: Verdict = "allow",
+        at_least: Verdict = "allow", count: bool = True,
     ) -> Decision:
         """``check``, for code that is not async (a worker thread, a command runner). ``at_least`` is the
-        caller's own approval on top: it can make an ``allow`` an ``ask``, never loosen anything."""
+        caller's own approval on top: it can make an ``allow`` an ``ask``, never loosen anything. ``count=False``
+        for a step that will read or send nothing (a search with no source it may read): no limit is used."""
         name = kind_name(kind)
         shown = clean_target(target)
         with self._lock:
@@ -718,7 +719,7 @@ class Sentinel:
             verdict, reason, rule, spec = self._decide(name, str(target or ""), cost, tainted)
             if ORDER.get(at_least, 0) > ORDER[verdict]:
                 verdict, reason, rule = _strictest(verdict, at_least), "This needs your OK", "caller"
-            if verdict != "deny":
+            if verdict != "deny" and count:
                 if problem := self._within_limit(name, spec):
                     verdict, reason, rule = "deny", problem, "limit"
             entry: dict[str, Any] = {"ev": "check", "kind": name if name != "unknown" else clean_text(kind, 40), "target": shown, "verdict": verdict, "rule": rule}
@@ -745,10 +746,10 @@ class Sentinel:
 
     async def check(
         self, kind: str, target: str = "", detail: str = "", *, cost: Any = None, tainted: bool = False, source: str = "",
-        at_least: Verdict = "allow",
+        at_least: Verdict = "allow", count: bool = True,
     ) -> Decision:
         """May June do this? ``allow``, ``ask`` (the owner must approve it) or ``deny``. Logged."""
-        return self.check_now(kind, target, detail, cost=cost, tainted=tainted, source=source, at_least=at_least)
+        return self.check_now(kind, target, detail, cost=cost, tainted=tainted, source=source, at_least=at_least, count=count)
 
     def record(
         self,
