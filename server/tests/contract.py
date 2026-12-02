@@ -380,6 +380,7 @@ PAGE = {
             "image": Opt(IMAGE_REF),
             "source": Opt(SOURCE_REF),
             "set_by": OneOf("june", "you"),
+            "origin": Opt(OneOf("yours", "your_data", "outside")),  # 0.10, optional
         }
     ],
     "history": [{"date": date, "text": text, "replaced_by": Opt(ident)}],

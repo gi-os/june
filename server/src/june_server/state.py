@@ -78,7 +78,9 @@ from .brain import (
     looks_broken,
     meaningful_words,
     recall,
+    recalled_outside,
     shielded,
+    skill_counts_as,
     system_prompt,
     tidy,
 )
@@ -111,7 +113,7 @@ from .sentinel import Sentinel
 from .memory.pagefile import Source as PageSource
 from .schedule import Schedule
 from .skills import SkillError, SkillStore
-from .taint import LinkFilter, Outside, pages_outside, said_by_owner
+from .taint import LinkFilter, Outside, said_by_owner
 from .threads import MAIN, Chat
 from .uploads import Uploads
 from .worker import Worker, interactive
@@ -829,7 +831,7 @@ class State:
         self.chat.turn_started(who.task, thread)
         if outside or fetched:
             self.gate.taint(turn, "page" if outside else "tool")
-        self._taint_from_prompt(turn, history[-HISTORY_TURNS:], pages, known)
+        self._taint_from_prompt(turn, history[-HISTORY_TURNS:], pages, known, fitting, text)
         if thread != MAIN and (why := self.chat.seed_outside(thread)):
             self.gate.taint(turn, why)  # what the thread started from is in every turn of it
         links = turn["links"] = self._links_in(prompt)
@@ -918,17 +920,17 @@ class State:
             model=brain.model,
         )
 
-    def _taint_from_prompt(self, turn: dict, window: list, pages: list, skills: list) -> None:
+    def _taint_from_prompt(self, turn: dict, window: list, pages: list, skills: list, fitting: list = (), text: str = "") -> None:
         """A turn starts tainted when its prompt holds outside text: a message June wrote after reading some (until
-        it leaves the history the model is sent), a wiki fact whose origin isn't the owner's words, a skill that
-        came from outside. See taint.py."""
+        it leaves the history the model is sent), a wiki fact or summary whose origin isn't the owner's words, a
+        skill that came from outside. See taint.py and ``brain.recalled_outside``."""
         if self.outside.carried(window):
             self.gate.taint(turn, "earlier")
-        if pages_outside(pages):
-            self.gate.taint(turn, "memory")
+        if recalled_outside(pages, fitting, text):
+            self.gate.taint(turn, "memory")  # what goes in the prompt isn't all theirs (held-back facts never do)
         shipped = self.skills.shipped() if skills else {}
         if any(self.outside.skill_outside(skill, shipped) for skill in skills):
-            self.gate.taint(turn, "skill")
+            self.gate.taint(turn, "skill")  # listed or followed, and not one the owner's turns saved
 
     @staticmethod
     def _links_in(messages: list[dict]) -> LinkFilter:
@@ -990,8 +992,8 @@ class State:
             if name == "search_memory":
                 query = str(args.get("query", ""))
                 found = self.shield(recall(self.memory, query), turn.get("withheld", ()))
-                if pages_outside(found):
-                    self.gate.taint(turn, "lookup")  # a fact from someone else's words, read in this turn
+                if recalled_outside(found, (), query):
+                    self.gate.taint(turn, "lookup")  # notes that aren't all theirs, read in this turn
                 text = "\n\n".join(describe(page, meaningful_words(query)) for page in found) or "Nothing about that."
                 return text, ToolLine(summary=f"looked up {query.strip()[:60]}"), None, None
             if name == "remember":
@@ -1000,8 +1002,10 @@ class State:
                 if not about or not fact:
                     return "Say what it's about and the fact.", None, None, None
                 hand = hands.remember(self, about, kind, fact, asked, cloud=bool(turn.get("withheld")))
-                acted = await self.gate.act("memory.write", about, "a fact from chat", turn, hand)
+                acted = await self.gate.act("memory.write", about, "a fact from chat", turn, hand, says=[about, fact])
                 if not acted.ran:
+                    if self.gate.tainted(turn):  # outside text may have shaped it: once approved it is kept as outside
+                        hand = hands.remember(self, about, kind, fact, asked, cloud=bool(turn.get("withheld")), origin="outside")
                     return await self._keep_after_ok(
                         acted, hand, about, f"Note on {about[:60]}",
                         [ProposalDetail(id="about", label="About", value=about, editable=False), ProposalDetail(id="fact", label="Fact", value=fact, editable=False)],
@@ -1014,14 +1018,14 @@ class State:
                 if skill is None:
                     names = ", ".join(s.name for s in allowed) or "none yet"
                     return f"No skill by that name. You have: {names}.", None, None, None
-                if self.outside.skill_outside(skill, self.skills.shipped()):
+                if skill_counts_as(skill) != "yours" or self.outside.skill_outside(skill, self.skills.shipped()):
                     self.gate.taint(turn, "skill_opened")  # a skill from outside, read in this turn
                 return skill.instructions, ToolLine(summary=f"followed {skill.name}"), SkillChip(name=skill.name, event="used"), None
             if name == "save_skill":
                 wanted, description = str(args.get("name", "")), str(args.get("description", ""))
                 instructions = str(args.get("instructions", ""))
                 hand = hands.save_skill(self.skills, wanted, description, instructions)
-                acted = await self.gate.act("skill.write", wanted, description, turn, hand)
+                acted = await self.gate.act("skill.write", wanted, description, turn, hand, says=[wanted, description, instructions])
                 cloud = bool(turn.get("withheld"))
                 if not acted.ran:
 
@@ -1071,7 +1075,7 @@ class State:
                 path = str(args.get("path", "")).strip()
                 content = str(args.get("content", ""))
                 hand = hands.write_file(self.commands.workspace, path, content)
-                acted = await self.gate.act("file.write", path, "", turn, hand)
+                acted = await self.gate.act("file.write", path, "", turn, hand, says=[path, content])
                 if not acted.ran:
 
                     def written(said: str) -> tuple[bool, str]:
@@ -1093,7 +1097,7 @@ class State:
                 return await self._browser_tool(name, args, approver, turn, read_before)
             if name in AGENT_TOOL_NAMES:
                 kind, target = hands.agent_kind(name, args)
-                acted = await self.gate.act(kind, target, "", turn, hands.agent_tool(self.agent_tools, name, args, turn))
+                acted = await self.gate.act(kind, target, "", turn, hands.agent_tool(self.agent_tools, name, args, turn), says=args)
                 if not acted.ran:
                     return self._held(acted, turn)
                 said, line = acted.value
@@ -1417,10 +1421,10 @@ class State:
 
         asked_for: list = []  # the gate's decision when ``now`` says ASK, so the card doesn't check (and count) twice
 
-        async def now(kind: str, target: str, hand) -> str | None:
+        async def now(kind: str, target: str, hand, says: str = "") -> str | None:
             """A step with no card of its own: done now if the gate allows it. Returns why not, ASK when the
-            gate wants their OK (the caller then asks with a card), or None."""
-            decision = await self.gate.check(kind, target, why, tainted=read_before)
+            gate wants their OK (the caller then asks with a card), or None. ``says`` is what it types, for grants."""
+            decision = await self.gate.check(kind, target, why, tainted=read_before, says=says)
             if decision.needs_approval:
                 asked_for.append(decision)
                 return ASK
@@ -1438,7 +1442,7 @@ class State:
             just another path on the same site can carry what she knows off to someone. A link on the page,
             followed as it is, carries only what the page itself put there, so it goes at once."""
             ask = read_before and composed and url != backend.url
-            decision = await self.gate.check("browser.navigate", url, why, tainted=read_before, ask_anyway=ask)
+            decision = await self.gate.check("browser.navigate", url, why, tainted=read_before, ask_anyway=ask, says=url if composed else "")
             if decision.denied:
                 return self._not_done(decision.reason)
             if decision.needs_approval:
@@ -1487,7 +1491,7 @@ class State:
             if info.get("search") and not read_before:
                 # A search goes at once, until the turn has read outside text: then the query is something June
                 # composed, and could carry what she knows to the site, so it gets a card like any other typing.
-                why_not = await now("browser.search", backend.url, hands.type_into(backend, ref, text, submit))
+                why_not = await now("browser.search", backend.url, hands.type_into(backend, ref, text, submit), says=text)
                 if why_not == ASK:
                     if len(text) > MOST_SEND:  # the card must show all of what would be sent
                         return f"That's too long to ask about ({len(text)} characters). Shorten it to {MOST_SEND} or less.", None, None, None
@@ -1594,7 +1598,7 @@ class State:
             return "The page changed. Read it again before trying another way.", None, None, None
         amount = cost.amount if cost is not None else None
         if decision is None:  # unless the caller already asked the gate (and it said ask)
-            decision = await self.gate.check(kind, url, title, tainted=tainted, cost=amount, ask_anyway=True)
+            decision = await self.gate.check(kind, url, title, tainted=tainted, cost=amount, ask_anyway=True, says=text if typing else "")
         if decision.denied:
             return self._not_done(decision.reason)
 
@@ -1993,7 +1997,9 @@ class State:
         # outside text whose arguments hold something they didn't say: it could carry what June knows to the server.
         owner_said = str((turn or {}).get("owner_said", (turn or {}).get("asked", "")))
         composed = kind == "mcp.trusted" and self.gate.tainted(turn) and not said_by_owner(args, owner_said)
-        decision = await self.gate.check(kind, f"{server.name}/{tool}", shown, turn=turn, ask_anyway=bool((turn or {}).get("read")) or composed)
+        decision = await self.gate.check(
+            kind, f"{server.name}/{tool}", shown, turn=turn, ask_anyway=bool((turn or {}).get("read")) or composed, says=args,
+        )
         if decision.denied:
             return self._not_done(decision.reason)
         approval = None
@@ -2247,7 +2253,7 @@ class State:
         # The whole task is one turn: once it has read outside text it stays tainted to the end (its messages keep it).
         turn: dict = {"run": run, "withheld": withheld, "task": run.task.id, "trigger": trigger or "you", "source": source}
         turn["owner_said"] = asked if (trigger or "you") == "you" else ""  # a job's prompt was June's words, set up earlier
-        self._taint_from_prompt(turn, [], pages, known)
+        self._taint_from_prompt(turn, [], pages, known, fitting_skills(known, asked), asked)
         if self.outside.job(source):
             self.gate.taint(turn, "schedule")  # set up in a turn that had read outside text
         links = turn["links"] = self._links_in(messages)
@@ -2360,9 +2366,10 @@ class State:
             model=run.model,
         )
 
-    def remember(self, about: str, kind: str, fact: str, said: str, cloud: bool = False) -> None:
+    def remember(self, about: str, kind: str, fact: str, said: str, cloud: bool = False, origin: str | None = None) -> None:
         """A fact from chat, on its page in your own wiki. ``cloud`` says Claude was answering: the fact
-        is then Claude's to know later (see ``cloud_chat_sources``)."""
+        is then Claude's to know later (see ``cloud_chat_sources``). ``origin`` is ``outside`` for a fact June
+        noted after reading outside text (they approved it on a card): left out, a chat fact is theirs."""
         store = self.mine.store
         about, fact = clean(about, 80), clean_fact(fact)
         if not about or not fact:
@@ -2373,7 +2380,7 @@ class State:
         self.mine.index.remember_source(source.id, source.kind, source.title, iso(clock.now()))
         if cloud:
             self._note_cloud_source(source.id)  # before the fact exists: it is never there without its mark
-        store.add_fact(page.id, fact, source=source)
+        store.add_fact(page.id, fact, source=source, origin=origin)
         self.mine.index.rebuild(store.pages(), store.head())
 
     # --- skills ---

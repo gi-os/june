@@ -24,7 +24,9 @@ Grants (``grants.py``): when the Sentinel's answer is ``ask``, the gate asks the
 the owner. A grant covers its kind and target (and origin) for what started the turn: ``turn["trigger"]`` (you,
 schedule, app), ``turn["source"]`` (the job) and ``turn["task"]`` (the Desk task, chat reply or scheduled run). Code
 that has no turn at hand gets them from ``ACTING``, set where a turn starts. An action under a grant runs with no
-card, is logged with the grant's id and rule ``grant``, and counts against the grant's cap and the day's caps.
+card, is logged with the grant's id and rule ``grant``, and counts against the grant's cap and the day's caps. After
+outside text, a grant covers an action only when what it sends (``says``) is all in the owner's own words: a hostile
+page can't get its own text typed or posted under a grant made for that site or tool.
 
 Taint (``taint.py``): a turn is tainted once outside text is in front of its model. ``Gate.taint(turn, source)``
 marks it, whatever the source: ``page``, ``tool``, ``command``, ``mail``, ``messages``, ``calendar`` or ``file``
@@ -42,7 +44,7 @@ from typing import Any
 
 from . import commands as _commands
 from .sentinel import KINDS, UNKNOWN, Decision, Sentinel
-from .taint import READ_NOW
+from .taint import READ_NOW, said_by_owner
 
 # Every tool June's model can call, and the kinds it can pass the gate as. ``tests/test_gate.py``
 # checks that each tool in ``brain.TOOLS`` is here and that each kind is one the Sentinel knows.
@@ -101,6 +103,7 @@ class Acting:
     task: str = ""
     trigger: str = "you"  # you, schedule or app (contract 0.10)
     source: str = ""  # the job (or later the app) that started it
+    said: str = ""  # what the owner asked in it, in their own words ("" for a job June runs by herself)
 
 
 # Set where a turn starts (``State.think``, ``State._work_on``), for code deep in a turn that has no ``turn`` at hand.
@@ -110,7 +113,8 @@ ACTING: contextvars.ContextVar[Acting] = contextvars.ContextVar("june_acting", d
 def acting(turn: dict | None = None) -> Acting:
     """What the action in ``turn`` belongs to, or else the turn running now."""
     if turn and turn.get("task"):
-        return Acting(str(turn["task"]), str(turn.get("trigger") or "you"), str(turn.get("source") or ""))
+        said = turn.get("owner_said", turn.get("asked", ""))
+        return Acting(str(turn["task"]), str(turn.get("trigger") or "you"), str(turn.get("source") or ""), str(said or ""))
     return ACTING.get()
 
 
@@ -156,8 +160,10 @@ def write_file(workspace, path: str, content: str) -> Hand:
     return Hand("write a file", _sync(_commands.write_file, workspace, path, content), lambda said: "ok" if said.startswith("Wrote") else "not written")
 
 
-def remember(state, about: str, kind: str, fact: str, said: str, *, cloud: bool) -> Hand:
-    return Hand("note a fact", _sync(state.remember, about, kind, fact, said, cloud=cloud))
+def remember(state, about: str, kind: str, fact: str, said: str, *, cloud: bool, origin: str | None = None) -> Hand:
+    """``origin`` ``outside`` for a fact noted after outside text (see ``State.remember``)."""
+    more = {"origin": origin} if origin else {}
+    return Hand("note a fact", _sync(state.remember, about, kind, fact, said, cloud=cloud, **more))
 
 
 def save_skill(skills, name: str, description: str, instructions: str) -> Hand:
@@ -275,18 +281,23 @@ class Gate:
 
     async def check(
         self, kind: str, target: str = "", detail: str = "", *, turn: dict | None = None, tainted: bool | None = None,
-        cost: Any = None, ask_anyway: bool = False,
+        cost: Any = None, ask_anyway: bool = False, says: Any = None,
     ) -> Decision:
         """The Sentinel's answer. ``ask_anyway`` is the caller's own approval on top of an ``allow``
         (it can never loosen an ``ask`` or a ``deny``). ``tainted`` overrides what ``turn`` says.
 
-        An ``ask`` that a grant covers comes back ``allow``, with rule ``grant`` and the grant's id."""
+        An ``ask`` that a grant covers comes back ``allow``, with rule ``grant`` and the grant's id. ``says`` is what
+        the action would send or keep that June wrote (text, arguments, an address she composed; ``""`` for nothing,
+        a click say). After outside text a grant covers it only when all of that is the owner's own words, and never
+        when ``says`` is left out."""
         taint = self.tainted(turn) if tainted is None else tainted
         who = acting(turn)
         lookup = None
         if self.grants is not None:
 
             def lookup(name: str, aim: str, amount: Any) -> str | None:
+                if taint and (says is None or not said_by_owner(says, who.said)):
+                    return None  # outside text could have written it: the owner sees it on a card
                 found = self.grants.covering(name, aim, trigger=who.trigger, source=who.source or None, task=who.task or None, cost=amount)
                 return found.id if found is not None else None
 
@@ -350,14 +361,14 @@ class Gate:
     async def act(
         self, kind: str, target: str, detail: str, turn: dict | None, hand: Hand, *,
         ask: Callable[[Decision], Awaitable[str | None]] | None = None, tainted: bool | None = None, cost: Any = None,
-        ask_anyway: bool = False,
+        ask_anyway: bool = False, says: Any = None,
     ) -> Acted:
         """Check, get the OK if it needs one, check again, carry out, record.
 
         ``ask`` is the approval the caller has right now (a Desk task's): it shows the owner the action and
         returns a word for the approval, or None for a no. Without it, an action that needs an OK comes back
         ``waiting``, for the caller to put on a card."""
-        decision = await self.check(kind, target, detail, turn=turn, tainted=tainted, cost=cost, ask_anyway=ask_anyway)
+        decision = await self.check(kind, target, detail, turn=turn, tainted=tainted, cost=cost, ask_anyway=ask_anyway, says=says)
         if decision.denied:
             return Acted(decision, why_not=decision.reason)
         approval = None

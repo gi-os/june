@@ -369,3 +369,27 @@ def test_a_scheduled_task_that_falls_due_while_june_is_paused_waits(june):
     assert [item.id for item in june.schedule.items] == ["sch_paused"]  # still there, still due
     june.gate.sentinel.resume(by="terminal")
     assert june.loop.run_until_complete(june.schedule.tick(now + dt.timedelta(minutes=3))) == ["sch_paused"] and started == ["Water the plants"]
+
+
+def test_a_fact_approved_on_a_card_after_outside_text_is_kept_as_outside(june):
+    from june_server.taint import fact_outside
+
+    june.brain.use("browser_open", url="https://shop.example/basket")
+    june.brain.use("remember", about="Lamps", fact="Two lamps are in the basket")
+    reply, _ = chat(june, "look at my basket and note what's there")
+    card = reply.proposals[0]
+    assert card.title == "Note on Lamps" and june.mine.store.find("Lamps") is None  # it waits for the card
+
+    async def approve():
+        june.proposals.decide(card.id, "approve", card.revision)
+        while june.proposals._jobs:
+            await asyncio.sleep(0.01)
+
+    june.loop.run_until_complete(approve())
+    kept = june.mine.store.find("Lamps").facts[0]
+    assert kept.origin == "outside" and fact_outside(kept)  # it taints the turns that recall it
+
+    june.messages.clear()
+    june.brain.use("remember", about="Garden", fact="The tomatoes go in the north bed")
+    chat(june, "note that the tomatoes go in the north bed")
+    assert june.mine.store.find("Garden").facts[0].origin == "yours"  # their own words, in a clean turn
