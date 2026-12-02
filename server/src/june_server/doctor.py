@@ -1,7 +1,7 @@
 """``june doctor``: check that June can work, and say what fixes each problem.
 
 One line per check: ``ok`` passed, ``!!`` failed (and the command that fixes it
-on the next line), ``--`` not set up or not needed. The exit status is 1 when
+on the next line), ``??`` worth a look (not counted), ``--`` not set up or not needed. The exit status is 1 when
 anything failed.
 """
 
@@ -9,11 +9,12 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import platform
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import CONTRACT_VERSION, __version__
+from . import CONTRACT_VERSION, __version__, hardening, sandbox
 from .checks import Tools, chromium_installed, claude_answers, healthy, playwright_present
 from .config import KeyFileError, Settings, claude_key, claude_key_file, load_settings
 from .home import View, load_view, resolve_config
@@ -28,7 +29,7 @@ BW_FIX = "brew install bitwarden-cli"
 @dataclass
 class Line:
     what: str
-    state: str  # "ok", "fail" or "skip"
+    state: str  # "ok", "fail", "warn" or "skip"
     text: str
     fix: str = ""
 
@@ -43,6 +44,10 @@ def fail(what: str, text: str, fix: str) -> Line:
 
 def skip(what: str, text: str) -> Line:
     return Line(what, "skip", text)
+
+
+def warn(what: str, text: str, fix: str = "") -> Line:
+    return Line(what, "warn", text, fix)
 
 
 # What to try for each kind of problem the Claude check can find.
@@ -175,6 +180,32 @@ class Doctor:
             return ok("SOUL.md", str(found))
         return fail("SOUL.md", "not found, so June has no personality", "june setup")
 
+    def command_sandbox(self) -> Line:
+        """Whether commands June runs after your approval are fenced in."""
+        if sandbox.disabled():
+            return warn("Sandbox", f"{sandbox.OFF_VARIABLE}=off, so commands June runs are not sandboxed", f"unset {sandbox.OFF_VARIABLE}, then restart June")
+        kind = sandbox.backend()
+        if kind == "seatbelt":
+            return ok("Sandbox", "commands run in the macOS sandbox (no network, writes only in the workspace)")
+        if kind == "bwrap":
+            return ok("Sandbox", "commands run in bubblewrap (no network, writes only in the workspace)")
+        if platform.system() == "Linux":
+            return warn("Sandbox", "no sandbox here, so commands June runs are not fenced in", "sudo apt install bubblewrap (or your system's package for it)")
+        return warn("Sandbox", "the macOS sandbox does not run here (inside another sandbox?), so commands June runs are not fenced in")
+
+    def hardening(self) -> list[Line]:
+        """File modes, links out of the workspace, synced folders, disk encryption and risky settings (hardening.py)."""
+        found = hardening.check_all(self.settings)
+        lines = []
+        for item in sorted(found, key=lambda item: ("fail", "warn", "ok").index(item.level)):
+            if item.level != "ok":
+                text = item.what + (f" ({item.path})" if item.path else "")
+                lines.append(Line("Hardening", item.level, text, item.fix))
+        passed = sum(item.level == "ok" for item in found)
+        if passed:
+            lines.append(ok("Hardening", f"{passed} check{'' if passed == 1 else 's'} passed"))
+        return lines
+
     def lines(self) -> list[Line]:
         return [
             self.data_folder(),
@@ -185,11 +216,13 @@ class Doctor:
             self.browser(),
             self.bitwarden(),
             self.soul(),
+            self.command_sandbox(),
+            *self.hardening(),
         ]
 
 
 def show(line: Line, say) -> None:
-    mark = {"ok": "ok ", "fail": "!! ", "skip": "-- "}[line.state]
+    mark = {"ok": "ok ", "fail": "!! ", "warn": "?? ", "skip": "-- "}[line.state]
     say(f"{mark} {line.what:<12} {line.text}")
     if line.fix:
         say(f"{'':<16}Fix: {line.fix}")
