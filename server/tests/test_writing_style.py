@@ -134,6 +134,26 @@ def test_claude_brain_is_never_used_to_learn_writing(settings, tmp_path, monkeyp
     assert client.post(f"/v1/setup/style-check/{CHECK.id}", json={"choice_id": "a"}).status_code == 404
 
 
+def test_claude_can_forget_retained_style_sources(settings, tmp_path, monkeypatch):
+    settings = replace(settings, source=tmp_path / "june.local.toml", brain=BrainSettings(provider="claude"))
+    write_export(settings, "docs", {"id": "doc", "text": "My document.", "authored_by_you": True})
+    style = WritingStyle(settings.server.data_dir)
+    style.connect("docs")
+    style.connect("chat", [Writing(id="chat", text="My chat.", authored_by_you=True)])
+    asyncio.run(style.train(GPUStyleModel(StubLocalModel())))
+    style.disconnect("chat", forget=False)
+    monkeypatch.setattr("june_server.state.State.claude_brain", lambda *args, **kwargs: object())
+    client = paired(settings)
+
+    for source in ("docs", "chat"):
+        assert client.delete(f"/v1/sources/{source}", params={"forget": "true"}).status_code == 204
+        saved = WritingStyle(settings.server.data_dir)
+        assert not saved.enabled(source)
+        assert saved.count(source) == 0
+    assert not (settings.server.data_dir / "style" / "docs.jsonl").exists()
+    assert saved.items() == []
+
+
 class StubLocalModel:
     def __init__(self):
         self.training = []

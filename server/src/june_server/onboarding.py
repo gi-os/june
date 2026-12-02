@@ -82,10 +82,12 @@ class Onboarding:
         self._style_source = style_source or (lambda source: False)
         self._style_enabled = style_enabled or (lambda source: False)
         self._style_connect = style_connect
+        self._hidden_sources: set[str] = set()
         if self.real:
-            if offer_style:
-                for source_id, name in (("docs", "Documents"), ("chat", "Chats with June")):
-                    self._sources[source_id] = Source(id=source_id, name=name, where="server", status="off")
+            for source_id, name in (("docs", "Documents"), ("chat", "Chats with June")):
+                self._sources[source_id] = Source(id=source_id, name=name, where="server", status="off")
+                if not offer_style:
+                    self._hidden_sources.add(source_id)
             for source in self._sources.values():
                 if source.where == "phone":
                     count = imported(source.id) if imported else 0
@@ -144,6 +146,8 @@ class Onboarding:
         source.status, source.detail, source.items = self._reader.view(source.id)
 
     def connect(self, source_id: str, base: str = "") -> ConnectResult:
+        if source_id in self._hidden_sources:
+            raise not_found("Source")
         source = self._source(source_id)
         if source_id in self._blocked:
             raise ApiError(409, "conflict", f"{source.name} is turned off in the server's config")
@@ -238,7 +242,7 @@ class Onboarding:
 
     def setup(self) -> Setup:
         self._settle()
-        sources = list(self._sources.values())
+        sources = [source for source in self._sources.values() if source.id not in self._hidden_sources]
         for source in sources:
             if self._reads(source.id):
                 self._refresh(source)
