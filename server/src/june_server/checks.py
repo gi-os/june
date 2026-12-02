@@ -103,8 +103,13 @@ def claude_answers(key: str, model: str) -> Verdict:
 
 def healthy(address: str, timeout: float = 3.0) -> bool:
     """True if June answers ``/healthz`` at ``address`` (an http or https address, without /v1)."""
+    return reaches(address, "/healthz", timeout)
+
+
+def reaches(address: str, path: str, timeout: float = 5.0) -> bool:
+    """True if ``path`` at ``address`` answers 200."""
     try:
-        with urllib.request.urlopen(address.rstrip("/") + "/healthz", timeout=timeout) as response:
+        with urllib.request.urlopen(address.rstrip("/") + path, timeout=timeout) as response:
             return response.status == 200
     except (OSError, ValueError):
         return False

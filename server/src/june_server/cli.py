@@ -42,7 +42,7 @@ USAGE = """june: set up and run June, your home AI.
   june uninstall         remove the background service (your data stays)
   june serve             run the server in this window
   june check             look at the config and the home machines
-  june connections       list the Claude apps signed in to MCP
+  june connections       list the Claude apps signed in to MCP (open lets a new one in, revoke <id> ends one)
 
 Start with june setup.
 """

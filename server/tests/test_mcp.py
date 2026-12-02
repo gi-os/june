@@ -79,7 +79,10 @@ def pkce() -> tuple[str, str]:
     return verifier, challenge
 
 
-def register(client, redirect=REDIRECT, name="Claude"):
+def register(client, redirect=REDIRECT, name="Claude", opened=True):
+    """Register an app, after opening the window for it as `june connections open` does (unless ``opened`` is False)."""
+    if opened:
+        client.app.state.connect.store.open_registration()
     reply = client.post(
         "/oauth/register",
         json={
@@ -235,6 +238,19 @@ def test_the_public_address_comes_from_config(settings):
         assert 'resource_metadata="https://june.example.com/.well-known/oauth-protected-resource/mcp"' in refusal
 
 
+def test_the_claude_app_s_own_address_wins_over_the_phone_s(settings):
+    import dataclasses
+
+    from june_server.config import ServerSettings
+
+    both = ServerSettings(data_dir=settings.server.data_dir, public_url="https://phone.example-tailnet.test", connect_url="https://june.example.com/")
+    with TestClient(create_app(dataclasses.replace(settings, server=both))) as client:
+        server = client.get("/.well-known/oauth-authorization-server").json()
+        assert server["issuer"] == "https://june.example.com"
+        resource = client.get("/.well-known/oauth-protected-resource").json()
+        assert resource["resource"] == "https://june.example.com/mcp"
+
+
 # --- the Claude app's sign-in ----------------------------------------------------
 
 
@@ -351,7 +367,8 @@ def test_an_unknown_client_is_refused(client):
 
 
 def test_only_safe_redirect_addresses_can_be_registered(client):
-    bad = ("javascript:alert(1)", "data:text/html,hi", "http://example.org/cb", "https://claude.ai/cb#frag", "file:///etc/passwd")
+    client.app.state.connect.store.open_registration()
+    bad =("javascript:alert(1)", "data:text/html,hi", "http://example.org/cb", "https://claude.ai/cb#frag", "file:///etc/passwd")
     for uri in bad:
         reply = client.post("/oauth/register", json={"client_name": "X", "redirect_uris": [uri]})
         assert reply.status_code == 400, uri
@@ -442,6 +459,102 @@ def test_a_link_that_is_not_waiting_anymore_says_so(client):
     assert client.get("/oauth/approve/not-a-real-one/status").status_code == 404
 
 
+# --- adding an app: closed unless the owner opens it -----------------------------
+
+
+def connect_waiting(client) -> list:
+    return [p for p in client.get("/v1/proposals", params={"status": "waiting"}).json() if p["title"].startswith("Connect ")]
+
+
+def register_raw(client):
+    return client.post("/oauth/register", json={"client_name": "Claude", "redirect_uris": [REDIRECT]})
+
+
+def test_adding_an_app_is_closed_unless_the_owner_opens_it(client):
+    reply = register_raw(client)
+    assert reply.status_code == 403 and reply.json()["error"] == "access_denied"
+    assert "june connections open" in reply.json()["error_description"]
+    assert client.app.state.connect.store.client_count() == 0
+    assert connect_waiting(client) == []
+
+
+def test_the_window_runs_out_after_ten_minutes(client, monkeypatch):
+    client.app.state.connect.store.open_registration()
+    real = clock.now
+    monkeypatch.setattr(clock, "now", lambda: real() + dt.timedelta(minutes=11))
+    assert register_raw(client).status_code == 403
+
+
+def test_the_window_closes_once_an_app_is_connected(client, tokens):
+    assert client.app.state.connect.store.registration_until() is None
+    assert register_raw(client).status_code == 403
+
+
+def test_an_app_never_approved_cannot_start_a_sign_in_once_it_is_closed(client):
+    app = register(client)
+    client.app.state.connect.store.close_registration()
+    _, challenge = pkce()
+    start = authorize(client, app["client_id"], challenge)
+    assert start.status_code == 403 and "june connections open" in start.text
+    assert connect_waiting(client) == []
+
+
+def test_a_sign_in_sent_as_a_form_is_held_to_the_same_rule(client):
+    app = register(client)
+    client.app.state.connect.store.close_registration()
+    _, challenge = pkce()
+    form = {
+        "client_id": app["client_id"], "redirect_uri": REDIRECT, "response_type": "code", "state": "s-form",
+        "code_challenge": challenge, "code_challenge_method": "S256",
+    }  # fmt: skip
+    assert client.post("/oauth/authorize", data=form, follow_redirects=False).status_code == 403
+    client.app.state.connect.store.open_registration()
+    started = client.post("/oauth/authorize", data=form, follow_redirects=False)  # the form still reaches the sign-in
+    assert started.status_code == 302 and started.headers["location"].startswith("/oauth/approve/")
+
+
+def test_a_connected_app_can_sign_in_again_while_it_is_closed(client, tokens):
+    app, _ = tokens
+    _, challenge = pkce()
+    start = authorize(client, app["client_id"], challenge, state="again")
+    assert start.status_code == 302 and start.headers["location"].startswith("/oauth/approve/")
+
+
+def test_an_app_whose_connection_was_ended_needs_the_window_again(client, tokens):
+    app, _ = tokens
+    store = client.app.state.connect.store
+    (connection,) = store.connections()
+    assert store.revoke(connection["id"])
+    _, challenge = pkce()
+    assert authorize(client, app["client_id"], challenge).status_code == 403
+
+
+def test_apps_that_were_never_approved_are_forgotten_when_the_server_starts(settings, client, monkeypatch):
+    register(client)
+    client.__exit__(None, None, None)
+    real = clock.now
+    monkeypatch.setattr(clock, "now", lambda: real() + dt.timedelta(hours=2))
+    with TestClient(create_app(settings)) as again:
+        assert again.app.state.connect.store.client_count() == 0
+
+
+def test_the_owner_opens_and_closes_it_from_a_terminal(client, settings, tmp_path, capsys):
+    config = tmp_path / "june.toml"
+    config.write_text(f'[server]\ndata_dir = "{settings.server.data_dir}"\n')
+    admin.run(["--config", str(config), "open", "--minutes", "5"])
+    assert "Adding an app is open until" in capsys.readouterr().out
+    window = settings.server.data_dir / "connect" / "registration.json"
+    assert oct(window.stat().st_mode & 0o777) == "0o600"
+    assert register(client, opened=False)["client_id"]  # the running server sees it at once
+    admin.run(["--config", str(config), "close"])
+    assert "closed" in capsys.readouterr().out
+    assert register_raw(client).status_code == 403
+    for minutes in ("0", "61"):
+        with pytest.raises(SystemExit):
+            admin.run(["--config", str(config), "open", "--minutes", minutes])
+    assert not window.exists()
+
+
 # --- tokens: refreshed, revoked, hashed -----------------------------------------
 
 
@@ -464,6 +577,36 @@ def test_an_access_token_runs_out_and_a_refresh_token_brings_it_back(client, tok
     renewed = client.post("/oauth/token", data={"grant_type": "refresh_token", "client_id": app["client_id"], "refresh_token": first["refresh_token"]})
     assert renewed.status_code == 200
     assert rpc(client, renewed.json()["access_token"], "tools/list").status_code == 200
+
+
+def refreshed(client, app, refresh_token):
+    return client.post("/oauth/token", data={"grant_type": "refresh_token", "client_id": app["client_id"], "refresh_token": refresh_token})
+
+
+def test_a_connection_left_unused_for_two_weeks_needs_a_new_approval(client, tokens, monkeypatch):
+    app, first = tokens
+    real = clock.now
+    monkeypatch.setattr(clock, "now", lambda: real() + dt.timedelta(days=13))
+    renewed = refreshed(client, app, first["refresh_token"])
+    assert renewed.status_code == 200  # used within two weeks: it carries on, with a new two weeks
+    second = Token(renewed.json()["refresh_token"])
+    monkeypatch.setattr(clock, "now", lambda: real() + dt.timedelta(days=13 + 15))
+    stale = refreshed(client, app, second)
+    assert stale.status_code == 400 and stale.json()["error"] == "invalid_grant"
+
+
+def test_refresh_tokens_from_before_are_cut_to_two_weeks_when_the_server_starts(settings, client, tokens):
+    app, issued = tokens
+    path = settings.server.data_dir / "connect" / "access.json"
+    saved = json.loads(path.read_text())
+    for item in saved["refresh"].values():
+        item["expires_at"] = int(time.time()) + 60 * 24 * 3600  # what the old lifetime gave
+    path.write_text(json.dumps(saved))
+    client.__exit__(None, None, None)
+    with TestClient(create_app(settings)) as again:
+        kept = json.loads(path.read_text())["refresh"].values()
+        assert kept and all(item["expires_at"] <= time.time() + 14 * 24 * 3600 + 60 for item in kept)
+        assert refreshed(again, app, issued["refresh_token"]).status_code == 200  # cut down, still good today
 
 
 def test_a_refresh_token_cannot_be_used_by_another_app(client, tokens):
@@ -494,18 +637,21 @@ def test_the_owner_can_revoke_a_connection_from_outside_the_server(client, token
 
 
 def test_the_connections_command_lists_and_ends_them(client, tokens, settings, tmp_path, capsys):
-    _, issued = tokens
+    app, issued = tokens
     config = tmp_path / "june.toml"
     config.write_text(f'[server]\ndata_dir = "{settings.server.data_dir}"\n')
     admin.run(["--config", str(config)])
     listed = capsys.readouterr().out
     connection = listed.split()[0]
     assert connection.startswith("con_") and "Claude" in listed and "approved" in listed
-    leaked = issued["access_token"] in listed
+    assert "last used" in listed and "returns to claude.ai" in listed and "Adding an app is closed" in listed
+    leaked = issued["access_token"] in listed or issued["refresh_token"] in listed
     assert not leaked, "the list shows a token"
     admin.run(["--config", str(config), "revoke", connection])
     assert "Ended" in capsys.readouterr().out
+    # Both of its tokens stop at once, in the server that is running.
     assert rpc(client, issued["access_token"], "tools/list").status_code == 401
+    assert refreshed(client, app, issued["refresh_token"]).status_code == 400
     with pytest.raises(SystemExit):
         admin.run(["--config", str(config), "revoke", connection])  # already gone
     admin.run(["--config", str(config), "list"])

@@ -15,10 +15,11 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from . import CONTRACT_VERSION, __version__, hardening, sandbox
-from .checks import Tools, chromium_installed, claude_answers, healthy, playwright_present
+from .checks import Tools, chromium_installed, claude_answers, healthy, playwright_present, reaches
 from .config import KeyFileError, Settings, claude_key, claude_key_file, load_settings
 from .home import View, load_view, resolve_config
 from .probe import models_at
+from .tunnel import CONFIG_FILE, CONNECT_PATHS, is_public_tunnel
 from .voice import find_soul
 from .wizard import real_tools
 
@@ -157,6 +158,20 @@ class Doctor:
         fix = f"tailscale serve --bg {self.view.port}" if host.endswith(".ts.net") else "june setup"
         return fail("Public URL", f"{address} does not answer", fix)
 
+    def tunnel(self) -> list[Line]:
+        """The Claude app's public address carries /mcp, /oauth and /.well-known, and none of the rest of June.
+        Checked from outside, so it holds whatever the tunnel's config says, a dashboard's included."""
+        address = self.view.connect_url or (self.view.public_url if is_public_tunnel(self.view.public_url) else "")
+        if not address:
+            return []
+        if reaches(address, "/healthz"):
+            fix = f"june setup (option 3), or give the tunnel the path {CONNECT_PATHS} and no other route"
+            return [fail("Tunnel", f"{address} lets the internet reach all of June, not only what the Claude app needs", fix)]
+        if not reaches(address, "/.well-known/oauth-protected-resource"):
+            config = self.view.path.parent / CONFIG_FILE
+            return [fail("Tunnel", f"{address} does not answer for the Claude app", f"cloudflared tunnel --config {config} run <tunnel name>")]
+        return [ok("Tunnel", f"{address} carries only what the Claude app needs")]
+
     def browser(self) -> Line:
         if not playwright_present():
             return skip("Chromium", "this version of June has no browser yet")
@@ -213,6 +228,7 @@ class Doctor:
             self.key_file(),
             self.service(),
             self.public_address(),
+            *self.tunnel(),
             self.browser(),
             self.bitwarden(),
             self.soul(),

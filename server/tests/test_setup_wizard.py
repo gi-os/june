@@ -668,22 +668,52 @@ def test_a_tailscale_that_is_signed_out_is_explained(setup, running_june, claude
     assert "Tailscale is not signed in." in script.out
 
 
-def test_cloudflare_tunnel_sets_the_address_and_turns_off_the_docs(setup, running_june, claude, monkeypatch):
+def test_cloudflare_tunnel_is_for_the_claude_app_and_carries_only_its_paths(setup, running_june, claude, monkeypatch):
     monkeypatch.setattr(wizard, "healthy", lambda address, timeout=3.0: True)
-    # phone access (Cloudflare), an address that is not https, then a good one, no background
-    script = Script(["", "", "", "3", "http://june.example.test", "June.Example.test/", "n"], [KEY])
+    # phone access (tunnel for the app), no Tailscale so the home network, an address that is not https, a good one, no background
+    script = Script(["", "", "", "3", "", "http://june.example.test", "June.Example.test/", "n"], [KEY])
     run_wizard(setup, script, FakeService())
     server = setup.toml()["server"]
-    assert server["public_url"] == "https://june.example.test"
-    assert server["host"] == "127.0.0.1" and server["docs"] is False
+    assert server["connect_url"] == "https://june.example.test" and server["docs"] is False
+    assert "public_url" not in server and server["host"] == "0.0.0.0"  # the phone stays on the home network
     assert "Enter an address that starts with https://." in script.out
     assert "cloudflared is not installed here." in script.out
+    written = setup.config.parent / "cloudflared.yml"
+    assert oct(written.stat().st_mode & 0o777) == "0o600"
+    text = written.read_text()
+    routes = [line.strip() for line in text.splitlines() if line.strip().startswith(("- hostname", "path", "service", "- service"))]
+    assert routes == [
+        "- hostname: june.example.test",
+        "path: '^/(mcp/?|oauth/.*|\\.well-known/oauth-.*)$'",
+        f"service: http://127.0.0.1:{running_june.port}",
+        "- service: http_status:404",
+    ]
+
+
+def test_the_tunnel_route_lets_through_only_what_the_claude_app_needs():
+    import re
+
+    from june_server.tunnel import CONNECT_PATHS
+
+    route = re.compile(CONNECT_PATHS)
+    for path in ("/mcp", "/mcp/", "/oauth/register", "/oauth/approve/abc/status", "/.well-known/oauth-authorization-server", "/.well-known/oauth-protected-resource/mcp"):
+        assert route.search(path), path
+    for path in ("/v1/pair", "/v1/chat/messages", "/pair", "/healthz", "/connect/mail", "/connectors/callback", "/docs", "/mcpx", "/x/mcp", "/.well-known/other"):
+        assert not route.search(path), path
+
+
+def test_picking_another_way_drops_the_claude_app_s_tunnel(setup, running_june, claude, monkeypatch):
+    monkeypatch.setattr(wizard, "healthy", lambda address, timeout=3.0: True)
+    setup.seed(f'[server]\nport = {running_june.port}\nconnect_url = "https://june.example.test"\n')
+    script = Script(["", "", "", "1", "n"], [KEY])
+    run_wizard(setup, script, FakeService())
+    assert "connect_url" not in setup.toml()["server"]
 
 
 def test_an_address_that_does_not_answer_yet_is_checked_again_once_june_runs(setup, running_june, claude, monkeypatch):
     answers = iter([False, True])
     monkeypatch.setattr(wizard, "healthy", lambda address, timeout=3.0: next(answers) if address.startswith("https://") else True)
-    script = Script(["", "", "", "3", "https://june.example.test", ""], [KEY])
+    script = Script(["", "", "", "2", "https://june.example.test", ""], [KEY])  # Tailscale, its address typed by hand
     setup.pair_when_asked(script)
     run_wizard(setup, script, FakeService())
     assert "does not answer yet. That is normal until June is running." in script.out
@@ -693,9 +723,12 @@ def test_an_address_that_does_not_answer_yet_is_checked_again_once_june_runs(set
 def test_the_phone_step_defaults_to_what_is_already_set(setup, running_june, claude, monkeypatch):
     monkeypatch.setattr(wizard, "healthy", lambda address, timeout=3.0: True)
     setup.seed(f'[server]\nport = {running_june.port}\npublic_url = "https://june.example.test"\nhost = "127.0.0.1"\n')
-    script = Script(["", "", "", "", "", "n"], [KEY])  # Enter keeps the tunnel (3), and its address
+    script = Script(["", "", "", "", "", "", "n"], [KEY])  # Enter keeps the tunnel (3), the home network, and its address
     run_wizard(setup, script, FakeService())
     assert any(line.startswith("Pick one [3]") for line in script.lines)
+    # A tunnel the phone used to go through becomes the Claude app's, and the phone moves off it.
+    server = setup.toml()["server"]
+    assert server["connect_url"] == "https://june.example.test" and "public_url" not in server
 
 
 # --- the background service and pairing ---------------------------------------------------------------------
@@ -973,6 +1006,51 @@ def test_the_doctor_passes_when_everything_works(setup, serve, claude, monkeypat
     assert "(…1234, claude-haiku-5-5)" in script.out
 
 
+def test_a_tunnel_that_carries_all_of_june_fails_with_its_fix(setup, serve, claude, monkeypatch):
+    fake = serve(june_server)
+    good_install(setup, fake, claude, public_url=fake.url, connect_url="https://june.example.test")
+    monkeypatch.setattr(doctor, "reaches", lambda address, path, timeout=5.0: True)  # it answers for everything
+    script = Script()
+    assert run_doctor(setup, script, FakeService(installed=True, running=True)) == 1
+    assert "!!  Tunnel" in script.out and "lets the internet reach all of June" in script.out
+    assert "Fix: june setup (option 3), or give the tunnel the path ^/(mcp/?|oauth/.*|\\.well-known/oauth-.*)$" in script.out
+
+
+def test_a_tunnel_that_carries_only_the_claude_app_s_paths_passes(setup, serve, claude, monkeypatch):
+    fake = serve(june_server)
+    good_install(setup, fake, claude, public_url=fake.url, connect_url="https://june.example.test")
+    asked = []
+
+    def reaches(address, path, timeout=5.0):
+        asked.append((address, path))
+        return path.startswith("/.well-known/")
+
+    monkeypatch.setattr(doctor, "reaches", reaches)
+    script = Script()
+    run_doctor(setup, script, FakeService(installed=True, running=True))
+    assert "ok  Tunnel" in script.out and "carries only what the Claude app needs" in script.out
+    assert ("https://june.example.test", "/healthz") in asked  # checked from outside, through the tunnel
+
+
+def test_a_phone_address_on_a_public_tunnel_is_checked_the_same_way(setup, serve, claude, monkeypatch):
+    fake = serve(june_server)
+    good_install(setup, fake, claude, public_url="https://june.example.test")
+    monkeypatch.setattr(doctor, "healthy", lambda address, timeout=3.0: True)
+    monkeypatch.setattr(doctor, "reaches", lambda address, path, timeout=5.0: True)
+    script = Script()
+    assert run_doctor(setup, script, FakeService(installed=True, running=True)) == 1
+    assert "!!  Tunnel" in script.out and "https://june.example.test lets the internet reach all of June" in script.out
+
+
+def test_a_tunnel_that_does_not_answer_says_how_to_start_it(setup, serve, claude, monkeypatch):
+    fake = serve(june_server)
+    good_install(setup, fake, claude, public_url=fake.url, connect_url="https://june.example.test")
+    monkeypatch.setattr(doctor, "reaches", lambda address, path, timeout=5.0: False)
+    script = Script()
+    assert run_doctor(setup, script, FakeService(installed=True, running=True)) == 1
+    assert "does not answer for the Claude app" in script.out and "Fix: cloudflared tunnel --config" in script.out
+
+
 def test_every_failure_comes_with_its_fix(setup, serve, claude, monkeypatch):
     june_fake = serve(june_server)
     good_install(setup, june_fake, claude, public_url="http://127.0.0.1:9")
@@ -1236,7 +1314,7 @@ def test_connections_use_the_installed_data_folder(tmp_path, monkeypatch, capsys
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
     folders = []
-    monkeypatch.setattr("june_server.connect.admin.Connections", lambda folder: folders.append(folder) or SimpleNamespace(connections=lambda: []))
+    monkeypatch.setattr("june_server.connect.admin.Connections", lambda folder: folders.append(folder) or SimpleNamespace(connections=lambda: [], registration_until=lambda: None))
     monkeypatch.setenv("JUNE_HOME", str(install))
     monkeypatch.chdir(elsewhere)
     june(["connections"])

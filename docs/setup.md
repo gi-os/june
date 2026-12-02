@@ -32,7 +32,7 @@ It installs June, downloads the browser June uses, and starts the setup. It does
 4. **How the phone reaches June.**
    - *Home network only:* works on your Wi-Fi at home, with nothing to install. The phone and this computer must be on the same Wi-Fi.
    - *Tailscale:* works anywhere, and the connection is private and encrypted. Install [Tailscale](https://tailscale.com/download) on this computer and your iPhone and sign in to both. Setup finds this computer's address and turns it on.
-   - *Cloudflare tunnel:* works anywhere, on a web address you own. You need a Cloudflare account and a domain. Make a tunnel that points a name at `http://localhost:8787`, then enter that address.
+   - *Tailscale or home Wi-Fi, and a Cloudflare tunnel for the Claude app:* the phone uses Tailscale, or your Wi-Fi without it. The tunnel carries only what the Claude app needs (`/mcp`, `/oauth/`, `/.well-known/`), never the phone's API. You need a Cloudflare account and a domain. Setup writes the tunnel's config next to your settings (`cloudflared.yml`); run the tunnel with it. If you made the tunnel in Cloudflare's dashboard, give June's hostname the path setup shows instead. `june doctor` checks from outside that nothing else gets through.
 5. **Run in the background.** June starts when you log in and starts again if it stops. On a Mac this is a LaunchAgent. On Linux it is a systemd user service.
 6. **Pair your phone.** Setup shows a QR code and a link. Scan the code with the iPhone camera, or open the link on the phone, and tap Pair. Setup waits until the phone is paired and says so.
 

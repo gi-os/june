@@ -7,6 +7,12 @@ changes on disk, so ``june-server connections revoke`` takes effect in a running
 A connection is one approval on your phone. Revoking it ends its access token and its
 refresh token together. Every change is read, made and written under a lock that holds across
 processes, so a server write can never put back a connection that was just revoked.
+
+Adding an app is closed unless you open it, the way pairing is. ``june connections open`` writes
+``<data_dir>/connect/registration.json`` with an end time, ten minutes away. While it is open a new
+app may register and start a sign-in; it closes again when it runs out, when ``june connections
+close`` is run, or as soon as one new connection is made. An app that already has a connection
+can sign in again while it is closed.
 """
 
 from __future__ import annotations
@@ -21,6 +27,7 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from mcp.server.auth.provider import AccessToken, RefreshToken
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
@@ -30,10 +37,17 @@ try:  # one writer across processes too, where the system can lock a file
 except ImportError:  # pragma: no cover
     fcntl = None
 
+from ..home import write_private
+
 log = logging.getLogger("june.connect")
 
 ACCESS_SECONDS = 60 * 60
-REFRESH_SECONDS = 60 * 60 * 24 * 60
+# Each refresh gives a new refresh token with a fresh lifetime, and an app refreshes every hour it is in use, so this
+# is how long a connection may sit unused. Two weeks lets a weekly user carry on without a new approval, and means a
+# copied refresh token is good for two weeks at most, not two months. Past it, the app asks for a new approval.
+REFRESH_SECONDS = 60 * 60 * 24 * 14
+REGISTRATION_SECONDS = 10 * 60  # how long `june connections open` lets a new app in
+REGISTRATION_FILE = "registration.json"
 SCOPE = "june"
 
 
@@ -100,6 +114,25 @@ class Connections:
                 self._fresh()
                 yield
 
+    # --- the window for adding an app, written by `june connections open` and read by the server ---
+
+    def open_registration(self, seconds: int = REGISTRATION_SECONDS) -> float:
+        """Let new apps register for ``seconds``, replacing any window that is open. Returns when it closes."""
+        until = self._now() + seconds
+        write_private(self._path.parent / REGISTRATION_FILE, json.dumps({"until": until}))
+        return until
+
+    def close_registration(self) -> None:
+        (self._path.parent / REGISTRATION_FILE).unlink(missing_ok=True)
+
+    def registration_until(self) -> float | None:
+        """When the open window closes, or None when adding an app is closed."""
+        try:
+            until = float(json.loads((self._path.parent / REGISTRATION_FILE).read_text())["until"])
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+        return until if self._now() < until else None
+
     # --- apps that registered ---
 
     def add_client(self, info: OAuthClientInformationFull) -> None:
@@ -118,8 +151,28 @@ class Connections:
             self._fresh()
             return len(self._data["clients"])
 
+    def has_connection(self, client_id: str) -> bool:
+        """True if you approved this app and have not ended that connection."""
+        with self._lock:
+            self._fresh()
+            return any(link["client_id"] == client_id for link in self._data["connections"].values())
+
+    def cap_refresh(self, seconds: int = REFRESH_SECONDS) -> None:
+        """No refresh token lasts longer than ``seconds`` from now: tokens made under a longer lifetime are cut down."""
+        if not self._path.exists():
+            return
+        with self._changing():
+            latest = int(self._now()) + seconds
+            longer = [item for item in self._data["refresh"].values() if item["expires_at"] > latest]
+            for item in longer:
+                item["expires_at"] = latest
+            if longer:
+                self._save()
+
     def forget_idle_clients(self, older_than: float) -> None:
         """Drop apps that registered but never got an approval, once they are old enough."""
+        if not self._path.exists():
+            return  # nothing registered yet: no file, and no lock file, is made for nothing
         with self._changing():
             used = {link["client_id"] for link in self._data["connections"].values()}
             old = self._now() - older_than
@@ -136,12 +189,13 @@ class Connections:
     # --- connections and tokens ---
 
     def connect(self, client_id: str, name: str) -> str:
-        """A new connection, once you have approved it."""
+        """A new connection, once you have approved it. Adding another app closes again."""
         with self._changing():
             connection_id = "con_" + secrets.token_hex(4)
             self._data["connections"][connection_id] = {"client_id": client_id, "name": name, "created": int(self._now())}
             self._save()
-            return connection_id
+        self.close_registration()
+        return connection_id
 
     def issue(self, connection_id: str, scopes: list[str], resource: str | None) -> OAuthToken:
         """A new access token and refresh token for a connection. ``KeyError`` if it was revoked."""
@@ -150,6 +204,7 @@ class Connections:
                 raise KeyError(connection_id)  # revoked while this was under way
             access, refresh = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
             now = self._now()
+            self._data["connections"][connection_id]["last_used"] = int(now)  # an app in use refreshes every hour
             self._data["access"][digest(access)] = {
                 "connection": connection_id,
                 "scopes": scopes,
@@ -214,7 +269,13 @@ class Connections:
             return True
 
     def connections(self) -> list[dict]:
-        """For the owner: each connection's id, name and when it was approved. Never a token."""
+        """For the owner: each connection's id, name, when it was approved and last used, and the hosts its
+        sign-in may return to. Never a token."""
         with self._lock:
             self._fresh()
-            return [{"id": key, **link} for key, link in self._data["connections"].items()]
+            found = []
+            for key, link in self._data["connections"].items():
+                client = self._data["clients"].get(link["client_id"]) or {}
+                hosts = sorted({urlsplit(str(uri)).hostname or urlsplit(str(uri)).scheme for uri in client.get("redirect_uris") or []})
+                found.append({"id": key, **link, "returns_to": hosts})
+            return found
