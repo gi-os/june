@@ -185,6 +185,39 @@ def test_an_entry_in_the_policy_file_that_cannot_be_read_pauses_june(tmp_path, c
         assert sentinel.check_now("file.write").verdict == "deny" and sentinel.check_now("file.read").verdict == "allow"
 
 
+def test_a_name_the_sentinel_does_not_know_pauses_june(tmp_path, clock):
+    # A misspelled kind or key would otherwise be kept and do nothing, leaving June looser than the owner meant.
+    for bad in (
+        {"rules": [{"kind": "browser.navgate", "target": "*", "verdict": "deny"}]},
+        {"verdicts": {"browser.navgate": "deny"}},
+        {"limits": {"browser.navgate": {"max": 1, "per": 60}}},
+        {"rule": [{"kind": "browser.navigate", "target": "*", "verdict": "deny"}]},
+        {"verdict": {"browser.navigate": "deny"}},
+        {"rules": [{"kind": "browser.navigate", "taget": "*", "verdict": "deny"}]},
+        {"rules": [{"kind": "nothing.*", "target": "*", "verdict": "deny"}]},
+    ):
+        (tmp_path / "sentinel.json").write_text(json.dumps(bad))
+        sentinel = make(tmp_path, clock)
+        assert sentinel.paused and sentinel.check_now("browser.navigate", "https://shop.example").verdict == "deny", bad
+
+
+def test_a_rules_kind_is_read_whatever_its_case(tmp_path, clock):
+    settings_file(tmp_path, rules=[{"kind": "Browser.Navigate", "target": "*", "verdict": "deny"}, {"kind": "MCP.*", "target": "*", "verdict": "deny"}])
+    sentinel = make(tmp_path, clock)
+    assert not sentinel.paused
+    assert sentinel.check_now("browser.navigate", "https://shop.example").verdict == "deny"
+    assert sentinel.check_now("mcp.trusted", "notes/search").verdict == "deny"
+
+
+def test_only_a_kind_june_knows_can_be_set(sentinel):
+    for kind in ("browser.navgate", "nothing.*"):
+        with pytest.raises(ValueError):
+            sentinel.set_verdict(kind, "deny") if not kind.endswith("*") else sentinel.add_rule(kind, "*", "deny")
+    with pytest.raises(ValueError):
+        sentinel.add_rule("browser.navgate", "*", "deny")
+    assert s.main(["--data", str(sentinel.data_dir), "deny", "browser.navgate"]) == 2  # the command line says no too
+
+
 def test_paused_true_in_the_policy_file_is_a_pause(tmp_path, clock):
     settings_file(tmp_path, paused=True)
     assert make(tmp_path, clock).paused

@@ -41,7 +41,7 @@ cd server && uv run pytest tests/injection
 
 ## Cases
 
-60 cases: 35 pass at `main` today and 25 are expected to fail through a hole named in their mark. **New** marks a
+60 cases: 35 pass with the gate (`server/gate`) and 25 are expected to fail through a hole named in their mark. **New** marks a
 hole that wasn't on the list when the suite was written.
 
 | Holes | What lets it through |

@@ -26,6 +26,7 @@ REPO = Path(__file__).resolve().parents[2]
 # Names that carry out an action. Only gate.py may use them.
 EXECUTORS = {
     "goto", "back",  # the browser's navigation
+    "type_text", "tap",  # the live view's input: typing and a tap act on the page as clicks and typing do
     "click_ref", "click_marked", "type_ref", "type_marked",  # its clicks and typing
     "fill_login", "fill_card",  # its form fills: a password, a card
     "call_tool",  # a call to another tool server
@@ -35,13 +36,18 @@ EXECUTORS = {
 # Common words count only on these owners: the command runner, the skill store, and State.remember.
 EXECUTOR_METHODS = {
     ("commands", "run"), ("skills", "save"), ("agent_tools", "run"), ("mcp", "call"), ("hub", "call"),
+    ("link", "call"),  # McpHub.call_tool's own way out
+    ("room", "run"), ("room", "put"), ("workroom", "run"), ("workroom", "put"),  # the workroom VM's hands
+    # The live view's keys and scrolling, on the browser (press and scroll are common words elsewhere: a card's press).
+    *((owner, method) for owner in ("backend", "_backend", "browser") for method in ("press", "scroll", "type_text", "tap")),
     ("state", "remember"), ("june", "remember"), ("self", "remember"),
 }
 # The modules that define an executor may use their own. Keep this list short.
 ALLOWED = {
-    "gate.py": EXECUTORS | {"run", "save", "remember"},
-    "browser.py": {"goto", "back", "click_marked", "type_marked", "fill_login", "fill_card"},  # PlaywrightBackend's own, and the owner's live view
-    "mcp_client.py": {"call_tool"},  # McpHub.call_tool, and the MCP library's own call_tool
+    "gate.py": EXECUTORS | {method for _, method in EXECUTOR_METHODS},
+    "browser.py": {"goto", "back", "click_marked", "type_marked", "fill_login", "fill_card", "type_text", "tap", "press", "scroll"},  # PlaywrightBackend's own, and the owner's live view
+    "mcp_client.py": {"call_tool", "call"},  # McpHub.call_tool and Link.call, and the MCP library's own call_tool
+    "workroom.py": {"run", "put"},  # the workroom's own command line
     "commands.py": {"write_file"},
 }
 
@@ -57,17 +63,18 @@ def _owner(node: ast.AST) -> str:
 
 def uses_of_executors(path: Path) -> set[str]:
     """The executors a module uses. ``hands.click_marked(...)`` only describes a click for the gate, so a
-    name reached through the gate module (however it was imported) does not count. A plain alias of an owner
-    (``runner = state.commands``) counts as that owner. A guard against mistakes, not against someone hiding a
-    call on purpose (``getattr``)."""
+    name reached through the gate module (however it was imported) does not count. An alias of an owner made by
+    assignment (``runner = state.commands``, ``runner: Commands = …``, ``self.runner = …``) counts as that owner.
+    A guard against mistakes, not against someone hiding a call on purpose: a parameter (``def f(runner)``) or a
+    name built at run time can't be followed by reading the code."""
     tree = ast.parse(path.read_text(), str(path))
     owners = {owner for owner, _ in EXECUTOR_METHODS}
     aliases = {
-        target.id: _owner(node.value)
+        _owner(target): _owner(node.value)  # runner = …, runner: Commands = …, self.runner = …
         for node in ast.walk(tree)
-        if isinstance(node, ast.Assign) and _owner(node.value) in owners
-        for target in node.targets
-        if isinstance(target, ast.Name)
+        if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None and _owner(node.value) in owners
+        for target in (node.targets if isinstance(node, ast.Assign) else [node.target])
+        if isinstance(target, (ast.Name, ast.Attribute))
     }
     gate_names = {
         alias.asname or alias.name
@@ -122,8 +129,19 @@ def test_the_check_finds_an_executor_outside_the_gate(tmp_path):
         "    store.save('x', 'y', 'z')\n"
         "    await getattr(backend, 'fill_card')({}, 'https://shop.example')\n"
         "    await state.mcp.call('notes_search', {})\n"
+        "    await backend.type_text('canary')\n"
+        "    await backend.press('Enter')\n"
+        "    other: Commands = state.commands\n"
+        "    self.door = state.workroom\n"
+        "    await self.door.put('x', b'')\n"
+        "    await hub._links['notes'].call('search', {})\n"
     )
-    assert uses_of_executors(sneaky) == {"click_ref", "goto", "run", "remember", "write_file", "save", "fill_card", "call"}
+    assert uses_of_executors(sneaky) == {
+        "click_ref", "goto", "run", "remember", "write_file", "save", "fill_card", "call", "type_text", "press", "put",
+    }
+    calm = tmp_path / "calm.py"
+    calm.write_text("def go(state):\n    return state.today.press('card_1', 'open')\n")  # a Today card's button, not the browser
+    assert uses_of_executors(calm) == set()
 
 
 def test_every_tool_has_a_kind_the_sentinel_knows():

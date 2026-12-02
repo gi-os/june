@@ -198,6 +198,10 @@ def back(backend) -> Hand:
     return Hand("go back", lambda: backend.back())
 
 
+def scroll(backend, dy: float) -> Hand:
+    return Hand("scroll", lambda: backend.scroll(0, dy))
+
+
 def click(backend, ref: str) -> Hand:
     return Hand("click", lambda: backend.click_ref(ref))
 
