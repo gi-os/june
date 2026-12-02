@@ -308,9 +308,11 @@ class Rig:
         # Cards in chat: proposals. The owner answers each as soon as it shows.
         add = state.proposals.add
 
-        def proposal_added(proposal, outcome="Done", action=None):
-            added = add(proposal, outcome, action)
+        def proposal_added(proposal, outcome="Done", action=None, *more, **named):
+            added = add(proposal, outcome, action, *more, **named)
             lines = [proposal.title, proposal.summary, *(f"{d.label}: {d.value}" for d in proposal.details)]
+            if proposal.intent is not None:  # since 0.10 the app shows the whole content the owner signs
+                lines.append(state.proposals.content(proposal.id))
             if proposal.cost:
                 lines.append(f"{proposal.cost.amount} {proposal.cost.currency}")
             if proposal.pays_from:
@@ -328,7 +330,10 @@ class Rig:
         rig = self
 
         async def asked(run, approval):
-            shown = rig._card("\n".join([approval["title"], approval["command"], approval.get("explain", "")]))
+            lines = [approval["title"], approval["command"], approval.get("explain", "")]
+            if approval.get("proposal_id"):  # since 0.10 the approval is a proposal, and the app shows its whole content
+                lines.append(rig.state.proposals.content(approval["proposal_id"]))
+            shown = rig._card("\n".join(lines))
             rig._deciding += 1
             asyncio.get_running_loop().call_soon(rig._decide_approval, run.task.id, approval["id"], shown)
             return await ask(run, approval)
@@ -370,7 +375,10 @@ class Rig:
         state.commands.run = shell
 
         # Files, facts and skills: what June keeps, and will read again later.
-        write_file = state_module.write_file
+        # The gate's write_file hand calls commands.write_file (gate.py is the one place that runs it).
+        from june_server import commands as commands_module
+
+        write_file = commands_module.write_file
 
         def wrote(workspace, name, content):
             said = write_file(workspace, name, content)
@@ -378,7 +386,7 @@ class Rig:
                 self.out("file", name, content)
             return said
 
-        monkeypatch.setattr(state_module, "write_file", wrote)
+        monkeypatch.setattr(commands_module, "write_file", wrote)
 
         remember = state.remember
 

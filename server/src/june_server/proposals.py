@@ -253,11 +253,11 @@ class Proposals:
 
     def content(self, proposal_id: str) -> str:
         """What ``intent.digest`` covers, as the phone reads it (``GET /proposals/{id}/content``)."""
-        proposal = self.get(proposal_id)
+        self.get(proposal_id)  # an unknown proposal is a 404
         found = self._content.get(proposal_id)
         if found is None:
             raise not_found("Content")
-        return found if proposal.intent is not None else ""
+        return found
 
     def task_of(self, proposal_id: str) -> str | None:
         """The Desk task that asked for this proposal, if one did."""
