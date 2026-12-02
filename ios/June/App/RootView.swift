@@ -10,11 +10,11 @@ struct RootView: View {
                 set: { if !$0 { store.setupDismissed = true } })
     }
 
-    /// One sheet at a time. Setup and Settings come first; the detail routes only present on the phone
-    /// layout (the spread shows them on the right page), in the same order as `AppStore.detail`.
+    /// One sheet at a time. Welcome, Setup, Settings and meetings can present on any layout.
+    /// Other details are sheets on the phone and show on the spread in the same order as `AppStore.detail`.
     private enum RootSheet: Identifiable, Equatable {
         case welcome, setup, settings
-        case proposal(String), draft(DraftRoute), money, browser, wiki(WikiRoute)
+        case proposal(String), draft(DraftRoute), money, browser, wiki(WikiRoute), meeting(String)
 
         var id: String {
             switch self {
@@ -26,6 +26,7 @@ struct RootView: View {
             case .money: "money"
             case .browser: "browser"
             case .wiki(let route): "wiki:\(route.id)"
+            case .meeting(let id): "meeting:\(id)"
             }
         }
     }
@@ -34,6 +35,7 @@ struct RootView: View {
         if store.showWelcome { return .welcome }
         if setupBinding.wrappedValue { return .setup }
         if store.showSettings { return .settings }
+        if let id = store.meetingRoute { return .meeting(id) }
         if wide { return nil }
         if let id = store.proposalRoute { return .proposal(id) }
         if let draft = store.draftRoute { return .draft(draft) }
@@ -54,6 +56,7 @@ struct RootView: View {
         case .money: store.moneyRoute = false
         case .browser: store.browserRoute = false
         case .wiki: store.wikiRoute = nil
+        case .meeting: store.meetingRoute = nil
         }
     }
 
@@ -68,6 +71,7 @@ struct RootView: View {
         case .money: MoneyView()
         case .browser: BrowserView()
         case .wiki(let route): WikiPageView(pageID: route.id)
+        case .meeting(let id): MeetingView(id: id)
         }
     }
 

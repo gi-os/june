@@ -56,6 +56,7 @@ from .models import (
     dump,
 )
 from .meetings import Meetings
+from .notes_service import MeetingServices
 from .onboarding import Onboarding
 from .privacy import PrivacyStore
 from .proposals import Drafts, Proposals
@@ -258,6 +259,23 @@ class State:
             for draft in sample_life.drafts():
                 self.voice.review(draft.text, "draft")
             self.drafts.link("drf_landlord_reply", "prop_landlord_email")
+        # What you chose to keep home is kept across a restart (on a real server): it must not reset to the defaults.
+        self.privacy = PrivacyStore(
+            settings.consent_seconds,
+            on_claude=self.on_claude,
+            path=settings.server.data_dir / "privacy.json" if self.real else None,
+            spaces_file=settings.server.data_dir / "spaces.json",
+        )
+        self.services = MeetingServices(
+            settings.meeting_services,
+            settings.server.data_dir,
+            settings,
+            me=lambda: [settings.you.name.strip()],
+            keep_work_items=lambda: self.privacy.keeps_work_items(),
+            work_allowed=settings.privacy.work_accounts,
+        )
+        self.privacy.add_work_space(self.services.work_sources())
+        self.privacy.on_change = self.services.drop_unkept
         # Mail and Messages, read for real on a home server (see inbox/).
         self.inbox = Inbox(self)
         self.onboarding = Onboarding(
@@ -268,12 +286,9 @@ class State:
             style_source=self.style.available,
             style_enabled=self.style.enabled,
             style_connect=self.connect_style,
+            more_sources=self.services.sources,
             reader=self.inbox,
             offer_style=not self.on_claude,
-        )
-        # What you chose to keep home is kept across a restart (on a real server): it must not reset to the defaults.
-        self.privacy = PrivacyStore(
-            settings.consent_seconds, on_claude=self.on_claude, path=settings.server.data_dir / "privacy.json" if self.real else None
         )
         self.meetings = Meetings(settings.sample_delay, sample=not self.real)
         # Today, the day pages and the map from your own data (real servers only).
@@ -303,6 +318,7 @@ class State:
     def start(self) -> None:
         """Begin the scripted background work. Needs a running event loop."""
         self.tasks.start()
+        self.services.start()
         if self.real:
             self.inbox.start()
         self.checkins.start()
@@ -328,6 +344,7 @@ class State:
         await self.today.stop()
         await self.proposals.stop()
         await self.meetings.stop()
+        await self.services.stop()
         await self.browser.stop()
         await self.mcp.stop()
         with self._wiki_lock:  # the search indexes are files: let go of them (they open again if something asks)

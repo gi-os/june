@@ -4,6 +4,7 @@ import SwiftUI
 struct SetupView: View {
     @Environment(AppStore.self) private var store
     @Environment(SetupStore.self) private var setup
+    @Environment(PrivacyStore.self) private var privacy
     @Environment(\.dismiss) private var dismiss
 
     enum Step: Int, CaseIterable { case welcome, sources, reading, questions, review, done }
@@ -170,8 +171,18 @@ struct SetupView: View {
             Text("Pick what June may read. You can change this later in Settings.")
                 .font(.subheadline)
                 .foregroundStyle(Color.ink2)
+            if let work = privacy.privacy?.spaces?.first(where: { $0.id == "work" }) {
+                Text("\(work.label) privacy")
+                    .font(.headline)
+                    .accessibilityAddTraits(.isHeader)
+                Text("Check your company’s rules before connecting a work account.")
+                    .font(.footnote)
+                    .foregroundStyle(Color.ink2)
+                WorkPrivacyControls(space: work)
+            }
             SourcesList()
         }
+        .task { await privacy.load() }
     }
 
     private var done: some View {

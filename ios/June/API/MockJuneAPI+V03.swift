@@ -12,7 +12,9 @@ final class MockState: @unchecked Sendable {
     private var drafts: [String: Draft] = MockState.seedDrafts()
     private var privacy = Privacy(cloud: .ask, neverSend: ["messages", "health", "money", "location"],
                                 remembered: [RememberedConsent(id: "cns_sample", agent: "claude", shares: ["1 photo"],
-                                                               at: Date.now.addingTimeInterval(-3 * 86_400))])
+                                                               at: Date.now.addingTimeInterval(-3 * 86_400))],
+                                spaces: [.init(id: "work", label: "Work", cloud: .never, keepActionItems: false,
+                                               sources: [MockJuneAPI.sampleWorkSource.id])])
     private var proposalEvents: [Proposal] = []
     private var setup = MockState.seedSetup()
     private var questions = MockState.seedQuestions()
@@ -126,7 +128,8 @@ final class MockState: @unchecked Sendable {
                 Source(id: "photos", name: "Photos", where: .phone, status: .on, detail: "Reading 2024", items: 6200),
                 Source(id: "health", name: "Health", where: .phone, status: .off, detail: nil, items: nil),
                 Source(id: "messages", name: "Messages", where: .mac, status: .error, detail: "Needs Full Disk Access", items: nil),
-                Source(id: "notes", name: "Notes", where: .mac, status: .off, detail: nil, items: nil)
+                Source(id: "notes", name: "Notes", where: .mac, status: .off, detail: nil, items: nil),
+                MockJuneAPI.sampleWorkSource
               ],
               phases: [
                 .init(id: "recent", label: "Last 90 days", status: .done),
@@ -246,7 +249,18 @@ final class MockState: @unchecked Sendable {
                  view: .photos(.init(images: [MockJuneAPI.sampleRef("img_sample_lilies", alt: "Water lilies on a pond"),
                                               MockJuneAPI.sampleRef("img_sample_sunset", alt: "Setting sun")])))
         ]
-        return existing + live
+        let work = MockJuneAPI.sampleWorkMeeting
+        let meetingSource = SourceRef(kind: .meeting, id: work.id, title: work.title, at: work.startsAt, url: work.service?.url)
+        let meetingAction = Action(id: "act_work_meeting", label: "Open meeting", kind: .link, target: "june://meetings/\(work.id)")
+        let workCards = [
+            Card(id: "card_work_owed", kind: .promise, tag: "Promise", pebble: .clay,
+                 title: "You owe Robin the quote by Friday.", body: nil,
+                 actions: [meetingAction], sources: [meetingSource], createdAt: created),
+            Card(id: "card_work_decisions", kind: .other, tag: "Decisions", pebble: .sage,
+                 title: "Project check-in decisions", body: work.notes?.decisions.joined(separator: "\n"),
+                 actions: [meetingAction], sources: [meetingSource], createdAt: created)
+        ]
+        return workCards + existing + live
     }
 
     static func moneySeries() -> [BalancePoint] {
@@ -286,6 +300,7 @@ extension MockJuneAPI {
     func connectSource(id: String) async throws -> ConnectResponse {
         await wait(300)
         guard let source = MockState.shared.updateSource(id, { $0.status = $0.where == .mac ? .connecting : .on }) else { throw Self.notFound }
+        if source.kind == "meetings" { return ConnectResponse(next: .done, url: nil) }
         switch source.where {
         case .server: return ConnectResponse(next: .openUrl, url: "https://example.com/sign-in")
         case .phone: return ConnectResponse(next: .onPhone, url: nil)
@@ -485,9 +500,18 @@ extension MockJuneAPI {
 
     func patchPrivacy(_ patch: PrivacyPatch) async throws -> Privacy {
         await wait(100)
+        let spaceIDs = Set(MockState.shared.currentPrivacy().spaces?.map(\.id) ?? [])
+        guard (patch.spaces ?? []).allSatisfy({ spaceIDs.contains($0.id) }) else {
+            throw JuneAPIError.server(status: 422, code: "validation", message: "Unknown privacy space")
+        }
         return MockState.shared.setPrivacy { p in
             if let cloud = patch.cloud { p.cloud = cloud }
             if let never = patch.neverSend { p.neverSend = never }
+            for change in patch.spaces ?? [] {
+                guard let index = p.spaces?.firstIndex(where: { $0.id == change.id }) else { continue }
+                if let cloud = change.cloud { p.spaces?[index].cloud = cloud }
+                if let keep = change.keepActionItems { p.spaces?[index].keepActionItems = keep }
+            }
         }
     }
 
@@ -504,6 +528,29 @@ extension MockJuneAPI {
     }
 
     // MARK: Meetings
+
+    fileprivate static let sampleWorkSource = Source(id: "svc_notes", name: "Notes", where: .server, status: .on,
+                                                      kind: "meetings", space: "work")
+
+    fileprivate static var sampleWorkMeeting: Meeting {
+        let previous = SourceRef(kind: .meeting, id: "mtg_previous_checkin", title: "Previous project check-in",
+                                 at: nil, url: "https://example.com/meetings/previous-checkin")
+        return Meeting(
+            id: "mtg_work_checkin", title: "Project check-in", startsAt: at(todayKey, 8), endsAt: at(todayKey, 8, 30),
+            people: [.init(name: "Robin", pageId: nil)],
+            prep: .init(summary: "Last time, you and Robin agreed to get a quote before setting a date.",
+                        docs: [.init(title: previous.title, source: previous)], openItems: ["Confirm the budget."]),
+            notes: .init(summary: "You and Robin reviewed the schedule.", decisions: ["Start with a small pilot."],
+                         actionItems: [], owed: [.init(text: "Send the quote", due: fridayKey, to: "Robin")]),
+            space: sampleWorkSource.space,
+            service: .init(sourceId: sampleWorkSource.id, name: sampleWorkSource.name,
+                           url: "https://example.com/meetings/project-checkin"))
+    }
+
+    private static var fridayKey: String {
+        let weekday = DayKey.calendar.component(.weekday, from: DayKey.date(todayKey) ?? .now)
+        return DayKey.shift(todayKey, days: (6 - weekday + 7) % 7)
+    }
 
     private static func sampleMeetings() -> [Meeting] {
         let key = todayKey
@@ -523,13 +570,17 @@ extension MockJuneAPI {
                          decisions: ["Pay the invoice on Friday", "Book the train for the 6:12 pm"],
                          actionItems: ["Send the invoice reply", "Check the train seats"]),
             recording: .done)
-        return [checkin, planning]
+        return [sampleWorkMeeting, checkin, planning]
     }
 
     func meetings(date: String?) async throws -> [Meeting] {
         await wait()
         guard date == nil || date == Self.todayKey else { return [] }
-        return Self.sampleMeetings()
+        return Self.sampleMeetings().map { item in
+            var meeting = item
+            if meeting.service != nil { meeting.notes = nil }
+            return meeting
+        }
     }
 
     func meeting(id: String) async throws -> Meeting {

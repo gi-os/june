@@ -1,8 +1,7 @@
 """Setup: sources, items from the phone, first-run questions, profile review."""
 
-import asyncio
-
 from fastapi import APIRouter, Depends, Request, Response
+from starlette.concurrency import run_in_threadpool
 
 from ..importer import safe_take
 from ..pair_page import base_address
@@ -34,20 +33,22 @@ def setup(state: State = Depends(get_state)) -> Setup:
 async def connect(source_id: str, request: Request, state: State = Depends(get_state)) -> ConnectResult:
     # Where a sign-in page lives: the address the phone reached the server at.
     base = base_address(state.settings.server.public_url) or str(request.base_url).rstrip("/")
-    return await asyncio.to_thread(state.onboarding.connect, source_id, base)
+    if source_id in state.services:
+        return await state.services.connect(source_id, base)
+    return await run_in_threadpool(state.onboarding.connect, source_id, base)  # it may wait on files: off the event loop
 
 
 @router.delete("/sources/{source_id}", status_code=204, response_class=Response)
-async def disconnect(source_id: str, forget: bool = False, state: State = Depends(get_state)) -> None:
-    def disconnect_source() -> None:
-        state.onboarding.disconnect(source_id, forget)
-        state.disconnect_style(source_id, forget)
-        if forget:
-            # Take out of your wiki what June learned only from this source.
-            state.importer.forget(source_id)
-            state.inbox.forget(source_id)
-
-    await asyncio.to_thread(disconnect_source)
+def disconnect(source_id: str, forget: bool = False, state: State = Depends(get_state)) -> None:
+    if source_id in state.services:
+        state.services.disconnect(source_id, forget)
+        return
+    state.onboarding.disconnect(source_id, forget)
+    state.disconnect_style(source_id, forget)
+    if forget:
+        # Take out of your wiki what June learned only from this source.
+        state.importer.forget(source_id)
+        state.inbox.forget(source_id)
 
 
 @router.post("/ingest", response_model=IngestResult, **OUT)
