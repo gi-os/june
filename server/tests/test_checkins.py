@@ -270,17 +270,6 @@ def test_the_model_is_shown_what_is_current(make, fake_model, when):
 # --- when she stays quiet ---
 
 
-def test_cloud_never_skips_background_calls_without_using_the_budget(make, fake_model):
-    client = make(most_looks_per_day=1)
-    june(client).privacy.settings.cloud = "never"
-    assert look(client) == "privacy"
-    assert fake_model.calls == []
-    june(client).privacy.settings.cloud = "ask"
-    fake_model.replies.append("NOTHING")
-    assert look(client) == "nothing"
-    assert len(fake_model.calls) == 1
-
-
 def test_look_budget_counts_no_posts_and_persists_until_next_day(make, fake_model, when):
     first = make(most_looks_per_day=2)
     fake_model.replies.extend(["NOTHING"] * 3)

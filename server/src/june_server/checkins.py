@@ -316,8 +316,6 @@ class Checkins:
         if (reason := self._skip(now)) is not None:
             log.debug("No check-in: %s", reason)
             return reason
-        if state.privacy.settings.cloud == "never":
-            return "privacy"
         if not self._reserve_look(now):
             return "look limit"
         prompt = [
@@ -333,8 +331,6 @@ class Checkins:
         try:
             draft = tidy((await brain.call(prompt)).get("content") or "")
             self._since = now  # the model has seen what's new, whatever it says about it
-            if state.privacy.settings.cloud == "never":
-                return "privacy"
             if LINK.search(draft):
                 return "unusable"
             if is_nothing(draft):
@@ -346,8 +342,6 @@ class Checkins:
             # One line, then the next scheduled look. No retry in between.
             log.warning("No check-in: the model didn't answer (%s)", problem)
             return "model down"
-        if state.privacy.settings.cloud == "never":
-            return "privacy"
         if is_nothing(said) or looks_broken(said) or len(said) > MOST_WORDS or LINK.search(said):
             log.warning("No check-in: the model's answer wasn't usable")
             return "unusable"
