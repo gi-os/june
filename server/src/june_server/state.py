@@ -83,6 +83,7 @@ from .browser import (
     web_address,
     words_of,
 )
+from .checkins import Checkins
 from .commands import Commands, list_files, read_file, write_file
 from .importer import Importer, clean, clean_fact
 from .life import Life
@@ -215,12 +216,15 @@ class State:
         self._browser_asks = 0
         self._carrying: set[asyncio.Task] = set()  # chat turns that carry on after an approval
         self._asking = ""  # what they asked for in the turn now using the browser
+        # June looks at your day by herself and speaks up when it's worth it (real servers with a model).
+        self.checkins = Checkins(self)
 
     # --- starting and stopping ---
 
     def start(self) -> None:
         """Begin the scripted background work. Needs a running event loop."""
         self.tasks.start()
+        self.checkins.start()
 
     def close_streams(self) -> None:
         """Ask every open event stream to end. Safe to call from a signal handler."""
@@ -229,6 +233,7 @@ class State:
 
     async def stop(self) -> None:
         self.close_streams()
+        await self.checkins.stop()
         await self.tasks.stop()
         await self.today.stop()
         await self.proposals.stop()
@@ -625,22 +630,24 @@ class State:
             )
         )
 
-    def _june_says(self, text: str, proposals: list[Proposal] | None = None) -> None:
+    def _june_says(
+        self, text: str, proposals: list[Proposal] | None = None, *, message_id: str | None = None,
+    ) -> Message:
         """A message from June in the chat, outside a reply (from a Desk task, say)."""
-        self.keep(
-            Message(
-                id=self._next_message_id(),
-                role="june",
-                text=text,
-                created_at=clock.now(),
-                where="local",
-                memory=[],
-                tools=[],
-                skills=[],
-                proposals=proposals or None,
-                model=self.brain.model if self.brain else "",
-            )
+        message = Message(
+            id=message_id or self._next_message_id(),
+            role="june",
+            text=text,
+            created_at=clock.now(),
+            where="local",
+            memory=[],
+            tools=[],
+            skills=[],
+            proposals=proposals or None,
+            model=self.brain.model if self.brain else "",
         )
+        self.keep(message)
+        return message
 
     async def _browser_tool(self, name: str, args: dict, approver=None, turn: dict | None = None, read_before: bool = False):
         """One of June's browser tools. In chat a risky step becomes an approval card; in a Desk task, an approval."""
