@@ -601,7 +601,7 @@ class State:
         asked: list[Message] = []  # your message, and the steer notes read while it was answered
         for message in history:
             if message.role == "you":
-                asked = [*asked, message] if message.steer and asked else [message]
+                asked = [*asked, message] if getattr(message, "steer", None) and asked else [message]
             elif message.where == "cloud":
                 # A check-in or a note from a Desk task answers nothing: it never makes the message before it Claude's to read.
                 if asked and not message.id.startswith(STANDALONE):
