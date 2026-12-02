@@ -65,6 +65,11 @@ async def _in_thread(function, *args):
     return await asyncio.to_thread(function, *args)
 
 
+def _title_words(text: str) -> list[str]:
+    """The words of a title, lower case. A hyphen splits, so "Follow-up with Dana" and "follow up with Dana" are the same."""
+    return re.findall(r"[\w']+", text.casefold())
+
+
 def _day(text: str, name: str) -> dt.date:
     try:
         return dt.date.fromisoformat(str(text).strip())
@@ -573,11 +578,11 @@ class AgentTools:
         asked = str(args.get("title") or "").strip()
         if not asked:
             return "Say which reminder, by its title.", None
-        words = [w for w in re.findall(r"[\w'-]+", asked.casefold()) if len(w) > 1]
+        words = [w for w in _title_words(asked) if len(w) > 1]
         open_ones = self._open_reminders()
         exact = [i for i in open_ones if i["title"].strip().casefold() == asked.casefold()]
         # Whole words only: "pay" and "rent" are in "Repay rental deposit" but it is not "Pay rent".
-        found = exact or [i for i in open_ones if words and set(words) <= set(re.findall(r"[\w'-]+", i["title"].casefold()))]
+        found = exact or [i for i in open_ones if words and set(words) <= set(_title_words(i["title"]))]
         if not found:
             return "No open reminder matches that. Ask them which one they mean.", None
         if len(found) > 1:

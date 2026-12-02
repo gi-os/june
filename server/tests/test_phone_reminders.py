@@ -501,3 +501,31 @@ def test_a_queued_task_wakes_the_phone_through_the_notifier_when_there_is_one(ph
     state.notifier = types.SimpleNamespace()  # a notifier from before wake_device: also fine
     assert use(phone, state, "add_to_reminders", items=[{"title": "Rice"}]).startswith("Asked their phone to add 1")
     assert len(tasks(phone)) == 3
+
+
+# --- after Devin's second round ---------------------------------------------------------------------------------------------
+
+
+def test_a_repeat_add_after_the_preferred_phone_changed_is_still_one_add(phone):
+    state = june(phone)
+    second, _ = pair_second(phone)
+    use(phone, state, "add_to_reminders", items=[{"title": "Milk"}])  # waits for the first phone
+    phone.post("/v1/ingest", json={"source": "reminders", "items": []}, headers=second)  # the second phone is now the newest
+    tasks(phone, **second)
+    use(phone, state, "add_to_reminders", items=[{"title": "Milk"}])  # the owner asks again: the first phone's add is still waiting
+    assert [t["reminder"]["title"] for t in tasks(phone)] == ["Milk"] and tasks(phone, **second) == []
+    use(phone, state, "add_to_reminders", items=[{"title": "Eggs"}])  # something else is new, and goes to the newest phone
+    assert [t["reminder"]["title"] for t in tasks(phone, **second)] == ["Eggs"]
+    report(phone, tasks(phone)[0]["id"])  # once the first phone did it, asking again is a new add
+    use(phone, state, "add_to_reminders", items=[{"title": "Milk"}])
+    assert [t["reminder"]["title"] for t in tasks(phone, **second)] == ["Eggs", "Milk"] and tasks(phone) == []
+
+
+def test_a_hyphen_in_a_title_is_a_break_between_words_when_matching(real):
+    state = with_reminders(real, {"id": "r9", "kind": "reminder", "title": "Follow-up with Dana"}, {"id": "r10", "kind": "reminder", "title": "Pay rent"})
+    assert use(real, state, "complete_reminder", title="mil").startswith("No open reminder matches")
+    assert use(real, state, "complete_reminder", title="follow up with Dana").startswith("Asked their phone to tick off Follow-up with Dana")
+    assert [t["reminder"]["external_id"] for t in tasks(real)] == ["r9"]
+    state2 = with_reminders(real, {"id": "r11", "kind": "reminder", "title": "Call back Sam"})
+    assert use(real, state2, "complete_reminder", title="call-back sam").startswith("Asked their phone to tick off Call back Sam")  # and the other way round
+    assert use(real, state2, "complete_reminder", title="back-up").startswith("No open reminder matches")  # a piece of a word is still not a match

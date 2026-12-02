@@ -188,10 +188,12 @@ class PhoneTasks:
         now = clock.now()
         with self._lock:
             if kind == "reminder_add":
+                # Any phone's waiting add counts, not only the newest one's: if another phone became the preferred one
+                # since, both would add the same reminder to the one shared list.
                 twin = next(
                     (
                         t for t in self._tasks
-                        if t["kind"] == kind and t["status"] == "pending" and t["device"] == device and t["reminder"] == reminder
+                        if t["kind"] == kind and t["status"] == "pending" and self.eligible(t["device"]) and t["reminder"] == reminder
                         and now - dt.datetime.fromisoformat(t["created_at"]) < SAME_ADD
                     ),
                     None,
