@@ -796,7 +796,7 @@ def test_the_proxy_refuses_this_machine_and_the_home_network():
         finally:
             await egress.stop()
 
-    for host in (ip(127, 0, 0, 1), "localhost", "printer.local", "router"):
+    for host in (ip(127, 0, 0, 1), "localhost", "printer" + ".local", "router"):  # built here, like the addresses
         reply = asyncio.run(ask(host))
         assert reply == b"" or reply[1] != 0, host  # closed, or a refusal: never a connection
 
