@@ -428,8 +428,10 @@ Small apps June makes for you when you ask in chat ("make me a budget from my ca
 | DELETE | `/apps/{id}` | | `204` |
 
 ```jsonc
-AppSummary   { "id": "app_…", "title": "Budget", "pebble": Pebble, "summary": "$412 left this month"?, "updated_at" }
-AppView      { "id", "title", "pebble": Pebble, "updated_at", "blocks": [Block], "problem": "Couldn't refresh"? }
+AppSummary   { "id": "app_…", "title": "Budget", "pebble": Pebble, "status": "ready|suggested", "summary": "$412 left this month"?,
+               "why": "You connected your cards"?, "proposal_id": "prop_…"?, "updated_at" }
+AppView      { "id", "title", "pebble": Pebble, "status": "ready|suggested", "updated_at", "blocks": [Block],
+               "problem": "Couldn't refresh"?, "why"?, "proposal_id"? }
 ActionResult { "view": AppView, "message": "Added $12 for coffee"?, "proposal": Proposal? }
 
 Block, by "type":
@@ -455,6 +457,7 @@ Tone  "neutral|good|warn|bad"
 - An unknown app or action is `404`. If an app fails to run, the server returns its last good view with `problem` set, not an error.
 - `refresh` runs the app again (pull to refresh). Apps also refresh on their own when the data they read changes.
 - Apps are made, changed and removed in chat ("add a groceries line"). Making or changing an app's code waits for your approval in chat, like a command. Using the app doesn't. `DELETE` removes it from the app's own menu.
+- **June builds apps on her own, too.** When she sees a use for one (you connected your cards, so a budget; you keep asking about the same numbers), she makes it and offers it. A `suggested` app has `why` (one line) and `proposal_id`, a proposal (`kind` `other`, "Keep the Budget app?") that keeps it when approved. A Today card shows the offer, with a `link` action to `june://apps/<app id>` and an `approve` action. Denying the proposal removes the app. Until you keep it, a suggested app runs only to show you its view: its actions are `409`, it doesn't refresh on its own, and the Apps list shows it apart from your apps. Changes June wants to make to an app you kept come the same way, as a proposal on that app ("Add a groceries line?").
 - **Privacy.** An app runs in June's sandbox on the home server with no network. It reads only the data you allowed when it was made (Money, say). What it shows never goes to a cloud agent: a cloud model can write an app's code, but it doesn't see the app's data, and `never_send` still wins.
 
 ## Call (phase 3, new in 0.4)
@@ -496,7 +499,7 @@ June has its own web browser on the home server. You can watch it and take it ov
 
 ### 0.9
 
-- **New: Apps.** Small apps June makes in chat, like a budget: `GET /apps`, `GET /apps/{id}`, `POST /apps/{id}/refresh`, `POST /apps/{id}/actions/{action_id}` and `DELETE /apps/{id}`. The phone draws each app from a fixed set of blocks. `june://apps` and `june://apps/<app id>` open them.
+- **New: Apps.** Small apps June makes in chat, or on her own and offers to you (`status` `suggested`, kept by approving its proposal), like a budget: `GET /apps`, `GET /apps/{id}`, `POST /apps/{id}/refresh`, `POST /apps/{id}/actions/{action_id}` and `DELETE /apps/{id}`. The phone draws each app from a fixed set of blocks. `june://apps` and `june://apps/<app id>` open them.
 
 ### 0.8
 
