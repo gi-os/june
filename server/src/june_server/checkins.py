@@ -148,8 +148,8 @@ class Checkins:
 
     @property
     def active(self) -> bool:
-        """A real server, with a model, and the setting on."""
-        return self.settings.enabled and self.state.real and self.state.light_brain is not None
+        """A real server, with a model (or Claude, whose key may be fixed after the server starts), and the setting on."""
+        return self.settings.enabled and self.state.real and (self.state.light_brain is not None or self.state.on_claude)
 
     # --- starting and stopping ---
 
@@ -328,6 +328,10 @@ class Checkins:
         log.info("Checked in (%s today)", len(self.today(now)))
         return "posted"
 
+    def _said_in_the_cloud(self, entry: Checkin) -> bool:
+        message = next((m for m in self.state.messages if m.id == entry.message_id), None)
+        return message is not None and message.where == "cloud"
+
     # --- what the model is shown ---
 
     def _context(self, now: dt.datetime, withheld: frozenset[str] = frozenset()) -> str:
@@ -373,7 +377,7 @@ class Checkins:
         since = max(self._since or now - LOOKBACK, now - MOST_LOOKBACK)
         finished = []
         for task in state.tasks.all():
-            if cloud and not (state.on_claude or task.agent_id.startswith("claude")):
+            if cloud and not task.agent_id.startswith("claude"):
                 continue  # a task the model at home did may hold anything: only what Claude already saw goes to it
             if task.status in TERMINAL and task.updated_at > since:
                 result = next((data.get("text", "") for name, data in reversed(state.tasks.get(task.id).events) if name == "message"), "")
@@ -387,7 +391,8 @@ class Checkins:
             parts.append("Kept at home, so you can't see it: " + ", ".join(sorted(withheld)) + ". Don't guess at any of it.")
         wrote = self._last_wrote()
         parts.append(f"They last wrote to you {_ago(now - wrote)}." if wrote else "They haven't written to you yet.")
-        section("What you already told them in check-ins today:", [f"{c.at.astimezone(local):%H:%M} {c.text}" for c in self.today(now)])
+        told = [c for c in self.today(now) if not cloud or self._said_in_the_cloud(c)]  # a local one may hold what stays home
+        section("What you already told them in check-ins today:", [f"{c.at.astimezone(local):%H:%M} {c.text}" for c in told])
         recent = [
             f"{'them' if m.role == 'you' else 'you'} ({_hhmm(m.created_at.astimezone(local))}): {m.text.strip()[:300]}"
             for m in state.history_for(state.light_brain, state.messages)[-CHAT_SHOWN:]

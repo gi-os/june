@@ -659,3 +659,140 @@ def test_check_says_whether_june_has_a_key_she_can_use(tmp_path, monkeypatch, ca
     main(["check", "--config", str(config)])
     said = capsys.readouterr().out
     assert "ok  Brain" in said and "June runs on Claude" in said and KEY not in said
+
+
+# --- found in review: what else must stay home ---------------------------------------------------
+
+
+def test_ask_june_on_a_claude_server_leaves_out_what_stays_home(on_claude, fake_claude):
+    from test_mcp import pair, said
+
+    add_page(on_claude, "Maya", [("Maya likes green tea", None), (PRIVATE, "message")])
+    token = pair(on_claude)
+    fake_claude.replies.append("She likes green tea.")
+    said(on_claude, token, "ask_june", question="What do you know about Maya?")
+    prompt = json.dumps(fake_claude.calls[-1].body)
+    assert "green tea" in prompt and "Lisbon" not in prompt and "## What you can't see" in prompt
+
+
+def test_contacts_and_visits_stay_home_when_they_are_blocked(on_claude, fake_claude):
+    send_items(on_claude, "contacts", {"id": "c1", "kind": "contact", "title": "Robin Vale", "data": {"birthday": "12-03", "organization": "Acme Tools"}})
+    send_items(on_claude, "location", {"id": "v1", "kind": "visit", "at": local(8, 30), "place": "Corner Cafe, Brooklyn", "data": {"lat": 1, "lon": 1}})
+    add_page(on_claude, "Notes about Corner Cafe", [("Corner Cafe has good bread", None)], kind="place")
+    on_claude.patch("/v1/settings/privacy", json={"never_send": ["contacts", "location"]})
+    fake_claude.replies += ["ok", "ok"]
+    send(on_claude, text="what do you know about Robin Vale and the Corner Cafe")
+    prompt = json.dumps(fake_claude.calls[-1].body)
+    assert "Acme Tools" not in prompt and "Birthday 12-03" not in prompt  # a page that was only a contact
+    assert "Visited" not in prompt and "good bread" in prompt  # the visit is left out, the rest of the page isn't
+    # Allowed again, and they're there.
+    on_claude.patch("/v1/settings/privacy", json={"never_send": ["messages"]})
+    send(on_claude, text="what do you know about Robin Vale and the Corner Cafe")
+    prompt = json.dumps(fake_claude.calls[-1].body)
+    assert "Acme Tools" in prompt and "Visited" in prompt
+
+
+def test_a_check_in_or_a_note_never_makes_the_message_before_it_claudes_to_read(on_claude, fake_claude):
+    june(on_claude).messages.extend(
+        [
+            _message(on_claude, "you", "an earlier question", "msg_b0"),
+            _message(on_claude, "june", "an earlier answer", "msg_b0a", where="cloud"),
+            _message(on_claude, "you", "private thing I told the model at home", "msg_b1"),  # no answer yet
+            _message(on_claude, "june", "something worth a look", "msg_checkin_abc", where="cloud"),
+            _message(on_claude, "you", "private again", "msg_b2"),
+            _message(on_claude, "june", "I need you in the browser", "msg_say_0007", where="cloud"),
+        ]
+    )
+    fake_claude.replies.append("ok")
+    send(on_claude, text="thanks")
+    shown = json.dumps(fake_claude.calls[0].body["messages"])
+    assert "private" not in shown and "an earlier answer" in shown
+    assert "something worth a look" in shown and "I need you in the browser" in shown
+
+
+def test_a_check_in_leaves_out_local_check_ins_and_local_tasks(on_claude, fake_claude, when):
+    from june_server.checkins import Checkin
+
+    on_claude_june = june(on_claude)
+    local_said = _message(on_claude, "june", "your mother texted about the move", "msg_checkin_local", where="local")
+    cloud_said = _message(on_claude, "june", "dentist at three", "msg_checkin_cloud", where="cloud")
+    on_claude_june.messages.extend([local_said, cloud_said])
+    now = clock.now()
+    on_claude_june.checkins.entries += [
+        Checkin(now, local_said.text, "card_checkin_1", local_said.id),
+        Checkin(now, cloud_said.text, "card_checkin_2", cloud_said.id),
+    ]
+    old = types.SimpleNamespace(id="task_old", title="Sort my messages", agent_id="local", status="done", updated_at=now)
+    new = types.SimpleNamespace(id="task_new", title="Find a bread recipe", agent_id="claude", status="done", updated_at=now)
+    on_claude_june.tasks.all = lambda: [old, new]
+    on_claude_june.tasks.get = lambda task_id: types.SimpleNamespace(events=[("message", {"text": f"the result of {task_id}"})])
+    asked = on_claude_june.checkins._context(now, on_claude_june.withheld_for(on_claude_june.light_brain))
+    assert "dentist at three" in asked and "Find a bread recipe" in asked and "the result of task_new" in asked
+    assert "your mother" not in asked and "Sort my messages" not in asked
+
+
+def test_check_ins_start_even_when_the_key_is_fixed_later(real_settings, fake_claude, frozen, tmp_path):
+    named = private(tmp_path / "key.txt", mode=0o644)
+    settings = dataclasses.replace(real_settings, brain=BrainSettings(provider="claude"), claude=ClaudeSettings(api_key_file=str(named)))
+    client = start(settings)
+    try:
+        assert june(client).checkins._job is not None  # the loop is there; it waits for a key it can use
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_with_the_cloud_turned_off_the_desk_offers_no_claude(both, fake_claude):
+    assert both.patch("/v1/settings/privacy", json={"cloud": "never"}).status_code == 200
+    agents = {a["id"]: a["ready"] for a in both.get("/v1/agents").json()}
+    assert agents == {"local": True, "local_fast": True, "claude": False, "claude_hard": False}
+    refused = both.post("/v1/tasks", json={"title": "x", "agent_id": "claude", "prompt": "x"})
+    assert refused.status_code == 409 and fake_claude.calls == []
+    both.patch("/v1/settings/privacy", json={"cloud": "ask"})
+    assert {a["id"]: a["ready"] for a in both.get("/v1/agents").json()}["claude"] is True
+
+
+def test_what_you_chose_to_keep_home_survives_a_restart(real_settings, fake_claude, frozen):
+    for settings in (dataclasses.replace(real_settings, brain=BrainSettings(provider="claude")), real_settings):
+        first = start(settings)
+        try:
+            first.patch("/v1/settings/privacy", json={"never_send": ["mail", "calendar", "money"]})
+            if settings.brain.provider == "local":
+                first.patch("/v1/settings/privacy", json={"cloud": "allowed"})
+        finally:
+            first.__exit__(None, None, None)
+        again = start(settings)
+        try:
+            kept = again.get("/v1/settings/privacy").json()
+            assert kept["never_send"] == ["mail", "calendar", "money"] and kept["cloud"] == "allowed"
+        finally:
+            again.__exit__(None, None, None)
+    # A server that runs on Claude stays "allowed", whatever an older file said.
+    path = real_settings.server.data_dir / "privacy.json"
+    path.write_text(json.dumps({"cloud": "never", "never_send": ["mail"], "remembered": []}))
+    third = start(dataclasses.replace(real_settings, brain=BrainSettings(provider="claude")))
+    try:
+        assert third.get("/v1/settings/privacy").json() == {"cloud": "allowed", "never_send": ["mail"], "remembered": []}
+    finally:
+        third.__exit__(None, None, None)
+
+
+def test_a_picture_stays_home_when_photos_are(on_claude, fake_claude):
+    uploaded = upload(on_claude, picture("PNG", size=(40, 30)), "image/png").json()
+    on_claude.patch("/v1/settings/privacy", json={"never_send": ["photos"]})
+    fake_claude.replies.append("I can't see it")
+    send(on_claude, text="what is this", images=[uploaded["id"]])
+    body = fake_claude.calls[-1].body
+    assert "image" not in json.dumps(body["messages"]).replace("image_", "")
+    assert "This message is about photos, so say that." in body["system"]
+
+
+def test_auto_keeps_a_picture_home_when_photos_are_blocked():
+    from june_server.privacy import PrivacyStore
+    from june_server.models import PrivacyPatch
+
+    store = PrivacyStore(1.0)
+    store.patch(PrivacyPatch(cloud="allowed"))
+    assert store.route("auto", "search the web for this plant", 1).where == "cloud"  # photos aren't blocked by default
+    store.patch(PrivacyPatch(never_send=["photos"]))
+    assert store.route("auto", "search the web for this plant", 1).where == "local"
+    assert store.route("auto", "search the web for bread", 0).where == "cloud"
