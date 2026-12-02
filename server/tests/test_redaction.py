@@ -56,6 +56,8 @@ SECRETS = [OTP, "204 518", "204518", RECOVERY, TEMP, "abc123def456ghi789jkl012",
         (f"Your verification code for accounts.example.test is {OTP}.", f"Your verification code for accounts.example.test is {CODE}."),
         (f"Your verification code for app2.example.test is {OTP}.", f"Your verification code for app2.example.test is {CODE}."),
         (f"Your code (valid for 10 minutes) is {OTP}", f"Your code (valid for 10 minutes) is {CODE}"),
+        (f"Your verification for 1Password is {OTP}", f"Your verification for 1Password is {CODE}"),
+        (f"Your one-time code for 1Password: {OTP}", f"Your one-time code for 1Password: {CODE}"),
     ],
 )
 def test_codes_links_and_passwords_are_masked(text, expected):

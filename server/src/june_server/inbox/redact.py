@@ -29,8 +29,8 @@ _NOT_A_LABEL = "".join(f"(?<!{label} )" for label in ("postal", "zip", "post", "
 # "verification code: 482913", "your code is G-482913", "PIN 4829", and a code on the next line. Between the word
 # and the digits there are at most 40 characters of one phrase: no sentence end (a full stop inside "example.test"
 # is not one), nothing from a marker, and numbers only as part of how long the code lasts ("valid for 10 minutes")
-# or of a host name ("app2.example.test"): not an option number, a floor or an order number.
-_GAP = r"(?:[^\d.!?\[\]]|\.(?!\s|$)|(?<=[A-Za-z.-])\d{1,3}(?=[A-Za-z.-])|\d{1,3}\s?(?:minutes?|mins?|seconds?|secs?|hours?|hrs?|days?)\b){0,40}?"
+# or of a name ("app2.example.test", "1Password"): not an option number, a floor or an order number.
+_GAP = r"(?:[^\d.!?\[\]]|\.(?!\s|$)|(?<=[A-Za-z.-])\d{1,3}(?!\d)|\d{1,3}(?=[A-Za-z])|\d{1,3}\s?(?:minutes?|mins?|seconds?|secs?|hours?|hrs?|days?)\b){0,40}?"
 _CODE_AFTER = re.compile(
     r"(?i)(\b(?:" + _NOT_A_LABEL + r"code|passcode|pin|otp|verification|one[- ]time)\b" + _GAP + r")(?:[A-Z]-)?" + _NOT_A_DATE + r"(" + _DIGITS + r")"
 )

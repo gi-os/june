@@ -284,6 +284,13 @@ def test_a_search_matches_the_way_the_index_does_for_underscores_and_look_alike_
     assert said(rig.client, token, "search_memory", query="fin") == "Nothing about that."
 
 
+def test_a_hyphenated_search_matches_its_parts_in_any_order_like_the_index(rig):
+    hide(rig, "Mail", "project", "June can only read mail", source_kind="note")  # visible: both parts, in the other order
+    rig.state.mine.index.rebuild(rig.state.mine.store.pages(), rig.state.mine.store.head())
+    token = pair(rig.client)
+    assert "### Mail" in said(rig.client, token, "search_memory", query="read-only")
+
+
 def test_a_search_uses_the_indexs_own_idea_of_a_word_for_characters_python_and_sqlite_split_differently(rig):
     # U+058D is a symbol SQLite's tokenizer keeps inside a word and Python's \w does not: "xx\u058dabc" is one word to the index.
     hide(rig, "Cabin", "place", "Cabin has abc plans")  # Messages: hidden

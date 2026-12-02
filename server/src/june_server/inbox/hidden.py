@@ -15,6 +15,7 @@ import sqlite3
 from collections import Counter
 
 from ..brain import RECALL_PAGES, meaningful_words, recall
+from ..memory.index import fts_query
 
 # A source id in never_send -> the kind its facts carry (the contract's SourceRef kinds).
 KINDS = {
@@ -64,7 +65,7 @@ def _holding(pages: dict, words: list[str]) -> dict[str, set[str]]:
         held: dict[str, set[str]] = {}
         for word in words:
             try:
-                rows = db.execute("SELECT rowid FROM t WHERE t MATCH ?", (f'"{word}"*',)).fetchall()
+                rows = db.execute("SELECT rowid FROM t WHERE t MATCH ?", (fts_query(word),)).fetchall()
             except sqlite3.Error:
                 rows = []
             held[word] = {ids[n] for (n,) in rows}
