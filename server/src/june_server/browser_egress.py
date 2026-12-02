@@ -60,16 +60,20 @@ class BrowserEgress:
         return f"socks5://127.0.0.1:{port}"
 
     async def stop(self) -> None:
-        if self._server:
-            self._server.close()
-            await self._server.wait_closed()
-            self._server = None
+        server, self._server = self._server, None
+        if server:
+            server.close()
         connections = tuple(self._connections)
         for task in connections:
             task.cancel()
         await asyncio.gather(*connections, return_exceptions=True)
+        if server:
+            await server.wait_closed()
 
     def _accept(self, client, writer) -> None:
+        if self._server is None:
+            writer.close()
+            return
         task = asyncio.create_task(self._serve(client, writer))
         self._connections.add(task)
         task.add_done_callback(self._connections.discard)

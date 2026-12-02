@@ -6,7 +6,7 @@ import json
 import os
 import stat
 from types import SimpleNamespace
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from fastapi.testclient import TestClient
@@ -18,6 +18,7 @@ from june_server import browser as browser_module
 from june_server import state as state_module
 from june_server.app import create_app
 from june_server.browser import Backend, PlaywrightBackend, describe_page, domain_of, https_origin, safe_for_password, web_address
+from june_server.browser_egress import BrowserEgress
 from june_server.config import GpuSettings
 from june_server.passwords import Account, Bitwarden, PasswordsUnavailable
 from test_local_model import fake_model  # noqa: F401 (fixture)
@@ -550,6 +551,23 @@ def test_chromium_cannot_reach_local_http(tmp_path):
                 assert not hits
             finally:
                 await backend.stop()
+
+    asyncio.run(check())
+
+
+def test_egress_stops_while_a_client_is_still_connected():
+    async def check():
+        proxy = BrowserEgress()
+        address = urlsplit(await proxy.start())
+        reader, writer = await asyncio.open_connection(address.hostname, address.port)
+        try:
+            writer.write(bytes((5, 1, 0)))
+            await writer.drain()
+            assert await reader.readexactly(2) == bytes((5, 0))
+            await asyncio.wait_for(proxy.stop(), timeout=1)
+            assert await reader.read() == b""
+        finally:
+            writer.close()
 
     asyncio.run(check())
 
