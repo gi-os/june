@@ -625,16 +625,21 @@ class Worker:
 
     # --- one model call ---
 
-    async def _ask(self, kind: str, messages: list[dict], uses: Iterable[str] = (), max_tokens: int = MAX_TOKENS) -> str:
+    async def _ask(
+        self, kind: str, messages: list[dict], uses: Iterable[str] = (), max_tokens: int = MAX_TOKENS, light: bool = False
+    ) -> str:
         """The model's answer to a background question. Raises ``Paused`` when it isn't the time or
         there was no answer, and nothing has been changed then.
 
         ``uses`` are the privacy categories the prompt draws on. A cloud brain is never asked with a
-        category you put on your never-send list.
+        category you put on your never-send list. ``light`` is for a small job (a day's line): the brain
+        for small jobs, which on a Claude server is the fast model.
         """
         if (why := self.blocked()) is not None:
             raise Paused(why)
-        brain = self.state.brain
+        brain = self.state.light_brain if light else self.state.brain
+        if brain is None:
+            raise Paused("paused")
         cloud = self._cloud()
         if cloud and (self._withheld() & set(uses)):
             raise Paused("withheld")
@@ -676,7 +681,7 @@ class Worker:
     async def _call(self, messages: list[dict]) -> dict:
         """``ask`` in the shape ``Life.write_note`` wants (it keeps any exception to itself)."""
         try:
-            return {"content": await self._ask("day", messages, uses=self._day_uses())}
+            return {"content": await self._ask("day", messages, uses=self._day_uses(), light=True)}
         except Paused as stop:
             self._stop = stop
             raise
