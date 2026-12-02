@@ -128,14 +128,19 @@ class Checkins:
         self._since: dt.datetime | None = None  # when the model last looked, for Desk tasks
         self.entries: list[Checkin] = self._load() if state.real else []
         self._number = max((int(c.card.removeprefix(CARD_PREFIX)) for c in self.entries if c.card[len(CARD_PREFIX):].isdigit()), default=0)
-        if state.real:
-            self._sync_cards()
+        if self.active:
+            self._sync_cards()  # only when the loop will be there to put them away at the next day
+
+    @property
+    def active(self) -> bool:
+        """A real server, with a model, and the setting on."""
+        return self.settings.enabled and self.state.real and self.state.brain is not None
 
     # --- starting and stopping ---
 
     def start(self) -> None:
-        """Begin the loop, on a real server with a model and the setting on. Needs a running event loop."""
-        if self._job is not None or not (self.settings.enabled and self.state.real and self.state.brain is not None):
+        """Begin the loop if it's active. Needs a running event loop."""
+        if self._job is not None or not self.active:
             return
         self._job = asyncio.get_running_loop().create_task(self._loop(), name="june-checkins")
 

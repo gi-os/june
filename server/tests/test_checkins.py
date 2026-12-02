@@ -340,6 +340,17 @@ def test_a_restart_brings_back_todays_cards_and_repeats_nothing(make, fake_model
     assert [card["id"] for card in cards(second)] == ["card_checkin_1", "card_checkin_8"]  # numbering goes on
 
 
+def test_cards_only_come_back_while_check_ins_are_on(make, fake_model, when):
+    first = make()
+    fake_model.replies.append("pay rent is due today")
+    look(first)
+    make.close(first)
+    off = make(enabled=False)  # nothing would put them away at the next day, so they aren't brought back
+    assert cards(off) == [] and len(chat(off)) == 1
+    make.close(off)
+    assert [card["id"] for card in cards(make())] == ["card_checkin_1"]
+
+
 def test_a_restart_keeps_the_gap(make, fake_model, when):
     first = make()
     fake_model.replies.append("pay rent is due today")
