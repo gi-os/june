@@ -203,6 +203,8 @@ final class AccessibilityAuditTests: XCTestCase {
                     }
                     if self.ignored.contains(where: { $0.screen == screen && label.contains($0.label) }) { return true }
                     if partial, !onScreen.contains(label) { return true }
+                    // Two elements can share a label (two Promise cards), so the one reported is judged by where it is.
+                    if partial, let frame = issue.element?.frame, !frame.isEmpty, !area.contains(frame) { return true }
                     let key = Found(type: issue.auditType.rawValue, label: label)
                     found.insert(key)
                     guard let reports, reports.contains(key) else { return true }
