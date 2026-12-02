@@ -5,6 +5,10 @@
 # by cable, tap Trust, and turn on Developer Mode (Settings > Privacy & Security > Developer Mode).
 #
 # Then: ios/install.sh            (or: JUNE_TEAM=ABCDE12345 ios/install.sh to pick a team)
+#
+# This is for your own phone, signed with a free Apple ID. It ignores the team and bundle ID in
+# Config/Signing.xcconfig, which are for TestFlight and the App Store (ios/release.sh, docs/app-store.md).
+# It uses the bundle ID from Config/June.xcconfig, or JUNE_BUNDLE_ID if you set one.
 set -euo pipefail
 cd "${0:A:h}"
 
@@ -55,18 +59,22 @@ PY
 ) || true
 [[ -n "${udid:-}" ]] || fail "No iPhone found. Plug it in by cable, unlock it, tap Trust, and turn on Developer Mode."
 
+# Bundle ID: JUNE_BUNDLE_ID, else the default in Config/June.xcconfig (not Signing.xcconfig, which is for the paid account).
+bundle="${JUNE_BUNDLE_ID:-$(sed -nE 's/^JUNE_BUNDLE_ID *= *([^ ]+).*/\1/p' Config/June.xcconfig | head -1)}"
+[[ -n "$bundle" ]] || fail "No bundle ID found. Set JUNE_BUNDLE_ID, or check Config/June.xcconfig."
+
 say "Building June for ${name//_/ } (team $team)…"
 xcodegen -q
 rm -rf build/Build/Products/Release-iphoneos/June.app
 xcodebuild -scheme June -configuration Release \
   -destination "id=$udid" -derivedDataPath build \
-  -allowProvisioningUpdates DEVELOPMENT_TEAM="$team" CODE_SIGN_STYLE=Automatic \
+  -allowProvisioningUpdates DEVELOPMENT_TEAM="$team" JUNE_BUNDLE_ID="$bundle" CODE_SIGN_STYLE=Automatic \
   build | grep -E "error:|warning: .*June/|BUILD (SUCCEEDED|FAILED)" || true
 app=build/Build/Products/Release-iphoneos/June.app
 [[ -d "$app" ]] || fail "The build failed. Open ios/June.xcodeproj in Xcode, pick your iPhone and press Run to see why."
 
 say "Installing…"
 xcrun devicectl device install app --device "$device_id" "$app" >/dev/null
-xcrun devicectl device process launch --device "$device_id" io.github.gi-os.june >/dev/null 2>&1 || true
+xcrun devicectl device process launch --device "$device_id" "$bundle" >/dev/null 2>&1 || true
 say "June is on ${name//_/ }."
 print "With a free Apple ID the app works for 7 days; run this again to renew it."
