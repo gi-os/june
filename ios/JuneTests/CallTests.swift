@@ -91,6 +91,45 @@ struct TurnTakerTests {
     }
 }
 
+/// How long the phone waits after you stop depends on how what you said ends.
+struct TurnTakerQuietTests {
+
+    @Test func aFinishedQuestionGoesSooner() {
+        var t = TurnTaker()
+        t.heard("Is training done?", final: true, at: 0)
+        #expect(t.tick(at: 0.2) == nil)
+        #expect(t.tick(at: 0.3) == "Is training done?")
+    }
+
+    @Test func aClosedSentenceGoesSooner() {
+        #expect(TurnTaker().quietNeeded(after: "Turn off the lights.") == 0.3)
+        #expect(TurnTaker().quietNeeded(after: "Wait!") == 0.3)
+    }
+
+    @Test func wordsThatMayGoOnWaitAsBefore() {
+        var t = TurnTaker()
+        t.heard("what's on today", final: true, at: 0)
+        #expect(t.tick(at: 0.5) == nil)
+        #expect(t.tick(at: 0.6) == "what's on today")
+    }
+
+    @Test func aTrailingAndSoOrUmWaitsLonger() {
+        for said in ["check the weather and", "I was going to say so", "it's um", "What's on my"] {
+            #expect(TurnTaker().quietNeeded(after: said) == 1.2, "\(said)")
+        }
+        var t = TurnTaker()
+        t.heard("Check the weather and.", final: true, at: 0)   // a full stop the recognizer added doesn't count
+        #expect(t.tick(at: 0.9) == nil)
+        t.heard("my calendar.", final: true, at: 1.0)
+        #expect(t.tick(at: 1.2) == nil)
+        #expect(t.tick(at: 1.3) == "Check the weather and. my calendar.")
+    }
+
+    @Test func aQuestionEndingOnSoStillGoesSooner() {
+        #expect(TurnTaker().quietNeeded(after: "Why so?") == 0.3)
+    }
+}
+
 struct SentenceSplitterTests {
 
     @Test func speaksCompleteSentencesAndKeepsTheRest() {

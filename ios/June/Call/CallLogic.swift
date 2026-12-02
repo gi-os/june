@@ -2,13 +2,18 @@ import Foundation
 
 /// Decides when what you said is finished. Pure and clock-free: callers pass the time in.
 ///
-/// Final recognition results pile up in `gathered`. Once nothing new has been heard for `quiet`
-/// seconds and no unfinished (volatile) text is pending, `tick` hands back everything gathered.
+/// Final recognition results pile up in `gathered`. Once nothing new has been heard for long enough
+/// and no unfinished (volatile) text is pending, `tick` hands back everything gathered. How long is
+/// long enough depends on how what you said ends (`quietNeeded`): `quickQuiet` after a question or a
+/// sentence the recognizer closed, `longQuiet` after a word that promises more ("and", "so", "um"),
+/// and `quiet` otherwise.
 /// If the recognizer keeps unfinished text for `maxWait` seconds without finishing it, that text is
 /// used as is, so a turn never hangs. When the recognizer later finishes those same words, they're
 /// not sent again: only words beyond what was already used make a new turn.
 struct TurnTaker: Equatable {
     var quiet: TimeInterval = 0.6
+    var quickQuiet: TimeInterval = 0.3
+    var longQuiet: TimeInterval = 1.2
     var maxWait: TimeInterval = 2.5
 
     private(set) var gathered = ""
@@ -55,6 +60,21 @@ struct TurnTaker: Equatable {
         return true
     }
 
+    /// How long to wait for more after `text` before it's sent.
+    func quietNeeded(after text: String) -> TimeInterval {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let last = trimmed.split(whereSeparator: \.isWhitespace).last else { return quiet }
+        if trimmed.last != "?", Self.goesOn.contains(Self.plain(String(last))) { return longQuiet }
+        if let mark = trimmed.last, Self.finished.contains(mark) { return quickQuiet }
+        return quiet
+    }
+
+    /// Words a sentence doesn't end on: you're still going.
+    private static let goesOn: Set<String> = [
+        "and", "so", "but", "or", "because", "cause", "um", "umm", "uh", "er", "erm", "the", "a", "an", "my", "your",
+    ]
+    private static let finished: Set<Character> = [".", "?", "!"]
+
     /// A word without case or punctuation, to compare recognitions of the same speech.
     private static func plain(_ word: String) -> String {
         word.lowercased().filter { $0.isLetter || $0.isNumber }
@@ -69,7 +89,7 @@ struct TurnTaker: Equatable {
             gathered = gathered.isEmpty ? volatile : gathered + " " + volatile
             volatile = ""
         }
-        guard volatile.isEmpty, !gathered.isEmpty, idle >= quiet else { return nil }
+        guard volatile.isEmpty, !gathered.isEmpty, idle >= quietNeeded(after: gathered) else { return nil }
         let out = gathered
         gathered = ""
         return out
