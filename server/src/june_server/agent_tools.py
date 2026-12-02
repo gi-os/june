@@ -277,7 +277,7 @@ class AgentTools:
         draft_id = str(args.get("id") or "").strip()
         state.voice.review(text, "draft")
         if draft_id:
-            draft = state.drafts.patch(draft_id, DraftPatch(text=text, subject=subject, to=names))
+            draft = state.drafts.revise(draft_id, DraftPatch(text=text, subject=subject, to=names))
             said = "Updated. It's still only a draft: they edit it and send it from the app, and sending asks for their OK."
         else:
             kind = str(args.get("kind") or "").strip().lower()

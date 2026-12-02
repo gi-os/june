@@ -204,10 +204,13 @@ class Drafts:
     def _load(self) -> None:
         try:
             saved = json.loads(self._path.read_text(encoding="utf-8"))
-            for entry in saved:
+            originals = saved.get("originals", {})
+            for entry in saved["drafts"]:
                 draft = Draft.model_validate(entry)
                 self._items[draft.id] = draft
-        except (OSError, ValueError, TypeError):
+                # What June wrote, so a restart doesn't lose what you changed in it (the writing-style score reads it).
+                self._originals[draft.id] = originals[draft.id] if isinstance(originals.get(draft.id), str) else draft.text
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
             return  # nothing kept yet, or unreadable: no drafts
 
     def _save(self) -> None:
@@ -217,7 +220,14 @@ class Drafts:
             self._path.parent.mkdir(parents=True, exist_ok=True)
             # What you write to people is private: the scratch file is made for its owner only (mode 600), then replaces the old one.
             with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=self._path.parent, delete=False) as scratch:
-                scratch.write(json.dumps([draft.model_dump(mode="json") for draft in self._items.values()]))
+                scratch.write(
+                    json.dumps(
+                        {
+                            "drafts": [draft.model_dump(mode="json") for draft in self._items.values()],
+                            "originals": {i: self._originals[i] for i in self._items if i in self._originals},
+                        }
+                    )
+                )
             os.replace(scratch.name, self._path)
         except OSError as problem:
             log.warning("Couldn't keep the drafts: %s", problem.strerror)
@@ -228,10 +238,20 @@ class Drafts:
             id=f"drf_{secrets.token_hex(4)}", kind=kind, to=to or None, subject=subject or None, text=text, updated_at=clock.now()
         )
         self._items[draft.id] = draft
+        self._originals[draft.id] = text  # what you change in it is measured against this
         while len(self._items) > MOST_DRAFTS:
             oldest = next(iter(self._items))
             self._items.pop(oldest)
+            self._originals.pop(oldest, None)
             self._proposals.expire(self._sending.pop(oldest, ""))
+        self._save()
+        return draft
+
+    def revise(self, draft_id: str, patch: DraftPatch) -> Draft:
+        """June changes a draft she wrote. Like ``patch``, but her new words are the ones your edits are measured
+        against: a rewrite by June is not an edit by you."""
+        draft = self.patch(draft_id, patch)
+        self._originals[draft_id] = draft.text
         self._save()
         return draft
 
@@ -242,7 +262,7 @@ class Drafts:
     def approved(self, proposal_id: str) -> tuple[str, str, str] | None:
         draft_id = next((draft_id for draft_id, sending in self._sending.items() if sending == proposal_id), None)
         if draft_id is not None:
-            return draft_id, self._originals[draft_id], self.get(draft_id).text
+            return draft_id, self._originals.get(draft_id, self.get(draft_id).text), self.get(draft_id).text
         return None
 
     def get(self, draft_id: str) -> Draft:

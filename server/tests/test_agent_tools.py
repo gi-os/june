@@ -31,7 +31,8 @@ from test_chat import send
 from test_claude import both, claude_settings, june, on_claude  # noqa: F401 (fixtures)
 from test_local_model import fake_model  # noqa: F401 (fixture)
 from test_mail import add_account, fill as fill_mail, teach
-from test_messages import chat, fill as fill_texts  # noqa: F401 (fixture)
+from june_server.inbox import chatdb
+from test_messages import ROBIN, SAM, chat, fill as fill_texts, know_robin  # noqa: F401 (fixture)
 from test_real_server import frozen, local, real, real_settings, send_items, start  # noqa: F401 (fixtures)
 
 SECRET = "Marigold-7731"  # a word that must never reach a cloud model when its source is kept home
@@ -259,6 +260,41 @@ def test_a_messages_chat_is_read_again_from_the_mac(rig, chat):
     said = use(rig.client, rig.state, "read_message", id=thread_id(rig.state, "messages", "Robin Vale"))
     assert said.startswith(FROM_OTHERS) and "Messages chat: Robin Vale" in said
     assert "Are you around for dinner Saturday?" in said
+
+
+def test_a_long_chat_is_read_again_only_from_its_own_end(rig, chat):
+    know_robin(rig)
+    now = clock.now().astimezone(dt.timezone.utc)
+    for days, words in ((60, "Long ago hello"), (30, "A month ago hello"), (2, "Two days ago hello"), (1, "Yesterday hello")):
+        chat.say("c1", [ROBIN], words, now - dt.timedelta(days=days))
+    chat.say("c2", [SAM], "Somebody else's secret", now - dt.timedelta(days=1))
+    rig.state.mine.store.create("person", "Sam Okafor", summary="In your contacts.", aliases=[SAM])
+    rig.client.post("/v1/sources/messages/connect", json={})
+    rig.cycle()
+    said = use(rig.client, rig.state, "read_message", id=thread_id(rig.state, "messages", "Robin Vale"))
+    assert "Two days ago hello" in said and "Yesterday hello" in said
+    assert "Long ago hello" not in said and "A month ago hello" not in said and "secret" not in said  # only the end of this chat
+    assert "4 messages" in said and "(Only part of it is here: the newest messages.)" in said
+    # And the database is asked for this chat only.
+    found = chatdb.read(chat.path, now - dt.timedelta(days=90), chat="c2")
+    assert [t.text for t in found] == ["Somebody else's secret"]
+    assert len(chatdb.read(chat.path, now - dt.timedelta(days=90))) == 5
+
+
+def test_a_long_mail_thread_is_read_again_from_its_newest_messages(rig):
+    box = rig.mailbox()
+    add_account(rig)
+    then = lambda n: clock.now() - dt.timedelta(hours=40 - n)  # noqa: E731
+    box.add("INBOX", then(0), make_mail("dana", "owner", "Budget", "Reply 0.", then(0), "b0", name="Dana Reyes"))
+    for n in range(1, 15):
+        box.add("INBOX", then(n), make_mail("dana", "owner", "Budget", f"Reply {n}.", then(n), f"b{n}", reply_to="b0", name="Dana Reyes"))
+    rig.cycle()
+    before = len(box.commands)
+    said = use(rig.client, rig.state, "read_message", id=thread_id(rig.state, "mail", "Budget"))
+    assert "15 messages" in said and "Reply 14." in said and "Reply 3." in said
+    assert "Reply 2." not in said and "Reply 0." not in said  # the newest twelve
+    asked = [uid for line in box.commands[before:] for uid in re.findall(r"UID FETCH ([\d,]+)", line, re.IGNORECASE) for uid in uid.split(",")]
+    assert len(asked) == 12  # the other three were never fetched
 
 
 # --- other people's words are data --------------------------------------------------------------------------
@@ -536,6 +572,48 @@ def test_drafts_june_wrote_are_kept_across_a_restart(real_settings, frozen):
         assert ok(again.get(f"/v1/drafts/{draft_id}"), contract.DRAFT)["text"] == "See you at 7"
         assert (real_settings.server.data_dir / "drafts.json").stat().st_mode & 0o077 == 0  # private to the owner
         fails(again.get("/v1/drafts/drf_00000000"), 404, "not_found")
+    finally:
+        again.__exit__(None, None, None)
+
+
+def edit_score(client):
+    nights = client.get("/v1/learned/nights").json()
+    return next((night.get("draft_edit_score") for night in nights if night["date"] == str(clock.today())), None)
+
+
+def send_and_approve(client, draft_id):
+    sending = client.post(f"/v1/drafts/{draft_id}/send").json()
+    done = client.post(f"/v1/proposals/{sending['id']}", json={"decision": "approve", "revision": sending["revision"]})
+    assert done.status_code == 200 and done.json()["status"] == "approved"
+
+
+def test_a_draft_june_wrote_is_scored_against_her_words_not_the_ones_she_rewrote(home, monkeypatch):
+    state = june(home)
+    asked = []
+    monkeypatch.setattr(state.style, "note", lambda recipients=(), **more: asked.append(list(recipients)) or "Keeps it casual")
+    made = use(home, state, "draft", kind="message", to=["Sam"], text="abcd")
+    draft_id = re.search(r"id (drf_[0-9a-f]{8})", made).group(1)
+    use(home, state, "draft", id=draft_id, text="abce")  # June rewrites it: that is not an edit by you
+    assert home.patch(f"/v1/drafts/{draft_id}", json={"text": "xbce"}).status_code == 200  # you change one letter of four
+    assert home.get(f"/v1/drafts/{draft_id}").json()["style_note"] == "Keeps it casual" and asked[-1] == ["Sam"]  # the writing-style code sees it too
+    assert edit_score(home) is None
+    send_and_approve(home, draft_id)
+    assert edit_score(home) == {"percent": 25, "drafts": 1}
+
+
+def test_what_june_wrote_in_a_draft_is_remembered_across_a_restart_for_the_score(real_settings, frozen):
+    first = start(real_settings)
+    try:
+        made = use(first, first.app.state.june, "draft", kind="message", to=["Sam"], text="abcd")
+        draft_id = re.search(r"id (drf_[0-9a-f]{8})", made).group(1)
+        assert first.patch(f"/v1/drafts/{draft_id}", json={"text": "xbcd"}).status_code == 200
+    finally:
+        first.__exit__(None, None, None)
+    again = start(real_settings)
+    try:
+        assert again.get(f"/v1/drafts/{draft_id}").json()["text"] == "xbcd"
+        send_and_approve(again, draft_id)
+        assert edit_score(again) == {"percent": 25, "drafts": 1}  # against "abcd", what June wrote
     finally:
         again.__exit__(None, None, None)
 

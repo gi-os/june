@@ -52,6 +52,8 @@ LEAVES = {"mail": "mail", "messages": "message"}
 STEP = dt.timedelta(days=30)  # how far back one step of the history goes
 ASK_SECONDS = 60  # between tries after the model could not be reached
 LOOK_SECONDS = 25  # most a chat tool waits on a mail server or the Messages database to read a thread again
+LOOK_AT = 12  # messages of a mail thread read again: the newest
+LOOK_BACK = dt.timedelta(days=14)  # how far back from its last text a chat is read again
 
 
 @functools.lru_cache(maxsize=1)
@@ -656,13 +658,14 @@ class Inbox:
     def _again_messages(self, thread: Thread, rows: list[dict]) -> list[dict]:
         chat = thread.key.removeprefix("messages:")
         edge = dt.timedelta(seconds=1)
-        found = [t for t in chatdb.read(self.cfg.chat_db_path, thread.first_at - edge, thread.last_at + edge) if t.chat == chat]
+        since = max(thread.first_at, thread.last_at - LOOK_BACK) - edge  # a chat of years: only the end of it is wanted
+        found = chatdb.read(self.cfg.chat_db_path, since, thread.last_at + edge, chat)
         entries = [self._text_entry(text) for text in found]
         return [{"at": e.at, "sender": e.sender, "me": e.me, "text": redact(e.body)} for e in entries]
 
     def _again_mail(self, thread: Thread, rows: list[dict]) -> list[dict]:
         wanted: dict[tuple[str, str], dict[int, tuple[str, bool]]] = {}  # (account, folder) -> uid -> (validity it was kept under, written by you)
-        for row in rows:
+        for row in rows[-LOOK_AT:]:  # only the newest are wanted
             head, _, uid = row["id"].rpartition(":")
             _, _, validity = head.rpartition(":")
             if uid.isdigit():
