@@ -1,0 +1,155 @@
+name: Release
+
+# Runs when a tag named v1.2.3 is pushed. It checks the tag, builds the server, writes the
+# parts list and opens a DRAFT release with the files attached. It publishes nothing: the
+# owner reads the draft and presses Publish (docs/releases.md).
+#
+# It never makes, moves or deletes a tag, and never pushes. `--verify-tag` below makes
+# `gh release create` stop if the tag is missing, so it can't create one either.
+# The first job only reads. Only the second job can write, and it runs no repository code.
+
+on:
+  push:
+    tags: ['v*']
+
+# No permissions unless a job asks for them.
+permissions: {}
+
+# One run per tag. A second push of the same name must not cancel the first.
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read  # to see that CI passed on the tagged commit
+    env:
+      TAG: ${{ github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: The tag is a plain version
+        run: |
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::$TAG is not a plain version like v1.2.3, so no release is made."
+            exit 1
+          fi
+          echo "VERSION=${TAG#v}" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # Make sure the local tag is the signed tag object itself and not a plain copy of its
+      # commit. This only changes this runner's copy.
+      - name: Fetch the tag object
+        run: git fetch --force --no-tags origin "refs/tags/$TAG:refs/tags/$TAG"
+
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        with:
+          python-version: '3.12'
+
+      # The same script the owner ran before tagging: tag form, versions, changelog, lock,
+      # fixtures, privacy and the injection suite. It also needs main's CI to be green on this commit.
+      # For the first release the privacy cutoff the owner accepted is read from
+      # tools/release-privacy-since in the tagged commit, so this run scans what the local one did.
+      - name: Release checks
+        run: tools/release-check "$VERSION" --after-push
+
+      - name: Tool tests
+        run: uv run --no-project --with-requirements tools/fixtures-requirements.txt python -m unittest discover -s tools -p 'test_*.py'
+
+      - name: Server tests
+        working-directory: server
+        run: uv run --locked pytest
+
+      - name: Build the server wheel
+        run: |
+          mkdir -p release/files
+          uv build --wheel --directory server --out-dir "$PWD/release/files"
+          ls release/files
+
+      - name: Make the parts list and the checksums
+        run: |
+          contract=$(sed -n 's/^CONTRACT_VERSION = "\(.*\)"$/\1/p' server/src/june_server/__init__.py)
+          tools/make-parts-list \
+            --version "$VERSION" \
+            --commit "$(git rev-parse HEAD)" \
+            --contract "$contract" \
+            --timestamp "$(git log -1 --format=%cI)" \
+            --wheel "release/files/june_server-$VERSION-py3-none-any.whl" \
+            --output "release/files/june-$VERSION.cdx.json"
+          (cd release/files && sha256sum -- * > SHA256SUMS && cat SHA256SUMS)
+
+      - name: Write the release notes
+        run: |
+          app=$(sed -n 's/^ *MARKETING_VERSION *= *\([^ ]*\).*/\1/p' ios/Config/June.xcconfig | tail -n 1)
+          contract=$(sed -n 's/^CONTRACT_VERSION = "\(.*\)"$/\1/p' server/src/june_server/__init__.py)
+          {
+            echo "## June $VERSION"
+            echo
+            # The changelog section for this version, without its heading.
+            awk -v v="$VERSION" '
+              /^## / { if (found) exit; if ($2 == v || $2 == "[" v "]") { found = 1; next } }
+              found { print }
+            ' CHANGELOG.md
+            echo
+            echo "**Check what you got.** Server $VERSION, API contract $contract, iPhone app version $app at this commit (the app itself ships through TestFlight, not from here)."
+            echo "The release is the signed tag \`$TAG\`; the files below are a convenience."
+            echo "Run \`sha256sum -c SHA256SUMS\` on the downloads, and see docs/releases.md for how to check an install against \`june-$VERSION.cdx.json\`."
+            echo
+            echo "## Merged pull requests"
+          } > release/notes.md
+          # The newest tag below this one, so the list of pull requests starts there.
+          previous=$({ git tag --list 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | grep -vx "$TAG" || true; echo "$TAG"; } \
+            | sort -V | awk -v t="$TAG" '$0 == t { print p; exit } { p = $0 }')
+          printf '%s' "$previous" > release/previous-tag
+          cat release/notes.md
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: release/
+          if-no-files-found: error
+          retention-days: 7
+
+  draft:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write  # to create the draft release; nothing else in this workflow can write
+    env:
+      TAG: ${{ github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      # No checkout: nothing from the repository runs in this job. It only attaches files.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: release
+
+      - name: Open a draft release
+        run: |
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::$TAG is not a plain version"
+            exit 1
+          fi
+          start=()
+          previous=$(cat release/previous-tag)
+          if [ -n "$previous" ]; then start=(--notes-start-tag "$previous"); fi
+          # --draft: nothing is public until the owner publishes it.
+          # --verify-tag: stop if the tag isn't already on GitHub, so this never creates one.
+          gh release create "$TAG" release/files/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --draft \
+            --verify-tag \
+            --title "June ${TAG#v}" \
+            --notes-file release/notes.md \
+            --generate-notes \
+            "${start[@]}"
+          echo "A draft release for $TAG is ready. Read it, then publish it from the Releases page." >> "$GITHUB_STEP_SUMMARY"
