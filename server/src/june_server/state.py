@@ -659,18 +659,10 @@ class State:
         label = info.get("name") or ref
         why = str(args.get("why", "")).strip()
         href = info.get("href")
-        checkout_target = (
-            CHECKOUT_PATH.search(href or "") or PURCHASE.search(label)
-            or args.get("amount") or args.get("currency")
-        )
-        if (name == "browser_click" and href and not checkout_target
-                and not RISKY.search(label) and not RISKY.search(href) and not PURCHASE.search(href)):
-            # Follow the URL without firing any page click handlers.
-            await backend.goto(href)
-            return await page(f"opened {domain_of(href)}")
         checkout = (
             info.get("checkout") or CHECKOUT_PATH.search(backend.url)
-            or CHECKOUT_PATH.search(info.get("action") or "") or checkout_target
+            or CHECKOUT_PATH.search(info.get("action") or "") or CHECKOUT_PATH.search(href or "")
+            or PURCHASE.search(label) or args.get("amount") or args.get("currency")
         )
         if checkout:
             note = self.browser.ask_for_help("Review the total and finish checkout yourself.")
@@ -687,6 +679,10 @@ class State:
             if len(text) > 1000:
                 return "That is too much text to show on an approval. Ask the owner to enter it in the live browser.", None, None, None
             return await self._ask_first(backend, ref, info, why, approver, turn, text=text, submit=submit)
+        if href and not RISKY.search(label) and not RISKY.search(href) and not PURCHASE.search(href):
+            # Follow the URL without firing any page click handlers.
+            await backend.goto(href)
+            return await page(f"opened {domain_of(href)}")
         return await self._ask_first(backend, ref, info, why, approver, turn)
 
     async def _wait_for_browser_owner(self, note: str, turn: dict) -> bool:

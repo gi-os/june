@@ -66,9 +66,10 @@ el => {
   const href = tag === 'a' && !el.hasAttribute('download') && /^https?:$/.test(el.protocol) &&
     !el.username && !el.password ? el.href : '';
   const action = form && (el.hasAttribute('formaction') ? el.formAction : form.action);
+  const pageText = document.body?.innerText || '';
   const checkout = !!document.querySelector('[autocomplete^="cc-"], [autocomplete*=" cc-"]') ||
-    /\\b(payment (?:details|method|information)|order total|review your order|billing details)\\b/i.test(
-      document.body?.innerText || '');
+    /\\b(payment (?:details|method|information)|review your order|billing details)\\b/i.test(pageText) ||
+    (!href && /\\border total\\b/i.test(pageText));
   return {name, submits, password: type === 'password', field, href, action, checkout};
 }
 """

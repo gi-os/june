@@ -318,13 +318,44 @@ def test_checkout_hands_off_even_if_the_submit_label_is_generic(browsing, path, 
     assert client.get("/v1/browser").json()["state"] == "needs_you"
 
 
-def test_order_summary_keeps_plain_tracking_links_navigable(browsing, monkeypatch):
+@pytest.mark.parametrize(("path", "checkout"), [("/checkout/review", False), ("/orders", True), ("/receipt", False)])
+def test_plain_links_handoff_only_on_checkout_pages(browsing, monkeypatch, path, checkout):
     client, june, fake = browsing
     href = "https://shop.example/tracking"
-    monkeypatch.setitem(CONTROLS, "e8", {"name": "Track delivery", "checkout": True, "href": href})
-    tool(client, june, "browser_open", url="https://shop.example/checkout/receipt")
-    _, _, _, proposal = tool(client, june, "browser_click", ref="e8")
-    assert fake.url == href and proposal is None and fake.clicked == []
+    monkeypatch.setitem(CONTROLS, "e8", {"name": "Track delivery", "checkout": checkout, "href": href})
+    original = f"https://shop.example{path}"
+    tool(client, june, "browser_open", url=original)
+    result, _, _, proposal = tool(client, june, "browser_click", ref="e8")
+    assert proposal is None and fake.clicked == []
+    if checkout or path == "/checkout/review":
+        assert "must finish checkout" in result and fake.url == original
+        assert client.get("/v1/browser").json()["state"] == "needs_you"
+    else:
+        assert fake.url == href
+
+
+def test_order_total_alone_does_not_flag_receipt_links_as_checkout(tmp_path):
+    async def check():
+        backend = PlaywrightBackend(tmp_path / "profile")
+        try:
+            await backend.start(lambda *_: None, lambda: None)
+        except Exception as error:
+            if "Executable doesn't exist" in str(error):
+                pytest.skip("Playwright Chromium is not installed")
+            raise
+        try:
+            for heading, checkout in (("Order total", False), ("Review your order", True)):
+                await backend._page.set_content(
+                    f'<h1>{heading}</h1><a href="https://shop.example/tracking">Track delivery</a>'
+                    '<button>Continue</button>'
+                )
+                await backend.read()
+                assert (await backend.element("e1"))["checkout"] is checkout
+                assert (await backend.element("e2"))["checkout"] is True
+        finally:
+            await backend.stop()
+
+    asyncio.run(check())
 
 
 def test_purchase_words_in_a_link_url_do_not_require_a_total(browsing, monkeypatch):
