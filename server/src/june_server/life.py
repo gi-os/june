@@ -455,22 +455,21 @@ class Life:
             and self._saved_note(day) is None  # tried once per set of entries
         )
 
-    async def write_note(self, day: dt.date, call=None) -> str | None:
+    async def write_note(self, day: dt.date, call=None, brain=None) -> str | None:
         """Ask the model for the day's line, check it, and keep it. None if it couldn't be had.
 
-        ``call`` is how to ask (the model's ``call`` by default; the background worker passes its own)."""
-        if not self._entries(day) or self.state.light_brain is None or day in self._writing:
+        ``brain`` is the model that will be asked (the brain for small jobs by default). ``call`` is how to ask
+        (that model's ``call`` by default; the background worker passes its own, for the same ``brain``)."""
+        brain = brain or self.state.light_brain  # one lookup: what is private is decided for the model that is sent to
+        if not self._entries(day) or brain is None or day in self._writing:
             return None
         self._writing.add(day)
         try:
-            return await self._write_note(day, call)
+            return await self._write_note(day, call, brain)
         finally:
             self._writing.discard(day)
 
-    async def _write_note(self, day: dt.date, call=None) -> str | None:
-        brain = self.state.light_brain  # one lookup: what is private is decided for the model that will be sent to
-        if brain is None:
-            return None
+    async def _write_note(self, day: dt.date, call, brain) -> str | None:
         shown = self._seen(day, brain)  # a cloud model is shown only the entries that may leave home
         listing = "\n".join(f"- {e.time} {e.text}" for e in shown)
         prompt = [

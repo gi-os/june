@@ -997,7 +997,7 @@ def test_a_key_that_goes_away_between_lookups_never_lets_private_day_entries_out
     send_items(on_claude, "photos", {"id": "p1", "kind": "photo", "at": local(10), "data": {"lat": 40.7, "lon": -74.0}, "place": "Prospect Park"})
     on_claude.patch("/v1/settings/privacy", json={"never_send": ["calendar"]})
     state = june(on_claude)
-    lookups = iter([state.light_brain, state.light_brain])  # the first two, then the key file is gone
+    lookups = iter([state.light_brain])  # one lookup, then the key file is gone
     monkeypatch.setattr(State, "light_brain", property(lambda self: next(lookups, None)))
     fake_claude.replies.append("A walk in the park.")
     on_claude.portal.call(state.life.write_note, dt.date(2026, 12, 1))
@@ -1120,3 +1120,7 @@ def test_the_workers_day_lines_use_the_fast_model_on_a_claude_server(on_claude, 
     answer = on_claude.portal.call(state.worker._call, [{"role": "user", "content": "Write a line."}])
     assert answer == {"content": "A quiet one."}
     assert fake_claude.calls[-1].body["model"] == "claude-haiku-5-5"  # the fast model, as everywhere else for day lines
+    # The model that was chosen is the one that is asked: the worker passes it on instead of looking one up again.
+    fake_claude.replies.append("Another line.")
+    on_claude.portal.call(lambda: state.worker._call([{"role": "user", "content": "Write a line."}], brain=state.brain))
+    assert fake_claude.calls[-1].body["model"] == "claude-opus-5-5"
