@@ -96,6 +96,7 @@ class CheckinSettings:
     end: str = "22:00"
     most_per_day: int = 4
     min_gap_minutes: int = 120  # at least this long between two check-ins
+    most_looks_per_day: int = 48  # model looks, even when nothing is posted
 
 
 def _time_of_day(value) -> str:
@@ -182,6 +183,7 @@ def load_settings(path: Path | None = None) -> Settings:
             raw.get("checkins", {}),
             every_minutes=int,
             most_per_day=int,
+            most_looks_per_day=int,
             min_gap_minutes=int,
             start=_time_of_day,
             end=_time_of_day,
