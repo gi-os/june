@@ -939,6 +939,13 @@ def no_browser_unless_a_test_wants_one(monkeypatch):
     monkeypatch.setattr(doctor, "playwright_present", lambda: False)
 
 
+@pytest.fixture(autouse=True)
+def the_same_machine_every_time(monkeypatch):
+    """The doctor's sandbox and disk checks look at the machine running the tests: fix what they find."""
+    monkeypatch.setattr(doctor.sandbox, "backend", lambda: "seatbelt")
+    monkeypatch.setattr(doctor.hardening, "check_all", lambda settings, fix=False: [doctor.hardening.Finding("ok", "stubbed")])
+
+
 def run_doctor(setup, script, service=None, **more):
     more.setdefault("which", lambda name: "/usr/bin/bw" if name == "bw" else None)
     return doctor.run(["--config", str(setup.config)], script.tools(service, **more))
@@ -955,7 +962,7 @@ def test_the_doctor_passes_when_everything_works(setup, serve, claude, monkeypat
     lines = script.lines
     assert lines[0].startswith("June ")
     checks_shown = [line for line in lines if line[:3] in ("ok ", "!! ", "-- ")]
-    assert len(checks_shown) == 9 and all(line.startswith("ok ") for line in checks_shown), script.out
+    assert len(checks_shown) == 11 and all(line.startswith("ok ") for line in checks_shown), script.out
     assert "Everything works." in script.out
     assert "Fix:" not in script.out
     # The brain check was one token to the fast model.
@@ -1336,6 +1343,36 @@ def test_the_docs_show_the_install_line_and_link_to_the_setup_guide():
     assert "docs/setup.md" in readme
     deploy = (REPO / "server" / "docs" / "deploy.md").read_text()
     assert "docker compose run --rm june june setup" in deploy
+
+
+def test_the_doctor_prints_each_hardening_finding_with_its_fix(setup, serve, claude, monkeypatch):
+    from june_server.hardening import Finding
+
+    june_fake = serve(june_server)
+    good_install(setup, june_fake, claude)
+    findings = [
+        Finding("fail", "Other accounts on this Mac can open June's data folder.", "~/.june", "chmod 700 ~/.june"),
+        Finding("warn", "There is no daily spending cap.", fix="Set daily_spending_cap."),
+        Finding("ok", "The disk is encrypted (FileVault)."),
+    ]
+    monkeypatch.setattr(doctor.hardening, "check_all", lambda settings, fix=False: findings)
+    script = Script()
+    assert run_doctor(setup, script, FakeService(installed=True, running=True)) == 1  # the fail counts, the warn does not
+    assert "!!  Hardening    Other accounts on this Mac can open June's data folder. (~/.june)" in script.out
+    assert "Fix: chmod 700 ~/.june" in script.out
+    assert "??  Hardening    There is no daily spending cap." in script.out
+    assert "ok  Hardening    1 check passed" in script.out
+    assert "1 thing to fix" in script.out
+
+
+def test_the_doctor_warns_when_the_sandbox_is_off_and_still_passes(setup, serve, claude, monkeypatch):
+    june_fake = serve(june_server)
+    good_install(setup, june_fake, claude)
+    monkeypatch.setenv(doctor.sandbox.OFF_VARIABLE, "off")
+    script = Script()
+    assert run_doctor(setup, script, FakeService(installed=True, running=True)) == 0
+    assert "??  Sandbox      JUNE_COMMAND_SANDBOX=off, so commands June runs are not sandboxed" in script.out
+    assert "Fix: unset JUNE_COMMAND_SANDBOX" in script.out
 
 
 # --- june pair, without a link, without settings, and in the right folder ------------------------------------------------
