@@ -19,7 +19,7 @@ TAILSCALE = (ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:1
 def came_privately(request: Request) -> bool:
     """True if nobody on the network in between could have read or forged this request:
     it used https, came from this machine, or came over Tailscale."""
-    if request.url.scheme == "https":
+    if request.url.scheme in ("https", "wss"):
         return True
     try:
         address = ipaddress.ip_address(request.client.host if request.client else "")
