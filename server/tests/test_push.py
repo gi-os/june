@@ -322,7 +322,7 @@ def test_approving_from_a_notification_uses_the_revision(phone, fake):
     # What it was is done: a "done" push comes, a different note from the one that asked.
     until(lambda: len(fake.pushes) >= 2)
     done = fake.pushes[1].body
-    assert done["aps"]["thread-id"] == "done" and done["aps"]["alert"]["title"] == "Done: run a backup"
+    assert done["aps"]["thread-id"] == "done" and done["aps"]["alert"] == {"title": "Done", "body": "June finished what you approved"}
     assert done["aps"]["category"] == push.CATEGORY_INFO and done["june"]["link"] == "june://activity"
 
 
@@ -346,7 +346,7 @@ def test_a_failed_proposal_is_a_done_push_too(phone, fake):
     sweep(phone)
     ok(phone.post("/v1/proposals/prop_bad", json={"decision": "approve", "revision": 1}), contract.PROPOSAL)
     until(lambda: len(fake.pushes) >= 2)
-    assert fake.pushes[1].body["aps"]["alert"]["title"] == "Failed: run a backup"
+    assert fake.pushes[1].body["aps"]["alert"] == {"title": "Something went wrong", "body": "June couldn't finish what you approved"}
 
 
 def test_quiet_hours_hold_what_needs_you_and_drop_the_rest(phone, fake, now):
@@ -424,7 +424,8 @@ def test_a_desk_task_that_needs_you_or_finishes_is_pushed(phone, fake):
     until(lambda: len(fake.pushes) >= 2)
     sweep(phone)
     titles = [(push.body["aps"]["thread-id"], push.body["aps"]["alert"]["title"]) for push in fake.pushes]
-    assert titles == [("needs_you", "Tidy the downloads needs your OK"), ("done", "Done: Tidy the downloads")]
+    assert titles == [("needs_you", "Tidy the downloads needs your OK"), ("done", "Done")]
+    assert b"downloads" not in fake.pushes[1].raw  # the task's own words stay home: only fixed wording is pushed
     assert task.id
 
 
@@ -492,7 +493,7 @@ def test_what_stays_home_never_goes_through_apple(phone, fake, kind, title, summ
     assert b"spent" not in fake.pushes[0].raw and b"revision" not in fake.pushes[0].raw
     assert fake.pushes[0].body["aps"]["category"] != push.CATEGORY_APPROVE, "an unread proposal can't be approved from the lock screen"
     done = notifier.done_note(Proposal(id="prop_secret", kind=kind, title=title, summary=summary, details=[], revision=1, cost=cost, can_undo=False, status="done", result=f"{SECRET} done"))
-    assert done.private
+    assert SECRET not in json.dumps(push.payload_for(done)) and "spent" not in json.dumps(push.payload_for(done))
 
 
 def test_cards_from_what_stays_home_say_only_that_june_has_something(phone):
@@ -592,3 +593,100 @@ def test_doctor_checks_the_key_and_never_shows_it(push_settings, key):
     key[1].write_text("not a key")
     os.chmod(key[1], 0o600)
     assert "isn't a .p8 key" in push_line(push_settings).text
+
+
+# --- what a push never carries ----------------------------------------------------------------------------------------------
+
+
+def test_a_done_push_never_carries_what_the_command_printed(phone, fake):
+    """An approved command that read never-send data prints it: its last line has no source to check."""
+
+    async def reads_something_private():
+        return True, "Done. 4 messages from Moonshot Lab: the balance is 4,000"
+
+    june(phone).proposals.add(
+        Proposal(id="prop_cmd_1_ab12", kind="other", title="Run a command on the home server", summary="Look at the disk", details=[], revision=1, can_undo=False, status="waiting"),
+        action=reads_something_private,
+    )
+    sweep(phone)
+    assert fake.pushes[0].body["aps"]["alert"] == {"title": "Run a command on the home server"}  # a command's one line stays home too
+    ok(phone.post("/v1/proposals/prop_cmd_1_ab12", json={"decision": "approve", "revision": 1}), contract.PROPOSAL)
+    until(lambda: len(fake.pushes) >= 2)
+    done = fake.pushes[1]
+    assert done.body["aps"]["alert"] == {"title": "Done", "body": "June finished what you approved"}
+    for words in (b"Moonshot", b"balance", b"4,000", b"messages"):
+        assert words not in done.raw
+    # Even with nothing in never_send, the words are the same.
+    june(phone).privacy.settings.never_send = []
+    assert push.payload_for(june(phone).notifier.done_note(june(phone).proposals.get("prop_cmd_1_ab12")))["aps"]["alert"]["title"] == "Done"
+
+
+# --- unpairing while a registration is on its way ----------------------------------------------------------------------------
+
+
+def test_a_push_token_sent_after_the_phone_was_unpaired_is_not_kept(phone):
+    from june_server.deps import require_device
+
+    bearer = phone.headers["Authorization"]
+    empty(phone.delete("/v1/pair"))
+    # The registration was allowed a moment before the unpairing and arrives after it: the device check is over,
+    # so it is skipped here to stand for that.
+    phone.app.dependency_overrides[require_device] = lambda: None
+    try:
+        response = phone.put("/v1/devices/push", json={"token": OTHER_TOKEN, "environment": "production"}, headers={"Authorization": bearer})
+    finally:
+        phone.app.dependency_overrides.clear()
+    fails(response, 401, "unauthorized")
+    assert june(phone).notifier.store.devices() == []
+
+
+def test_revoking_and_registering_never_leave_a_token_behind(push_settings):
+    """The same race, many times over: whichever of the two comes second, no token is kept for an unpaired phone."""
+    import threading
+
+    from june_server.devices import Devices
+
+    for _ in range(40):
+        devices = Devices(push_settings.server.data_dir, "111111")
+        store = push.PushStore(push_settings.server.data_dir / "round")
+        devices.on_revoke = store.unregister
+        bearer = devices.pair("111111", "Phone")
+        gate = threading.Barrier(2)
+        refused = []
+
+        def register():
+            gate.wait()
+            refused.append(not devices.while_known(bearer, lambda: store.register(bearer, TOKEN, "development")))
+
+        def revoke():
+            gate.wait()
+            devices.revoke(bearer)
+
+        threads = [threading.Thread(target=register), threading.Thread(target=revoke)]
+        [t.start() for t in threads]
+        [t.join() for t in threads]
+        assert store.devices() == [], "a revoked phone kept its push token"
+        assert devices.knows(bearer) is False
+
+
+# --- a reminder with a day and no time -----------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "data, midnight_push_at",
+    [
+        ({"due": True, "all_day": True}, "09:00"),  # the phone says: a day, no time
+        ({"due": True, "all_day": False}, "00:00"),  # the phone says: they set midnight
+        ({"due": True}, "09:00"),  # it can't be told apart: taken as no time, so no 00:00 push through quiet hours
+    ],
+)
+def test_only_a_reminder_with_no_time_waits_for_the_morning(phone, fake, now, data, midnight_push_at):
+    send_reminders(phone, {"id": "r1", "kind": "reminder", "at": at(0).isoformat(), "title": "Renew the library card", "data": data})
+    now["now"] = at(0, 1)
+    sweep(phone)
+    expected = ["Renew the library card"] if midnight_push_at == "00:00" else []
+    assert [push.body["aps"]["alert"]["title"] for push in fake.pushes] == expected
+    now["now"] = at(9, 1)
+    sweep(phone)
+    assert [push.body["aps"]["alert"]["title"] for push in fake.pushes] == ["Renew the library card"] if midnight_push_at == "09:00" else expected
+    assert len(fake.pushes) == 1

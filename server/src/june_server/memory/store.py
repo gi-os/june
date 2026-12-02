@@ -456,6 +456,15 @@ class WikiStore:
             page.history.append(Past(date=_now().date(), text=fact.text))
             self._write(page)
 
+    def forget_fact(self, page_id: str, fact_id: str, *, by: str = "june", **commit) -> None:
+        """Take a fact out as if it had never been added: it isn't kept in the page's history as "no longer true",
+        and nothing else in the history is touched. For the undo of a fact June just noted."""
+        page = self.get(page_id)
+        fact = self._fact(page, fact_id, by)
+        with self.batch(f"Forget a fact on {page.title}", by=by, **commit):
+            page.facts.remove(fact)
+            self._write(page)
+
     def scrub_history(self, page_id: str, texts: set[str], **commit) -> None:
         """Take lines out of a page's history, for facts that must be forgotten rather than kept as "no longer true"."""
         page = self.get(page_id)

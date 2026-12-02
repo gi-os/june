@@ -35,9 +35,9 @@ by a hash of the device's own token. Unpairing a phone drops its push token.
 
 | Kind | Fires when | Category | Opens |
 |---|---|---|---|
-| `needs_you` | a proposal is waiting for you, the browser asks for help, a Desk task waits for your OK | `june.needs_you` | `june://today` (browser: `june://browser`) |
-| `reminders` | a reminder you set has come due (a reminder with a day and no time comes at 09:00) | `june.info` | `june://today` |
-| `done` | a proposal you approved finished or failed, a Desk task finished or failed | `june.info` | `june://activity` |
+| `needs_you` | a proposal is waiting for you (a command's own one line stays home: only its title goes), the browser asks for help, a Desk task waits for your OK | `june.needs_you` | `june://today` (browser: `june://browser`) |
+| `reminders` | a reminder you set has come due. One with a day and no time comes at 09:00: the phone says so with `data.all_day` (true), and without that flag a reminder at exactly midnight is taken as having no time, so no push comes through the quiet hours at 00:00 | `june.info` | `june://today` |
+| `done` | a proposal you approved finished or failed, a Desk task finished or failed. **Fixed words only** ("Done" / "Something went wrong"): never the proposal's words and never what a command printed. What happened is in What June Did | `june.info` | `june://activity` |
 | `suggestions` | one of June's offers (an app, a connector). Others call `notifier.notify` or `notifier.suggested(proposal_id)` | `june.needs_you` for a proposal, else `june.info` | the offer's `link` |
 | `recap` | after 20:00, if June did something on her own today. Counts only: "Today I filed 12 emails and made 1 app" | `june.info` | `june://activity` |
 
@@ -66,6 +66,8 @@ How it is decided (`Notifier.is_private`):
 - Any title or line that is about a never-send category in words (`privacy.touches`), about a kept space, or
   about money in words ("balance", "paid") is private too.
 - Money is withheld always, even when `money` is not in `never_send`.
+
+A `done` push has no words of its own at all, so it can't carry anything that has no source to check (the last line an approved command printed, say).
 
 The text is also cut to one line (title 80 characters, body 140) and stripped of control characters.
 
@@ -109,6 +111,13 @@ state.activity.on_undo("app.remove", handler)   # once, at start; handler(args) 
   again since). Any other error becomes a 409 too, with no detail in the words.
 - An item has `undo` while its handler is registered, it isn't undone and `until` (if given) hasn't passed.
   Things that were sent or bought are recorded with no `Undo`.
+- Undo only while it is safe: a file goes back only if the file is still exactly what June wrote (compared byte for
+  byte, so CRLF files are fine, and a file deleted since is a 409), a skill only while it is still what June
+  saved, a fact only while it is still there (and only that fact is taken out: the page's history is untouched).
+- The log file is created mode 600 and is plain ASCII JSON, one record per `\n` line, so a line separator inside a
+  record (U+2028 and friends) can't cut it in two.
+- `on_her_own` for what Changes records: a fact or skill is "on her own" unless the owner asked for it. In a Desk
+  task, or when the message says "remember", "note that", "learn", "from now on" and the like, it is not.
 
 What June records already: files written (`write_file`: undo puts the old words back, or removes a new file;
 refused with 409 if the file was changed since), skills saved (`save_skill`: removed or put back), facts

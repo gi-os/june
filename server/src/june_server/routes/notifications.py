@@ -3,6 +3,7 @@
 from fastapi import APIRouter, Depends, Request, Response
 
 from ..deps import OUT, bearer_token, get_state
+from ..errors import ApiError
 from ..push import NotificationPatch, NotificationSettings, PushRegistration
 from ..state import State
 
@@ -12,7 +13,10 @@ router = APIRouter(tags=["Notifications"])
 @router.put("/devices/push", status_code=204, response_class=Response)
 def register_push(body: PushRegistration, request: Request, state: State = Depends(get_state)) -> None:
     """The push token belongs to the paired device that sends it. Sending it again replaces it."""
-    state.notifier.store.register(bearer_token(request.headers.get("authorization")), body.token, body.environment)
+    token = bearer_token(request.headers.get("authorization"))
+    # Checked again where it is stored, together with unpairing: a phone unpaired meanwhile gets no push token kept.
+    if not request.app.state.devices.while_known(token, lambda: state.notifier.store.register(token, body.token, body.environment)):
+        raise ApiError(401, "unauthorized", "Missing or unknown device token", headers={"WWW-Authenticate": "Bearer"})
 
 
 @router.delete("/devices/push", status_code=204, response_class=Response)

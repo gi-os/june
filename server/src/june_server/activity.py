@@ -118,7 +118,8 @@ class ActivityLog:
         if self._path is None:
             return
         try:
-            lines = self._path.read_text(encoding="utf-8").splitlines()
+            # Split on "\n" only: splitlines() also cuts at U+2028, U+0085 and friends, which can sit in a record.
+            lines = self._path.read_text(encoding="utf-8").split("\n")
         except FileNotFoundError:
             return
         except OSError:
@@ -142,11 +143,10 @@ class ActivityLog:
             return
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
-            new = not self._path.exists()
-            with self._path.open("a", encoding="utf-8") as handle:
-                handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
-            if new:
-                os.chmod(self._path, 0o600)
+            # Private from the first byte: created mode 600 (the umask can only take more away), not chmod afterwards.
+            fd = os.open(self._path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+            with os.fdopen(fd, "a", encoding="utf-8") as handle:
+                handle.write(json.dumps(entry) + "\n")  # ASCII only: a line separator in a title is escaped
         except OSError as problem:
             log.warning("Couldn't write to the activity log (%s)", problem.strerror)
 
@@ -163,7 +163,7 @@ class ActivityLog:
         lines = []
         for item in kept:
             undone = item.get("undone_at")
-            lines.append(json.dumps({k: v for k, v in item.items() if k != "undone_at"}, ensure_ascii=False))
+            lines.append(json.dumps({k: v for k, v in item.items() if k != "undone_at"}))
             if undone:
                 lines.append(json.dumps({"e": "undone", "id": item["id"], "at": undone}))
         try:

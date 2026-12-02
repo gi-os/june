@@ -52,6 +52,7 @@ log = logging.getLogger("june.push")
 
 KINDS = ("needs_you", "reminders", "done", "suggestions", "recap")
 GENERIC_TITLE = "June has something for you"
+COMMAND_PROPOSAL = "prop_cmd_"  # the ids of "Run a command" proposals (see State._run_command)
 
 # Notification categories. The app registers these same ids (see server/docs/notifications.md).
 CATEGORY_APPROVE = "june.needs_you"  # a proposal to approve or deny from the lock screen: Approve, Deny
@@ -619,7 +620,8 @@ class Notifier:
             kind="suggestions" if suggested else "needs_you",
             key=card_id,
             title=proposal.title,
-            body=proposal.summary,
+            # A command's one line is written by the model while it may have read anything: no words of it go out.
+            body=None if proposal.id.startswith(COMMAND_PROPOSAL) else proposal.summary,
             card_id=card_id,
             proposal_id=proposal.id,
             revision=proposal.revision,
@@ -629,16 +631,16 @@ class Notifier:
         )
 
     def done_note(self, proposal) -> Note:
-        lowered = proposal.title[:1].lower() + proposal.title[1:]
+        """Fixed words, never what the proposal did or what came out of it: an approved command's last output
+        line has no source to check, so nothing but these words goes to Apple. What happened is in What June Did."""
         failed = proposal.status == "failed"
         return Note(
             kind="done",
             key=f"done:{proposal.id}",
-            title=f"{'Failed' if failed else 'Done'}: {lowered}",
-            body=proposal.result,
+            title="Something went wrong" if failed else "Done",
+            body="June couldn't finish what you approved" if failed else "June finished what you approved",
             link="june://activity",
             proposal_id=proposal.id,
-            private=self.proposal_private(proposal) or self.is_private(text=proposal.result or ""),
         )
 
     def task_done_note(self, task) -> Note:
@@ -646,9 +648,9 @@ class Notifier:
         return Note(
             kind="done",
             key=f"done:{task.id}",
-            title=f"{'Failed' if failed else 'Done'}: {task.title}",
+            title="Something went wrong" if failed else "Done",
+            body="A task didn't finish" if failed else "June finished a task",
             link="june://activity",
-            private=self.is_private(text=task.title),
         )
 
     def browser_note(self) -> Note:
@@ -679,7 +681,11 @@ class Notifier:
 
         notes = []
         for moment, item in self.state.life._due_reminders(now):
-            if moment.hour == 0 and moment.minute == 0:  # a day and no time
+            # A day and no time comes through in the morning. The phone says so with all_day (true or false). Without
+            # it, midnight can't be told from "no time", and is taken as no time: a push at 00:00 would come through
+            # the quiet hours.
+            all_day = (item.get("data") or {}).get("all_day")
+            if all_day is True or (all_day is None and moment.hour == 0 and moment.minute == 0):
                 moment = clock.at(moment.date(), DATE_ONLY_REMINDER_AT)
             if not (now - RECENT_REMINDER <= moment <= now):
                 continue

@@ -29,7 +29,7 @@ from pydantic import ValidationError
 
 from . import clock, sample, sample_activity, sample_life
 from .activity import ActivityLog
-from .changes import Changes
+from .changes import Changes, owner_asked
 from .config import KeyFileError, Settings, claude_key
 from .errors import ApiError, not_found
 from .memory.wiki import WikiMemory
@@ -893,7 +893,7 @@ class State:
                 kind = args.get("kind") if args.get("kind") in ("person", "place", "project", "device") else "project"
                 if not about or not fact:
                     return "Say what it's about and the fact.", None, None, None
-                self.remember(about, kind, fact, asked, cloud=bool(turn.get("withheld")))
+                self.remember(about, kind, fact, asked, cloud=bool(turn.get("withheld")), asked_for=owner_asked("fact", asked, desk="run" in turn))
                 return f"Saved on {about}.", ToolLine(summary=f"noted on {about[:60]}"), None, None
             if name == "read_skill":
                 allowed = self.skills_for(turn.get("withheld") or frozenset())
@@ -903,11 +903,13 @@ class State:
                     return f"No skill by that name. You have: {names}.", None, None, None
                 return skill.instructions, ToolLine(summary=f"followed {skill.name}"), SkillChip(name=skill.name, event="used"), None
             if name == "save_skill":
+                before = self.skills.get(str(args.get("name", "")).strip().lower())
                 skill, new, commit = self.skills.save(
                     str(args.get("name", "")), str(args.get("description", "")), str(args.get("instructions", ""))
                 )
-                change_id = self._learned_skill(skill, new, commit)
-                self.changes.skill_saved(skill, new, change_id)
+                if new or before != skill:  # saving the same words again changes nothing: nothing to show, nothing to undo
+                    change_id = self._learned_skill(skill, new, commit)
+                    self.changes.skill_saved(skill, new, change_id, asked=owner_asked("skill", asked, desk="run" in turn))
                 self._note_skill_writer(skill, bool(turn.get("withheld")))
                 word = "learned" if new else "updated"
                 event = "new" if new else "used"
@@ -1914,7 +1916,7 @@ class State:
             model=run.model,
         )
 
-    def remember(self, about: str, kind: str, fact: str, said: str, cloud: bool = False) -> None:
+    def remember(self, about: str, kind: str, fact: str, said: str, cloud: bool = False, asked_for: bool = False) -> None:
         """A fact from chat, on its page in your own wiki. ``cloud`` says Claude was answering: the fact
         is then Claude's to know later (see ``cloud_chat_sources``)."""
         store = self.mine.store
@@ -1929,7 +1931,7 @@ class State:
             self._note_cloud_source(source.id)  # before the fact exists: it is never there without its mark
         added = store.add_fact(page.id, fact, source=source)
         self.mine.index.rebuild(store.pages(), store.head())
-        self.changes.fact_remembered(about, page.id, added.id, fact)
+        self.changes.fact_remembered(about, page.id, added.id, fact, asked=asked_for)
 
     # --- skills ---
 

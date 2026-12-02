@@ -55,10 +55,10 @@ def state(client):
     return client.app.state.june
 
 
-def tool(client, tool_name, /, **args):
-    """June uses one of her tools in a chat turn."""
+def tool(client, tool_name, /, asked="what they asked", turn=None, **args):
+    """June uses one of her tools in a chat turn (``asked`` is what they said; a Desk task passes its own ``turn``)."""
     call = {"function": {"name": tool_name, "arguments": json.dumps(args)}}
-    return run(client, state(client)._use_tool, call, "what they asked")
+    return run(client, state(client)._use_tool, call, asked, None, turn)
 
 
 def items(client, **query):
@@ -410,3 +410,132 @@ def test_no_recap_push_when_the_kind_is_off_or_nothing_was_done_on_her_own(pushi
     client.patch("/v1/notifications", json={"kinds": {"recap": False}})
     sweep(client)
     assert fake.pushes == []
+
+
+# --- Devin's review: Undo only while it is safe, and exactly -------------------------------------------------------------------
+
+
+def workspace(settings, name):
+    return settings.server.data_dir / "workspace" / name
+
+
+def test_undo_of_a_skill_is_refused_once_a_later_edit_built_on_it(real):
+    tool(real, "save_skill", name="trip-notes", description="Trip notes", instructions="Write the trip notes.")
+    first = newest(real)
+    tool(real, "save_skill", name="trip-notes", description="Trip notes", instructions="Write the trip notes, with dates.")
+    second = newest(real)
+    # Removing the first change now would throw the later edit away with it.
+    fails(undo(real, first), 409, "conflict")
+    assert state(real).skills.get("trip-notes").instructions == "Write the trip notes, with dates."
+    assert "undone_at" not in items(real)["items"][1] and items(real)["items"][1]["undo"] == {"label": "Remove"}
+    ok(undo(real, second), contract.ACTIVITY)
+    assert state(real).skills.get("trip-notes").instructions == "Write the trip notes."
+    # Back to what the first change wrote: now it can go.
+    ok(undo(real, first), contract.ACTIVITY)
+    assert state(real).skills.get("trip-notes") is None
+
+
+def test_saving_the_same_skill_again_changes_nothing_and_has_no_undo(real):
+    tool(real, "save_skill", name="trip-notes", description="Trip notes", instructions="Write the trip notes.")
+    tool(real, "save_skill", name="trip-notes", description="Trip  notes", instructions="Write the trip notes.\n")  # the same, once tidied
+    assert [(item["kind"], item["title"]) for item in items(real)["items"]] == [("made", "Learned the trip-notes skill")]
+    # And Learned doesn't gain an entry whose Undo would reverse the real one.
+    assert len([change for night in real.get("/v1/learned/nights").json() for change in night["changes"]]) == 1
+
+
+def test_forgetting_a_fact_keeps_the_older_history_with_the_same_words(real):
+    tool(real, "remember", about="Sam", kind="person", fact="Likes oat milk")
+    page = state(real).mine.store.find("Sam")
+    state(real).mine.store.remove_fact(page.id, page.facts[0].id)  # an older "no longer true" with the same words
+    tool(real, "remember", about="Sam", kind="person", fact="Likes oat milk")
+    before = [past.text for past in state(real).mine.store.find("Sam").history]
+    assert before == ["Likes oat milk"]
+    ok(undo(real, newest(real)), contract.ACTIVITY)
+    page = state(real).mine.store.find("Sam")
+    assert page.facts == [] and [past.text for past in page.history] == before
+
+
+def test_a_line_separator_in_an_item_does_not_split_it_on_load(tmp_path):
+    import asyncio
+
+    separators = ("\u2028", "\u2029", "\x85", "\x0b", "\x0c", "\x1c", "\r")
+    path = tmp_path / "activity.jsonl"
+    log = ActivityLog(path)
+    log.on_undo("fine", lambda args: None)
+    for separator in separators:
+        # The old words of a file that June changed are kept in the undo, and they can hold any of these.
+        log.record("changed", "Changed notes.txt", undo=Undo("fine", args={"before": f"line one{separator}line two"}))
+    assert len(path.read_text().split("\n")) == len(separators) + 1  # one line each, and the end of the last
+    again = ActivityLog(path)
+    given = []
+    again.on_undo("fine", lambda args: given.append(args["before"]))
+    shown = again.page().items
+    assert len(shown) == len(separators) and all(item.undo is not None for item in shown)
+    for item in shown:
+        asyncio.run(again.undo(item.id))
+    assert sorted(given) == sorted(f"line one{separator}line two" for separator in separators)
+
+
+def test_a_new_log_is_private_from_its_first_byte(tmp_path):
+    old = os.umask(0)  # the loosest umask there is
+    try:
+        path = tmp_path / "data" / "activity.jsonl"
+        ActivityLog(path).record("other", "First")
+        assert oct(path.stat().st_mode & 0o777) == "0o600"
+    finally:
+        os.umask(old)
+
+
+def test_undo_of_a_file_gives_back_the_exact_bytes_even_with_crlf(real, real_settings):
+    path = workspace(real_settings, "windows.txt")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"one\r\ntwo\r\n")
+    tool(real, "write_file", path="windows.txt", content="one\ntwo\nthree\n")
+    ok(undo(real, newest(real)), contract.ACTIVITY)
+    assert path.read_bytes() == b"one\r\ntwo\r\n"
+    # And a file June wrote with CRLF is recognised as untouched.
+    tool(real, "write_file", path="made.txt", content="a\r\nb\r\n")
+    assert workspace(real_settings, "made.txt").read_bytes() == b"a\r\nb\r\n"
+    ok(undo(real, newest(real)), contract.ACTIVITY)
+    assert not workspace(real_settings, "made.txt").exists()
+
+
+def test_undo_of_a_file_does_not_bring_back_what_was_deleted_since(real, real_settings):
+    path = workspace(real_settings, "plan.txt")
+    tool(real, "write_file", path="plan.txt", content="One")
+    tool(real, "write_file", path="plan.txt", content="Two")
+    item = newest(real)
+    path.unlink()  # you deleted it after June's edit
+    fails(undo(real, item), 409, "conflict")
+    assert not path.exists()
+    assert "undone_at" not in newest(real)
+
+
+def test_what_the_owner_asked_for_is_not_June_acting_on_her_own(real, now):
+    tool(real, "remember", asked="Please remember that Sam likes oat milk", about="Sam", kind="person", fact="Likes oat milk")
+    tool(real, "remember", asked="Sam just got here", about="Sam", kind="person", fact="Arrived at noon")
+    tool(real, "save_skill", asked="Learn how I plan trips", name="trip-plan", description="Plan a trip", instructions="Plan it by day.")
+    tool(real, "save_skill", asked="I'm packing", name="packing", description="Pack", instructions="List by day.")
+    # In a Desk task everything is asked for.
+    tool(real, "remember", turn={"run": object()}, asked="Tidy up", about="Sam", kind="person", fact="Prefers mornings")
+    tool(real, "save_skill", turn={"run": object()}, asked="Tidy up", name="tidy", description="Tidy", instructions="Tidy up.")
+    own = [(item["title"], item["on_her_own"]) for item in items(real)["items"]]
+    assert own == [
+        ("Learned the tidy skill", False),
+        ("Remembered: Prefers mornings", False),
+        ("Learned the packing skill", True),
+        ("Learned the trip-plan skill", False),
+        ("Remembered: Arrived at noon", True),
+        ("Remembered: Likes oat milk", False),
+    ]
+    # Only what she did by herself makes an evening recap.
+    now["now"] = at(21)
+    assert state(real).activity.recap(now["now"].date()) == "Today I remembered 1 thing and made 1 thing"
+    assert len(state(real).activity.on_her_own(now["now"].date())) == 2
+
+
+def test_a_recap_is_not_made_when_everything_was_asked_for(real, now):
+    tool(real, "remember", asked="Remember Sam likes oat milk", about="Sam", kind="person", fact="Likes oat milk")
+    tool(real, "save_skill", asked="Learn this: weekly review", name="weekly-review", description="Weekly review", instructions="Do it on Fridays.")
+    now["now"] = at(21)
+    assert state(real).activity.recap(now["now"].date()) is None

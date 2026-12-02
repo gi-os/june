@@ -10,11 +10,13 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import re
 
 from .activity import ActivityLog, Undo
 from .commands import MOST_FILE
 from .errors import ApiError
 from .memory.store import WikiError
+from .skills import render
 
 log = logging.getLogger("june.activity")
 
@@ -36,8 +38,24 @@ def _conflict(message: str) -> ApiError:
     return ApiError(409, "conflict", message)
 
 
-def _sha(text: str) -> str:
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+def _sha(data: str | bytes) -> str:
+    return hashlib.sha256(data.encode("utf-8") if isinstance(data, str) else data).hexdigest()
+
+
+# Whether the owner asked for it, from what they said in the turn. A Desk task is always asked for. Without this
+# she only counts as acting on her own when she chose to: they told her a thing, and she noted it by herself.
+_ASKED_TO_REMEMBER = re.compile(
+    r"\b(remember|memori[sz]e|note (?:that|this|down)|make a note|keep in mind|don'?t forget|write (?:that|this|it) down|save (?:that|this|it)|keep (?:that|this|it))\b",
+    re.IGNORECASE,
+)
+_ASKED_TO_LEARN = re.compile(r"\b(learn|skill|from now on|every time|whenever i|next time|always (?:do|use|make|write))\b", re.IGNORECASE)
+
+
+def owner_asked(kind: str, asked: str, *, desk: bool = False) -> bool:
+    """True when the owner asked for this: a Desk task, or words in their message that ask for it."""
+    if desk:
+        return True
+    return bool((_ASKED_TO_REMEMBER if kind == "fact" else _ASKED_TO_LEARN).search(asked or ""))
 
 
 class Changes:
@@ -51,14 +69,15 @@ class Changes:
     # --- files June writes ---
 
     def file_before(self, name: str) -> tuple[bool, str | None]:
-        """Whether the workspace file exists and what it says, before it is written (None: not text, or too big)."""
+        """Whether the workspace file exists and what it says, before it is written (None: not text, or too big).
+        The words are decoded without touching line endings, so a CRLF file goes back exactly as it was."""
         path = self.state.commands.folder(name)
         if path is None or not path.is_file():
             return False, None
         try:
             if path.stat().st_size > MOST_FILE:
                 return True, None
-            return True, path.read_text(encoding="utf-8")
+            return True, path.read_bytes().decode("utf-8")
         except (OSError, UnicodeDecodeError):
             return True, None
 
@@ -67,11 +86,12 @@ class Changes:
         if existed and old == content:
             return  # nothing changed
         short = name if len(name) <= 70 else "…" + name[-69:]
+        after = _sha(content.encode("utf-8"))  # what write_file put on disk, byte for byte
         undo = None
         if not existed:
-            undo = Undo("file", "Remove", {"path": name, "existed": False, "after": _sha(content)})
+            undo = Undo("file", "Remove", {"path": name, "existed": False, "after": after})
         elif old is not None:
-            undo = Undo("file", "Undo", {"path": name, "existed": True, "before": old, "after": _sha(content)})
+            undo = Undo("file", "Undo", {"path": name, "existed": True, "before": old, "after": after})
         self.log.record(
             "changed" if existed else "made",
             f"{'Changed' if existed else 'Wrote'} {short}",
@@ -85,32 +105,42 @@ class Changes:
             raise _conflict("That file is out of reach")
         try:
             present = path.is_file()
-            current = path.read_text(encoding="utf-8") if present else None
-        except (OSError, UnicodeDecodeError):
+            current = path.read_bytes() if present else None
+        except OSError:
             raise _conflict("That file changed since June wrote it") from None
+        # What June wrote is what must be there. A file that is gone, or was written again, was changed since.
         if present and _sha(current) != args["after"]:
             raise _conflict("That file changed since June wrote it")
         if args["existed"]:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(args["before"], encoding="utf-8")
+            if not present:
+                raise _conflict("That file changed since June wrote it")
+            path.write_bytes(args["before"].encode("utf-8"))
         elif present:
             path.unlink()
 
     # --- skills ---
 
-    def skill_saved(self, skill, new: bool, change_id: str) -> None:
+    def skill_saved(self, skill, new: bool, change_id: str, *, asked: bool = False) -> None:
         self.log.record(
             "made" if new else "changed",
             f"{'Learned' if new else 'Changed'} the {skill.name} skill",
             detail=skill.description,
-            on_her_own=True,
-            undo=Undo("skill", "Remove" if new else "Undo", {"change_id": change_id}),
+            on_her_own=not asked,
+            undo=Undo(
+                "skill",
+                "Remove" if new else "Undo",
+                {"change_id": change_id, "name": skill.name, "after": _sha(render(skill))},
+            ),
         )
 
     def _undo_skill(self, args: dict) -> None:
         state = self.state
         if args["change_id"] in state.undone:
             return
+        # Only while the skill is still what June wrote: a later edit would be thrown away with it.
+        current = state.skills.get(args["name"])
+        if current is None or _sha(render(current)) != args["after"]:
+            raise _conflict("That skill changed since June saved it")
         try:
             state.undo(args["change_id"])
         except ApiError as problem:
@@ -120,21 +150,20 @@ class Changes:
 
     # --- facts ---
 
-    def fact_remembered(self, about: str, page_id: str, fact_id: str, text: str) -> None:
+    def fact_remembered(self, about: str, page_id: str, fact_id: str, text: str, *, asked: bool = False) -> None:
         self.log.record(
             "remembered",
             f"Remembered: {text}"[:200],
             detail=f"On the page for {about}",
-            on_her_own=True,
+            on_her_own=not asked,
             link=None,
-            undo=Undo("fact", "Forget", {"page_id": page_id, "fact_id": fact_id, "text": text}),
+            undo=Undo("fact", "Forget", {"page_id": page_id, "fact_id": fact_id}),
         )
 
     def _undo_fact(self, args: dict) -> None:
         mine = self.state.mine
         try:
-            mine.store.remove_fact(args["page_id"], args["fact_id"])
-            mine.store.scrub_history(args["page_id"], {args["text"]})
+            mine.store.forget_fact(args["page_id"], args["fact_id"])  # this fact only: the page's history stays as it was
         except WikiError:
             raise _conflict("That fact is already gone, or you changed it") from None
         mine.index.rebuild(mine.store.pages(), mine.store.head())

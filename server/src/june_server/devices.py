@@ -148,6 +148,16 @@ class Devices:
                 if self.on_revoke:
                     self.on_revoke(token)
 
+    def while_known(self, token: str, work: Callable[[], None]) -> bool:
+        """Run ``work`` only if this device is still paired, with revoking held off meanwhile. A request that was
+        allowed before the device was unpaired can't finish after it: either it runs before the revoke (which then
+        undoes it, through ``on_revoke``) or it doesn't run. False means the device isn't paired any more."""
+        with self._lock:
+            if _digest(token) not in self._devices:
+                return False
+            work()
+            return True
+
     def knows(self, token: str) -> bool:
         return _digest(token) in self._devices
 
