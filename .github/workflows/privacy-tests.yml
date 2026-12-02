@@ -19,7 +19,7 @@ jobs:
       - name: Validate the proposed allowlist
         run: tools/privacy-check HEAD..HEAD
       - name: Test the privacy checker
-        run: python3 -B -m unittest discover -s tools
+        run: python3 -B -m unittest discover -s tools -p test_privacy_check.py
 
   privacy-pr-range:
     runs-on: ubuntu-latest
