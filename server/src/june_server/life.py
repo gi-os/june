@@ -31,6 +31,7 @@ from .models import (
     DaySummary,
     SourceRef,
     Today,
+    Proposal,
 )
 
 log = logging.getLogger("june.life")
@@ -146,21 +147,20 @@ class Life:
         return Card(id=f"card_{_id(key)}", **fields)
 
     def _waiting_cards(self) -> list[Card]:
-        cards = []
-        for proposal in self.state.proposals.all("waiting"):
-            cards.append(
-                self._card(
-                    f"waiting:{proposal.id}",
-                    kind="other",
-                    tag="Waiting on you",
-                    pebble="ochre",
-                    title=proposal.title,
-                    body=proposal.summary,
-                    proposal_id=proposal.id,
-                    actions=[Action(id="look", label="Look", kind="approve", target=proposal.id)],
-                )
-            )
-        return cards
+        return [self.waiting_card(proposal) for proposal in self.state.proposals.all("waiting")]
+
+    def waiting_card(self, proposal: Proposal) -> Card:
+        """Today's card for a proposal that waits for your yes."""
+        return self._card(
+            f"waiting:{proposal.id}",
+            kind="other",
+            tag="Waiting on you",
+            pebble="ochre",
+            title=proposal.title,
+            body=proposal.summary,
+            proposal_id=proposal.id,
+            actions=[Action(id="act_look", label="Look", kind="approve", target=proposal.id)],
+        )
 
     def _next_event_card(self, now: dt.datetime) -> list[Card]:
         for moment, item in self._events_on(now.date()):

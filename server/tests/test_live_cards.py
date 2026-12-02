@@ -141,3 +141,58 @@ def test_live_cards_take_thumbs_too(client):
 def test_nights_count_what_you_taught(client):
     nights = ok(client.get("/v1/learned/nights", params={"limit": 60}), [contract.NIGHT])
     assert {"signals" in night for night in nights} == {True, False}
+
+
+# --- a real server: Today's own cards on the stream too ---
+
+
+import dataclasses  # noqa: E402
+
+import pytest  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
+
+from conftest import PAIR_CODE  # noqa: E402
+from june_server.app import create_app  # noqa: E402
+from june_server.config import GpuSettings  # noqa: E402
+from june_server.models import Proposal  # noqa: E402
+from test_local_model import fake_model  # noqa: E402, F401 (fixture)
+
+
+@pytest.fixture
+def real(settings, tmp_path, fake_model):  # noqa: F811 (fixture)
+    config = tmp_path / "june.local.toml"
+    config.write_text("")
+    settings = dataclasses.replace(settings, source=config, gpu=GpuSettings(base_url=fake_model.url, main_model="big-model"))
+    with TestClient(create_app(settings), client=("127.0.0.1", 50000)) as client:
+        paired = client.post("/v1/pair", json={"code": PAIR_CODE, "device_name": "Test phone"})
+        client.headers["Authorization"] = f"Bearer {paired.json()['token']}"
+        yield client
+
+
+def waiting(proposal_id, title):
+    return Proposal(
+        id=proposal_id, kind="other", title=title, summary="To read and write June's memory", details=[],
+        revision=1, cost=None, can_undo=False, status="waiting",
+    )
+
+
+def test_a_real_servers_stream_has_the_waiting_cards_today_has(real):
+    june = real.app.state.june
+    real.portal.call(june.proposals.add, waiting("prop_connect_one", "Connect Claude to June"))
+    on_today = [card for card in cards(real).values() if card.get("proposal_id") == "prop_connect_one"]
+    assert [card["tag"] for card in on_today] == ["Waiting on you"]
+    with real.stream("GET", "/v1/today/stream") as response:
+        events = live(response, contract.TODAY_EVENTS)
+        # The first batch is Today as GET /today has it, so "ready" doesn't wipe the card.
+        assert [card["id"] for card in now_showing(events)] == list(cards(real))
+        # A new proposal brings its card, live; a decision takes it away.
+        real.portal.call(june.proposals.add, waiting("prop_connect_two", "Connect another app"))
+        added = [next(events), next(events)]
+        assert [(name, data.get("proposal_id") or data["id"]) for name, data in added] == [
+            ("proposal", "prop_connect_two"),
+            ("card", "prop_connect_two"),
+        ]
+        assert added[1][1]["tag"] == "Waiting on you"
+        assert decide(real, "prop_connect_two", "deny").status_code == 200
+        gone = [next(events), next(events)]
+    assert [name for name, _ in gone] == ["proposal", "remove"] and gone[1][1]["id"] == added[1][1]["id"]
