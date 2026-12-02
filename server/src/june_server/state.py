@@ -65,8 +65,8 @@ from .brain import (
     system_prompt,
     tidy,
 )
+from .browser import BrowserBusy, JuneBrowser, PlaywrightBackend, describe_page, domain_of, https_origin, web_address
 from .checkins import Checkins
-from .browser import RISKY, BrowserBusy, JuneBrowser, PlaywrightBackend, describe_page, domain_of, web_address
 from .commands import Commands, list_files, read_file, write_file
 from .importer import Importer, clean, clean_fact
 from .life import Life
@@ -549,7 +549,7 @@ class State:
                 pebble="clay",
                 title="June needs you in the browser",
                 body=note,
-                actions=[Action(id="open_browser", label="Open", kind="link", target="june://browser")],
+                actions=[Action(id="act_open_browser", label="Open", kind="link", target="june://browser")],
                 sources=[],
                 created_at=clock.now(),
             )
@@ -572,7 +572,7 @@ class State:
         return message
 
     async def _browser_tool(self, name: str, args: dict, approver=None):
-        """One of June's browser tools. In chat a risky step becomes an approval card; in a Desk task, an approval."""
+        """One of June's browser tools. Only a pinned vault fill can be approved here."""
         if name == "browser_ask_for_help":
             note = self.browser.ask_for_help(str(args.get("note", "")))
             if approver is not None:
@@ -588,14 +588,13 @@ class State:
             backend = await self.browser.use()
         except BrowserBusy:
             return "They have the browser right now. Don't use it until they hand it back.", None, None, None
-        except Exception as problem:
-            log.warning("The browser didn't start: %s", problem)
+        except Exception:
+            log.warning("The browser didn't start")
             return "The browser couldn't start on the home server. Tell them it needs setting up.", None, None, None
         try:
             return await self._browse(name, args, backend, approver)
-        except Exception as problem:
-            first = (str(problem).strip().splitlines() or [type(problem).__name__])[0][:200]
-            return f"That didn't work: {first}", None, None, None
+        except Exception:
+            return "That browser step didn't go through.", None, None, None
         finally:
             self.browser.done()
 
@@ -618,105 +617,71 @@ class State:
             await backend.back()
             return await page(f"went back to {domain_of(backend.url) or 'the last page'}")
         if name in ("browser_click", "browser_type"):
-            ref = str(args.get("ref", "")).strip()
-            label = await backend.element(ref)
-            if label is None:
-                return f"There's no {ref or 'ref'} on this page now. Read it again for fresh refs.", None, None, None
-            if name == "browser_type":
-                text = str(args.get("text", ""))
-                await backend.type_ref(ref, text, bool(args.get("submit")))
-                if args.get("submit"):
-                    return await page(f"typed and sent on {domain_of(backend.url)}")
-                return f"Typed into {label or ref}.", ToolLine(summary=f"typed on {domain_of(backend.url)}"[:70]), None, None
-            if RISKY.search(label):
-                return await self._risky_click(backend, ref, label, str(args.get("why", "")).strip(), approver)
-            await backend.click_ref(ref)
-            return await page(f"clicked {label or ref}")
+            return "Only the owner can click or type. Use browser_ask_for_help so they can take over.", None, None, None
         if name == "browser_sign_in":
             return await self._sign_in(backend, str(args.get("account", "")).strip().lower(), approver)
         return f"There's no tool called {name}.", None, None, None
 
-    async def _risky_click(self, backend, ref: str, label: str, why: str, approver):
-        domain = domain_of(backend.url)
-
-        async def click() -> tuple[bool, str]:
-            browser = await self.browser.approved()
-            if domain_of(browser.url) != domain or await browser.element(ref) != label:
-                return False, "The page changed, so nothing was clicked. Ask June again."
-            await browser.click_ref(ref)
-            return True, f"Clicked {label}."
-
-        title = f"Click \u201c{label[:60]}\u201d on {domain}"
-        if approver is not None:
-            decision = await approver(title, why or title, explain=f"In June's browser, on {backend.url[:200]}. It only happens if you approve.")
-            if decision != "approve":
-                return "They said no. Don't click it.", ToolLine(summary=f"skipped {label[:50]}"), None, None
-            ok, said = await click()
-            return (describe_page(await backend.read()) if ok else said), ToolLine(summary=f"clicked {label[:50]}"), None, None
-        proposal = self._browser_proposal(
-            title,
-            why or "June wants to click this",
-            [ProposalDetail(id="page", label="Page", value=backend.url[:300], editable=False),
-             ProposalDetail(id="button", label="Button", value=label, editable=False)],
-            click,
-        )
-        return (
-            "Waiting for their OK on the card in this chat. Tell them what it does in a few words, and that you'll go on when they say so.",
-            ToolLine(summary=f"asked to click {label[:50]}"),
-            None,
-            proposal,
-        )
-
     async def _sign_in(self, backend, wanted: str, approver):
-        domain = domain_of(backend.url)
-        if not domain:
-            return "Open the site's sign-in page first.", None, None, None
+        origin = https_origin(backend.url)
+        if origin is None:
+            return "Open the site's HTTPS sign-in page first.", None, None, None
+        target = await backend.login_target()
+        if target is None or https_origin(target.url) != origin:
+            return "No supported sign-in form is open. Ask the owner to take over.", None, None, None
+        host, port = origin
+        host = f"[{host}]" if ":" in host else host
+        destination = f"https://{host}" + (f":{port}" if port != 443 else "")
         try:
-            accounts = await asyncio.to_thread(self.passwords.accounts, domain)
+            accounts = await asyncio.to_thread(self.passwords.accounts, target.url)
         except PasswordsUnavailable as problem:
             return f"{problem} Tell them.", None, None, None
         if wanted:
             accounts = [a for a in accounts if wanted in a.name.lower() or wanted in a.username.lower()]
         if not accounts:
-            return f"There's no matching login for {domain} in their password manager.", None, None, None
+            return f"There's no matching login for {destination} in their password manager.", None, None, None
         if len(accounts) > 1:
             names = "; ".join(f"{a.name} ({a.username})" if a.username else a.name for a in accounts[:8])
-            return f"They have more than one login for {domain}: {names}. Call browser_sign_in again with account.", None, None, None
+            return f"They have more than one login for {destination}: {names}. Call browser_sign_in again with account.", None, None, None
         account = accounts[0]
         shown = f"{account.name} ({account.username})" if account.username else account.name
 
         async def sign_in() -> tuple[bool, str]:
-            browser = await self.browser.approved()
-            if domain_of(browser.url) != domain:
-                return False, f"The browser left {domain}, so June didn't sign in."
+            def allowed() -> bool:
+                return self.browser.can_fill(backend)
+
+            if not allowed() or not await backend.login_is_current(target):
+                return False, "The approved page or sign-in form changed. No password was filled."
             try:
                 password = await asyncio.to_thread(self.passwords.password, account.id)
             except PasswordsUnavailable as problem:
                 return False, str(problem)
             try:
-                filled = await browser.fill_login(account.username, password)
+                filled = await backend.fill_login(target, account.username, password, allowed)
+            except Exception:
+                return False, "The sign-in form could not be filled. Open the browser to finish."
             finally:
-                del password  # filled and dropped: never logged, never in a prompt
+                del password
             if not filled:
-                return False, "There was no sign-in form on the page."
-            return True, f"Sent the sign-in to {domain}."
+                return False, "The approved page or sign-in form changed. Open the browser to finish."
+            return True, f"Filled the form at {destination}. Open June's browser to submit it."
 
-        title = f"Sign in to {domain}"
+        title = f"Fill sign-in at {destination}"
         if approver is not None:
-            decision = await approver(f"{title} as {shown}", title, explain="The password goes from Bitwarden into the page. June never sees it.")
+            decision = await approver(f"{title} as {shown}", title, explain="The password fills the approved form. Open the browser to submit it yourself.")
             if decision != "approve":
-                return "They said no. Don't sign in.", ToolLine(summary=f"skipped signing in to {domain}"), None, None
+                return "They said no. Don't fill the form.", ToolLine(summary="did not fill the sign-in form"), None, None
             ok, said = await sign_in()
-            return (describe_page(await backend.read()) if ok else said), ToolLine(summary=f"signed in to {domain}"), None, None
+            return said, ToolLine(summary=("filled the sign-in form" if ok else "could not fill the sign-in form")), None, None
         proposal = self._browser_proposal(
             title,
-            "With your password manager. June never sees the password.",
+            "Fill with your password manager, then submit it yourself in the browser.",
             [ProposalDetail(id="account", label="Account", value=shown[:200], editable=False)],
             sign_in,
         )
         return (
-            "Waiting for their OK on the card in this chat. Tell them, and that you'll go on when they say so.",
-            ToolLine(summary=f"asked to sign in to {domain}"),
+            "Waiting for their OK. Tell them to approve the card, submit the form in the browser, then ask you here to continue.",
+            ToolLine(summary=f"asked to fill sign-in at {destination}"[:70]),
             None,
             proposal,
         )
@@ -876,6 +841,14 @@ class State:
                     if line:
                         tools.append(line)
                         run.emit("step", {"summary": line.summary})
+                    if name == "browser_ask_for_help" and line is not None:
+                        run.emit("status", {"status": "needs_you"})
+                        if not await self.browser.wait_for_hand_back():
+                            run.emit("message", dump(self._task_message(run, "I stopped waiting for the browser. Start the task again when you're ready.", tools)))
+                            run.emit("status", {"status": "failed"})
+                            return
+                        run.emit("status", {"status": "working"})
+                        messages[-1]["content"] = "The owner handed back the browser. Read its current page before doing anything else."
                     if name == "write_file" and path and result.startswith("Wrote"):
                         was = "new" if before is None or before.startswith("No file") else f"{len(before.splitlines())} lines"
                         now_text = read_file(self.commands.workspace, str(path))

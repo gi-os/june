@@ -4,6 +4,7 @@ import dataclasses
 
 from helpers import until
 from june_server.config import GpuSettings
+from test_browser import fake_browser
 from test_local_model import fake_model  # noqa: F401 (fixture)
 from test_places_and_notes import real_with_model  # noqa: F401 (fixture)
 from test_real_server import frozen, real, real_settings, start  # noqa: F401 (fixtures)
@@ -50,6 +51,20 @@ def test_a_task_runs_to_done(real_with_model, fake_model):
     assert streamed.count("event: ") == 4 and '"status":"done"' in streamed
     # Desk tasks may take many rounds; the prompt says so.
     assert "## This is a Desk task" in fake_model.calls[0]["messages"][0]["content"]
+
+
+def test_a_task_waits_until_you_hand_back_the_browser(real_with_model, fake_model):
+    june, fake = fake_browser(real_with_model)
+    fake_model.replies += [call("browser_ask_for_help", note="Complete the sign-in"), "continued after sign-in"]
+    task = new_task(real_with_model, "Open the report")
+    until(lambda: status(real_with_model, task["id"]) == "needs_you")
+    assert len(fake_model.calls) == 1
+    real_with_model.portal.call(june.browser.your_input, {"type": "tap", "x": 1, "y": 1})
+    assert status(real_with_model, task["id"]) == "needs_you"
+    real_with_model.portal.call(june.browser.your_input, {"type": "hand_back"})
+    until(lambda: status(real_with_model, task["id"]) == "done")
+    assert fake.inputs == [("tap", 1, 1)]
+    assert "owner handed back" in fake_model.calls[-1]["messages"][-1]["content"]
 
 
 def test_a_command_pauses_the_task_until_you_approve(real_with_model, fake_model):
