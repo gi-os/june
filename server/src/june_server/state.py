@@ -59,7 +59,7 @@ from .meetings import Meetings
 from .onboarding import Onboarding
 from .privacy import PrivacyStore
 from .proposals import Drafts, Proposals
-from .style import GPUStyleModel, StyleModel, Writing, WritingStyle
+from .style import SOURCES as STYLE_SOURCES, GPUStyleModel, StyleModel, Writing, WritingStyle
 from .tasks import TaskStore
 from .today import TodayCards
 from .voice import Voice, chat_tidy, find_soul
@@ -269,6 +269,7 @@ class State:
             style_enabled=self.style.enabled,
             style_connect=self.connect_style,
             reader=self.inbox,
+            offer_style=not self.on_claude,
         )
         # What you chose to keep home is kept across a restart (on a real server): it must not reset to the defaults.
         self.privacy = PrivacyStore(
@@ -316,9 +317,10 @@ class State:
 
     async def stop(self) -> None:
         self.close_streams()
-        if self._style_job is not None:
-            self._style_job.cancel()
-            await asyncio.gather(self._style_job, return_exceptions=True)
+        style_job, self._style_job = self._style_job, None
+        if style_job is not None:
+            style_job.cancel()
+            await asyncio.gather(style_job, return_exceptions=True)
         await self.worker.stop()
         await self.inbox.stop()
         await self.checkins.stop()
@@ -336,17 +338,24 @@ class State:
 
     def connect_style(self, source: str) -> None:
         if not self.style.enabled(source):
-            history = (writing for message in self.messages if (writing := self._chat_writing(message)) is not None)
+            messages = tuple(self.messages) if source == "chat" else ()
+            history = (writing for message in messages if (writing := self._chat_writing(message)) is not None)
             try:
-                self.style.connect(source, history if source == "chat" else ())
+                self.style.connect(source, history)
             except OSError:
                 raise ApiError(409, "conflict", "June couldn't import this writing source. Check the private copy and try again.") from None
-            self._style_wake.set()
+            self._wake_style()
 
     def disconnect_style(self, source: str, forget: bool) -> None:
-        self.style.disconnect(source, forget)
-        if forget:
-            self._style_wake.set()
+        if source in STYLE_SOURCES:
+            was_enabled = self.style.enabled(source)
+            self.style.disconnect(source, forget)
+            if was_enabled or forget:
+                self._wake_style()
+
+    def _wake_style(self) -> None:
+        if job := self._style_job:
+            job.get_loop().call_soon_threadsafe(self._style_wake.set)
 
     async def _style_nights(self) -> None:
         model = self.style_model
@@ -955,7 +964,10 @@ class State:
 
     def _proposal_changed(self, proposal: Proposal) -> None:
         if proposal.status == "approved" and (approved := self.drafts.approved(proposal.id)) is not None:
-            self.style.approved(*approved)
+            try:
+                self.style.approved(*approved)
+            except OSError as problem:
+                log.warning("Could not save draft edit score (%s)", type(problem).__name__)
         self.today.proposal_changed(proposal)
         if self.real and getattr(self, "life", None) is not None:
             # Today's "Waiting on you" card comes and goes with the proposal, on the stream too.

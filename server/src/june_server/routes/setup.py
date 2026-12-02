@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, Request, Response
 from ..importer import safe_take
 from ..pair_page import base_address
 from ..deps import OUT, get_state
+from ..errors import not_found
 from ..models import (
     AnswerBody,
     ConnectResult,
@@ -33,17 +34,20 @@ def setup(state: State = Depends(get_state)) -> Setup:
 async def connect(source_id: str, request: Request, state: State = Depends(get_state)) -> ConnectResult:
     # Where a sign-in page lives: the address the phone reached the server at.
     base = base_address(state.settings.server.public_url) or str(request.base_url).rstrip("/")
-    return state.onboarding.connect(source_id, base)
+    return await asyncio.to_thread(state.onboarding.connect, source_id, base)
 
 
 @router.delete("/sources/{source_id}", status_code=204, response_class=Response)
 async def disconnect(source_id: str, forget: bool = False, state: State = Depends(get_state)) -> None:
-    state.onboarding.disconnect(source_id, forget)
-    state.disconnect_style(source_id, forget)
-    if forget:
-        # Take out of your wiki what June learned only from this source.
-        await asyncio.to_thread(state.importer.forget, source_id)
-        await asyncio.to_thread(state.inbox.forget, source_id)
+    def disconnect_source() -> None:
+        state.onboarding.disconnect(source_id, forget)
+        state.disconnect_style(source_id, forget)
+        if forget:
+            # Take out of your wiki what June learned only from this source.
+            state.importer.forget(source_id)
+            state.inbox.forget(source_id)
+
+    await asyncio.to_thread(disconnect_source)
 
 
 @router.post("/ingest", response_model=IngestResult, **OUT)
@@ -79,9 +83,12 @@ def review(item_id: str, body: ProfileDecision, state: State = Depends(get_state
 
 @router.get("/setup/style-check", response_model=StyleCheck, responses={204: {"description": "No pending check"}}, **OUT)
 def style_check(state: State = Depends(get_state)) -> StyleCheck | Response:
-    return state.style.pending_check() or Response(status_code=204)
+    pending = None if state.on_claude else state.style.pending_check()
+    return pending or Response(status_code=204)
 
 
 @router.post("/setup/style-check/{check_id}", status_code=204, response_class=Response)
 def answer_style(check_id: str, answer: StyleAnswer, state: State = Depends(get_state)) -> None:
+    if state.on_claude:
+        raise not_found("Style check")
     state.style.answer_check(check_id, answer.choice_id)

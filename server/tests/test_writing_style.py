@@ -94,7 +94,7 @@ def test_style_export_connection_retries_and_accepts_a_readable_export(settings,
     assert style.count("mail") == 1
     client.app.state.june.inbox.links.clear()
     sources = client.get("/v1/setup").json()["sources"]
-    assert next(source for source in sources if source["id"] == "mail")["status"] == "on"
+    assert next(source for source in sources if source["id"] == "mail")["status"] == "off"
     assert WritingStyle(settings.server.data_dir).enabled("mail")
     style.read_exports()
     assert style.count("mail") == 1
@@ -120,9 +120,18 @@ def test_claude_brain_is_never_used_to_learn_writing(settings, tmp_path, monkeyp
                        gpu=GpuSettings(base_url="http://localhost"))
     cloud = object()
     monkeypatch.setattr("june_server.state.State.claude_brain", lambda *args, **kwargs: cloud)
-    state = paired(settings).app.state.june
+    client = paired(settings)
+    state = client.app.state.june
     assert state.brain is cloud
     assert state.style_model is None
+    state.style.connect("chat", [Writing(id="saved", text="My writing.", authored_by_you=True)])
+    assert state.style.pending_check() is not None
+    source_ids = {source["id"] for source in client.get("/v1/setup").json()["sources"]}
+    for source in ("chat", "docs"):
+        assert source not in source_ids
+        assert client.post(f"/v1/sources/{source}/connect").status_code == 404
+    assert client.get("/v1/setup/style-check").status_code == 204
+    assert client.post(f"/v1/setup/style-check/{CHECK.id}", json={"choice_id": "a"}).status_code == 404
 
 
 class StubLocalModel:
@@ -302,7 +311,9 @@ def test_private_style_learning_matching_review_and_forget(settings, tmp_path, m
     check = client.get("/v1/setup/style-check").json()
     assert check["id"] == CHECK.id and len(check["choices"]) == 2
     answer = f"/v1/setup/style-check/{check['id']}"
+    assert client.post("/v1/setup/style-check/unknown", json={"choice_id": "a"}).status_code == 404
     assert client.post(answer, json={"choice_id": "unknown"}).status_code == 422
+    assert client.post(answer, json={"choice_id": "b"}).status_code == 204
     assert client.post(answer, json={"choice_id": "b"}).status_code == 204
     assert client.post(answer, json={"choice_id": "a"}).status_code == 409
     assert client.get("/v1/setup/style-check").status_code == 204
@@ -326,7 +337,9 @@ def test_private_style_learning_matching_review_and_forget(settings, tmp_path, m
     assert "Sent this morning" not in str(items)
     general = next(item for item in items if item["scope"] == "general")
     review = f"/v1/learned/style/{general['id']}"
+    assert client.post("/v1/learned/style/unknown", json={"decision": "hide"}).status_code == 404
     assert client.post(review, json={"decision": "fix", "text": " "}).status_code == 422
+    assert client.post(review, json={"decision": "fix", "text": "a" * 241}).status_code == 422
     assert client.post(review, json={"decision": "hide"}).json()["status"] == "hidden"
     assert state.style.note() is None
     assert client.post(review, json={"decision": "fix", "text": "  More direct  "}).json()["text"] == "More direct"
@@ -598,6 +611,26 @@ def test_first_draft_approval_records_one_nightly_score(settings, tmp_path):
         assert decide(propose(), "approve").status_code == 200
         assert score() == {"percent": 25, "drafts": 1}
     assert paired(settings).get("/v1/learned/nights").json()[-1]["draft_edit_score"] == {"percent": 25, "drafts": 1}
+
+
+def test_draft_score_save_error_does_not_fail_approval(settings, monkeypatch, caplog):
+    client = paired(settings)
+    state = client.app.state.june
+    draft = Draft(id="drf_test", kind="message", text="My draft.", updated_at=clock.now())
+    state.drafts = Drafts([draft], state.proposals)
+    proposal = client.post("/v1/drafts/drf_test/send").json()
+
+    def cannot_save():
+        raise OSError("private details")
+
+    monkeypatch.setattr(state.style, "_save", cannot_save)
+    response = client.post(f"/v1/proposals/{proposal['id']}", json={
+        "decision": "approve", "revision": proposal["revision"],
+    })
+    assert response.status_code == 200
+    assert response.json()["status"] == "approved"
+    assert "Could not save draft edit score (OSError)" in caplog.text
+    assert "private details" not in caplog.text
 
 
 def test_edit_distance_is_normalized_by_the_longer_body():

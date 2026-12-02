@@ -69,6 +69,7 @@ class Onboarding:
         style_enabled: Callable[[str], bool] | None = None,
         style_connect: Callable[[str], None] | None = None,
         reader=None,
+        offer_style: bool = True,
     ) -> None:
         self._delay = settings.sample_delay
         self._uploads = uploads
@@ -82,8 +83,9 @@ class Onboarding:
         self._style_enabled = style_enabled or (lambda source: False)
         self._style_connect = style_connect
         if self.real:
-            for source_id, name in (("docs", "Documents"), ("chat", "Chats with June")):
-                self._sources[source_id] = Source(id=source_id, name=name, where="server", status="off")
+            if offer_style:
+                for source_id, name in (("docs", "Documents"), ("chat", "Chats with June")):
+                    self._sources[source_id] = Source(id=source_id, name=name, where="server", status="off")
             for source in self._sources.values():
                 if source.where == "phone":
                     count = imported(source.id) if imported else 0
@@ -140,8 +142,6 @@ class Onboarding:
     def _refresh(self, source: Source) -> None:
         """A source the server reads itself says for itself how it is doing."""
         source.status, source.detail, source.items = self._reader.view(source.id)
-        if source.status == "off" and self._style_enabled(source.id):
-            source.status, source.detail = "on", None
 
     def connect(self, source_id: str, base: str = "") -> ConnectResult:
         source = self._source(source_id)
