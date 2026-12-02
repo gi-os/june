@@ -9,6 +9,7 @@ import datetime as dt
 import hashlib
 import json
 import secrets
+import time
 from urllib.parse import parse_qs, urlparse
 
 import pytest
@@ -360,14 +361,55 @@ def test_only_safe_redirect_addresses_can_be_registered(client):
 
 
 def test_a_flood_of_sign_ins_cannot_flood_the_phone(client):
-    app = register(client)
     _, challenge = pkce()
-    answers = [authorize(client, app["client_id"], challenge, state=str(n)) for n in range(7)]
+    apps = [register(client, name=f"App {n}") for n in range(7)]
+    answers = [authorize(client, app["client_id"], challenge, state=str(n)) for n, app in enumerate(apps)]
     assert [a.status_code for a in answers] == [302] * 7
     started = [a for a in answers if a.headers["location"].startswith("/oauth/approve/")]
     assert len(started) == 5
     refused_ones = [a for a in answers if not a.headers["location"].startswith("/oauth/approve/")]
     assert all(parse_qs(urlparse(a.headers["location"]).query)["error"] == ["temporarily_unavailable"] for a in refused_ones)
+    # Saying no to one makes room for the next: the owner is never locked out by their own queue.
+    waiting = client.get("/v1/proposals", params={"status": "waiting"}).json()
+    assert decide(client, next(p for p in waiting if p["title"] == "Connect App 0 to June"), "deny").status_code == 200
+    again = authorize(client, apps[5]["client_id"], challenge, state="later")
+    assert again.headers["location"].startswith("/oauth/approve/")
+
+
+def test_an_app_that_asks_again_replaces_its_earlier_request(client):
+    app = register(client)
+    _, challenge = pkce()
+    first = authorize(client, app["client_id"], challenge, state="one")
+    second = authorize(client, app["client_id"], challenge, state="two")
+    assert second.headers["location"] != first.headers["location"]
+    assert client.get(first.headers["location"] + "/status").json()["status"] == "expired"
+    assert client.get(second.headers["location"] + "/status").json()["status"] == "waiting"
+    assert len([p for p in client.get("/v1/proposals", params={"status": "waiting"}).json() if p["title"].startswith("Connect ")]) == 1
+
+
+def test_the_app_hears_of_the_new_proposal_on_the_stream(client):
+    import asyncio
+
+    today = client.app.state.june.today
+    heard = asyncio.Queue()
+    today._watchers.add(heard)
+    app = register(client)
+    _, challenge = pkce()
+    authorize(client, app["client_id"], challenge)
+    name, proposal = heard.get_nowait()
+    assert name == "proposal" and proposal["title"] == "Connect Claude to June" and proposal["status"] == "waiting"
+
+
+def test_registrations_are_capped_and_idle_ones_are_forgotten(client, monkeypatch):
+    for number in range(60):
+        register(client, name=f"App {number}")
+    blocked = client.post("/oauth/register", json={"client_name": "One more", "redirect_uris": [REDIRECT]})
+    assert blocked.status_code == 400 and blocked.json()["error"] == "invalid_client_metadata"
+    # An hour later the quota is back, and the apps that never got an approval are forgotten.
+    real = clock.now
+    monkeypatch.setattr(clock, "now", lambda: real() + dt.timedelta(hours=2))
+    assert register(client, name="Fresh")["client_id"]
+    assert client.app.state.connect.store.client_count() == 1
 
 
 def test_an_app_name_cannot_break_the_page(client):
@@ -746,3 +788,103 @@ def test_on_a_real_server_there_are_only_the_owners_own_pages(settings, tmp_path
         assert change["text"] == "Claude Code added 1 fact on 1 page"
         assert client.post(f"/v1/learned/changes/{change['id']}/undo").status_code == 204
         assert said(client, token, "list_pages") == "No pages yet."
+
+
+# --- races that review found --------------------------------------------------------
+
+
+def test_a_server_write_cannot_bring_back_a_revoked_connection(client, tokens, settings):
+    app, issued = tokens
+    server = client.app.state.connect
+    (connection,) = server.store.connections()
+    # Another process (the command) revokes while the server holds an older copy.
+    other = Connections(settings.server.data_dir / "connect")
+    assert other.revoke(connection["id"])
+    renewed = client.post("/oauth/token", data={"grant_type": "refresh_token", "client_id": app["client_id"], "refresh_token": issued["refresh_token"]})
+    assert renewed.status_code == 400
+    assert rpc(client, issued["access_token"], "tools/list").status_code == 401
+    assert server.store.connections() == [] and other.connections() == []
+    with pytest.raises(KeyError):
+        server.store.issue(connection["id"], ["june"], None)  # no tokens for a connection that is gone
+
+
+def test_a_chat_fact_is_not_written_over_a_fact_filed_meanwhile(tmp_path):
+    import threading
+
+    from june_server.memory.pagefile import Source
+    from june_server.memory.store import WikiStore
+
+    store = WikiStore(tmp_path / "wiki")
+    page = store.create("person", "Maya")
+    chat = threading.Thread(target=lambda: store.add_fact(page.id, "From chat.", by="you"))
+    with store._lock:  # another writer is in the middle of a batch
+        chat.start()
+        time.sleep(0.2)  # chat has read the page, or is waiting to
+        store.add_fact(page.id, "From Claude.", source=Source("chat", "src_x", "Claude"))
+    chat.join(timeout=10)
+    assert sorted(fact.text for fact in store.get(page.id).facts) == ["From Claude.", "From chat."]
+
+
+def test_saving_and_taking_back_do_not_lose_each_others_record(client, claude_code, monkeypatch):
+    import threading
+
+    journal = client.app.state.connect.journal
+    said(client, claude_code, "remember", about="Maya", kind="person", fact="Plays piano.")
+    (first,) = claude_changes(client)
+    slow = journal._read
+
+    def slowly():
+        found = slow()
+        time.sleep(0.1)  # the other thread comes in between this read and the write
+        return found
+
+    monkeypatch.setattr(journal, "_read", slowly)
+    undo = threading.Thread(target=lambda: client.post(f"/v1/learned/changes/{first['id']}/undo"))
+    undo.start()
+    time.sleep(0.03)
+    said(client, claude_code, "remember", about="Omar", kind="person", fact="Runs a bakery.")
+    undo.join(timeout=10)
+    monkeypatch.undo()
+    records = {record["id"]: record.get("undone", False) for record in journal._read()}
+    assert len(records) == 2 and records[first["id"]] is True and list(records.values()).count(False) == 1
+
+
+def test_the_search_index_keeps_up_when_saves_overlap(client):
+    import threading
+
+    mine = client.app.state.june.mine
+    from june_server.connect.learn import file_facts, new_change_id, source_for
+
+    source = source_for("Claude", clock.today())
+    threads = [
+        threading.Thread(target=lambda n=n: file_facts(mine, [(f"Person {n}", "person", f"Collects stamp number {n}.")], source, new_change_id()))
+        for n in range(8)
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=30)
+    assert mine.index.commit() == mine.store.head()
+    for number in range(8):
+        assert mine.index.search(f"stamp number {number}", 3) == [mine.store.find(f"Person {number}").id]
+
+
+# --- what the model sends back ----------------------------------------------------------
+
+
+def test_a_fenced_empty_list_in_a_later_piece_is_fine(model_client, fake_model):  # noqa: F811
+    token = pair(model_client)
+    fake_model.replies += [facts_reply(("Maya", "person", "Plays piano.")), "```json\n[]\n```"]
+    notes = "\n\n".join("Paragraph. " + "word " * 300 for _ in range(4))  # two pieces
+    text = said(model_client, token, "tell_june", notes=notes)
+    assert text.startswith("Saved 1 fact on 1 page") and len(fake_model.calls) == 2
+
+
+def test_a_piece_that_comes_back_cut_off_fails_the_whole_dump(model_client, fake_model):  # noqa: F811
+    token = pair(model_client)
+    fake_model.replies += [facts_reply(("Maya", "person", "Plays piano.")), '[{"about": "Omar", "kind": "person", "fa']
+    notes = "\n\n".join("Paragraph. " + "word " * 300 for _ in range(4))
+    assert "nothing was saved" in refused(model_client, token, "tell_june", notes=notes)
+    assert pages(model_client) == {}  # not even the first piece
+    fake_model.replies += ['{"about": "Maya", "kind": "person", "fact": "Plays piano."}']  # an object, not a list
+    assert "nothing was saved" in refused(model_client, token, "tell_june", notes="Maya plays piano.")

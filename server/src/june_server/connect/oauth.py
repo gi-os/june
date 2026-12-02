@@ -43,8 +43,9 @@ from .store import SCOPE, Connections, digest
 APPROVE_SECONDS = 300  # how long the phone has to answer
 CODE_SECONDS = 120  # an authorization code that is not used in this time is useless
 MOST_WAITING = 5  # approvals waiting at once: a flood of requests must not flood the phone
-MOST_CLIENTS = 50
-MOST_REGISTERED_PER_HOUR = 20
+MOST_CLIENTS = 100
+MOST_REGISTERED_PER_HOUR = 60
+IDLE_CLIENT_SECONDS = 60 * 60  # an app that registered and was never approved is forgotten after this
 MOST_REDIRECTS = 5
 LOOPBACK = {"localhost", "127.0.0.1", "[::1]", "::1"}
 # An address like these would run in the browser instead of opening an app.
@@ -112,7 +113,7 @@ class JuneOAuth:
         self._registered = [at for at in self._registered if at > now - 3600]
         if len(self._registered) >= MOST_REGISTERED_PER_HOUR:
             raise RegistrationError("invalid_client_metadata", "Too many registrations. Try again later.")
-        self.store.forget_idle_clients(24 * 3600)
+        self.store.forget_idle_clients(IDLE_CLIENT_SECONDS)
         if self.store.client_count() >= MOST_CLIENTS:
             raise RegistrationError("invalid_client_metadata", "Too many apps are registered here.")
         self._registered.append(now)
@@ -136,7 +137,12 @@ class JuneOAuth:
             raise AuthorizeError("invalid_target", "That is not this server's address")
         now = _now()
         self._pending = {key: item for key, item in self._pending.items() if item.deadline > now - APPROVE_SECONDS}
-        waiting = [item for item in self._pending.values() if item.deadline > now and item.code is None]
+        # An app asking again replaces its own earlier request: only the newest one waits on the phone.
+        for item in self._pending.values():
+            if item.client_id == client.client_id and item.code is None:
+                self.proposals.expire(item.proposal_id)
+        # Only requests the phone has not answered yet fill the queue, so denying one makes room.
+        waiting = [item for item in self._pending.values() if item.deadline > now and self._waits(item)]
         if len(waiting) >= MOST_WAITING:
             raise AuthorizeError("temporarily_unavailable", "Too many requests are waiting. Try again in a few minutes.")
         name = client_name(client)
@@ -168,7 +174,7 @@ class JuneOAuth:
             pending.code = code
             return True, f"{name} is connected"
 
-        self.proposals.add(
+        added = self.proposals.add(
             Proposal(
                 id=pending.proposal_id,
                 kind="other",
@@ -186,8 +192,12 @@ class JuneOAuth:
             outcome="Connected",
             action=approve,
         )
+        self.proposals.announce(added)  # the app hears of it on the Today stream, not only when it looks
         self._pending[pending.id] = pending
         return f"/oauth/approve/{pending.id}"
+
+    def _waits(self, item: Pending) -> bool:
+        return item.code is None and self.proposals.get(item.proposal_id).status in ("waiting", "approved")
 
     def pending(self, pending_id: str) -> Pending | None:
         return self._pending.get(pending_id)
@@ -236,7 +246,10 @@ class JuneOAuth:
 
     async def exchange_refresh_token(self, client: OAuthClientInformationFull, refresh_token: RefreshToken, scopes: list[str]) -> OAuthToken:
         self.store.drop_refresh(refresh_token.token)  # each refresh token works once
-        return self.store.issue(refresh_token.subject or "", scopes or refresh_token.scopes, refresh_token.resource)
+        try:
+            return self.store.issue(refresh_token.subject or "", scopes or refresh_token.scopes, refresh_token.resource)
+        except KeyError:  # revoked while this was under way
+            raise TokenError("invalid_grant", "refresh token does not exist") from None
 
     async def load_access_token(self, token: str) -> AccessToken | None:
         return self.store.access(token)

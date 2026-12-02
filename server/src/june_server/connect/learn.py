@@ -15,12 +15,13 @@ import json
 import logging
 import re
 import secrets
+import threading
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from .. import clock
-from ..brain import ModelError, looks_broken, tidy
+from ..brain import ModelError, tidy
 from ..errors import ApiError
 from ..importer import clean, clean_fact
 from ..memory.pagefile import KINDS, PageFormatError
@@ -100,18 +101,22 @@ def chunks(text: str, size: int = CHUNK) -> list[str]:
     return pieces
 
 
-def read_facts(reply: str, owner: str) -> list[tuple[str, str, str]]:
-    """(about, kind, fact) from the model's reply. What is not a usable fact is left out."""
+def read_facts(reply: str, owner: str) -> list[tuple[str, str, str]] | None:
+    """(about, kind, fact) from the model's reply. What is not a usable fact is left out.
+
+    None means the reply was not a JSON list at all, which is not the same as a list with no facts."""
     text = re.sub(r"^```\w*\s*|\s*```$", "", tidy(reply).strip())
     start, end = text.find("["), text.rfind("]")
     if start < 0 or end < start:
-        return []
+        return None
     try:
         items = json.loads(text[start : end + 1])
     except ValueError:
-        return []
+        return None
+    if not isinstance(items, list):
+        return None
     found = []
-    for item in items if isinstance(items, list) else []:
+    for item in items:
         if not isinstance(item, dict):
             continue
         if not isinstance(item.get("about"), str) or not isinstance(item.get("fact"), str):
@@ -126,7 +131,8 @@ def read_facts(reply: str, owner: str) -> list[tuple[str, str, str]]:
 
 
 async def split(brain, notes: str, owner: str) -> list[tuple[str, str, str]]:
-    """The facts in a dump of notes, from the local model. Raises ``Unavailable`` if it can't be asked."""
+    """The facts in a dump of notes, from the local model. Raises ``Unavailable`` if it can't be asked,
+    or if any piece comes back as something other than a list: a half-read dump is never filed."""
     system = SPLIT_PROMPT.format(owner=owner)
     found: list[tuple[str, str, str]] = []
     for piece in chunks(notes):
@@ -136,10 +142,10 @@ async def split(brain, notes: str, owner: str) -> list[tuple[str, str, str]]:
             )
         except ModelError as problem:
             raise Unavailable(str(problem)) from None
-        text = reply.get("content") or ""
-        if looks_broken(text) and text.strip() != "[]":
+        facts = read_facts(reply.get("content") or "", owner)
+        if facts is None:
             raise Unavailable("the model's answer could not be read")
-        found += read_facts(text, owner)
+        found += facts
     seen, kept = set(), []
     for about, kind, fact in found:
         key = (about.casefold(), fact.casefold())
@@ -198,10 +204,22 @@ def file_facts(mine, facts: list[tuple[str, str, str]], source: PageSource, chan
         raise WikiError(f"The wiki did not take it: {problem}") from None
     if saved.facts:
         mine.index.remember_source(source.id, source.kind, source.title, iso(clock.now()))
-        mine.index.rebuild(store.pages(), store.head())
+        publish(mine)
     else:
         saved.change = None
     return saved
+
+
+_publishing = threading.Lock()
+
+
+def publish(mine) -> None:
+    """Rebuild the search index from the wiki as it is now. One at a time, and the pages and the commit
+    are read together, so a slower rebuild can't put an older index back under a newer commit."""
+    with _publishing:
+        with mine.store._lock:  # no write is half done while the pages and the head are read
+            pages, head = mine.store.pages(), mine.store.head()
+        mine.index.rebuild(pages, head)
 
 
 # --- Learned ----------------------------------------------------------------------
@@ -213,6 +231,7 @@ class Journal:
     def __init__(self, state, folder: Path) -> None:
         self.state = state
         self._path = folder / "changes.json"
+        self._lock = threading.Lock()  # a save and a removal can run on different threads
         for record in self._read():
             if not record.get("undone"):
                 self._show(record)
@@ -226,7 +245,14 @@ class Journal:
 
     def _write(self, records: list[dict]) -> None:
         self._path.parent.mkdir(parents=True, exist_ok=True)
-        self._path.write_text(json.dumps(records, indent=1))
+        scratch = self._path.with_suffix(".tmp")
+        scratch.write_text(json.dumps(records, indent=1))
+        scratch.replace(self._path)
+
+    def _change(self, update) -> None:
+        """Change the saved records as one step: read, change, write."""
+        with self._lock:
+            self._write(update(self._read()))
 
     def _show(self, record: dict) -> None:
         change = Change(id=record["id"], kind="wiki", text=record["text"], undo_label="Remove")
@@ -236,7 +262,7 @@ class Journal:
         """Show a write in Learned."""
         what = f"{saved.facts} fact{'s' * (saved.facts != 1)} on {len(saved.pages)} page{'s' * (len(saved.pages) != 1)}"
         record = {"id": saved.change, "date": clock.today().isoformat(), "text": f"{label} added {what}"}
-        self._write([*self._read(), record])
+        self._change(lambda records: [*records, record])
         self._show(record)
 
     def _take_back(self, change_id: str) -> None:
@@ -247,8 +273,8 @@ class Journal:
             raise ApiError(409, "conflict", "Those pages changed since. Remove the facts by hand.") from None
         except WikiError as problem:
             raise ApiError(409, "conflict", str(problem)) from None
-        mine.index.rebuild(mine.store.pages(), mine.store.head())
-        self._write([{**record, "undone": True} if record.get("id") == change_id else record for record in self._read()])
+        publish(mine)
+        self._change(lambda records: [{**record, "undone": True} if record.get("id") == change_id else record for record in records])
 
 
 def new_change_id() -> str:

@@ -5,7 +5,8 @@ Only a hash of each token is kept, like device tokens, in ``<data_dir>/connect/a
 changes on disk, so ``june-server connections revoke`` takes effect in a running server at once.
 
 A connection is one approval on your phone. Revoking it ends its access token and its
-refresh token together.
+refresh token together. Every change is read, made and written under a lock that holds across
+processes, so a server write can never put back a connection that was just revoked.
 """
 
 from __future__ import annotations
@@ -17,11 +18,17 @@ import os
 import secrets
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from mcp.server.auth.provider import AccessToken, RefreshToken
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
+
+try:  # one writer across processes too, where the system can lock a file
+    import fcntl
+except ImportError:  # pragma: no cover
+    fcntl = None
 
 log = logging.getLogger("june.connect")
 
@@ -82,11 +89,21 @@ class Connections:
         scratch.replace(self._path)
         self._seen = self._path.stat().st_mtime_ns
 
+    @contextmanager
+    def _changing(self) -> Iterator[None]:
+        """Start a change: lock out other threads and other processes, and read the file as it is now."""
+        with self._lock:
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+            with open(self._path.with_suffix(".lock"), "w") as lock:
+                if fcntl:
+                    fcntl.flock(lock, fcntl.LOCK_EX)
+                self._fresh()
+                yield
+
     # --- apps that registered ---
 
     def add_client(self, info: OAuthClientInformationFull) -> None:
-        with self._lock:
-            self._fresh()
+        with self._changing():
             self._data["clients"][info.client_id] = info.model_dump(mode="json", exclude_none=True)
             self._save()
 
@@ -103,8 +120,7 @@ class Connections:
 
     def forget_idle_clients(self, older_than: float) -> None:
         """Drop apps that registered but never got an approval, once they are old enough."""
-        with self._lock:
-            self._fresh()
+        with self._changing():
             used = {link["client_id"] for link in self._data["connections"].values()}
             old = self._now() - older_than
             idle = [
@@ -121,17 +137,17 @@ class Connections:
 
     def connect(self, client_id: str, name: str) -> str:
         """A new connection, once you have approved it."""
-        with self._lock:
-            self._fresh()
+        with self._changing():
             connection_id = "con_" + secrets.token_hex(4)
             self._data["connections"][connection_id] = {"client_id": client_id, "name": name, "created": int(self._now())}
             self._save()
             return connection_id
 
     def issue(self, connection_id: str, scopes: list[str], resource: str | None) -> OAuthToken:
-        """A new access token and refresh token for a connection."""
-        with self._lock:
-            self._fresh()
+        """A new access token and refresh token for a connection. ``KeyError`` if it was revoked."""
+        with self._changing():
+            if connection_id not in self._data["connections"]:
+                raise KeyError(connection_id)  # revoked while this was under way
             access, refresh = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
             now = self._now()
             self._data["access"][digest(access)] = {
@@ -183,15 +199,13 @@ class Connections:
             )
 
     def drop_refresh(self, token: str) -> None:
-        with self._lock:
-            self._fresh()
+        with self._changing():
             if self._data["refresh"].pop(digest(token), None) is not None:
                 self._save()
 
     def revoke(self, connection_id: str) -> bool:
         """End a connection and every token it holds. They stop working at once."""
-        with self._lock:
-            self._fresh()
+        with self._changing():
             if self._data["connections"].pop(connection_id, None) is None:
                 return False
             for kind in ("access", "refresh"):
