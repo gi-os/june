@@ -35,14 +35,18 @@ READS_FILES = {"cat", "du", "head", "ls", "tail", "wc"}
 # ``ps`` only in the plain forms that list processes. The BSD ``e`` option (``ps eww``, ``ps -e``) prints
 # each process's environment, which holds the server's own secrets.
 PS_ARGS = {"aux", "-A", "-a", "-x", "-ax", "-axu", "-u", "-l"}
-# Git options that write a file, read outside the repository, or run another program.
+# Git options that write a file, read outside the repository, or run another program. Git also accepts any
+# unambiguous start of a long option (``--pathspec-fr``), so a start of one of these counts as well.
 _FOLLOWS_LINKS = re.compile(r"^-[A-Za-z]*[LH][A-Za-z]*$")
 _GIT_UNSAFE = (
-    "--output", "--no-index", "--exec-path", "--upload-pack", "--receive-pack", "--ext-diff", "--textconv", "-O",
-    # These read the contents of a file, and a link in the workspace can point that file anywhere:
-    # `git commit -F link` puts it in a commit message, and `git log -1` then prints it.
-    "-F", "--file", "-t", "--template", "--pathspec-from-file",
+    "--output", "--no-index", "--exec-path", "--upload-pack", "--receive-pack", "--ext-diff", "--textconv",
+    "--pathspec-from-file", "--git-dir", "--work-tree", "-O",
 )
+# ``git commit`` can read its message from any file (-F, --file, -t, --template), and a link in the workspace
+# can make that file any file at all. It also takes those as ``--fil`` or in a cluster (``-aF``), so a list of
+# the options to block cannot be complete: only these run without asking.
+_COMMIT_FLAGS = {"-a", "--all", "--allow-empty", "-q", "--quiet", "-s", "--signoff", "--amend", "--no-edit"}
+_COMMIT_SHORT = re.compile(r"^-(?:[aqs]*m|[aqs]+)$")  # -a, -qs, -m, -am: a trailing m takes the message that follows
 # Local git, all undoable and none of it leaves the machine. Pushing, cloning,
 # remotes and config always ask.
 SAFE_GIT = {"status", "diff", "log", "show", "branch", "add", "commit", "restore", "switch", "checkout"}
@@ -96,7 +100,12 @@ class Commands:
             # One plain local subcommand, nothing that points git elsewhere.
             # Global options (-C, -c) would come before the subcommand, so requiring the
             # subcommand first rules them out; these two can still point it elsewhere.
-            if not args or args[0] not in SAFE_GIT or any(a.startswith(("--git-dir", "--work-tree", *_GIT_UNSAFE)) for a in args):
+            if not args or args[0] not in SAFE_GIT:
+                return False
+            options = args[1 : args.index("--")] if "--" in args else args[1:]  # after -- they are file names
+            if any(self._git_option_unsafe(option) for option in options):
+                return False
+            if args[0] == "commit" and not self._commit_options_ok(options):
                 return False
             return not any(a.startswith(("/", "~")) or ".." in Path(a).parts for a in args[1:] if not a.startswith("-"))
         if program not in SAFE:
@@ -117,6 +126,34 @@ class Commands:
                     continue
                 if arg.startswith(("/", "~")) or ".." in Path(arg).parts:
                     return False
+        return True
+
+    @staticmethod
+    def _git_option_unsafe(option: str) -> bool:
+        """True for an option that writes a file, reads outside the repository or runs a program, written in
+        full or as the start of the long name (git takes ``--outp`` for ``--output``)."""
+        if not option.startswith("-"):
+            return False
+        name = option.split("=", 1)[0]
+        if option.startswith("--") and len(name) > 2 and any(blocked.startswith(name) for blocked in _GIT_UNSAFE if blocked.startswith("--")):
+            return True
+        return option.startswith(_GIT_UNSAFE)
+
+    @staticmethod
+    def _commit_options_ok(options: list[str]) -> bool:
+        """True when ``git commit`` has only the options that cannot read a file: a message, ``-a`` and the like."""
+        pending = iter(options)
+        for option in pending:
+            if option in ("-m", "--message"):
+                if next(pending, None) is None:  # the message itself, whatever it looks like
+                    return False
+            elif option.startswith("--message=") or option in _COMMIT_FLAGS:
+                continue
+            elif _COMMIT_SHORT.match(option):
+                if option.endswith("m") and next(pending, None) is None:
+                    return False
+            elif option.startswith("-"):
+                return False
         return True
 
     def _leaves(self, argv: list[str], where: Path) -> bool:

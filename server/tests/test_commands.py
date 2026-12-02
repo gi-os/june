@@ -153,6 +153,16 @@ def test_a_safe_command_does_not_read_through_a_link_that_leaves(linked):
         "git commit --allow-empty --file=file-link",
         "git commit -t file-link -m x",
         "git add --pathspec-from-file=file-link",
+        "git add --pathspec-fr=file-link",  # git takes the start of a long option for the whole of it
+        "git restore --pathspec-from-file=file-link",
+        "git commit --allow-empty --fil=file-link",
+        "git commit --allow-empty --temp=file-link -m x",
+        "git commit --allow-empty -aF file-link",  # and a short one inside a cluster
+        "git commit --allow-empty -sFfile-link",
+        "git commit --allow-empty -qF file-link",
+        "git commit --allow-empty -m",  # a message with nothing after it
+        "git commit --allow-empty -e",
+        "git commit --allow-empty --reuse-message=HEAD",
         "ps eww -p 1",  # prints every process's environment
         "ps -e",
         "ps -eww",
@@ -163,7 +173,24 @@ def test_read_only_commands_that_write_or_leak_are_not_safe(tmp_path, command):
     assert not Commands(tmp_path).is_safe(command)
 
 
-@pytest.mark.parametrize("command", ["ps", "ps aux", "ps -ax", "git status", "git diff", "git log -3", "git diff --stat"])
+@pytest.mark.parametrize(
+    "command",
+    [
+        "ps", "ps aux", "ps -ax", "git status", "git diff", "git log -3", "git diff --stat",
+        "git log -F --grep=v1.2 --oneline",  # -F is a fixed-string search here, and a file only for commit
+        "git show -F v1.2",
+        "git switch -t origin/main",  # -t is --track here
+        "git checkout -t origin/main",
+        "git branch -t topic origin/main",
+        'git commit -m "plain message"',
+        'git commit -am "stage and commit"',
+        'git commit -qsm "quiet and signed off"',
+        'git commit --allow-empty --message="a message"',
+        'git commit -m "-F in the words"',  # the message is whatever follows -m
+        "git commit --amend --no-edit",
+        "git diff -- --output=a-file-named-like-an-option",  # after -- they are file names
+    ],
+)  # fmt: skip
 def test_the_plain_forms_stay_safe(tmp_path, command):
     assert Commands(tmp_path).is_safe(command)
 
