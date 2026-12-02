@@ -14,6 +14,7 @@ from helpers import until
 from june_server import clock
 from june_server.app import create_app
 from june_server.config import BrainSettings, GpuSettings
+from june_server.inbox.accounts import LINK_MINUTES, Links
 from june_server.models import Draft, Message, Privacy
 from june_server.proposals import Drafts
 from june_server.style import CHECK, GPUStyleModel, Writing, WritingStyle, edit_fraction
@@ -94,7 +95,7 @@ def test_style_export_connection_retries_and_accepts_a_readable_export(settings,
     assert style.count("mail") == 1
     client.app.state.june.inbox.links.clear()
     sources = client.get("/v1/setup").json()["sources"]
-    assert next(source for source in sources if source["id"] == "mail")["status"] == "off"
+    assert next(source for source in sources if source["id"] == "mail")["status"] == "connecting"
     assert WritingStyle(settings.server.data_dir).enabled("mail")
     style.read_exports()
     assert style.count("mail") == 1
@@ -113,6 +114,30 @@ def test_retained_mail_writing_does_not_replace_account_sign_in(settings, tmp_pa
     assert "/connect/mail#t=" in result["url"]
     assert client.get("/connect/mail").status_code == 200
     assert client.app.state.june.style.count("mail") == 1
+
+
+def test_mail_style_can_be_turned_off_after_sign_in_expires(settings, tmp_path):
+    settings = replace(settings, source=tmp_path / "june.local.toml")
+    write_export(settings, "mail", {"id": "sent", "text": "See you there.", "authored_by_you": True})
+    client = paired(settings)
+    state = client.app.state.june
+    now = 0
+    state.inbox.links = Links(now=lambda: now)
+
+    def mail_source():
+        return next(source for source in client.get("/v1/setup").json()["sources"] if source["id"] == "mail")
+
+    assert mail_source()["status"] == "off"
+    assert client.post("/v1/sources/mail/connect").json()["next"] == "open_url"
+    now += LINK_MINUTES * 60
+    assert not state.inbox.links.active()
+    assert state.inbox.view("mail")[0] == "off"
+    assert state.style.enabled("mail")
+    assert mail_source()["status"] == "connecting"
+    assert mail_source()["detail"] == "Writing style is on. No mail account is connected."
+    assert client.delete("/v1/sources/mail").status_code == 204
+    assert not WritingStyle(settings.server.data_dir).enabled("mail")
+    assert mail_source()["status"] == "off"
 
 
 def test_claude_brain_is_never_used_to_learn_writing(settings, tmp_path, monkeypatch):

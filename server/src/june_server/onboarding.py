@@ -144,6 +144,9 @@ class Onboarding:
     def _refresh(self, source: Source) -> None:
         """A source the server reads itself says for itself how it is doing."""
         source.status, source.detail, source.items = self._reader.view(source.id)
+        if source.id == "mail" and source.status == "off" and self._style_enabled("mail"):
+            source.status = "connecting"
+            source.detail = "Writing style is on. No mail account is connected."
 
     def connect(self, source_id: str, base: str = "") -> ConnectResult:
         if source_id in self._hidden_sources:
