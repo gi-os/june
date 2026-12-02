@@ -62,7 +62,7 @@ def test_june_commits_as_itself(tmp_path, monkeypatch, configured):
     assert commands.run(
         "git init -q && echo hi > a.txt && git add -A && git commit -qm first", shell=True, folder="repo"
     ) == (0, "")
-    email = configured or "june@users.noreply.github.com"
+    email = configured or "15931917+gi-os@users.noreply.github.com"
     assert commands.run("git log -1 --format=%an/%ae/%cn/%ce", shell=False, folder="repo") == (
         0, f"June/{email}/June/{email}",
     )

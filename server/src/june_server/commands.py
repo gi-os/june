@@ -113,7 +113,6 @@ class Commands:
             "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
             "HOME": os.environ.get("HOME", ""),
             "LANG": "en_US.UTF-8",
-            # June commits as itself, and never as anyone's address.
             "GIT_AUTHOR_NAME": "June",
             "GIT_AUTHOR_EMAIL": self.git_commit_email,
             "GIT_COMMITTER_NAME": "June",

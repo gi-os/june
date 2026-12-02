@@ -15,7 +15,7 @@ from pathlib import Path
 
 CONFIG_ENV = "JUNE_CONFIG"
 LOCAL_CONFIG = Path("config") / "june.local.toml"
-DEFAULT_GIT_COMMIT_EMAIL = "june@users.noreply.github.com"
+DEFAULT_GIT_COMMIT_EMAIL = "15931917+gi-os@users.noreply.github.com"
 GITHUB_NOREPLY_EMAIL = re.compile(r"[A-Za-z0-9._+\[\]-]+@users\.noreply\.github\.com", re.IGNORECASE)
 
 

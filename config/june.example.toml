@@ -9,7 +9,7 @@ data_dir = "data"          # wiki, archive, indexes
 # Set it and the server prints a pairing link to open on the phone.
 # public_url = "https://<home-server>.<tailnet>.ts.net"
 # Optional GitHub noreply address for commits June makes in its workspace.
-# git_commit_email = "june@users.noreply.github.com"
+# git_commit_email = "15931917+gi-os@users.noreply.github.com"
 
 [you]
 # What June calls you in chat. Left out, June doesn't guess.
