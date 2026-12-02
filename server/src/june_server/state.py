@@ -354,12 +354,12 @@ class State:
             return
         while True:
             self._style_wake.clear()
-            await asyncio.to_thread(self.style.read_exports)
             try:
+                await asyncio.to_thread(self.style.read_exports)
                 if not await self.style.train(model):
                     continue
-            except ModelError:
-                pass
+            except Exception as problem:
+                log.warning("Writing style run failed (%s)", type(problem).__name__)
             now = clock.now()
             next_run = clock.at(now.date(), "02:00")
             if next_run <= now:

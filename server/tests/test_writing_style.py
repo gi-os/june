@@ -419,6 +419,43 @@ def test_style_worker_retries_aborted_run_without_waiting_for_night(settings, tm
     assert state.style.note() == "Short and plain"
 
 
+def test_style_worker_logs_error_kind_and_can_run_again(settings, tmp_path, monkeypatch, caplog):
+    settings = replace(settings, source=tmp_path / "june.local.toml")
+    state = paired(settings).app.state.june
+    state.style.connect("chat", [Writing(id="sample", text="A chat sample.", authored_by_you=True)])
+    failed = asyncio.Event()
+    trained = asyncio.Event()
+
+    class Model:
+        async def train(self, examples):
+            trained.set()
+            return {"length": "brief"}
+
+    async def run():
+        loop = asyncio.get_running_loop()
+
+        def read_exports():
+            if not failed.is_set():
+                loop.call_soon_threadsafe(failed.set)
+                raise PermissionError("private details")
+
+        monkeypatch.setattr(state.style, "read_exports", read_exports)
+        task = asyncio.create_task(state._style_nights())
+        try:
+            await asyncio.wait_for(failed.wait(), timeout=2)
+            state._style_wake.set()
+            await asyncio.wait_for(trained.wait(), timeout=2)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    state.style_model = Model()
+    asyncio.run(run())
+    assert "Writing style run failed (PermissionError)" in caplog.text
+    assert "private details" not in caplog.text
+    assert state.style.note() == "Short and plain"
+
+
 def test_general_style_training_keeps_samples_from_each_source(settings):
     write_export(settings, "mail", *(
         {"id": str(number), "authored_by_you": True, "text": f"Mail sample {number}"}
