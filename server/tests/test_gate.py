@@ -34,7 +34,7 @@ EXECUTORS = {
 }
 # Common words count only on these owners: the command runner, the skill store, and State.remember.
 EXECUTOR_METHODS = {
-    ("commands", "run"), ("skills", "save"), ("agent_tools", "run"),
+    ("commands", "run"), ("skills", "save"), ("agent_tools", "run"), ("mcp", "call"), ("hub", "call"),
     ("state", "remember"), ("june", "remember"), ("self", "remember"),
 }
 # The modules that define an executor may use their own. Keep this list short.
@@ -86,6 +86,10 @@ def uses_of_executors(path: Path) -> set[str]:
                 found.add(node.attr)
         elif isinstance(node, ast.ImportFrom) and not (node.module or "").endswith("gate"):
             found |= {alias.name for alias in node.names if alias.name in EXECUTORS}
+        elif isinstance(node, ast.Call) and _owner(node.func) == "getattr" and len(node.args) > 1:
+            name = node.args[1]  # getattr(backend, "click_ref"): the name written as a string
+            if isinstance(name, ast.Constant) and name.value in EXECUTORS:
+                found.add(name.value)
     return found
 
 
@@ -116,8 +120,10 @@ def test_the_check_finds_an_executor_outside_the_gate(tmp_path):
         "    me.remember('Sam', 'person', 'a fact', 'asked')\n"
         "    store = state.skills\n"
         "    store.save('x', 'y', 'z')\n"
+        "    await getattr(backend, 'fill_card')({}, 'https://shop.example')\n"
+        "    await state.mcp.call('notes_search', {})\n"
     )
-    assert uses_of_executors(sneaky) == {"click_ref", "goto", "run", "remember", "write_file", "save"}
+    assert uses_of_executors(sneaky) == {"click_ref", "goto", "run", "remember", "write_file", "save", "fill_card", "call"}
 
 
 def test_every_tool_has_a_kind_the_sentinel_knows():
@@ -309,6 +315,18 @@ def test_an_approved_action_does_not_run_when_the_log_cannot_be_written(tmp_path
     assert ran == []
 
 
+def test_a_spend_counts_even_when_its_line_cannot_be_written(tmp_path):
+    sentinel = Sentinel(tmp_path, cap="100", per_purchase="100")
+    sentinel.check_now("purchase", "shop", cost="60")  # the log exists
+    sentinel.audit_path.chmod(0o400)
+    try:
+        sentinel.record("purchase", "shop", "ok", spent="60")
+    finally:
+        sentinel.audit_path.chmod(0o600)
+    assert sentinel.spent_today() == Decimal("60")
+    assert sentinel.check_now("purchase", "shop", cost="60").denied  # 120 would pass the cap of 100
+
+
 def test_an_approved_action_stops_if_the_owner_denied_its_kind_meanwhile(tmp_path):
     sentinel = Sentinel(tmp_path)
     door = gate.Gate(sentinel)
@@ -368,6 +386,13 @@ def test_a_tool_that_runs_at_once_asks_after_a_page(browsing):
     assert proposal is not None and sent == [{"query": "lamps"}]  # after a page, it asks
 
 
+def test_a_secret_name_with_a_letter_that_matches_without_case_is_still_found():
+    from june_server.redact import redact
+
+    for line in ("ap\u0130_key = abcd1234efgh5678", "to\u212aen: abcdefgh12345678", "CLIENT_SECRET_ID\u0131 = abcdefgh12345678"):
+        assert "12345678" not in redact(line), line
+
+
 def test_a_page_cannot_close_its_own_fence(browsing):
     client, june, fake = browsing
     reads = fake.read
@@ -413,6 +438,8 @@ def test_a_git_listing_still_runs_while_june_is_paused(browsing):
         assert gate.safe_kind(line) == "command.safe", line
         client.portal.call(june._use_tool, call("run_command", command=line, why=""), "asked", None)
     assert gate.safe_kind("git branch new-idea") == "command.workspace" and len(ran) == 3
+    for line in ("git branch -a new-idea", "git branch -v new-idea", "git branch --sort=name new-idea", "git branch -l new-idea"):
+        assert gate.safe_kind(line) == "command.workspace", line  # a name after a display option still makes a branch
 
 
 def test_what_the_owner_allowed_still_asks_after_outside_text(tmp_path):
@@ -445,11 +472,22 @@ def test_a_held_back_hand_off_is_not_reported_as_handed_over(browsing):
     assert result.startswith("That didn't happen") and line is None and june.browser.state != "needs_you"
 
 
-def test_searching_mail_and_messages_needs_both_allowed(browsing):
+def test_a_search_with_no_source_reads_only_what_the_gate_allows(browsing):
     client, june, fake = browsing
+    searched: list[dict] = []
+    run = june.agent_tools.run
+
+    async def watching(name, args, turn):
+        searched.append(dict(args))
+        return await run(name, args, turn)
+
+    june.agent_tools.run = watching
     june.gate.sentinel.set_verdict("messages.read", "deny")
     result, *_ = client.portal.call(june._use_tool, call("search_messages", query="invoice"), "asked", None)
-    assert result.startswith("That didn't happen")
+    assert not result.startswith("That didn't happen") and searched[-1]["source"] == "mail"  # narrowed to mail
+    june.gate.sentinel.set_verdict("mail.read", "deny")
+    result, *_ = client.portal.call(june._use_tool, call("search_messages", query="invoice"), "asked", None)
+    assert result.startswith("That didn't happen") and len(searched) == 1  # neither: nothing is searched
 
 
 # --- taint: what June composes after reading outside text ---------------------------------------
