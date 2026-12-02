@@ -54,12 +54,16 @@ class Transcriber(Protocol):
 # --- only at home -------------------------------------------------------------------------------
 
 
+# The carrier-grade NAT range Tailscale uses: 100.64/10, as a number and a prefix length.
+_SHARED = ipaddress.ip_network(((100 << 24) | (64 << 16), 10))
+
+
 def _is_home_ip(text: str) -> bool:
     try:
         address = ipaddress.ip_address(text.split("%")[0])  # an IPv6 address may carry a zone: fe80::1%en0
     except ValueError:
         return False
-    return address.is_loopback or address.is_private or address.is_link_local or address in ipaddress.ip_network("100.64.0.0/10")
+    return address.is_loopback or address.is_private or address.is_link_local or address in _SHARED  # Tailscale
 
 
 def home_address(url: str) -> str | None:
