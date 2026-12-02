@@ -68,12 +68,17 @@ _SHELL_MARKS = set(";|&<>`$\n\\(){}*?")
 
 class Commands:
     def __init__(
-        self, workspace: Path, *, git_commit_email: str = DEFAULT_GIT_COMMIT_EMAIL, data_dir: Path | None = None
+        self, workspace: Path, *, git_commit_email: str = DEFAULT_GIT_COMMIT_EMAIL,
+        data_dir: Path | None = None, config_file: Path | None = None,
     ) -> None:
         self.workspace = workspace
         self.git_commit_email = git_commit_email
         # June's data folder holds the workspace; the sandbox keeps everything else in it from commands.
         self.data_dir = data_dir if data_dir is not None else workspace.parent
+        # The config file in use, so a command cannot read it. If not given, the sandbox looks for it the way
+        # the server does ($JUNE_CONFIG, then config/june.local.toml): a file named some other way, given with
+        # ``--config``, is only hidden when the caller passes it here.
+        self.config_file = config_file
         # Read once, at start-up (the server builds this when it starts).
         self.sandbox_off = sandbox.disabled()
         if self.sandbox_off:
@@ -231,7 +236,8 @@ class Commands:
             # A throwaway temp folder: the only place outside the workspace a command may write.
             private_temp = Path(tempfile.mkdtemp(prefix="june-cmd-"))
             wrapped = sandbox.command_wrap(
-                argv, workspace=self.workspace, data_dir=self.data_dir, network=network, temp=private_temp, cwd=where
+                argv, workspace=self.workspace, data_dir=self.data_dir, config_file=self.config_file,
+                network=network, temp=private_temp, cwd=where
             )
             if wrapped is not None:
                 argv = wrapped

@@ -26,6 +26,7 @@ separate account.
 
 from __future__ import annotations
 
+import glob
 import os
 import platform
 import shutil
@@ -38,7 +39,7 @@ from pathlib import Path
 from .config import find_config
 
 __all__ = [
-    "available", "backend", "bwrap_available", "command_wrap", "disabled", "main", "profile", "wrap", "wrap_bwrap",
+    "available", "backend", "bwrap_available", "bwrap_path", "command_wrap", "disabled", "main", "profile", "wrap", "wrap_bwrap",
 ]
 
 SANDBOX_EXEC = "/usr/bin/sandbox-exec"
@@ -69,11 +70,24 @@ NO_EXEC_LINUX = (
 )  # fmt: skip
 
 
+# Service sockets on a Linux host: a command with no network can still connect to these files (Docker's gives root).
+SOCKET_PATTERNS = ("/run/*.sock", "/run/*/*.sock", "/run/dbus/system_bus_socket", "/run/systemd/private", "/run/docker.sock")
+
+
+def _is_socket(path: str) -> bool:
+    import stat
+
+    try:
+        return stat.S_ISSOCK(os.stat(path).st_mode)
+    except OSError:
+        return False
+
+
 def _quote(text: str) -> str:
     return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
-def profile(*, network: bool = False) -> str:
+def profile(*, network: bool = False, ancestors: int = 0) -> str:
     """The Seatbelt profile. Paths come in as parameters (``-D``), never inside the text."""
     rules = [
         "(version 1)",
@@ -84,17 +98,19 @@ def profile(*, network: bool = False) -> str:
         "(deny file-write*)",
         '(allow file-write* (subpath (param "WORKSPACE")) (subpath (param "TMP")) (literal "/dev/null")',
         '  (literal "/dev/dtracehelper") (regex #"^/dev/(tty|ttys[0-9]+|fd/[0-9]+)$"))',
+        "; the owner's keys and personal folders. They come first: June's data may sit inside one of them",
+        "; (the default is ~/.june/data), and the workspace exception below has to win over them",
+        *[f'(deny file-read* (subpath (string-append (param "HOME") {_quote("/" + name)})))' for name in HOME_DENY],
         "; June's own data and the config are not for commands, except the workspace inside the data folder",
         '(deny file-read* (subpath (param "DATA")))',
         '(allow file-read* (subpath (param "WORKSPACE")))',
         "; git and others look at the folders above the workspace (not inside them) to work out where they are",
         '(allow file-read-metadata (literal (param "DATA")))',
+        *[f'(allow file-read-metadata (literal (param "ANC{i}")))' for i in range(ancestors)],
         "; the config file, even if it sits inside the workspace (this comes after the workspace is allowed)",
         '(deny file-read* (literal (param "CONFIG")))',
         "; config and secret files by name, wherever they are (even if no config file was named)",
         '(deny file-read* (regex #"/[^/]*\\.local\\.toml$") (regex #"/\\.env($|\\.)"))',
-        "; the owner's keys and personal folders",
-        *[f'(deny file-read* (subpath (string-append (param "HOME") {_quote("/" + name)})))' for name in HOME_DENY],
         "; tools that reach secrets or other programs",
         "(deny process-exec " + " ".join(f"(literal {_quote(path)})" for path in NO_EXEC) + ")",
         "; signals only to itself and its own children, so a command cannot stop the server",
@@ -137,7 +153,10 @@ def wrap(
         "TMP": real(temp),
         "CONFIG": real(config_file or find_config() or "/nonexistent/june-config"),
     }
-    command = [SANDBOX_EXEC, "-p", profile(network=network)]
+    # The folders above the workspace may be denied (``~/.june``): their own details (not their contents) stay visible.
+    above = [str(folder) for folder in Path(params["WORKSPACE"]).parents if str(folder) != "/"]
+    params.update({f"ANC{i}": folder for i, folder in enumerate(above)})
+    command = [SANDBOX_EXEC, "-p", profile(network=network, ancestors=len(above))]
     for name, value in params.items():
         command += ["-D", f"{name}={value}"]
     return [*command, *argv]
@@ -148,18 +167,36 @@ def disabled() -> bool:
     return os.environ.get(OFF_VARIABLE, "").strip().lower() == "off"
 
 
-@lru_cache(maxsize=1)
-def bwrap_available() -> bool:
-    """True on Linux where ``bwrap`` (bubblewrap) is installed and may create its namespaces here."""
-    if platform.system() != "Linux" or shutil.which(BWRAP) is None:
-        return False
+_bwrap_found: list[str] = []  # the one working bwrap, as an absolute path (only a success is remembered)
+
+
+def bwrap_path() -> str | None:
+    """The absolute path of a ``bwrap`` that works here, or None (Linux only).
+
+    Found on the PATH this process has, and used by that path alone: the commands themselves run with a
+    fixed PATH, so the bare name could not be found there. A failed probe is not remembered, so installing
+    bubblewrap takes effect without a restart."""
+    if _bwrap_found:
+        return _bwrap_found[0]
+    found = shutil.which(BWRAP) if platform.system() == "Linux" else None
+    if found is None:
+        return None
+    found = str(Path(found).resolve())
     try:
         done = subprocess.run(
-            [BWRAP, "--ro-bind", "/", "/", "--dev", "/dev", "--unshare-net", "--", "/bin/true"], capture_output=True, timeout=10
+            [found, "--ro-bind", "/", "/", "--dev", "/dev", "--unshare-net", "--", "/bin/true"], capture_output=True, timeout=10
         )
     except (OSError, subprocess.SubprocessError):
-        return False
-    return done.returncode == 0
+        return None
+    if done.returncode != 0:
+        return None
+    _bwrap_found.append(found)
+    return found
+
+
+def bwrap_available() -> bool:
+    """True on Linux where ``bwrap`` (bubblewrap) is installed and may create its namespaces here."""
+    return bwrap_path() is not None
 
 
 def backend() -> str | None:
@@ -192,19 +229,24 @@ def wrap_bwrap(
     real = lambda path: str(Path(path).expanduser().resolve())  # noqa: E731
     workspace_path, data_path = real(workspace), real(data_dir)
     home_path = real(home if home is not None else Path(os.path.expanduser("~")))
-    out = [BWRAP, "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"]  # noqa: S108
+    out = [bwrap_path() or BWRAP, "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"]  # noqa: S108
     # Hide the owner's home and June's data. Skip a folder that is "/" or does not exist.
     hidden = [h for h in dict.fromkeys((home_path, data_path)) if h not in ("/", "/tmp") and Path(h).is_dir()]  # noqa: S108
     for folder in hidden:
         out += ["--tmpfs", folder]
     out += ["--bind", workspace_path, workspace_path]
+    # Masks come before the folders are made read-only: bubblewrap has to create each mount point first.
+    config = real(config_file or find_config() or "/nonexistent/june-config")
+    masked = [config] if Path(config).is_file() and not Path(config).is_relative_to(workspace_path) else []
+    masked += [real(path) for path in NO_EXEC_LINUX if Path(path).is_file()]
+    masked += [real(path) for pattern in SOCKET_PATTERNS for path in glob.glob(pattern) if _is_socket(path)]
+    for path in dict.fromkeys(masked):  # a socket file replaced by an empty file cannot be connected to
+        out += ["--ro-bind", "/dev/null", path]
+    for folder in ("/run/user",):  # per-login sockets (the desktop bus, the agent) and their folders
+        if Path(folder).is_dir():
+            out += ["--tmpfs", folder]
     for folder in hidden:  # the empty stand-ins cannot be written to either (the workspace inside stays writable)
         out += ["--remount-ro", folder]
-    config = real(config_file or find_config() or "/nonexistent/june-config")
-    if Path(config).is_file() and not Path(config).is_relative_to(workspace_path):
-        out += ["--ro-bind", "/dev/null", config]
-    for program in dict.fromkeys(real(path) for path in NO_EXEC_LINUX if Path(path).is_file()):
-        out += ["--ro-bind", "/dev/null", program]
     out += ["--unshare-pid", "--unshare-ipc", "--unshare-uts", "--die-with-parent", "--new-session"]
     if not network:
         out += ["--unshare-net"]

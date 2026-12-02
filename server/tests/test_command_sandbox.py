@@ -1,6 +1,10 @@
 """Approved commands run in the sandbox: no reading June's data, no writing outside the workspace."""
 
 import logging
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
 
 import pytest
 
@@ -134,3 +138,85 @@ def test_git_works_in_the_workspace_and_says_nothing_extra(rig):
     (rig.workspace / "repo").mkdir()
     code, output = rig.run("git init -q && echo hi > a.txt && git add -A && git commit -qm first", shell=True, folder="repo")
     assert (code, output) == (0, "")
+
+
+# --- review fixes -------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.skipif(sandbox.backend() != "seatbelt", reason="needs the macOS sandbox")
+def test_the_default_layout_workspace_inside_a_denied_home_folder_works(tmp_path, monkeypatch):
+    """~/.june/data/workspace: ~/.june is denied, and the workspace inside it must still be readable."""
+    home = tmp_path / "home"
+    data = home / ".june" / "data"
+    workspace = data / "workspace"
+    workspace.mkdir(parents=True)
+    (data / "devices.json").write_text("decoy tokens")
+    (workspace / "note.txt").write_text("hello\n")
+    (workspace / "june.local.toml").write_text("decoy config")
+    monkeypatch.setattr(sandbox, "find_config", lambda: None)
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+
+    def run(command):
+        full = sandbox.wrap(["/bin/sh", "-c", command], workspace=workspace, data_dir=data, home=home, temp=scratch)
+        return subprocess.run(full, cwd=workspace, capture_output=True, text=True, timeout=30)
+
+    done = run("cat note.txt && echo more > out.txt && git init -q repo && ls repo >/dev/null && pwd")
+    assert done.returncode == 0, done.stderr
+    assert (workspace / "out.txt").read_text() == "more\n"
+    assert run(f"cat {data / 'devices.json'}").returncode != 0
+    assert run("cat june.local.toml").returncode != 0  # a config file by name stays hidden, even inside the workspace
+    assert run(f"ls {home / '.june'}").returncode != 0
+
+
+def test_the_bubblewrap_line_masks_before_it_seals_and_hides_service_sockets(tmp_path, monkeypatch):
+    import socket
+
+    home, data = tmp_path / "home", tmp_path / "home" / ".june" / "data"
+    workspace = data / "workspace"
+    workspace.mkdir(parents=True)
+    config = home / ".june" / "config" / "june.local.toml"  # inside the hidden home
+    config.parent.mkdir(parents=True)
+    config.write_text("decoy")
+    short = Path(tempfile.mkdtemp(dir="/tmp"))  # a socket path has a short length limit  # noqa: S108
+    sock_path = short / "docker.sock"
+    server = socket.socket(socket.AF_UNIX)
+    server.bind(str(sock_path))
+    monkeypatch.setattr(sandbox, "SOCKET_PATTERNS", (str(short / "*.sock"),))
+    try:
+        line = sandbox.wrap_bwrap(["ls"], workspace=workspace, data_dir=data, config_file=config, home=home)
+    finally:
+        server.close()
+        shutil.rmtree(short, ignore_errors=True)
+    text = " ".join(line)
+    assert f"--ro-bind /dev/null {sock_path.resolve()}" in text
+    assert f"--ro-bind /dev/null {config.resolve()}" in text
+    # Every mask and the workspace come before the first remount-ro, or bubblewrap cannot create the mount point.
+    assert text.index(f"--ro-bind /dev/null {config.resolve()}") < text.index("--remount-ro")
+    assert text.index(f"--ro-bind /dev/null {sock_path.resolve()}") < text.index("--remount-ro")
+
+
+def test_bubblewrap_is_found_once_by_absolute_path_and_a_miss_is_not_remembered(monkeypatch, tmp_path):
+    fake = tmp_path / "bin" / "bwrap"
+    fake.parent.mkdir()
+    fake.write_text("#!/bin/sh\nexit 0\n")
+    fake.chmod(0o755)
+    monkeypatch.setattr(sandbox.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(sandbox, "_bwrap_found", [])
+    monkeypatch.setattr(sandbox.shutil, "which", lambda name: None)
+    assert sandbox.bwrap_path() is None  # not installed yet
+    monkeypatch.setattr(sandbox.shutil, "which", lambda name: str(fake))  # installed afterwards: no restart needed
+    assert sandbox.bwrap_path() == str(fake.resolve())
+    workspace = tmp_path / "data" / "workspace"
+    workspace.mkdir(parents=True)
+    line = sandbox.wrap_bwrap(["ls"], workspace=workspace, data_dir=tmp_path / "data", home=tmp_path / "home")
+    assert line[0] == str(fake.resolve())  # the same absolute path, so it starts even with a fixed PATH
+
+
+def test_a_config_given_to_commands_is_the_one_the_sandbox_hides(rig, monkeypatch):
+    seen = {}
+    monkeypatch.setattr(sandbox, "command_wrap", lambda argv, **kw: seen.update(kw))
+    config = rig.root / "elsewhere" / "my-config.toml"
+    rig.config_file = config
+    rig.run("echo hi", shell=True)
+    assert seen["config_file"] == config
