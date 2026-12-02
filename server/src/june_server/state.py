@@ -356,7 +356,8 @@ class State:
             self._style_wake.clear()
             await asyncio.to_thread(self.style.read_exports)
             try:
-                await self.style.train(model)
+                if not await self.style.train(model):
+                    continue
             except ModelError:
                 pass
             now = clock.now()

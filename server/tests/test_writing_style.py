@@ -359,11 +359,64 @@ def test_forget_invalidates_a_run_thats_in_flight(tmp_path):
             return {"length": "brief"}
 
     model = Interrupted()
-    asyncio.run(style.train(model))
+    assert asyncio.run(style.train(model)) is False
     assert model.calls == 1
     assert style.items() == []
     style.connect("chat", [Writing(id="a", authored_by_you=True, text="Old chat writing")])
     assert style.count("chat") == 0
+
+
+def test_answer_and_review_mid_run_do_not_abort_training(tmp_path):
+    style = WritingStyle(tmp_path)
+    style.connect("chat", [Writing(id="sample", text="My usual writing.", authored_by_you=True)])
+    assert asyncio.run(style.train(GPUStyleModel(StubLocalModel())))
+    existing, = style.items()
+
+    class Model:
+        async def train(self, examples):
+            assert examples == ["My usual writing."]
+            style.answer_check(CHECK.id, "a")
+            style.review(existing.id, "fix", "My preferred style")
+            return {"length": "brief"}
+
+        async def evaluate(self, traits, check):
+            assert traits == ["Short and plain", "My preferred style"]
+            assert check == CHECK
+            return "a"
+
+    assert asyncio.run(style.train(Model()))
+    assert style.note() == "Short and plain · My preferred style"
+    assert json.loads((tmp_path / "style" / "state.json").read_text())["evaluated"] is True
+
+
+def test_style_worker_retries_aborted_run_without_waiting_for_night(settings, tmp_path):
+    settings = replace(settings, source=tmp_path / "june.local.toml")
+    state = paired(settings).app.state.june
+    state.style.connect("chat", [Writing(id="first", text="First message.", authored_by_you=True)])
+    batches = []
+
+    class Model:
+        async def train(self, examples):
+            batches.append(examples)
+            if len(batches) == 1:
+                state.style.add("chat", Writing(id="second", text="Second message.", authored_by_you=True))
+            else:
+                retried.set()
+            return {"length": "brief"}
+
+    async def run():
+        task = asyncio.create_task(state._style_nights())
+        try:
+            await asyncio.wait_for(retried.wait(), timeout=2)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    retried = asyncio.Event()
+    state.style_model = Model()
+    asyncio.run(run())
+    assert batches == [["First message."], ["Second message.", "First message."]]
+    assert state.style.note() == "Short and plain"
 
 
 def test_general_style_training_keeps_samples_from_each_source(settings):

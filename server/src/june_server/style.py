@@ -348,7 +348,6 @@ class WritingStyle:
             else:
                 item.status = "hidden"
             self._data["overrides"][item_id] = entry | {"item": item.model_dump(exclude_none=True)}
-            self._revision += 1
             self._save()
             return item
 
@@ -399,15 +398,13 @@ class WritingStyle:
                     raise ApiError(409, "conflict", "This style check has already been answered")
                 return
             self._data["answer"] = choice_id
-            self._revision += 1
             self._save()
 
-    async def train(self, model: StyleModel) -> None:
+    async def train(self, model: StyleModel) -> bool:
         groups = defaultdict(list)
         labels = {}
         with self._lock:
             revision = self._revision
-            answer = self._data.get("answer")
             for source, samples in self._data["samples"].items():
                 if not self.enabled(source):
                     continue
@@ -431,7 +428,7 @@ class WritingStyle:
         for group, samples in sorted(groups.items(), key=lambda pair: -len(pair[1]))[:24]:
             with self._lock:
                 if revision != self._revision:
-                    return
+                    return False
             scope, key, thread = group
             if scope == "person" and len(groups[(scope, key, "")]) < 2:
                 continue
@@ -445,16 +442,19 @@ class WritingStyle:
                 entries[item.id] = self._entry(item, key, thread, {source for source, _ in examples})
         with self._lock:
             if revision != self._revision:
-                return
+                return False
+            answer = self._data.get("answer")
             entries = entries | self._data["overrides"]
             general = [entry["item"]["text"] for entry in self._enabled_entries(entries)
                        if entry["item"]["scope"] == "general" and entry["item"]["status"] != "hidden"]
         evaluated = await model.evaluate(general, CHECK) == answer if answer is not None and general else None
         with self._lock:
-            if revision == self._revision:
-                self._data["items"] = {k: v for k, v in entries.items() if k not in self._data["overrides"]}
-                self._data["evaluated"] = evaluated
-                self._save()
+            if revision != self._revision:
+                return False
+            self._data["items"] = {k: v for k, v in entries.items() if k not in self._data["overrides"]}
+            self._data["evaluated"] = evaluated
+            self._save()
+            return True
 
     def approved(self, draft_id: str, original: str, body: str) -> None:
         with self._lock:
