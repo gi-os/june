@@ -267,6 +267,26 @@ def test_the_model_is_shown_what_is_current(make, fake_model, when):
     assert "Sort the photos" not in fake_model.calls[1]["messages"][1]["content"]
 
 
+def test_extra_desk_results_carry_over_without_repeating_shown_results(make, fake_model, when):
+    client = make()
+    tasks = june(client).tasks
+    titles = [f"Sort album {i}" for i in range(6)]
+    for title in titles:
+        task = tasks._new(title, "local", "m")
+        task.emit("message", {"text": f"{title} complete"})
+        task.emit("status", {"status": "done"})
+    when(9, 30)
+    fake_model.replies.extend(["NOTHING"] * 3)
+    assert look(client) == "nothing"
+    when(10)
+    assert look(client) == "nothing"
+    when(10, 30)
+    assert look(client) == "nothing"
+
+    shown = [{title for title in titles if title in call["messages"][1]["content"]} for call in fake_model.calls]
+    assert shown == [set(titles[:5]), {titles[5]}, set()]
+
+
 # --- when she stays quiet ---
 
 

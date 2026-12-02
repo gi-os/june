@@ -41,6 +41,7 @@ CHAT_QUIET = dt.timedelta(minutes=15)  # no check-in while you're talking to Jun
 FIRST_LOOK_AFTER = 60.0  # seconds after the server starts, so a restart doesn't wait a whole interval
 LOOKBACK = dt.timedelta(hours=3)  # how far back Desk tasks count before the first look
 MOST_LOOKBACK = dt.timedelta(hours=12)
+DESK_SHOWN = 5
 CHAT_SHOWN = 10  # messages of the chat the model sees
 MOST_KEPT = 100  # entries kept in the file
 MOST_WORDS = 600  # a check-in longer than this isn't one
@@ -158,7 +159,8 @@ class Checkins:
         self._looks_path = self._path.with_name("checkin-looks.json")
         self._job: asyncio.Task | None = None
         self._lock = asyncio.Lock()
-        self._since: dt.datetime | None = None  # when the model last looked, for Desk tasks
+        self._desk_start: dt.datetime | None = None
+        self._desk_seen: dict[str, dt.datetime] = {}
         self.entries: list[Checkin] = self._load() if state.real else []
         self._number = max((int(c.card.removeprefix(CARD_PREFIX)) for c in self.entries if c.card[len(CARD_PREFIX):].isdigit()), default=0)
         if self.active:
@@ -318,9 +320,10 @@ class Checkins:
             return reason
         if not self._reserve_look(now):
             return "look limit"
+        desk_lines, desk_shown = self._desk_results(now)
         prompt = [
             {"role": "system", "content": system_prompt(state.voice.system_prompt(), clock.today(), [], state.settings.you.name) + "\n\n" + GUIDE},
-            {"role": "user", "content": self._context(now)},
+            {"role": "user", "content": self._context(now, desk_lines)},
         ]
 
         async def rewrite(words: str, hits) -> str:
@@ -330,7 +333,9 @@ class Checkins:
 
         try:
             draft = tidy((await brain.call(prompt)).get("content") or "")
-            self._since = now  # the model has seen what's new, whatever it says about it
+            self._desk_start = self._desk_start or now - LOOKBACK
+            self._desk_seen = {task_id: at for task_id, at in self._desk_seen.items() if at > now - MOST_LOOKBACK}
+            self._desk_seen.update(desk_shown)
             if LINK.search(draft):
                 return "unusable"
             if is_nothing(draft):
@@ -364,7 +369,23 @@ class Checkins:
 
     # --- what the model is shown ---
 
-    def _context(self, now: dt.datetime) -> str:
+    def _desk_results(self, now: dt.datetime) -> tuple[list[str], dict[str, dt.datetime]]:
+        since = max(self._desk_start or now - LOOKBACK, now - MOST_LOOKBACK)
+        tasks = self.state.tasks
+        finished = sorted(
+            (task for task in tasks.all() if task.status in TERMINAL and task.updated_at > since
+             and self._desk_seen.get(task.id) != task.updated_at),
+            key=lambda task: task.updated_at,
+        )
+        lines, shown = [], {}
+        for task in finished[:DESK_SHOWN]:
+            result = next((data.get("text", "") for name, data in reversed(tasks.get(task.id).events) if name == "message"), "")
+            words = f"Desk task “{task.title}” {'finished' if task.status == 'done' else 'failed'} {_ago(now - task.updated_at)}"
+            lines.append(words + (f". Its result: {result[:300]}" if result else ""))
+            shown[task.id] = task.updated_at
+        return lines, shown
+
+    def _context(self, now: dt.datetime, desk_lines: list[str]) -> str:
         state = self.state
         life = state.life
         local = now.tzinfo
@@ -398,14 +419,7 @@ class Checkins:
             "Waiting for their OK:",
             [f"{p.title}: {p.summary}"[:160] for p in state.proposals.all("waiting")][:5],
         )
-        since = max(self._since or now - LOOKBACK, now - MOST_LOOKBACK)
-        finished = []
-        for task in state.tasks.all():
-            if task.status in TERMINAL and task.updated_at > since:
-                result = next((data.get("text", "") for name, data in reversed(state.tasks.get(task.id).events) if name == "message"), "")
-                words = f"Desk task “{task.title}” {'finished' if task.status == 'done' else 'failed'} {_ago(now - task.updated_at)}"
-                finished.append(words + (f". Its result: {result[:300]}" if result else ""))
-        section("Desk tasks done since you last looked:", finished[:5])
+        section("Desk tasks done since you last looked:", desk_lines)
         browser = state.browser.status()
         said = {"idle": "not in use", "working": "June is using it", "needs_you": "June needs them in it", "yours": "they have it"}
         parts.append(f"Your browser on the home server: {said.get(browser['state'], browser['state'])}.")
