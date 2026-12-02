@@ -25,7 +25,7 @@ LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 PAIR_CODE_ENV = "JUNE_PAIR_CODE"
 
 # The commands of `june` (the friendly name for this program), each run by its own module.
-SUBCOMMANDS = ("setup", "doctor", "pair", "devices", "start", "stop", "restart", "status", "logs", "trace", "install-browser", "uninstall")
+SUBCOMMANDS = ("setup", "doctor", "pair", "devices", "start", "stop", "restart", "status", "logs", "install-browser", "uninstall")
 
 USAGE = """june: set up and run June, your home AI.
 
@@ -172,8 +172,6 @@ def subcommand(command: str, argv: list[str]) -> None:
         from .wizard import run as run_command_
     elif command == "doctor":
         from .doctor import run as run_command_
-    elif command == "trace":
-        from .trace import run as run_command_
     else:
         from .control import run as control
 
@@ -193,7 +191,7 @@ def june(argv: list[str] | None = None) -> None:
         return
     if argv[0] == "serve":
         return main(argv[1:])
-    if argv[0] in SUBCOMMANDS or argv[0] in ("check", "connections"):
+    if argv[0] in SUBCOMMANDS or argv[0] in ("check", "connections", "trace"):
         return main(argv)
     print(f"june: {argv[0]!r} is not a command.\n\n{USAGE}", end="", file=sys.stderr)
     raise SystemExit(2)
@@ -211,6 +209,12 @@ def main(argv: list[str] | None = None) -> None:
         if not names_config(argv[1:]):
             installed_config(None)  # it works on the data folder the server uses, wherever it is run from
         return connections(argv[1:])
+    if argv[:1] == ["trace"]:
+        from .trace import run as trace
+
+        if code := trace(argv[1:]):
+            raise SystemExit(code)
+        return
     parser = argparse.ArgumentParser(
         prog="june-server",
         description="June's home server.",

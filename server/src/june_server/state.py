@@ -62,8 +62,8 @@ from .privacy import PrivacyStore
 from .proposals import DRAFT_CARD, Drafts, Proposals
 from .style import SOURCES as STYLE_SOURCES, GPUStyleModel, StyleModel, Writing, WritingStyle
 from .tasks import TaskStore
-from .today import TodayCards
 from .trace import Trace, traced
+from .today import TodayCards
 from .voice import Voice, chat_tidy, find_soul
 from .brain import (
     AGENT_TOOL_NAMES,
