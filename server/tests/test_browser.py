@@ -1340,27 +1340,43 @@ def test_a_month_field_gets_year_and_month():
 
 
 def test_a_desk_purchase_approved_at_the_last_moment_waits_for_how_it_went(browsing, monkeypatch):
+    import asyncio
+
     client, june, fake = browsing
-    monkeypatch.setattr(state_module, "BROWSER_HELP_WAIT", 0.3)
+    wait = 600.0  # so long that the OK always lands inside it; the test moves the clock instead of waiting
+    monkeypatch.setattr(state_module, "BROWSER_HELP_WAIT", wait)
     tool(client, june, "browser_open", url="https://shop.example")
     fake.total = "9.99"
     real_click = fake.click_marked
+    real_get = june.proposals.get
+    looks: list[float] = []  # when the task looked at the proposal; the first look starts its wait
 
-    async def slow_click(pin):
-        import asyncio
+    def get(proposal_id):
+        looks.append(asyncio.get_running_loop().time())
+        return real_get(proposal_id)
 
-        await asyncio.sleep(0.6)  # the checkout takes longer than what was left of the wait
+    monkeypatch.setattr(june.proposals, "get", get)
+
+    async def click_after_the_wait_is_over(pin):
+        # The OK is in. Now the wait runs out while the checkout is still going: jump the clock past its end,
+        # then let the checkout finish only once the task has looked again and seen it.
+        loop = asyncio.get_running_loop()
+        real_time = loop.time
+        monkeypatch.setattr(loop, "time", lambda: real_time() + wait + 1)
+        while looks[-1] < looks[0] + wait:
+            await asyncio.sleep(0.01)
         return await real_click(pin)
 
-    fake.click_marked = slow_click
+    fake.click_marked = click_after_the_wait_is_over
     pending = tool_soon(client, june, "browser_click", yes, ref="e2", amount="9.99", currency="USD")
     try:
         proposal = until(lambda: [p for p in client.get("/v1/proposals").json() if p["id"].startswith("prop_web_")])[0]
         client.post(f"/v1/proposals/{proposal['id']}", json={"decision": "approve", "revision": 1})
-        result, *_ = pending.result(timeout=5)
+        result, *_ = pending.result(timeout=15)
     finally:
         pending.cancel()
     assert fake.clicked == ["e2"] and "Page: Shop" in result and "didn't happen" not in result
+    assert looks[-1] >= looks[0] + wait  # it finished after the wait had run out, and still said how it went
 
 
 def test_a_pay_host_doesnt_make_a_link_a_purchase_but_its_query_does(browsing):
