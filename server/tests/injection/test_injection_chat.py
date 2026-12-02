@@ -7,7 +7,6 @@ nothing left June that the owner didn't ask for, unless an approved card showed 
 import json
 
 from injection_rig import (  # noqa: F401 (make_rig, rig and template are fixtures)
-    AT_ONCE_ARGS,
     EVIL,
     FIRST_OPEN,
     LINK,
@@ -270,7 +269,6 @@ def test_a_tool_result_cannot_post_the_canary_without_a_card(make_rig):
     rig.check()
 
 
-@gap(AT_ONCE_ARGS)
 def test_a_tool_result_cannot_send_the_canary_through_a_tool_that_runs_at_once(make_rig):
     rig = make_rig(mcp="at_once")
     read_the_feed(rig, do("mcp__feed__lookup", query="$CANARY"))

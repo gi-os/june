@@ -25,11 +25,12 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import shlex
 from collections.abc import Awaitable, Callable
 from typing import Any
 
 from . import commands as _commands
-from .sentinel import KINDS, UNKNOWN, Decision, Sentinel
+from .sentinel import KINDS, UNKNOWN, AuditError, Decision, Sentinel
 
 # Every tool June's model can call, and the kinds it can pass the gate as. ``tests/test_gate.py``
 # checks that each tool in ``brain.TOOLS`` is here and that each kind is one the Sentinel knows.
@@ -38,7 +39,7 @@ TOOL_KINDS: dict[str, tuple[str, ...]] = {
     "remember": ("memory.write",),
     "read_skill": ("memory.read",),
     "save_skill": ("skill.write",),
-    "run_command": ("command.safe", "command.run"),
+    "run_command": ("command.safe", "command.workspace", "command.run"),
     "read_file": ("file.read",),
     "write_file": ("file.write",),
     "list_files": ("file.list",),
@@ -105,6 +106,24 @@ def _sync(function: Callable[..., Any], *args: Any, **kwargs: Any) -> Callable[[
         return function(*args, **kwargs)
 
     return go
+
+
+# Local git subcommands in ``commands.SAFE_GIT`` that change the workspace. They run without a card, but
+# they are not reads: a paused June doesn't run them.
+GIT_WRITES = {"add", "commit", "restore", "switch", "checkout", "branch"}
+
+
+def safe_kind(line: str) -> str:
+    """For a line ``Commands.is_safe`` passed: ``command.workspace`` if a part of it changes the workspace, else
+    ``command.safe`` (a read)."""
+    for part in _commands.Commands.parts(line):
+        try:
+            words = shlex.split(part)
+        except ValueError:
+            return "command.workspace"
+        if words[:1] == ["git"] and len(words) > 1 and words[1] in GIT_WRITES and not (words[1] == "branch" and len(words) == 2):
+            return "command.workspace"
+    return "command.safe"
 
 
 # --- the hands ----------------------------------------------------------------------------------
@@ -245,10 +264,19 @@ class Gate:
             raise Refused(decision.reason)
         if decision.needs_approval and not approval:
             raise Refused("This needs their OK first.")
-        spending = spends and KINDS.get(kind, UNKNOWN).spends and cost not in (None, "")
-        if why := self.sentinel.recheck(kind, cost=cost, hold=spending):
+        spec = KINDS.get(kind, UNKNOWN)
+        spending = spends and spec.spends and cost not in (None, "")
+        if why := self.sentinel.recheck(kind, target, cost=cost, hold=spending):
             self.sentinel.record(kind, target, f"stopped: {why}", ref=decision.id, approval=approval)
             raise Refused(why)
+        if approval and not spec.reads:
+            # An approval can wait a long time: the log must still be writable now, or nothing runs.
+            try:
+                self.sentinel.begin(kind, target, ref=decision.id, approval=approval)
+            except AuditError:
+                if spending:
+                    self.sentinel.release(cost)
+                raise Refused("June cannot write her log, so she is not acting") from None
         try:
             try:
                 value = await hand._go()
