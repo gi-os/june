@@ -1080,7 +1080,8 @@ class State:
                     # No source means mail and Messages. Each is searched only if the gate allows it: one the owner
                     # turned off narrows the search to the other, and the gate checks that one again below.
                     # First the sources it can read at all (connected, not kept home), then the gate on those. Peeked,
-                    # not checked: the search itself is checked once below, so it counts once.
+                    # not checked: the search itself is checked once below, so it counts once. A source at its limit
+                    # peeks as deny, so it is left out before anything else is counted.
                     readable = self.inbox.readable(frozenset(turn.get("withheld") or ())) or {"mail", "messages"}  # none: the tool says why
                     allowed = [source for source in ("mail", "messages") if source in readable and self.gate.sentinel.peek(f"{source}.read", name) == "allow"]
                     if not allowed:  # the gate's own reason, for a source the search could have read
@@ -1090,7 +1091,7 @@ class State:
                         args = {**args, "source": allowed[0]}
                     elif allowed == ["messages"]:
                         search_kind = "messages.read"  # only Messages can be read: it is checked as that
-                    elif not (await self.gate.check("messages.read", name, turn=turn)).allowed:
+                    elif len(allowed) == 2 and not (await self.gate.check("messages.read", name, turn=turn)).allowed:
                         # Both: the search is checked as mail below, and Messages here, so each counts against its
                         # own limit. Messages past its limit narrows the search to mail.
                         args = {**args, "source": "mail"}

@@ -623,10 +623,21 @@ class Sentinel:
 
     def peek(self, kind: str, target: str = "", *, tainted: bool = False) -> Verdict:
         """What ``check`` would say, without a log line and without counting against a limit: for choosing
-        between actions before one is checked for real."""
+        between actions before one is checked for real. A kind whose limit is reached is ``deny``."""
+        name = kind_name(kind)
         with self._lock:
             self._load_policy()
-            return self._decide(kind_name(kind), str(target or ""), None, tainted)[0]
+            verdict, _reason, _rule, spec = self._decide(name, str(target or ""), None, tainted)
+            return "deny" if verdict != "deny" and self._limit_reached(name, spec) else verdict
+
+    def _limit_reached(self, kind: str, spec: Kind) -> bool:
+        """Whether the next ``kind`` would be past its limit. Counts nothing."""
+        limit = self._policy.limits.get(kind) or spec.limit
+        if not limit:
+            return False
+        most, per = limit
+        since = self._monotonic() - per
+        return sum(1 for moment in self._windows[kind] if moment > since) >= most
 
     def recheck(self, kind: str, target: str = "", *, cost: Any = None, hold: bool = False) -> str:
         """Checked again at the moment an action runs, after its first check (and maybe an approval that

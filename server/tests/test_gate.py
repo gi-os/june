@@ -444,8 +444,11 @@ def test_a_git_listing_still_runs_while_june_is_paused(browsing):
     for line in ("git branch --sort refname", "git branch --format %(refname) -a"):
         assert gate.safe_kind(line) == "command.safe", line  # the word after --sort is its value, not a name
     assert gate.safe_kind("git branch --sort refname new-idea") == "command.workspace"
-    for line in ("git branch --del old", "git branch --unset-up", "git branch --set-up=origin/x", "git branch -rd origin/x", "git branch --edit-desc"):
-        assert gate.safe_kind(line) == "command.workspace", line  # abbreviated or grouped changes are still changes
+    for line in ("git branch --del old", "git branch --unset-up", "git branch --set-up=origin/x", "git branch -rd origin/x", "git branch --edit-desc",
+                 "git branch --merged -D old", "git branch --contains -d old"):
+        assert gate.safe_kind(line) == "command.workspace", line  # abbreviated, grouped or hidden behind an optional value
+    for line in ("git branch --merged main", "git branch --contains", "git branch --sort -committerdate"):
+        assert gate.safe_kind(line) == "command.safe", line
 
 
 def test_what_the_owner_allowed_still_asks_after_outside_text(tmp_path):
@@ -550,6 +553,29 @@ def test_a_search_of_both_counts_against_each_limit(browsing):
     for _ in range(2):
         client.portal.call(june._use_tool, call("search_messages", query="invoice"), "asked", None)
     assert searched[0].get("source") is None and searched[1]["source"] == "mail"  # Messages' one look an hour is used
+
+
+def test_a_search_uses_no_slot_of_a_source_it_does_not_read(browsing):
+    client, june, fake = browsing
+    limits = {"mail.read": {"max": 1, "per": 3600}, "messages.read": {"max": 5, "per": 3600}}
+    (client.app.state.settings.server.data_dir / "sentinel.json").write_text(json.dumps({"limits": limits}))
+    searched: list[dict] = []
+    run = june.agent_tools.run
+
+    async def watching(name, args, turn):
+        searched.append(dict(args))
+        return await run(name, args, turn)
+
+    june.agent_tools.run = watching
+    june.inbox.readable = lambda withheld=(): {"mail"}  # Messages kept home: a search reads mail only
+    client.portal.call(june._use_tool, call("search_messages", query="invoice"), "asked", None)
+    sentinel = june.gate.sentinel
+    assert sum(1 for _ in sentinel._windows["messages.read"]) == 0  # no Messages slot used
+    june.inbox.readable = lambda withheld=(): {"mail", "messages"}
+    result, *_ = client.portal.call(june._use_tool, call("search_messages", query="invoice"), "asked", None)
+    # Mail is at its limit: the search reads Messages, rather than charging Messages and then being refused.
+    assert not result.startswith("That didn't happen") and searched[-1]["source"] == "messages"
+    assert sum(1 for _ in sentinel._windows["messages.read"]) == 1
 
 
 def test_choosing_what_a_search_reads_counts_once(tmp_path):

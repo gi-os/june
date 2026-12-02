@@ -189,9 +189,19 @@ def title_words(title: str) -> list[str]:
 
 
 def visible(page: Page) -> list:
-    """The facts a night job may read: not those waiting in the owner's review list (``memory/review.py``). Counted in
-    the jobs' attempt keys too, so a fact the owner keeps is looked at again."""
+    """The facts a night job may read: not those waiting in the owner's review list (``memory/review.py``)."""
     return [fact for fact in page.facts if not held(fact)]
+
+
+def seen_as(page: Page) -> str:
+    """What a night job read of a page, for its attempt key: the ids of the facts it may read. A fact the owner keeps,
+    adds or takes out changes it, so the job looks again, even when the count comes back to what it was."""
+    return hashlib.sha256(",".join(sorted(fact.id for fact in visible(page))).encode()).hexdigest()[:12]
+
+
+def shown_facts(page: Page, most: int = 12) -> list:
+    """The facts a night job puts in front of its model, newest first."""
+    return sorted(visible(page), key=lambda fact: fact.date, reverse=True)[:most]
 
 
 def review_digest(*pages: Page) -> str:
@@ -1190,8 +1200,7 @@ class Worker:
 
     @staticmethod
     def _facts_text(page: Page, most: int = 12) -> str:
-        newest = sorted(visible(page), key=lambda fact: fact.date, reverse=True)[:most]
-        return "\n".join(f"- {fact.date.isoformat()}: {fact.text}" for fact in newest)
+        return "\n".join(f"- {fact.date.isoformat()}: {fact.text}" for fact in shown_facts(page, most))
 
     async def _merge(self, pages: list[Page]) -> str | None:
         """One pair of pages that may be the same, if a model is clear that they are. Nothing is merged on a
@@ -1260,7 +1269,7 @@ class Worker:
         withheld = self._withheld()
         lacking = sorted((p for p in pages if not p.summary and p.summary_by != "you" and len(visible(p)) >= 2), key=lambda p: -len(visible(p)))
         for page in lacking:
-            key = f"summary:{page.id}:{len(visible(page))}"
+            key = f"summary:{page.id}:{seen_as(page)}"
             if self._tried(key) or not self._page_allowed(page, withheld):
                 continue
             facts = self._facts_text(page)
@@ -1278,7 +1287,7 @@ class Worker:
             if len(line) < 12 or looks_broken(line) or not grounded(line, facts, [page.title]):
                 return f"no summary for {page.title}: the answer wasn't usable"
             try:
-                origin = least_trusted(fact.origin for fact in page.facts)  # written from all of them, so as trusted as the least
+                origin = least_trusted(fact.origin for fact in shown_facts(page))  # written from these, so as trusted as the least
                 await asyncio.to_thread(
                     self.state.mine.store.set_summary, page.id, line, origin=origin, change=self._change_id("summaries"), job="worker"
                 )
@@ -1294,7 +1303,7 @@ class Worker:
         todo = [
             page
             for page in sorted(pages, key=lambda p: p.updated, reverse=True)
-            if visible(page) and self._page_allowed(page, withheld) and not self._tried(f"mentions:{page.id}:{len(visible(page))}")
+            if visible(page) and self._page_allowed(page, withheld) and not self._tried(f"mentions:{page.id}:{seen_as(page)}")
         ][:5]
         if not todo:
             return None
@@ -1305,7 +1314,7 @@ class Worker:
                 for fact in sorted(visible(page), key=lambda fact: fact.date, reverse=True)[:3]
                 if fact.source is not None and fact.set_by == "june"
             ]
-        keys = [f"mentions:{page.id}:{len(visible(page))}" for page in todo]
+        keys = [f"mentions:{page.id}:{seen_as(page)}" for page in todo]
         if not lines:
             self._mark(*keys)
             return None
