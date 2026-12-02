@@ -52,12 +52,17 @@ class Writing(BaseModel):
     place: str | None = Field(default=None, max_length=80)
 
 
-def clean_sample(writing: Writing) -> Writing | None:
-    scan = redact.scan(writing.text)
+def clean_sample_text(text: str) -> str | None:
+    scan = redact.scan(text)
     text = scan.text[:MAX_SAMPLE_TEXT]
     if DROP_SAMPLE.intersection(scan.kinds) or not text.strip():
         return None
-    return writing.model_copy(update={"text": text})
+    return text
+
+
+def clean_sample(writing: Writing) -> Writing | None:
+    text = clean_sample_text(writing.text)
+    return writing.model_copy(update={"text": text}) if text is not None else None
 
 
 class StyleModel(Protocol):
@@ -176,12 +181,16 @@ class WritingStyle:
         for source, records in samples.items():
             cleaned = clean[source] = {}
             for value in records.values():
+                if not isinstance(value, dict) or not isinstance(value.get("text"), str):
+                    continue
+                text = clean_sample_text(value["text"])
+                if text is None:
+                    continue
                 try:
-                    writing = clean_sample(Writing.model_validate(value))
+                    writing = Writing.model_validate({**value, "text": text})
                 except ValidationError:
                     continue
-                if writing is not None:
-                    cleaned[writing.id] = writing.model_dump(exclude_none=True)
+                cleaned[writing.id] = writing.model_dump(exclude_none=True)
         if clean != samples:
             self._data["samples"] = clean
             self._save()

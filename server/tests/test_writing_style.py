@@ -159,8 +159,30 @@ def test_style_reload_keeps_bounded_normalized_text_and_skips_invalid_samples(se
     path.write_text(json.dumps(state))
     restarted = WritingStyle(data_dir)
     assert restarted.enabled("mail")
+    assert restarted.count("mail") == 2
+    assert list(json.loads(path.read_text())["samples"]["mail"]) == ["keep", "too-long"]
+
+
+def test_style_reload_recovers_overlong_sample_without_its_export(settings):
+    data_dir = settings.server.data_dir
+    write_export(settings, "mail", {"id": "sent", "text": "Original writing.", "authored_by_you": True})
+    style = WritingStyle(data_dir)
+    style.connect("mail")
+    folder = data_dir / "style"
+    (folder / "mail.jsonl").unlink()
+    path = folder / "state.json"
+    state = json.loads(path.read_text())
+    sample = state["samples"]["mail"]["sent"]
+    sample["text"] = "Your verification code is 482913. " + "ﬃ" * 32001
+    path.write_text(json.dumps(state))
+
+    restarted = WritingStyle(data_dir)
+    expected = ("Your verification code is [code removed]. " + "ffi" * 32001)[:32000]
     assert restarted.count("mail") == 1
-    assert list(json.loads(path.read_text())["samples"]["mail"]) == ["keep"]
+    assert json.loads(path.read_text())["samples"]["mail"]["sent"] == {**sample, "text": expected}
+    stub = StubLocalModel()
+    asyncio.run(restarted.train(GPUStyleModel(stub)))
+    assert stub.training == [[expected[:2000]]]
 
 
 def test_failed_connect_does_not_keep_or_train_on_imported_writing(settings, monkeypatch):
