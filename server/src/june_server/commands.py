@@ -1,7 +1,7 @@
 """Commands June runs on the home server, the way OpenClaw's exec tool does.
 
 June works in ``<data_dir>/workspace``. A few read-only basics run at once:
-disk, uptime, processes, a short ping, and listing or reading files inside the
+disk, uptime, processes, and listing or reading files inside the
 workspace. Anything else is an approval card in chat with the exact command,
 and runs only after you approve it on the phone ("I ask before anything I
 can't take back", SOUL.md).
@@ -10,24 +10,37 @@ The safe ones run without a shell, so nothing in them can chain another
 command. An approved command runs as written, in a shell, because you read it
 before you approved it. Either way it runs in the workspace, with a time
 limit, and only the end of a long output is kept.
+
+An approved command also runs inside a sandbox (``sandbox.py``: Seatbelt on a Mac, bubblewrap on
+Linux). It can write only in the workspace, read nothing of June's data folder, its ``secrets/``
+or the owner's keys, reach no network unless it was approved with network, and not start ``sudo``,
+``security`` or ``osascript``. The read-only basics above run as they are: they are checked word
+by word. ``ping`` is not one of them: a host name in it is a way to send data out. When the machine has no sandbox, or
+``JUNE_COMMAND_SANDBOX=off`` is set, commands still run, unsandboxed, and ``june doctor`` says so.
 """
 
 from __future__ import annotations
 
 import os
+import logging
 import re
 import shlex
+import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
+from . import sandbox
 from .config import DEFAULT_GIT_COMMIT_EMAIL
+
+log = logging.getLogger("june.commands")
 
 TIMEOUT_SECONDS = 60
 MOST_OUTPUT = 4000
 
 # Read-only basics that run without asking.
 SAFE = {
-    "date", "df", "du", "echo", "head", "hostname", "ls", "ping", "pmset", "ps", "sw_vers",
+    "date", "df", "du", "echo", "head", "hostname", "ls", "pmset", "ps", "sw_vers",
     "tail", "uname", "uptime", "wc", "whoami", "cat",
 }  # fmt: skip
 # These read files: their paths must stay inside the workspace.
@@ -54,9 +67,22 @@ _SHELL_MARKS = set(";|&<>`$\n\\(){}*?")
 
 
 class Commands:
-    def __init__(self, workspace: Path, *, git_commit_email: str = DEFAULT_GIT_COMMIT_EMAIL) -> None:
+    def __init__(
+        self, workspace: Path, *, git_commit_email: str = DEFAULT_GIT_COMMIT_EMAIL,
+        data_dir: Path | None = None, config_file: Path | None = None,
+    ) -> None:
         self.workspace = workspace
         self.git_commit_email = git_commit_email
+        # June's data folder holds the workspace; the sandbox keeps everything else in it from commands.
+        self.data_dir = data_dir if data_dir is not None else workspace.parent
+        # The config file in use, so a command cannot read it. If not given, the sandbox looks for it the way
+        # the server does ($JUNE_CONFIG, then config/june.local.toml): a file named some other way, given with
+        # ``--config``, is only hidden when the caller passes it here.
+        self.config_file = config_file
+        # Read once, at start-up (the server builds this when it starts).
+        self.sandbox_off = sandbox.disabled()
+        if self.sandbox_off:
+            log.warning("%s=off: commands June runs are NOT sandboxed on this machine.", sandbox.OFF_VARIABLE)
 
     def inside(self, path: Path) -> bool:
         """True if ``path``, with every link followed, is the workspace or in it."""
@@ -110,9 +136,6 @@ class Commands:
             return not any(a.startswith(("/", "~")) or ".." in Path(a).parts for a in args[1:] if not a.startswith("-"))
         if program not in SAFE:
             return False
-        if program == "ping":
-            # A few pings, never a flood: "-c" with up to 5.
-            return "-c" in args and args.index("-c") + 1 < len(args) and args[args.index("-c") + 1].isdigit() and 0 < int(args[args.index("-c") + 1]) <= 5 and not any(a in ("-f", "-i") for a in args)
         if program == "pmset":
             return args[:1] == ["-g"]
         if program == "ps":
@@ -173,8 +196,15 @@ class Commands:
                 after_dashes = True  # everything after it is a file name, even if it starts with a dash
         return any(not self.inside(where / arg) for arg in operands)
 
-    def run(self, command: str, *, shell: bool, folder: str = "") -> tuple[int, str]:
-        """Run in the workspace (or a folder in it). Returns the exit code and the output (the end of it, if long)."""
+    def sandboxed(self, command: str, *, shell: bool) -> bool:
+        """True when this command runs inside the sandbox: everything but a read-only basic."""
+        return not (not shell and self.is_safe(command))
+
+    def run(self, command: str, *, shell: bool, folder: str = "", network: bool = False) -> tuple[int, str]:
+        """Run in the workspace (or a folder in it). Returns the exit code and the output (the end of it, if long).
+
+        A command that is not a read-only basic runs in the sandbox (see the top of this file).
+        ``network=True`` is for a command the owner approved with network; nothing sets it yet."""
         self.workspace.mkdir(parents=True, exist_ok=True)
         where = self.folder(folder)
         if where is None or not where.is_dir():
@@ -183,7 +213,7 @@ class Commands:
             # A safe chain runs part by part, without a shell, stopping at the first that fails.
             outputs = []
             for part in self.parts(command):
-                code, output = self.run(part, shell=False, folder=folder)
+                code, output = self.run(part, shell=False, folder=folder, network=network)
                 outputs.append(output)
                 if code != 0:
                     return code, "\n".join(o for o in outputs if o)
@@ -201,6 +231,22 @@ class Commands:
             "GIT_COMMITTER_EMAIL": self.git_commit_email,
             "GIT_TERMINAL_PROMPT": "0",
         }
+        private_temp: Path | None = None
+        if not self.sandbox_off and self.sandboxed(command, shell=shell):
+            # A throwaway temp folder: the only place outside the workspace a command may write.
+            private_temp = Path(tempfile.mkdtemp(prefix="june-cmd-"))
+            wrapped = sandbox.command_wrap(
+                argv, workspace=self.workspace, data_dir=self.data_dir, config_file=self.config_file,
+                network=network, temp=private_temp, cwd=where
+            )
+            if wrapped is not None:
+                argv = wrapped
+                # ~/.config is off limits in there; an empty place keeps git and others from warning about it.
+                env["XDG_CONFIG_HOME"] = str(private_temp.resolve())
+                if sandbox.backend() == "seatbelt":
+                    env["TMPDIR"] = str(private_temp.resolve())
+            else:
+                log.warning("No sandbox on this machine (macOS sandbox-exec or Linux bubblewrap): running unsandboxed.")
         try:
             done = subprocess.run(
                 argv, cwd=where, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=TIMEOUT_SECONDS
@@ -209,6 +255,9 @@ class Commands:
             return 124, f"stopped after {TIMEOUT_SECONDS} s"
         except OSError as problem:
             return 127, str(problem)
+        finally:
+            if private_temp is not None:
+                shutil.rmtree(private_temp, ignore_errors=True)
         output = (done.stdout + done.stderr).strip()
         if len(output) > MOST_OUTPUT:
             output = "…" + output[-MOST_OUTPUT:]
