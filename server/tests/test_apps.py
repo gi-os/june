@@ -831,6 +831,18 @@ def test_a_limit_is_set_with_the_form_and_removed_with_zero():
     assert "Gifts" in of_type(blocks, "form")[0]["fields"][0]["choices"]
 
 
+def test_a_negative_or_odd_limit_changes_nothing_and_only_zero_removes_one():
+    saved = {"limits": {"Coffee": "40", "Home": "90"}}
+    for entered in ("-10", "-0.01", "abc", "NaN", ""):
+        answer, _ = budget(saved, action="set_limit", values={"category": "Coffee", "limit": entered})
+        assert answer["state"] == saved, entered  # the saved limit stays
+        assert answer["message"] == "Enter 0 or more. 0 removes a limit."
+    answer, _ = budget(saved, action="set_limit", values={"category": "Coffee", "limit": "0"})
+    assert answer["state"] == {"limits": {"Home": "90"}} and answer["message"] == "Limit for Coffee removed"
+    answer, _ = budget(saved, action="set_limit", values={"category": "Coffee", "limit": "0.00"})
+    assert answer["state"] == {"limits": {"Home": "90"}}
+
+
 def test_the_budget_shows_other_currencies_and_survives_odd_data():
     answer, _ = budget({"limits": {"Food": "100"}}, [("-12.50", "2026-12-02", "Food")], currency="EUR")
     assert answer["summary"] == "€87.50 left this month"
@@ -854,3 +866,146 @@ def test_what_comes_back_from_an_app_is_checked_even_when_it_looks_fine():
     assert accept(Outcome(problem="it printed too much")).problem == "it printed too much"
     assert accept(Outcome(output={"blocks": [], "proposal": {"title": "x"}})).refused
     assert accept(Outcome(output={"blocks": []})).problem == ""  # an empty view is a view
+
+
+# --- what a review found: runs and changes happen together or not at all, ids don't cost memory, actions take one kind of input ---
+
+
+def test_a_change_whose_run_blows_up_puts_the_old_code_back(tmp_path):
+    apps = new_apps(tmp_path)
+    meta = make(apps)
+    before = apps.get(meta.id)
+
+    class Blows(PlainRunner):
+        def run(self, folder, request):
+            raise RuntimeError("the runner has a bug: Quiet Heron 77.31")
+
+    apps.runner = Blows()
+    ran = apps.change(meta.id, ECHO.replace("runs:", "ran:"))
+    assert (ran.ok, ran.problem) == (False, "it couldn't be run")  # not a crash, and nothing of the message
+    assert apps.code(meta.id) == ECHO and state_of(apps, meta.id) == {"runs": 1}
+    apps.runner = PlainRunner()
+    assert apps.refresh(meta.id).blocks[0]["text"] == "runs: 2" and apps.get(meta.id).problem is None  # the old program still runs
+    assert before.blocks[0]["text"] == "runs: 1"
+
+
+def test_a_change_that_is_interrupted_in_the_middle_puts_the_old_code_back_too(tmp_path, monkeypatch):
+    apps = new_apps(tmp_path)
+    meta = make(apps)
+
+    def interrupted(*args, **kwargs):
+        raise MemoryError
+
+    monkeypatch.setattr(apps, "_run", interrupted)
+    with pytest.raises(MemoryError):
+        apps.change(meta.id, ECHO.replace("runs:", "ran:"))
+    assert apps.code(meta.id) == ECHO  # the program that was approved is not the one that stays
+    assert apps.meta(meta.id).failed == "" and state_of(apps, meta.id) == {"runs": 1}
+
+
+def test_a_result_that_cannot_be_saved_leaves_every_file_as_it_was(tmp_path, monkeypatch):
+    apps = new_apps(tmp_path)
+    meta = make(apps)
+    folder = tmp_path / "apps" / meta.id
+    files = {name: (folder / name).read_text() for name in ("state.json", "view.json")}
+    real_write = apps_module._write
+
+    def full_disk(path, text):
+        if path.name == "view.json":  # the state was already replaced when this one fails
+            raise OSError("no space left on the device")
+        real_write(path, text)
+
+    monkeypatch.setattr(apps_module, "_write", full_disk)
+    ran = apps.change(meta.id, ECHO.replace("runs:", "ran:"))
+    assert (ran.ok, ran.problem) == (False, "its result couldn't be saved")
+    assert {name: (folder / name).read_text() for name in files} == files  # the state went back too
+    assert apps.code(meta.id) == ECHO  # and so did the code
+    result = apps.act(meta.id, "tap", None)
+    assert result.view.problem == "Couldn't refresh" and state_of(apps, meta.id) == {"runs": 1}  # a failed save is a failed run
+    monkeypatch.setattr(apps_module, "_write", real_write)
+    assert apps.refresh(meta.id).blocks[0]["text"] == "runs: 2"
+
+
+def test_an_answer_nested_too_deep_is_a_failed_run_not_a_crash(tmp_path):
+    apps = new_apps(tmp_path)
+    meta = make(apps)
+    deep = "print('[' * 100000 + ']' * 100000)\n"
+    ran = apps.change(meta.id, deep)
+    assert (ran.ok, ran.problem) == (False, "its answer wasn't JSON")
+    assert apps.code(meta.id) == ECHO
+    state_deep = "import json\nprint('{\"blocks\": [], \"state\": ' + '[' * 3000 + ']' * 3000 + '}')\n"
+    assert apps.change(meta.id, state_deep).ok is False and apps.code(meta.id) == ECHO
+
+
+def test_a_change_is_only_applied_to_the_source_it_was_written_for(tmp_path):
+    apps = new_apps(tmp_path)
+    meta = make(apps)
+    based_on = apps_module.revision(apps.code(meta.id))
+    chart = ECHO.replace("runs:", "times:")
+    rename = ECHO.replace("runs:", "ran:")
+    assert apps.change(meta.id, chart, base=based_on).ok  # the first goes in
+    with pytest.raises(AppError, match="changed after this was asked"):
+        apps.change(meta.id, rename, base=based_on)  # the second was written for the old source
+    assert apps.code(meta.id) == chart  # and doesn't undo the first
+    assert apps.change(meta.id, rename, base=apps_module.revision(chart)).ok  # asked again from what's there now
+    assert apps.change(meta.id, chart).ok  # no base: no check (the app's own code, or a test)
+
+
+def test_ids_made_up_in_requests_leave_no_locks_behind(tmp_path):
+    apps = new_apps(tmp_path)
+    for number in range(200):
+        fake = f"app_{number:08x}"  # looks right, isn't there
+        for call in (apps.get, apps.refresh, apps.remove, apps.code):
+            with pytest.raises(ApiError):
+                call(fake)
+        with pytest.raises(ApiError):
+            apps.act(fake, "tap", None)
+    assert apps._locks == {}
+    meta = make(apps)
+    apps.get(meta.id)
+    assert list(apps._locks) == [meta.id]  # one for an app that is there
+    apps.remove(meta.id)
+    assert apps._locks == {}
+
+
+@pytest.mark.parametrize(
+    "first, second",
+    [
+        ("button", "form"),  # a Quick Add button and an Add form that both send `add`
+        ("form", "button"),
+        ("row", "form"),
+        ("form", "row"),
+    ],
+)
+def test_a_tap_and_a_form_cannot_share_an_action(first, second):
+    shapes = {
+        "button": {"type": "buttons", "items": [{"action_id": "add", "label": "Quick add"}]},
+        "row": {"type": "list", "items": [{"title": "Coffee", "action_id": "add"}]},
+        "form": {"type": "form", "id": "f", "fields": [{"id": "amount", "label": "Amount", "kind": "money", "required": True}], "submit": {"action_id": "add", "label": "Add"}},
+    }
+    blocks, dropped = clean_blocks([shapes[first], shapes[second]])
+    assert dropped == 1 and [b["type"] for b in blocks] == [shapes[first]["type"]]  # the second is the one that goes
+
+
+def test_taps_can_share_an_action_and_so_can_forms_that_take_the_same_input():
+    def form(form_id, required):
+        return {"type": "form", "id": form_id, "fields": [{"id": "amount", "label": "Amount", "kind": "money", "required": required}], "submit": {"action_id": "add", "label": "Add"}}
+
+    taps = [{"type": "buttons", "items": [{"action_id": "go", "label": "Go"}]}, {"type": "list", "items": [{"title": "x", "action_id": "go"}]}]
+    assert clean_blocks(taps) == (taps, 0)
+    assert clean_blocks([form("one", True), form("two", True)])[1] == 0
+    blocks, dropped = clean_blocks([form("one", True), form("two", False)])  # required in one, not in the other
+    assert dropped == 1 and [b["id"] for b in blocks] == ["one"]
+
+
+def test_a_button_that_shares_a_form_action_still_works(tmp_path):
+    shared = (
+        "import json, sys\nrequest = json.load(sys.stdin)\n"
+        "print(json.dumps({'blocks': [{'type': 'buttons', 'items': [{'action_id': 'add', 'label': 'Quick add'}]},"
+        " {'type': 'form', 'id': 'f', 'fields': [{'id': 'amount', 'label': 'Amount', 'kind': 'money', 'required': True}],"
+        " 'submit': {'action_id': 'add', 'label': 'Add'}}], 'message': request.get('action', 'seen')}))\n"
+    )
+    apps = new_apps(tmp_path)
+    meta = make(apps, code=shared, title="Shared")
+    assert [b["type"] for b in apps.get(meta.id).blocks] == ["buttons"]  # the form that asked for values the button can't send is gone
+    assert apps.act(meta.id, "add", None).message == "add"  # so a tap with no values is fine, and isn't a 422 about `amount`

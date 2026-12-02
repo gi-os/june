@@ -84,6 +84,6 @@ class BundledRunner:
 def sample_apps(root: Path, data) -> Apps:
     """The sample server's apps: its one Budget, with limits already set."""
     apps = Apps(root=root, data=data, runner=BundledRunner())
-    apps.make("Budget", "sage", budget_code(), ["money"], app_id=SAMPLE_ID, state={"limits": dict(SAMPLE_LIMITS)})
+    apps.make("Budget", "sage", budget_code(), ["money"], app_id=SAMPLE_ID, state={"limits": dict(SAMPLE_LIMITS)}, origin="shipped")
     apps.first_run(SAMPLE_ID)  # so the list already has its summary
     return apps

@@ -414,3 +414,19 @@ def test_what_runs_before_you_keep_it_is_the_program_that_ships_with_the_server(
     # Code a model wrote waits for your OK (make_app). What is offered without it is the shipped file, byte for byte.
     app = offered(home)
     assert state_of(home).apps.code(app["id"]) == budget_code()
+
+
+def test_a_change_she_proposed_is_not_applied_over_a_newer_edit(home):
+    state = state_of(home)
+    app_id = kept_app(home)
+    proposal = state.suggestions.propose_change(app_id, NEWER, "Say times", "It reads better")
+    edited = ECHO.replace("runs:", "edited:")
+    assert state.apps.change(app_id, edited).ok  # the app was edited (in chat, say) while the proposal waited
+    done = decide(home, proposal.id, "approve")
+    assert done["status"] == "failed" and done["result"].startswith("Not changed: the app was changed after this was asked")
+    assert state.apps.code(app_id) == edited
+
+
+def test_the_program_she_offers_is_marked_as_shipping_with_the_server(home):
+    app = offered(home)
+    assert state_of(home).apps.meta(app["id"]).origin == "shipped"  # a cloud model may see it, because it's public

@@ -96,9 +96,11 @@ def run(request):
         if category and limit is not None and limit > 0:
             limits[category] = str(limit)
             message = f"Limit for {category} saved"
-        elif category:
+        elif category and limit == 0:
             limits.pop(category, None)
             message = f"Limit for {category} removed"
+        elif category:
+            message = "Enter 0 or more. 0 removes a limit."  # a negative or odd amount changes nothing
 
     found, currency = spending(request.get("data", {}).get("money", {}), request["today"][:7])
     spent = sum((total for total, _ in found.values()), Decimal(0))

@@ -135,7 +135,7 @@ class SandboxRunner:
             return Outcome(problem="the sandbox isn't available on this machine")
         try:
             payload = json.dumps(request, allow_nan=False).encode()
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, RecursionError):
             return Outcome(problem="its data couldn't be sent")
         if len(payload) > MOST_INPUT:
             return Outcome(problem="there is too much data for an app")
@@ -159,7 +159,7 @@ class SandboxRunner:
             return Outcome(problem=where_it_failed(err) if err else f"it didn't start (exit {status})")
         try:
             output = json.loads(out.decode("utf-8"), parse_constant=_no_constants)
-        except (ValueError, UnicodeDecodeError):
+        except (ValueError, UnicodeDecodeError, RecursionError):  # too deeply nested is not JSON we take
             return Outcome(problem="its answer wasn't JSON")
         if not isinstance(output, dict):
             return Outcome(problem="its answer wasn't a JSON object")
@@ -238,6 +238,7 @@ class Meta:
     status: str = "ready"  # "suggested": June made it on her own and offers it. Until it is kept it only shows its view
     why: str = ""  # one line: why June made it, or what she wants to change in an app you kept
     proposal_id: str = ""  # the proposal that keeps it, or makes the change
+    origin: str = "home"  # who wrote the code now: "home" (the model at home, or you), "cloud" (a cloud model) or "shipped"
 
 
 def _write(path: Path, text: str) -> None:
@@ -251,6 +252,11 @@ def _write(path: Path, text: str) -> None:
     finally:
         with contextlib.suppress(FileNotFoundError):
             temporary.unlink()
+
+
+def revision(code: str) -> str:
+    """A short fingerprint of an app's source, so a change can say which source it was written for."""
+    return hashlib.sha256(code.encode("utf-8")).hexdigest()[:16]
 
 
 def _digest(data: dict, today: dt.date) -> str:
@@ -282,6 +288,10 @@ class Apps:
     # --- reading ---
 
     def _lock(self, app_id: str) -> threading.Lock:
+        """The lock of one app. Only an app that is there gets one, so ids made up in a request cost nothing."""
+        self._folder(app_id)
+        if not (self.root / app_id / "app.json").is_file():
+            raise not_found("App")
         with self._guard:
             return self._locks.setdefault(app_id, threading.Lock())
 
@@ -388,7 +398,7 @@ class Apps:
 
     def make(
         self, title: str, pebble: str, code: str, reads: list[str], *, app_id: str | None = None, state: dict | None = None,
-        status: str = "ready", why: str = "",
+        status: str = "ready", why: str = "", origin: str = "home",
     ) -> Meta:
         """Write a new app. It has no view until it runs once. ``app_id`` and ``state`` are for the sample server's own app;
         ``status`` "suggested" and ``why`` for one June made on her own."""
@@ -401,35 +411,52 @@ class Apps:
             folder = self.root / app_id
             folder.mkdir(parents=True, mode=0o700)
             now = iso(clock.now())
-            meta = Meta(id=app_id, title=title, pebble=pebble, reads=reads, created_at=now, updated_at=now, status=status, why=clean(why)[:200])
+            meta = Meta(id=app_id, title=title, pebble=pebble, reads=reads, created_at=now, updated_at=now, status=status, why=clean(why)[:200], origin=origin)
             _write(folder / "app.py", code)
             _write(folder / "state.json", json.dumps(state or {}))
             self._save_meta(meta)
         return meta
 
-    def create(self, title: str, pebble: str, code: str, reads: list[str], *, status: str = "ready", why: str = "") -> tuple[Meta, Ran]:
+    def create(
+        self, title: str, pebble: str, code: str, reads: list[str], *, status: str = "ready", why: str = "", origin: str = "home"
+    ) -> tuple[Meta, Ran]:
         """Make an app and run it once. An app that doesn't run is not kept: ``Ran.ok`` says so."""
-        meta = self.make(title, pebble, code, reads, status=status, why=why)
+        meta = self.make(title, pebble, code, reads, status=status, why=why, origin=origin)
         ran = self.first_run(meta.id)
         if not ran.ok:
             self.remove(meta.id, tell=False)
         return meta, ran
 
-    def change(self, app_id: str, code: str) -> Ran:
-        """Put new code in place and run it. If it doesn't run, the old code, view and state stay as they were."""
+    def change(self, app_id: str, code: str, *, base: str | None = None, origin: str = "home") -> Ran:
+        """Put new code in place and run it. If it doesn't run, or anything goes wrong on the way, the old code, view
+        and state stay as they were. ``base`` is the ``revision`` of the source the change was written for: an app
+        that was changed since is refused (``AppError``), so an older approval can't undo a newer edit."""
         code = self.check_code(code)
         with self._lock(app_id):
             meta = self._meta(app_id)
-            before = replace(meta)
             old = self.code(app_id)
-            _write(self._folder(app_id) / "app.py", code)
-            meta.failed = ""  # new code: it runs on the same data again
-            ran = self._run(meta, *self._snapshot(meta))
+            if base is not None and revision(old) != base:
+                raise AppError("the app was changed after this was asked, so it wasn't applied. Ask again from the app as it is now")
+            before, folder = replace(meta), self._folder(app_id)
+            try:
+                _write(folder / "app.py", code)
+                meta.failed, meta.origin = "", origin  # new code: it runs on the same data again
+                ran = self._run(meta, *self._snapshot(meta))
+            except BaseException:
+                self._put_back(folder, old, before)
+                raise
             if not ran.ok:
-                _write(self._folder(app_id) / "app.py", old)
-                self._save_meta(before)
+                self._put_back(folder, old, before)
                 return Ran(view=self._view(before, before.problem), problem=ran.problem, ok=False)
             return ran
+
+    def _put_back(self, folder: Path, code: str, meta: Meta) -> None:
+        """The code and the metadata as they were. Best effort: a failure here is logged, and doesn't hide the first one."""
+        for write in (lambda: _write(folder / "app.py", code), lambda: self._save_meta(meta)):
+            try:
+                write()
+            except OSError as problem:
+                log.warning("Couldn't put an app back as it was (%s)", type(problem).__name__)
 
     def ensure_room(self, title: str) -> None:
         """Say so (before anyone is asked) if there's no room for another app or the title is taken."""
@@ -471,7 +498,7 @@ class Apps:
 
     def unmark(self, app_id: str, proposal_id: str | None = None) -> None:
         """The proposal about this app is decided: it no longer points at one. (Only if it is still the one named.)"""
-        with self._lock(app_id), contextlib.suppress(ApiError):
+        with contextlib.suppress(ApiError), self._lock(app_id):
             meta = self._meta(app_id)
             if proposal_id is None or meta.proposal_id == proposal_id:
                 meta.proposal_id = ""
@@ -523,26 +550,64 @@ class Apps:
     # --- one run ---
 
     def _run(self, meta: Meta, data: dict, digest: str, action: str | None = None, values: dict | None = None) -> Ran:
-        """Run the app (its lock is held). A run that fails keeps the last good view and state."""
+        """Run the app (its lock is held). A run that fails keeps the last good view and state, and so does one whose
+        result can't be saved: the files are replaced together, or not at all."""
         request = {"state": self._state(meta.id), "data": data, "today": clock.today().isoformat()}
         if action:
             request.update(action=action, values=values or {})
-        with self._slots:
-            outcome = self.runner.run(self._folder(meta.id), request)
+        try:
+            with self._slots:
+                outcome = self.runner.run(self._folder(meta.id), request)
+        except Exception as problem:  # a bug in the runner is a run that failed, not a half-made change
+            log.warning("Running app %s went wrong (%s)", meta.id, type(problem).__name__)
+            outcome = Outcome(problem="it couldn't be run")
         answer = accept(outcome)
         if answer.problem:
-            log.warning("App %s didn't run: %s", meta.id, answer.problem)  # the reason holds no app data
-            public = NOT_YET if answer.refused else COULDNT
-            meta.failed, meta.problem = digest, public
-            self._save_meta(meta)
-            return Ran(view=self._view(meta, public), problem=answer.problem, ok=False)
-        folder = self._folder(meta.id)
-        if answer.state is not None:
-            _write(folder / "state.json", json.dumps(answer.state, allow_nan=False))
-        _write(folder / "view.json", json.dumps(answer.blocks))
-        meta.updated_at, meta.summary, meta.digest, meta.failed, meta.problem = iso(clock.now()), answer.summary, digest, "", ""
-        self._save_meta(meta)
+            return self._failed(meta, digest, answer.problem, refused=answer.refused)
+        updated = replace(meta, updated_at=iso(clock.now()), summary=answer.summary, digest=digest, failed="", problem="")
+        try:
+            files = {}
+            if answer.state is not None:
+                files["state.json"] = json.dumps(answer.state, allow_nan=False)
+            files["view.json"] = json.dumps(answer.blocks)
+            files["app.json"] = json.dumps(asdict(updated), indent=1)
+            self._commit(meta.id, files)
+        except (OSError, TypeError, ValueError, RecursionError) as problem:
+            log.warning("App %s ran, but its result couldn't be saved (%s)", meta.id, type(problem).__name__)
+            return self._failed(meta, digest, "its result couldn't be saved")
+        meta.__dict__.update(asdict(updated))
         return Ran(view=self._view(meta), message=answer.message)
+
+    def _failed(self, meta: Meta, digest: str, problem: str, refused: bool = False) -> Ran:
+        log.warning("App %s didn't run: %s", meta.id, problem)  # the reason holds no app data
+        public = NOT_YET if refused else COULDNT
+        meta.failed, meta.problem = digest, public
+        with contextlib.suppress(OSError):
+            self._save_meta(meta)
+        return Ran(view=self._view(meta, public), problem=problem, ok=False)
+
+    def _commit(self, app_id: str, files: dict[str, str]) -> None:
+        """Replace several files together: if one can't be written, the ones already replaced go back as they were."""
+        folder = self._folder(app_id)
+        before: dict[str, str | None] = {}
+        for name in files:
+            try:
+                before[name] = (folder / name).read_text(encoding="utf-8")
+            except FileNotFoundError:
+                before[name] = None
+        done: list[str] = []
+        try:
+            for name, text in files.items():
+                _write(folder / name, text)
+                done.append(name)
+        except BaseException:
+            for name in done:
+                with contextlib.suppress(OSError):
+                    if before[name] is None:
+                        (folder / name).unlink(missing_ok=True)
+                    else:
+                        _write(folder / name, before[name])
+            raise
 
 
 @dataclass
@@ -577,7 +642,7 @@ def accept(outcome: Outcome) -> Answer:
                 return Answer(problem="its state wasn't an object")
             if len(json.dumps(state, allow_nan=False)) > MOST_STATE:
                 return Answer(problem="its state is too big")
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, RecursionError):
             return Answer(problem="its state wasn't plain JSON")
     summary, message = output.get("summary"), output.get("message")
     return Answer(

@@ -250,8 +250,8 @@ def test_list_apps_gives_ids_and_titles_and_the_code_for_one(home, fake_model):
     assert told == "They have no apps yet."
 
 
-def make_tally(client):
-    meta, ran = apps_of(client).create("Tally", "sage", TALLY, ["money"])
+def make_tally(client, origin="home"):
+    meta, ran = apps_of(client).create("Tally", "sage", TALLY, ["money"], origin=origin)
     assert ran.ok and PRIVATE[0] in ran.view.blocks[0]["text"]
     return meta.id
 
@@ -322,24 +322,102 @@ def test_claude_writes_an_app_and_never_sees_its_numbers(on_claude, fake_claude)
     assert any(f"{app_id}: Tally (reads: money)" in json.dumps(result) for result in tool_results)  # it did see the list
 
 
-def test_what_claude_is_told_about_a_failed_run_holds_no_data(on_claude):
+def test_what_claude_is_told_about_a_failed_run_is_only_that_it_did_not_run(on_claude):
     state = prepare(on_claude)
+    cloud = lambda: {"brain": state.brain}  # noqa: E731 (a turn that Claude is answering)
+    assert state.brain.where == "cloud"
 
     async def yes(command, why, folder="", explain=None):
         return "approve"
 
-    app_id = make_tally(on_claude)
+    app_id = make_tally(on_claude, origin="cloud")  # one Claude wrote
+    apps_of(on_claude).get(app_id)
     leaky = (
         "import json, sys\nrequest = json.load(sys.stdin)\n"
         "name = request['data']['money']['transactions'][0]['name']\n"
         "raise type(name.replace(' ', '_'), (Exception,), {})(name + ' 77.31')\n"
     )
-    result, *_ = run_tool(state, "change_app", {"id": app_id, "description": "Break it", "code": leaky}, approver=yes)
-    assert result == "Kept the old version: the new one didn't run (Error on line 4)."  # not the message, not the class name
-    result, *_ = run_tool(state, "make_app", {**MAKE, "title": "Leaky", "code": leaky}, approver=yes)
-    assert result == "Not kept: it didn't run (Error on line 4). Nothing was made."
-    for told in (result, *run_tool(state, "list_apps", {})[:1]):
+    result, *_ = run_tool(state, "change_app", {"id": app_id, "description": "Break it", "code": leaky}, approver=yes, turn=cloud())
+    assert result == "Kept the old version: the new one didn't run."  # not the message, not the class name, not the line
+    result, *_ = run_tool(state, "make_app", {**MAKE, "title": "Leaky", "code": leaky}, approver=yes, turn=cloud())
+    assert result == "Not kept: it didn't run. Nothing was made."
+    for told in (result, *run_tool(state, "list_apps", {}, turn=cloud())[:1]):
         assert not any(word in told for word in PRIVATE) and "Quiet_Heron" not in told
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "raise KeyError('x')\n",
+        "\n\n\n\nraise ValueError('x')\n",  # another kind of error, on another line
+        "import sys\nsys.exit(7)\n",  # an exit code the program picks
+        "import os, signal\nos.kill(os.getpid(), signal.SIGTERM)\n",  # a signal the program picks
+        "print('not json')\n",
+    ],
+)
+def test_a_program_cannot_pick_the_words_a_cloud_model_hears_about_it(on_claude, code):
+    # The kind of error, the line, the exit code and the signal are all chosen by the program, which runs on your numbers:
+    # told to a cloud model they would carry a few of them out each time. It hears one sentence however the program fails.
+    state = prepare(on_claude)
+
+    async def yes(command, why, folder="", explain=None):
+        return "approve"
+
+    heard, *_ = run_tool(state, "make_app", {**MAKE, "title": "Odd", "code": code}, approver=yes, turn={"brain": state.brain})
+    assert heard == "Not kept: it didn't run. Nothing was made."
+    at_home, *_ = run_tool(state, "make_app", {**MAKE, "title": "Odd", "code": code}, approver=yes, turn={})
+    assert at_home.startswith("Not kept: it didn't run (") and len(at_home) > len(heard)  # the model at home still hears why
+
+
+def test_a_cloud_model_sees_only_the_apps_it_wrote_or_that_ship(on_claude):
+    state = prepare(on_claude)
+    apps = apps_of(on_claude)
+    cloud = lambda: {"brain": state.brain}  # noqa: E731
+    private = "PRIVATE_SALARY = 'Quiet Heron pays 7731'\n"
+    secret, _ = apps.create("Salary plan", "mist", private + TALLY, ["money"], origin="home")  # written at home, in a chat that stayed there
+    written, _ = apps.create("Cloudy", "sage", TALLY, ["money"], origin="cloud")
+    shipped, _ = apps.create("Budget", "clay", TALLY, ["money"], origin="shipped")
+
+    seen, *_ = run_tool(state, "list_apps", {}, turn=cloud())
+    assert sorted(line.split(":")[0] for line in seen.splitlines()) == sorted([written.id, shipped.id])
+    assert "Salary" not in seen
+    for hidden in (secret.id,):
+        for name, args in (("list_apps", {"id": hidden}), ("change_app", {"id": hidden, "description": "x", "code": TALLY + "#\n"}), ("remove_app", {"id": hidden})):
+            told, line, _, proposal = run_tool(state, name, args, turn=cloud())
+            assert told.startswith("There's no app with that id") and proposal is None
+            assert "Quiet Heron" not in told
+    code, *_ = run_tool(state, "list_apps", {"id": written.id}, turn=cloud())
+    assert TALLY in code  # what Claude wrote it can read again to change
+    code, *_ = run_tool(state, "list_apps", {"id": shipped.id}, turn=cloud())
+    assert TALLY in code
+    everything, *_ = run_tool(state, "list_apps", {}, turn={})  # the model at home sees them all
+    assert len(everything.splitlines()) == 3
+    assert "Quiet Heron" in run_tool(state, "list_apps", {"id": secret.id}, turn={})[0]
+
+
+def test_who_wrote_the_code_follows_the_code(home, fake_model):
+    apps = apps_of(home)
+    meta, _ = apps.create("Echo", "mist", ECHO, [], origin="cloud")
+    assert apps.meta(meta.id).origin == "cloud"
+    events, _ = asked(home, fake_model, "change_app", id=meta.id, description="At home", code=ECHO.replace("runs:", "ran:"))
+    decide(home, dict(events)["proposal"])
+    assert apps.meta(meta.id).origin == "home"  # the model at home wrote it now: a cloud model no longer sees it
+    events, _ = asked(home, fake_model, "make_app", **{**MAKE, "title": "Made at home"})
+    decide(home, dict(events)["proposal"])
+    assert {m.title: m.origin for m in apps.all()} == {"Echo": "home", "Made at home": "home"}
+
+
+def test_an_older_approval_cannot_undo_a_newer_change(home, fake_model):
+    apps = apps_of(home)
+    meta, _ = apps.create("Echo", "mist", ECHO, [])
+    chart = ECHO.replace("runs:", "times:")
+    rename = ECHO.replace("runs:", "ran:")
+    first, _ = asked(home, fake_model, "change_app", id=meta.id, description="Add a chart", code=chart)
+    second, _ = asked(home, fake_model, "change_app", id=meta.id, description="Rename a field", code=rename)  # both were written for the same source
+    assert decide(home, dict(first)["proposal"])["result"] == "Changed Echo."
+    done = decide(home, dict(second)["proposal"])
+    assert done["status"] == "failed" and done["result"].startswith("Not changed: the app was changed after this was asked")
+    assert apps.code(meta.id) == chart  # the chart is still there
 
 
 def test_what_claude_makes_is_still_shown_to_you_when_cloud_is_never(on_claude, fake_claude):

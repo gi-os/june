@@ -945,7 +945,7 @@ class State:
             if name.startswith("browser_"):
                 return await self._browser_tool(name, args, approver, turn, read_before)
             if name in APP_TOOL_NAMES:
-                return await use_app_tool(self, name, args, approver)
+                return await use_app_tool(self, name, args, approver, turn)
             if self.mcp.owns(name):
                 return await self._mcp_tool(name, args, approver, turn)
             if name == "list_files":
@@ -1819,7 +1819,7 @@ class State:
         )
         messages = [{"role": "system", "content": system}, {"role": "user", "content": asked}]
         tools: list[ToolLine] = []
-        turn: dict = {"run": run, "withheld": withheld}
+        turn: dict = {"run": run, "withheld": withheld, "brain": brain}
         offered = await self._offered()
         approvals = 0
 

@@ -208,19 +208,33 @@ Block = Annotated[
 _BLOCK = TypeAdapter(Block)
 
 
+def _needs(block) -> dict[str, tuple | None]:
+    """What each action a block offers takes: nothing for a tap (a button, a list row), the fields for a form's submit."""
+    if isinstance(block, Form):
+        fields = tuple((f.id, f.kind, tuple(f.choices or ()), bool(f.required)) for f in block.fields)
+        return {block.submit.action_id: fields}
+    if isinstance(block, Buttons):
+        return {item.action_id: None for item in block.items}
+    if isinstance(block, Rows):
+        return {item.action_id: None for item in block.items if item.action_id}
+    return {}
+
+
 def clean_blocks(raw: Any) -> tuple[list[dict], int]:
     """The blocks that fit the contract, as plain dicts, and how many were dropped.
 
     Blocks come out in the order they went in, at most 200. A block of an unknown type, or one
-    with a field that doesn't fit, is dropped on its own. Two forms can't share a submit action
-    with different fields, and a form can't share its id with another, so the second one goes.
+    with a field that doesn't fit, is dropped on its own. One action id takes one kind of input:
+    a tap and a form can't share it, and neither can two forms with different fields (or a field
+    that is required in one and not in the other), or a button would ask for values it has no way
+    to send. The block that comes second is the one dropped. Two forms can't share an id either.
     """
     if not isinstance(raw, list):
         raise ValueError("blocks must be a list")
     kept: list[dict] = []
     dropped = 0
     form_ids: set[str] = set()
-    submits: dict[str, list] = {}
+    takes: dict[str, tuple | None] = {}
     for item in raw:
         if len(kept) >= MOST_BLOCKS:
             dropped += 1
@@ -230,13 +244,13 @@ def clean_blocks(raw: Any) -> tuple[list[dict], int]:
         except ValidationError:
             dropped += 1
             continue
+        needs = _needs(block)
+        if any(name in takes and takes[name] != need for name, need in needs.items()) or (isinstance(block, Form) and block.id in form_ids):
+            dropped += 1
+            continue
         if isinstance(block, Form):
-            fields = [(field.id, field.kind, tuple(field.choices or ())) for field in block.fields]
-            if block.id in form_ids or submits.get(block.submit.action_id, fields) != fields:
-                dropped += 1
-                continue
             form_ids.add(block.id)
-            submits[block.submit.action_id] = fields
+        takes.update(needs)
         kept.append(block.model_dump(mode="json", exclude_none=True))
     if dropped:
         log.warning("Dropped %d block(s) that didn't fit the contract", dropped)

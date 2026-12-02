@@ -24,7 +24,7 @@ in:  {"state": {...}, "data": {"money": {...}}, "today": "2026-12-02", "action":
 out: {"blocks": [...], "state": {...}?, "summary": "$412 left this month"?, "message": "Saved"?}
 ```
 
-Everything it prints is checked before anything is kept: each block against the contract (a bad one is dropped, at most 200, and a run where none fit fails), `state` an object under 256 KB. A run that fails keeps the last good view and the last state. An answer with a `proposal` is refused for now (`ActionResult.proposal` is there for later): an app never reaches outside itself.
+Everything it prints is checked before anything is kept: each block against the contract (a bad one is dropped, at most 200, and a run where none fit fails), `state` an object under 256 KB. A run that fails keeps the last good view and the last state, and so does one whose result can't be saved: the state, the view and the metadata are replaced together or not at all (the ones already written go back). An answer with a `proposal` is refused for now (`ActionResult.proposal` is there for later): an app never reaches outside itself.
 
 `data` holds only the kinds the app was made to read. Today that is `money` (`accounts` and `transactions`, the shapes of `GET /money`); a server with nothing connected yet gives it empty lists. Add a kind in `DATA_KINDS` and `State.app_data`, and nowhere else.
 
@@ -32,11 +32,11 @@ An app runs again by itself when the data it reads changes or the day does (a fi
 
 ## Forms and actions
 
-A tap or form sends `POST /apps/{id}/actions/{action_id}`. The action must be one the last good view offers (a button, a list item or a form's submit): an unknown one is a 404. A form's values are checked against its fields before the app sees them, and a bad one is a `422` with `field`. The app gets only values that passed.
+A tap or form sends `POST /apps/{id}/actions/{action_id}`. The action must be one the last good view offers (a button, a list item or a form's submit): an unknown one is a 404. One action id takes one kind of input: a tap and a form can't share it, nor two forms with different fields (or a field required in one and not the other), so a button never gets a 422 about values it can't send. The block that comes second is dropped. A form's values are checked against its fields before the app sees them, and a bad one is a `422` with `field`. The app gets only values that passed.
 
 ## Making, changing, removing
 
-June's tools are `make_app`, `change_app`, `list_apps` and `remove_app` ([`brain.py`](../src/june_server/brain.py)). Making, changing and removing wait for your OK, the same way `run_command` does: a card in chat (a proposal that does it when approved), or an approval that pauses a Desk task. The card says what the app reads, a line about what it does, and how long the code is. It doesn't show the code: the code can only see what the card says it reads. What was approved is what is done, and an app that doesn't run once, or a change that doesn't, isn't kept (the old code, view and state stay).
+June's tools are `make_app`, `change_app`, `list_apps` and `remove_app` ([`brain.py`](../src/june_server/brain.py)). Making, changing and removing wait for your OK, the same way `run_command` does: a card in chat (a proposal that does it when approved), or an approval that pauses a Desk task. The card says what the app reads, a line about what it does, and how long the code is. It doesn't show the code: the code can only see what the card says it reads. What was approved is what is done, and an app that doesn't run once, or a change that doesn't (or that goes wrong on the way), isn't kept: the old code, view and state stay. A change is written for one version of the source: if the app was edited after it was asked, it isn't applied ("Ask again"), so an older approval can't undo a newer edit.
 
 After a web page was read in the same turn, or a tool from outside answered, no app is made or changed until you ask, like `save_skill` and `write_file`.
 
@@ -55,7 +55,9 @@ The bundled skill [`make-an-app`](../src/june_server/bundled_skills/make-an-app/
 
 ## Privacy
 
-What an app reads and shows stays on this machine. A model gets back "made", "changed", "removed", or a short reason a run failed made of fixed words: the kind of built-in error and its line (`KeyError on line 12`), never the message, which could hold a number from the data, and never a class name the code chose. `list_apps` gives ids, titles and what each reads (the code only for one id), never the summary. So a cloud model can write an app's code, but never sees what the app shows, and `never_send` still wins. On a Claude server the same tools run; the tests check that nothing an app showed is in anything sent to Claude.
+What an app reads and shows stays on this machine. A model gets back "made", "changed", "removed", or that a run didn't run. A cloud model hears only that: the kind of error, the line and the exit code are things the program picks, and told to a cloud model they would carry your numbers out a few bits at a time. (The model at home still hears `KeyError on line 12`: the kind of built-in error and its line, never the message.) `list_apps` gives ids, titles and what each reads (the code only for one id), never the summary.
+
+Code written at home may hold what you told the model there, so a cloud model sees only the apps whose code a cloud model wrote, and the programs that ship with the server (`Meta.origin`: `home`, `cloud` or `shipped`). It doesn't see the others, their code or their titles, and can't change or remove them. The origin follows the code: when the model at home rewrites a cloud app it becomes `home`. So a cloud model can write an app's code, but never sees what the app shows, and `never_send` still wins. On a Claude server the same tools run; the tests check that nothing an app showed is in anything sent to Claude.
 
 ## The sample server
 
@@ -66,5 +68,5 @@ What an app reads and shows stays on this machine. A model gets back "made", "ch
 - An app can load only what is inside the Python install it runs on. A standard module that needs a library outside it (a Homebrew one, say `_decimal` with Homebrew's Python) falls back to the pure Python version, or fails to import.
 - Memory is not capped on macOS (`RLIMIT_AS` isn't enforced there): an app that eats memory is stopped only by the 10 second limit.
 - The base Apple profile also opens read access to system files everyone can read (`/usr/lib`, `/usr/share`, `/System`); the account list is denied on top of it.
-- An app that fails or doesn't fail can still tell a cloud model a few bits through whether a change was kept. Each such try needs your OK.
+- A program can still tell a cloud model one bit a try, by whether it ran. Each try needs your OK.
 - Proposals from apps (spending, sending, booking) come later.

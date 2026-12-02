@@ -34,7 +34,7 @@ from pathlib import Path
 
 from . import clock
 from .app_tools import lines_of, reads_text
-from .apps import AppError, Apps, Meta
+from .apps import AppError, Apps, Meta, revision
 from .models import Action, Card, Proposal, ProposalDetail
 from .sample_apps import budget_code
 
@@ -132,7 +132,7 @@ class AppSuggestions:
         self._note("tried", template.kind)
         try:
             meta, ran = await asyncio.to_thread(
-                self.apps.create, template.title, template.pebble, template.code, list(template.reads), status="suggested", why=why
+                self.apps.create, template.title, template.pebble, template.code, list(template.reads), status="suggested", why=why, origin="shipped"
             )
         except AppError as problem:
             log.warning("Couldn't make the %s app to offer: %s", template.kind, problem)
@@ -203,7 +203,7 @@ class AppSuggestions:
 
     # --- a change June wants to make to an app you kept ---
 
-    def propose_change(self, app_id: str, code: str, title: str, why: str) -> Proposal | None:
+    def propose_change(self, app_id: str, code: str, title: str, why: str, origin: str = "home") -> Proposal | None:
         """Ask for your OK to change an app you kept ("Add a groceries line?"). Returns the proposal, or None when
         she shouldn't ask: another offer is open, or the app isn't yours yet, or the new code is what it already has.
         Raises ``AppError`` for code that can't be an app, and the 404 for an app that isn't there."""
@@ -212,6 +212,7 @@ class AppSuggestions:
         if meta.status != "ready" or meta.proposal_id or self.open_offer() or code == self.apps.code(app_id):
             return None
         self._loop = self._running_loop()
+        base = revision(self.apps.code(app_id))  # the change is for this source: if the app is edited first, it isn't applied
         title = " ".join(str(title).split())[:80].rstrip("?") or f"Change the {meta.title} app"
         proposal = Proposal(
             id=PREFIX + secrets.token_hex(5),
@@ -233,7 +234,7 @@ class AppSuggestions:
 
         async def change() -> tuple[bool, str]:
             try:
-                ran = await asyncio.to_thread(self.apps.change, app_id, code)
+                ran = await asyncio.to_thread(lambda: self.apps.change(app_id, code, base=base, origin=origin))
             except Exception as problem:
                 return False, f"Not changed: {getattr(problem, 'message', None) or problem}"
             return (True, f"Changed {meta.title}.") if ran.ok else (False, f"Kept the old version: the new one didn't run ({ran.problem}).")
