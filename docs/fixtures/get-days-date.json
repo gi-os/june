@@ -1,0 +1,34 @@
+{
+  "date": "2026-11-30",
+  "weekday": "Monday",
+  "moon": "waning",
+  "entries": [
+    {
+      "time": "07:45",
+      "text": "Morning brief, 3 cards",
+      "ink": "clay"
+    },
+    {
+      "time": "08:10",
+      "text": "Read the router log",
+      "source": {
+        "kind": "note",
+        "id": "src_router_log",
+        "title": "Router log",
+        "at": "2026-11-30T07:35:00-05:00"
+      },
+      "ink": "sage"
+    }
+  ],
+  "next": [
+    {
+      "time": "19:00",
+      "text": "Connect the Ethernet cable"
+    }
+  ],
+  "mood": {
+    "label": "Curious",
+    "pebble": "ochre"
+  },
+  "note": "A quiet morning. The cable can wait until tonight."
+}

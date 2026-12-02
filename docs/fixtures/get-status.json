@@ -1,0 +1,32 @@
+{
+  "version": "0.1.0",
+  "machines": [
+    {
+      "role": "gpu",
+      "online": true,
+      "detail": "GPU box, model ready"
+    },
+    {
+      "role": "server",
+      "online": true,
+      "detail": "Home server, up 12 days"
+    },
+    {
+      "role": "mac",
+      "online": false,
+      "detail": "Mac mini, offline"
+    }
+  ],
+  "models": [
+    {
+      "id": "local-model",
+      "where": "local",
+      "ready": true
+    },
+    {
+      "id": "Claude",
+      "where": "cloud",
+      "ready": true
+    }
+  ]
+}

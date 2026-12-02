@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "date": {"type": "string", "format": "date"},
+    "pebble": {"$ref": "pebble.json"},
+    "note": {"type": "string"},
+    "changes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {"type": "string"},
+          "kind": {"type": "string", "enum": ["habit", "style", "skill", "model", "wiki"]},
+          "text": {"type": "string"},
+          "undo_label": {"type": "string", "enum": ["Undo", "Remove", "Roll back"]}
+        },
+        "required": ["id", "kind", "text", "undo_label"],
+        "additionalProperties": false
+      }
+    },
+    "score": {
+      "type": "object",
+      "properties": {
+        "before": {"type": "number"},
+        "after": {"type": "number"},
+        "questions": {"type": "integer", "minimum": 0}
+      },
+      "required": ["before", "after", "questions"],
+      "additionalProperties": false
+    }
+  },
+  "required": ["date", "pebble", "note", "changes"],
+  "additionalProperties": false
+}

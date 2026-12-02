@@ -66,6 +66,10 @@ class Proposals:
         if self._on_change:
             self._on_change(proposal)
 
+    def announce(self, proposal: Proposal) -> None:
+        """Tell the listeners about a proposal that was just added, so the app need not go and look."""
+        self._changed(proposal)
+
     def get(self, proposal_id: str) -> Proposal:
         proposal = self._items.get(proposal_id)
         if proposal is None:

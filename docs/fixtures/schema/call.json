@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "array",
+  "items": {
+    "oneOf": [
+      {
+        "type": "object",
+        "properties": {
+          "type": {"const": "state"},
+          "state": {"type": "string", "enum": ["listening", "thinking", "speaking"]}
+        },
+        "required": ["type", "state"],
+        "additionalProperties": false
+      },
+      {
+        "type": "object",
+        "properties": {
+          "type": {"const": "caption"},
+          "who": {"type": "string", "enum": ["you", "june"]},
+          "text": {"type": "string"},
+          "final": {"type": "boolean"}
+        },
+        "required": ["type", "who", "text", "final"],
+        "additionalProperties": false
+      },
+      {
+        "type": "object",
+        "properties": {"type": {"const": "card"}, "card": {"$ref": "card.json"}},
+        "required": ["type", "card"],
+        "additionalProperties": false
+      }
+    ]
+  },
+  "minItems": 1
+}
