@@ -34,7 +34,8 @@ def test_profile_writes_only_where_told_and_reads_no_secrets():
         assert program in text
 
 
-def test_wrap_passes_paths_as_parameters_not_text(tmp_path):
+def test_wrap_passes_paths_as_parameters_not_text(tmp_path, monkeypatch):
+    monkeypatch.setattr(sandbox, "find_config", lambda: None)  # not the config of the machine running the tests
     workspace = tmp_path / 'work "space"'
     workspace.mkdir()
     full = sandbox.wrap(["ls", "-la"], workspace=workspace, data_dir=tmp_path, home=tmp_path / "home", temp=tmp_path / "tmp")
