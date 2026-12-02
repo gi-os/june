@@ -13,6 +13,7 @@ import stat
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlsplit
 
 CONFIG_ENV = "JUNE_CONFIG"
 LOCAL_CONFIG = Path("config") / "june.local.toml"
@@ -113,6 +114,72 @@ class CheckinSettings:
     most_looks_per_day: int = 48  # model looks, even when nothing is posted
 
 
+MCP_NAME = re.compile(r"[a-z][a-z0-9_-]{0,23}")
+MCP_APPROVE = ("all", "none")
+
+
+@dataclass(frozen=True)
+class McpServerSettings:
+    """A tool server June can use (MCP). Either a program she starts (``command``) or one she reaches (``url``)."""
+
+    name: str
+    command: str = ""
+    args: tuple[str, ...] = ()
+    url: str = ""
+    headers_file: str = ""  # a private file of "Name: value" lines, for a url
+    # "all": every call waits for your OK. "none": none does. A tool in run_at_once never waits (a read-only one).
+    approve: str = "all"
+    run_at_once: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        where = f"[[mcp.servers]] {self.name!r}"
+        if not isinstance(self.name, str) or not MCP_NAME.fullmatch(self.name):
+            raise ValueError(f"{where}: name is lowercase letters, digits, - and _, starting with a letter, up to 24 characters")
+        if bool(self.command) == bool(self.url):
+            raise ValueError(f"{where}: give either command (and args) or url, not both and not neither")
+        if self.command and self.headers_file:
+            raise ValueError(f"{where}: headers_file goes with url")
+        if self.url:
+            parts = urlsplit(self.url)
+            loopback = parts.hostname in ("localhost", "127.0.0.1", "::1")
+            if not (parts.scheme == "https" or (parts.scheme == "http" and loopback)) or not parts.hostname:
+                raise ValueError(f"{where}: url is https (http only for this machine)")
+        if self.approve not in MCP_APPROVE:
+            raise ValueError(f'{where}: approve is "all" or "none", not {self.approve!r}')
+        if not all(isinstance(item, str) for item in (*self.args, *self.run_at_once)):
+            raise ValueError(f"{where}: args and run_at_once are lists of text")
+
+
+@dataclass(frozen=True)
+class McpSettings:
+    servers: tuple[McpServerSettings, ...] = ()
+    most_tools: int = 40  # tools offered to the model, across every server
+
+    def __post_init__(self) -> None:
+        names = [server.name for server in self.servers]
+        if len(set(names)) != len(names):
+            raise ValueError("[[mcp.servers]]: two servers have the same name")
+
+
+def _mcp(table: dict) -> McpSettings:
+    servers = table.get("servers", [])
+    if not isinstance(servers, list) or not all(isinstance(entry, dict) for entry in servers):
+        raise ValueError("[[mcp.servers]] has to be a list of tables")
+    known = set(McpServerSettings.__dataclass_fields__)
+    built = []
+    for entry in servers:
+        values = {key: value for key, value in entry.items() if key in known}
+        for key in ("args", "run_at_once"):
+            if key in values:
+                if not isinstance(values[key], list):
+                    raise ValueError(f"[[mcp.servers]] {entry.get('name')!r}: {key} is a list")
+                values[key] = tuple(values[key])
+        if "name" not in values:
+            raise ValueError("[[mcp.servers]]: every server needs a name")
+        built.append(McpServerSettings(**values))
+    return McpSettings(servers=tuple(built), most_tools=max(1, int(table.get("most_tools", 40))))
+
+
 def _time_of_day(value) -> str:
     """"HH:MM", checked, so a typo stops the server at startup instead of silencing check-ins."""
     text = str(value).strip()
@@ -133,6 +200,7 @@ class Settings:
     mac: MacSettings = field(default_factory=MacSettings)
     brain: BrainSettings = field(default_factory=BrainSettings)
     claude: ClaudeSettings = field(default_factory=ClaudeSettings)
+    mcp: McpSettings = field(default_factory=McpSettings)
     privacy: PrivacySettings = field(default_factory=PrivacySettings)
     actions: ActionSettings = field(default_factory=ActionSettings)
     checkins: CheckinSettings = field(default_factory=CheckinSettings)
@@ -200,6 +268,7 @@ def load_settings(path: Path | None = None) -> Settings:
         mac=_section(MacSettings, machines.get("mac", {})),
         brain=_section(BrainSettings, raw.get("brain", {}), provider=_provider),
         claude=_section(ClaudeSettings, raw.get("claude", {}), api_key_env=str, api_key_file=str),
+        mcp=_mcp(raw.get("mcp", {})),
         privacy=_section(PrivacySettings, raw.get("privacy", {})),
         actions=_section(ActionSettings, raw.get("actions", {}), daily_spending_cap=str),
         checkins=_section(
@@ -216,17 +285,43 @@ def load_settings(path: Path | None = None) -> Settings:
     )
 
 
-class KeyFileError(Exception):
-    """The Claude key file can't be used. The message is short and never holds the key."""
+class PrivateFileError(Exception):
+    """A file that must be private can't be used. The message is short and never holds what's in the file."""
+
+
+class KeyFileError(PrivateFileError):
+    """The Claude key file can't be used."""
+
+
+def private_text(path: Path, what: str, error: type[PrivateFileError] = PrivateFileError) -> str:
+    """The text of a file that holds a secret, which has to be a plain file nobody else can read.
+
+    ``what`` names it in the messages ("Claude key file"). The messages carry the file's name, never its path
+    or its text."""
+    try:
+        info = path.stat()
+    except OSError:
+        raise error(f"The {what} {path.name} can't be read.") from None
+    if not stat.S_ISREG(info.st_mode):
+        raise error(f"The {what} {path.name} isn't a file.")
+    if os.name == "posix" and info.st_mode & 0o077:
+        raise error(f"The {what} {path.name} can be read by other people. Run chmod 600 on it.")
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        raise error(f"The {what} {path.name} can't be read.") from None
+
+
+def under_data_dir(settings: Settings, name: str) -> Path:
+    """A path from the config: relative ones are under data_dir."""
+    path = Path(name.strip()).expanduser()
+    return path if path.is_absolute() else settings.server.data_dir / path
 
 
 def claude_key_file(settings: Settings) -> Path | None:
     """The key file the config names, with a relative path put under data_dir."""
     name = settings.claude.api_key_file.strip()
-    if not name:
-        return None
-    path = Path(name).expanduser()
-    return path if path.is_absolute() else settings.server.data_dir / path
+    return under_data_dir(settings, name) if name else None
 
 
 def claude_key(settings: Settings) -> str | None:
@@ -237,20 +332,28 @@ def claude_key(settings: Settings) -> str | None:
     error message, and neither is the path (only the file's name)."""
     path = claude_key_file(settings)
     if path is not None:
-        try:
-            info = path.stat()
-        except OSError:
-            raise KeyFileError(f"The Claude key file {path.name} can't be read.") from None
-        if not stat.S_ISREG(info.st_mode):
-            raise KeyFileError(f"The Claude key file {path.name} isn't a file.")
-        if os.name == "posix" and info.st_mode & 0o077:
-            raise KeyFileError(f"The Claude key file {path.name} can be read by other people. Run chmod 600 on it.")
-        try:
-            key = path.read_text(encoding="utf-8").strip()
-        except (OSError, UnicodeDecodeError):
-            raise KeyFileError(f"The Claude key file {path.name} can't be read.") from None
+        key = private_text(path, "Claude key file", KeyFileError).strip()
         if not key or any(ch.isspace() for ch in key):
             raise KeyFileError(f"The Claude key file {path.name} should hold only the key.")
         return key
     name = settings.claude.api_key_env.strip()
     return (os.environ.get(name) or "").strip() or None if name else None
+
+
+def mcp_headers(settings: Settings, server: McpServerSettings) -> dict[str, str]:
+    """The headers an MCP server wants (a token, say), from its private file: one ``Name: value`` per line.
+
+    Raises ``PrivateFileError`` if the file is named but can't be used. Nothing in it is ever logged."""
+    if not server.headers_file:
+        return {}
+    path = under_data_dir(settings, server.headers_file)
+    headers: dict[str, str] = {}
+    for number, line in enumerate(private_text(path, "headers file").splitlines(), 1):
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        name, colon, value = line.partition(":")
+        name, value = name.strip(), value.strip()
+        if not colon or not name or not value or not re.fullmatch(r"[A-Za-z0-9-]+", name) or any(ord(c) < 32 for c in value):
+            raise PrivateFileError(f"The headers file {path.name} has a line that isn't like Name: value (line {number}).")
+        headers[name] = value
+    return headers
