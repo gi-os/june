@@ -570,6 +570,16 @@ final class AppStore {
         try await api.chatMessages(before: before, limit: 50)
     }
 
+    /// Learned again, each time it opens: Claude (through its connection) or June's own work can teach her while
+    /// the app is open. A failure keeps what's shown.
+    func refreshNights() async {
+        guard let api else { return }
+        let version = apiVersion
+        await loadTask?.value
+        guard version == apiVersion, let loaded = try? await api.nights(limit: 7), version == apiVersion else { return }
+        nights = loaded
+    }
+
     func refreshChatCheckIns() async {
         guard let api else { return }
         let version = apiVersion

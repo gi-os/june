@@ -1167,3 +1167,13 @@ def test_a_skill_changed_at_home_hides_neither_the_shipped_one_nor_claudes_own_e
     assert "tea-order" in {skill.name for skill in state.skills_for({"messages"})}
     state.skills.save("tea-order", "When they ask for tea", "Ask the neighbours first (written at home)")
     assert "tea-order" not in {skill.name for skill in state.skills_for({"messages"})}
+
+
+def test_the_background_worker_leaves_out_facts_noted_at_home_on_a_claude_brain(on_claude):
+    state = june(on_claude)
+    state.remember("Maya", "person", "is moving to Lisbon", "tell me what you know")  # noted at home
+    state.remember("Dan", "person", "likes green tea", "what Dan likes", cloud=True)  # noted while Claude answered
+    pages = {page.title: page for page in state.mine.store.pages()}
+    withheld = set(state.withheld_for(state.brain))
+    assert not state.worker._page_allowed(pages["Maya"], withheld)  # the worker's tidying would send it to Claude
+    assert state.worker._page_allowed(pages["Dan"], withheld)

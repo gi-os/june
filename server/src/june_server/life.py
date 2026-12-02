@@ -31,6 +31,7 @@ from .models import (
     DaySummary,
     SourceRef,
     Today,
+    Proposal,
 )
 
 log = logging.getLogger("june.life")
@@ -113,6 +114,10 @@ class Life:
         greeting = f"Good {part}, {name}." if name else f"Good {part}."
         return Today(date=now.date(), greeting=greeting, summary=self._summary(now), cards=cards)
 
+    def all_cards(self) -> list[Card]:
+        """Every card Today has right now, past the few it shows."""
+        return self._cards(clock.now())
+
     def _summary(self, now: dt.datetime) -> str:
         left = [m for m, _ in self._events_on(now.date()) if m >= now]
         due = len(self._due_reminders(now))
@@ -146,21 +151,20 @@ class Life:
         return Card(id=f"card_{_id(key)}", **fields)
 
     def _waiting_cards(self) -> list[Card]:
-        cards = []
-        for proposal in self.state.proposals.all("waiting"):
-            cards.append(
-                self._card(
-                    f"waiting:{proposal.id}",
-                    kind="other",
-                    tag="Waiting on you",
-                    pebble="ochre",
-                    title=proposal.title,
-                    body=proposal.summary,
-                    proposal_id=proposal.id,
-                    actions=[Action(id="look", label="Look", kind="approve", target=proposal.id)],
-                )
-            )
-        return cards
+        return [self.waiting_card(proposal) for proposal in self.state.proposals.all("waiting")]
+
+    def waiting_card(self, proposal: Proposal) -> Card:
+        """Today's card for a proposal that waits for your yes."""
+        return self._card(
+            f"waiting:{proposal.id}",
+            kind="other",
+            tag="Waiting on you",
+            pebble="ochre",
+            title=proposal.title,
+            body=proposal.summary,
+            proposal_id=proposal.id,
+            actions=[Action(id="act_look", label="Look", kind="approve", target=proposal.id)],
+        )
 
     def _next_event_card(self, now: dt.datetime) -> list[Card]:
         for moment, item in self._events_on(now.date()):
@@ -193,7 +197,7 @@ class Life:
                 pebble="sage",
                 title=title,
                 body="\n".join(_event_line(item, m) for m, item in left[:6]),
-                actions=[Action(id="day", label="Day page", kind="link", target=f"june://days/{now.date()}")],
+                actions=[Action(id="act_day", label="Day page", kind="link", target=f"june://days/{now.date()}")],
                 sources=[_source("calendar", "calendar", item, m) for m, item in left[:5]],
             )
         ]
@@ -268,7 +272,7 @@ class Life:
                     tag="Birthday",
                     pebble="lilac",
                     title=f"{name}'s birthday is {when}",
-                    actions=[Action(id="page", label="Open", kind="open", target=page.id)] if page else [],
+                    actions=[Action(id="act_page", label="Open", kind="open", target=page.id)] if page else [],
                 )
             )
         return sorted(cards, key=lambda card: card.title)
@@ -286,7 +290,7 @@ class Life:
                 tag="Learned",
                 pebble="sage",
                 title=changes[0].text if len(changes) == 1 else f"{len(changes)} new things June learned",
-                actions=[Action(id="learned", label="See", kind="open", target="learned")],
+                actions=[Action(id="act_learned", label="See", kind="link", target="june://learned")],
             )
         ]
 
@@ -451,17 +455,19 @@ class Life:
             and self._saved_note(day) is None  # tried once per set of entries
         )
 
-    async def write_note(self, day: dt.date) -> str | None:
-        """Ask the model for the day's line, check it, and keep it. None if it couldn't be had."""
+    async def write_note(self, day: dt.date, call=None) -> str | None:
+        """Ask the model for the day's line, check it, and keep it. None if it couldn't be had.
+
+        ``call`` is how to ask (the model's ``call`` by default; the background worker passes its own)."""
         if not self._entries(day) or self.state.light_brain is None or day in self._writing:
             return None
         self._writing.add(day)
         try:
-            return await self._write_note(day)
+            return await self._write_note(day, call)
         finally:
             self._writing.discard(day)
 
-    async def _write_note(self, day: dt.date) -> str | None:
+    async def _write_note(self, day: dt.date, call=None) -> str | None:
         brain = self.state.light_brain  # one lookup: what is private is decided for the model that will be sent to
         if brain is None:
             return None
@@ -479,7 +485,7 @@ class Life:
             },
         ]
         try:
-            answer = await brain.call(prompt) if shown else {}
+            answer = await (call or brain.call)(prompt) if shown else {}
         except Exception:  # the model is optional here: the plain line stays
             return None
         note = " ".join((answer.get("content") or "").split()).strip('"')

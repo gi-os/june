@@ -193,6 +193,27 @@ def _time_of_day(value) -> str:
 
 
 @dataclass(frozen=True)
+class WorkerSettings:
+    # June keeps working in the background while nobody is using her model: tidying memory, getting
+    # ready for the day, looking ahead. Chat, calls and Desk tasks always go first.
+    enabled: bool = True
+    quiet_hours: str = ""  # "23:00-07:00": no background work between these times; empty means none
+    cloud_daily_tokens: int = 20_000  # on a Claude brain, the most background work may use in a day
+
+
+def _quiet_hours(value) -> str:
+    """"HH:MM-HH:MM" or empty, checked, so a typo stops the server at startup instead of being ignored."""
+    text = str(value).strip()
+    if not text:
+        return ""
+    try:
+        start, end = text.split("-")
+        return f"{_time_of_day(start)}-{_time_of_day(end)}"
+    except ValueError:
+        raise ValueError(f'[worker] quiet_hours looks like "23:00-07:00", not {text!r}') from None
+
+
+@dataclass(frozen=True)
 class Settings:
     server: ServerSettings = field(default_factory=ServerSettings)
     you: YouSettings = field(default_factory=YouSettings)
@@ -204,6 +225,7 @@ class Settings:
     privacy: PrivacySettings = field(default_factory=PrivacySettings)
     actions: ActionSettings = field(default_factory=ActionSettings)
     checkins: CheckinSettings = field(default_factory=CheckinSettings)
+    worker: WorkerSettings = field(default_factory=WorkerSettings)
 
     # Not from the file: set by the command line, the environment or tests.
     pair_code: str | None = None  # fixed pairing code; None means a random one
@@ -281,6 +303,7 @@ def load_settings(path: Path | None = None) -> Settings:
             start=_time_of_day,
             end=_time_of_day,
         ),
+        worker=_section(WorkerSettings, raw.get("worker", {}), quiet_hours=_quiet_hours, cloud_daily_tokens=int),
         source=path,
     )
 
