@@ -1191,3 +1191,17 @@ def test_the_workers_day_lines_use_the_fast_model_on_a_claude_server(on_claude, 
     fake_claude.replies.append("Another line.")
     on_claude.portal.call(lambda: state.worker._call([{"role": "user", "content": "Write a line."}], brain=state.brain))
     assert fake_claude.calls[-1].body["model"] == "claude-opus-5-5"
+
+
+def test_a_day_line_the_fast_model_cant_write_doesnt_hold_the_other_background_jobs_up(on_claude, fake_claude, monkeypatch):
+    import datetime as dt
+
+    state = june(on_claude)
+    on_claude.patch("/v1/settings/privacy", json={"never_send": []})  # the day's sources may leave, so the worker asks
+    send_items(on_claude, "calendar", {"id": "e1", "kind": "event", "at": local(15), "title": "Dentist"})
+    monkeypatch.setattr(state.worker, "blocked", lambda: None)
+    fake_claude.replies.append({"status": 403})  # the key can't use the fast model
+    assert on_claude.portal.call(state.worker._day) is None  # no pause for the whole pass: the next job goes on
+    assert fake_claude.calls[-1].body["model"] == "claude-haiku-5-5"
+    assert state.worker.pace.level == 0  # and nothing backs off
+    assert dt.date(2026, 12, 1) in state.worker._noted  # this day waits its own turn
