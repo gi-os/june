@@ -174,7 +174,11 @@ def test_a_checkin_requiring_a_rewrite_is_dropped_if_budget_is_spent(make, fake_
 @pytest.mark.parametrize("replies", [
     ["the dentist is at 15:00 https://example.com/"],
     ["the dentist is at 15:00 www.example.com"],
+    ["the dentist is at 15:00 example.com"],
+    ["the dentist is at 15:00 example.de"],
+    ["the dentist is at 15:00 example.de/appointments"],
     ["great question, the dentist is at 15:00", "the dentist is at 15:00 https://example.com/"],
+    ["great question, the dentist is at 15:00", "the dentist is at 15:00 example.de"],
 ])
 def test_a_check_in_strips_links_before_posting(make, fake_model, replies):
     client = make()
@@ -185,7 +189,7 @@ def test_a_check_in_strips_links_before_posting(make, fake_model, replies):
     assert cards(client)[0]["title"] == "The dentist is at 15:00"
 
 
-@pytest.mark.parametrize("answer", ["https://example.com/", "call the dentist at https:/", "see example.com"])
+@pytest.mark.parametrize("answer", ["https://example.com/", "call the dentist at https:/", "example.com"])
 def test_a_check_in_with_no_usable_link_free_output_is_dropped(make, fake_model, answer):
     client = make()
     fake_model.replies.append(answer)
@@ -193,12 +197,13 @@ def test_a_check_in_with_no_usable_link_free_output_is_dropped(make, fake_model,
     assert chat(client) == [] and cards(client) == []
 
 
-def test_a_check_in_preserves_a_filename(make, fake_model):
+@pytest.mark.parametrize("filename", ["backup.xlsx", "backup.final.xlsx", "notes.txt"])
+def test_a_check_in_preserves_a_filename(make, fake_model, filename):
     client = make()
-    fake_model.replies.append("your export is in backup.xlsx")
+    fake_model.replies.append(f"your export is in {filename} example.de")
     assert look(client) == "posted"
-    assert chat(client)[0]["text"] == "your export is in backup.xlsx"
-    assert cards(client)[0]["title"] == "Your export is in backup.xlsx"
+    assert chat(client)[0]["text"] == f"your export is in {filename}"
+    assert cards(client)[0]["title"] == f"Your export is in {filename}"
 
 
 def test_an_answer_that_isnt_a_check_in_is_dropped(make, fake_model):
