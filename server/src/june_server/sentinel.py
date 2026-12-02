@@ -267,7 +267,7 @@ def clean_target(value: Any) -> str:
     return clean_text(text, MOST_TARGET)
 
 
-POLICY_KEYS = {"paused", "profile", "verdicts", "rules", "limits", "daily_spending_cap", "per_purchase_cap"}
+POLICY_KEYS = {"paused", "profile", "verdicts", "rules", "limits", "daily_spending_cap", "per_purchase_cap", "just_do_it_cap"}
 
 
 def known_kind(kind: Any, *, wildcard: bool = False) -> str | None:
