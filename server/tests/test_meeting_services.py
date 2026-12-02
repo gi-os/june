@@ -260,3 +260,36 @@ def test_saved_files_are_private_from_the_start(tmp_path, monkeypatch):
     monkeypatch.setattr(notes_service.os, "open", watch)
     notes_service._write_private(tmp_path / "x" / "tokens.json", "{}")
     assert made == [0o600] and (tmp_path / "x" / "tokens.json").stat().st_mode & 0o777 == 0o600
+
+
+def test_the_today_stream_starts_with_the_same_cards(june):
+    from helpers import live
+
+    wanted = [card["id"] for card in june.get("/v1/today").json()["cards"]]
+    seen = []
+    with june.stream("GET", "/v1/today/stream") as response:
+        for name, data in live(response, contract.TODAY_EVENTS):
+            if name == "ready":
+                break
+            seen.append(data["id"])
+    assert seen == wanted and any("quote" in c["title"] for c in june.get("/v1/today").json()["cards"])
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["http://127.0.0.1.attacker.example/mcp", "http://localhost.attacker.example/mcp", "http://notes.example.com/mcp", "https:///mcp"],
+)
+def test_only_https_or_this_machine(url):
+    with pytest.raises(ValueError):
+        MeetingServiceSettings(id="svc_notes", name="Notes", url=url)
+
+
+def test_local_addresses_are_fine():
+    for url in ("http://127.0.0.1:8790/mcp", "http://localhost/mcp", "http://[::1]:8790/mcp", "https://notes.example.com/mcp"):
+        MeetingServiceSettings(id="svc_notes", name="Notes", url=url)
+
+
+@pytest.mark.parametrize("name", ["ANTHROPIC_API_KEY", "HOME", "june_lower"])
+def test_the_token_variable_must_be_june_s(name):
+    with pytest.raises(ValueError):
+        MeetingServiceSettings(id="svc_notes", name="Notes", url="https://notes.example.com/mcp", token_env=name)

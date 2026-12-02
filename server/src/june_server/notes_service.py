@@ -412,8 +412,8 @@ class MeetingServices:
         """The meeting with its notes; what June had before if the service can't say now."""
         try:
             return await service.read_one(meeting.ext_id) or meeting
-        except Exception:  # noqa: BLE001 - one meeting must not stop the rest
-            log.warning("couldn't read a meeting's notes from %s", service.settings.name, exc_info=True)
+        except Exception as error:  # noqa: BLE001 - one meeting must not stop the rest
+            log.warning("couldn't read a meeting's notes from %s: %s", service.settings.name, type(error).__name__)
             return known or meeting
 
     def _forget_index(self, source_id: str) -> None:
@@ -466,8 +466,8 @@ class MeetingServices:
             for ext_id in fresh:
                 self._index[meeting_id(source_id, ext_id)] = (source_id, ext_id)
             service.detail = None
-        except Exception:  # noqa: BLE001 - a service being down must not take June down
-            log.warning("couldn't read meetings from %s", service.settings.name, exc_info=True)
+        except Exception as error:  # noqa: BLE001 - a service being down must not take June down
+            log.warning("couldn't read meetings from %s: %s", service.settings.name, type(error).__name__)
             service.detail = f"Couldn't reach {service.settings.name}"
             return
         self._keep_owed(service, since=now - WINDOW_BACK)
@@ -566,8 +566,8 @@ class MeetingServices:
             fresh = await service.read_one(ext_id)
             if fresh:
                 service.found[ext_id] = fresh
-        except Exception:  # noqa: BLE001 - show what June last read
-            log.warning("couldn't read a meeting from %s", service.settings.name, exc_info=True)
+        except Exception as error:  # noqa: BLE001 - show what June last read
+            log.warning("couldn't read a meeting from %s: %s", service.settings.name, type(error).__name__)
         if ext_id not in service.found:
             raise not_found("Meeting")
         return self._meeting(service, service.found[ext_id], with_notes=True)

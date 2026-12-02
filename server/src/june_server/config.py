@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import re
 import tomllib
+from urllib.parse import urlsplit
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -110,8 +111,13 @@ class MeetingServiceSettings:
             raise ValueError("meeting_services: id must look like svc_notes")
         if self.space not in ("home", "work"):
             raise ValueError("meeting_services: space must be home or work")
-        if not self.url.startswith(("https://", "http://127.0.0.1", "http://localhost")):
-            raise ValueError("meeting_services: url must be https")
+        address = urlsplit(self.url)
+        local = address.scheme == "http" and address.hostname in ("127.0.0.1", "localhost", "::1")
+        if not (address.scheme == "https" and address.hostname) and not local:
+            raise ValueError("meeting_services: url must be https (or http on this machine)")
+        # Only a variable meant for June: a typo must not send another key to the service.
+        if self.token_env and not re.fullmatch(r"JUNE_[A-Z0-9_]+", self.token_env):
+            raise ValueError("meeting_services: token_env must be a variable named JUNE_…")
 
 
 @dataclass(frozen=True)
