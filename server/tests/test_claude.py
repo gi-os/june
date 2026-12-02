@@ -1110,3 +1110,13 @@ def test_the_background_worker_leaves_out_facts_noted_at_home_on_a_claude_brain(
     withheld = set(state.withheld_for(state.brain))
     assert not state.worker._page_allowed(pages["Maya"], withheld)  # the worker's tidying would send it to Claude
     assert state.worker._page_allowed(pages["Dan"], withheld)
+
+
+def test_the_workers_day_lines_use_the_fast_model_on_a_claude_server(on_claude, fake_claude, monkeypatch):
+    state = june(on_claude)
+    on_claude.patch("/v1/settings/privacy", json={"never_send": []})  # the day's sources may leave, so the worker may ask
+    monkeypatch.setattr(state.worker, "blocked", lambda: None)
+    fake_claude.replies.append("A quiet one.")
+    answer = on_claude.portal.call(state.worker._call, [{"role": "user", "content": "Write a line."}])
+    assert answer == {"content": "A quiet one."}
+    assert fake_claude.calls[-1].body["model"] == "claude-haiku-5-5"  # the fast model, as everywhere else for day lines
