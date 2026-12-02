@@ -504,9 +504,11 @@ class JuneBrowser:
         self._frame: dict | None = None
         self._stopper: asyncio.Task | None = None
         self._idle_later: asyncio.TimerHandle | None = None
+        self._owner_later: asyncio.TimerHandle | None = None
         self.handoff: asyncio.Event | None = None
         self._handoff_note: str | None = None
         self.on_change: Callable[[str, str | None], None] | None = None  # Today card and chat message
+        self.on_close: Callable[[], None] | None = None
 
     # --- who has it ---
 
@@ -523,6 +525,9 @@ class JuneBrowser:
         return status
 
     def _set(self, state: str, note: str | None = None) -> None:
+        if state != "yours" and self._owner_later is not None:
+            self._owner_later.cancel()
+            self._owner_later = None
         if (state, note) == (self.state, self.note):
             return
         self.state, self.note = state, note
@@ -533,13 +538,17 @@ class JuneBrowser:
     def _is_yours(self) -> bool:
         if self.state != "yours":
             return False
-        if time.monotonic() - self._yours_since > YOURS_FOR:
+        if time.monotonic() - self._yours_since >= YOURS_FOR:
+            self._owner_timed_out()
+            return False
+        return True
+
+    def _owner_timed_out(self) -> None:
+        if self.state == "yours":
             if self.handoff is not None:
                 self._set("needs_you", self._handoff_note)
             else:
                 self._set("idle")
-            return False
-        return True
 
     # --- running the browser ---
 
@@ -571,6 +580,8 @@ class JuneBrowser:
     async def close(self) -> None:
         backend, self._backend, self._frame = self._backend, None, None
         if backend:
+            if self.on_close:
+                self.on_close()
             try:
                 await backend.stop()
             except Exception as problem:
@@ -581,6 +592,8 @@ class JuneBrowser:
             self._stopper.cancel()
         if self._idle_later:
             self._idle_later.cancel()
+        if self._owner_later:
+            self._owner_later.cancel()
         await self.close()
 
     def _got_frame(self, image: str, width: int, height: int) -> None:
@@ -650,6 +663,9 @@ class JuneBrowser:
         backend = await self._ready()
         self._yours_since = time.monotonic()
         self._set("yours")
+        if self._owner_later is not None:
+            self._owner_later.cancel()
+        self._owner_later = asyncio.get_running_loop().call_later(YOURS_FOR, self._owner_timed_out)
         try:
             if kind == "tap":
                 await backend.tap(float(message["x"]), float(message["y"]))

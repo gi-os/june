@@ -702,11 +702,15 @@ def test_handing_back_without_touching_anything_lets_june_go_on(browsing):
     assert client.get("/v1/browser").json()["state"] == "idle"
 
 
-def test_two_minutes_without_input_hands_it_back(browsing, monkeypatch):
+def test_two_minutes_without_input_publishes_hand_back(browsing, monkeypatch):
     client, june, fake = browsing
-    monkeypatch.setattr(browser_module, "YOURS_FOR", 0.0)
-    client.portal.call(june.browser.your_input, {"type": "tap", "x": 1, "y": 1})
-    assert client.get("/v1/browser").json()["state"] == "idle"
+    monkeypatch.setattr(browser_module, "YOURS_FOR", 0.01)
+    with client.websocket_connect("/v1/browser/live") as stream:
+        stream.receive_json()
+        stream.receive_json()
+        stream.send_json({"type": "tap", "x": 1, "y": 1})
+        assert stream.receive_json() == {"type": "state", "state": "yours"}
+        assert stream.receive_json() == {"type": "state", "state": "idle"}
 
 
 # --- asking for help ---
