@@ -47,6 +47,8 @@ class Bitwarden:
         if not self.program:
             raise PasswordsUnavailable("Bitwarden's command-line tool isn't installed on the home server.")
         try:
+            if self.session_file.stat().st_mode & 0o077:
+                raise PasswordsUnavailable("The Bitwarden session file can be read by other users. Make it private (chmod 600).")
             session = self.session_file.read_text().strip()
         except OSError:
             raise PasswordsUnavailable("Bitwarden is locked. Unlock it on the home server.") from None
@@ -71,10 +73,10 @@ class Bitwarden:
             except PasswordsUnavailable:
                 pass  # an old copy of the vault is still worth trying
 
-    def accounts(self, url: str) -> list[Account]:
+    def accounts(self, domain: str) -> list[Account]:
         """The vault's logins for a site: names and user names only."""
         self._sync()
-        items = json.loads(self._run("list", "items", "--url", url) or "[]")
+        items = json.loads(self._run("list", "items", "--url", f"https://{domain}") or "[]")
         found = []
         for item in items:
             login = item.get("login") or {}

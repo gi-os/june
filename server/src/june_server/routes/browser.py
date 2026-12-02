@@ -10,7 +10,6 @@ import contextlib
 import json
 import logging
 
-from anyio import CancelScope
 from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
 
 from ..deps import OUT, bearer_token, get_state, token_is_known
@@ -21,7 +20,6 @@ log = logging.getLogger("june.browser")
 
 router = APIRouter(tags=["Browser"])
 socket_router = APIRouter()
-REVOKE_CHECK_SECONDS = 1.0
 
 
 @router.get("/browser", response_model=BrowserStatus, **OUT)
@@ -29,62 +27,64 @@ def browser(state: State = Depends(get_state)) -> BrowserStatus:
     return BrowserStatus(**state.browser.status())
 
 
+TOKEN_CHECK = 10.0  # seconds between checks that this device is still paired
+
+
 @socket_router.websocket("/browser/live")
 async def live(socket: WebSocket) -> None:
     token = bearer_token(socket.headers.get("authorization"))
-
-    def allowed() -> bool:
-        return token_is_known(socket, token)
-
-    if not allowed():
+    if not token_is_known(socket, token):
         await socket.close(code=1008, reason="Missing or unknown device token")
         return
     await socket.accept()
     browser = socket.app.state.june.browser
+
+    def still_paired() -> bool:
+        # "Forget this phone" ends a live view that's already open, too.
+        return token_is_known(socket, token)
+
     try:
         queue = await browser.watch()
-    except Exception:
-        log.warning("The browser didn't start")
+    except Exception as problem:
+        log.warning("The browser didn't start: %s", problem)
         with contextlib.suppress(RuntimeError, WebSocketDisconnect):
             await socket.send_text(json.dumps({"type": "error", "code": "unavailable", "message": "The browser couldn't start."}))
             await socket.close(code=1011)
         return
 
+    async def signed_out() -> None:
+        with contextlib.suppress(RuntimeError, WebSocketDisconnect):
+            await socket.close(code=1008, reason="This device was signed out")
+
     async def send_changes() -> None:
         while True:
-            message = await queue.get()
-            if not allowed():
+            try:
+                message = await asyncio.wait_for(queue.get(), TOKEN_CHECK)
+            except TimeoutError:
+                message = None
+            if not still_paired():
+                await signed_out()
                 return
-            await socket.send_text(json.dumps(message, ensure_ascii=False))
+            if message is not None:
+                await socket.send_text(json.dumps(message, ensure_ascii=False))
 
-    async def receive_input() -> None:
+    sender = asyncio.create_task(send_changes())
+    try:
         while True:
-            event = await socket.receive()
-            if event["type"] == "websocket.disconnect" or not allowed():
-                return
-            raw = event.get("text")
-            if raw is None:
-                continue
+            raw = await socket.receive_text()
+            if not still_paired():
+                await signed_out()
+                break
             try:
                 message = json.loads(raw)
             except ValueError:
                 continue
             if isinstance(message, dict):
-                await browser.your_input(message, allowed)
-
-    async def wait_for_revocation() -> None:
-        while allowed():
-            await asyncio.sleep(REVOKE_CHECK_SECONDS)
-
-    workers = [asyncio.create_task(work()) for work in (send_changes, receive_input, wait_for_revocation)]
-    try:
-        await asyncio.wait(workers, return_when=asyncio.FIRST_COMPLETED)
+                await browser.your_input(message)
+    except (WebSocketDisconnect, RuntimeError):
+        pass
     finally:
-        for worker in workers:
-            worker.cancel()
-        with CancelScope(shield=True):
-            await asyncio.gather(*workers, return_exceptions=True)
-            if not allowed():
-                with contextlib.suppress(RuntimeError, WebSocketDisconnect):
-                    await socket.close(code=1008, reason="Unknown device token")
-            await browser.unwatch(queue)
+        sender.cancel()
+        with contextlib.suppress(asyncio.CancelledError, Exception):
+            await sender
+        await browser.unwatch(queue)
