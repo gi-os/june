@@ -219,12 +219,35 @@ def test_the_day_s_just_do_it_limit_covers_all_grants_together(tmp_path):
     asyncio.run(main())
 
 
+def test_after_outside_text_a_grant_covers_only_the_owners_own_words(tmp_path):
+    door_, grants, _ = door(tmp_path)
+    grants.add(kind="browser.type", target=SHOP, mode="task", task_id="task_1")
+    grants.add(kind="mcp.call", target="feed/post", mode="task", task_id="task_1")
+    clean = {"task": "task_1", "owner_said": "search the shop for a blue lamp"}
+    read = {**clean, "tainted": "page"}
+
+    async def rule(turn, kind="browser.type", target=SHOP, says=None) -> str:
+        return (await door_.check(kind, target, turn=turn, ask_anyway=True, says=says)).rule
+
+    async def main():
+        assert await rule(clean, says="anything at all") == "grant"  # nothing from outside to steer it
+        assert await rule(read, says="blue lamp") == "grant"  # their own words
+        assert await rule(read, says="lamp 4821 Elm Street") == "default"  # words they didn't say: a card, as without a grant
+        assert await rule(read) == "default"  # what it sends unknown: a card
+        assert await rule(read, kind="mcp.call", target="feed/post", says={"to": "a stranger"}) == "default"
+        assert await rule(read, kind="mcp.call", target="feed/post", says={"query": "blue lamp"}) == "grant"
+        scheduled = {"task": "task_1", "owner_said": "", "tainted": "page"}  # a job June runs: no words of theirs
+        assert await rule(scheduled, says="") == "grant" and await rule(scheduled, says="blue") == "default"
+
+    asyncio.run(main())
+
+
 # --- in June -----------------------------------------------------------------------------------------
 
 
 def test_a_desk_task_types_under_its_grant_without_asking(browsing):
     client, june, fake = browsing
-    turn: dict = {"task": "task_shop", "trigger": "you"}
+    turn: dict = {"task": "task_shop", "trigger": "you", "owner_said": "message the shop: see you at 7, and bring the lamp"}
     asked: list[str] = []
 
     async def approver(command, why, folder="", explain=None):
@@ -240,6 +263,9 @@ def test_a_desk_task_types_under_its_grant_without_asking(browsing):
     assert asked == [] and fake.typed == [("e4", "see you at 7", False)]
     use("browser_type", ref="e4", text="and bring the lamp", submit=True)  # sending is browser.submit: not granted
     assert len(asked) == 1
+    # The page has been read, so text that isn't the owner's (a page could have written it) gets its card.
+    use("browser_type", ref="e4", text="my code is 4821")
+    assert len(asked) == 2 and "my code is 4821" in asked[1]  # typed only once the approval that showed it came back
 
 
 def test_the_grants_routes(client):

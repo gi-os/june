@@ -400,9 +400,12 @@ _WORD = re.compile(r"[\w@.:/+-]+", re.UNICODE)
 
 def said_by_owner(arguments: Any, words: str) -> bool:
     """Whether everything in a tool's arguments is in what the owner asked: each word of each value appears there."""
-    theirs = {word.lower() for word in _WORD.findall(words or "")}
+    def norm(word: str) -> str:
+        return word.strip(".:/+-").lower()
+
+    theirs = {norm(word) for word in _WORD.findall(words or "")}
     for text in scalars(arguments):
         for word in _WORD.findall(text):
-            if word.lower() not in theirs:
+            if norm(word) and norm(word) not in theirs:
                 return False
     return True

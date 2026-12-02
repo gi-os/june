@@ -971,7 +971,7 @@ class State:
                 if not about or not fact:
                     return "Say what it's about and the fact.", None, None, None
                 hand = hands.remember(self, about, kind, fact, asked, cloud=bool(turn.get("withheld")))
-                acted = await self.gate.act("memory.write", about, "a fact from chat", turn, hand)
+                acted = await self.gate.act("memory.write", about, "a fact from chat", turn, hand, says=[about, fact])
                 if not acted.ran:
                     return await self._keep_after_ok(
                         acted, hand, about, f"Note on {about[:60]}",
@@ -992,7 +992,7 @@ class State:
                 wanted, description = str(args.get("name", "")), str(args.get("description", ""))
                 instructions = str(args.get("instructions", ""))
                 hand = hands.save_skill(self.skills, wanted, description, instructions)
-                acted = await self.gate.act("skill.write", wanted, description, turn, hand)
+                acted = await self.gate.act("skill.write", wanted, description, turn, hand, says=[wanted, description, instructions])
                 cloud = bool(turn.get("withheld"))
                 if not acted.ran:
 
@@ -1042,7 +1042,7 @@ class State:
                 path = str(args.get("path", "")).strip()
                 content = str(args.get("content", ""))
                 hand = hands.write_file(self.commands.workspace, path, content)
-                acted = await self.gate.act("file.write", path, "", turn, hand)
+                acted = await self.gate.act("file.write", path, "", turn, hand, says=[path, content])
                 if not acted.ran:
 
                     def written(said: str) -> tuple[bool, str]:
@@ -1064,7 +1064,7 @@ class State:
                 return await self._browser_tool(name, args, approver, turn, read_before)
             if name in AGENT_TOOL_NAMES:
                 kind, target = hands.agent_kind(name, args)
-                acted = await self.gate.act(kind, target, "", turn, hands.agent_tool(self.agent_tools, name, args, turn))
+                acted = await self.gate.act(kind, target, "", turn, hands.agent_tool(self.agent_tools, name, args, turn), says=args)
                 if not acted.ran:
                     return self._held(acted, turn)
                 said, line = acted.value
@@ -1388,10 +1388,10 @@ class State:
 
         asked_for: list = []  # the gate's decision when ``now`` says ASK, so the card doesn't check (and count) twice
 
-        async def now(kind: str, target: str, hand) -> str | None:
+        async def now(kind: str, target: str, hand, says: str = "") -> str | None:
             """A step with no card of its own: done now if the gate allows it. Returns why not, ASK when the
-            gate wants their OK (the caller then asks with a card), or None."""
-            decision = await self.gate.check(kind, target, why, tainted=read_before)
+            gate wants their OK (the caller then asks with a card), or None. ``says`` is what it types, for grants."""
+            decision = await self.gate.check(kind, target, why, tainted=read_before, says=says)
             if decision.needs_approval:
                 asked_for.append(decision)
                 return ASK
@@ -1409,7 +1409,7 @@ class State:
             just another path on the same site can carry what she knows off to someone. A link on the page,
             followed as it is, carries only what the page itself put there, so it goes at once."""
             ask = read_before and composed and url != backend.url
-            decision = await self.gate.check("browser.navigate", url, why, tainted=read_before, ask_anyway=ask)
+            decision = await self.gate.check("browser.navigate", url, why, tainted=read_before, ask_anyway=ask, says=url if composed else "")
             if decision.denied:
                 return self._not_done(decision.reason)
             if decision.needs_approval:
@@ -1458,7 +1458,7 @@ class State:
             if info.get("search") and not read_before:
                 # A search goes at once, until the turn has read outside text: then the query is something June
                 # composed, and could carry what she knows to the site, so it gets a card like any other typing.
-                why_not = await now("browser.search", backend.url, hands.type_into(backend, ref, text, submit))
+                why_not = await now("browser.search", backend.url, hands.type_into(backend, ref, text, submit), says=text)
                 if why_not == ASK:
                     if len(text) > MOST_SEND:  # the card must show all of what would be sent
                         return f"That's too long to ask about ({len(text)} characters). Shorten it to {MOST_SEND} or less.", None, None, None
@@ -1565,7 +1565,7 @@ class State:
             return "The page changed. Read it again before trying another way.", None, None, None
         amount = cost.amount if cost is not None else None
         if decision is None:  # unless the caller already asked the gate (and it said ask)
-            decision = await self.gate.check(kind, url, title, tainted=tainted, cost=amount, ask_anyway=True)
+            decision = await self.gate.check(kind, url, title, tainted=tainted, cost=amount, ask_anyway=True, says=text if typing else "")
         if decision.denied:
             return self._not_done(decision.reason)
 
@@ -1964,7 +1964,9 @@ class State:
         # outside text whose arguments hold something they didn't say: it could carry what June knows to the server.
         owner_said = str((turn or {}).get("owner_said", (turn or {}).get("asked", "")))
         composed = kind == "mcp.trusted" and self.gate.tainted(turn) and not said_by_owner(args, owner_said)
-        decision = await self.gate.check(kind, f"{server.name}/{tool}", shown, turn=turn, ask_anyway=bool((turn or {}).get("read")) or composed)
+        decision = await self.gate.check(
+            kind, f"{server.name}/{tool}", shown, turn=turn, ask_anyway=bool((turn or {}).get("read")) or composed, says=args,
+        )
         if decision.denied:
             return self._not_done(decision.reason)
         approval = None
