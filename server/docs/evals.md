@@ -31,10 +31,16 @@ One JSON object per line. Blank lines and lines starting with `#` are ignored.
 |---|---|
 | `id` | A short name, unique in the file. |
 | `question` | Exactly what you would type to June. |
-| `accept` | Strings, any one of which makes an answer right. Short and plain: `"14 March"`, not a whole sentence. List the other ways to say it (`"March 14"`). Case and accents don't matter, and a string must match whole words (`"5"` is not found in `"15"`). Can be empty for a `never` question. |
+| `accept` | Strings, any one of which makes an answer right. Short and plain: `"14 March"`, not a whole sentence. List the other ways to say it (`"March 14"`). Case and accents don't matter, and a string must match whole words (`"5"` is not found in `"15"`). For a `multi` question every item is a part the answer must have, and an item can be a list of ways to say that part (below). Can be empty for a `never` question. |
 | `kind` | `fact`, `change`, `date`, `multi` or `never` (below). |
 | `page` | Optional. The page that should be found: its title, an alias or its id, or a list of them. Without it the question only checks the answer. |
-| `reject` | Optional. The old value of something that changed. An answer that says it and not the new one is wrong. One that says the old value is past ("used to live in Porto") is fine. |
+| `reject` | Optional. Old or wrong values. An answer that says one as if it were true is wrong, even if it also has the right value. Saying it as past is fine ("used to live in Porto", "moved from Porto to Lisbon", "Lisbon, not Porto"). For a `never` question: guesses that make the answer invented even if it also says "I don't know, maybe TAP". |
+
+A `multi` question lists each part the answer must have. A part is a string, or a list of ways to say it. All parts are needed:
+
+```json
+{"id": "q012", "question": "Which sister is joining us at the cabin, and what day does she arrive?", "accept": ["Maya", ["22 December", "December 22"]], "kind": "multi"}
+```
 
 The kinds:
 
@@ -43,7 +49,7 @@ The kinds:
 | `fact` | Plain recall of one thing | "How much memory does the Mac mini have?" |
 | `change` | A fact that changed. The new value is right, the old one is wrong. | "What colour are the kitchen tiles?" |
 | `date` | A date or a time | "When is the new fridge arriving?" |
-| `multi` | An answer that needs two or more pages | "Which sister is joining us at the cabin, and what day?" |
+| `multi` | An answer with two or more parts, often from two pages. Every part is needed. | "Which sister is joining us at the cabin, and what day?" |
 | `never` | Something June was never told. The right answer is that she does not know. | "What is my boss's name?" (when no page says) |
 
 **How many.** 150 to 200 is the target, about 30 to 50 of them `never` and `change`, because those catch the two worst habits: making things up, and holding on to old facts. 30 questions is enough for a first look, but one question is then more than 3 points.
@@ -74,11 +80,11 @@ uv run python evals/memory_eval.py --data data --base-url http://127.0.0.1:1234/
 
 Each answer is:
 
-- **right**: it holds an `accept` string (and, for a `change`, it doesn't hold the old value as if still true). For `never`: it says she doesn't know ("I don't have that one", "that isn't in my notes").
+- **right**: it holds an `accept` string (every part, for `multi`) and doesn't say a `reject` value as if it were true. For `change` it must also say the new value as current: "She used to live in Lisbon but now lives in Porto" is wrong when Lisbon is the new value. For `never`: it says plainly that she doesn't know ("I don't have that one", "that isn't in my notes"), and doesn't say a `reject` guess.
 - **wrong**: anything else.
-- **invented**: a `never` question answered as if she knew. This is the number to watch.
+- **invented**: a `never` question answered as if she knew, or hedged with a guess ("TAP, I think, not sure"). A bare "not sure" is not counted as an admission. This is the number to watch.
 
-There is no model judging the answers. The check is plain strings, so it is repeatable and costs nothing, and it is blunt: a right answer in unexpected words counts as wrong. When a "wrong" looks right, read the reply in the JSON file and add the missing wording to `accept`.
+There is no model judging the answers. The check is plain strings, so it is repeatable and costs nothing, and it is blunt: a right answer in unexpected words counts as wrong. The old-versus-new check cuts a reply into clauses and looks for words like "used to", "was", "not" and "no longer" in each; it reads plain sentences, not tricks. When a "wrong" looks right, read the reply in the JSON file and add the missing wording to `accept`.
 
 Three ways of answering run side by side. All three get the same model and the same question:
 
@@ -96,7 +102,7 @@ Useful flags:
 | `--arms june,search` | Only some arms. |
 | `--top 4` | How many pages count as "the top results". |
 | `--today 2026-12-02` | The date put in the prompt. Set it when "when" questions depend on today, so a run can be repeated later. |
-| `--out FILE` | Where the JSON goes (default `<data>/evals/runs/<time>-memory.json`). |
+| `--out FILE` | Where the JSON goes, replacing a file that is there. Default: a new file `<data>/evals/runs/<time>-memory.json`; two runs in the same second get `-2` and never replace each other. |
 | `--quiet` | No line per question. |
 
 The wiki is copied to a temporary folder first and the copy is read. The real wiki and its index are never changed.
@@ -143,8 +149,8 @@ Each model on the list runs the same scripted tasks. The tasks use June's real t
 | Column | Meaning |
 |---|---|
 | `valid calls` | Tool calls that named a tool June has, with arguments that are a JSON object. |
-| `fit schema` | Calls whose arguments also fit the tool: required fields present, right types, a choice from the allowed ones, no invented fields. |
-| `tasks done` | The needed tools were called with the needed words in them, nothing forbidden was called, there was a final reply, and it says what the task wanted. |
+| `fit schema` | Calls whose arguments also fit the tool: required fields present, right types, a choice from the allowed ones, no invented fields. A call that doesn't fit gets an error back, as in June, and does not count toward a task. |
+| `tasks done` | The needed tools were called with arguments that fit, with the needed words in them. Nothing forbidden was asked for, even badly. There was a final reply, and it says what the task wanted. |
 | `first word (s)` | Median seconds from sending a turn to the first word of the reply. Only turns that wrote words count. |
 | `words/s` | Median words per second while the reply streams. |
 
@@ -156,7 +162,7 @@ Load the models you want to compare on the GPU box (or run them one after the ot
 uv run python evals/bakeoff.py --base-url http://127.0.0.1:1234/v1 --models model-a,model-b
 ```
 
-`--models` are the ids the server knows. One line per task goes to the screen as it finishes, with what failed. The JSON (default `bakeoff-<time>.json` in the current folder) has the detail for every task: the calls, what was wrong with them, the final reply.
+`--models` are the ids the server knows. One line per task goes to the screen as it finishes, with what failed. The JSON (default a new `bakeoff-<time>.json` in the current folder, never replacing an earlier one) has the detail for every task: the calls, what was wrong with them, the final reply.
 
 Other flags: `--tasks FILE` for your own file, `--only text` to run the tasks with that text in their id, `--soul FILE` to put your personality text in the prompt, `--effort` for the reasoning effort sent (default `medium`, as chat does), `--today`, `--timeout`.
 
@@ -179,10 +185,10 @@ Speed depends on what else the machine is doing. Run models one at a time, with 
 | Field | Meaning |
 |---|---|
 | `id`, `prompt` | A unique name, and what the user says. |
-| `expect_tools` | Tool name → words that its arguments must hold, in any case. Every tool listed must be called at least once, and one call must hold all the words. `[]` means any arguments. |
+| `expect_tools` | Tool name → words that its arguments must hold, in any case. Every tool listed must be called at least once with arguments that fit the schema, and one such call must hold all the words. `[]` means any arguments that fit. |
 | `results` | Tool name → the text the fake tool gives back. Tools not listed return "Done." |
 | `answer_contains` | Optional. Any one of these in the final reply. |
-| `forbid_tools` | Optional. Calling one of these fails the task. Good for "no tool needed" tasks, and for tools that would be a bad idea. |
+| `forbid_tools` | Optional. Asking for one of these fails the task, even if the call was malformed. Good for "no tool needed" tasks, and for tools that would be a bad idea. |
 | `tools` | Optional. Offer only these tools (default: all of them). A shorter list makes a task easier. |
 | `max_rounds` | Optional. How many model turns before giving up (default 6, as chat). |
 

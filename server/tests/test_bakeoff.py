@@ -183,3 +183,46 @@ def test_only_runs_the_tasks_it_names(tasks_file, tmp_path):
     args.only = "birth"
     report = bakeoff.asyncio.run(bakeoff.run(args))
     assert [t["task"] for t in report["models"][0]["tasks"]] == ["birthday"]
+
+
+# --- a call that does not fit does not count ---
+
+
+def test_a_call_missing_a_required_field_gets_an_error_and_does_not_finish_the_task(tmp_path):
+    path = tmp_path / "t.json"
+    path.write_text(json.dumps([TASKS[1]]))
+
+    def respond(body):
+        if body["messages"][-1]["role"] == "tool":
+            return "Noted."
+        return {"tool_calls": [tool_call("remember", {"about": "Maya moved to Lisbon"})]}  # no fact
+
+    with model_server(respond) as server:
+        report = bakeoff.asyncio.run(bakeoff.run(args_for(server.url, path, tmp_path / "o.json", "m")))
+        answered = next(m for r in server.requests for m in r["messages"] if m["role"] == "tool")
+    task = report["models"][0]["tasks"][0]
+    assert answered["content"].startswith("Error:") and "fact is missing" in answered["content"]
+    assert not task["finished"] and "never called remember with arguments that fit" in task["why"]
+    summary = report["models"][0]["summary"]
+    assert (summary["valid_calls"], summary["fitting_calls"]) == (1, 0)
+
+
+def test_a_forbidden_tool_called_badly_still_breaks_the_task(tmp_path):
+    path = tmp_path / "t.json"
+    path.write_text(json.dumps([{"id": "careful", "prompt": "hi", "forbid_tools": ["run_command"]}]))
+
+    def respond(body):
+        if body["messages"][-1]["role"] == "tool":
+            return "Done."
+        return {"tool_calls": [tool_call("run_command", {"command": "ls"})]}  # missing why
+
+    with model_server(respond) as server:
+        report = bakeoff.asyncio.run(bakeoff.run(args_for(server.url, path, tmp_path / "o.json", "m")))
+    task = report["models"][0]["tasks"][0]
+    assert not task["finished"] and any("forbids" in why for why in task["why"])
+
+
+def test_two_reports_made_in_the_same_second_do_not_replace_each_other(tmp_path):
+    first = bakeoff.new_report(tmp_path, "bakeoff-2026-12-02T120000", "one")
+    second = bakeoff.new_report(tmp_path, "bakeoff-2026-12-02T120000", "two")
+    assert first != second and first.read_text() == "one" and second.read_text() == "two"

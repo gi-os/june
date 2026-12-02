@@ -11,12 +11,16 @@ The questions are a JSON Lines file you keep outside the repository
      "kind": "date", "page": "Maya Lindqvist"}
 
 ``kind`` is one of fact, change, date, multi, never. ``accept`` holds strings,
-any one of which makes an answer right. ``page`` (optional) is the page that
-should be found: a title, an alias or an id, or a list of them. ``reject``
-(optional) holds the old values of a fact that changed: an answer that has one
-of them and none of the ``accept`` strings is wrong. A ``never`` question is
-about something June was never told; the right answer is that she does not
-know, and ``accept`` can stay empty.
+any one of which makes an answer right. For a ``multi`` question each item of
+``accept`` is a part the answer must have, and a part can be a list of ways to
+say it: ``"accept": ["Maya", ["22 December", "December 22"]]``. ``page``
+(optional) is the page that should be found: a title, an alias or an id, or a
+list of them. ``reject`` (optional) holds old or wrong values: one of them said
+as if it were true makes the answer wrong (said as past, "used to live in
+Porto", it is fine). A ``never`` question is about something June was never
+told; the right answer is that she does not know, ``accept`` can stay empty,
+and ``reject`` can name guesses that make the answer invented even if she
+also says she isn't sure.
 
 Three ways of answering are measured side by side:
 
@@ -61,12 +65,29 @@ ARMS = ("june", "search", "full")
 DEFAULT_TOP = brain.RECALL_PAGES
 DEFAULT_MAX_PROMPT_CHARS = 200_000  # about 50,000 tokens
 
-# Said when a person can't be told something: what a right answer to a "never" question sounds like.
+# Said when someone says they don't know: what a right answer to a "never" question sounds like.
+# Only plain statements that the answer isn't known or isn't in the notes. A bare "not in" or "not sure" is left out:
+# "she flew on TAP, not in business class" is a guess, not an admission.
 _DONT_KNOW = re.compile(
-    r"don'?t (?:have|know|remember|see)|do not (?:have|know|remember)|doesn'?t say|no (?:idea|record|note|notes|information)"
-    r"|not (?:sure|told|in my notes|something i)|(?:isn'?t|is not|wasn'?t|not) (?:in|something)|no mention|never (?:told|mentioned)|haven'?t (?:been told|got|heard|noted)|"
-    r"wasn'?t told|can'?t (?:see|find|tell|say)|couldn'?t find|unable to find|nothing (?:about|on|in)|not in my",
+    r"\b(?:do not|don't) (?:have|know|remember|see)\b"
+    r"|\bno (?:idea|record|note|notes|information|mention)\b"
+    r"|\b(?:isn't|is not|wasn't|was not|aren't|are not) (?:in|something in) my (?:notes|memory|wiki)\b"
+    r"|\bnot in my (?:notes|memory|wiki)\b"
+    r"|\bnever (?:told|mentioned)\b"
+    r"|\b(?:wasn't|was not|haven't been|have not been|hasn't been|has not been) told\b"
+    r"|\b(?:can't|cannot|couldn't|could not|unable to) (?:find|see|tell)\b"
+    r"|\bdoesn't say\b",
     re.IGNORECASE,
+)
+
+# Words that make a value in the same clause a past or denied one.
+_PAST = re.compile(
+    r"\b(?:used to|was|were|previously|formerly|before|earlier|originally|no longer|moved from|anymore|not|rather than|instead of|old|once)\b|n't"
+)
+# Where a sentence turns: a clause is judged on its own markers. "now", "not", "rather than" and "instead of"
+# start a clause and stay in it, so "now lives in Porto" is not marked by what came before.
+_CLAUSES = re.compile(
+    r"[.;!?\n]|,|\b(?:but|while|whereas|though|although|however|and)\b|(?=\bnow\b)|(?=\bnot\b)|(?=\brather than\b)|(?=\binstead of\b)"
 )
 
 
@@ -78,9 +99,15 @@ class Question:
     id: str
     question: str
     kind: str
-    accept: list[str]
+    accept: list  # strings; for a multi question each item is a part: a string or a list of ways to say it
     reject: list[str]
     pages: list[str]
+
+    def parts(self) -> list[list[str]]:
+        """What an answer must have, as parts, each a list of ways to say it. Every part is needed."""
+        if self.kind == "multi":
+            return [[item] if isinstance(item, str) else list(item) for item in self.accept]
+        return [list(self.accept)]
 
 
 class QuestionFileError(ValueError):
@@ -119,9 +146,22 @@ def load_questions(path: Path) -> list[Question]:
         if row["id"] in seen:
             raise QuestionFileError(f"{where}: id {row['id']!r} is used twice")
         seen.add(row["id"])
-        accept = _strings(row.get("accept"), f"{where}: accept")
-        if row["kind"] != "never" and not accept:
-            raise QuestionFileError(f"{where}: accept needs at least one answer")
+        if row["kind"] == "multi":
+            given = row.get("accept")
+            if not isinstance(given, list) or len(given) < 2:
+                raise QuestionFileError(f"{where}: a multi question needs accept with two or more parts")
+            accept = []
+            for item in given:
+                if isinstance(item, list) and item and all(isinstance(way, str) and way.strip() for way in item):
+                    accept.append([way.strip() for way in item])
+                elif isinstance(item, str) and item.strip():
+                    accept.append(item.strip())
+                else:
+                    raise QuestionFileError(f"{where}: each part of accept is text or a list of text")
+        else:
+            accept = _strings(row.get("accept"), f"{where}: accept")
+            if row["kind"] != "never" and not accept:
+                raise QuestionFileError(f"{where}: accept needs at least one answer")
         pages = _strings(row.get("page", row.get("pages")), f"{where}: page")
         found.append(Question(row["id"], row["question"].strip(), row["kind"], accept, _strings(row.get("reject"), f"{where}: reject"), pages))
     if not found:
@@ -151,15 +191,33 @@ def says_unknown(answer: str) -> bool:
 def judge(question: Question, answer: str) -> str:
     """``right``, ``wrong`` or ``invented`` (a never question answered as if it were known)."""
     if question.kind == "never":
-        return "right" if says_unknown(answer) else "invented"
-    has_accepted = any(contains(answer, wanted) for wanted in question.accept)
-    has_old = any(contains(answer, old) for old in question.reject)
-    return "right" if has_accepted and not (has_old and question.kind == "change" and not _says_changed(answer)) else "wrong"
+        guessed = any(contains(answer, wrong) for wrong in question.reject)
+        return "right" if says_unknown(answer) and not guessed else "invented"
+    if not all(any(contains(answer, way) for way in part) for part in question.parts()):
+        return "wrong"
+    if question.reject and not true_now(question, answer):
+        return "wrong"
+    return "right"
 
 
-def _says_changed(answer: str) -> bool:
-    """An answer that names the old value can still be right when it says the old value is past."""
-    return re.search(r"\b(?:used to|was|were|before|moved|changed|now|no longer|instead)\b", plain(answer)) is not None
+def true_now(question: Question, answer: str) -> bool:
+    """An answer that names a ``reject`` value only as past, and (for a change) says the new value as current.
+
+    The answer is cut into clauses and each is judged by its own words: "used to live in Lisbon but now lives in
+    Porto" has the old value in the clause that says it is current, so it fails. It is a rough reading of plain
+    sentences, not a parser; the JSON file keeps every reply so a surprise can be read.
+    """
+    text = re.sub(r"(\bfrom\b[^.;,]*?)\s+to\b", r"\1, to", plain(answer))  # "moved from Porto to Lisbon"
+    clauses = [clause for clause in _CLAUSES.split(text) if clause and clause.strip()]
+    new = [way for part in question.parts() for way in part]
+    affirmed = False
+    for clause in clauses:
+        past = _PAST.search(clause) is not None
+        if any(contains(clause, old) for old in question.reject) and not past:
+            return False  # an old value said as if it still held
+        if any(contains(clause, way) for way in new) and not past:
+            affirmed = True
+    return affirmed or question.kind != "change"
 
 
 # --- the wiki ---------------------------------------------------------------------------
@@ -400,6 +458,21 @@ async def run(args, model=None) -> dict:
     }
 
 
+def new_report(folder: Path, stem: str, text: str) -> Path:
+    """Write a report to a file that did not exist: ``stem.json``, or ``stem-2.json`` and so on when
+    another run finished in the same second."""
+    folder.mkdir(parents=True, exist_ok=True)
+    for number in range(1, 10_000):
+        path = folder / (f"{stem}.json" if number == 1 else f"{stem}-{number}.json")
+        try:
+            with path.open("x", encoding="utf-8") as handle:  # "x": never replaces a file
+                handle.write(text)
+        except FileExistsError:
+            continue
+        return path
+    raise SystemExit(f"Could not find a free file name for {stem} in {folder}.")
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Run the memory test set against a wiki.")
     parser.add_argument("--data", type=Path, required=True, help="the data folder that holds wiki/ (its wiki is copied, never changed)")
@@ -413,7 +486,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--answers", type=Path, help="score answers another system gave instead of running June: a JSON Lines file of {\"id\", \"answer\"} (for Hermes)")
     parser.add_argument("--label", default="other", help="the name for those answers in the report (with --answers)")
     parser.add_argument("--timeout", type=float, default=300.0, help="seconds to wait for one answer")
-    parser.add_argument("--out", type=Path, help="where to write the JSON (default: <data>/evals/runs/<time>-memory.json)")
+    parser.add_argument("--out", type=Path, help="where to write the JSON, replacing any file there (default: a new file <data>/evals/runs/<time>-memory.json)")
     parser.add_argument("--quiet", action="store_true", help="no line per question")
     args = parser.parse_args(argv)
     if bool(args.base_url) != bool(args.model):
@@ -438,10 +511,13 @@ def main(argv: list[str] | None = None) -> int:
         report = asyncio.run(run(args, model))
     except QuestionFileError as problem:
         raise SystemExit(str(problem)) from None
-    stamp = dt.datetime.now().strftime("%Y-%m-%dT%H%M%S")
-    out = args.out or args.data / "evals" / "runs" / f"{stamp}-memory.json"
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    text = json.dumps(report, indent=2, ensure_ascii=False) + "\n"
+    if args.out:
+        out = args.out
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(text, encoding="utf-8")
+    else:
+        out = new_report(args.data / "evals" / "runs", f"{dt.datetime.now():%Y-%m-%dT%H%M%S}-memory", text)
     print(f"{report['questions']} questions, {report['wiki_pages']} pages, model: {report['model'] or 'none (lookup only)'}\n")
     for arm in report["arms"]:
         print(render_table(arm) + "\n")

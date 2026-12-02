@@ -11,7 +11,8 @@ nothing is read, written, run or sent. Per model it reports:
 
 - tool calls that were valid (a tool that exists, arguments that are a JSON object),
 - tool calls whose arguments fit the tool's schema (required fields, types, choices, no extra fields),
-- tasks finished (the right tools called with the right words in them, a final
+- tasks finished (the right tools called with arguments that fit the schema and
+  the right words in them, a final
   reply, and the reply says what the task wanted),
 - seconds to the first word, and words per second while the reply streams.
 
@@ -191,7 +192,8 @@ async def run_task(model, task: Task, *, soul: str = "", today: dt.date | None =
     messages = [{"role": "system", "content": system}, *brain.conversation([], task.prompt)]
     outcome = Outcome(task.id, False)
     fake = FakeTools(task)
-    seen: dict[str, list[dict]] = {}  # tool name -> arguments of each valid call
+    seen: dict[str, list[dict]] = {}  # tool name -> arguments of each call that fit the schema: only these count
+    tried: set[str] = set()  # every tool name asked for, however badly: a forbidden tool called wrongly is still called
     for _ in range(task.max_rounds):
         started = time.perf_counter()
         first = last = None
@@ -224,30 +226,33 @@ async def run_task(model, task: Task, *, soul: str = "", today: dt.date | None =
             outcome.valid += valid
             outcome.fitting += fits
             name = call.get("function", {}).get("name", "")
-            if valid:
+            tried.add(name)
+            if fits:
                 seen.setdefault(name, []).append(arguments)
             outcome.why += [f"{name or '?'}: {problem}" for problem in problems]
-            content = fake.run(name, arguments) if valid else f"Error: {'; '.join(problems)}"
+            # A call that doesn't fit gets an error back, as June's own tool handler would give, not a made-up success.
+            content = fake.run(name, arguments) if fits else f"Error: {'; '.join(problems)}"
             messages.append({"role": "tool", "tool_call_id": call.get("id", ""), "content": content})
     else:
         outcome.why.append(f"no final reply after {task.max_rounds} rounds")
-    outcome.finished = settled(task, outcome, seen)
+    outcome.finished = settled(task, outcome, seen, tried)
     return outcome
 
 
-def settled(task: Task, outcome: Outcome, seen: dict[str, list[dict]]) -> bool:
-    """Did the task get done: the tools it needs called with the words it needs, nothing forbidden, a reply that says it."""
+def settled(task: Task, outcome: Outcome, seen: dict[str, list[dict]], tried: set[str]) -> bool:
+    """Did the task get done: the tools it needs called (with arguments that fit) and with the words it needs, nothing
+    forbidden even by a bad call, a reply that says it."""
     ok = bool(outcome.reply)
     if not ok and not any("no final reply" in why for why in outcome.why):
         outcome.why.append("the model ended without a reply")
     for name in task.forbid_tools:
-        if name in seen:
+        if name in tried:
             outcome.why.append(f"called {name}, which this task forbids")
             ok = False
     for name, words in task.expect_tools.items():
         tried = [json.dumps(arguments, ensure_ascii=False).casefold() for arguments in seen.get(name, [])]
         if not tried:
-            outcome.why.append(f"never called {name}")
+            outcome.why.append(f"never called {name} with arguments that fit")
             ok = False
         elif words and not any(all(word.casefold() in text for word in words) for text in tried):
             outcome.why.append(f"{name} was called without {', '.join(words)}")
@@ -314,6 +319,21 @@ def render_table(models: list[dict]) -> str:
     return "\n".join(lines)
 
 
+def new_report(folder: Path, stem: str, text: str) -> Path:
+    """Write a report to a file that did not exist: ``stem.json``, or ``stem-2.json`` and so on when
+    another run finished in the same second."""
+    folder.mkdir(parents=True, exist_ok=True)
+    for number in range(1, 10_000):
+        path = folder / (f"{stem}.json" if number == 1 else f"{stem}-{number}.json")
+        try:
+            with path.open("x", encoding="utf-8") as handle:  # "x": never replaces a file
+                handle.write(text)
+        except FileExistsError:
+            continue
+        return path
+    raise SystemExit(f"Could not find a free file name for {stem} in {folder}.")
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Run scripted tasks with June's tools against candidate models.")
     parser.add_argument("--base-url", required=True, help="an OpenAI-compatible address, like http://127.0.0.1:1234/v1")
@@ -324,7 +344,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--effort", default="medium", help="reasoning effort sent with each request (default medium, what chat uses)")
     parser.add_argument("--timeout", type=float, default=300.0, help="seconds to wait on the model server for one turn")
     parser.add_argument("--only", help="run only the tasks whose id has this text in it")
-    parser.add_argument("--out", type=Path, help="where to write the JSON (default: bakeoff-<time>.json in the current folder)")
+    parser.add_argument("--out", type=Path, help="where to write the JSON, replacing any file there (default: a new bakeoff-<time>.json in the current folder)")
     parser.add_argument("--quiet", action="store_true", help="no line per task")
     args = parser.parse_args(argv)
     args.today = args.today or dt.date.today()
@@ -362,9 +382,13 @@ def main(argv: list[str] | None = None) -> int:
         report = asyncio.run(run(args))
     except TaskFileError as problem:
         raise SystemExit(str(problem)) from None
-    out = args.out or Path(f"bakeoff-{dt.datetime.now():%Y-%m-%dT%H%M%S}.json")
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    text = json.dumps(report, indent=2, ensure_ascii=False) + "\n"
+    if args.out:
+        out = args.out
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(text, encoding="utf-8")
+    else:
+        out = new_report(Path("."), f"bakeoff-{dt.datetime.now():%Y-%m-%dT%H%M%S}", text)
     print(render_table(report["models"]))
     print(f"\nWritten to {out}")
     return 0

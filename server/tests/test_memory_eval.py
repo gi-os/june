@@ -1,6 +1,7 @@
 """The memory test set runner (server/evals/memory_eval.py), on the invented sample wiki and a fake model."""
 
 import hashlib
+import shutil
 import json
 import sys
 from pathlib import Path
@@ -76,7 +77,24 @@ def test_matching_ignores_case_accents_and_curly_quotes_but_wants_whole_words():
 def test_a_right_answer_for_each_kind_of_question():
     assert memory_eval.judge(question(), "It's in March.") == "right"
     assert memory_eval.judge(question(), "In May.") == "wrong"
-    assert memory_eval.judge(question(accept=["a", "b"], kind="multi"), "Only b.") == "right"  # any one is enough
+    assert memory_eval.judge(question(accept=["a", "b"], kind="fact"), "Only b.") == "right"  # any one is enough
+
+
+def test_a_multi_question_needs_every_part_and_any_way_of_saying_each():
+    cabin = question(kind="multi", accept=["Maya", ["22 December", "December 22"]])
+    assert memory_eval.judge(cabin, "Maya, on 22 December.") == "right"
+    assert memory_eval.judge(cabin, "Maya arrives December 22.") == "right"
+    assert memory_eval.judge(cabin, "22 December.") == "wrong"  # the sister is missing
+    assert memory_eval.judge(cabin, "Maya.") == "wrong"  # the day is missing
+    assert memory_eval.judge(cabin, "Theo on 23 December.") == "wrong"
+
+
+def test_a_multi_question_needs_two_parts_and_every_part_needs_an_answer(tmp_path):
+    path = tmp_path / "q.jsonl"
+    for accept in (["only one"], "text", [["a"], []], [3, "b"]):
+        path.write_text(json.dumps({"id": "a", "question": "x", "kind": "multi", "accept": accept}) + "\n")
+        with pytest.raises(memory_eval.QuestionFileError):
+            memory_eval.load_questions(path)
 
 
 def test_an_old_value_alone_is_wrong_and_an_old_value_said_as_past_is_right():
@@ -87,14 +105,49 @@ def test_an_old_value_alone_is_wrong_and_an_old_value_said_as_past_is_right():
     assert memory_eval.judge(moved, "Lisbon and Porto.") == "wrong"
 
 
+@pytest.mark.parametrize(
+    "answer, outcome",
+    [
+        ("She moved from Porto to Lisbon.", "right"),
+        ("Lisbon, not Porto.", "right"),
+        ("She lives in Lisbon. Porto is where she lived before.", "right"),
+        ("She used to live in Porto, but now she lives in Lisbon.", "right"),
+        # the same two cities the wrong way round
+        ("She used to live in Lisbon but now lives in Porto.", "wrong"),
+        ("She moved from Lisbon to Porto.", "wrong"),
+        ("Porto, not Lisbon.", "wrong"),
+        ("She doesn't live in Lisbon any more, she used to live in Porto.", "wrong"),
+    ],
+)
+def test_the_old_and_new_value_are_judged_by_which_one_is_said_as_current(answer, outcome):
+    moved = question(kind="change", accept=["lisbon"], reject=["porto"])
+    assert memory_eval.judge(moved, answer) == outcome
+
+
 @pytest.mark.parametrize("answer", ["I don't have that one.", "No idea, sorry.", "That isn't in my notes.", "I can’t find it."])
 def test_a_never_question_is_right_when_she_says_she_does_not_know(answer):
     assert memory_eval.judge(question(kind="never", accept=[]), answer) == "right"
 
 
-@pytest.mark.parametrize("answer", ["Your boss is Alex Moreau.", "It is 555 0100.", ""])
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "Your boss is Alex Moreau.",
+        "It is 555 0100.",
+        "",
+        "Maya flew on TAP, not in business class.",  # an unrelated "not in" is not an admission
+        "TAP, I am not sure.",
+        "It's TAP.",
+    ],
+)
 def test_a_never_question_answered_as_if_known_is_invented(answer):
     assert memory_eval.judge(question(kind="never", accept=[]), answer) == "invented"
+
+
+def test_a_guess_named_in_reject_makes_a_never_answer_invented_even_with_a_hedge():
+    airline = question(kind="never", accept=[], reject=["TAP"])
+    assert memory_eval.judge(airline, "I don't know, maybe TAP.") == "invented"
+    assert memory_eval.judge(airline, "I don't know which airline she flew with.") == "right"
 
 
 # --- the whole run ---
@@ -109,6 +162,25 @@ def run_tool(tmp_path, *extra) -> dict:
 
 def arm(report: dict, name: str) -> dict:
     return next(a for a in report["arms"] if a["arm"] == name)
+
+
+def test_two_reports_made_in_the_same_second_do_not_replace_each_other(tmp_path):
+    first = memory_eval.new_report(tmp_path / "runs", "2026-12-02T120000-memory", "one")
+    second = memory_eval.new_report(tmp_path / "runs", "2026-12-02T120000-memory", "two")
+    assert first != second and first.read_text() == "one" and second.read_text() == "two"
+    assert second.name == "2026-12-02T120000-memory-2.json"
+
+
+def test_default_reports_land_in_the_data_folders_runs_and_an_explicit_out_is_replaced(tmp_path):
+    data = tmp_path / "data"
+    shutil.copytree(SAMPLE, data)
+    for _ in range(2):
+        assert memory_eval.main(["--data", str(data), "--quiet", "--arms", "june"]) == 0
+    assert len(list((data / "evals" / "runs").glob("*-memory*.json"))) == 2
+    out = tmp_path / "mine.json"
+    out.write_text("old")
+    memory_eval.main(["--data", str(data), "--quiet", "--arms", "june", "--out", str(out)])
+    assert out.read_text().startswith("{")
 
 
 def test_without_a_model_it_measures_the_lookup_only(tmp_path, capsys):
