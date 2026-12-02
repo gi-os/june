@@ -259,6 +259,11 @@ class Proposals:
             raise not_found("Content")
         return found
 
+    def always_signed(self, proposal_id: str) -> bool:
+        """Whether every approval of this proposal must be signed, from any device (an outside app's sign-in)."""
+        made = self._parts.get(proposal_id)
+        return bool(made and made.always_signed)
+
     def task_of(self, proposal_id: str) -> str | None:
         """The Desk task that asked for this proposal, if one did."""
         made = self._parts.get(proposal_id)

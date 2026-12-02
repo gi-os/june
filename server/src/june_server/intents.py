@@ -232,15 +232,21 @@ class Parts:
     trigger: str | None = None  # "schedule" for a job June runs on her own; left out for you
     source: str | None = None  # that job's id
     task: str | None = None  # the Desk task that asked, for a grant that lasts the task
+    # Needs a signature from every device, even one paired before 0.10 and before any device signs: an outside
+    # app's sign-in, which has no pairing code behind it.
+    always_signed: bool = False
 
 
 def parts(
     kind: str, target: str, content: str | Callable[[], str], *, origin: str | None = None, at_least: str | None = None,
-    trigger: str | None = None, source: str | None = None, task: str | None = None,
+    trigger: str | None = None, source: str | None = None, task: str | None = None, always_signed: bool = False,
 ) -> Parts:
     """The one helper the places that make proposals call. ``content`` is the text, or a function that writes it."""
     write = content if callable(content) else (lambda text=str(content): text)
-    return Parts(kind, target, write, origin=origin, at_least=at_least, trigger=trigger, source=source, task=task)
+    return Parts(
+        kind, target, write, origin=origin, at_least="auth" if always_signed else at_least, trigger=trigger, source=source,
+        task=task, always_signed=always_signed,
+    )
 
 
 def describe(proposal: Proposal) -> str:

@@ -15,14 +15,12 @@ import json
 from pathlib import Path
 
 import pytest
-from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 from fastapi.testclient import TestClient
 
 import contract
 from conftest import PAIR_CODE
 from helpers import fails, ok
+from phone import Phone
 from june_server import clock, intents, signing
 from june_server.app import create_app
 from june_server.devices import Devices
@@ -30,31 +28,6 @@ from june_server.models import Intent, Proposal, ProposalDetail
 from june_server.proposals import Proposals
 
 pytestmark = pytest.mark.signed  # the real rule: devices paired here are not "paired before 0.10"
-
-
-def b64url(data: bytes) -> str:
-    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
-
-
-class Phone:
-    """An iPhone with June 0.10: a tap key and an auth key, made for this server."""
-
-    def __init__(self) -> None:
-        self.tap = ec.generate_private_key(ec.SECP256R1())
-        self.auth = ec.generate_private_key(ec.SECP256R1())
-
-    def keys(self) -> dict:
-        def point(key) -> str:
-            return b64url(key.public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint))
-
-        return {"tap": point(self.tap), "auth": point(self.auth)}
-
-    def sign(self, intent: dict, decision: str = "approve", key: str = "auth", **grant) -> str:
-        fields = {**intent, "decision": decision, "grant": grant.pop("grant", "once"), **grant}
-        message = json.dumps(fields, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
-        der = getattr(self, key).sign(message, ec.ECDSA(hashes.SHA256()))
-        r, s = decode_dss_signature(der)
-        return b64url(r.to_bytes(32, "big") + s.to_bytes(32, "big"))
 
 
 class Device:
@@ -466,6 +439,34 @@ def test_saying_no_to_a_new_device_unpairs_it(server):
     stranger = pair(server, "Unknown", Phone())
     assert ok(phone.post(f"/v1/proposals/{stranger.paired['proposal_id']}", {"decision": "deny", "revision": 1}), contract.PROPOSAL)["status"] == "denied"
     fails(stranger.get("/v1/today"), 401, "unauthorized")
+
+
+def test_an_outside_apps_sign_in_always_needs_face_id(moved):
+    """Letting an app in over MCP has no pairing code behind it: a Face ID signature from any device, even an
+    older one before signed only and before any device signs (contract 0.10, Outside apps)."""
+    server, old = moved
+    redirect = "https://claude.ai/api/mcp/auth_callback"
+    app = server.post("/oauth/register", json={
+        "client_name": "Claude", "redirect_uris": [redirect], "grant_types": ["authorization_code", "refresh_token"],
+        "response_types": ["code"], "token_endpoint_auth_method": "none",
+    }).json()
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(b"v" * 50).digest()).rstrip(b"=").decode()
+    started = server.get("/oauth/authorize", follow_redirects=False, params={
+        "client_id": app["client_id"], "redirect_uri": redirect, "response_type": "code", "state": "s",
+        "code_challenge": challenge, "code_challenge_method": "S256",
+    })
+    assert started.status_code == 302
+    connect = next(p for p in ok(old.get("/v1/proposals", params={"status": "waiting"}), [contract.PROPOSAL]) if p["title"].startswith("Connect "))
+    intent = connect["intent"]
+    assert (intent["kind"], connect["tier"], intent["origin"]) == ("device.add", "auth", "https://claude.ai")
+    assert app["client_id"] in intent["target"] and connect["grant_options"] == ["once"]
+    # An older device may approve other things unsigned, but never this, and no device signs yet.
+    assert ok(old.approve_unsigned("prop_table"), contract.PROPOSAL)["status"] == "approved"
+    body = fails(old.approve_unsigned(connect["id"]), 403, "signature_required")
+    assert "Face ID" in body["error"]["message"]
+    phone = pair(server, "iPhone", Phone())
+    fails(phone.approve(connect["id"], key="tap"), 403, "bad_signature")
+    assert ok(phone.approve(connect["id"]), contract.PROPOSAL)["approved_by"]["signed_with"] == "auth"
 
 
 # --- moving to 0.10 -------------------------------------------------------------------------------------------

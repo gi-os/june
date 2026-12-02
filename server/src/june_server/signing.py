@@ -108,9 +108,10 @@ class Approval:
     grant_cap: str | None = None
 
 
-def check(proposal: Proposal, body, device: dict | None, devices) -> Approval:
+def check(proposal: Proposal, body, device: dict | None, devices, *, always_signed: bool = False) -> Approval:
     """Steps 3 and 4 of the contract's check, and the grant (step 5): raise the error that applies, or say
-    who approved and how. ``device`` is the calling device's record; ``devices`` the registry."""
+    who approved and how. ``device`` is the calling device's record; ``devices`` the registry.
+    ``always_signed``: no device may approve this unsigned, whatever it was paired with (an outside app's sign-in)."""
     intent = proposal.intent
     if intent is None:  # every proposal gets one when it is made; this one predates signed approvals
         raise ApiError(409, "conflict", "This proposal can't be approved any more. Ask again.")
@@ -120,6 +121,8 @@ def check(proposal: Proposal, body, device: dict | None, devices) -> Approval:
     if body.signature is None:
         if device is None:
             raise ApiError(403, "signature_required", "Approving needs a signature from a paired device.")
+        if always_signed:
+            raise ApiError(403, "signature_required", "Letting an app in needs Face ID. Update June on your phone to approve it.")
         if must_sign(device, devices, intent.kind):
             raise ApiError(403, "signature_required", _why_signed(device, devices, intent.kind))
         if grant != "once" or body.grant_until is not None or body.grant_cap is not None:

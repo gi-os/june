@@ -71,6 +71,15 @@ class Pending:
     code: str | None = None
 
 
+def _origin(uri: AnyUrl) -> str | None:
+    """The web origin a sign-in returns to (``https://claude.ai``), or None for an app's own scheme."""
+    scheme = (uri.scheme or "").lower()
+    if scheme not in ("http", "https") or not uri.host:
+        return None
+    default = {"http": 80, "https": 443}[scheme]
+    return f"{scheme}://{uri.host}" + (f":{uri.port}" if uri.port and uri.port != default else "")
+
+
 def client_name(client: OAuthClientInformationFull) -> str:
     return clean(client.client_name, 40) or "An app"
 
@@ -201,10 +210,12 @@ class JuneOAuth:
             ),
             outcome="Connected",
             action=approve,
-            # A program that will hold a token: letting it in is adding a device (contract 0.10), signed with Face ID.
+            # An app that will hold a token: letting it in is a device.add (contract 0.10, Outside apps), always
+            # signed with Face ID, from any device. The card shows where it returns to, since any app can take any name.
             intent=intents.parts(
                 "device.add", f"{name} ({client.client_id})"[:200],
                 f"App: {name}\nClient: {client.client_id}\nScope: mcp\nReturns to: {where or 'the app'}\n",
+                origin=_origin(redirect), always_signed=True,
             ),
         )
         self.proposals.announce(added)  # the app hears of it on the Today stream, not only when it looks

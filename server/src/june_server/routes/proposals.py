@@ -80,7 +80,7 @@ def vetting(request: Request, state: State, body, device: dict | None):
         kind = proposal.intent.kind if proposal.intent else ""
         if kind not in intents.WHILE_PAUSED and sentinel_of(request, state).paused:
             raise ApiError(409, "paused", "June is paused. Resume her first.")
-        approval = signing.check(proposal, body, device, devices)
+        approval = signing.check(proposal, body, device, devices, always_signed=state.proposals.always_signed(proposal.id))
         may_spend(request, state, proposal)
         return approval
 
