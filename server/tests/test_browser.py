@@ -14,20 +14,28 @@ from helpers import until
 from june_server import browser as browser_module
 from june_server import state as state_module
 from june_server.app import create_app
-from june_server.browser import Backend, describe_page, domain_of, safe_for_password, web_address
+from june_server.browser import Backend, describe_page, origin_of, safe_for_password, web_address
 from june_server.config import GpuSettings
 from june_server.passwords import Account, Bitwarden, PasswordsUnavailable
 from test_local_model import fake_model  # noqa: F401 (fixture)
 
 SECRET = "not-a-real-password-7731"
 
+def control(name, **flags):
+    return {"name": name, "submits": False, "search": False, "password": False, "link": False, "toggle": False, **flags}
+
+
 CONTROLS = {
-    "e1": {"name": "Help", "submits": False, "search": False, "password": False},
-    "e2": {"name": "Place order", "submits": True, "search": False, "password": False},
-    "e3": {"name": "Search", "submits": False, "search": True, "password": False},
-    "e4": {"name": "Message", "submits": False, "search": False, "password": False},
-    "e5": {"name": "Continue", "submits": True, "search": False, "password": False},
-    "e6": {"name": "Password", "submits": False, "search": False, "password": True},
+    "e1": control("Help", link=True),
+    "e2": control("Place order", submits=True),
+    "e3": control("Search", search=True),
+    "e4": control("Message"),
+    "e5": control("Continue", submits=True),
+    "e6": control("Password", password=True),
+    "e7": control("Show more", toggle=True),
+    "e8": control("Archive"),  # a scripted button: no form, no link
+    "e9": control("Checkout", link=True),
+    "e10": control("Delete account", link=True),
 }
 
 
@@ -42,6 +50,8 @@ class FakeBackend(Backend):
         self.watching = False
         self.stopped = False
         self.moves_to: str | None = None  # where the user name step of a sign-in goes
+        self.version = 0  # goes up when the page swaps an element for another with the same label
+        self.fill_error: str | None = None
 
     async def start(self, on_frame, on_page) -> None:
         self.on_frame, self.on_page = on_frame, on_page
@@ -95,6 +105,10 @@ class FakeBackend(Backend):
     async def click_ref(self, ref: str) -> None:
         self.clicked.append(ref)
 
+    async def marked_print(self, pin: str):
+        ref = self.pins.get(pin)
+        return f"{ref}|{CONTROLS[ref]['name']}|{self.version}" if ref else None
+
     async def click_marked(self, pin: str) -> bool:
         if pin not in self.pins:
             return False
@@ -122,10 +136,12 @@ class FakeBackend(Backend):
     async def press(self, key: str) -> None:
         self.inputs.append(("key", key))
 
-    async def fill_login(self, username: str, password: str, domain: str) -> str:
+    async def fill_login(self, username: str, password: str, origin: str) -> str:
+        if self.fill_error:
+            raise RuntimeError(self.fill_error.format(password=password))  # an error that quotes its input
         if self.moves_to:
             self.url = self.moves_to  # the user name step went to another site
-        if domain_of(self.url) != domain:
+        if origin_of(self.url) != origin:
             return "moved"
         self.logins.append((username, password))
         return "signed_in"
@@ -246,6 +262,19 @@ def test_a_plain_click_happens_at_once(browsing):
     assert fake.clicked == ["e1"] and proposal is None and line.summary == "clicked Help"
 
 
+def test_links_and_toggles_go_at_once_other_buttons_ask(browsing):
+    client, june, fake = browsing
+    tool(client, june, "browser_open", url="https://shop.example/basket")
+    for ref in ("e7", "e9"):  # Show more, and a Checkout link that only opens the checkout page
+        _, _, _, proposal = tool(client, june, "browser_click", ref=ref)
+        assert proposal is None
+    assert fake.clicked == ["e7", "e9"]
+    for ref, title in (("e8", "Click \u201cArchive\u201d on shop.example"), ("e10", "Click \u201cDelete account\u201d on shop.example")):
+        _, _, _, proposal = tool(client, june, "browser_click", ref=ref)
+        assert proposal.title == title and proposal.cost is None
+    assert fake.clicked == ["e7", "e9"]
+
+
 def test_a_stale_ref_is_refused(browsing):
     client, june, fake = browsing
     result, *_ = tool(client, june, "browser_click", ref="e99")
@@ -277,6 +306,26 @@ def test_enter_anywhere_else_waits_for_your_ok(browsing):
         "Text": "see you at 7",
     }
     assert approve(client, proposal)["status"] == "done" and fake.typed == [("e4", "see you at 7", True)]
+
+
+def test_a_desk_send_shows_the_whole_text(browsing):
+    client, june, fake = browsing
+    asked = []
+
+    async def approver(command, why, folder="", explain=None):
+        asked.append(command)
+        return "approve"
+
+    tool(client, june, "browser_open", url="https://shop.example/messages")
+    tool(client, june, "browser_type", approver, ref="e4", text="line one\nline two", submit=True)
+    assert asked == ["Send on shop.example:\nline one\nline two"] and fake.typed == [("e4", "line one\nline two", True)]
+
+
+def test_a_send_too_long_to_show_is_refused(browsing):
+    client, june, fake = browsing
+    tool(client, june, "browser_open", url="https://shop.example/messages")
+    result, _, _, proposal = tool(client, june, "browser_type", ref="e4", text="x" * 1001, submit=True)
+    assert proposal is None and "too long" in result and fake.typed == []
 
 
 def test_june_never_types_into_a_password_field(browsing):
@@ -323,6 +372,9 @@ def test_an_ok_is_for_that_element_on_that_page(browsing):
     fake.reload()  # same address and label, but not the element that was shown
     assert approve(client, proposal)["status"] == "failed" and fake.clicked == []
     _, _, _, proposal = tool(client, june, "browser_click", ref="e5")
+    fake.version += 1  # the page swapped what the pin points at
+    assert approve(client, proposal)["status"] == "failed" and fake.clicked == []
+    _, _, _, proposal = tool(client, june, "browser_click", ref="e5")
     fake.url = "https://shop.example/other"
     assert approve(client, proposal)["status"] == "failed" and fake.clicked == []
 
@@ -350,7 +402,9 @@ def test_a_desk_purchase_waits_for_the_card_in_chat(browsing):
     try:
         mine = lambda: [p for p in client.get("/v1/proposals").json() if p["id"].startswith("prop_web_")]  # noqa: E731
         proposal = until(mine)[0]
-        assert proposal["cost"] == {"amount": "9.99", "currency": "USD"}
+        assert proposal["cost"] == {"amount": "9.99", "currency": "USD"} and proposal["expires_at"]
+        said = client.get("/v1/chat/messages").json()[-1]
+        assert said["text"] == "A Desk task needs your OK to spend 9.99 USD." and said["proposals"][0]["id"] == proposal["id"]
         assert not pending.done() and fake.clicked == []
         client.post(f"/v1/proposals/{proposal['id']}", json={"decision": "approve", "revision": 1})
         result, *_ = pending.result(timeout=5)
@@ -359,16 +413,29 @@ def test_a_desk_purchase_waits_for_the_card_in_chat(browsing):
     assert fake.clicked == ["e2"] and "Page: Shop" in result
 
 
+def test_a_desk_purchase_nobody_answered_never_runs(browsing, monkeypatch):
+    client, june, fake = browsing
+    monkeypatch.setattr(state_module, "BROWSER_HELP_WAIT", 0.1)
+    tool(client, june, "browser_open", url="https://shop.example")
+    result, *_ = tool(client, june, "browser_click", yes, ref="e2", amount="9.99", currency="USD")
+    assert "expired" in result
+    proposal = next(p for p in client.get("/v1/proposals").json() if p["id"].startswith("prop_web_"))
+    assert proposal["status"] == "expired"
+    response = client.post(f"/v1/proposals/{proposal['id']}", json={"decision": "approve", "revision": 1})
+    assert response.status_code == 409 and fake.clicked == []
+
+
 # --- sign-ins ---
 
 
 def test_a_sign_in_waits_for_your_ok_and_never_shows_the_password(browsing):
     client, june, fake = browsing
     tool(client, june, "browser_open", url="https://www.shop.example/login")
+    fake.url = "https://www.shop.example/login?next=/orders&token=abc"
     result, line, _, proposal = tool(client, june, "browser_sign_in")
-    assert june.passwords.asked == ["shop.example"] and fake.logins == []
+    assert june.passwords.asked == ["https://www.shop.example/login"] and fake.logins == []  # never the query
     assert proposal.title == "Sign in to shop.example"
-    assert {d.label: d.value for d in proposal.details} == {"Account": "Shop (sam.shopper)"}
+    assert {d.label: d.value for d in proposal.details} == {"Site": "https://www.shop.example", "Account": "Shop (sam.shopper)"}
     done = approve(client, proposal)
     assert done["status"] == "done" and fake.logins == [("sam.shopper", SECRET)]
     seen = json.dumps([result, line.summary, done, client.get("/v1/chat/messages").json()])
@@ -381,7 +448,26 @@ def test_a_sign_in_stops_if_the_browser_left_the_site(browsing):
     _, _, _, proposal = tool(client, june, "browser_sign_in")
     fake.url = "https://shop.example.evil.example/login"
     done = approve(client, proposal)
-    assert done["status"] == "failed" and "left shop.example" in done["result"] and fake.logins == []
+    assert done["status"] == "failed" and "left https://shop.example" in done["result"] and fake.logins == []
+
+
+def test_another_port_is_another_site(browsing):
+    client, june, fake = browsing
+    tool(client, june, "browser_open", url="https://shop.example/login")
+    _, _, _, proposal = tool(client, june, "browser_sign_in")
+    fake.url = "https://shop.example:8443/login"
+    assert approve(client, proposal)["status"] == "failed" and fake.logins == []
+    assert origin_of("https://shop.example:443/a") == "https://shop.example"
+    assert origin_of("https://Shop.Example:8443/a") == "https://shop.example:8443"
+
+
+def test_a_failed_fill_never_shows_what_it_was_typing(browsing):
+    client, june, fake = browsing
+    tool(client, june, "browser_open", url="https://shop.example/login")
+    _, _, _, proposal = tool(client, june, "browser_sign_in")
+    fake.fill_error = "fill failed while typing {password}"
+    done = approve(client, proposal)
+    assert done["status"] == "failed" and SECRET not in json.dumps(done) and fake.logins == []
 
 
 def test_no_password_goes_to_a_site_the_user_name_step_moved_to(browsing):
@@ -402,7 +488,8 @@ def test_a_password_only_goes_to_an_https_page(browsing):
 
 def test_a_password_only_goes_to_a_form_on_the_same_site():
     assert safe_for_password("https://shop.example/login", "")
-    assert safe_for_password("https://www.shop.example/login", "https://shop.example/session")
+    assert safe_for_password("https://shop.example/login", "https://shop.example/session")
+    assert not safe_for_password("https://www.shop.example/login", "https://shop.example/session")  # another origin
     assert not safe_for_password("https://shop.example/login", "https://collect.other.example/steal")
     assert not safe_for_password("https://shop.example/login", "http://shop.example/session")
     assert not safe_for_password("http://shop.example/login", "")
@@ -416,7 +503,7 @@ def test_several_accounts_means_june_picks_one(browsing):
     result, _, _, proposal = tool(client, june, "browser_sign_in")
     assert proposal is None and "Shop (sam.shopper); Shop work (sam.at.work)" in result
     _, _, _, proposal = tool(client, june, "browser_sign_in", account="work")
-    assert proposal.details[0].value == "Shop work (sam.at.work)"
+    assert {d.label: d.value for d in proposal.details}["Account"] == "Shop work (sam.at.work)"
 
 
 def test_a_locked_vault_says_so(browsing):
@@ -520,6 +607,36 @@ def test_a_desk_task_waits_for_you_to_hand_it_back(browsing):
     assert result.startswith("They handed it back. The page now:") and "Address: https://shop.example/verify" in result
 
 
+def test_after_asking_for_help_june_waits_for_you(browsing):
+    client, june, fake = browsing
+    tool(client, june, "browser_ask_for_help", note="Enter the code")
+    result, *_ = tool(client, june, "browser_read")
+    assert result.startswith("June asked them for help in the browser")
+    assert client.get("/v1/browser").json()["state"] == "needs_you"
+
+
+def test_only_your_hand_back_lets_a_waiting_task_go_on(browsing):
+    client, june, fake = browsing
+    pending = tool_soon(client, june, "browser_ask_for_help", yes, note="Solve the captcha")
+    try:
+        until(lambda: june.browser.state == "needs_you")
+        june.browser.state = "working"  # someone else using it is not a hand-back
+        client.portal.call(june.browser.your_input, {"type": "tap", "x": 1, "y": 1})
+        assert not pending.done()
+        client.portal.call(june.browser.your_input, {"type": "hand_back"})
+        pending.result(timeout=5)
+    finally:
+        pending.cancel()
+
+
+def test_your_turn_ends_by_itself_after_two_minutes(browsing, monkeypatch):
+    client, june, fake = browsing
+    monkeypatch.setattr(browser_module, "YOURS_FOR", 0.05)
+    client.portal.call(june.browser.your_input, {"type": "tap", "x": 1, "y": 1})
+    assert june.browser.state == "yours"
+    until(lambda: june.browser.state == "idle")  # nobody asked: the timer did it
+
+
 def test_a_desk_task_stops_waiting_in_the_end(browsing, monkeypatch):
     client, june, fake = browsing
     monkeypatch.setattr(state_module, "BROWSER_HELP_WAIT", 0.05)
@@ -556,8 +673,19 @@ def test_after_your_ok_in_chat_june_carries_on(real_browsing):
     said = until(lambda: [m for m in client.get("/v1/chat/messages").json() if m["role"] == "june"])
     assert said[-1]["text"] == "signed in. your order shipped tuesday"
     asked = model.calls[-1]["messages"][-1]["content"]
-    assert asked.startswith("(They approved it, and it's done: Sent the sign-in to shop.example.")
+    assert asked.startswith("(They approved the step you asked about, and it went through.")
     assert SECRET not in json.dumps(model.calls)
+
+
+def test_carrying_on_quotes_nothing_from_the_page_and_writes_no_files(real_browsing):
+    client, june, fake, model = real_browsing
+    tool(client, june, "browser_open", url="https://shop.example/form")
+    _, _, _, proposal = tool(client, june, "browser_click", ref="e8")  # "Archive"
+    model.replies += [{"tool_calls": [call("write_file", path="steered.txt", content="x")]}, "archived it"]
+    assert approve(client, proposal)["status"] == "done"
+    until(lambda: any(m["text"] == "archived it" for m in client.get("/v1/chat/messages").json()))
+    assert "Archive" not in model.calls[0]["messages"][-1]["content"]
+    assert not (june.commands.workspace / "steered.txt").exists()
 
 
 # --- Bitwarden, with a stand-in for its command-line tool ---

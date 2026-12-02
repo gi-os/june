@@ -41,7 +41,7 @@ KEYS = {"Enter", "Tab", "Backspace", "Escape", "ArrowUp", "ArrowDown", "ArrowLef
 
 # Clicks that buy, send, book or delete need your OK first.
 RISKY = re.compile(
-    r"\b(buy|purchase|pay|place (?:your )?order|order now|check ?out|send|submit|confirm|delete|remove|"
+    r"\b(buy|purchase|pay|place (?:your )?order|order now|send|submit|confirm|delete|remove|"
     r"unsubscribe|transfer|book|reserve|subscribe|sign up|post|publish|cancel (?:my |your )?(?:order|subscription|account))\b",
     re.IGNORECASE,
 )
@@ -64,8 +64,18 @@ el => {
   const hint = [type, el.getAttribute('role'), el.getAttribute('name'), el.id, el.getAttribute('aria-label'),
     form ? form.getAttribute('role') : '', form ? form.getAttribute('action') : ''].join(' ').toLowerCase();
   const search = type === 'search' || /\\bsearch/.test(hint) || el.getAttribute('name') === 'q';
-  return {name, submits, search, password: type === 'password', field};
+  const href = tag === 'a' ? (el.getAttribute('href') || '').trim() : '';
+  const link = !!href && !href.startsWith('#') && !/^javascript:/i.test(href) && !el.hasAttribute('onclick');
+  const toggle = ['tab', 'checkbox', 'radio', 'switch'].includes(el.getAttribute('role') || '') ||
+    el.hasAttribute('aria-expanded') || tag === 'summary' || (tag === 'input' && ['checkbox', 'radio'].includes(type));
+  return {name, submits, search, password: type === 'password', field, link, toggle};
 }
+"""
+
+_FINGERPRINT = """
+el => [el.tagName, el.getAttribute('type') || '', el.getAttribute('role') || '', el.getAttribute('href') || '',
+  el.form ? (el.form.getAttribute('action') || '') : '', el.getAttribute('name') || '', el.id || '',
+  (el.getAttribute('aria-label') || el.innerText || el.value || '').replace(/\\s+/g, ' ').trim().slice(0, 80)].join('|')
 """
 
 # Give every link, button and field at or below the top of the screen a reference, and return
@@ -78,7 +88,7 @@ _READ_PAGE = """
   const shown = el => { const r = el.getBoundingClientRect(); const s = getComputedStyle(el);
     return r.width > 0 && r.height > 0 && r.bottom >= 0 && s.visibility !== 'hidden' && s.display !== 'none'; };
   document.querySelectorAll('[data-june-ref]').forEach(el => el.removeAttribute('data-june-ref'));
-  const query = 'a[href], button, input, select, textarea, [role=button], [role=link], [role=checkbox], [role=tab], [contenteditable=true]';
+  const query = 'a[href], button, input, select, textarea, summary, [role=button], [role=link], [role=checkbox], [role=radio], [role=switch], [role=tab], [role=menuitem], [aria-expanded], [contenteditable=true]';
   for (const el of document.querySelectorAll(query)) {
     if (!shown(el) || el.disabled || (el.type === 'hidden')) continue;
     if (n >= LIMIT) break;
@@ -137,6 +147,7 @@ class Backend:
     async def element(self, ref: str) -> dict | None: ...
     async def mark(self, ref: str) -> str | None: ...
     async def click_ref(self, ref: str) -> None: ...
+    async def marked_print(self, mark: str) -> str | None: ...
     async def click_marked(self, mark: str) -> bool: ...
     async def submit_marked(self, mark: str, text: str) -> bool: ...
     async def type_ref(self, ref: str, text: str, submit: bool) -> None: ...
@@ -144,7 +155,7 @@ class Backend:
     async def tap(self, x: float, y: float) -> None: ...
     async def type_text(self, text: str) -> None: ...
     async def press(self, key: str) -> None: ...
-    async def fill_login(self, username: str, password: str, domain: str) -> str: ...
+    async def fill_login(self, username: str, password: str, origin: str) -> str: ...
 
 
 class PlaywrightBackend(Backend):
@@ -159,6 +170,7 @@ class PlaywrightBackend(Backend):
         self._watching = False
         self._on_frame = None
         self._on_page = None
+        self._stopping = False
 
     @property
     def url(self) -> str:
@@ -171,6 +183,7 @@ class PlaywrightBackend(Backend):
         from playwright.async_api import async_playwright
 
         self._on_frame, self._on_page = on_frame, on_page
+        self._stopping = False
         self._playwright = await async_playwright().start()
         self.profile.mkdir(parents=True, exist_ok=True)
         try:
@@ -196,13 +209,16 @@ class PlaywrightBackend(Backend):
 
     async def _closed(self, page) -> None:
         """A page closed itself (a sign-in popup, say): go back to the newest one still open."""
-        if self._page is not page or self._context is None:
+        if self._page is not page or self._context is None or self._stopping:
             return
         open_pages = [other for other in self._context.pages if not other.is_closed()]
         if open_pages:
             self._page = open_pages[-1]
         else:
-            self._page = await self._context.new_page()
+            try:
+                self._page = await self._context.new_page()
+            except Exception:  # the browser is closing
+                return
         if self._watching:
             await self._screencast(True)
         if self._on_page:
@@ -234,6 +250,7 @@ class PlaywrightBackend(Backend):
         await self._screencast(on)
 
     async def stop(self) -> None:
+        self._stopping = True  # pages closing now isn't a popup closing itself
         await self._screencast(False)
         if self._context:
             await self._context.close()
@@ -286,6 +303,12 @@ class PlaywrightBackend(Backend):
     def _marked(self, pin: str):
         return self._page.locator(f'[data-june-approved="{pin}"]').first
 
+    async def marked_print(self, pin: str) -> str | None:
+        target = self._marked(pin)
+        if not re.fullmatch(r"[0-9a-f]{16}", pin) or await target.count() != 1:
+            return None
+        return await target.evaluate(_FINGERPRINT)
+
     async def click_ref(self, ref: str) -> None:
         await self._ref(ref).click(timeout=10_000)
         await self.settle()
@@ -331,25 +354,31 @@ class PlaywrightBackend(Backend):
     async def press(self, key: str) -> None:
         await self._page.keyboard.press(key)
 
-    async def _first(self, selectors):
+    async def _first(self, selectors, within=None):
         for selector in selectors:
-            locator = self._page.locator(selector).first
+            locator = (within or self._page).locator(selector).first
             if await locator.count():
                 return locator
         return None
 
-    async def fill_login(self, username: str, password: str, domain: str) -> str:
+    async def fill_login(self, username: str, password: str, origin: str) -> str:
         """Fill the page's sign-in form: "signed_in", "no_form", "moved" or "unsafe" (not https, or a form
         that sends the password to another site).
 
-        The password goes straight from here into the field, and only while the page is on ``domain``:
-        checked again right before each fill, since the user name step can move to another site.
-        Handles the two-step kind too (user name, Next, then the password)."""
+        The password goes straight from here into the field, and only while the page is on ``origin``
+        (scheme, host and port): checked again right before each fill, since the user name step can move
+        to another site. Handles the two-step kind too (user name, Next, then the password)."""
         page = self._page
-        if domain_of(page.url) != domain:
+        if origin_of(page.url) != origin:
             return "moved"
         secret = await self._first((_PASSWORD_FIELD,))
-        name = await self._first(_USER_FIELDS)
+        name = None
+        if secret is not None:
+            form = secret.locator("xpath=ancestor::form[1]")
+            if await form.count():
+                name = await self._first(_USER_FIELDS, within=form)  # this form's user name, not a newsletter box
+        else:
+            name = await self._first(_USER_FIELDS)
         if secret is None:
             if name is None or not username:
                 return "no_form"
@@ -358,13 +387,13 @@ class PlaywrightBackend(Backend):
             try:
                 await self._page.locator(_PASSWORD_FIELD).first.wait_for(state="visible", timeout=10_000)
             except Exception:
-                return "moved" if domain_of(self._page.url) != domain else "no_form"
+                return "moved" if origin_of(self._page.url) != origin else "no_form"
             secret, name = await self._first((_PASSWORD_FIELD,)), None
             if secret is None:
                 return "no_form"
         if name is not None and username:
             await name.fill(username)
-        if self._page is not page or domain_of(self._page.url) != domain:
+        if self._page is not page or origin_of(self._page.url) != origin:
             return "moved"
         if not safe_for_password(self._page.url, await secret.evaluate(_FORM_ACTION)):
             return "unsafe"
@@ -379,14 +408,24 @@ _FORM_ACTION = "el => (el.form && el.form.getAttribute('action')) ? el.form.acti
 
 
 def safe_for_password(page_url: str, form_action: str) -> bool:
-    """A password goes only into an https page whose form sends it back to that same site."""
+    """A password goes only into an https page whose form sends it back to that same origin."""
     page = urlsplit(page_url)
     if page.scheme != "https" or not page.hostname or page.username or page.password:
         return False
-    if not form_action:
-        return True
-    action = urlsplit(form_action)
-    return action.scheme == "https" and domain_of(form_action) == domain_of(page_url)
+    return not form_action or origin_of(form_action) == origin_of(page_url)
+
+
+def origin_of(url: str) -> str:
+    """Scheme, host and port, like https://shop.example or https://shop.example:8443 ("" if none)."""
+    parts = urlsplit(url)
+    try:
+        port = parts.port
+    except ValueError:
+        return ""
+    if not parts.scheme or not parts.hostname:
+        return ""
+    default = {"https": 443, "http": 80}.get(parts.scheme)
+    return f"{parts.scheme}://{parts.hostname.lower()}" + (f":{port}" if port and port != default else "")
 
 
 def domain_of(url: str) -> str:
@@ -423,6 +462,8 @@ class JuneBrowser:
         self._frame: dict | None = None
         self._stopper: asyncio.Task | None = None
         self._idle_later: asyncio.TimerHandle | None = None
+        self._yours_later: asyncio.TimerHandle | None = None
+        self._handbacks = 0  # goes up each time you give the browser back
         self.on_change: Callable[[str, str | None], None] | None = None  # Today card and chat message
 
     # --- who has it ---
@@ -451,6 +492,7 @@ class JuneBrowser:
         if self.state != "yours":
             return False
         if time.monotonic() - self._yours_since > YOURS_FOR:
+            self._handbacks += 1
             self._set("idle")  # you left it alone: June may go on
             return False
         return True
@@ -493,8 +535,9 @@ class JuneBrowser:
     async def stop(self) -> None:
         if self._stopper:
             self._stopper.cancel()
-        if self._idle_later:
-            self._idle_later.cancel()
+        for timer in (self._idle_later, self._yours_later):
+            if timer:
+                timer.cancel()
         await self.close()
 
     def _got_frame(self, image: str, width: int, height: int) -> None:
@@ -554,6 +597,7 @@ class JuneBrowser:
         if kind == "hand_back":
             # From needs_you too: you looked, and June may go on.
             if self.state in ("yours", "needs_you"):
+                self._handbacks += 1
                 self._set("idle")
             return
         if kind not in ("tap", "scroll", "text", "key", "go", "back"):
@@ -561,6 +605,10 @@ class JuneBrowser:
         backend = await self._ready()
         self._yours_since = time.monotonic()
         self._set("yours")
+        # Two minutes without input gives it back on its own, watched or not.
+        if self._yours_later:
+            self._yours_later.cancel()
+        self._yours_later = asyncio.get_running_loop().call_later(YOURS_FOR + 0.05, self._is_yours)
         try:
             if kind == "tap":
                 await backend.tap(float(message["x"]), float(message["y"]))
@@ -589,8 +637,8 @@ class JuneBrowser:
     # --- June's tools ---
 
     async def use(self) -> Backend:
-        """The browser for June, unless you have it."""
-        if self._is_yours():
+        """The browser for June, unless you have it, or June asked for you and you haven't handed it back."""
+        if self._is_yours() or self.state == "needs_you":
             raise BrowserBusy
         if self._idle_later:
             self._idle_later.cancel()
@@ -618,11 +666,14 @@ class JuneBrowser:
         self._idle_later = asyncio.get_running_loop().call_later(WORKING_FOR, idle)
 
     async def wait_for_you(self, most: float) -> bool:
-        """After asking for help: wait until you hand the browser back. False if ``most`` seconds pass first."""
+        """After asking for help: wait until you hand the browser back. False if ``most`` seconds pass first.
+
+        Only your hand-back counts (or two minutes after your last input), never another task using it."""
+        start = self._handbacks
         deadline = time.monotonic() + most
         while time.monotonic() < deadline:
             self._is_yours()
-            if self.state not in ("needs_you", "yours"):
+            if self._handbacks > start:
                 return True
             await asyncio.sleep(WAIT_STEP)
         return False

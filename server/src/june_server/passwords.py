@@ -73,10 +73,11 @@ class Bitwarden:
             except PasswordsUnavailable:
                 pass  # an old copy of the vault is still worth trying
 
-    def accounts(self, domain: str) -> list[Account]:
-        """The vault's logins for a site: names and user names only."""
+    def accounts(self, site: str) -> list[Account]:
+        """The vault's logins for a sign-in page, by its origin and path (never its query, which can hold
+        tokens): names and user names only. Bitwarden applies each login's own match rule."""
         self._sync()
-        items = json.loads(self._run("list", "items", "--url", f"https://{domain}") or "[]")
+        items = json.loads(self._run("list", "items", "--url", site) or "[]")
         found = []
         for item in items:
             login = item.get("login") or {}
