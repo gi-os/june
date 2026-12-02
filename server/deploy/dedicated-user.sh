@@ -126,9 +126,15 @@ disallow() {  # files-owner account rights path...
 }
 
 # Copy a secret from one account to another without root ever opening either path: read as the one,
-# written as the other (umask 077), and only kept when it isn't empty.
+# written as the other into a new file of its own beside the target (600), and put in place only when
+# it isn't empty.
+WRITE_PRIVATE='
+umask 077
+staged="$(mktemp "$(dirname "$1")/.june-handover.XXXXXX")" || exit 1
+if cat > "$staged" && [ -s "$staged" ]; then mv "$staged" "$1"; else rm -f "$staged"; exit 1; fi
+'
 hand_over() {  # from-account from-path to-account to-path
-  sudo -u "$1" cat "$2" | sudo -u "$3" sh -c 'umask 077; cat > "$1.new" && [ -s "$1.new" ] && mv "$1.new" "$1"' _ "$4"
+  sudo -u "$1" cat "$2" | sudo -u "$3" sh -c "$WRITE_PRIVATE" _ "$4"
 }
 
 # A launch daemon, loaded again if it already is (running --zones again after an update).
@@ -159,6 +165,19 @@ from june_server.tomlwrite import DELETE, read, update_file
 path = Path(sys.argv[1])
 before = read(path).get("zones", {}).get("chat_db_before")
 update_file(path, {"zones": DELETE, "inbox": {"chat_db": before or DELETE}})
+'
+# The spending caps in June's settings, as plain amounts ("-" when one isn't an amount).
+CAPS_OF='
+import sys, tomllib
+from decimal import Decimal, InvalidOperation
+actions = tomllib.load(open(sys.argv[1], "rb")).get("actions", {})
+def amount(value):
+    try:
+        number = Decimal(str(value).strip())
+    except (InvalidOperation, ValueError):
+        return "-"
+    return format(number.normalize(), "f") if number.is_finite() and number >= 0 else "-"
+print(amount(actions.get("daily_spending_cap", "")), amount(actions.get("per_purchase_cap", "")))
 '
 # The Claude key file June's settings name ([claude] api_key_file, under the data folder when relative), or "".
 KEY_FILE='
@@ -265,6 +284,10 @@ if [ "$ZONES" = 1 ]; then
       echo "The Claude key file June's settings name is a link. Put the key itself there (a plain file, chmod 600), then run this again." >&2
       exit 1
     fi
+    if [ -n "$CLAUDE_FILE" ] && sudo -u "$NAME" test -f "$CLAUDE_FILE" && ! sudo -u "$NAME" test -w "$(dirname "$CLAUDE_FILE")"; then
+      echo "June's account can't remove the Claude key file from its folder, so it can't be moved to Keys. Move it by hand (server/docs/zones.md), then run this again." >&2
+      exit 1
+    fi
   fi
 
   # 4. Keys' settings, made once, with the spending caps June's settings have. Later runs leave them.
@@ -272,14 +295,12 @@ if [ "$ZONES" = 1 ]; then
     echo "$ETC/keys.toml is there already; left as it is (deploy/keys.example.toml shows any new settings)."
   else
     if [ "$APPLY" = 1 ]; then
-      CAPS="$(sudo -u "$NAME" "$PY" -I -c "import sys, tomllib; a = tomllib.load(open(sys.argv[1], 'rb')).get('actions', {}); print(str(a.get('daily_spending_cap', '')).strip(), str(a.get('per_purchase_cap', '')).strip())" "$CORE_CONFIG" 2>/dev/null || true)"
-      DAILY="$(echo "$CAPS" | awk '{print $1}')"
-      EACH="$(echo "$CAPS" | awk '{print $2}')"
-      # Only an amount goes into Keys' settings: anything else from June's settings is dropped.
+      CAPS="$(sudo -u "$NAME" "$PY" -I -c "$CAPS_OF" "$CORE_CONFIG" 2>/dev/null || true)"
+      DAILY="$(echo "$CAPS" | awk 'NR == 1 {print $1}')"
+      EACH="$(echo "$CAPS" | awk 'NR == 1 {print $2}')"
+      # Only an amount goes into Keys' settings: anything else is dropped.
       case "$DAILY" in ''|*[!0-9.]*) DAILY="" ;; esac
       case "$EACH" in ''|*[!0-9.]*) EACH="" ;; esac
-      echo "$DAILY" | grep -Eqx '[0-9]{1,7}(\.[0-9]{1,2})?' || DAILY=""
-      echo "$EACH" | grep -Eqx '[0-9]{1,7}(\.[0-9]{1,2})?' || EACH=""
     fi
     install_from "$DEPLOY/keys.example.toml" "$ETC/keys.toml" 644 "keys.example.toml, with the caps under [actions] in June's settings"
     if [ "$APPLY" = 1 ] && { [ -z "$DAILY" ] || [ -z "$EACH" ]; }; then

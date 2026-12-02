@@ -71,7 +71,7 @@ The first makes Core's own account, if June doesn't have one yet. `--zones --app
 2. Makes the folders: `~junekeys/keys` with `secrets/` and `bitwarden/` (700, Keys'), `/var/june/keys` (710, Keys', group `junecore`), `/var/june/readers` (710, the reader's, group `junecore`), and `/usr/local/libexec/june` and `/Library/Application Support/June` (755, root's).
 3. Installs June's code for Keys and the reader in `/usr/local/libexec/june`, owned by root, so Core can't change what they run. It makes `june-reader-python`, a copy of Python signed for this Mac only, so Full Disk Access names that program and no other.
 4. Writes `keys.toml` (root, 644), with the spending caps from June's settings (amounts only). It does this once: later runs leave your edits alone.
-5. Moves the Claude key file that `[claude] api_key_file` names into Keys' `secrets/`, and deletes Core's Bitwarden session. The key is read as Core's account and written as Keys': root never opens a path from June's settings, and a key file that is a link stops the script before anything changes. A key that comes from an environment variable is yours to move (below).
+5. Moves the Claude key file that `[claude] api_key_file` names into Keys' `secrets/`, and deletes Core's Bitwarden session. The key is read as Core's account and written as Keys': root never opens a path from June's settings, and a key file that is a link stops the script before anything changes. A key that comes from an environment variable, or sits in a folder Core's account can't change, is yours to move (below); the script stops and says so.
 6. Adds read rules, each set by the account whose files they are: Keys may read Core's `audit.jsonl` (and pass through the folders above it); the reader may read your Messages folder. Your Terminal needs Full Disk Access for that step.
 7. Installs and starts the two launch daemons, `io.github.gi-os.june-keys` and `io.github.gi-os.june-reader`.
 8. Points June's settings at them (it keeps a `.bak` of the file, and a `chat_db` you had set as `[zones] chat_db_before`) and restarts June:
@@ -108,7 +108,7 @@ script prints how). Unlock Bitwarden for June again afterwards.
 With nothing in `[zones]` and no `.sock` in `chat_db`, June works as she always has, and `june doctor`
 says the split is off.
 
-A new Claude key, with Keys on, goes to Keys and not through `june setup` (which would put it back in
+A Claude key the script couldn't move, or a new one, goes to Keys by hand and not through `june setup` (which would put it back in
 Core's folder, and `june doctor` would say so). Paste it, then press Return and Control-D:
 
 ```bash

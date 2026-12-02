@@ -602,3 +602,52 @@ def test_keys_and_the_reader_need_nothing_but_the_standard_library():
     outside, ours = done.stdout.splitlines()
     assert outside == "[]", outside
     assert set(json.loads(ours.replace("'", '"'))) <= {"june_server", "june_server.passwords", "june_server.redact"}
+
+
+# --- the set-up script's own pieces, run here without sudo --------------------------------------
+
+
+def snippet(name: str) -> str:
+    """A block the set-up script keeps in a variable, ``NAME='...'``."""
+    text = (SERVER / "deploy" / "dedicated-user.sh").read_text()
+    start = text.index(f"\n{name}='\n") + len(name) + 4
+    return text[start : text.index("\n'\n", start)]
+
+
+def test_the_hand_over_writes_a_new_private_file_and_leaves_others_alone(tmp_path):
+    target = tmp_path / "claude.key"
+    (tmp_path / "claude.key.new").write_text("a key waiting to be swapped in")
+    done = subprocess.run(["sh", "-c", snippet("WRITE_PRIVATE"), "_", str(target)], input="sk-test-0000\n", text=True)
+    assert done.returncode == 0 and target.read_text() == "sk-test-0000\n"
+    assert stat.S_IMODE(target.stat().st_mode) == 0o600
+    assert (tmp_path / "claude.key.new").read_text() == "a key waiting to be swapped in"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["claude.key", "claude.key.new"]
+    # Nothing to hand over: the target stays as it was, and no file is left behind.
+    done = subprocess.run(["sh", "-c", snippet("WRITE_PRIVATE"), "_", str(target)], input="", text=True)
+    assert done.returncode == 1 and target.read_text() == "sk-test-0000\n"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["claude.key", "claude.key.new"]
+
+
+@pytest.mark.parametrize(
+    ("daily", "each", "out"),
+    [('"100.00"', '"50.000"', "100 50"), ('"12.50"', "20", "12.5 20"), ('""', '"50\\naudit_log = \\"\\""', "- -"), ('"-5"', '"lots"', "- -")],
+)
+def test_the_caps_copied_into_keys_settings_are_plain_amounts(tmp_path, daily, each, out):
+    config = tmp_path / "june.toml"
+    config.write_text(f"[actions]\ndaily_spending_cap = {daily}\nper_purchase_cap = {each}\n")
+    done = subprocess.run([sys.executable, "-I", "-c", snippet("CAPS_OF"), str(config)], capture_output=True, text=True, check=True)
+    assert done.stdout.strip() == out
+
+
+def test_the_settings_go_to_keys_and_back_with_the_old_chat_db(tmp_path):
+    config = tmp_path / "june.toml"
+    config.write_text('[claude]\napi_key_file = "claude.key"\n\n[inbox]\nchat_db = "/srv/export/chat.db"\n')
+    run = lambda name, *args: subprocess.run([sys.executable, "-c", snippet(name), str(config), *args], capture_output=True, text=True, check=True).stdout.strip()  # noqa: E731
+    assert run("KEY_FILE", "/data") == "/data/claude.key"
+    for _ in range(2):  # running it again keeps what was there before the first run
+        run("ZONES_ON", "/var/june/keys/keys.sock", "/var/june/readers/messages.sock")
+        split = zones.Zones.load(config)
+        assert split.keys_socket == Path("/var/june/keys/keys.sock") and split.messages_socket == Path("/var/june/readers/messages.sock")
+    run("ZONES_OFF")
+    assert not zones.Zones.load(config).on
+    assert 'chat_db = "/srv/export/chat.db"' in config.read_text() and "zones" not in config.read_text()
