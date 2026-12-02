@@ -87,6 +87,25 @@ The payload (`june` object, next to Apple's `aps`):
  "june": {"card_id": "card_…", "proposal_id": "prop_…", "revision": 2, "link": "june://today"}}
 ```
 
+### Silent push: waking the app
+
+`state.notifier.wake_device(device_key=None)` sends the push that wakes the app so it can fetch what waits for it
+(tasks for the phone, `GET /v1/phone/tasks`):
+
+```json
+{"aps": {"content-available": 1}, "june": {"tasks": true}}
+```
+
+with `apns-push-type: background`, `apns-priority: 5`, no alert and no sound. It uses the same HTTP/2 client, provider
+token and 410 handling as any push (a dead token is dropped). It shows nothing, so quiet hours and the notification
+settings (`on`, kinds) don't apply. It needs no categories: the app handles it in
+`application(_:didReceiveRemoteNotification:fetchCompletionHandler:)` (Background Modes: Remote notifications).
+
+`device_key` is the phone's key in `devices.json` (the SHA-256 of its token) or its `dev_…` id; left out, every phone is
+woken. It is safe to call from any thread, and sends nothing when no APNs key is set or the phone isn't there.
+Apple limits silent pushes, so the app must not rely on them alone: it also picks tasks up when it opens and in a
+background refresh. A phone that was unpaired, here or with `june devices revoke`, is never woken.
+
 To approve or deny from the notification the app calls `POST /v1/proposals/{proposal_id}` with
 `{"decision": "approve", "revision": <the revision in the payload>}`. If the proposal changed since, that is a 409,
 as usual, and the app opens the proposal.

@@ -700,3 +700,58 @@ def test_a_phone_removed_while_the_server_runs_is_never_pushed_to(phone, fake, p
     sweep(phone)
     assert fake.pushes == []
     assert june(phone).notifier.store.devices() == []  # and its push token went with it
+
+
+# --- the silent push that wakes the phone ----------------------------------------------------------------------------------------
+
+
+def test_a_silent_push_wakes_the_phone_without_an_alert_even_in_quiet_hours(phone, fake, now):
+    ok(phone.patch("/v1/notifications", json={"on": False}), contract.NOTIFICATION_SETTINGS)  # it shows nothing: not a notification
+    now["now"] = at(23, 30)  # quiet hours
+    june(phone).notifier.wake_device()
+    until(lambda: len(fake.pushes) == 1)
+    woken = fake.pushes[0]
+    assert woken.body == {"aps": {"content-available": 1}, "june": {"tasks": True}}
+    assert woken.headers["apns-push-type"] == "background" and woken.headers["apns-priority"] == "5"
+    assert woken.headers["apns-topic"] == BUNDLE and woken.headers["authorization"].startswith("bearer ")
+    assert b"alert" not in woken.raw and b"sound" not in woken.raw
+    # The same client and provider token as every other push.
+    phone.patch("/v1/notifications", json={"on": True, "quiet": None})
+    waiting(phone)
+    sweep(phone)
+    assert fake.connections == 1 and len(fake.pushes) == 2
+
+
+def test_a_wake_goes_to_the_one_phone_named_by_its_key_or_id_and_drops_a_dead_token(push_settings, fake, now):
+    first = start(push_settings, token=TOKEN)
+    second = TestClient(first.app, client=("127.0.0.1", 50000))
+    other = second.post("/v1/pair", json={"code": PAIR_CODE, "device_name": "Second"}).json()["token"]
+    second.headers["Authorization"] = f"Bearer {other}"
+    empty(second.put("/v1/devices/push", json={"token": OTHER_TOKEN, "environment": "development"}))
+    try:
+        mine = push._owner(other)
+        june(first).notifier.wake_device(mine)
+        until(lambda: len(fake.pushes) == 1)
+        assert fake.pushes[0].token == OTHER_TOKEN
+        # By the id devices.json gives it.
+        device_id = next(r["id"] for r in json.loads((push_settings.server.data_dir / "devices.json").read_text()).values() if r["device_name"] == "Second")
+        june(first).notifier.wake_device(device_id)
+        until(lambda: len(fake.pushes) == 2 and fake.pushes[1].token == OTHER_TOKEN)
+        june(first).notifier.wake_device("dev_nobody")
+        june(first).notifier.wake_device("0" * 64)
+        # Every phone, when none is named; Apple says one of the tokens is dead and it is dropped as for any push.
+        fake.answer(TOKEN, (410, "Unregistered"))
+        june(first).notifier.wake_device()
+        until(lambda: len(fake.pushes) == 4)
+        assert {d.token for d in june(first).notifier.store.devices()} == {OTHER_TOKEN}
+    finally:
+        first.__exit__(None, None, None)
+
+
+def test_with_no_key_a_wake_sends_nothing(settings, tmp_path, fake):
+    client = start(real_settings(settings, tmp_path))
+    try:
+        june(client).notifier.wake_device()
+        assert fake.pushes == []
+    finally:
+        client.__exit__(None, None, None)

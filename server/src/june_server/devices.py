@@ -341,6 +341,12 @@ class Devices:
             work()
             return True
 
+    def digest_of(self, device_id: str) -> str | None:
+        """A device's key in devices.json (the hash of its token) from its ``dev_…`` id, or None."""
+        with self._lock:
+            self._reload()
+            return next((digest for digest, record in self._devices.items() if record.get("id") == device_id), None)
+
     def paired(self, owner: str) -> bool:
         """Whether a device, by the hash of its token (as devices.json keeps it), is still paired. Looks at the file,
         so a phone removed with ``june devices revoke`` while the server runs counts as gone."""

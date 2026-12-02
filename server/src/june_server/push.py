@@ -59,6 +59,8 @@ CATEGORY_APPROVE = "june.needs_you"  # a proposal to approve or deny from the lo
 CATEGORY_OPEN = "june.needs_you.cost"  # a proposal with a cost, or one that is private: opens the app only
 CATEGORY_INFO = "june.info"  # reminders, what's done, offers, the recap: tapping opens `link`
 
+# The silent push that wakes the app to fetch what waits for it: content-available and no alert or sound.
+WAKE_PAYLOAD = {"aps": {"content-available": 1}, "june": {"tasks": True}}
 APNS_HOSTS = {"production": "https://api.push.apple.com", "development": "https://api.sandbox.push.apple.com"}
 # Apple wants a provider token refreshed no sooner than 20 minutes and no later than 60 minutes after it was made.
 JWT_REFRESH_SECONDS = 50 * 60
@@ -350,7 +352,10 @@ class Apns:
         if http is not None:
             await http.aclose()
 
-    async def send(self, token: str, environment: str, payload: dict, *, topic_expires: int, collapse: str) -> Delivery:
+    async def send(
+        self, token: str, environment: str, payload: dict, *, topic_expires: int, collapse: str,
+        push_type: str = "alert", priority: str = "10",
+    ) -> Delivery:
         """One push to one device. Never raises for what Apple answers; says what to do about it."""
         body = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode()
         url = f"{APNS_HOSTS[environment]}/3/device/{token}"
@@ -359,8 +364,8 @@ class Apns:
             headers = {
                 "authorization": f"bearer {self.token(fresh=refreshed)}",
                 "apns-topic": self.bundle_id,
-                "apns-push-type": "alert",
-                "apns-priority": "10",
+                "apns-push-type": push_type,
+                "apns-priority": priority,
                 "apns-expiration": str(topic_expires),
                 "apns-collapse-id": collapse,
                 "apns-id": str(uuid.uuid4()),
@@ -427,6 +432,13 @@ def load_apns(settings: Settings) -> tuple[Apns | None, str]:
 # --- deciding what to send -------------------------------------------------------------------------------------------
 
 
+@dataclass(frozen=True)
+class Wake:
+    """A silent push that wakes the app so it can pick something up (tasks for the phone). It shows nothing."""
+
+    owner: str | None = None  # one phone, by its key in the store; None wakes every phone
+
+
 @dataclass
 class Note:
     """One notification, before it is checked and sent."""
@@ -476,7 +488,7 @@ class Notifier:
             log.warning("Push is off: %s", self.problem)
         self.sweep_seconds = SWEEP_SECONDS
         self._loop: asyncio.AbstractEventLoop | None = None
-        self._queue: asyncio.Queue[Note] = asyncio.Queue()
+        self._queue: asyncio.Queue[Note | Wake] = asyncio.Queue()
         self._wake = asyncio.Event()
         self._lock = asyncio.Lock()  # one note at a time, so one card can't be pushed twice at once
         self._jobs: list[asyncio.Task] = []
@@ -485,6 +497,7 @@ class Notifier:
         # Whether a phone, by its key in the store, is still paired. Set by the app; a phone that was unpaired, here or
         # with ``june devices revoke``, gets nothing and its token goes.
         self.paired: Callable[[str], bool] = lambda owner: True
+        self.digest_of: Callable[[str], str | None] = lambda device_id: None  # a phone's key from its ``dev_…`` id (set by the app)
 
     @property
     def on(self) -> bool:
@@ -511,7 +524,10 @@ class Notifier:
         while True:
             note = await self._queue.get()
             try:
-                await self.process(note)
+                if isinstance(note, Wake):
+                    await self.send_wake(note)
+                else:
+                    await self.process(note)
             except asyncio.CancelledError:
                 raise
             except Exception as problem:  # a push that fails never takes June down
@@ -540,6 +556,39 @@ class Notifier:
     def wake(self) -> None:
         if self._loop is not None:
             self._loop.call_soon_threadsafe(self._wake.set)
+
+    def wake_device(self, device_key: str | None = None) -> None:
+        """Wake the app on a phone with a silent push, so it fetches what waits for it (``GET /phone/tasks``). It shows
+        nothing, so quiet hours and the notification settings don't apply. ``device_key`` is the phone's key in
+        devices.json (the hash of its token) or its ``dev_…`` id; left out, every phone is woken. Safe from any thread.
+        Nothing is sent when no APNs key is set."""
+        if self.apns is None or self._loop is None:
+            return
+        owner = self.digest_of(device_key) if device_key and device_key.startswith("dev_") else device_key
+        if device_key and owner is None:
+            return  # a phone that isn't there
+        self._loop.call_soon_threadsafe(self._queue.put_nowait, Wake(owner))
+
+    async def send_wake(self, wake: Wake) -> int:
+        """Send the silent push to the phones it is for, the same way as any push: the same client, provider token
+        and 410 handling. Returns how many phones took it."""
+        devices = [d for d in self.store.devices() if wake.owner is None or d.owner == wake.owner]
+        expires = int((clock.now() + dt.timedelta(hours=1)).timestamp())
+        sent = 0
+        for device in devices:
+            if not self.paired(device.owner):
+                self.store.drop_token(device.token)
+                continue
+            result = await self.apns.send(
+                device.token, device.environment, WAKE_PAYLOAD, topic_expires=expires,
+                collapse="june.tasks", push_type="background", priority="5",
+            )
+            if result.ok:
+                sent += 1
+            elif result.drop:
+                self.store.drop_token(device.token)
+                log.info("Dropped a push token Apple no longer knows (%s)", result.reason)
+        return sent
 
     def suggested(self, proposal_id: str) -> None:
         """Say that this proposal is one of June's offers (an app, a connector), not something you asked for:
