@@ -26,12 +26,13 @@ import os
 import secrets
 import tempfile
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from . import clock
 from .errors import ApiError, not_found
-from .models import Action, Card, Draft, DraftPatch, Money, Proposal, ProposalDetail, ProposalEdit
+from .models import Action, ApprovedBy, Card, Draft, DraftPatch, Money, Proposal, ProposalDetail, ProposalEdit
 
 log = logging.getLogger("june.drafts")
 MOST_DRAFTS = 50  # June's drafts kept on a real server, the oldest going first: one you edited, opened or sent is never one of them
@@ -49,16 +50,33 @@ def draft_card(draft: Draft) -> Card:
     )
 DECIDED_AS = {"approve": ("approved", "done", "failed"), "deny": ("denied",)}
 MOST_OF_ONE_THING = 20
+LIFETIME = dt.timedelta(hours=24)  # how long a proposal can wait, at most
+LIFETIME_WITH_COST = dt.timedelta(hours=1)  # and one that spends money
+KEEP_DAYS = 7  # days of approved amounts kept; only today's count against the cap
+NOT_DECIDED = "June restarted before this was decided. Ask again."
+NOT_FINISHED = "June restarted while this was running. It may or may not have happened. Check before you try again."
 
 
 def invalid(message: str) -> ApiError:
     return ApiError(422, "invalid_request", message)
 
 
+@dataclass(frozen=True)
+class Approver:
+    """Who is deciding, as far as the server knows. On a server that doesn't number its devices yet there is only a name."""
+
+    device_id: str | None = None
+    name: str | None = None
+
+
 class Proposals:
-    def __init__(self, delay: float, on_change: Callable[[Proposal], None] | None = None) -> None:
+    def __init__(
+        self, delay: float, on_change: Callable[[Proposal], None] | None = None, path: Path | None = None,
+    ) -> None:
         self._delay = delay
         self._on_change = on_change
+        self._path = path  # on a real server proposals are kept here, so a restart doesn't lose them
+        self._resume: dict[str, dict] = {}  # what could rebuild an action after a restart (kept, not used yet)
         self._items: dict[str, Proposal] = {}
         self._outcomes: dict[str, str] = {}
         # Proposals that do something real: the action runs on approval and says (ok, result).
@@ -66,15 +84,111 @@ class Proposals:
         self._each: dict[str, Decimal] = {}  # the price of one, where a quantity can change
         self._approved: list[tuple[dt.date, Decimal]] = []
         self._jobs: set[asyncio.Task] = set()
+        if path is not None:
+            self._load()
+
+    # --- keeping them across a restart ---
+
+    def _load(self) -> None:
+        """Read what was kept. An action is code and is not kept, so what was waiting on one is over."""
+        try:
+            saved = json.loads(self._path.read_text(encoding="utf-8"))
+            entries, days = saved["proposals"], saved.get("approved", [])
+            if not isinstance(entries, list) or not isinstance(days, list):
+                raise TypeError("not a list")
+        except FileNotFoundError:
+            return
+        except (OSError, ValueError, TypeError, KeyError, AttributeError) as problem:
+            log.warning("Couldn't read the saved proposals (%s). Starting with none.", type(problem).__name__)
+            return
+        skipped = 0
+        for entry in entries:
+            try:  # one that isn't whole is left out, not all of them
+                proposal = Proposal.model_validate(entry["proposal"])
+                outcome = entry.get("outcome")
+                resume = entry.get("resume")
+                each = Decimal(entry["each"]) if entry.get("each") is not None else None
+            except (ValueError, TypeError, KeyError, AttributeError, InvalidOperation):
+                skipped += 1
+                continue
+            self._items[proposal.id] = proposal
+            self._outcomes[proposal.id] = outcome if isinstance(outcome, str) else "Done"
+            if isinstance(resume, dict):
+                self._resume[proposal.id] = resume
+            if each is not None:
+                self._each[proposal.id] = each
+        for day in days:
+            try:
+                self._approved.append((dt.date.fromisoformat(day[0]), Decimal(day[1])))
+            except (ValueError, TypeError, IndexError, KeyError, InvalidOperation):
+                skipped += 1
+        if skipped:
+            log.warning("Left out %s saved proposals or amounts that couldn't be read", skipped)
+        if self._end_unfinished():
+            self._save()
+
+    def _end_unfinished(self) -> bool:
+        """What was waiting can never run now, and what was running may or may not have finished. Nothing is run again."""
+        found = False
+        for proposal in self._items.values():
+            if proposal.status == "waiting":
+                late = proposal.expires_at is not None and proposal.expires_at < clock.now()
+                proposal.status = "expired"
+                proposal.result = None if late else NOT_DECIDED
+            elif proposal.status == "approved":
+                proposal.status = "failed"
+                proposal.result = NOT_FINISHED
+            else:
+                continue
+            found = True
+        return found
+
+    def _save(self) -> None:
+        if self._path is None:
+            return
+        first = clock.today() - dt.timedelta(days=KEEP_DAYS)
+        self._approved = [(day, amount) for day, amount in self._approved if day >= first]
+        saved = {
+            "proposals": [
+                {
+                    "proposal": proposal.model_dump(mode="json", exclude_none=True),
+                    "outcome": self._outcomes.get(proposal.id, "Done"),
+                    "each": str(self._each[proposal.id]) if proposal.id in self._each else None,
+                    "resume": self._resume.get(proposal.id),
+                }
+                for proposal in self._items.values()
+            ],
+            "approved": [[day.isoformat(), str(amount)] for day, amount in self._approved],
+        }
+        try:
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+            # What June asks you about is private: the scratch file is made for its owner only (mode 600), then replaces the old one.
+            with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=self._path.parent, delete=False) as scratch:
+                scratch.write(json.dumps(saved))
+            os.replace(scratch.name, self._path)
+        except OSError as problem:
+            log.warning("Couldn't keep the proposals: %s", problem.strerror)
+
+    def has(self, proposal_id: str) -> bool:
+        return proposal_id in self._items
 
     def add(
         self,
         proposal: Proposal,
         outcome: str = "Done",
         action: Callable[[], Awaitable[tuple[bool, str]]] | None = None,
+        resume: dict | None = None,
     ) -> Proposal:
+        """Keep a proposal. ``resume`` is a small JSON dict naming what could rebuild the action after a restart (saved, not used yet)."""
+        # Nothing waits for ever: a day at most, an hour if it spends money.
+        latest = clock.now() + (LIFETIME_WITH_COST if proposal.cost else LIFETIME)
+        if proposal.expires_at is None or proposal.expires_at > latest:
+            proposal.expires_at = latest
         self._items[proposal.id] = proposal
         self._outcomes[proposal.id] = outcome
+        if resume is not None:
+            json.dumps(resume)  # must be something that can be saved
+            self._resume[proposal.id] = resume
         if action is not None:
             self._actions[proposal.id] = action
         quantity = next((detail for detail in proposal.details if detail.id == "quantity"), None)
@@ -84,6 +198,7 @@ class Proposals:
         return proposal
 
     def _changed(self, proposal: Proposal) -> None:
+        self._save()
         if self._on_change:
             self._on_change(proposal)
 
@@ -149,8 +264,8 @@ class Proposals:
 
     # --- deciding ---
 
-    def decide(self, proposal_id: str, decision: str, revision: int) -> Proposal:
-        """Record your answer. It is taken once; an approval then runs once.
+    def decide(self, proposal_id: str, decision: str, revision: int, by: Approver | None = None) -> Proposal:
+        """Record your answer. It is taken once; an approval then runs once. ``by`` is the device that answered.
 
         The answer comes back at once, with status ``approved`` or ``denied``.
         ``done`` (or ``failed``) follows when the thing has been done.
@@ -159,6 +274,8 @@ class Proposals:
         if proposal.status != "waiting":
             if proposal.status in DECIDED_AS[decision]:
                 return proposal  # the same answer again changes nothing and runs nothing
+            if proposal.status == "expired" and decision == "approve":
+                raise ApiError(409, "expired", "This proposal has expired. Ask again.")
             raise ApiError(409, "conflict", f"This proposal is already {proposal.status}")
         if revision != proposal.revision:
             raise ApiError(409, "conflict", "This proposal has changed since you saw it. Look at it again.")
@@ -167,6 +284,10 @@ class Proposals:
             self._changed(proposal)
             return proposal
         proposal.status = "approved"
+        # No signature yet: the name says who tapped, not that the phone vouched for it.
+        proposal.approved_by = ApprovedBy(
+            device_id=by.device_id if by else None, name=by.name if by else None, signed_with="none", at=clock.now()
+        )
         if proposal.cost:
             try:
                 self._approved.append((clock.today(), Decimal(proposal.cost.amount)))
@@ -350,6 +471,8 @@ class Drafts:
         if waiting and self._proposals.get(waiting).status == "waiting":
             return self._proposals.get(waiting)
         self._count += 1
+        while self._proposals.has(f"prop_send_{self._count:04d}"):  # one kept from before a restart is not reused
+            self._count += 1
         to = ", ".join(draft.to or [])
         kind = draft.kind if draft.kind in ("email", "message") else "other"
         # To change who it goes to or what it says, edit the draft, not the proposal.
