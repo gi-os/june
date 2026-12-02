@@ -57,6 +57,10 @@ final class AppStore {
     let launchWikiID = UserDefaults.standard.string(forKey: "JuneWiki")
     /// A draft showing in a sheet.
     var draftRoute: DraftRoute?
+    /// The meeting showing in a sheet, opened from Days or a meeting link.
+    var meetingRoute: String?
+    /// `-JuneMeeting <id>` opens a meeting when Days first appears.
+    var launchMeetingID = UserDefaults.standard.string(forKey: "JuneMeeting")
     var showDeskNotice = false
     /// The money screen showing as a sheet or on the right page.
     var moneyRoute = UserDefaults.standard.bool(forKey: "JuneMoney")
@@ -288,6 +292,10 @@ final class AppStore {
     /// Handles a link opened in the app. A pairing link opens Settings, which asks before pairing.
     func open(_ url: URL) {
         guard url.scheme?.lowercased() == "june" else { return }
+        if url.host()?.lowercased() == "meetings" {
+            openLink(url.absoluteString)
+            return
+        }
         pairingNote = nil
         if let link = PairingLink(url: url) {
             pairingLink = link
@@ -341,7 +349,7 @@ final class AppStore {
     /// The data itself is cleared by `loadAll`.
     /// Doesn't touch `loadTask`: `reload()` already replaced it with the load for the new connection.
     func resetForNewConnection() {
-        proposalRoute = nil; draftRoute = nil; wikiRoute = nil; moneyRoute = false; deskTaskID = nil
+        proposalRoute = nil; draftRoute = nil; wikiRoute = nil; moneyRoute = false; deskTaskID = nil; meetingRoute = nil
         showDeskNotice = false
         ratings = [:]; undone = []; undoing = []
         openBoardID = nil
@@ -459,9 +467,14 @@ final class AppStore {
         guard let url = URL(string: target), let scheme = url.scheme?.lowercased() else { return }
         switch scheme {
         case "june":
-            guard let screen = url.host(), let tab = JuneTab(rawValue: screen.lowercased()) else { return }
-            self.tab = tab
+            guard let screen = url.host()?.lowercased() else { return }
             let rest = url.pathComponents.filter { $0 != "/" }.first
+            if screen == "meetings" {
+                if let rest { meetingRoute = rest }
+                return
+            }
+            guard let tab = JuneTab(rawValue: screen) else { return }
+            self.tab = tab
             if tab == .days, let day = rest, DayKey.date(day) != nil { selectedDay = day }
             if tab == .map, let board = rest { openBoardID = board }
         case "http", "https":

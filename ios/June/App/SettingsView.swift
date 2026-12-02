@@ -88,6 +88,16 @@ struct SettingsView: View {
                     Text("June answers with models on your machines at home. Cloud agents see only what you allow here.")
                 }
 
+                if let work = privacy.privacy?.spaces?.first(where: { $0.id == "work" }) {
+                    Section {
+                        WorkPrivacyControls(space: work)
+                    } header: {
+                        Text("\(work.label) privacy")
+                    } footer: {
+                        Text("These settings apply only to work meetings. Check your company’s rules before connecting a work account.")
+                    }
+                }
+
                 Section {
                     Toggle("Use sample data", isOn: $store.useSampleData)
                         .tint(.clay)
@@ -157,5 +167,31 @@ struct SettingsView: View {
             store.pairingLinkMessage = nil
         }
         .presentationDetents([.medium, .large])
+    }
+}
+
+struct WorkPrivacyControls: View {
+    @Environment(PrivacyStore.self) private var privacy
+    let space: Privacy.Space
+
+    var body: some View {
+        LabeledContent("Work cloud agents") {
+            Picker("Work cloud agents", selection: Binding(
+                get: { space.cloud },
+                set: { value in Task { await privacy.setSpace(.init(id: space.id, cloud: value)) } })) {
+                Text("Never").tag(Privacy.Cloud.never)
+                Text("Ask first").tag(Privacy.Cloud.ask)
+                Text("Allowed").tag(Privacy.Cloud.allowed)
+            }
+            .pickerStyle(.menu)
+            .labelsHidden()
+        }
+        Toggle("Keep my action items", isOn: Binding(
+            get: { space.keepActionItems },
+            set: { value in Task { await privacy.setSpace(.init(id: space.id, keepActionItems: value)) } }))
+            .tint(.clay)
+        if let error = privacy.errorMessage {
+            Text(error).font(.footnote).foregroundStyle(Color.clayText)
+        }
     }
 }

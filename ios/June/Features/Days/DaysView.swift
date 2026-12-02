@@ -4,7 +4,6 @@ struct DaysView: View {
     @Environment(AppStore.self) private var store
     @Environment(MeetingsStore.self) private var meetings
     @Environment(\.dynamicTypeSize) private var typeSize
-    @State private var openMeeting: String? = UserDefaults.standard.string(forKey: "JuneMeeting")
 
     private var key: String { store.selectedDay ?? store.todayKey }
     private var week: [String] { (0..<7).map { DayKey.shift(store.todayKey, days: $0 - 6) } }
@@ -17,7 +16,7 @@ struct DaysView: View {
             weekStrip
                 .padding(.horizontal, 14)
                 .padding(.top, 14)
-            DaySheet(page: store.dayPages[key], meetings: meetings.meetings, onOpenMeeting: { openMeeting = $0 })
+            DaySheet(page: store.dayPages[key], meetings: meetings.meetings, onOpenMeeting: { store.meetingRoute = $0 })
                 .padding(.horizontal, 12)
                 .padding(.top, 12)
                 .padding(.bottom, 8)
@@ -37,7 +36,12 @@ struct DaysView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task(id: key) { await store.loadDay(key) }
         .task(id: key) { await meetings.load(date: key) }
-        .sheet(item: $openMeeting) { id in MeetingView(id: id) }
+        .task {
+            if let id = store.launchMeetingID {
+                store.launchMeetingID = nil
+                if store.meetingRoute == nil { store.meetingRoute = id }
+            }
+        }
     }
 
     private var header: some View {
@@ -217,7 +221,13 @@ private struct DaySheet: View {
                                     .font(.caption).foregroundStyle(Color.ink3)
                                     .background(Color.gridPaper)
                             }
-                            if let label = meeting.statusLabel { MeetingChip(text: label) }
+                            if !meeting.chipLabels.isEmpty {
+                                ConsentFlow(spacing: 4) {
+                                    ForEach(Array(meeting.chipLabels.enumerated()), id: \.offset) { _, label in
+                                        MeetingChip(text: label)
+                                    }
+                                }
+                            }
                         }
                         Spacer(minLength: 0)
                     }

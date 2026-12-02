@@ -37,6 +37,14 @@ final class PrivacyStore {
         await patch(PrivacyPatch(cloud: cloud, neverSend: nil))
     }
 
+    func setSpace(_ change: PrivacyPatch.SpacePatch) async {
+        guard let index = privacy?.spaces?.firstIndex(where: { $0.id == change.id }) else { return }
+        if let cloud = change.cloud { privacy?.spaces?[index].cloud = cloud }
+        if let keep = change.keepActionItems { privacy?.spaces?[index].keepActionItems = keep }
+        errorMessage = nil
+        await patch(PrivacyPatch(spaces: [change]))
+    }
+
     /// Turns one category ("messages", "health", "money", "location") on or off the never-send list.
     /// The list is built from the latest local intent, so quick toggles add up instead of overwriting each other.
     func setNeverSend(_ category: String, _ on: Bool) async {

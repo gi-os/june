@@ -43,6 +43,27 @@ final class JuneUITests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testWorkMeetingOpensFromTodayAndDays() {
+        let app = launch(["-JuneTab", "today"])
+        let open = app.buttons["Open meeting"].firstMatch
+        XCTAssertTrue(open.waitForExistence(timeout: 15))
+        open.tap()
+        XCTAssertTrue(app.staticTexts["What you owe"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Decisions"].exists)
+        XCTAssertFalse(app.buttons["Record"].exists)
+        XCTAssertFalse(app.buttons["Record again"].exists)
+        app.buttons["Done"].tap()
+
+        tab(app, "Days").tap()
+        let workMeeting = app.buttons.matching(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@ AND label CONTAINS %@",
+                                                            "Project check-in", "Notes", "Work")).firstMatch
+        XCTAssertTrue(workMeeting.waitForExistence(timeout: 10))
+        workMeeting.tap()
+        XCTAssertTrue(app.staticTexts["What you owe"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Prep"].exists)
+    }
+
     /// Wide layouts only (iPad, open iPhone Duo): the detail opens on the right page, Done empties
     /// that page, and Desk is a tab.
     @MainActor
