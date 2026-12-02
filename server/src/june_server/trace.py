@@ -28,6 +28,7 @@ import secrets
 import sys
 import threading
 import time
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -190,7 +191,7 @@ def traced_tool(use_tool):
 
     @functools.wraps(use_tool)
     async def tracing(self, call: dict, *args, **kwargs):
-        name = str((call.get("function") or {}).get("name", ""))[:80]
+        name = _plain(str((call.get("function") or {}).get("name", "")))[:80]
         turn = _TURN.get()
         if turn is not None:
             turn.tools += 1
@@ -214,6 +215,11 @@ def traced_tool(use_tool):
 
 
 # --- `june trace`: follow it in plain lines ---
+
+
+def _plain(text: str) -> str:
+    """Text with no control or format characters, which a terminal would act on (a tool's name comes from the model)."""
+    return "".join(ch for ch in text if unicodedata.category(ch)[0] != "C")
 
 
 def readable(line: dict) -> str:
@@ -244,7 +250,7 @@ def readable(line: dict) -> str:
         parts = [f"said {chars()}", f"{line.get('rounds', 0)} rounds", f"{line.get('tools', 0)} tools", f"{line.get('cards')} cards" if line.get("cards") else None, f"{line.get('ms', 0) / 1000:.1f} s"]
     elif step in ("error", "stop"):
         parts = [line.get("error"), f"after {line.get('ms', 0) / 1000:.1f} s" if "ms" in line else None]
-    return f"{clock}  {who}  {step:<5}  " + " · ".join(str(part) for part in parts if part)
+    return _plain(f"{clock}  {who}  {step:<5}  " + " · ".join(str(part) for part in parts if part))
 
 
 def _parsed(raw: str) -> dict | None:
@@ -255,48 +261,64 @@ def _parsed(raw: str) -> dict | None:
     return line if isinstance(line, dict) else None
 
 
-def _show(raw: str, out) -> None:
-    if (line := _parsed(raw)) is not None:
-        print(readable(line), file=out, flush=True)
+def _show(raws: list[str], out) -> None:
+    for line in map(_parsed, raws):
+        if line is not None:
+            print(readable(line), file=out, flush=True)
+
+
+def _read_from(path: Path, start: int) -> tuple[str, int, int | None]:
+    """What a file holds from ``start``, where it ends, and which file it is (None if it isn't there)."""
+    try:
+        with path.open(encoding="utf-8", errors="replace") as file:
+            file.seek(start)
+            return file.read(), file.tell(), os.fstat(file.fileno()).st_ino
+    except FileNotFoundError:
+        return "", 0, None
 
 
 def follow(path: Path, last: int = 20, keep_going: bool = True, out=None, step: float = 0.5, stop=None) -> int:
-    """Print the last ``last`` steps, then each new one as it comes (until Ctrl-C, or ``stop()`` says so)."""
+    """Print the last ``last`` steps, then each new one as it comes (until Ctrl-C, or ``stop()`` says so).
+    When the trace moves aside to ``trace.jsonl.1``, what was left to read there is read first."""
     out = out or sys.stdout
-    try:
-        with path.open(encoding="utf-8") as file:
-            lines = file.readlines()
-            seen, inode = file.tell(), os.fstat(file.fileno()).st_ino
-    except FileNotFoundError:
-        lines, seen, inode = [], 0, None
-        if not keep_going:
-            print(f"No trace yet at {path}. It starts with June's next turn.", file=out)
-            return 0
-    shown = [line for line in map(_parsed, lines) if line is not None]
+    older = path.with_name(FILE + ".1")
+    text, seen, inode = _read_from(path, 0)
+    if inode is None and not keep_going:
+        print(f"No trace yet at {path}. It starts with June's next turn.", file=out)
+        return 0
+    *whole, pending = text.split("\n")  # a line still being written waits for its end
+    shown = [line for line in map(_parsed, whole) if line is not None]
+    if last and len(shown) < last:  # just after a move aside, the steps before it are in trace.jsonl.1
+        shown = [line for line in map(_parsed, _read_from(older, 0)[0].split("\n")) if line is not None] + shown
     for line in shown[-last:] if last else []:
         print(readable(line), file=out, flush=True)
     if not keep_going:
         return 0
-    if not lines:
+    if not shown:
         print(f"Waiting for June's next turn ({path})...", file=out, flush=True)
-    pending = ""
     try:
         while stop is None or not stop():
             try:
-                now = path.stat()
-                size = now.st_size
+                file = path.open(encoding="utf-8", errors="replace")
             except FileNotFoundError:
-                now, size = None, 0
-            if now is not None and (now.st_ino != inode or size < seen):
-                seen, pending, inode = 0, "", now.st_ino  # it moved to trace.jsonl.1: read the new one from the top
-            if size > seen:
-                with path.open(encoding="utf-8") as file:
-                    file.seek(seen)
-                    pending += file.read()
-                    seen = file.tell()
-                *whole, pending = pending.split("\n")
-                for raw in whole:
-                    _show(raw, out)
+                file = None
+            if file is not None:
+                with file:  # what was opened decides, not an earlier look: the file can move in between
+                    info = os.fstat(file.fileno())
+                    if inode is not None and info.st_ino != inode:
+                        rest, _, moved = _read_from(older, seen)  # the one being read moved aside: finish it first
+                        if moved == inode:
+                            _show((pending + rest).split("\n"), out)
+                        seen, pending = 0, ""
+                    elif info.st_size < seen:
+                        seen, pending = 0, ""  # started over in place
+                    inode = info.st_ino
+                    if info.st_size > seen:
+                        file.seek(seen)
+                        rest = file.read()
+                        seen = file.tell()
+                        *whole, pending = (pending + rest).split("\n")
+                        _show(whole, out)
             time.sleep(step)
     except KeyboardInterrupt:
         pass

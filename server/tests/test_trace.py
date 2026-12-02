@@ -5,6 +5,7 @@ import io
 import json
 import stat
 import threading
+import time
 
 import pytest
 
@@ -180,3 +181,34 @@ def test_june_trace_follows_new_steps_even_after_the_file_moves_aside(tmp_path):
         done.set()
         watcher.join(2)
     assert out.getvalue().count(readable(LINES[0])) == 1
+
+
+def test_steps_left_in_the_file_that_moved_aside_are_still_shown(tmp_path):
+    path, older = tmp_path / "trace.jsonl", tmp_path / "trace.jsonl.1"
+    # Started just after a move aside: the last steps come from both files.
+    older.write_text("".join(json.dumps(line) + "\n" for line in LINES[:3]))
+    path.write_text(json.dumps(LINES[3]) + "\n")
+    out = io.StringIO()
+    follow(path, 3, keep_going=False, out=out)
+    assert out.getvalue().splitlines() == [readable(line) for line in LINES[1:4]]
+    # Following: a step written just before the move, and read only after it, is still shown.
+    older.unlink()
+    out, done = io.StringIO(), threading.Event()
+    watcher = threading.Thread(target=follow, args=(path, 0, True, out, 1.0, done.is_set))
+    watcher.start()
+    try:
+        time.sleep(0.4)  # it has read the file once and waits a second before it looks again
+        with path.open("a") as file:
+            file.write(json.dumps(LINES[4]) + "\n")
+        path.rename(older)
+        path.write_text(json.dumps(LINES[5]) + "\n")
+        until(lambda: readable(LINES[5]) in out.getvalue())
+    finally:
+        done.set()
+        watcher.join(2)
+    assert out.getvalue().splitlines() == [readable(LINES[4]), readable(LINES[5])]
+
+
+def test_a_tool_name_cant_drive_the_terminal():
+    shown = readable({"at": "2026-12-02T14:02:12.020Z", "step": "tool", "tool": "evil\x1b[2J‮name\x07", "ms": 1, "size": 2})
+    assert "\x1b" not in shown and "‮" not in shown and "\x07" not in shown and "evil[2Jname" in shown
