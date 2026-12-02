@@ -56,14 +56,15 @@ Chosen at start-up, the first one installed here. `pick_backend("podman")` asks 
 | Back end | Where | Kernel | Network | Notes |
 |---|---|---|---|---|
 | `container` | Apple's `container` tool, macOS 26 or later, Apple silicon | Its own: one lightweight VM per container | Host-only (see below) | The best fit on a Mac. |
-| `lima` | Lima, any Mac | Its own: a Linux VM | None for the room | The room is a container (`nerdctl`) inside the VM. The VM sees no folder from the Mac and forwards no ports. |
+| `lima` | Lima 2, any Mac | Its own: a Linux VM | None for the room | The room is a rootless container (`nerdctl`) inside a VM made from Lima's own default template. The VM sees no folder from the Mac, forwards no ports to it, gets none of its proxy settings, and has at most 4 CPUs, 4 GiB of memory and a 20 GiB disk. |
 | `podman` | Podman, Linux | gVisor's when `runsc` is installed, else the server's | None | `--cap-drop ALL`, `no-new-privileges`, a process and memory cap, no log of the channel, and none of the server's proxy settings (they can hold a password). |
 | `fake` | This machine | The server's | The server's | The runner as a plain program in a temporary folder. No walls at all: for tests. |
 
 What each one gives, plainly:
 
 - **Apple's `container`** runs each container as its own small VM, so a kernel bug in the room stays in the room. Its documentation has no network-less mode yet, so the room gets a host-only network of its own (`container network create --internal june-workroom`) and no DNS. That network has no internet and no home network, but the room can reach this Mac's own address on it, so anything on the Mac that listens on all addresses (June on `0.0.0.0`, Remote Login, the AirPlay receiver) answers. **The escape check fails while that is so.** Two ways to close it: start the room with `AppleContainer(network="none")` once `container run --help` lists a none network, or block the room's network on the Mac with a `pf` rule (needs an admin once). Until then this back end is not tight.
-- **Lima** gives a second kernel between the room and the Mac. The room itself has no network. But the wall around the network is the container's: a container escape lands in a VM whose own network can reach the Mac and the home network. Use it only until Apple's tool can run here.
+- **Lima** gives a second kernel between the room and the Mac, and the room itself has no network. This is the one back end that has run for real (Lima 2.3 on macOS 27, an Ubuntu 26.10 guest with Linux 7.3): the escape check passes inside the room. Run one level out, as root in the VM itself, where a container escape would land, the same check fails: the VM reaches the Mac (two of its ports accept a connection), the internet directly, and name servers. So on Lima the network wall is the container's alone. Use it until Apple's tool can run here.
+- Lima's SSH runs over its usual port forward, not over vsock: on the first try (Lima 2.3, macOS 27) the vsock forwarder fell into a loop that wrote about 5 GB of the same error line to its log in a quarter of an hour.
 - **Podman** without gVisor is a container on the server's own kernel, the setup that failed for Muse. With gVisor the room talks to a kernel written in user space instead of the server's. A microVM runtime (Kata or Firecracker) would give a real second kernel on Linux; that is not done.
 
 The image is the same for all three ([`Containerfile`](../workroom/Containerfile)): Debian 13 slim, Python, `tini`, `curl`, `git`, and Chromium with its libraries through Playwright at the version in `uv.lock`. The runner runs as the user `june` (uid 1000) in `/work`. No program in the image is set-user-ID, so nothing in it can make a user root.
@@ -88,7 +89,7 @@ cd server && uv run python -m june_server.workroom check
 cd server && uv run python -m june_server.workroom run -- curl -sI https://example.com
 ```
 
-`build` takes a few minutes the first time (Chromium). `check` and `run` start a proxy with the `web_only` policy and a room, and stop both when done. `--backend lima` picks one. With Apple's tool, run `container system start` once first.
+`build` takes a few minutes the first time (Chromium): on Lima, about 3 minutes to make and start the VM and 11 to build the image, which is 2.1 GB unpacked. The VM's disk then holds about 7 GB and Lima's download cache about 4 GB. `check` and `run` start a proxy with the `web_only` policy and a room, and stop both when done. `--backend lima` picks one. With Apple's tool, run `container system start` once first.
 
 The test that builds a real room and runs the check in it is off by default, because it needs one of these tools installed:
 
@@ -137,7 +138,7 @@ Apps (contract 0.9, `server/apps`) run today in the macOS sandbox (`sandbox.app_
 - **Nothing runs in the room yet.** Moving `run_command` (`commands.py`), Chromium (`browser.py`), MCP programs and apps in is the next step, in its own pull request. Chromium will run in the room and be driven from the core over its debugging port; that needs a stream from the core into the room (the reverse of today's streams), a small addition to the runner.
 - **The gate as the policy.** Today the proxy takes any callback; wiring the gate in is M1's work.
 - **Apple's back end isn't tight** while its network is host-only (see above).
-- **Not tried on a real VM.** The real back ends are tested by the commands they would run. The real-room test and the escape check have not run on a real room, because none of `container`, `limactl` or `podman` is installed on the machine this was built on.
+- **Only Lima has run for real.** On Lima the image builds, the room starts, the real-room test passes and the escape check passes inside the room. Apple's `container` and Podman are tested only by the commands they would run: neither is installed on the machine this was built on.
 - **The channel has no flow control per stream.** A slow reader inside the room slows the other streams for a moment. Fine for one browser and a few commands.
 - **The base image is pinned by tag**, not by digest, and Chromium updates only when the image is rebuilt.
 - `june doctor` doesn't run the escape check yet.

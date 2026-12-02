@@ -10,10 +10,10 @@
 
 FROM debian:trixie-slim
 
-# python3: the runner and Playwright. tini: reaps what commands leave behind.
+# python3: the runner and Playwright. libatomic1: Playwright's driver. tini: reaps what commands leave behind.
 # ca-certificates: https through the proxy. curl and git: everyday tools for commands.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends python3 python3-venv tini bash ca-certificates curl git \
+    && apt-get install -y --no-install-recommends python3 python3-venv libatomic1 tini bash ca-certificates curl git \
     && rm -rf /var/lib/apt/lists/*
 
 # Chromium and the system libraries it needs, through Playwright, at the version the server locks.

@@ -411,11 +411,49 @@ def test_apple_rooms_get_a_host_only_network_of_their_own(monkeypatch):
     assert command[command.index("--network") + 1] == "none"
 
 
-def test_the_lima_vm_sees_no_folder_from_the_mac_and_forwards_no_ports():
-    assert Lima.SETTINGS.startswith(".mounts = []")
-    assert '"ignore": true' in Lima.SETTINGS and '"guestPortRange": [1, 65535]' in Lima.SETTINGS
+def test_the_lima_vm_sees_no_folder_from_the_mac_and_forwards_no_ports(monkeypatch):
+    called = []
+
+    async def output(argv):
+        called.append(argv)
+        return ""
+
+    async def call(argv, **_):
+        called.append(argv)
+        return b""
+
+    monkeypatch.setattr(workroom, "_output", output)
+    monkeypatch.setattr(workroom, "_call", call)
+    asyncio.run(Lima().prepare())
+    create = called[1]
+    assert create[:4] == ["limactl", "create", "--name", "june-workroom"] and create[-1] == "template:default"
+    assert "--mount-none" in create and "--plain" not in create
+    assert [create[create.index(flag) + 1] for flag in ("--cpus", "--memory", "--disk")] == ["4", "4", "20"]
+    settings = create[create.index("--set") + 1]
+    assert '"guestPortRange": [1, 65535], "ignore": true' in settings and ".propagateProxyEnv = false" in settings
+    assert called[2] == ["limactl", "start", "--tty=false", "june-workroom"]
     copy = Lima().build_commands(workroom.WORKROOM_DIR)[1]
     assert copy[:3] == ["limactl", "copy", "-r"]
+
+
+LINGERS = """
+import os, sys, time
+if os.fork() == 0:  # a helper left running with the same output, as limactl start leaves its host agent
+    time.sleep(20)
+    os._exit(0)
+print("started")
+sys.exit(int(sys.argv[1]))
+"""
+
+
+def test_a_back_end_program_that_leaves_a_helper_running_does_not_hang_june(tmp_path):
+    script = tmp_path / "lingers.py"
+    script.write_text(LINGERS)
+    began = time.monotonic()
+    assert asyncio.run(workroom._call([sys.executable, str(script), "0"], seconds=10)) == b"started\n"
+    with pytest.raises(WorkroomError, match="failed"):
+        asyncio.run(workroom._call([sys.executable, str(script), "3"], seconds=10))
+    assert time.monotonic() - began < 8
 
 
 def test_the_fake_has_no_room_to_check(tmp_path):

@@ -191,8 +191,14 @@ class Lima(Backend):
     network = "none"
     detail = "Lima: a container with no network inside a Linux VM. Its own kernel, but the network wall is the container's."
     VM = "june-workroom"
-    # The VM sees no folder from this Mac and forwards no ports to it.
-    SETTINGS = '.mounts = [] | .portForwards = [{"guestIP": "0.0.0.0", "guestPortRange": [1, 65535], "ignore": true}]'
+    # Lima's own default template (Ubuntu, with the image digests it pins), with no folder from this Mac,
+    # no port forwarded to it, none of its proxy settings, and at most 4 CPUs, 4 GiB of memory and 20 GiB of disk.
+    # SSH not over vsock: with Lima 2.3 on macOS 27 its vsock forwarder fell into a loop that wrote gigabytes of log.
+    SETTINGS = (
+        '.portForwards = [{"guestIP": "0.0.0.0", "guestPortRange": [1, 65535], "ignore": true}]'
+        " | .propagateProxyEnv = false | .ssh.overVsock = false"
+    )
+    CREATE = ("--tty=false", "--mount-none", "--cpus", "4", "--memory", "4", "--disk", "20", "--set", SETTINGS, "template:default")
 
     def __init__(self, program: str = "limactl") -> None:
         self.program = program
@@ -207,7 +213,7 @@ class Lima(Backend):
         listed = await _output([self.program, "list", "--format", "{{.Name}} {{.Status}}"])
         status = dict(line.split(" ", 1) for line in listed.splitlines() if " " in line)
         if self.VM not in status:
-            await _call([self.program, "create", "--name", self.VM, "--tty=false", "--set", self.SETTINGS, "template://default"])
+            await _call([self.program, "create", "--name", self.VM, *self.CREATE])
         if status.get(self.VM) != "Running":
             await _call([self.program, "start", "--tty=false", self.VM])
 
@@ -226,7 +232,7 @@ class Lima(Backend):
         return [
             self._in_vm("rm", "-rf", inside),
             [self.program, "copy", "-r", str(context), f"{self.VM}:{inside}"],
-            self._in_vm("nerdctl", "build", "--tag", IMAGE, inside),
+            self._in_vm("nerdctl", "build", "--tag", IMAGE, "--file", f"{inside}/Containerfile", inside),
         ]
 
 
@@ -309,23 +315,35 @@ def pick_backend(prefer: str | None = None) -> Backend:
 
 
 async def _call(argv: Sequence[str], *, stdin: bytes | None = None, seconds: float = 1800) -> bytes:
-    """Run a back end's program and return what it printed. Raises ``WorkroomError`` with its last words."""
-    child = await asyncio.create_subprocess_exec(
-        *argv, stdin=asyncio.subprocess.PIPE if stdin is not None else asyncio.subprocess.DEVNULL,
-        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-    )  # fmt: skip
-    try:
-        async with asyncio.timeout(seconds):
-            out, err = await child.communicate(stdin)
-    except TimeoutError:
-        with contextlib.suppress(ProcessLookupError):
-            child.kill()
-        await child.wait()
-        raise WorkroomError(f"{Path(argv[0]).name} took too long.") from None
+    """Run a back end's program and return what it printed. Raises ``WorkroomError`` with its last words.
+
+    Its output goes to files, not pipes, and the wait is for the program itself: ``limactl start`` leaves a
+    helper running that keeps whatever it was given open, and waiting for a pipe to close would never end.
+    """
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        child = await asyncio.create_subprocess_exec(
+            *argv, stdin=asyncio.subprocess.PIPE if stdin is not None else asyncio.subprocess.DEVNULL,
+            stdout=out, stderr=err,
+        )  # fmt: skip
+        try:
+            async with asyncio.timeout(seconds):
+                if stdin is not None:
+                    child.stdin.write(stdin)
+                    await child.stdin.drain()
+                    child.stdin.close()
+                await child.wait()
+        except TimeoutError:
+            with contextlib.suppress(ProcessLookupError):
+                child.kill()
+            await child.wait()
+            raise WorkroomError(f"{Path(argv[0]).name} took too long.") from None
+        out.seek(0)
+        err.seek(0)
+        printed, said = out.read(), err.read()
     if child.returncode != 0:
-        words = err.decode(errors="replace").strip().splitlines()[-1:] or ["no message"]
+        words = said.decode(errors="replace").strip().splitlines()[-1:] or ["no message"]
         raise WorkroomError(f"{Path(argv[0]).name} failed: {words[0][:300]}")
-    return out
+    return printed
 
 
 async def _output(argv: Sequence[str]) -> str:
