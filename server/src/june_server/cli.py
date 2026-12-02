@@ -241,6 +241,7 @@ def main(argv: list[str] | None = None) -> None:
     print(f"June server {__version__} (API contract v{CONTRACT_VERSION}, sample data)")
     print(f"Config: {settings.source or 'none found, using built-in defaults'}")
     print(f"API: http://{host}:{port}/v1    Docs: http://{host}:{port}/docs")
+    print(f"Data: {settings.server.data_dir.absolute()}    (june pair --data-dir ... if it is not where june pair looks)")
     # The pairing code is never printed here: this output goes to a log when June runs in the background.
     # `june pair` opens pairing and shows the code on its own terminal.
     app.state.devices.tidy()

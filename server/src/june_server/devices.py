@@ -50,6 +50,7 @@ MAX_WRONG_PER_ADDRESS = 5
 MAX_WRONG_IN_WINDOW = 20
 PAUSE_SECONDS = 60
 MAX_PAUSE_SECONDS = 60 * 60
+LOCK_WAIT = 5.0  # seconds to wait for another process that is changing devices.json
 LAST_SEEN_EVERY = 5 * 60  # `last_seen` is written at most this often per device
 MAX_ADDRESSES = 1000  # how many addresses are remembered at once
 MAX_NAME = 60  # longest device name kept
@@ -76,19 +77,14 @@ def clean_name(name: object) -> str:
     return " ".join(text.split())[:MAX_NAME]
 
 
-def data_folder(view) -> Path:
-    """The data folder a command should use, given the settings it read (a ``home.View``).
+def data_folder(view, explicit: Path | None = None) -> Path:
+    """The data folder a command works on: ``explicit`` (``--data-dir``), else the one the settings name.
 
-    A relative ``data_dir`` means the folder with ``config/`` in it for the background service and for
-    ``june setup``, but the folder the server was started in for a server run by hand. If the first does
-    not exist and the second does, the server was run by hand from here, so use that one.
+    A relative ``data_dir`` means the folder with ``config/`` in it, as for the background service and
+    ``june setup``. A server started by hand from another folder keeps its data relative to that folder
+    instead; point the command at it with ``--data-dir``. The server prints its data folder when it starts.
     """
-    configured = view.data_dir
-    raw = Path(str(view.raw.get("server", {}).get("data_dir", "data"))).expanduser()
-    here = Path.cwd() / raw
-    if raw.is_absolute() or configured.exists() or not here.is_dir():
-        return configured
-    return here
+    return explicit.expanduser().absolute() if explicit else view.data_dir
 
 
 def _refused(message: str) -> ApiError:
@@ -197,13 +193,24 @@ class Devices:
         and start from what is on disk, so one process never saves over another's change."""
         with self._lock:
             self._dir.mkdir(parents=True, exist_ok=True)
-            with open(self._dir / "devices.lock", "a") as handle:
-                fcntl.flock(handle, fcntl.LOCK_EX)
+            handle = os.open(self._dir / "devices.lock", os.O_RDWR | os.O_CREAT, 0o600)
+            try:
+                deadline = time.monotonic() + LOCK_WAIT
+                while True:
+                    try:
+                        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        if time.monotonic() >= deadline:
+                            raise TimeoutError("devices.json is in use by another process") from None
+                        time.sleep(0.05)
                 try:
                     self._reload(force=True)
                     yield
                 finally:
                     fcntl.flock(handle, fcntl.LOCK_UN)
+            finally:
+                os.close(handle)
 
     def _reload(self, force: bool = False) -> None:
         """Pick up a change made by ``june devices revoke`` while the server runs."""
@@ -336,15 +343,15 @@ class Devices:
             last = 0.0
         if self._epoch() - last < LAST_SEEN_EVERY:
             return
-        with self._changing():
-            current = self._devices.get(digest)
-            if current is None:
-                return  # removed meanwhile, here or by `june devices revoke`: do not bring it back
-            current["last_seen"] = iso(self._moment())
-            try:
+        try:
+            with self._changing():
+                current = self._devices.get(digest)
+                if current is None:
+                    return  # removed meanwhile, here or by `june devices revoke`: do not bring it back
+                current["last_seen"] = iso(self._moment())
                 self._save()
-            except OSError:
-                log.warning("Could not save when a device was last seen.")
+        except OSError:
+            log.warning("Could not save when a device was last seen.")  # best effort: never fail the request
 
     def name_of(self, token: str) -> str | None:
         """The name a token's device was paired with."""

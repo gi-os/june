@@ -1369,15 +1369,21 @@ def test_pairing_without_any_settings_uses_the_default_folder(tmp_path, monkeypa
     assert (tmp_path / "data" / "devices.json").is_file()
 
 
-def test_commands_use_the_folder_a_server_started_by_hand_uses(tmp_path, monkeypatch):
-    """The example config has a relative data_dir. Started from a folder below the config's, the server keeps its
-    data in that folder, and `june pair` and `june devices` must look there, not next to the config."""
+def test_commands_use_the_configured_folder_unless_told_otherwise(tmp_path, monkeypatch):
+    """A relative data_dir is the folder with config/ in it. A folder that merely exists in the current directory
+    is never taken for the server's: it could belong to another installation. --data-dir says so explicitly."""
     root = tmp_path / "repo"
     (root / "config").mkdir(parents=True)
     (root / "config" / "june.local.toml").write_text('[server]\ndata_dir = "data"\n')
     (root / "server" / "data").mkdir(parents=True)
+    (root / "server" / "data" / "devices.json").write_text(json.dumps({"ab" * 32: {"device_name": "Other phone"}}))
     monkeypatch.chdir(root / "server")
     view = home.load_view(root / "config" / "june.local.toml")
-    assert devices.data_folder(view) == root / "server" / "data"
-    (root / "data").mkdir()  # now there is one next to the config too: that one wins, as for the background service
-    assert devices.data_folder(view) == root / "data"
+    assert devices.data_folder(view) == root / "data"  # missing, but still the configured one
+    assert devices.data_folder(view, Path("data")) == root / "server" / "data"
+    lines = []
+    config = str(root / "config" / "june.local.toml")
+    control.run("devices", ["--config", config], Tools(say=lines.append))
+    assert "Other phone" not in "\n".join(lines) and "No phones are paired" in "\n".join(lines)
+    control.run("devices", ["--config", config, "--data-dir", "data"], Tools(say=lines.append))
+    assert "Other phone" in "\n".join(lines)

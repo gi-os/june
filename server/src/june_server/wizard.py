@@ -118,9 +118,10 @@ def devices_in(folder: Path) -> dict:
 
 
 class Wizard:
-    def __init__(self, path: Path, tools: Tools) -> None:
+    def __init__(self, path: Path, tools: Tools, data_dir: Path | None = None) -> None:
         self.path = path
         self.t = tools
+        self.data_dir = data_dir  # `june pair --data-dir`: where a server started by hand keeps its data
         self.view: View = load_view(path)
         self.unchecked_public = False  # an address was set but June was not running to answer
 
@@ -502,7 +503,7 @@ class Wizard:
 
     def read_code(self) -> str | None:
         try:
-            return (data_folder(self.view) / PAIRING_CODE_FILE).read_text().strip() or None
+            return (data_folder(self.view, self.data_dir) / PAIRING_CODE_FILE).read_text().strip() or None
         except OSError:
             return None
 
@@ -526,7 +527,7 @@ class Wizard:
     def pair(self) -> bool:
         """Open pairing for ten minutes, show the code (and a link and QR code when a phone can use one), and wait."""
         view = self.view
-        folder = data_folder(view)
+        folder = data_folder(view, self.data_dir)
         if not self.t.container and not healthy(view.local_address, timeout=2.0):
             self.say("June is not running, so a phone can't pair yet.")
             self.say("Start it with june start (or june serve), then run june pair.")
@@ -544,6 +545,7 @@ class Wizard:
                     host = self.t.ask("This machine's name or address on your network: ").strip() or None
                 else:
                     host = self.t.lan_address() or self.t.ask("This machine's name or address on your network: ").strip() or None
+        self.say(f"Data folder: {folder}")
         known = set(devices_in(folder))
         window = open_window(folder, WAIT_SECONDS)
         code = window.code

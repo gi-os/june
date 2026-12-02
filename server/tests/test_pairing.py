@@ -438,3 +438,36 @@ def test_device_names_are_made_safe_to_print(tmp_path):
     (tmp_path / "devices.json").write_text(json.dumps(saved))
     assert "\x1b" not in Devices(tmp_path).listing()[0]["device_name"]
     assert devices.clean_name(None) == "" and registry.pair(registry_code(tmp_path), "\x1b\x07", "owner-address")
+
+
+def test_a_lock_that_cannot_be_taken_never_fails_a_request(tmp_path, monkeypatch):
+    epoch = Clock()
+    registry = Devices(tmp_path, epoch=epoch)
+    token = registry.pair(registry_code(tmp_path), "iPhone", "owner-address")
+    epoch.time += devices.LAST_SEEN_EVERY + 1  # a last_seen write is due
+
+    def broken(*args, **kwargs):
+        raise PermissionError("devices.lock is not writable")
+
+    monkeypatch.setattr(devices.os, "open", broken)
+    assert registry.knows(token)  # still known; only the best-effort note is skipped
+
+
+def test_waiting_for_another_process_gives_up_after_a_while(tmp_path, monkeypatch):
+    import fcntl
+
+    monkeypatch.setattr(devices, "LOCK_WAIT", 0.2)
+    registry = Devices(tmp_path)
+    tmp_path.mkdir(exist_ok=True)
+    with open(tmp_path / "devices.lock", "a") as other:
+        fcntl.flock(other, fcntl.LOCK_EX)  # another process is changing devices.json
+        with pytest.raises(TimeoutError):
+            registry.revoke("some-token")
+
+
+def test_the_lock_file_is_private(tmp_path):
+    registry = Devices(tmp_path)
+    registry.pair(registry_code(tmp_path), "iPhone", "owner-address")
+    import stat
+
+    assert stat.S_IMODE((tmp_path / "devices.lock").stat().st_mode) == 0o600
