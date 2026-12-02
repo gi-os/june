@@ -169,3 +169,25 @@ def test_common_field_names_are_understood():
     assert meeting.items[0].owner == "Sam" and meeting.items[0].due == dt.date(2026, 12, 3)
     assert meeting.url is None  # links back must be https
     assert found({"title": "No id"}) is None
+
+
+def test_a_signed_out_service_shows_nothing(june):
+    meeting = service_meeting(june, "Pricing review", -1)
+    assert june.delete("/v1/sources/svc_notes").status_code == 204
+    fails(june.get(f"/v1/meetings/{meeting['id']}"), 404, "not_found")
+
+
+def test_a_meeting_deleted_in_the_service_is_gone_here(june, monkeypatch):
+    from june_server.notes_service import Service
+
+    meeting = service_meeting(june, "Pricing review", -1)
+    reading = Service.read_list
+
+    async def without_pricing(self, start, end):
+        return [m for m in await reading(self, start, end) if m.title != "Pricing review"]
+
+    monkeypatch.setattr(Service, "read_list", without_pricing)
+    june.post("/v1/sources/svc_notes/connect", json={})
+    assert all(m["title"] != "Pricing review" for m in june.get("/v1/meetings", params={"date": day(-1)}).json())
+    fails(june.get(f"/v1/meetings/{meeting['id']}"), 404, "not_found")
+    assert not [c for c in june.get("/v1/today").json()["cards"] if "quote" in c["title"]]

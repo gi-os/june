@@ -401,9 +401,13 @@ class MeetingServices:
     def finish_sign_in(self, code: str, state: str | None) -> bool:
         return any(s.finish_sign_in(code, state) for s in self.services.values())
 
+    def _forget_index(self, source_id: str) -> None:
+        self._index = {june_id: where for june_id, where in self._index.items() if where[0] != source_id}
+
     def disconnect(self, source_id: str, forget: bool) -> None:
         service = self._service(source_id)
         service.sign_out()
+        self._forget_index(source_id)
         if forget:
             self._owed_file(source_id).unlink(missing_ok=True)
 
@@ -429,14 +433,21 @@ class MeetingServices:
         service = self.services[source_id]
         if service.status != "on":
             return
-        today = clock.now().date()
+        now = clock.now()
         try:
-            meetings = await service.read_list(today - WINDOW_BACK, today + WINDOW_AHEAD)
+            meetings = await service.read_list(now.date() - WINDOW_BACK, now.date() + WINDOW_AHEAD)
+            fresh: dict[str, Found] = {}
             for meeting in meetings:
-                if not meeting.has_notes and meeting.starts_at.date() >= today - dt.timedelta(days=OWED_DAYS):
-                    meeting = await service.read_one(meeting.ext_id) or meeting
-                service.found[meeting.ext_id] = meeting
-                self._index[meeting_id(source_id, meeting.ext_id)] = (source_id, meeting.ext_id)
+                known = service.found.get(meeting.ext_id)
+                if not meeting.has_notes and meeting.starts_at <= now:
+                    # Past meetings' notes feed prep and what you owe; each is read once.
+                    meeting = known if known and known.has_notes else await service.read_one(meeting.ext_id) or meeting
+                fresh[meeting.ext_id] = meeting
+            # A meeting gone from the service is gone here too.
+            service.found = fresh
+            self._forget_index(source_id)
+            for ext_id in fresh:
+                self._index[meeting_id(source_id, ext_id)] = (source_id, ext_id)
             service.detail = None
         except Exception:  # noqa: BLE001 - a service being down must not take June down
             log.warning("couldn't read meetings from %s", service.settings.name, exc_info=True)
@@ -523,11 +534,14 @@ class MeetingServices:
         ]
 
     def knows(self, june_id: str) -> bool:
-        return june_id in self._index
+        where = self._index.get(june_id)
+        return where is not None and self.services[where[0]].status == "on"
 
     async def get(self, june_id: str) -> Meeting:
         source_id, ext_id = self._index[june_id]
         service = self.services[source_id]
+        if service.status != "on":
+            raise not_found("Meeting")
         try:
             fresh = await service.read_one(ext_id)
             if fresh:
@@ -545,8 +559,5 @@ class MeetingServices:
         return sorted(found, key=lambda pair: pair[1].starts_at, reverse=True)
 
     def upcoming(self, now: dt.datetime, within: dt.timedelta) -> list[tuple[Service, Meeting]]:
-        return [
-            (s, self._meeting(s, m, with_notes=False))
-            for s in self.services.values() if s.status == "on"
-            for m in sorted(s.found.values(), key=lambda m: m.starts_at) if now <= m.starts_at <= now + within
-        ]
+        soon = [(s, m) for s in self.services.values() if s.status == "on" for m in s.found.values() if now <= m.starts_at <= now + within]
+        return [(s, self._meeting(s, m, with_notes=False)) for s, m in sorted(soon, key=lambda pair: pair[1].starts_at)]
