@@ -23,7 +23,10 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from .pagefile import Fact, Page
+import datetime as dt
+
+from .held import HeldFacts, held_path
+from .pagefile import Fact, Page, Source
 
 # An address June could open or send to.
 _ADDRESS = re.compile(
@@ -85,15 +88,20 @@ class Waiting:
     page_id: str
     page: str
     fact: Fact
+    pending: dict | None = None  # a fact from a first-time sender, not on its page yet (see ``held.py``)
 
 
-def waiting(pages: list[Page]) -> list[Waiting]:
-    """Every held fact, by page title, oldest first within a page."""
+def waiting(pages: list[Page], pending: list[dict] | None = None) -> list[Waiting]:
+    """Every held fact, by page title, oldest first within a page, then the ones not filed yet (``pending``)."""
     found = []
     for page in sorted(pages, key=lambda page: page.title.casefold()):
         for fact in sorted(page.facts, key=lambda fact: fact.date):
             if held(fact):
                 found.append(Waiting(page.id, page.title, fact))
+    for item in sorted(pending or [], key=lambda item: (item["page"].casefold(), item["day"])):
+        source = Source(**item["source"])
+        day = dt.date.fromisoformat(item["day"]) if item["day"] else dt.date.today()
+        found.append(Waiting("", item["page"], Fact(id=item["id"], date=day, text=item["text"], source=source, origin="outside"), pending=item))
     return found
 
 
@@ -111,10 +119,14 @@ def _origin_words(fact: Fact) -> str:
     return "from before" if fact.origin is None else "outside"
 
 
+def _why(item: Waiting) -> str:
+    return "first-time sender" if item.pending else _origin_words(item.fact)
+
+
 def _line(item: Waiting) -> str:
     fact = item.fact
     where = f", {fact.source.kind}: {printable(fact.source.title)}" if fact.source else ""
-    return f"{fact.id}  {printable(item.page)}  {fact.date.isoformat()} ({_origin_words(fact)}{where})\n    {printable(fact.text)}"
+    return f"{fact.id}  {printable(item.page)}  {fact.date.isoformat()} ({_why(item)}{where})\n    {printable(fact.text)}"
 
 
 def _open(args):
@@ -131,7 +143,7 @@ def _open(args):
     mine = folder / "mine"
     if not (mine / "wiki" / ".git").is_dir():
         raise SystemExit(f"june memory: there is no wiki in {mine}. Start June once, or point at it with --data-dir.")
-    return WikiStore(mine / "wiki"), WikiIndex(mine / "index.sqlite")
+    return WikiStore(mine / "wiki"), WikiIndex(mine / "index.sqlite"), HeldFacts(held_path(mine))
 
 
 def run(argv: list[str], ask: Callable[[str], str] | None = None, say: Callable[[str], None] = print) -> int:
@@ -147,9 +159,9 @@ def run(argv: list[str], ask: Callable[[str], str] | None = None, say: Callable[
     parser.add_argument("action", nargs="?", choices=("review", "keep", "remove"), default="review")
     parser.add_argument("fact", nargs="?", help="the fact id, as june memory review shows it")
     args = parser.parse_intermixed_args(argv)
-    store, index = _open(args)
+    store, index, pending = _open(args)
     try:
-        items = waiting(store.pages())
+        items = waiting(store.pages(), pending.all())
         if args.action in ("keep", "remove"):
             if not args.fact:
                 say(f"Say which one: june memory {args.action} <fact id>. The ids are in june memory review.")
@@ -158,7 +170,7 @@ def run(argv: list[str], ask: Callable[[str], str] | None = None, say: Callable[
             if item is None:
                 say(f"No fact {args.fact} is waiting for review. See june memory review.")
                 return 1
-            _decide(store, item, args.action)
+            _decide(store, item, args.action, index, pending)
             index.rebuild(store.pages(), store.head())
             say(f"{'Kept' if args.action == 'keep' else 'Removed'} {item.fact.id} on {printable(item.page)}.")
             return 0
@@ -181,10 +193,10 @@ def run(argv: list[str], ask: Callable[[str], str] | None = None, say: Callable[
             except EOFError:
                 break
             if answer in ("k", "keep"):
-                _decide(store, item, "keep")
+                _decide(store, item, "keep", index, pending)
                 changed += 1
             elif answer in ("r", "remove"):
-                _decide(store, item, "remove")
+                _decide(store, item, "remove", index, pending)
                 changed += 1
         if changed:
             index.rebuild(store.pages(), store.head())
@@ -194,8 +206,35 @@ def run(argv: list[str], ask: Callable[[str], str] | None = None, say: Callable[
         index.close()
 
 
-def _decide(store, item: Waiting, action: str) -> None:
+def _decide(store, item: Waiting, action: str, index=None, pending: HeldFacts | None = None) -> None:
+    if item.pending is not None:
+        if action == "keep" and not _file_pending(store, item.pending, index):
+            return  # nothing safe left to file: it stays on the list
+        if pending is not None:
+            pending.take(item.fact.id)
+        return
     if action == "keep":
         store.keep_fact(item.page_id, item.fact.id, change=f"chg_review_{item.fact.id}")
     else:
         store.forget_fact(item.page_id, item.fact.id, change=f"chg_review_{item.fact.id}")
+
+
+def _file_pending(store, entry: dict, index) -> bool:
+    """File a fact that waited for you on its page, as from outside and kept. False if its words are no longer safe to file."""
+    from ..importer import SUMMARY_ORIGIN, THREAD_ORIGIN, clean_fact
+
+    text = clean_fact(entry["text"])
+    if not text:
+        return False
+    source = Source(**entry["source"])
+    day = dt.date.fromisoformat(entry["day"]) if entry["day"] else None
+    with store.batch(f"Keep a fact on {entry['page']}", by="you", change=f"chg_review_{entry['id']}"):
+        page = store.find(entry["page"]) or store.create(entry["kind"], entry["page"], origin=SUMMARY_ORIGIN)
+        same = next((fact for fact in page.facts if fact.text.casefold() == text.casefold()), None)
+        if same is None:
+            same = store.add_fact(page.id, text, date=day, source=source, origin=THREAD_ORIGIN, by="june")
+        if not same.kept and same.origin != "yours":
+            store.keep_fact(page.id, same.id)
+    if index is not None and entry.get("at"):
+        index.remember_source(source.id, source.kind, source.title, entry["at"])
+    return True

@@ -145,6 +145,16 @@ class InboxStore:
         with self._lock, self._db:
             self._db.executemany("INSERT OR IGNORE INTO wrote_to VALUES (?)", [(a.lower(),) for a in addresses if a])
 
+    def first_time(self, key: str) -> bool:
+        """Whether a mail thread is from someone you have never written to: you wrote nothing in it, and none of
+        its senders is in the list of people you have written to."""
+        with self._lock:
+            rows = self._db.execute("SELECT me, addr FROM messages WHERE thread = ?", (key,)).fetchall()
+            if not rows or any(me for me, _ in rows):
+                return False
+            wrote = {a for (a,) in self._db.execute("SELECT addr FROM wrote_to")}
+        return not any(addr.lower() in wrote for _, addr in rows)
+
     # --- taking in and dropping ---
 
     def known_ids(self, source: str, account: str, folder: str) -> dict[str, tuple[str, str]]:
