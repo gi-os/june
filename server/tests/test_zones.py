@@ -658,7 +658,8 @@ def test_the_settings_go_to_keys_and_back_with_the_old_chat_db(tmp_path):
 
 def test_the_browser_profile_and_secrets_in_a_backup_are_a_warning(tmp_path, monkeypatch):
     monkeypatch.setattr(hardening.platform, "system", lambda: "Darwin")
-    (tmp_path / "browser").mkdir()
+    tmp_path = tmp_path / "Home Data"  # a fix with a space in its path still works when pasted
+    (tmp_path / "browser").mkdir(parents=True)
     (tmp_path / "secrets").mkdir()
     excluded: set[str] = set()
 
@@ -671,7 +672,9 @@ def test_the_browser_profile_and_secrets_in_a_backup_are_a_warning(tmp_path, mon
         ("warn", "June's browser profile is in your Time Machine backups"),
         ("warn", "June's secrets folder is in your Time Machine backups"),
     ]
-    assert found[0].fix == f"tmutil addexclusion {tmp_path / 'browser'}"
+    assert found[0].fix == f"tmutil addexclusion '{tmp_path / 'browser'}'"
+    pasted = subprocess.run(["sh", "-c", f"printf '%s|' {found[0].fix.removeprefix('tmutil addexclusion ')}"], capture_output=True, text=True)
+    assert pasted.stdout == f"{tmp_path / 'browser'}|"  # one argument, as the shell reads it
     excluded |= {str(tmp_path / "browser"), str(tmp_path / "secrets")}
     assert [(f.level, f.what) for f in hardening.check_backups(tmp_path, run=tmutil)] == [("ok", "The browser profile and secrets are kept out of Time Machine.")]
 

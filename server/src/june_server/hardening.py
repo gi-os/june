@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import os
 import platform
+import shlex
 import stat
 import subprocess
 from dataclasses import dataclass
@@ -286,7 +287,7 @@ def check_backups(data_dir: Path, run=subprocess.run) -> list[Finding]:
         if "[Excluded]" in said:
             checked += 1
         elif "[Included]" in said:
-            found.append(Finding("warn", what, _shown(path), f"tmutil addexclusion {_shown(path)}"))
+            found.append(Finding("warn", what, _shown(path), f"tmutil addexclusion {shlex.quote(str(path))}"))
     if checked and not found:
         found.append(Finding("ok", "The browser profile and secrets are kept out of Time Machine."))
     return found

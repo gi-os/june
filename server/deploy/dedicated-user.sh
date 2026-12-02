@@ -340,11 +340,16 @@ if [ "$ZONES" = 1 ]; then
 
   #    Out of Time Machine: Keys' folder, and June's browser profile and secrets folder. The browser's
   #    cookies are locked with a key anyone can know, so a backup copy of the profile signs in as you.
-  #    Each is marked by the account it belongs to; running again changes nothing.
+  #    June's two folders are made now (as June's account, 700) if the browser hasn't run yet, so the
+  #    mark is there before anything is in them. Each is marked by the account it belongs to; running
+  #    again changes nothing.
+  if [ "$APPLY" = 0 ] || sudo -u "$NAME" test -d "$CORE_DATA"; then
+    run sudo -u "$NAME" mkdir -p -m 700 "$CORE_DATA/browser" "$CORE_DATA/secrets"
+  fi
   for spot in "$KEYS:$KEYS_DIR" "$NAME:$CORE_DATA/browser" "$NAME:$CORE_DATA/secrets"; do
     who="${spot%%:*}"; path="${spot#*:}"
     if [ "$APPLY" = 1 ] && ! sudo -u "$who" test -e "$path"; then continue; fi
-    run sudo -u "$who" tmutil addexclusion "$path" || echo "Note: couldn't keep $path out of Time Machine. Run: sudo -u $who tmutil addexclusion $path"
+    run sudo -u "$who" tmutil addexclusion "$path" || printf "Note: couldn't keep %s out of Time Machine. Run: sudo -u %s tmutil addexclusion '%s'\n" "$path" "$who" "$path"
   done
 
   # 7. The two services, as launch daemons under their accounts.
