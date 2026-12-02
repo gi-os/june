@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 
 from . import clock
 from .errors import ApiError, not_found
-from .models import Privacy, PrivacyPatch, Remembered
+from .models import Privacy, PrivacyPatch, Remembered, Space
 
 # What you can forbid from ever leaving home: the source ids, and money.
 CATEGORIES = ("mail", "calendar", "contacts", "photos", "health", "location", "reminders", "messages", "notes", "money")
@@ -56,7 +56,29 @@ class PrivacyStore:
 
     # --- settings ---
 
+    def add_work_space(self, sources: list[str]) -> None:
+        """A work meeting service keeps its own rules: no cloud and nothing kept, unless you change them."""
+        if sources:
+            self.settings.spaces = [Space(id="work", label="Work", cloud="never", keep_action_items=False, sources=sources)]
+
+    def work(self) -> Space | None:
+        return next((space for space in self.settings.spaces or [] if space.id == "work"), None)
+
+    def keeps_work_items(self) -> bool:
+        work = self.work()
+        return bool(work and work.keep_action_items)
+
     def patch(self, patch: PrivacyPatch) -> Privacy:
+        for change in patch.spaces or []:
+            space = next((space for space in self.settings.spaces or [] if space.id == change.id), None)
+            if space is None:
+                raise ApiError(422, "invalid_request", f"spaces: unknown space {change.id}")
+        for change in patch.spaces or []:
+            space = next(space for space in self.settings.spaces or [] if space.id == change.id)
+            if change.cloud is not None:
+                space.cloud = change.cloud
+            if change.keep_action_items is not None:
+                space.keep_action_items = change.keep_action_items
         if patch.never_send is not None:
             unknown = [category for category in patch.never_send if category not in CATEGORIES]
             if unknown:
@@ -91,6 +113,13 @@ class PrivacyStore:
         # auto: never-send wins over everything, including a remembered yes.
         if self.settings.cloud == "never" or not _NEEDS_WEB.search(text) or self.touches(text):
             return Route("local")
+        work = self.work()
+        if work and _TOUCHES["calendar"].search(text):
+            # Meetings may be work meetings, which follow the work space's own rule.
+            if work.cloud == "never":
+                return Route("local")
+            if work.cloud == "ask":
+                return Route("ask", "This needs a web search and may share Work meetings.", ["Your message", "Work meetings"])
         remembered = any(entry.agent == CLOUD_AGENT for entry in self.settings.remembered)
         if self.settings.cloud == "allowed" or remembered:
             return Route("cloud")

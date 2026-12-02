@@ -1,4 +1,4 @@
-"""docs/api.md v0.5, written out a second time for the tests.
+"""docs/api.md v0.6, written out a second time for the tests.
 
 This is on purpose not built from the server's models: the tests compare what
 the server sends with what the contract says, so a mistake in the models
@@ -12,7 +12,7 @@ import json
 import re
 from pathlib import Path
 
-VERSION = "0.5"
+VERSION = "0.6"
 
 API_DOC = Path(__file__).resolve().parents[2] / "docs" / "api.md"
 
@@ -95,7 +95,7 @@ def size(value, path):
     assert value > 0, f"{path}: expected a size in pixels, got {value!r}"
 
 
-_SCREEN = re.compile(r"^june://(today|days|chat|map|learned|days/\d{4}-\d{2}-\d{2}|map/[^/]+)$")
+_SCREEN = re.compile(r"^june://(today|days|chat|map|learned|days/\d{4}-\d{2}-\d{2}|map/[^/]+|meetings/mtg_[^/]+)$")
 
 
 def action(value, path):
@@ -428,6 +428,8 @@ SOURCE = {
     "status": OneOf("off", "connecting", "on", "error"),
     "detail": Opt(text),
     "items": Opt(integer),
+    "kind": Opt(OneOf("meetings")),
+    "space": Opt(OneOf("work")),
 }
 SETUP = {
     "stage": OneOf("connect", "reading", "review", "done"),
@@ -463,6 +465,13 @@ PRIVACY = {
     "cloud": OneOf("never", "ask", "allowed"),
     "never_send": [text],
     "remembered": [{"id": prefixed("cns_"), "agent": ident, "shares": [text], "at": iso_time}],
+    "spaces": Opt([{
+        "id": OneOf("work"),
+        "label": text,
+        "cloud": OneOf("never", "ask", "allowed"),
+        "keep_action_items": boolean,
+        "sources": [prefixed("svc_")],
+    }]),
 }
 MEETING = {
     "id": ident,
@@ -472,8 +481,15 @@ MEETING = {
     "location": Opt(text),
     "people": [{"name": text, "page_id": Opt(prefixed("pg_"))}],
     "prep": Opt({"summary": text, "docs": [{"title": text, "source": SOURCE_REF}], "open_items": [text]}),
-    "notes": Opt({"summary": text, "decisions": [text], "action_items": [text]}),
+    "notes": Opt({
+        "summary": text,
+        "decisions": [text],
+        "action_items": [text],
+        "owed": Opt([{"text": text, "due": Opt(date), "to": Opt(text)}]),
+    }),
     "recording": OneOf("none", "processing", "done"),
+    "space": Opt(OneOf("work")),
+    "service": Opt({"source_id": prefixed("svc_"), "name": text, "url": Opt(https)}),
 }
 ACCOUNT = {
     "id": ident,

@@ -539,6 +539,8 @@ class Source(Model):
     status: Literal["off", "connecting", "on", "error"]
     detail: str | None = None
     items: int | None = None
+    kind: Literal["meetings"] | None = None
+    space: Literal["work"] | None = None
 
 
 class Phase(Model):
@@ -665,15 +667,31 @@ class Remembered(Model):
     at: IsoTime
 
 
+class Space(Model):
+    id: Literal["work"]
+    label: str
+    cloud: CloudUse
+    keep_action_items: bool
+    sources: list[str]
+
+
 class Privacy(Model):
     cloud: CloudUse
     never_send: list[str]
     remembered: list[Remembered]
+    spaces: list[Space] | None = None
+
+
+class SpacePatch(Body):
+    id: str
+    cloud: CloudUse | None = None
+    keep_action_items: bool | None = None
 
 
 class PrivacyPatch(Body):
     cloud: CloudUse | None = None
     never_send: list[str] | None = None
+    spaces: list[SpacePatch] | None = None
 
 
 class ConsentBody(Body):
@@ -700,10 +718,23 @@ class Prep(Model):
     open_items: list[str]
 
 
+class Owed(Model):
+    text: str
+    due: dt.date | None = None
+    to: str | None = None
+
+
 class Notes(Model):
     summary: str
     decisions: list[str]
     action_items: list[str]
+    owed: list[Owed] | None = None
+
+
+class MeetingService(Model):
+    source_id: str
+    name: str
+    url: str | None = None
 
 
 class Meeting(Model):
@@ -716,6 +747,8 @@ class Meeting(Model):
     prep: Prep | None = None
     notes: Notes | None = None
     recording: Literal["none", "processing", "done"]
+    space: Literal["work"] | None = None
+    service: MeetingService | None = None
 
 
 # --- Money (read-only) --------------------------------------------------------
