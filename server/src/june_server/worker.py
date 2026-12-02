@@ -50,9 +50,10 @@ import secrets
 import statistics
 import threading
 import time
+import unicodedata
 from collections import deque
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from . import clock
 from .brain import ModelError, describe, looks_broken, recall, tidy
@@ -85,6 +86,8 @@ BATCH_OF = {"photos": 40, "location": 40}  # photos and visits are read in group
 MOST_QUEUED = 3000  # per source; the oldest go first
 MOST_FACTS = 12  # a call's answer is read up to this many facts
 MOST_LINKS = 8
+MOST_SEEN = 20000  # items read, with what they said, so unchanged ones aren't read again
+MOST_MEMBERS = 200  # photos of one group kept with its fact
 MOST_TRIED = 20000  # what it already looked at, so it doesn't ask twice; about 1 MB at most
 MOST_TASKS_KEPT = 40
 RETRY_WITHIN = dt.timedelta(hours=24)
@@ -115,7 +118,8 @@ SOURCE_CATEGORY = {
     "task": "reminders",
     "meeting": "recordings",
 }
-ANSWERS = {"Family": "Family.", "Friend": "A friend.", "Coworker": "A coworker."}
+ANSWERS = {"Family": "Family.", "Friend": "A friend.", "Coworker": "A coworker."}  # as a summary
+ANSWER_FACTS = {"Family": "Is family", "Friend": "Is a friend", "Coworker": "Is a coworker"}  # as a fact, when the summary is yours
 ASK_CHOICES = ["Family", "Friend", "Coworker", "Someone else"]
 
 MODEL_DOWN = "couldn't reach the model on the GPU box, so this stopped"
@@ -168,7 +172,9 @@ def grounded(fact: str, source_text: str, names: Iterable[str] = ()) -> bool:
 
 
 def title_words(title: str) -> list[str]:
-    words = re.findall(r"[a-z0-9]+", title.casefold())
+    """The words of a name, in any script: letters and digits, case ignored. Accents are kept (José is
+    not Jose), since two people may differ only by them."""
+    words = re.findall(r"[^\W_]+", unicodedata.normalize("NFC", title).casefold())
     return words[1:] if len(words) > 1 and words[0] in ("the", "a", "an") else words
 
 
@@ -225,6 +231,22 @@ def fact_category(source: PageSource | None) -> str | None:
 
 def categories_of(page: Page) -> set[str]:
     return {category for fact in page.facts if (category := fact_category(fact.source))}
+
+
+# What a Desk task's steps say when they only looked (see `State._use_tool` and `_browse`).
+READ_ONLY_STEPS = ("looked up ", "looked in ", "followed ", "read ", "ran ", "opened ", "scrolled ", "went back", "searched on ")
+
+
+def safe_to_repeat(events: Iterable[tuple[str, dict]]) -> bool:
+    """Whether a Desk task that stopped can be started again from the top without doing anything twice:
+    nothing asked for approval or changed a file, and every step it took only looked at something.
+    A step it doesn't know (saving a fact or a skill, a click, typing) counts as a change."""
+    for name, data in events:
+        if name in ("approval", "change"):
+            return False
+        if name == "step" and not str(data.get("summary", "")).startswith(READ_ONLY_STEPS):
+            return False
+    return True
 
 
 def in_window(window: str, moment: dt.time) -> bool:
@@ -339,7 +361,9 @@ def interactive(method):
 class Group:
     """What a model reads at once: one item, or the photos taken at a place on a day."""
 
+    source: str
     ids: list[str]
+    items: list[dict]  # as read, to tell whether they changed while the model was thinking
     line: str
     day: dt.date
     title: str
@@ -349,6 +373,19 @@ class Group:
     @property
     def text(self) -> str:
         return f"{self.line}\n{self.context}"
+
+    @property
+    def key(self) -> str:
+        return f"{self.source}:{self.ids[0]}"
+
+    @property
+    def expect(self) -> dict[str, dict]:
+        return dict(zip(self.ids, self.items))
+
+    @property
+    def rev(self) -> str:
+        """A fingerprint of what was read: the same items, the same words."""
+        return hashlib.sha256(json.dumps([self.ids, self.items], sort_keys=True, default=str).encode()).hexdigest()[:16]
 
 
 def describe_item(source: str, item: dict) -> str:
@@ -409,7 +446,9 @@ class Worker:
         self._bad_answers: dict[str, int] = {}
         if state.real:
             state.importer.on_taken = self.queue
+            state.importer.on_gone = self.gone
             self._load_changes()
+            self._ask_again()
 
     # --- files ---
 
@@ -690,7 +729,7 @@ class Worker:
             return f"Made a page for {record['names'][0]}." if len(record["names"]) == 1 else f"Made pages for {names_list(record['names'])}."
         return record["text"]  # a merge, an answer: written whole
 
-    def _learn(self, record_id: str, kind: str, *, undo: str = "Undo", names: Iterable[str] = (), **counts) -> None:
+    def _learn(self, record_id: str, kind: str, *, undo: str = "Undo", names: Iterable[str] = (), keys: Iterable[str] = (), **counts) -> None:
         """Show a change in Learned, adding to today's entry of that kind if there is one."""
         with self._kept_lock:
             record = self.changes.get(record_id)
@@ -708,6 +747,7 @@ class Worker:
                 if isinstance(value, int):
                     record["counts"][key] = record["counts"].get(key, 0) + value
             record["names"] += [name for name in names if name not in record["names"]]
+            record["keys"] = [*record.get("keys", []), *(key for key in keys if key not in record.get("keys", []))]
             record["text"] = self._words(record) if kind in ("facts", "summaries", "pages") else record.get("text", "")
             self._show(record)
             self._write("changes.json", list(self.changes.values()))
@@ -747,6 +787,11 @@ class Worker:
         if record["kind"] == "merge":
             self.state.importer.refile({fact_id: record["drop"] for fact_id in record["moved"]})
         record["undone"] = True
+        with self._kept_lock:  # what was undone isn't brought back when the phone sends the same item again
+            for key in record.get("keys", []):
+                if key in (self.kept.get("seen") or {}):
+                    self.kept["seen"][key]["undone"] = True
+            self._save()
         self._write("changes.json", list(self.changes.values()))
 
     # --- what to remember between steps ---
@@ -774,9 +819,15 @@ class Worker:
 
         Importers call it after each batch (``Importer`` does, for everything that goes through ``take``).
         It's safe from any thread, and does nothing on a server that isn't real or has the worker off.
+        Items it has already read and that haven't changed cost no model call: what it found is put back.
         """
         if not (self.settings.enabled and self.state.real) or source in SKIP_SOURCES:
             return
+        ids = list(dict.fromkeys(ids))
+        self._enqueue(source, ids)
+        self._regroup(source, ids)
+
+    def _enqueue(self, source: str, ids: Iterable[str]) -> None:
         with self._kept_lock:
             waiting = self.kept.setdefault("queue", {}).setdefault(source, [])
             have = set(waiting)
@@ -785,13 +836,47 @@ class Worker:
                 del waiting[: len(waiting) - MOST_QUEUED]
             self._save()
 
+    def _regroup(self, source: str, ids: Iterable[str]) -> None:
+        """Photos or visits read together with an item that has changed or gone aren't what they were:
+        the others are read again (their fact went with the item, in the importer's books)."""
+        changed, others = set(ids), set()
+        with self._kept_lock:
+            seen = self.kept.get("seen") or {}
+            for key in [k for k, v in seen.items() if k.startswith(f"{source}:") and len(v.get("members", ())) > 1 and changed & set(v["members"])]:
+                others |= set(seen.pop(key)["members"])
+            if others:
+                self._save()
+        if others - changed:
+            self._enqueue(source, others - changed)
+
+    def gone(self, source: str, ids: Iterable[str] | None) -> None:
+        """Items deleted on the phone, or (``None``) the whole source forgotten in Setup: nothing read from
+        them is kept, queued or brought back."""
+        if not (self.settings.enabled and self.state.real) or source in SKIP_SOURCES:
+            return
+        if ids is None:
+            with self._kept_lock:
+                (self.kept.get("queue") or {}).pop(source, None)
+                seen = self.kept.get("seen") or {}
+                for key in [k for k in seen if k.startswith(f"{source}:")]:
+                    del seen[key]
+                self._save()
+            return
+        ids = list(ids)
+        self._unqueue(source, ids)
+        self._regroup(source, ids)
+        with self._kept_lock:
+            for item_id in ids:
+                (self.kept.get("seen") or {}).pop(f"{source}:{item_id}", None)
+            self._save()
+
     def _unqueue(self, source: str, ids: Iterable[str]) -> None:
         with self._kept_lock:
-            waiting = self.kept.get("queue", {}).get(source, [])
+            waiting = (self.kept.get("queue") or {}).get(source, [])
             gone = set(ids)
             waiting[:] = [item_id for item_id in waiting if item_id not in gone]
             if not waiting:
-                self.kept["queue"].pop(source, None)
+                (self.kept.get("queue") or {}).pop(source, None)
             self._save()
 
     def _pick(self) -> tuple[str, list[str]] | None:
@@ -803,24 +888,33 @@ class Worker:
         return None
 
     def _groups(self, source: str, ids: list[str], items: dict[str, dict], with_context: bool) -> tuple[list[Group], list[str]]:
-        """What to read, and the ids with nothing to read (gone from the phone, no place, no time)."""
+        """What to read, and the ids with nothing to read (gone from the phone, no place, no time).
+
+        Photos and visits are read by place and day, with every one of them (not only those in this batch),
+        so a group is always all of what it says."""
         life = self.state.life
         gone = [item_id for item_id in ids if item_id not in items]
         live = [(item_id, items[item_id]) for item_id in ids if item_id in items]
         found: list[Group] = []
         if source in ("photos", "location"):
-            by: dict[tuple[str, dt.date], list[tuple[str, dict]]] = {}
+            wanted: set[tuple[str, dt.date]] = set()
             for item_id, item in live:
                 place, moment = clean(item.get("place"), 80), _local(item.get("at"))
                 if place and moment:
-                    by.setdefault((place, moment.date()), []).append((item_id, item))
+                    wanted.add((place, moment.date()))
                 else:
                     gone.append(item_id)
+            by: dict[tuple[str, dt.date], list[tuple[str, dict]]] = {}
+            if wanted:
+                for item_id, item in items.items():
+                    place, moment = clean(item.get("place"), 80), _local(item.get("at"))
+                    if place and moment and (place, moment.date()) in wanted:
+                        by.setdefault((place, moment.date()), []).append((item_id, item))
             for (place, day), members in by.items():
                 n = len(members)
                 line = f"{plural(n, 'photo')} taken at {place} on {day}" if source == "photos" else f"Visited {place} on {day}"
                 title = f"Photos at {place}" if source == "photos" else f"Location at {place}"
-                found.append(Group([i for i, _ in members], line, day, title[:80], _local(members[0][1].get("at"))))
+                found.append(Group(source, [i for i, _ in members], [m for _, m in members], line, day, title[:80], _local(members[0][1].get("at"))))
         else:
             for item_id, item in live:
                 title = clean(item.get("title"), 80)
@@ -828,7 +922,7 @@ class Worker:
                     gone.append(item_id)
                     continue
                 moment = _local(item.get("at"))
-                found.append(Group([item_id], describe_item(source, item), moment.date() if moment else clock.today(), title, moment))
+                found.append(Group(source, [item_id], [item], describe_item(source, item), moment.date() if moment else clock.today(), title, moment))
         if with_context:
             for group in found:
                 events = life._events_on(group.day)[:4]
@@ -837,19 +931,31 @@ class Worker:
         return found, gone
 
     async def _import(self) -> str | None:
+        importer, restored = self.state.importer, 0
         while True:
             pick = self._pick()
             if pick is None:
-                return None
+                return f"put back {plural(restored, 'fact')} that were read before" if restored else None
             source, ids = pick
-            items = await asyncio.to_thread(self.state.importer.items, source)
+            items = await asyncio.to_thread(importer.items, source)
             withheld = self._withheld()
-            with_context = "calendar" not in withheld
-            groups, gone = self._groups(source, ids, items, with_context)
-            if gone:
-                self._unqueue(source, gone)
-            if groups:
-                break
+            found, done = self._groups(source, ids, items, "calendar" not in withheld)
+            fresh: list[Group] = []
+            for group in found:
+                seen = (self.kept.get("seen") or {}).get(group.key)
+                if seen is None or seen.get("rev") != group.rev:
+                    fresh.append(group)
+                    continue
+                done += group.ids  # read before and unchanged (the phone sends everything again now and then)
+                if not seen.get("undone"):  # unless you took it back: then it stays taken back
+                    again = {"facts": [dict(entry, item=1) for entry in seen.get("entries", [])]}
+                    made, _, _ = await asyncio.to_thread(self._write_facts, source, [group], again, seen.get("names", []), self._change_id("restored", source))
+                    restored += made
+            if done:
+                self._unqueue(source, done)
+            if fresh:
+                break  # something new for the model; what was only put back is not a step of its own
+        groups = fresh
         text = "\n".join(group.text for group in groups)
         pages = [page for page in recall(self.state.mine, text, 8) if not (categories_of(page) & withheld)]
         names = [page.title for page in pages]
@@ -867,7 +973,8 @@ class Worker:
             },
         ]
         uses = [source] + (["calendar"] if context else [])
-        key = "|".join(ids)
+        every_id = [item_id for group in groups for item_id in group.ids]
+        key = "|".join(every_id)
         answer = await self._ask("import", messages, uses=uses)
         parsed = parse_json(answer)
         if parsed is None:
@@ -875,23 +982,49 @@ class Worker:
             if self._bad_answers[key] < 2:
                 return f"{source}: the answer wasn't usable, will try once more"
             self._bad_answers.pop(key, None)
-            self._unqueue(source, ids)
-            return f"{source}: the answer wasn't usable twice, so these {len(ids)} were dropped"
+            self._unqueue(source, every_id)
+            return f"{source}: the answer wasn't usable twice, so these {len(groups)} were dropped"
         self._bad_answers.pop(key, None)
-        facts, links, made = await asyncio.to_thread(self._write_facts, source, groups, parsed, names)
-        self._unqueue(source, ids)
+        facts, links, made = await asyncio.to_thread(self._write_facts, source, groups, parsed, names, None)
+        # What was read is kept with what it said, so the same items sent again cost no model call.
+        listed = parsed.get("facts") if isinstance(parsed.get("facts"), list) else []
+        with self._kept_lock:
+            seen = self.kept.setdefault("seen", {})
+            for number, group in enumerate(groups, 1):
+                entries = [
+                    {"about": e.get("about"), "kind": e.get("kind"), "fact": e.get("fact")}
+                    for e in listed
+                    if isinstance(e, dict) and str(e.get("item")) == str(number)
+                ][:MOST_FACTS]
+                seen[group.key] = {"rev": group.rev, "members": group.ids[:MOST_MEMBERS], "entries": entries, "names": names}
+            while len(seen) > MOST_SEEN:
+                del seen[next(iter(seen))]
+            self._save()
+        # Looked at after it is kept: an item that changed or went while the model was thinking (Setup forgot
+        # its source, say) keeps nothing, and is read again if it is still there.
+        now = await asyncio.to_thread(importer.items, source)
+        still = [group for group in groups if all(now.get(i) == item for i, item in group.expect.items())]
+        with self._kept_lock:
+            for group in groups:
+                if group not in still:
+                    (self.kept.get("seen") or {}).pop(group.key, None)
+            self._save()
+        self._unqueue(source, [item_id for group in still for item_id in group.ids])
         if facts or links:
             await asyncio.to_thread(self._reindex)
-            self._learn(self._change_id("facts", source), "facts", undo="Remove", source=source, facts=facts, links=links)
+            self._learn(self._change_id("facts", source), "facts", undo="Remove", source=source, facts=facts, links=links, keys=[g.key for g in groups])
         if made:
             self._learn(self._change_id("pages"), "pages", undo="Remove", names=made, pages=len(made))
         return f"read {plural(len(groups), 'item')} from {source}: {plural(facts, 'fact')}, {plural(links, 'link')}"
 
-    def _write_facts(self, source: str, groups: list[Group], parsed: dict, names: list[str]) -> tuple[int, int, list[str]]:
-        """Put what the model found into the wiki. Runs in a thread. Only what the items say gets in."""
+    def _write_facts(self, source: str, groups: list[Group], parsed: dict, names: list[str], change: str | None) -> tuple[int, int, list[str]]:
+        """Put what the model found into the wiki. Runs in a thread. Only what the items say gets in, and
+        nothing from an item that has changed or gone since it was read (Setup forgot the source, an edit
+        came in while the model was thinking). ``change`` is for putting back what was read before."""
         store, importer = self.state.mine.store, self.state.importer
-        change = self._change_id("facts", source)
-        pages_change = self._change_id("pages")
+        pages_change = change or self._change_id("pages")
+        change = change or self._change_id("facts", source)
+        live = [group for group in groups if importer.unchanged(source, group.expect)]
         facts, links, made = 0, 0, []
         entries = parsed.get("facts") if isinstance(parsed.get("facts"), list) else []
         for entry in entries[:MOST_FACTS]:
@@ -900,6 +1033,8 @@ class Worker:
             try:
                 group = groups[int(entry.get("item")) - 1]
             except (TypeError, ValueError, IndexError):
+                continue
+            if group not in live:
                 continue
             about, fact = clean(entry.get("about"), 80), clean_fact(entry.get("fact"), 200)
             if not about or len(fact) < 6 or looks_broken(fact) or not grounded(fact, group.text, names):
@@ -919,18 +1054,21 @@ class Worker:
                 continue
             src = PageSource(kind=FACT_KIND.get(source, "note"), id=_source_id(source, group.ids[0]), title=group.title)
             try:
-                importer.attach(source, group.ids[0], page.id, fact, group.day, src, group.at, change=change, job="worker")
+                written = importer.attach(
+                    source, group.ids[0], page.id, fact, group.day, src, group.at,
+                    also=group.ids[1:MOST_MEMBERS], expect=group.expect, change=change, job="worker",
+                )
             except WikiError as problem:
                 log.info("Skipped a fact on %s: %s", page.title, problem)
                 continue
-            facts += 1
+            facts += 1 if written else 0
         for link in (parsed.get("links") if isinstance(parsed.get("links"), list) else [])[:MOST_LINKS]:
             if not isinstance(link, dict):
                 continue
             one, other = store.find(clean(link.get("from"), 80)), store.find(clean(link.get("to"), 80))
             if one is None or other is None or one.id == other.id:
                 continue
-            if not any(one.title.casefold() in group.text.casefold() and other.title.casefold() in group.text.casefold() for group in groups):
+            if not any(one.title.casefold() in group.text.casefold() and other.title.casefold() in group.text.casefold() for group in live):
                 continue  # an item has to name both
             for here, there in ((one, other), (other, one)):
                 if there.title not in store.get(here.id).linked_titles():
@@ -1022,9 +1160,8 @@ class Worker:
     def _do_merge(self, keep: Page, drop: Page, key: str) -> str | None:
         change = f"chg_worker_merge_{secrets.token_hex(4)}"
         store = self.state.mine.store
-        moved = [fact.id for fact in drop.facts]
         try:
-            store.merge(keep.id, drop.id, change=change, job="worker")
+            _, moved = store.merge(keep.id, drop.id, change=change, job="worker")  # what moved is what was merged
         except (OwnersWord, WikiError) as problem:
             self._mark(key)
             log.info("Didn't merge %s into %s: %s", drop.title, keep.title, problem)
@@ -1150,39 +1287,56 @@ class Worker:
             return None
         page = max(people, key=lambda p: len(p.facts))
         question_id = f"q_worker_{page.id}"
-        onboarding.ask(Question(id=question_id, text=f"Who is {page.title} to you?", choices=ASK_CHOICES))
-        with self._kept_lock:
-            self.kept.setdefault("questions", {})[question_id] = page.id
+        question = Question(id=question_id, text=f"Who is {page.title} to you?", choices=ASK_CHOICES)
+        onboarding.ask(question)
+        with self._kept_lock:  # the whole question, so it comes back after a restart
+            self.kept.setdefault("questions", {})[question_id] = {"page": page.id, "text": question.text, "choices": question.choices}
             self.kept["asked"] = clock.today().isoformat()
             self._save()
         self._mark(f"question:{page.id}")
         return f"asked who {page.title} is"
 
+    def _ask_again(self) -> None:
+        """Questions still waiting for you after a restart: Setup knows only what it was told since."""
+        for question_id, kept in list((self.kept.get("questions") or {}).items()):
+            if isinstance(kept, dict) and kept.get("text"):
+                self.state.onboarding.ask(Question(id=question_id, text=kept["text"], choices=kept.get("choices")))
+            else:
+                self.kept["questions"].pop(question_id, None)  # kept in a form nothing can show
+
     def _take_answers(self) -> str | None:
-        """What you answered to a question June asked: it goes on the page, as yours."""
+        """What you answered to a question June asked: it goes on the page, as yours. A summary you have
+        written since stays as it is, and the answer goes in as a fact. The question is forgotten only
+        once the answer is written."""
         onboarding, store = self.state.onboarding, self.state.mine.store
-        for question_id, page_id in list((self.kept.get("questions") or {}).items()):
+        for question_id, kept in list((self.kept.get("questions") or {}).items()):
             answer = onboarding.answers.get(question_id)
             if answer is None:
                 continue
+            page_id, said, change = kept["page"], ANSWERS.get(answer), f"chg_worker_noted_{secrets.token_hex(4)}"
+            title = None
+            if said is not None:
+                try:
+                    with store.batch("Note who someone is", by="you", change=change, job="worker"):  # one lock: no edit slips in between
+                        page = store.get(page_id)
+                        title = page.title
+                        if page.summary and page.summary_by == "you":
+                            store.add_fact(page_id, ANSWER_FACTS[answer], by="you")
+                        else:
+                            store.set_summary(page_id, said, by="you")
+                except NoSuchPage:
+                    title = None
+                except WikiError as problem:
+                    log.info("Couldn't write the answer about %s: %s", page_id, problem)
+                    title = None
             with self._kept_lock:
                 self.kept["questions"].pop(question_id, None)
                 self._save()
-            words = ANSWERS.get(answer)
-            try:
-                page = store.get(page_id)
-            except NoSuchPage:
-                continue
-            if words is None:
-                continue
-            change = f"chg_worker_noted_{secrets.token_hex(4)}"
-            try:
-                store.set_summary(page_id, words, by="you", change=change, job="worker")
-            except WikiError:
+            if title is None:
                 continue
             self._reindex()
-            self._learn(change, "noted", text=f"Noted that {page.title} is {words[:-1].lower()}.")
-            return f"noted who {page.title} is"
+            self._learn(change, "noted", text=f"Noted that {title} is {said[:-1].lower()}.")
+            return f"noted who {title} is"
         return None
 
     # --- 4. looking ahead ---
@@ -1320,8 +1474,8 @@ class Worker:
             agent = next((a for a in state.agents() if a.id == kept["agent"] and a.ready), None)
             if agent is None:
                 continue
-            if any(name in ("approval", "change") for name, _ in state.tasks.get(task.id).events):
-                continue  # it had got as far as asking or changing something: starting over could do that twice
+            if not safe_to_repeat(state.tasks.get(task.id).events):
+                continue  # it had got as far as changing, saving or asking something: starting over could do that twice
             await self._ask("probe", [{"role": "user", "content": "Answer with the word ready."}], max_tokens=60)  # is it back?
             with self._kept_lock:
                 kept["retried"] = True

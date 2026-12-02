@@ -29,7 +29,7 @@ from june_server.memory.store import OwnersWord, WikiError, WikiStore
 from june_server.models import IngestItem
 from june_server.state import State
 from june_server.uploads import Uploads
-from june_server.worker import Pace, Paused, grounded, in_window, merge_candidates, parse_json
+from june_server.worker import Pace, Paused, grounded, in_window, merge_candidates, parse_json, safe_to_repeat
 from test_checkins import at, when  # noqa: F401 (fixture)
 from test_real_server import local, real_settings, send_items, start  # noqa: F401 (fixtures)
 
@@ -402,6 +402,7 @@ def test_a_name_or_time_the_items_dont_have_is_refused(june, lm):
         '{"facts": "none", "links": 5}',
     ):
         lm.answer = lambda body, answer=invented: answer if "New items from" in prompt_text(body) else "ok"
+        june.worker.kept.pop("seen", None)  # read it afresh each time
         june.worker.queue("reminders", ["r1"])
         assert step(june) == "import"
     assert june.mine.store.find("Jupiter") is None and june.mine.store.find("Cabin") is None
@@ -730,7 +731,7 @@ def test_notes_for_check_ins_come_from_what_is_ahead(june, lm, when):
     names = steps(june)
     assert "ahead" in names
     assert june.worker.ahead_notes() == ["Dentist at 09:00 tomorrow.", "Rent is still due."]
-    context = june.checkins._context(clock.now())
+    context = june.checkins._context(clock.now(), [])
     assert "Things you worked out ahead of time" in context and "Dentist at 09:00 tomorrow." in context
     prompt = prompt_text({"messages": [c for c in lm.background() if "Write up to 5 short notes" in prompt_text({"messages": c["messages"]})][0]["messages"]})
     assert "09:00 Dentist with Robin Vale" in prompt and "Pay rent" in prompt
@@ -1238,7 +1239,8 @@ def test_merging_folds_one_page_into_another_and_can_be_undone(tmp_path):
     store.add_fact(one.id, "Needs Ethernet", source=Source("note", "src_1", "Lab notes"))
     fact = store.add_fact(two.id, "Sleep is off", source=Source("note", "src_2", "Setup"))
     store.link(two.id, "GPU box")
-    merged = store.merge(one.id, two.id, change="chg_merge")
+    merged, moved = store.merge(one.id, two.id, change="chg_merge")
+    assert moved == [fact.id]
     assert [f.text for f in merged.facts] == ["Needs Ethernet", "Sleep is off"] and merged.facts[1].id == fact.id
     assert merged.summary == "The one on the shelf." and merged.links == ["GPU box"]
     assert merged.aliases == ["the mac-mini", "mini"] and merged.merged_from == [two.id]
@@ -1372,3 +1374,196 @@ def test_undoing_a_page_that_has_changed_since_is_refused_not_silently_skipped(t
         store.undo("chg_x")
     assert [f.text for f in store.find("Maya").facts] == ["Plays piano.", "Plays piano well."]
     assert not store.hand_edits()
+
+
+# --- what the phone sends again, and what changes while the model is reading ---
+
+
+def _entry(state, prefix):
+    return [c for night in state.recent_nights(7) for c in night.changes if c.id.startswith(prefix)]
+
+
+def test_an_unchanged_item_sent_again_costs_no_model_call_and_its_facts_come_back(june, lm):
+    answering(lm, **{"New items from": finds(lm)})
+    june.importer.take("reminders", [reminder(1, "Call Mara about the cabin")])
+    step(june)
+    assert len(asked(lm, "New items from")) == 1
+    june.importer.take("reminders", [reminder(1, "Call Mara about the cabin")])  # the app sends everything again
+    assert facts_on(june, "Mara") == []  # the importer put its own facts back and took the worker's out with them
+    assert step(june) == "import"
+    assert len(asked(lm, "New items from")) == 1  # read before: nothing to ask
+    assert facts_on(june, "Mara") == ["Call about the cabin"]
+    assert [c.text for c in _entry(june, "chg_worker_facts")] == ["Added 1 fact from your reminders."]  # not learned twice
+    assert june.worker.status()["queued"] == 0
+
+
+def test_what_you_took_back_stays_taken_back_until_the_item_really_changes(june, lm):
+    answering(lm, **{"New items from": finds(lm)})
+    june.importer.take("reminders", [reminder(1, "Call Mara about the cabin")])
+    step(june)
+    (entry,) = _entry(june, "chg_worker_facts")
+    june.undo(entry.id)
+    assert facts_on(june, "Mara") == []
+    june.importer.take("reminders", [reminder(1, "Call Mara about the cabin")])  # the same again, an hour later
+    steps(june)
+    assert facts_on(june, "Mara") == [] and len(asked(lm, "New items from")) == 1
+    june.importer.take("reminders", [reminder(1, "Call Mara about the cabin and the boat")])  # a real edit is new work
+    steps(june)
+    assert len(asked(lm, "New items from")) == 2
+
+
+def test_forgetting_a_source_while_the_model_is_reading_it_writes_nothing(june, lm):
+    june.importer.take("reminders", [reminder(1, "Call Mara about the cabin")])
+    lm.answer = lambda body: (june.importer.forget("reminders"), finds(lm))[1] if "New items from" in prompt_text(body) else "ok"
+    assert step(june) == "import"
+    assert facts_on(june, "Mara") is None  # not even a page
+    assert june.worker.status()["queued"] == 0
+    assert "cabin" not in json.dumps(june.worker.kept)  # and nothing of what it read is kept
+
+
+def test_an_item_edited_while_the_model_is_reading_it_is_read_again(june, lm):
+    june.importer.take("reminders", [reminder(1, "Call Mara about the cabin")])
+    answers = iter(
+        [
+            lambda: june.importer.take("reminders", [reminder(1, "Call Mara about the cabin today")]),  # the edit lands mid-answer
+            lambda: None,
+        ]
+    )
+
+    def answer(body):
+        if "New items from" not in prompt_text(body):
+            return "ok"
+        next(answers)()
+        return finds(lm, fact="Call about the cabin")
+
+    lm.answer = answer
+    assert step(june) == "import"
+    assert facts_on(june, "Mara") is None  # the old reading isn't written
+    assert june.worker.status()["queued"] == 1  # and the edited item waits for its own
+    assert step(june) == "import"
+    assert facts_on(june, "Mara") == ["Call about the cabin"]
+    assert "today" in prompt_text({"messages": asked(lm, "New items from")[-1]["messages"]})
+
+
+def test_a_photo_group_is_read_again_without_the_photo_that_was_deleted(june, lm, when):
+    when(18, 0)
+    june.importer.take("photos", [photo(1, "Corner Clinic"), photo(2, "Corner Clinic"), photo(3, "Corner Clinic")])
+    answering(lm, **{"New items from": finds(lm, about="Corner Clinic", kind="place", fact="Took photos while at the dentist")})
+    step(june)
+    assert "Took photos while at the dentist" in facts_on(june, "Corner Clinic")
+    june.importer.take("photos", [IngestItem(id="p2", kind="photo", deleted=True)])  # not the first of the three
+    assert "Took photos while at the dentist" not in facts_on(june, "Corner Clinic")  # it counted three, so it went
+    assert june.worker.status()["queued"] == 2  # the other two are read again
+    step(june)
+    assert "2 photos taken at Corner Clinic" in prompt_text({"messages": asked(lm, "New items from")[-1]["messages"]})
+    assert "Took photos while at the dentist" in facts_on(june, "Corner Clinic")
+
+
+def test_forgetting_a_source_leaves_nothing_the_worker_read_from_it(june, lm):
+    answering(lm, **{"New items from": finds(lm, fact="Call about the cabin")})
+    june.importer.take("reminders", [reminder(1, "Call Mara about the cabin")])
+    step(june)
+    assert "cabin" in json.dumps(june.worker.kept)
+    june.importer.forget("reminders")
+    assert "cabin" not in json.dumps(june.worker.kept)
+    assert "cabin" not in (june.settings.server.data_dir / "worker" / "state.json").read_text()
+
+
+# --- found in review ---
+
+
+def test_a_merge_reads_the_pages_inside_the_lock(tmp_path, monkeypatch):
+    """An edit saved just before the merge takes the lock is in the merge, not lost to a stale copy."""
+    store = WikiStore(tmp_path)
+    one, two = store.create("place", "Cabin"), store.create("place", "the cabin")
+    original, once = WikiStore.batch, {"done": False}
+
+    def batch(self, message, **kw):
+        if message.startswith("Merge") and not once["done"]:
+            once["done"] = True
+            self.add_fact(two.id, "Key is under the mat", by="you")  # saved by the app at that moment
+        return original(self, message, **kw)
+
+    monkeypatch.setattr(WikiStore, "batch", batch)
+    with pytest.raises(OwnersWord):  # the merge sees your fact, and leaves both pages alone
+        store.merge(one.id, two.id)
+    assert sorted(page.title for page in store.pages()) == ["Cabin", "the cabin"]
+    assert [f.text for f in store.find("the cabin").facts] == ["Key is under the mat"]
+
+
+def test_names_that_differ_by_an_accent_or_script_are_not_the_same_name():
+    from june_server.memory.pagefile import Page
+    import datetime
+
+    def person(title, n=[0]):
+        n[0] += 1
+        return Page(id=f"pg_{n[0]}", kind="person", title=title, created=datetime.date(2026, 12, 1), updated=datetime.datetime(2026, 12, 1))
+
+    pairs = lambda *titles: [(kind, keep.title, drop.title) for kind, keep, drop in merge_candidates([person(t) for t in titles])]  # noqa: E731
+    assert pairs("José Silva", "Jos Silva") == []
+    assert pairs("José Silva", "Jose Silva") == []
+    assert pairs("田中 太郎", "佐藤 太郎") == []
+    assert pairs("José Silva", "josé  silva") == [("sure", "José Silva", "josé  silva")]
+
+
+def test_a_question_still_waiting_comes_back_after_a_restart(real_settings, lm, when):
+    settings = dataclasses.replace(real_settings, gpu=GpuSettings(base_url=lm.url, main_model="test-model", fast_model="fast-model"))
+    first = start(settings)
+    june = first.app.state.june
+    june.worker.calm = 0.0
+    try:
+        send_items(first, "calendar", *[{"id": f"e{n}", "kind": "event", "at": local(9 + n), "title": f"Lunch {n}", "people": ["Robin Vale"]} for n in range(4)])
+        steps(june)
+        (question,) = first.get("/v1/setup/questions").json()
+    finally:
+        first.__exit__(None, None, None)
+    again = start(settings)
+    try:
+        assert again.get("/v1/setup/questions").json() == [question]  # Setup still has it, and takes the answer
+        assert again.post(f"/v1/setup/questions/{question['id']}", json={"answer": "Friend"}).status_code == 204
+        again.app.state.june.worker.calm = 0.0
+        assert steps(again.app.state.june) == ["tidy"]
+        assert again.app.state.june.mine.store.find("Robin Vale").summary == "A friend."
+    finally:
+        again.__exit__(None, None, None)
+
+
+def test_an_answer_doesnt_replace_a_summary_you_wrote_since(june, lm):
+    june.importer.take("calendar", [event(n, f"Lunch {n}", 9 + n, people=["Robin Vale"]) for n in range(4)])
+    steps(june)
+    (question,) = june.onboarding.open_questions()
+    page = june.mine.store.find("Robin Vale")
+    june.mine.store.set_summary(page.id, "My sister's husband, who builds boats.", by="you")  # after the question was asked
+    june.onboarding.answer(question.id, "Family")
+    assert "tidy" in steps(june)
+    kept = june.mine.store.find("Robin Vale")
+    assert kept.summary == "My sister's husband, who builds boats."  # as you wrote it
+    assert [(f.text, f.set_by) for f in kept.facts if f.set_by == "you"] == [("Is family", "you")]  # the answer goes in beside it
+    assert "Noted that Robin Vale is family." in [c.text for c in _entry(june, "chg_worker_noted")]
+
+
+@pytest.mark.parametrize(
+    "steps_taken, safe",
+    [
+        ([], True),
+        (["looked up the disk", "read notes/plan.md", "ran df -h", "opened example.com", "scrolled example.com"], True),
+        (["looked up the disk", "noted on Mara"], False),  # saved a fact
+        (["learned weekly-review"], False),  # saved a skill
+        (["clicked Add to list"], False),
+        (["typed on example.com"], False),
+        (["something it doesn't know"], False),
+    ],
+)
+def test_only_a_task_that_just_looked_is_safe_to_start_over(steps_taken, safe):
+    events = [("status", {"status": "working"}), *(("step", {"summary": line}) for line in steps_taken)]
+    assert safe_to_repeat(events) is safe
+    assert safe_to_repeat([*events, ("approval", {"id": "apr_1"})]) is False
+    assert safe_to_repeat([*events, ("change", {"label": "x"})]) is False
+
+
+def test_a_desk_task_that_saved_something_isnt_started_over(june, lm, when):
+    when(10, 0)
+    failed = _fail_a_task(june, lm)
+    june.tasks.get(failed.id).events.insert(1, ("step", {"summary": "noted on Mara"}))
+    assert "tasks" not in steps(june)
+    assert len(june.tasks.all()) == 1

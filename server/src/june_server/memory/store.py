@@ -495,30 +495,36 @@ class WikiStore:
                 self._write(other)
             return copy.deepcopy(page)
 
-    def merge(self, keep_id: str, drop_id: str, *, by: str = "june", **commit) -> Page:
-        """Fold one page into another, as one change.
+    def merge(self, keep_id: str, drop_id: str, *, by: str = "june", **commit) -> tuple[Page, list[str]]:
+        """Fold one page into another, as one change. Returns the merged page and the ids of the facts
+        that came across.
 
         The facts, history, links and images of ``drop_id`` come across, its title and aliases stay
         as aliases of ``keep_id`` (so links to it still work), a line in History says so, and its
         file goes. Undoing the change brings both pages back as they were.
 
         June refuses when either page holds your words: a fact you set, or a summary you wrote.
+        Both pages are read and checked inside the store's lock, so an edit saved at the same moment
+        is never lost: it is either in the merge or comes after it.
         """
         if keep_id == drop_id:
             raise WikiError("A page can't be merged into itself")
-        keep, drop = self.get(keep_id), self.get(drop_id)
-        if keep.kind != drop.kind:
-            raise WikiError(f"{keep.title} and {drop.title} are different kinds of page")
-        if by == "june":
-            for page in (keep, drop):
-                if page.summary and page.summary_by == "you":
-                    raise OwnersWord(f"{page.title}: you wrote this summary, so June leaves it alone")
-                if any(fact.set_by == "you" for fact in page.facts):
-                    raise OwnersWord(f"{page.title}: it holds facts you set, so June leaves it alone")
-        taken = self._fact_ids(keep)
-        if any(fact.id in taken for fact in drop.facts):
-            raise WikiError(f"{keep.title} and {drop.title} share a fact id")
-        with self.batch(f"Merge {drop.title} into {keep.title}", by=by, **commit):
+        # Only the commit message is read before the lock; what is merged is decided inside it.
+        known = {page_id: self._pages[page_id].title if page_id in self._pages else page_id for page_id in (keep_id, drop_id)}
+        with self.batch(f"Merge {known[drop_id]} into {known[keep_id]}", by=by, **commit):
+            keep, drop = self.get(keep_id), self.get(drop_id)
+            if keep.kind != drop.kind:
+                raise WikiError(f"{keep.title} and {drop.title} are different kinds of page")
+            if by == "june":
+                for page in (keep, drop):
+                    if page.summary and page.summary_by == "you":
+                        raise OwnersWord(f"{page.title}: you wrote this summary, so June leaves it alone")
+                    if any(fact.set_by == "you" for fact in page.facts):
+                        raise OwnersWord(f"{page.title}: it holds facts you set, so June leaves it alone")
+            taken = self._fact_ids(keep)
+            if any(fact.id in taken for fact in drop.facts):
+                raise WikiError(f"{keep.title} and {drop.title} share a fact id")
+            moved = [fact.id for fact in drop.facts]
             keep.facts += drop.facts
             keep.history += [*drop.history, Past(date=_now().date(), text=f'Merged with "{drop.title}".')]
             names = {keep.title.casefold(), *(alias.casefold() for alias in keep.aliases)}
@@ -527,9 +533,9 @@ class WikiStore:
                     keep.aliases.append(name)
                     names.add(name.casefold())
             skip = {keep.title.casefold(), drop.title.casefold()}
-            for title in drop.links:
-                if title.casefold() not in skip and title not in keep.links:
-                    keep.links.append(title)
+            for link in drop.links:
+                if link.casefold() not in skip and link not in keep.links:
+                    keep.links.append(link)
             keep.images += [image for image in drop.images if image not in keep.images]
             keep.merged_from += [drop.id, *drop.merged_from]
             keep.created = min(keep.created, drop.created)
@@ -539,7 +545,7 @@ class WikiStore:
             self._forget(drop_id)  # before the write, so the name is no longer taken
             path.unlink(missing_ok=True)
             self._write(keep)
-            return copy.deepcopy(keep)
+            return copy.deepcopy(keep), moved
 
     # --- undoing ---
 

@@ -27,7 +27,7 @@ import json
 import logging
 import re
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
 from . import clock
@@ -95,6 +95,8 @@ class Importer:
         self._made: dict[str, list[list[str]]] = self._load(self._made_path, {})
         # Called with (source, ids of the items kept) after each batch, for the background worker's queue.
         self.on_taken: Callable[[str, list[str]], None] | None = None
+        # Called with (source, ids of items deleted on the phone), or (source, None) when the whole source is forgotten.
+        self.on_gone: Callable[[str, list[str] | None], None] | None = None
 
     # --- files ---
 
@@ -151,15 +153,17 @@ class Importer:
             if store.head() != before:
                 self.wiki.index.rebuild(store.pages(), store.head())
             changed = len(store.changed_since(before)) if store.head() != before else 0
-        self._taken(source, [item.id for item in items if not item.deleted])
+        self._taken(source, [item.id for item in items if not item.deleted], [item.id for item in items if item.deleted])
         return changed
 
-    def _taken(self, source: str, ids: list[str]) -> None:
-        if self.on_taken is not None and ids:
-            try:
-                self.on_taken(source, ids)
-            except Exception as problem:  # the queue is a bonus: it never fails an import
-                log.warning("Couldn't queue %d %s items for the worker: %s", len(ids), source, problem)
+    def _taken(self, source: str, ids: list[str], deleted: list[str]) -> None:
+        """Tell the background worker what came in. It is a bonus: it never fails an import."""
+        for hook, args in ((self.on_gone, deleted), (self.on_taken, ids)):
+            if hook is not None and args:
+                try:
+                    hook(source, args)
+                except Exception as problem:
+                    log.warning("Couldn't tell the worker about %d %s items: %s", len(args), source, problem)
 
     def _put_back(self, source: str, item_id: str, previous: dict | None, kept: dict) -> None:
         """The version of an item the wiki had before a refused update."""
@@ -211,19 +215,45 @@ class Importer:
             except (NoSuchPage, NoSuchFact, OwnersWord):
                 continue
 
-    def attach(self, source: str, item_id: str, page_id: str, text: str, day: dt.date | None, src: Source, at, **commit) -> str:
+    def attach(
+        self,
+        source: str,
+        item_id: str,
+        page_id: str,
+        text: str,
+        day: dt.date | None,
+        src: Source,
+        at,
+        *,
+        also: Iterable[str] = (),
+        expect: dict[str, dict] | None = None,
+        **commit,
+    ) -> str | None:
         """A fact made from an item by someone other than the importer (the background worker).
 
         It is kept like the importer's own, so sending the item again, or forgetting its source,
-        takes it out too. Returns the fact's id. ``commit`` is passed to the wiki (change, job)."""
+        takes it out too. ``also`` are other items it came from (the photos of a group): changing or
+        deleting any of them takes it out. ``expect`` is each of those items as the worker read them:
+        if any has changed or gone since (Setup forgot the source, an edit came in), nothing is written
+        and None is returned. ``commit`` is passed to the wiki (change, job). Returns the fact's id."""
         if at:
             self.wiki.index.remember_source(src.id, src.kind, src.title, iso(at))
         src = Source(kind=src.kind, id=src.id, title=clean(src.title, 80) or src.kind.title())
         with self._lock:
+            if expect is not None:
+                current = self.items(source)
+                if any(current.get(kept_id) != item for kept_id, item in expect.items()):
+                    return None
             fact = self.wiki.store.add_fact(page_id, clean_fact(text), date=day, source=src, **commit)
-            self._made.setdefault(f"{source}:{item_id}", []).append([page_id, fact.id])
+            for kept_id in dict.fromkeys([item_id, *also]):
+                self._made.setdefault(f"{source}:{kept_id}", []).append([page_id, fact.id])
             self._save(self._made_path, self._made)
             return fact.id
+
+    def unchanged(self, source: str, expect: dict[str, dict]) -> bool:
+        """Whether these items are still as they were read."""
+        current = self.items(source)
+        return all(current.get(item_id) == item for item_id, item in expect.items())
 
     def copy_fact(self, fact_id: str, page_id: str, text: str, day: dt.date | None, src: Source, **commit) -> str:
         """The same fact on another page (a person named in it, say). It's kept with the items the first
@@ -251,6 +281,15 @@ class Importer:
 
     def forget(self, source: str) -> int:
         """Remove everything a source brought in: its items and the facts they made. Returns how many items."""
+        count = self._forget_source(source)
+        if self.on_gone is not None:
+            try:
+                self.on_gone(source, None)
+            except Exception as problem:
+                log.warning("Couldn't tell the worker that %s was forgotten: %s", source, problem)
+        return count
+
+    def _forget_source(self, source: str) -> int:
         with self._lock:
             kept = self.items(source)
             if not kept and not any(key.startswith((f"{source}:", f"group:{source}@")) for key in self._made):
