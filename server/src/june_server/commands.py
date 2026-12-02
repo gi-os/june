@@ -147,6 +147,8 @@ class Commands:
             if option in ("-m", "--message"):
                 if next(pending, None) is None:  # the message itself, whatever it looks like
                     return False
+            elif option == "--":  # not the value of -m (that is taken above): the end of the options, then file names
+                return True
             elif option.startswith("--message=") or option in _COMMIT_FLAGS:
                 continue
             elif _COMMIT_SHORT.match(option):

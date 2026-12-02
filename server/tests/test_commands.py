@@ -192,6 +192,8 @@ def test_read_only_commands_that_write_or_leak_are_not_safe(tmp_path, command):
         'git commit --allow-empty --message="a message"',
         'git commit -m "-F in the words"',  # the message is whatever follows -m
         "git commit --amend --no-edit",
+        "git commit -m 'Update notes' -- notes.md",  # a commit of one file
+        "git commit -am 'Update notes' -- notes.md other.md",
     ],
 )  # fmt: skip
 def test_the_plain_forms_stay_safe(tmp_path, command):
