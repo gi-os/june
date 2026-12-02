@@ -69,7 +69,25 @@ If you can't use the profile, `JUNE_BROWSER_NO_SANDBOX=1` in `.env` turns Chromi
 
 ### Sign-ins and saved cards in Docker
 
-Signing in with Bitwarden and paying with a saved card need the Bitwarden command-line tool (`bw`) and an unlocked vault, and the container doesn't have them yet. In Docker, June says so and stops before asking you anything. On a Mac without Docker, install `bw` with Homebrew and unlock it once (see the server README).
+Signing in with Bitwarden and paying with a saved card need the Bitwarden command-line tool (`bw`) and an unlocked vault, and the container doesn't have them yet. In Docker, June says so and stops before asking you anything. On a Mac without Docker, see "Passwords and saved cards" below.
+
+### Passwords and saved cards
+
+June signs in to sites and pays with cards from your Bitwarden vault. Her model never sees a password or a card number: the server takes it from Bitwarden and puts it straight into the page, only after you approve. On the Mac that runs June:
+
+```bash
+brew install bitwarden-cli
+```
+
+```bash
+bw login
+```
+
+```bash
+umask 077; mkdir -p DATA_DIR/secrets && bw unlock --raw > DATA_DIR/secrets/bw_session
+```
+
+`DATA_DIR` is the `data_dir` from your config. The session file must be readable only by you, or June won't use it. Run the last line again if Bitwarden locks itself.
 
 ## 3. Check it
 
