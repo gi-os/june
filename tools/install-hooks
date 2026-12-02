@@ -23,7 +23,7 @@ if [ -e "$hook" ] || [ -L "$hook" ]; then
     fi
 fi
 
-checker_dir=$(git rev-parse --git-path june-privacy)
+checker_dir="$common/june-privacy"
 mkdir -p "$checker_dir" "$(dirname "$hook")"
 cp tools/privacy-check tools/privacy-allow.txt "$checker_dir/"
 chmod +x "$checker_dir/privacy-check"

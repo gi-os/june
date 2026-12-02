@@ -264,6 +264,26 @@ class PrivacyCheckTest(unittest.TestCase):
         self.assertIn("shared hooks path left untouched", result.stderr)
         self.assertFalse(shared_hooks.exists())
 
+    def test_installed_hook_uses_the_shared_checker_from_a_linked_worktree(self):
+        remote = self.root / "remote"
+        self.git("init", "-q", "--bare", str(remote))
+        self.git("remote", "add", "origin", str(remote))
+        self.git("push", "-q", "origin", "main")
+        shutil.copytree(TOOLS, self.repo / "tools")
+        subprocess.run(["tools/install-hooks"], cwd=self.repo, capture_output=True, check=True)
+        linked = self.root / "linked"
+        self.git("worktree", "add", "-qb", "linked", str(linked))
+        self.repo = linked
+        self.assertFalse((linked / "tools").exists())
+        self.commit("safe\n")
+        self.git("push", "-q", "origin", "linked")
+        self.commit("ghp_" + "FAKECREDENTIAL\n")
+        result = subprocess.run(
+            ["git", "push", "-q", "origin", "linked"], cwd=linked,
+            capture_output=True, text=True,
+        )
+        self.assertEqual((result.returncode, result.stdout), (1, "sample file.txt:1: token\n"))
+
 
 if __name__ == "__main__":
     unittest.main()

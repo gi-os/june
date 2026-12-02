@@ -6,7 +6,8 @@ remote=$1
 url=$2
 root=$(git rev-parse --show-toplevel)
 cd "$root"
-checker=$(git rev-parse --git-path june-privacy/privacy-check)
+common=$(git rev-parse --path-format=absolute --git-common-dir)
+checker="$common/june-privacy/privacy-check"
 if [ ! -x "$checker" ]; then
     checker=tools/privacy-check
 fi
