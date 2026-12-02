@@ -46,10 +46,12 @@ final class JuneUITests: XCTestCase {
     @MainActor
     func testWorkMeetingOpensFromTodayAndDays() {
         let app = launch(["-JuneTab", "today"])
+        XCTAssertTrue(app.staticTexts["You owe Robin the quote by Friday."].waitForExistence(timeout: 15))
         let open = app.buttons["Open meeting"].firstMatch
         XCTAssertTrue(open.waitForExistence(timeout: 15))
         open.tap()
         XCTAssertTrue(app.staticTexts["What you owe"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "To Robin")).firstMatch.exists)
         XCTAssertTrue(app.staticTexts["Decisions"].exists)
         XCTAssertFalse(app.buttons["Record"].exists)
         XCTAssertFalse(app.buttons["Record again"].exists)

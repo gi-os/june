@@ -15,13 +15,13 @@ struct MeetingServicesTests {
     @Test func readsMeetingServiceAndOwedItems() throws {
         let value = try meeting("""
             ,"space":"work","service":{"source_id":"svc_notes","name":"Notes","url":"https://example.com/meeting"},
-            "notes":{"decisions":["Start a pilot"],"owed":[{"text":"Send the quote","due":"2026-12-04","to":"Sam"}]}
+            "notes":{"decisions":["Start a pilot"],"owed":[{"text":"Send the quote","due":"2026-12-04","to":"Robin"}]}
             """)
         #expect(value.space == "work")
         #expect(value.service?.sourceId == "svc_notes")
         #expect(value.service?.name == "Notes")
         #expect(value.service?.url == "https://example.com/meeting")
-        #expect(value.notes?.owed == [.init(text: "Send the quote", due: "2026-12-04", to: "Sam")])
+        #expect(value.notes?.owed == [.init(text: "Send the quote", due: "2026-12-04", to: "Robin")])
         #expect(value.notes?.decisions == ["Start a pilot"])
     }
 

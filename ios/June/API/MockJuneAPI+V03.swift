@@ -254,7 +254,7 @@ final class MockState: @unchecked Sendable {
         let meetingAction = Action(id: "act_work_meeting", label: "Open meeting", kind: .link, target: "june://meetings/\(work.id)")
         let workCards = [
             Card(id: "card_work_owed", kind: .promise, tag: "Promise", pebble: .clay,
-                 title: "You owe Sam the quote by Friday.", body: nil,
+                 title: "You owe Robin the quote by Friday.", body: nil,
                  actions: [meetingAction], sources: [meetingSource], createdAt: created),
             Card(id: "card_work_decisions", kind: .other, tag: "Decisions", pebble: .sage,
                  title: "Project check-in decisions", body: work.notes?.decisions.joined(separator: "\n"),
@@ -537,11 +537,11 @@ extension MockJuneAPI {
                                  at: nil, url: "https://example.com/meetings/previous-checkin")
         return Meeting(
             id: "mtg_work_checkin", title: "Project check-in", startsAt: at(todayKey, 8), endsAt: at(todayKey, 8, 30),
-            people: [.init(name: "Sam", pageId: nil)],
-            prep: .init(summary: "Last time, you agreed to get a quote before setting a date.",
+            people: [.init(name: "Robin", pageId: nil)],
+            prep: .init(summary: "Last time, you and Robin agreed to get a quote before setting a date.",
                         docs: [.init(title: previous.title, source: previous)], openItems: ["Confirm the budget."]),
-            notes: .init(summary: "You and Sam reviewed the schedule.", decisions: ["Start with a small pilot."],
-                         actionItems: [], owed: [.init(text: "Send the quote", due: fridayKey, to: "Sam")]),
+            notes: .init(summary: "You and Robin reviewed the schedule.", decisions: ["Start with a small pilot."],
+                         actionItems: [], owed: [.init(text: "Send the quote", due: fridayKey, to: "Robin")]),
             space: sampleWorkSource.space,
             service: .init(sourceId: sampleWorkSource.id, name: sampleWorkSource.name,
                            url: "https://example.com/meetings/project-checkin"))
