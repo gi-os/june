@@ -230,6 +230,10 @@ def wrap_bwrap(
     workspace_path, data_path = real(workspace), real(data_dir)
     home_path = real(home if home is not None else Path(os.path.expanduser("~")))
     out = [bwrap_path() or BWRAP, "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"]  # noqa: S108
+    # Per-login sockets (the desktop bus, the agent) and their folders. First, so that anything put back below
+    # (a data folder that lives under /run/user) is not covered by it.
+    if Path("/run/user").is_dir():
+        out += ["--tmpfs", "/run/user"]
     # Hide the owner's home and June's data. Skip a folder that is "/" or does not exist.
     hidden = [h for h in dict.fromkeys((home_path, data_path)) if h not in ("/", "/tmp") and Path(h).is_dir()]  # noqa: S108
     for folder in hidden:
@@ -242,9 +246,6 @@ def wrap_bwrap(
     masked += [real(path) for pattern in SOCKET_PATTERNS for path in glob.glob(pattern) if _is_socket(path)]
     for path in dict.fromkeys(masked):  # a socket file replaced by an empty file cannot be connected to
         out += ["--ro-bind", "/dev/null", path]
-    for folder in ("/run/user",):  # per-login sockets (the desktop bus, the agent) and their folders
-        if Path(folder).is_dir():
-            out += ["--tmpfs", folder]
     for folder in hidden:  # the empty stand-ins cannot be written to either (the workspace inside stays writable)
         out += ["--remount-ro", folder]
     out += ["--unshare-pid", "--unshare-ipc", "--unshare-uts", "--die-with-parent", "--new-session"]

@@ -194,6 +194,8 @@ def test_the_bubblewrap_line_masks_before_it_seals_and_hides_service_sockets(tmp
     # Every mask and the workspace come before the first remount-ro, or bubblewrap cannot create the mount point.
     assert text.index(f"--ro-bind /dev/null {config.resolve()}") < text.index("--remount-ro")
     assert text.index(f"--ro-bind /dev/null {sock_path.resolve()}") < text.index("--remount-ro")
+    if "--tmpfs /run/user" in text:  # on a machine that has it: before anything is put back, never over it
+        assert text.index("--tmpfs /run/user") < text.index(f"--bind {workspace.resolve()}")
 
 
 def test_bubblewrap_is_found_once_by_absolute_path_and_a_miss_is_not_remembered(monkeypatch, tmp_path):
