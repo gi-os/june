@@ -393,6 +393,14 @@ def test_a_commands_content_follows_cd_and_fingerprints_the_workspace(tmp_path):
     assert intents.command_content("cd repo && sh setup.sh", "", workspace, workspace) == before  # nothing changed: the same
     (workspace / "notes.txt").write_text("changed, and longer\n")  # any file in the workspace changed stops the run
     assert intents.command_content("cd repo && sh setup.sh", "", workspace, workspace) != before
+    (workspace / "yarn.lock").write_text("left-pad 1.0\n")
+    (workspace / ".git").mkdir()
+    (workspace / ".git" / "index").write_text("one\n")
+    locked = intents.command_content("yarn install", "", workspace, workspace)
+    (workspace / ".git" / "index").write_text("two, after a git status\n")  # git rewrites its index when it reads
+    assert intents.command_content("yarn install", "", workspace, workspace) == locked
+    (workspace / "yarn.lock").write_text("left-pad 9.9\n")  # a project's lock file counts
+    assert intents.command_content("yarn install", "", workspace, workspace) != locked
     outside = tmp_path / "secret.sh"
     outside.write_text("never shown\n")
     assert "never shown" not in intents.command_content("sh ../secret.sh", "", workspace, workspace)

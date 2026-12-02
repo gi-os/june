@@ -291,6 +291,8 @@ def make(proposal: Proposal, made: Parts, content: str) -> Intent:
 
 MOST_SCRIPT = 64 * 1024  # a script longer than this is listed by its SHA-256, not written out
 MOST_FILES = 20_000  # files the workspace fingerprint looks at, at most
+MOST_HASHED = 1024 * 1024  # files up to this size are fingerprinted by their bytes; bigger ones by size and time
+MOST_READ = 64 * 1024 * 1024  # bytes read for one fingerprint, at most
 
 
 def command_content(command: str, folder: str, base: Path | None, workspace: Path | None = None) -> str:
@@ -348,20 +350,30 @@ def _written_out(path: Path, name: str) -> list[str]:
 
 
 def fingerprint_folder(root: Path) -> str:
-    """One line that changes when any file under ``root`` is added, removed, resized or rewritten (its path, size
-    and modification time). Git's own index and lock files are left out: reading a repository rewrites them."""
+    """One line that changes when any file under ``root`` is added, removed or changed: each file's path and the
+    SHA-256 of its bytes (size and modification time for big files, past what one fingerprint reads). Git's own
+    index and lock files (inside ``.git``) are left out: reading a repository rewrites them. A project's lock
+    files (``yarn.lock``, ``uv.lock``) count like any other file."""
     entries: list[str] = []
+    read = 0
     for top, folders, files in os.walk(root, followlinks=False):
         folders.sort()
         for name in sorted(files):
-            if name.endswith(".lock") or (name == "index" and Path(top).name == ".git"):
-                continue
+            if ".git" in Path(top).relative_to(root).parts and (name == "index" or name.endswith(".lock")):
+                continue  # git's own index and lock files only; a project's yarn.lock or uv.lock counts
             path = Path(top) / name
             try:
                 info = path.lstat()
+                if path.is_symlink():
+                    mark = "link " + os.readlink(path)
+                elif info.st_size <= MOST_HASHED and read + info.st_size <= MOST_READ:
+                    mark = hashlib.sha256(path.read_bytes()).hexdigest()
+                    read += info.st_size
+                else:
+                    mark = f"{info.st_size} {info.st_mtime_ns}"  # too big to read each time: its size and time
             except OSError:
                 continue
-            entries.append(f"{path.relative_to(root).as_posix()}\0{info.st_size}\0{info.st_mtime_ns}")
+            entries.append(f"{path.relative_to(root).as_posix()}\0{mark}")
             if len(entries) > MOST_FILES:
                 return f"Workspace: more than {MOST_FILES} files, only the files named above are checked"
     sha = hashlib.sha256("\n".join(entries).encode("utf-8", "surrogateescape")).hexdigest()
