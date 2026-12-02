@@ -1,0 +1,304 @@
+"""What June has read of mail and Messages, in ``<data_dir>/inbox/inbox.sqlite``.
+
+Two tables. ``messages`` holds one row per mail or text: who, when, and a short excerpt that is
+kept only until June has read the thread, then emptied. ``threads`` holds one row per
+conversation: its title, who is in it, who wrote last, and what the model made of it (what is
+coming up, what was promised). No password is here. The facts June learned are not here either:
+they are in the wiki, each with its source.
+
+A thread is one of:
+
+- ``person``: someone wrote to you, or you wrote to them. Can be waiting on your reply.
+- ``auto``: a shop, a bank, a service. Read for orders, deliveries and bills; never waiting on a reply.
+- ``group``: a group chat. Read; never waiting on a reply.
+- ``bulk``: a newsletter or promotion you never wrote to. Not read.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import json
+import sqlite3
+import threading
+from dataclasses import dataclass, field
+from pathlib import Path
+
+SCHEMA = "1"
+EXCERPT = 1500  # characters kept of each message until its thread is read
+
+_TABLES = """
+CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE messages (
+  id TEXT PRIMARY KEY, source TEXT NOT NULL, account TEXT NOT NULL, folder TEXT NOT NULL,
+  thread TEXT NOT NULL, title TEXT NOT NULL, at TEXT NOT NULL, sender TEXT NOT NULL, addr TEXT NOT NULL,
+  me INTEGER NOT NULL, flag TEXT NOT NULL, people TEXT NOT NULL, body TEXT NOT NULL
+);
+CREATE INDEX messages_thread ON messages (thread, at);
+CREATE INDEX messages_where ON messages (source, account, folder);
+CREATE TABLE threads (
+  key TEXT PRIMARY KEY, source TEXT NOT NULL, title TEXT NOT NULL, kind TEXT NOT NULL, people TEXT NOT NULL,
+  first_at TEXT NOT NULL, last_at TEXT NOT NULL, last_me INTEGER NOT NULL, last_sender TEXT NOT NULL,
+  count INTEGER NOT NULL, version TEXT NOT NULL, learned TEXT NOT NULL DEFAULT '', verdict TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX threads_pending ON threads (source, last_at);
+CREATE TABLE wrote_to (addr TEXT PRIMARY KEY);
+CREATE TABLE cursors (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+"""
+
+
+def stamp(moment: dt.datetime) -> str:
+    """A time as kept here: UTC, so the text sorts the same as the time."""
+    return moment.astimezone(dt.timezone.utc).isoformat(timespec="seconds")
+
+
+def parse_stamp(text: str) -> dt.datetime:
+    return dt.datetime.fromisoformat(text)
+
+
+@dataclass
+class Entry:
+    """One mail or text, as the readers hand it over."""
+
+    id: str
+    source: str  # mail | messages
+    account: str  # a mail account id, or "mac"
+    folder: str
+    thread: str
+    title: str
+    at: dt.datetime
+    sender: str  # a name to show
+    me: bool
+    flag: str = "person"  # person | auto | bulk | group
+    addr: str = ""  # who it came from, for bulk mail
+    people: list[str] = field(default_factory=list)  # everyone else in it, by name
+    body: str = ""
+
+
+@dataclass
+class Thread:
+    key: str
+    source: str
+    title: str
+    kind: str
+    people: list[str]
+    first_at: dt.datetime
+    last_at: dt.datetime
+    last_me: bool
+    last_sender: str
+    count: int
+    version: str
+    learned: str
+    verdict: dict
+
+
+class InboxStore:
+    def __init__(self, path: Path) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self._db = sqlite3.connect(path, check_same_thread=False)
+        self._lock = threading.RLock()
+        with self._lock, self._db:
+            row = None
+            try:
+                row = self._db.execute("SELECT value FROM meta WHERE key = 'schema'").fetchone()
+            except sqlite3.OperationalError:
+                pass
+            if row is None or row[0] != SCHEMA:
+                for (name,) in self._db.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall():
+                    self._db.execute(f"DROP TABLE IF EXISTS {name}")
+                self._db.executescript(_TABLES)
+                self._db.execute("INSERT INTO meta VALUES ('schema', ?)", (SCHEMA,))
+
+    # --- cursors ---
+
+    def cursor(self, key: str) -> str | None:
+        with self._lock:
+            row = self._db.execute("SELECT value FROM cursors WHERE key = ?", (key,)).fetchone()
+        return row[0] if row else None
+
+    def set_cursor(self, key: str, value: str) -> None:
+        with self._lock, self._db:
+            self._db.execute("INSERT OR REPLACE INTO cursors VALUES (?, ?)", (key, value))
+
+    # --- who you have written to ---
+
+    def note_wrote_to(self, addresses: list[str]) -> None:
+        with self._lock, self._db:
+            self._db.executemany("INSERT OR IGNORE INTO wrote_to VALUES (?)", [(a.lower(),) for a in addresses if a])
+
+    # --- taking in and dropping ---
+
+    def known_ids(self, source: str, account: str, folder: str) -> dict[str, str]:
+        """id -> time, of everything kept from one folder."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT id, at FROM messages WHERE source = ? AND account = ? AND folder = ?", (source, account, folder)
+            ).fetchall()
+        return dict(rows)
+
+    def add(self, entries: list[Entry]) -> set[str]:
+        """Keep messages (ones already kept are left alone). Returns the threads that changed."""
+        touched: set[str] = set()
+        with self._lock, self._db:
+            for e in entries:
+                row = (
+                    e.id, e.source, e.account, e.folder, e.thread, e.title, stamp(e.at), e.sender, e.addr,
+                    int(e.me), e.flag, json.dumps(e.people), e.body[:EXCERPT],
+                )  # fmt: skip
+                added = self._db.execute("INSERT OR IGNORE INTO messages VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", row)
+                if added.rowcount:
+                    touched.add(e.thread)
+        return self.refresh(touched)
+
+    def drop(self, ids: list[str]) -> tuple[set[str], set[str]]:
+        """Forget messages that are gone from their source. Returns (threads that changed, threads now empty)."""
+        touched: set[str] = set()
+        with self._lock, self._db:
+            for chunk in range(0, len(ids), 500):
+                part = ids[chunk : chunk + 500]
+                marks = ",".join("?" * len(part))
+                touched |= {t for (t,) in self._db.execute(f"SELECT DISTINCT thread FROM messages WHERE id IN ({marks})", part)}
+                self._db.execute(f"DELETE FROM messages WHERE id IN ({marks})", part)
+        before = {key for (key,) in self._db.execute("SELECT key FROM threads")}
+        self.refresh(touched)
+        after = {key for (key,) in self._db.execute("SELECT key FROM threads")}
+        return touched, before - after
+
+    def refresh(self, keys: set[str]) -> set[str]:
+        """Work out each thread's row again from its messages. Returns the keys that changed."""
+        changed: set[str] = set()
+        with self._lock, self._db:
+            for key in keys:
+                rows = self._db.execute(
+                    "SELECT id, source, title, at, sender, addr, me, flag, people FROM messages WHERE thread = ? ORDER BY at, id",
+                    (key,),
+                ).fetchall()
+                if not rows:
+                    self._db.execute("DELETE FROM threads WHERE key = ?", (key,))
+                    continue
+                kind = self._kind(rows)
+                if kind == "bulk":  # never read, so nothing to keep of it
+                    self._db.execute("UPDATE messages SET body = '' WHERE thread = ?", (key,))
+                people: list[str] = []
+                for row in rows:
+                    for name in [*json.loads(row[8]), *([] if row[6] else [row[4]])]:
+                        if name and name not in people:
+                            people.append(name)
+                last = rows[-1]
+                title = next((r[2] for r in reversed(rows) if r[2]), "")
+                version = hashlib.sha256("|".join(r[0] for r in rows).encode()).hexdigest()[:16]
+                old = self._db.execute("SELECT version, learned, verdict FROM threads WHERE key = ?", (key,)).fetchone()
+                self._db.execute(
+                    "INSERT OR REPLACE INTO threads VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        key, rows[0][1], title, kind, json.dumps(people[:12]), rows[0][3], last[3], int(last[6]), last[4],
+                        len(rows), version, old[1] if old else "", old[2] if old else "{}",
+                    ),
+                )  # fmt: skip
+                if old is None or old[0] != version:
+                    changed.add(key)
+        return changed
+
+    def _kind(self, rows) -> str:
+        """The thread's kind from its messages (see the module's notes)."""
+        flags = {r[7] for r in rows}
+        if flags == {"skip"}:
+            return "bulk"  # a chat with a number June can't name
+        if any(r[6] for r in rows) and "group" not in flags:
+            return "person"  # you wrote in it
+        if "group" in flags:
+            return "group"
+        if "person" in flags:
+            return "person"
+        addresses = {r[5] for r in rows if r[5]}
+        with self._lock:
+            wrote = {a for (a,) in self._db.execute("SELECT addr FROM wrote_to")} if addresses else set()
+        if "bulk" in flags and not (addresses & wrote):
+            return "bulk"
+        return "auto"
+
+    def rekind(self) -> set[str]:
+        """After more was learned about who you have written to, a thread may stop being bulk."""
+        with self._lock:
+            bulk = [k for (k,) in self._db.execute("SELECT key FROM threads WHERE kind = 'bulk'")]
+        return self.refresh(set(bulk))
+
+    # --- reading ---
+
+    def _thread(self, row) -> Thread:
+        return Thread(
+            key=row[0], source=row[1], title=row[2], kind=row[3], people=json.loads(row[4]),
+            first_at=parse_stamp(row[5]), last_at=parse_stamp(row[6]), last_me=bool(row[7]), last_sender=row[8],
+            count=row[9], version=row[10], learned=row[11], verdict=json.loads(row[12] or "{}"),
+        )  # fmt: skip
+
+    def threads(self, source: str | None = None, kinds: tuple[str, ...] | None = None) -> list[Thread]:
+        sql, args = "SELECT * FROM threads WHERE 1 = 1", []
+        if source:
+            sql += " AND source = ?"
+            args.append(source)
+        if kinds:
+            sql += f" AND kind IN ({','.join('?' * len(kinds))})"
+            args += kinds
+        with self._lock:
+            return [self._thread(row) for row in self._db.execute(sql + " ORDER BY last_at DESC", args)]
+
+    def threads_for_cards(self, since: dt.datetime) -> list[Thread]:
+        """Threads that can matter to Today: recent ones, and any that has something coming up or promised."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT * FROM threads WHERE kind != 'bulk' AND (last_at >= ? OR verdict LIKE '%\"what\"%') ORDER BY last_at DESC",
+                (stamp(since),),
+            ).fetchall()
+        return [self._thread(row) for row in rows]
+
+    def thread(self, key: str) -> Thread | None:
+        with self._lock:
+            row = self._db.execute("SELECT * FROM threads WHERE key = ?", (key,)).fetchone()
+        return self._thread(row) if row else None
+
+    def pending(self, limit: int) -> list[Thread]:
+        """Threads with something new since they were last read, newest first."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT * FROM threads WHERE version != learned AND kind != 'bulk' ORDER BY last_at DESC LIMIT ?", (limit,)
+            ).fetchall()
+        return [self._thread(row) for row in rows]
+
+    def has_pending(self) -> bool:
+        with self._lock:
+            return self._db.execute("SELECT 1 FROM threads WHERE version != learned AND kind != 'bulk' LIMIT 1").fetchone() is not None
+
+    def lines(self, key: str, limit: int) -> list[dict]:
+        """The latest messages of a thread, oldest first, for the model to read."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT at, sender, me, body FROM messages WHERE thread = ? ORDER BY at DESC, id DESC LIMIT ?", (key, limit)
+            ).fetchall()
+        return [{"at": parse_stamp(a), "sender": s, "me": bool(m), "body": b} for a, s, m, b in reversed(rows)]
+
+    def last_body(self, key: str) -> str:
+        with self._lock:
+            row = self._db.execute("SELECT body FROM messages WHERE thread = ? ORDER BY at DESC, id DESC LIMIT 1", (key,)).fetchone()
+        return row[0] if row else ""
+
+    def mark_learned(self, key: str, version: str, verdict: dict) -> None:
+        """The model has read the thread as it was at ``version``. The excerpts are emptied: only the verdict stays."""
+        with self._lock, self._db:
+            self._db.execute("UPDATE threads SET learned = ?, verdict = ? WHERE key = ?", (version, json.dumps(verdict), key))
+            self._db.execute("UPDATE messages SET body = '' WHERE thread = ?", (key,))
+
+    def count(self, source: str) -> int:
+        with self._lock:
+            return self._db.execute("SELECT COUNT(*) FROM threads WHERE source = ? AND kind != 'bulk'", (source,)).fetchone()[0]
+
+    def forget(self, source: str) -> list[str]:
+        """Everything kept from one source. Returns the thread keys that were there."""
+        with self._lock, self._db:
+            keys = [k for (k,) in self._db.execute("SELECT key FROM threads WHERE source = ?", (source,))]
+            self._db.execute("DELETE FROM messages WHERE source = ?", (source,))
+            self._db.execute("DELETE FROM threads WHERE source = ?", (source,))
+            self._db.execute("DELETE FROM cursors WHERE key LIKE ?", (f"{source}:%",))
+            if source == "mail":
+                self._db.execute("DELETE FROM wrote_to")
+        return keys

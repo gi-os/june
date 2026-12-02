@@ -1,0 +1,520 @@
+"""Mail and Messages: June reads them, the way a personal assistant would.
+
+What it knows afterwards: who is waiting on you, what is coming up, and what was promised.
+
+- **Mail** (source ``mail``, read by the server). IMAP accounts with app passwords, added on a
+  page on the home server (``mailpage.py``) that a one-time link opens. Read-only. The last 90
+  days first, older mail in the background, then new mail every few minutes.
+- **Messages** (source ``messages``, read on the Mac). ``chat.db``, read-only, which macOS
+  keeps behind Full Disk Access (``chatdb.py``). Same stages.
+
+Both end up the same way (``learn.py``): the local model reads each thread and the wiki gets a
+few short facts, each with its source (kind ``mail`` or ``message``), so forgetting the source
+or deleting a message takes them out again. Today gets a few cards (``cards.py``). Nothing is
+sent anywhere, and nothing is ever sent as you: replies are drafts you approve, a later step.
+
+The pieces: ``store`` keeps what was read, ``imap`` and ``chatdb`` read it, ``names`` says who a
+number is, ``hidden`` tells a cloud path which facts to leave out.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import datetime as dt
+import functools
+import hashlib
+import imaplib
+import json
+import logging
+import time
+from pathlib import Path
+
+from .. import clock
+from ..brain import ModelError
+from ..importer import clean
+from ..memory.pagefile import Source as PageSource
+from ..models import Card, ConnectResult
+from . import cards as card_builder
+from . import chatdb, learn, mailparse
+from .accounts import Account, Links, MailAccounts
+from .imap import Fetched, MailError, batches, sign_in, tls_connection
+from .mailpage import make_router
+from .names import Names
+from .settings import InboxSettings
+from .store import Entry, InboxStore, Thread, stamp
+
+log = logging.getLogger("june.inbox")
+
+SOURCES = ("mail", "messages")
+LEAVES = {"mail": "mail", "messages": "message"}
+STEP = dt.timedelta(days=30)  # how far back one step of the history goes
+ASK_SECONDS = 60  # between tries after the model could not be reached
+
+
+@functools.lru_cache(maxsize=1)
+def program_for_access() -> str:
+    return chatdb.responsible_program()
+
+
+def access_detail() -> str:
+    """What the owner has to do, in a few plain words."""
+    name = Path(program_for_access()).name or "the program that starts June"
+    return f"Needs Full Disk Access. In System Settings, Privacy & Security, add {name}, then restart June."
+
+
+class Inbox:
+    def __init__(self, state) -> None:
+        self.state = state
+        settings = state.settings
+        self.cfg = InboxSettings.load(settings.source)
+        self.folder = settings.server.data_dir / "inbox"
+        self.accounts = MailAccounts(settings.server.data_dir)
+        self.links = Links()
+        self.connect_mail = tls_connection  # replaced in tests
+        self._store: InboxStore | None = None
+        self._names: Names | None = None
+        self._flags = self.folder / "state.json"
+        self._errors: dict[str, str] = {}
+        self._blocked: set[str] = set()  # accounts the server refused: not tried again until the owner signs in again
+        self._phase: dict[str, str | None] = {"mail": None, "messages": None}
+        self._year: dict[str, int | None] = {"mail": None, "messages": None}
+        self._next_poll: dict[str, float] = {}
+        self._learning: asyncio.Lock | None = None  # made in start(), where there is a loop
+        self._task: asyncio.Task | None = None
+        self._wake: asyncio.Event | None = None
+        self._model_down_until = 0.0
+
+    # --- the store, made when first needed ---
+
+    @property
+    def store(self) -> InboxStore:
+        if self._store is None:
+            self._store = InboxStore(self.folder / "inbox.sqlite")
+        return self._store
+
+    def router(self):
+        return make_router(self)
+
+    # --- what the owner wants ---
+
+    def _flag(self, name: str) -> bool:
+        try:
+            return bool(json.loads(self._flags.read_text()).get(name))
+        except (OSError, ValueError, AttributeError):
+            return False
+
+    def _set_flag(self, name: str, value: bool) -> None:
+        try:
+            saved = json.loads(self._flags.read_text())
+        except (OSError, ValueError):
+            saved = {}
+        saved[name] = value
+        self.folder.mkdir(parents=True, exist_ok=True)
+        self._flags.write_text(json.dumps(saved))
+
+    def _allowed(self, source: str) -> bool:
+        return bool(getattr(self.state.settings.privacy, source))
+
+    def mail_on(self) -> bool:
+        return self._allowed("mail") and bool(self.accounts.all())
+
+    def messages_on(self) -> bool:
+        return self._allowed("messages") and self._flag("messages")
+
+    def on(self) -> set[str]:
+        return ({"mail"} if self.mail_on() else set()) | ({"messages"} if self.messages_on() and "messages" not in self._errors else set())
+
+    # --- what onboarding asks (see onboarding.Onboarding) ---
+
+    def connect(self, source_id: str, base: str = "") -> ConnectResult:
+        if source_id == "mail":
+            base = base.rstrip("/") or self.state.settings.server.public_url.rstrip("/")
+            return ConnectResult(next="open_url", url=f"{base}/connect/mail#t={self.links.mint()}")
+        self._set_flag("messages", True)
+        self._check_messages()
+        self.wake()
+        return ConnectResult(next="on_mac")
+
+    def disconnect(self, source_id: str) -> None:
+        self._errors.pop(source_id, None)
+        if source_id == "mail":
+            self.accounts.remove_all()
+            self.links.clear()
+            self._blocked.clear()
+        else:
+            self._set_flag("messages", False)
+        self._phase[source_id] = None
+
+    def view(self, source_id: str) -> tuple[str, str | None, int | None]:
+        """(status, detail, items) for ``GET /setup``."""
+        if source_id == "mail":
+            if not self.accounts.all():
+                return ("connecting", None, None) if self.links.active() else ("off", None, None)
+            count = self.store.count("mail")
+            if "mail" in self._errors:
+                return "error", self._errors["mail"], count or None
+            return "on", self._reading("mail"), count
+        if not self._flag("messages"):
+            return "off", None, None
+        if "messages" in self._errors:
+            return "error", self._errors["messages"], None
+        if self._phase["messages"] is None:
+            return "connecting", None, None
+        return "on", self._reading("messages"), self.store.count("messages")
+
+    def _reading(self, source: str) -> str | None:
+        if self._phase[source] == "recent":
+            return f"Reading the last {self.cfg.recent_days} days"
+        if self._phase[source] == "history":
+            return f"Reading {self._year[source]}" if self._year[source] else "Reading older history"
+        return None
+
+    def phase(self) -> str | None:
+        """Where the reading is, for the setup screen: recent, history, or None."""
+        phases = {self._phase[s] for s in self.on() if s in self._phase}
+        return "recent" if "recent" in phases else "history" if "history" in phases else None
+
+    def forget(self, source_id: str) -> None:
+        """Drop what was kept of a source: its threads and cards. The facts are taken out by ``Importer.forget``."""
+        if source_id in SOURCES and (self._store is not None or (self.folder / "inbox.sqlite").exists()):
+            self.store.forget(source_id)
+        self._errors.pop(source_id, None)
+
+    # --- adding a mail account ---
+
+    def _check(self, account: Account) -> None:
+        sign_in(account, self.connect_mail).close()
+
+    async def check_and_add(self, account: Account) -> None:
+        """Sign in once to be sure it works, then keep the account. Raises ``MailError`` (safe to show)."""
+        if not self._allowed("mail"):
+            raise MailError("Mail is turned off in the server's config.")
+        await asyncio.to_thread(self._check, account)
+        self.accounts.add(account)
+        self._blocked.discard(account.id)
+        self._errors.pop("mail", None)
+        self.wake()
+
+    # --- the check for Full Disk Access ---
+
+    def _check_messages(self) -> None:
+        state = chatdb.probe(self.cfg.chat_db_path)
+        if state == "no_access":
+            self._errors["messages"] = access_detail()
+        elif state == "missing":
+            self._errors["messages"] = "Messages isn't set up on this Mac."
+        else:
+            self._errors.pop("messages", None)
+
+    # --- running ---
+
+    def start(self) -> None:
+        """Begin reading in the background. Needs a running event loop."""
+        self._learning = asyncio.Lock()
+        self._wake = asyncio.Event()
+        if self._task is None:
+            self._task = asyncio.get_running_loop().create_task(self._run(), name="june-inbox")
+
+    async def stop(self) -> None:
+        task, self._task = self._task, None
+        if task is not None:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    def wake(self) -> None:
+        if self._wake is not None:
+            self._wake.set()
+
+    async def _run(self) -> None:
+        while True:
+            busy = False
+            try:
+                busy = await self.cycle()
+            except asyncio.CancelledError:
+                raise
+            except Exception as problem:  # one bad round must not end the reading
+                log.warning("Reading mail and Messages hit a problem (%s)", type(problem).__name__)
+            pause = 5.0 if busy else float(min(self.cfg.poll_seconds, 60) if self._model_down_until > time.monotonic() else self.cfg.poll_seconds)
+            try:
+                await asyncio.wait_for(self._wake.wait(), pause)
+            except asyncio.TimeoutError:
+                pass
+            self._wake.clear()
+
+    async def cycle(self) -> bool:
+        """One round: look for new mail and messages, a step of history, and read some threads.
+        Returns True when there is more to do straight away."""
+        more = False
+        if self.mail_on():
+            more |= await self._read_mail()
+        if self.messages_on():
+            more |= await self._read_messages()
+        learned = await self.learn_some()
+        return more or learned > 0 and self.store.has_pending()
+
+    # --- mail ---
+
+    def _due(self, source: str) -> bool:
+        return time.monotonic() >= self._next_poll.get(source, 0.0)
+
+    async def _read_mail(self) -> bool:
+        more = False
+        for account in self.accounts.all():
+            if account.id in self._blocked:
+                continue
+            try:
+                more |= await asyncio.to_thread(self._mail_step, account)
+            except (MailError, OSError, imaplib.IMAP4.error) as problem:
+                if isinstance(problem, MailError) and problem.kind == "sign_in":
+                    self._blocked.add(account.id)
+                    self._errors["mail"] = f"Can't sign in to {account.name}. Check the app password."
+                else:
+                    self._errors["mail"] = f"Can't reach {account.name}. Trying again soon."
+                self._phase["mail"] = self._phase["mail"] or "ongoing"
+                continue
+            if "mail" in self._errors and not self._blocked:
+                self._errors.pop("mail", None)
+        return more
+
+    def _mail_step(self, account: Account) -> bool:
+        """The next piece of one account's reading, in a thread. True if more is waiting."""
+        today = clock.today()
+        key = f"mail:{account.id}"
+        recent_since = today - dt.timedelta(days=self.cfg.recent_days)
+        if self.store.cursor(f"{key}:recent") is None or self._due("mail"):
+            if self.store.cursor(f"{key}:recent") is None:
+                self._phase["mail"] = "recent"
+            self._mail_window(account, recent_since, None)
+            self.store.set_cursor(f"{key}:recent", stamp(clock.now()))
+            if self.store.cursor(f"{key}:history") is None:
+                self.store.set_cursor(f"{key}:history", recent_since.isoformat())
+            self._next_poll["mail"] = time.monotonic() + self.cfg.poll_seconds
+        edge = dt.date.fromisoformat(self.store.cursor(f"{key}:history") or recent_since.isoformat())
+        floor = today - dt.timedelta(days=365 * self.cfg.history_years)
+        if edge > floor:
+            earlier = max(edge - STEP, floor)
+            self._phase["mail"], self._year["mail"] = "history", earlier.year
+            self._mail_window(account, earlier, edge)
+            self.store.set_cursor(f"{key}:history", earlier.isoformat())
+            if earlier > floor:
+                return True
+        self._phase["mail"], self._year["mail"] = "ongoing", None
+        return False
+
+    def _mail_window(self, account: Account, since: dt.date, before: dt.date | None) -> None:
+        session = sign_in(account, self.connect_mail)
+        try:
+            lo = dt.datetime.combine(since + dt.timedelta(days=1), dt.time(), tzinfo=dt.timezone.utc)
+            hi = dt.datetime.combine(before - dt.timedelta(days=1), dt.time(), tzinfo=dt.timezone.utc) if before else None
+            for folder in session.folders():
+                validity = session.open(folder.name)
+                uids = session.search(since, before)
+                prefix = f"mail:{account.id}:{folder.name}:{validity}:"
+                known = self.store.known_ids("mail", account.id, folder.name)
+                present = {prefix + str(uid) for uid in uids}
+                gone = [i for i, at in known.items() if i not in present and stamp(lo) <= at and (hi is None or at < stamp(hi))]
+                if gone:
+                    self._drop(*self.store.drop(gone))
+                new = [uid for uid in uids if prefix + str(uid) not in known]
+                for batch in batches(new):
+                    entries, sent_to = [], []
+                    for fetched in session.fetch(batch):
+                        mail = mailparse.parse(fetched.raw)
+                        if mail is None:
+                            continue
+                        entry = self._mail_entry(account, folder, prefix, fetched, mail)
+                        entries.append(entry)
+                        if entry.me:
+                            sent_to += mail.to
+                    if sent_to:
+                        self.store.note_wrote_to(sent_to)
+                    self.store.add(entries)
+                if folder.role == "sent":
+                    self.store.rekind()
+        finally:
+            session.close()
+
+    def _mail_entry(self, account: Account, folder, prefix: str, fetched: Fetched, mail: mailparse.Mail) -> Entry:
+        me = folder.role == "sent" or mail.from_addr == account.user.lower()
+        root = mailparse.thread_root(mail) or "s:" + mail.subject.casefold()
+        others = [name or addr.split("@")[0] for name, addr in zip(mail.to_names, mail.to) if addr != account.user.lower()]
+        return Entry(
+            id=prefix + str(fetched.uid),
+            source="mail",
+            account=account.id,
+            folder=folder.name,
+            thread=f"mail:{account.id}:{root}",
+            title=mail.subject,
+            at=fetched.arrived,
+            sender="You" if me else (mail.from_name or mail.from_addr.split("@")[0]),
+            me=me,
+            flag="person" if me else mail.flag,
+            addr=mail.from_addr,
+            people=others if me else [],
+            body=mail.text,
+        )
+
+    # --- Messages ---
+
+    async def _read_messages(self) -> bool:
+        try:
+            return await asyncio.to_thread(self._messages_step)
+        except chatdb.ChatDbError as problem:
+            self._errors["messages"] = (
+                access_detail() if problem.kind == "no_access"
+                else "Messages isn't set up on this Mac." if problem.kind == "missing"
+                else "Can't read the Messages database."
+            )  # fmt: skip
+            self._phase["messages"] = self._phase["messages"] or "ongoing"
+            return False
+
+    def _messages_step(self) -> bool:
+        path = self.cfg.chat_db_path
+        now = clock.now()
+        floor = now - dt.timedelta(days=365 * self.cfg.history_years)
+        if self.store.cursor("messages:recent") is None or self._due("messages"):
+            if self.store.cursor("messages:recent") is None:
+                self._phase["messages"] = "recent"
+            self.names.refresh()
+            self._messages_window(path, now - dt.timedelta(days=self.cfg.recent_days), None, check_gone=True)
+            self._errors.pop("messages", None)
+            self.store.set_cursor("messages:recent", stamp(now))
+            if self.store.cursor("messages:history") is None:
+                self.store.set_cursor("messages:history", stamp(now - dt.timedelta(days=self.cfg.recent_days)))
+            self._next_poll["messages"] = time.monotonic() + self.cfg.poll_seconds
+        edge = dt.datetime.fromisoformat(self.store.cursor("messages:history") or stamp(now))
+        oldest = chatdb.oldest(path)
+        floor = max(floor, oldest) if oldest else floor
+        if edge > floor:
+            earlier = max(edge - STEP, floor)
+            self._phase["messages"], self._year["messages"] = "history", earlier.year
+            self._messages_window(path, earlier, edge, check_gone=False)
+            self.store.set_cursor("messages:history", stamp(earlier))
+            if earlier > floor:
+                return True
+        self._phase["messages"], self._year["messages"] = "ongoing", None
+        return False
+
+    @property
+    def names(self) -> Names:
+        if self._names is None:
+            self._names = Names(lambda: self.state.mine.store.pages(), self.cfg.address_book_path)
+        return self._names
+
+    def _messages_window(self, path: Path, since: dt.datetime, before: dt.datetime | None, check_gone: bool) -> None:
+        texts = chatdb.read(path, since, before)
+        known = self.store.known_ids("messages", "mac", "")
+        entries: list[Entry] = []
+        for text in texts:
+            entry = self._text_entry(text)
+            if entry.id not in known:
+                entries.append(entry)
+        if check_gone:
+            present = chatdb.ids_between(path, since, before)
+            lo, hi = stamp(since), stamp(before) if before else None
+            gone = [i for i, at in known.items() if i.removeprefix("messages:") not in present and at >= lo and (hi is None or at < hi)]
+            if gone:
+                self._drop(*self.store.drop(gone))
+        self.store.add(entries)
+
+    def _text_entry(self, text: chatdb.Text) -> Entry:
+        names = self.names
+        if text.group:
+            who = [names.lookup(h) for h in text.others]
+            known = [n for n in who if n]
+            title = text.chat_name or ", ".join(known[:3]) or "Group chat"
+            sender = "You" if text.me else (names.lookup(text.handle) or "Someone")
+            flag, people = "group", known
+        else:
+            other = text.others[0] if text.others else text.handle
+            name = names.lookup(other)
+            title, sender = name or "Unknown", "You" if text.me else (name or "Unknown")
+            flag, people = ("person" if name else "skip"), ([name] if name and text.me else [])
+        return Entry(
+            id=f"messages:{text.guid}", source="messages", account="mac", folder="", thread=f"messages:{text.chat}",
+            title=title, at=text.at, sender=sender, me=text.me, flag=flag, people=people, body=text.text,
+        )  # fmt: skip
+
+    # --- what was deleted at the source ---
+
+    def _drop(self, changed: set[str], emptied: set[str]) -> None:
+        """Messages are gone. Threads with nothing left lose their facts; the others are read again."""
+        by_source: dict[str, list[str]] = {}
+        for key in emptied:
+            by_source.setdefault(key.split(":", 1)[0], []).append(key)
+        for source, keys in by_source.items():
+            self.state.importer.drop(source, keys)
+
+    # --- learning ---
+
+    def model(self):
+        """The model at home, or None. Mail and Messages are never read by a cloud model: on a server that
+        runs on Claude, ``state.brain`` is Claude, so this takes the model at home (``local_brain``) instead."""
+        brain = self.state.local_brain if hasattr(self.state, "local_brain") else self.state.brain
+        return None if brain is None or getattr(brain, "where", "local") == "cloud" else brain
+
+    async def learn_some(self, limit: int | None = None) -> int:
+        """Read some threads with the local model and put what it learns in the wiki. Returns how many were read.
+
+        The background worker can call this too: only one runs at a time."""
+        brain = self.model()
+        if brain is None or not self.on() or self._learning is None or self._learning.locked() or time.monotonic() < self._model_down_until:
+            return 0
+        async with self._learning:
+            batch = await asyncio.to_thread(self.store.pending, limit or self.cfg.learn_batch)
+            batch = [t for t in batch if t.source in self.on()]
+            if not batch:
+                return 0
+            owner = clean(self.state.settings.you.name, 40) or "Me"
+            today = clock.today()
+            read: list[tuple[Thread, learn.Verdict]] = []
+            for thread in batch:
+                lines = await asyncio.to_thread(self.store.lines, thread.key, learn.MOST_LINES)
+                try:
+                    verdict = await learn.judge(brain, thread.title, thread.source, lines, owner, today)
+                except ModelError:
+                    self._model_down_until = time.monotonic() + ASK_SECONDS
+                    break
+                read.append((thread, verdict or learn.Verdict()))  # an unreadable answer is not asked for again
+            if not read:
+                return 0
+            await asyncio.to_thread(self._file, read, owner)
+            return len(read)
+
+    def _file(self, read: list[tuple[Thread, learn.Verdict]], owner: str) -> None:
+        by_source: dict[str, dict[str, list[tuple]]] = {}
+        for thread, verdict in read:
+            by_source.setdefault(thread.source, {})[thread.key] = self._facts(thread, verdict, owner)
+        for source, items in by_source.items():
+            self.state.importer.file(source, items)
+        for thread, verdict in read:
+            self.store.mark_learned(thread.key, thread.version, verdict.card_data())
+
+    @staticmethod
+    def _facts(thread: Thread, verdict: learn.Verdict, owner: str) -> list[tuple]:
+        """Every fact from a thread: what the model wrote, plus what it says is coming up, so each lives in the wiki with its source."""
+        kind = LEAVES[thread.source]
+        digest = hashlib.sha256(f"{thread.source}:{thread.key}".encode()).hexdigest()[:16]
+        title = clean(thread.title, 70) or "Conversation"
+        source = PageSource(kind=kind, id=f"src_{digest}", title=title if thread.source == "mail" else f"Messages with {title}")
+        day = thread.last_at.astimezone(clock.now().tzinfo).date()
+        one = thread.people[0] if len(thread.people) == 1 and thread.kind == "person" else owner
+        facts = [(about, k, text, day, source, thread.last_at) for about, k, text in verdict.facts]
+        for item in verdict.events:
+            facts.append((one, "person", f"{item['what']} ({item['when'][:10]})", day, source, thread.last_at))
+        for item in verdict.deliveries:
+            facts.append(("Orders", "project", f"{item['what']} should arrive {item['when'][:10]}", day, source, thread.last_at))
+        for item in verdict.promises:
+            to = item.get("to") or ""
+            page = to if to and to.casefold() != owner.casefold() and "@" not in to else owner
+            by = f", by {item['by'][:10]}" if item.get("by") else ""
+            facts.append((page, "person", f"You said you'd {item['what']}{by}", day, source, thread.last_at))
+        return facts
+
+    # --- Today ---
+
+    def cards(self, now: dt.datetime | None = None) -> list[Card]:
+        on = self.on()
+        if not on or not (self.folder / "inbox.sqlite").exists():
+            return []
+        return card_builder.build(self.store, self.cfg, now or clock.now(), on)

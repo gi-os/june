@@ -15,6 +15,7 @@ from mcp.types import ToolAnnotations
 from .. import clock
 from ..brain import ModelError, describe, looks_broken, meaningful_words, recall, system_prompt, tidy
 from ..importer import clean, clean_fact
+from ..inbox.hidden import hidden_kinds, shown
 from ..memory.pagefile import Page
 from ..memory.store import NoSuchPage, WikiError
 from .learn import MOST_NOTES, Journal, TooFast, Unavailable, WriteLimit, save, split
@@ -84,6 +85,10 @@ def build_server(state, journal: Journal, limit: WriteLimit) -> MCPServer:
     def owner() -> str:
         return clean(state.settings.you.name, 40) or "Me"
 
+    def visible(page: Page) -> Page:
+        """Claude is a cloud model: facts from sources in never_send (Messages, by default) stay home."""
+        return shown(page, hidden_kinds(state.privacy.settings.never_send))
+
     def brain():
         if state.brain is None:
             raise ToolError("June's model isn't set up on this server, so this can't run.")
@@ -110,7 +115,7 @@ def build_server(state, journal: Journal, limit: WriteLimit) -> MCPServer:
             raise ToolError("Say what to look for.")
         found = recall(state.memory, query)
         words = meaningful_words(query)
-        return "\n\n".join(describe(page, words) for page in found) or "Nothing about that."
+        return "\n\n".join(describe(visible(page), words) for page in found) or "Nothing about that."
 
     @mcp.tool(title="List June's pages", annotations=reading)
     async def list_pages(kind: Kind | None = None) -> str:
@@ -136,7 +141,7 @@ def build_server(state, journal: Journal, limit: WriteLimit) -> MCPServer:
                     continue
             hint = f" Close: {', '.join(titles)}." if titles else ""
             raise ToolError(f"No page called {name.strip()[:80]}.{hint} Try list_pages or search_memory.")
-        return _page_text(page)
+        return _page_text(visible(page))
 
     @mcp.tool(title="Remember a fact", annotations=writing)
     async def remember(about: str, kind: Kind, fact: str) -> str:

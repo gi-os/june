@@ -64,6 +64,7 @@ from .brain import (
 )
 from .commands import Commands, list_files, read_file, write_file
 from .importer import Importer, clean, clean_fact
+from .inbox import Inbox
 from .life import Life
 from .memory.pagefile import Source as PageSource
 from .skills import SkillError, SkillStore
@@ -130,11 +131,14 @@ class State:
             for draft in sample_life.drafts():
                 self.voice.review(draft.text, "draft")
             self.drafts.link("drf_landlord_reply", "prop_landlord_email")
+        # Mail and Messages, read for real on a home server (see inbox/).
+        self.inbox = Inbox(self)
         self.onboarding = Onboarding(
             settings,
             uploads,
             imported=lambda source: len(self.importer.items(source)),
             pages_made=lambda: len(self.mine.store.pages()),
+            reader=self.inbox,
         )
         self.privacy = PrivacyStore(settings.consent_seconds)
         self.meetings = Meetings(settings.sample_delay, sample=not self.real)
@@ -151,6 +155,8 @@ class State:
     def start(self) -> None:
         """Begin the scripted background work. Needs a running event loop."""
         self.tasks.start()
+        if self.real:
+            self.inbox.start()
 
     def close_streams(self) -> None:
         """Ask every open event stream to end. Safe to call from a signal handler."""
@@ -159,6 +165,7 @@ class State:
 
     async def stop(self) -> None:
         self.close_streams()
+        await self.inbox.stop()
         await self.tasks.stop()
         await self.today.stop()
         await self.proposals.stop()
