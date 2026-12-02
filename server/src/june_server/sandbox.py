@@ -87,6 +87,8 @@ def profile(*, network: bool = False) -> str:
         "; June's own data and the config are not for commands, except the workspace inside the data folder",
         '(deny file-read* (subpath (param "DATA")))',
         '(allow file-read* (subpath (param "WORKSPACE")))',
+        "; git and others look at the folders above the workspace (not inside them) to work out where they are",
+        '(allow file-read-metadata (literal (param "DATA")))',
         "; the config file, even if it sits inside the workspace (this comes after the workspace is allowed)",
         '(deny file-read* (literal (param "CONFIG")))',
         "; config and secret files by name, wherever they are (even if no config file was named)",

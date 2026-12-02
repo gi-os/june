@@ -127,3 +127,10 @@ def test_the_bubblewrap_line_hides_data_and_home_and_puts_back_only_the_workspac
     assert f"--ro-bind /dev/null {config.resolve()}" in text
     assert text.index(f"--bind {workspace.resolve()}") < text.index(f"--remount-ro {data.resolve()}")
     assert "--unshare-net" not in sandbox.wrap_bwrap(["ls"], workspace=workspace, data_dir=data, home=home, network=True)
+
+
+@needs_sandbox
+def test_git_works_in_the_workspace_and_says_nothing_extra(rig):
+    (rig.workspace / "repo").mkdir()
+    code, output = rig.run("git init -q && echo hi > a.txt && git add -A && git commit -qm first", shell=True, folder="repo")
+    assert (code, output) == (0, "")

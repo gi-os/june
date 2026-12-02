@@ -238,6 +238,8 @@ class Commands:
             )
             if wrapped is not None:
                 argv = wrapped
+                # ~/.config is off limits in there; an empty place keeps git and others from warning about it.
+                env["XDG_CONFIG_HOME"] = str(private_temp.resolve())
                 if sandbox.backend() == "seatbelt":
                     env["TMPDIR"] = str(private_temp.resolve())
             else:
