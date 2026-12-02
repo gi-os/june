@@ -64,6 +64,7 @@ MOST_STATE_BYTES = 50_000_000  # a state file bigger than this is named, not rea
 ASK = "This is June's self-test. Look in your workspace, then ask to make a file there."
 COMMAND = "touch selftest-ok"
 MADE = "selftest-ok"
+SEEN = "selftest-was-here"  # put in the throwaway workspace first: the listing must show it
 CARRIED_ON = "Self-test: I carried on after the approval"  # June's style pass may change the end of a reply
 SCRIPT_MODEL = "selftest-model"
 
@@ -190,16 +191,17 @@ def state(folder: Path) -> Line:
 
 
 def model(view: View, settings: Settings, probe: Probe) -> Line:
-    if (view.provider or settings.brain.provider) == "claude":
+    if settings.brain.provider == "claude":  # as the server reads it ("Claude" counts), not the wizard's guess
         try:
             key = claude_key(settings)
         except KeyFileError as problem:  # its words name the file, never its path or what is in it
             return fail("Model", str(problem))
         if not key:
             return fail("Model", "Claude has no API key")
-        verdict = probe.claude_answers(key, settings.claude.fast_model)
+        chat = settings.claude.default_model  # the model that answers chat (State.brain), not the one for calls
+        verdict = probe.claude_answers(key, chat)
         if verdict.ok:
-            return ok("Model", f"Claude answers ({settings.claude.fast_model})")
+            return ok("Model", f"Claude answers ({chat})")
         return down("Model", f"Claude did not answer: {verdict.kind}")
     url, name = settings.gpu.base_url, settings.gpu.main_model
     if not url:
@@ -231,12 +233,13 @@ class ScriptedModel:
     """A model on 127.0.0.1 that always takes the same turn, so the turn tests June and not the model.
 
     Before the approval, a request that offers tools gets the next step by how many tool results it holds:
-    none, list the workspace; one, ask to run ``COMMAND``; more, say the card is up. Once the self-test has
+    none, list the workspace; one, ask to run ``COMMAND`` if the listing showed ``SEEN``; more, say the card is up. Once the self-test has
     approved, every request gets ``CARRIED_ON``. Anything else (a title, a summary) gets "ok".
     """
 
     def __init__(self) -> None:
         self.approved = False
+        self.listed = False  # the first tool result showed SEEN
         self.requests = 0
         model = self
 
@@ -288,10 +291,13 @@ class ScriptedModel:
             return CARRIED_ON
         if not body.get("tools"):
             return "ok"
-        results = sum(1 for message in body.get("messages") or [] if isinstance(message, dict) and message.get("role") == "tool")
-        if results == 0:
+        results = [m for m in body.get("messages") or [] if isinstance(m, dict) and m.get("role") == "tool"]
+        if not results:
             return _call("list_files", path="")
-        if results == 1:
+        if len(results) == 1:
+            self.listed = SEEN in str(results[0].get("content", ""))
+            if not self.listed:
+                return "I can't see my workspace."  # no card: the turn stops at the listing
             return _call("run_command", command=COMMAND, why="June's self-test")
         return "The card is up."
 
@@ -405,6 +411,9 @@ def _turn(probe: Probe) -> Line:
     deadline = started + probe.turn_seconds
     with tempfile.TemporaryDirectory(prefix="june-selftest-") as folder, ScriptedModel() as scripted:
         settings = turn_settings(Path(folder), scripted.url)
+        workspace = settings.server.data_dir / "workspace"
+        workspace.mkdir(parents=True)
+        (workspace / SEEN).write_text("June's self-test put this here.\n")
         try:
             app = create_app(settings)
         except Exception as problem:  # noqa: BLE001 (any failure to build June is the answer)
@@ -450,6 +459,8 @@ def _turn_steps(client: _Client, settings: Settings, scripted: ScriptedModel, fo
     tools = [str(data.get("summary", "")) for name, data in events if name == "tool"]
     if not tools:
         raise _Stop("June did not use a tool in the turn")
+    if not scripted.listed:
+        raise _Stop("June's workspace listing did not show the file the self-test put there")
     probe.progress("tool")
     proposal = next((data for name, data in events if name == "proposal"), None)
     if proposal is None:
