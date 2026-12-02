@@ -98,6 +98,7 @@ class Connect:
         # Apps that registered and were never approved go, and refresh tokens from before the shorter lifetime are cut down.
         self.store.forget_idle_clients(IDLE_CLIENT_SECONDS)
         self.store.cap_refresh()
+        self.store.as_devices()
         self.provider = JuneOAuth(self.store, state.proposals, self.public_url)
         self.limit = WriteLimit()
         self.journal = Journal(state, folder)

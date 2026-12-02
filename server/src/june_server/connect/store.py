@@ -4,7 +4,9 @@ Only a hash of each token is kept, like device tokens, in ``<data_dir>/connect/a
 (never committed, readable only by the server's user). The file is read again whenever it
 changes on disk, so ``june-server connections revoke`` takes effect in a running server at once.
 
-A connection is one approval on your phone. Revoking it ends its access token and its
+A connection is one approval on your phone. It is a device in the contract's sense (0.10: scope
+``mcp``, ``via: "sign_in"``), so its id starts with ``dev_`` and ``Devices`` lists and removes it
+with the phones. Revoking it ends its access token and its
 refresh token together. Every change is read, made and written under a lock that holds across
 processes, so a server write can never put back a connection that was just revoked.
 
@@ -157,6 +159,21 @@ class Connections:
             self._fresh()
             return any(link["client_id"] == client_id for link in self._data["connections"].values())
 
+    def as_devices(self) -> None:
+        """Connections made before they were devices had ids starting ``con_``: give them ``dev_`` ids."""
+        if not self._path.exists():
+            return
+        with self._changing():
+            old = [key for key in self._data["connections"] if key.startswith("con_")]
+            renamed = {key: "dev_" + key.removeprefix("con_") for key in old}
+            for key, new in renamed.items():
+                self._data["connections"][new] = self._data["connections"].pop(key)
+            for kind in ("access", "refresh"):
+                for item in self._data[kind].values():
+                    item["connection"] = renamed.get(item["connection"], item["connection"])
+            if renamed:
+                self._save()
+
     def cap_refresh(self, seconds: int = REFRESH_SECONDS) -> None:
         """No refresh token lasts longer than ``seconds`` from now: tokens made under a longer lifetime are cut down."""
         if not self._path.exists():
@@ -191,7 +208,7 @@ class Connections:
     def connect(self, client_id: str, name: str) -> str:
         """A new connection, once you have approved it. Adding another app closes again."""
         with self._changing():
-            connection_id = "con_" + secrets.token_hex(4)
+            connection_id = "dev_" + secrets.token_hex(4)  # a device, listed and removed with the phones
             self._data["connections"][connection_id] = {"client_id": client_id, "name": name, "created": int(self._now())}
             self._save()
         self.close_registration()
@@ -269,13 +286,19 @@ class Connections:
             return True
 
     def connections(self) -> list[dict]:
-        """For the owner: each connection's id, name, when it was approved and last used, and the hosts its
-        sign-in may return to. Never a token."""
+        """For the owner: each connection's id, name, when it was approved and last used, and the origins its
+        sign-in may return to (``https://claude.ai``). Never a token."""
         with self._lock:
             self._fresh()
             found = []
             for key, link in self._data["connections"].items():
                 client = self._data["clients"].get(link["client_id"]) or {}
-                hosts = sorted({urlsplit(str(uri)).hostname or urlsplit(str(uri)).scheme for uri in client.get("redirect_uris") or []})
-                found.append({"id": key, **link, "returns_to": hosts})
+                origins = list(dict.fromkeys(_origin(str(uri)) for uri in client.get("redirect_uris") or []))
+                found.append({"id": key, **link, "returns_to": origins})
             return found
+
+
+def _origin(uri: str) -> str:
+    """Where a redirect address returns to, without its path: ``https://claude.ai``, ``http://localhost:3118``."""
+    parts = urlsplit(uri)
+    return f"{parts.scheme}://{parts.netloc.rpartition('@')[2]}" if parts.netloc else f"{parts.scheme}:"

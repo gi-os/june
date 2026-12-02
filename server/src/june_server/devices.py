@@ -358,7 +358,9 @@ class Devices:
         return (self._devices.get(_digest(token)) or {}).get("device_name")
 
     def listing(self) -> list[dict]:
-        """The paired devices, oldest first: id, name, paired_at and last_seen. Never a token or its hash."""
+        """The paired devices, oldest first: id, name, paired_at and last_seen. Never a token or its hash.
+        Apps that signed in over MCP are devices too (contract 0.10): they also have ``scope`` ``mcp``,
+        ``via`` ``sign_in`` and ``returns_to``, the origin their sign-in returns to."""
         with self._lock:
             self._reload()
             found = [
@@ -370,14 +372,41 @@ class Devices:
                 }
                 for record in self._devices.values()
             ]
+        found += self._sign_ins()
         return sorted(found, key=lambda item: item["paired_at"])
 
     def revoke_id(self, device_id: str) -> dict | None:
-        """Remove the device with this id. Its token stops working at once. None if there is no such device."""
+        """Remove the device with this id. Its token stops working at once. None if there is no such device.
+        For an app that signed in, that ends its connection: its access and refresh tokens."""
         with self._changing():
             for digest, record in self._devices.items():
                 if record["id"] == device_id:
                     del self._devices[digest]
                     self._save()
                     return {**record, "device_name": clean_name(record.get("device_name"))}
-        return None
+        app = next((item for item in self._sign_ins() if item["id"] == device_id), None)
+        return app if app is not None and self._connections().revoke(device_id) else None
+
+    # -- apps that signed in over MCP: kept by the connect store, listed and removed here --
+
+    def _connections(self):
+        from .connect.store import Connections  # late: the connect package imports the whole server
+
+        return Connections(self._dir / "connect", now=self._epoch)
+
+    def _sign_ins(self) -> list[dict]:
+        if not (self._dir / "connect" / "access.json").is_file():
+            return []
+        stamp = lambda seconds: iso(dt.datetime.fromtimestamp(seconds)) if seconds else ""  # noqa: E731
+        return [
+            {
+                "id": link["id"],
+                "device_name": clean_name(link.get("name")) or "An app",
+                "paired_at": stamp(link.get("created")),
+                "last_seen": stamp(link.get("last_used")),
+                "scope": "mcp",
+                "via": "sign_in",
+                "returns_to": (link.get("returns_to") or [""])[0],
+            }
+            for link in self._connections().connections()
+        ]

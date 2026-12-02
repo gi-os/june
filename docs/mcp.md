@@ -30,11 +30,11 @@ Adding an app is closed unless you open it, like pairing.
 4. Connect. A page says "Approve in June on your phone".
 5. Open June. In Today there is a card, "Connect Claude to June". Look, then Approve.
 
-Denying it, or waiting five minutes, fails the sign-in. Only the redirect address the app registered is ever used, and the card shows it. An app that is already connected can sign in again without step 1.
+Denying it, or waiting five minutes, fails the sign-in. A sign-in can only return to the Claude app (`claude.ai` or `claude.com`, over https) or to this machine, and the card shows where, next to the app's name: any app can call itself Claude. Only the address the app registered is ever used. An app that is already connected can sign in again without step 1.
 
 ## See and end connections
 
-`june connections` lists every connected app: its id, name, when you approved it, when it was last used and where its sign-in returns to. `june connections revoke <id>` ends one, and its tokens stop working at once. A connection that goes unused for two weeks ends by itself, and the app asks for a new approval.
+A connected app is a device, like a phone. `june connections` lists every connected app: its id, name, when you approved it, when it was last used and where its sign-in returns to. `june devices` lists them too, with the phones. `june connections revoke <id>` or `june devices revoke <id>` ends one, and its tokens stop working at once. A connection that goes unused for two weeks ends by itself, and the app asks for a new approval.
 
 ## Move what Claude knows into June
 

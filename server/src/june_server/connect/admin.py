@@ -6,6 +6,9 @@
 - ``june connections open`` lets one new app in for ten minutes (``--minutes`` to change it).
   It closes again by itself once an app is connected. ``june connections close`` closes it now.
 
+Connected apps are devices (contract 0.10), so the list and the ids are the ones ``june devices``
+shows, and ending one here or there is the same thing.
+
 It works on the files in the data folder, so it needs no running server and no token.
 A running server reads them again when they change.
 """
@@ -17,6 +20,7 @@ import datetime as dt
 from pathlib import Path
 
 from ..config import load_settings
+from ..devices import Devices, DevicesFileError
 from .store import REGISTRATION_SECONDS, Connections
 
 MOST_MINUTES = 60
@@ -24,6 +28,10 @@ MOST_MINUTES = 60
 
 def _when(stamp: float | int | None, form: str = "%Y-%m-%d %H:%M") -> str:
     return dt.datetime.fromtimestamp(stamp).strftime(form) if stamp else "never"
+
+
+def _apps(devices: Devices) -> list[dict]:
+    return [item for item in devices.listing() if item.get("via") == "sign_in"]
 
 
 def run(argv: list[str]) -> None:
@@ -41,12 +49,16 @@ def run(argv: list[str]) -> None:
     except (OSError, ValueError) as problem:
         raise SystemExit(f"june: cannot read the config: {problem}") from None
     store = Connections(settings.server.data_dir / "connect")
+    try:
+        devices = Devices(settings.server.data_dir)
+    except DevicesFileError as problem:
+        raise SystemExit(f"june: {problem}") from None
 
     if args.action == "revoke":
         if not args.id:
             raise SystemExit("june: say which connection to end. june connections lists them.")
-        if not store.revoke(args.id):
-            raise SystemExit(f"june: there is no connection {args.id}.")
+        if args.id not in {app["id"] for app in _apps(devices)} or devices.revoke_id(args.id) is None:
+            raise SystemExit(f"june: there is no connected app {args.id}. june connections lists them.")
         print(f"Ended {args.id}. It stops working at once.")
         return
 
@@ -64,11 +76,11 @@ def run(argv: list[str]) -> None:
         print("Adding an app is closed.")
         return
 
-    found = store.connections()
+    found = _apps(devices)
     if not found:
         print("No apps are signed in.")
-    for link in found:
-        returns = ", ".join(link["returns_to"]) or "unknown"
-        print(f"{link['id']}  {link['name']}  approved {_when(link['created'], '%Y-%m-%d')}  last used {_when(link.get('last_used'))}  returns to {returns}")
+    for app in found:
+        used = app["last_seen"][:16].replace("T", " ") or "never"
+        print(f"{app['id']}  {app['device_name']}  approved {app['paired_at'][:10]}  last used {used}  returns to {app['returns_to'] or 'unknown'}")
     until = store.registration_until()
     print(f"Adding an app is open until {_when(until, '%H:%M')}." if until else "Adding an app is closed. To let one in: june connections open")

@@ -366,13 +366,41 @@ def test_an_unknown_client_is_refused(client):
     assert response.status_code == 400 and "location" not in response.headers
 
 
-def test_only_safe_redirect_addresses_can_be_registered(client):
+def test_only_the_claude_app_or_this_machine_can_be_returned_to(client):
     client.app.state.connect.store.open_registration()
-    bad =("javascript:alert(1)", "data:text/html,hi", "http://example.org/cb", "https://claude.ai/cb#frag", "file:///etc/passwd")
-    for uri in bad:
-        reply = client.post("/oauth/register", json={"client_name": "X", "redirect_uris": [uri]})
-        assert reply.status_code == 400, uri
-    for uri in ("http://localhost:3118/callback", "http://127.0.0.1:5000/cb", "claude://callback"):
+    refused_shapes = (
+        "https://example.org/cb",  # any other https host
+        "http://example.org/cb",  # plain http off this machine
+        "https://claude.ai.example.org/cb",  # a host that starts like the app's
+        "https://evilclaude.ai/cb",  # or ends like it
+        "https://claude.ai@example.org/cb",  # the app's name as a user name, another host behind it
+        "https://user@" + "claude.ai/cb",  # any user name at all (split so it does not read as an email address)
+        "https://claude.ai:8443/cb",  # the app's host on another port
+        "http://claude.ai/cb",  # the app's host without https
+        "https://claude.ai/cb#frag",  # a # part
+        "claude://callback",  # an app's own scheme: any program can claim one
+        "com.example.app:/oauth",
+        "javascript:alert(1)",
+        "data:text/html,hi",
+        "file:///etc/passwd",
+        "https://" + "a" * 500 + ".claude.ai/cb",  # too long
+    )
+    for uri in refused_shapes:
+        reply = client.post("/oauth/register", json={"client_name": "Claude", "redirect_uris": [uri]})
+        assert reply.status_code == 400 and reply.json()["error"] == "invalid_redirect_uri", uri
+    # One bad address among good ones refuses the whole registration.
+    mixed = client.post("/oauth/register", json={"client_name": "Claude", "redirect_uris": [REDIRECT, "https://example.org/cb"]})
+    assert mixed.status_code == 400
+    accepted = (
+        REDIRECT,
+        "https://claude.com/api/mcp/auth_callback",
+        "https://Claude.AI:443/api/mcp/auth_callback",
+        "http://localhost:3118/callback",
+        "http://127.0.0.1:5000/cb",
+        "http://[::1]:5000/cb",
+        "https://localhost:8443/cb",
+    )
+    for uri in accepted:
         assert client.post("/oauth/register", json={"client_name": "X", "redirect_uris": [uri]}).status_code == 201, uri
     assert client.post("/oauth/register", json={"client_name": "X", "redirect_uris": []}).status_code == 400
 
@@ -643,8 +671,8 @@ def test_the_connections_command_lists_and_ends_them(client, tokens, settings, t
     admin.run(["--config", str(config)])
     listed = capsys.readouterr().out
     connection = listed.split()[0]
-    assert connection.startswith("con_") and "Claude" in listed and "approved" in listed
-    assert "last used" in listed and "returns to claude.ai" in listed and "Adding an app is closed" in listed
+    assert connection.startswith("dev_") and "Claude" in listed and "approved" in listed
+    assert "last used" in listed and "returns to https://claude.ai" in listed and "Adding an app is closed" in listed
     leaked = issued["access_token"] in listed or issued["refresh_token"] in listed
     assert not leaked, "the list shows a token"
     admin.run(["--config", str(config), "revoke", connection])
@@ -656,6 +684,62 @@ def test_the_connections_command_lists_and_ends_them(client, tokens, settings, t
         admin.run(["--config", str(config), "revoke", connection])  # already gone
     admin.run(["--config", str(config), "list"])
     assert "No apps are signed in" in capsys.readouterr().out
+
+
+def test_a_connected_app_is_a_device_listed_and_removed_with_the_phones(client, tokens, settings, tmp_path):
+    from june_server.control import run as control
+    from june_server.devices import Devices
+    from june_server.checks import Tools
+
+    app, issued = tokens
+    (signed_in,) = [item for item in Devices(settings.server.data_dir).listing() if item.get("via") == "sign_in"]
+    assert signed_in["id"].startswith("dev_") and signed_in["scope"] == "mcp"
+    assert signed_in["device_name"] == "Claude" and signed_in["returns_to"] == "https://claude.ai"
+    assert signed_in["paired_at"] and signed_in["last_seen"]  # approved, and used for its first tokens
+    shown = json.dumps(signed_in)
+    leaked = issued["access_token"] in shown or issued["refresh_token"] in shown or digest(issued["access_token"]) in shown
+    assert not leaked, "the device shows a token"
+    config = tmp_path / "june.toml"
+    config.write_text(f'[server]\ndata_dir = "{settings.server.data_dir}"\n')
+    said: list[str] = []
+    assert control("devices", ["--config", str(config)], Tools(say=said.append)) == 0
+    assert any(signed_in["id"] in line and "Claude (app, returns to claude.ai)" in line for line in said), said
+    # Removing it as a device (what DELETE /devices/{id} will do) ends the connection and both tokens.
+    assert control("devices", ["--config", str(config), "revoke", signed_in["id"]], Tools(say=said.append)) == 0
+    assert client.app.state.connect.store.connections() == []
+    assert rpc(client, issued["access_token"], "tools/list").status_code == 401
+    assert refreshed(client, app, issued["refresh_token"]).status_code == 400
+
+
+def test_the_connections_command_will_not_remove_a_phone(client, tokens, settings, tmp_path):
+    phone = pair(client, name="Sam's iPhone")
+    config = tmp_path / "june.toml"
+    config.write_text(f'[server]\ndata_dir = "{settings.server.data_dir}"\n')
+    from june_server.devices import Devices
+
+    (listed,) = [item for item in Devices(settings.server.data_dir).listing() if item["device_name"] == "Sam's iPhone"]
+    with pytest.raises(SystemExit):
+        admin.run(["--config", str(config), "revoke", listed["id"]])
+    assert client.get("/v1/today", headers={"Authorization": f"Bearer {phone}"}).status_code != 401
+
+
+def test_connections_from_before_get_device_ids_when_the_server_starts(settings, client, tokens):
+    app, issued = tokens
+    path = settings.server.data_dir / "connect" / "access.json"
+    saved = json.loads(path.read_text())
+    ((key, link),) = saved["connections"].items()
+    old = "con_" + key.removeprefix("dev_")
+    saved["connections"] = {old: link}
+    for kind in ("access", "refresh"):
+        for item in saved[kind].values():
+            item["connection"] = old
+    path.write_text(json.dumps(saved))
+    client.__exit__(None, None, None)
+    with TestClient(create_app(settings)) as again:
+        (connection,) = again.app.state.connect.store.connections()
+        assert connection["id"] == key  # the same id, as a device's
+        assert rpc(again, issued["access_token"], "tools/list").status_code == 200  # its tokens came along
+        assert refreshed(again, app, issued["refresh_token"]).status_code == 200
 
 
 def test_tokens_are_kept_as_hashes(client, tokens, settings):

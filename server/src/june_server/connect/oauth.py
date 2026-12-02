@@ -49,8 +49,9 @@ MOST_ASKED_PER_HOUR = 10  # sign-ins one app may start an hour: each one is a pr
 IDLE_CLIENT_SECONDS = 60 * 60  # an app that registered and was never approved is forgotten after this
 MOST_REDIRECTS = 5
 LOOPBACK = {"localhost", "127.0.0.1", "[::1]", "::1"}
-# An address like these would run in the browser instead of opening an app.
-UNSAFE_SCHEMES = {"javascript", "data", "vbscript", "file", "about", "blob"}
+# Where a sign-in may return, besides this machine: the Claude app's own addresses (docs/security.md). An app can
+# call itself anything, so the name proves nothing; where the code goes is what keeps a stranger's app out.
+RETURN_HOSTS = {"claude.ai", "claude.com"}
 
 
 def _now() -> float:
@@ -76,14 +77,17 @@ def client_name(client: OAuthClientInformationFull) -> str:
 
 
 def _redirect_problem(uri: AnyUrl) -> str | None:
-    scheme = (uri.scheme or "").lower()
+    """None for an address a sign-in may return to: the Claude app's, over https, or this machine's."""
+    scheme, host = (uri.scheme or "").lower(), (uri.host or "").lower()
     if len(str(uri)) > 500 or uri.fragment:
         return "A redirect address must be short and have no # part"
-    if scheme in UNSAFE_SCHEMES:
-        return f"A redirect address cannot start with {scheme}:"
-    if scheme == "http" and (uri.host or "").lower() not in LOOPBACK:
-        return "A redirect address must be https, or http on this machine"
-    return None
+    if uri.username or uri.password:
+        return "A redirect address can't hold a user name"
+    if scheme in ("http", "https") and host in LOOPBACK:
+        return None
+    if scheme == "https" and host in RETURN_HOSTS and uri.port in (None, 443):
+        return None
+    return "A sign-in can only return to the Claude app (claude.ai, claude.com) or to this machine"
 
 
 class JuneOAuth:
