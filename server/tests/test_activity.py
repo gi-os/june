@@ -646,3 +646,90 @@ def test_a_reminder_that_goes_off_is_pushed(pushing, now):
     assert alerts == sorted(["Call the dentist", push.GENERIC_TITLE])
     assert {push.body["aps"]["thread-id"] for push in fake.pushes} == {"reminders"}
     assert not any(b"rent" in push.raw for push in fake.pushes)
+
+
+# --- Devin's second review ----------------------------------------------------------------------------------------------------
+
+
+def test_a_reminder_made_from_a_kept_home_fact_is_pushed_without_its_words(pushing, now):
+    """The reminder's words may come from a fact whose source stays home: the words alone give that away to no keyword check."""
+    from june_server.memory.pagefile import Source
+
+    client, fake = pushing
+    store = state(client).mine.store
+    page = store.create("person", "Sam")
+    store.add_fact(page.id, "Moves into the flat on the 14th", source=Source(kind="message", id="src_m1", title="Text from Sam"))
+    other = store.create("person", "Ana")
+    store.add_fact(other.id, "Likes the blue mug", source=Source(kind="calendar", id="src_c1", title="Lunch"))
+    state(client).mine.index.rebuild(store.pages(), store.head())  # so that a search finds them
+
+    turn = {}
+    tool(client, "search_memory", turn=turn, query="Sam flat")
+    tool(client, "remind_me", turn=turn, text="Bring Sam the keys before the 14th", when="in 2 hours")
+    calm = {}
+    tool(client, "search_memory", turn=calm, query="Ana mug")
+    tool(client, "remind_me", turn=calm, text="Bring Ana the mug", when="in 2 hours")
+    assert sorted(state(client).schedule.items[0].touched) == ["messages"]
+    assert sorted(state(client).schedule.items[1].touched) == ["calendar"]
+    from june_server.schedule import Item
+
+    # What it was made from is kept with the reminder, so it still holds after a restart.
+    assert Item.read(state(client).schedule.items[0].line()).touched == ["messages"]
+
+    now["now"] = at(14, 1)
+    run(client, state(client).schedule.tick, at(14, 1))
+    until(lambda: len(fake.pushes) >= 2)
+    alerts = sorted(push.body["aps"]["alert"]["title"] for push in fake.pushes)
+    assert alerts == sorted(["Bring Ana the mug", push.GENERIC_TITLE])  # Messages is kept home by default; a calendar fact isn't
+    assert not any(b"keys" in push.raw or b"14th" in push.raw for push in fake.pushes)
+
+
+def test_what_a_reminder_was_made_from_follows_the_settings_of_the_day_it_goes_off(pushing, now):
+    from june_server.memory.pagefile import Source
+
+    client, fake = pushing
+    store = state(client).mine.store
+    page = store.create("person", "Sam")
+    store.add_fact(page.id, "Moves into the flat on the 14th", source=Source(kind="mail", id="src_m2", title="Mail from Sam"))
+    state(client).mine.index.rebuild(store.pages(), store.head())
+    turn = {}
+    tool(client, "search_memory", turn=turn, query="Sam flat")
+    tool(client, "remind_me", turn=turn, text="Bring Sam the keys", when="in 2 hours")
+    state(client).privacy.settings.never_send = ["mail"]  # tightened after it was set
+    now["now"] = at(14, 1)
+    run(client, state(client).schedule.tick, at(14, 1))
+    until(lambda: len(fake.pushes) == 1)
+    assert fake.pushes[0].body["aps"]["alert"] == {"title": push.GENERIC_TITLE}
+
+
+def test_undoing_a_change_to_a_draft_puts_its_old_words_on_todays_card_too(real):
+    tool(real, "draft", kind="message", to=["Sam"], text="Running late")
+    draft_id = state(real).drafts.all()[0].id
+    tool(real, "draft", id=draft_id, to=["Sam", "Ana"], text="Running 20 minutes late")
+    card = state(real).today.cards[f"card_draft_{draft_id}"]
+    assert card.title == "Draft message to Sam, Ana" and "20 minutes" in card.body
+    ok(undo(real, newest(real)), contract.ACTIVITY)
+    card = state(real).today.cards[f"card_draft_{draft_id}"]
+    assert card.title == "Draft message to Sam" and card.body == "Running late"
+    shown = [c for c in real.get("/v1/today").json()["cards"] if c["id"] == f"card_draft_{draft_id}"]
+    assert [(c["title"], c["body"]) for c in shown] == [("Draft message to Sam", "Running late")]
+
+
+def test_putting_back_a_cancelled_repeat_goes_on_from_its_next_time_not_the_one_that_went_by(real, now):
+    tool(real, "remind_me", text="Stretch", when="in 1 hour", repeat="daily")
+    item_id = state(real).schedule.items[0].id
+    tool(real, "scheduled", cancel=item_id)
+    gone = newest(real)
+    now["now"] = at(13, 15)  # the cancelled time (13:00) went by
+    ok(undo(real, gone), contract.ACTIVITY)
+    (back,) = state(real).schedule.items
+    assert back.id == item_id and back.at == at(13, 0, day=3)  # tomorrow at the same clock on the wall
+    assert run(real, state(real).schedule.tick, at(13, 16)) == []  # and it doesn't go off now
+    assert not [m for m in state(real).messages if "missed" in m.text]
+    # A reminder for once, whose time went by, can't be put back.
+    tool(real, "remind_me", text="Call the dentist", when="in 1 hour")
+    once = [i for i in state(real).schedule.items if i.repeat == ""][0]
+    tool(real, "scheduled", cancel=once.id)
+    cancelled = newest(real)
+    now["now"] = at(15)
+    fails(undo(real, cancelled), 409, "conflict")

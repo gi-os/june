@@ -17,6 +17,7 @@ from . import clock
 from .activity import ActivityLog, Undo
 from .commands import MOST_FILE
 from .errors import ApiError
+from .proposals import draft_card
 from .memory.store import WikiError
 
 log = logging.getLogger("june.activity")
@@ -199,14 +200,18 @@ class Changes:
             raise _conflict("That is not scheduled any more")
 
     def _undo_unschedule(self, args: dict) -> None:
-        from .schedule import Item
+        from .schedule import Item, next_time
 
         schedule = self.state.schedule
         item = Item.read(args["item"])
         if any(other.id == item.id for other in schedule.items):
             return
-        if item.at <= clock.now() and not item.repeat:
-            raise _conflict("That time has passed")
+        now = clock.now()
+        if item.at <= now:
+            if not item.repeat:
+                raise _conflict("That time has passed")
+            # The time that was cancelled has gone by: a repeat goes on from its next time, it doesn't fire that one now.
+            item.at = next_time(item.at, item.repeat, now, item.wall_time())
         schedule.add(item)
 
     # --- drafts June wrote (agent_tools.draft) ---
@@ -255,7 +260,8 @@ class Changes:
 
         self._draft_untouched(args)
         before = args["before"]
-        self.state.drafts.revise(args["id"], DraftPatch(text=before["text"], subject=before["subject"] or "", to=before["to"] or []))
+        draft = self.state.drafts.revise(args["id"], DraftPatch(text=before["text"], subject=before["subject"] or "", to=before["to"] or []))
+        self.state.today.put(draft_card(draft))  # the card copies the words: put the restored ones on Today
 
     # --- proposals and Desk tasks that finished ---
 

@@ -646,6 +646,24 @@ class Notifier:
             or _TOUCHES["money"].search(text)
         )
 
+    def categories_of(self, pages) -> set[str]:
+        """The privacy categories of what these wiki pages hold: where their facts came from (mail, Messages, notes...),
+        visits (location) and contacts. Kept with whatever is written from them, so a push of it can be checked later."""
+        from .brain import SOURCE_CATEGORY
+
+        importer = self.state.importer
+        visits, contacts = set(importer.visit_facts()), set(importer.contact_pages())
+        found: set[str] = set()
+        for page in pages:
+            if page.id in contacts:
+                found.add("contacts")
+            for fact in page.facts:
+                if fact.source is not None:
+                    found.add(SOURCE_CATEGORY.get(fact.source.kind, fact.source.kind))
+                if fact.id in visits:
+                    found.add("location")
+        return found
+
     def proposal_private(self, proposal) -> bool:
         """A proposal's words may hold what stays home: its kind says what it is about, and a cost is Money."""
         about = {"email": "mail", "message": "messages", "payment": "money", "purchase": "money", "calendar": "calendar", "reminder": "reminders"}

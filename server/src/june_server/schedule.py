@@ -135,6 +135,7 @@ class Item:
     by: str = "june"  # who made it: june, or you (a later screen in the app)
     wall: str = ""  # a repeat's clock on the wall, "09:00", kept so one shifted by summer time once doesn't stay shifted
     kept: list[str] = dataclasses.field(default_factory=list)  # what was kept home from the model that wrote it (Claude), as it was then
+    touched: list[str] = dataclasses.field(default_factory=list)  # the privacy categories of what the turn read from memory before writing it
 
     def wall_time(self) -> dt.time | None:
         try:
@@ -161,6 +162,7 @@ class Item:
             model=str(saved.get("model") or ""), made=when(saved.get("made")), tries=int(saved.get("tries") or 0),
             retry_at=when(saved.get("retry_at")), by="you" if saved.get("by") == "you" else "june", wall=str(saved.get("wall") or ""),
             kept=[str(k) for k in saved["kept"]] if isinstance(saved.get("kept"), list) else [],
+            touched=[str(k) for k in saved["touched"]] if isinstance(saved.get("touched"), list) else [],
         )
 
 
@@ -411,5 +413,6 @@ class Schedule:
         # And a push, when the app is closed: the words the owner (or June, for them) set, unless they may not leave home.
         self.state.notifier.notify(
             Note(kind="reminders", key=entry["card"], title=item.title, body="Reminder", card_id=entry["card"],
-                 private=self.state.notifier.is_private(categories=("task",), text=item.title))
+                 # Its words may come from what stays home (a fact from Messages, say, read in the turn that set it).
+                 private=self.state.notifier.is_private(categories=("task", *item.touched), text=item.title))
         )

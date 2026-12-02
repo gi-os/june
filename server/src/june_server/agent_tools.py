@@ -365,7 +365,9 @@ class AgentTools:
             return "Say what to remind them of.", None
         at, repeat = self._time(args)
         where, model, kept = self._made_by(turn)
-        item = self.state.schedule.add(Item(Schedule.new_id(), "reminder", text, at, repeat, where=where, model=model, kept=kept))
+        item = self.state.schedule.add(
+            Item(Schedule.new_id(), "reminder", text, at, repeat, where=where, model=model, kept=kept, touched=sorted(turn.get("touched") or ()))
+        )
         when = when_words(at, clock.now()) + (f", {repeat}" if repeat else "")
         self.state.changes.scheduled(item, when)
         return f"Set for {when} (id {item.id}).", ToolLine(summary=f"reminder for {when}"[:70])
