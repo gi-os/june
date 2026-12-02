@@ -37,6 +37,7 @@ from .memory.pagefile import PageFormatError
 from .memory.store import NoSuchFact, NoSuchPage, OwnersWord, WikiError
 from .memory.wiki import WikiMemory
 from .models import IngestItem, iso
+from .redact import _normalize as _folded
 from .redact import contains_secret
 
 log = logging.getLogger("june.import")
@@ -52,10 +53,15 @@ _LOOKS_LIKE_A_NAME = re.compile(r"^[^\W\d_][\w .'-]{0,60}$")
 
 def take_out_secrets(text: str) -> str:
     """The text with secrets masked: the full redactor (``redact.py``) plus the sign-in code and link wording of mail
-    and texts. (Imported here, not at the top: ``inbox`` imports this module.)"""
+    and texts. (Imported here, not at the top: ``inbox`` imports this module.)
+
+    The redactor reads text folded to look-alikes (full-width letters, invisible marks) so a disguised secret is
+    found, and hands that folded text back. Text with no secret in it is returned as it was written: names are
+    keys of the wiki ("Ａｎｎｅ" and "Anne" are two pages), and a sync must find the page it made."""
     from .inbox.redact import redact_all
 
-    return redact_all(text)
+    masked = redact_all(text)
+    return text if masked == _folded(text) else masked
 
 
 def clean(text: str | None, most: int = 200) -> str:

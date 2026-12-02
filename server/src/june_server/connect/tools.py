@@ -6,6 +6,7 @@ import asyncio
 import contextvars
 import dataclasses
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
 
@@ -14,7 +15,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
 from .. import clock
-from ..brain import ModelError, describe, looks_broken, meaningful_words, system_prompt, tidy
+from ..brain import ModelError, describe, looks_broken, meaningful_words, shielded, system_prompt, tidy
 from ..importer import clean, clean_fact, take_out_secrets
 from ..inbox.hidden import recalled
 from ..memory.pagefile import Page
@@ -103,20 +104,34 @@ def build_server(state, journal: Journal, limit: WriteLimit) -> MCPServer:
         """What stays home from Claude: never_send, recordings, and any space whose cloud rule is not "allowed"."""
         return state.withheld_for(_CLOUD)
 
-    def visible(page: Page) -> Page | None:
-        """The page as Claude may read it, by the same rules as any cloud model (``brain.shielded``): a fact from a
-        source kept at home is gone, and so is a summary that may have been written from it. None when nothing is left."""
+    def viewer() -> Callable[[Page], Page | None]:
+        """How Claude may see a page, made once per tool call: the same rules as any cloud model (``brain.shielded``).
+        A fact from a source kept at home is gone, and so are a summary that may have been written from it and the
+        page's history (a fact taken off a page leaves its words there as "no longer true", whatever its source).
+        The lookups behind the rules walk the whole wiki, so they are made here once, and only for what is withheld.
+        The result is None for a page with nothing left to show."""
         if cloud_off():
-            return None
-        kept = state.shield([page], withheld())
-        return kept[0] if kept else None
+            return lambda page: None
+        journal.mark_legacy_writes()  # before the first read: Claude's earlier notes are Claude's to read back
+        kept_home = withheld()
+        visits = state.importer.visit_facts() if "location" in kept_home else frozenset()
+        contacts = state.importer.contact_pages() if "contacts" in kept_home else frozenset()
+        claude_chats = state.cloud_chat_sources()
+
+        def see(page: Page) -> Page | None:
+            if not kept_home:
+                return page
+            kept = shielded([page], kept_home, visit_facts=visits, contact_pages=contacts, cloud_sources=claude_chats)
+            return dataclasses.replace(kept[0], history=[]) if kept else None
+
+        return see
 
     def recall_for_claude(question: str) -> list[Page]:
         """The pages a question is about, as Claude may see them: scored on what is visible, so a page only a hidden
         fact matched neither comes back nor takes the place of one that matches in the open. They come back as shown."""
         if cloud_off():
             return []
-        return recalled(state.memory, question, set(), see=visible)
+        return recalled(state.memory, question, set(), see=viewer())
 
     def brain():
         if state.brain is None:
@@ -150,7 +165,7 @@ def build_server(state, journal: Journal, limit: WriteLimit) -> MCPServer:
     async def list_pages(kind: Kind | None = None) -> str:
         """List the pages in June's memory with a line about each, optionally only one kind."""
         pages = [page for page in state.memory.store.pages() if kind is None or page.kind == kind]
-        pages = [page for page in map(visible, pages) if page is not None]
+        pages = [page for page in map(viewer(), pages) if page is not None]
         pages.sort(key=lambda page: page.title.casefold())
         lines = [f"- {page.title} ({page.kind}): {page.summary[:100]}".rstrip(": ") for page in pages[:MOST_LISTED]]
         if len(pages) > MOST_LISTED:
@@ -162,7 +177,8 @@ def build_server(state, journal: Journal, limit: WriteLimit) -> MCPServer:
         """Read one page of June's memory in full, by its title or another name it goes by."""
         store = state.memory.store
         found = store.find(name)
-        page = visible(found) if found is not None else None
+        see = viewer()
+        page = see(found) if found is not None else None
         if page is None and found is not None and not cloud_off():
             # Asked for by name, so only its title shows, and no fact, summary, history or link of it.
             page = dataclasses.replace(found, summary="", facts=[], history=[], links=[], aliases=[])
@@ -170,7 +186,7 @@ def build_server(state, journal: Journal, limit: WriteLimit) -> MCPServer:
             titles = []
             for page_id in (state.memory.index.search(name, 5) or []) if not cloud_off() else []:
                 try:
-                    near = visible(store.get(page_id))
+                    near = see(store.get(page_id))
                 except NoSuchPage:  # removed since the index saw it
                     continue
                 if near is not None:  # a page Claude may not read does not even show as a near miss

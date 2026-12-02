@@ -208,3 +208,75 @@ def test_a_space_that_is_not_allowed_in_the_cloud_stays_home_over_mcp(rig):  # n
     token = pair(rig.client)
     text = said(rig.client, token, "read_page", name="Q4 plan")
     assert "kickoff" in text and "vendor budget" not in text
+
+
+# --- review: history, older notes from Claude, speed, names ------------------------------------
+
+
+def test_a_removed_fact_leaves_no_words_in_the_history_Claude_reads(rig):  # noqa: F811
+    """The owner removes the one Messages fact on a page that still has a fact in the open: nothing was filtered out
+    of the current facts, but the removed fact's words are in the page's history."""
+    store = rig.state.mine.store
+    page = store.create("person", "Kim Ito")
+    gone = store.add_fact(page.id, "Kim Ito is quitting the band.", source=HOME)
+    store.add_fact(page.id, "Kim Ito plays bass.", by="you")
+    store.remove_fact(page.id, gone.id)
+    assert any("quitting" in past.text for past in store.find("Kim Ito").history)
+    rig.state.mine.index.rebuild(store.pages(), store.head())
+    token = pair(rig.client)
+    text = said(rig.client, token, "read_page", name="Kim Ito")
+    assert "bass" in text and "quitting" not in text and "No longer true" not in text
+    assert hidden.shown(store.find("Kim Ito"), {"message"}).history == []
+
+
+def test_notes_Claude_wrote_before_the_upgrade_are_still_Claude_to_read(rig):  # noqa: F811
+    from june_server.connect.learn import source_for
+
+    store = rig.state.mine.store
+    page = store.create("person", "Maya")
+    old = source_for("Claude Code", rig.state.mine.store.find("Maya").created)  # a write from before facts were marked
+    store.add_fact(page.id, "Maya plays the cello.", source=old, date=page.created)
+    # June's own chat at home: a chat fact too, never Claude's to read, whatever its title says.
+    store.add_fact(page.id, "Maya hides a spare key.", source=Source(kind="chat", id="src_at_home", title="Claude Code"))
+    rig.state.mine.index.rebuild(store.pages(), store.head())
+    assert old.id not in rig.state.cloud_chat_sources()
+    token = pair(rig.client)
+    text = said(rig.client, token, "read_page", name="Maya")
+    assert "cello" in text and "spare key" not in text
+
+
+def test_a_listing_looks_up_the_privacy_marks_once_not_once_per_page(rig, monkeypatch):  # noqa: F811
+    store = rig.state.mine.store
+    for n in range(30):
+        store.add_fact(store.create("person", f"Person {n}").id, f"Person {n} likes tea.", by="you")
+    rig.client.patch("/v1/settings/privacy", json={"never_send": ["messages", "contacts", "location"]})
+    importer_ = rig.state.importer
+    calls = {"contacts": 0, "visits": 0}
+    real_contacts, real_visits = importer_.contact_pages, importer_.visit_facts
+    monkeypatch.setattr(importer_, "contact_pages", lambda: calls.__setitem__("contacts", calls["contacts"] + 1) or real_contacts())
+    monkeypatch.setattr(importer_, "visit_facts", lambda: calls.__setitem__("visits", calls["visits"] + 1) or real_visits())
+    token = pair(rig.client)
+    assert "Person 29" in said(rig.client, token, "list_pages")
+    assert calls == {"contacts": 1, "visits": 1}
+
+
+def test_clean_keeps_a_name_as_written_when_no_secret_is_in_it():
+    assert importer.clean("Ａｎｎｅ Lee") == "Ａｎｎｅ Lee"
+    assert importer.clean("Anne​Lee") == "Anne​Lee"
+    assert importer.clean("A&amp;B") == "A&amp;B"
+    assert nothing_secret(importer.clean(f"Ａｎｎｅ, card {CARD}"))  # but a secret is still found and masked
+
+
+def test_two_contacts_whose_names_differ_only_in_width_stay_two_pages(client):
+    state = client.app.state.june
+    connect(client, "contacts")
+    ingest(
+        client,
+        "contacts",
+        {"id": "c1", "kind": "contact", "title": "Anne", "data": {"company": "Acme"}},
+        {"id": "c2", "kind": "contact", "title": "Ａｎｎｅ", "data": {"company": "Globex"}},
+    )
+    ingest(client, "contacts", {"id": "c2", "kind": "contact", "title": "Ａｎｎｅ", "data": {"company": "Globex"}})  # a second sync
+    summaries = {page.title: page.summary for page in state.mine.store.pages()}
+    assert set(summaries) == {"Anne", "Ａｎｎｅ"}
+    assert "Acme" in summaries["Anne"] and "Globex" in summaries["Ａｎｎｅ"]

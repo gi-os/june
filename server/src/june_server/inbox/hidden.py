@@ -44,8 +44,8 @@ def shown(page, hidden: set[str]):
         return page
     categories = {SOURCE_CATEGORY[kind] for kind in hidden if kind in SOURCE_CATEGORY}
     kept = shielded([page], categories)
-    if kept:
-        return kept[0]
+    if kept:  # shielded leaves the history alone when no current fact was dropped, but a removed fact's words are in it
+        return dataclasses.replace(kept[0], history=[])
     mine = page.summary_by == "you"
     return dataclasses.replace(page, summary=page.summary if mine else "", facts=[], history=[])
 
