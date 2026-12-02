@@ -1,0 +1,319 @@
+#!/usr/bin/env python3
+"""Write June's parts list, and check an installed June against one.
+
+The parts list is a CycloneDX 1.5 JSON file made from server/uv.lock alone: no network, no
+installed packages. It names every package the server uses at the exact version in the lock,
+with the hash of every file the lock lists for it.
+
+  tools/make-parts-list -o june-0.6.0.cdx.json --wheel server/dist/june_server-0.6.0-py3-none-any.whl
+  tools/make-parts-list --check june-0.6.0.cdx.json --python server/.venv/bin/python
+
+The same lock gives the same file, byte for byte, unless a timestamp is asked for.
+"""
+import argparse
+import hashlib
+import json
+import re
+import subprocess
+import sys
+import tomllib
+import uuid
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[1]
+DEFAULT_LOCK = REPO / "server" / "uv.lock"
+
+LIST_INSTALLED = (
+    "import json, importlib.metadata as m; "
+    "print(json.dumps({d.metadata['Name']: d.version for d in m.distributions()}))"
+)
+
+
+class PartsError(Exception):
+    pass
+
+
+def normalize(name):
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def sha256_of(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for block in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+# MARK: The lock
+
+def read_lock(path):
+    try:
+        data = tomllib.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError) as error:
+        raise PartsError(f"can't read {path}: {error}") from None
+    packages = {}
+    for package in data.get("package", []):
+        packages[normalize(package["name"])] = package
+    if not packages:
+        raise PartsError(f"{path} lists no packages")
+    return packages
+
+
+def find_root(packages):
+    roots = [
+        name for name, package in packages.items()
+        if "editable" in package.get("source", {}) or "virtual" in package.get("source", {})
+    ]
+    if len(roots) != 1:
+        raise PartsError(f"expected one project in the lock, found {len(roots)}")
+    return roots[0]
+
+
+def edges(package, extras=()):
+    """What a package depends on: (name, has_marker, extras) for each dependency."""
+    found = list(package.get("dependencies", []))
+    optional = package.get("optional-dependencies", {})
+    for extra in extras:
+        found += optional.get(extra, [])
+    return [(normalize(dep["name"]), "marker" in dep, tuple(dep.get("extra", ()))) for dep in found]
+
+
+def reach(packages, start_edges, follow_markers):
+    seen = set()
+    pending = list(start_edges)
+    while pending:
+        name, marked, extras = pending.pop()
+        if (marked and not follow_markers) or name not in packages:
+            continue
+        key = (name, extras)
+        if key in seen:
+            continue
+        seen.add(key)
+        pending += edges(packages[name], extras)
+    return {name for name, _ in seen}
+
+
+def classify(packages, root):
+    """required: installed everywhere. conditional: only on some systems (an environment
+    marker sits on the way). dev: only in the dev group. extra: something else."""
+    root_package = packages[root]
+    runtime = edges(root_package)
+    dev = [
+        (normalize(dep["name"]), "marker" in dep, tuple(dep.get("extra", ())))
+        for group in root_package.get("dev-dependencies", {}).values()
+        for dep in group
+    ]
+    always = reach(packages, runtime, follow_markers=False)
+    anywhere = reach(packages, runtime, follow_markers=True)
+    in_dev = reach(packages, dev, follow_markers=True)
+    kinds = {}
+    for name in packages:
+        if name == root:
+            continue
+        if name in always:
+            kinds[name] = "required"
+        elif name in anywhere:
+            kinds[name] = "conditional"
+        elif name in in_dev:
+            kinds[name] = "dev"
+        else:
+            kinds[name] = "extra"
+    return kinds
+
+
+# MARK: The parts list
+
+def files_of(name, package):
+    source = package.get("source", {})
+    if "registry" not in source:
+        return []
+    files = []
+    if "sdist" in package:
+        files.append(package["sdist"])
+    files += package.get("wheels", [])
+    entries = []
+    for entry in files:
+        digest = entry.get("hash", "")
+        if not digest.startswith("sha256:"):
+            raise PartsError(f"{name} {package['version']}: a file in the lock has no sha256 hash")
+        entries.append((entry["url"], digest.removeprefix("sha256:")))
+    if not entries:
+        raise PartsError(f"{name} {package['version']}: the lock lists no files with hashes")
+    return sorted(set(entries))
+
+
+def purl(name, version):
+    return f"pkg:pypi/{name}@{version}"
+
+
+def build(lock_path, *, version=None, commit=None, wheel=None, contract=None, timestamp=None):
+    packages = read_lock(lock_path)
+    root = find_root(packages)
+    kinds = classify(packages, root)
+    root_version = version or packages[root]["version"]
+    lock_hash = sha256_of(lock_path)
+
+    components = []
+    for name in sorted(kinds):
+        package = packages[name]
+        kind = kinds[name]
+        component = {
+            "type": "library",
+            "bom-ref": purl(name, package["version"]),
+            "name": name,
+            "version": package["version"],
+            "purl": purl(name, package["version"]),
+            "scope": "required" if kind == "required" else "optional",
+        }
+        properties = []
+        if kind != "required":
+            properties.append({"name": "june:use", "value": kind})
+        source = package.get("source", {})
+        if "registry" not in source:
+            properties.append({"name": "june:source", "value": next(iter(source), "unknown")})
+        if properties:
+            component["properties"] = properties
+        references = [
+            {"type": "distribution", "url": url, "hashes": [{"alg": "SHA-256", "content": digest}]}
+            for url, digest in files_of(name, package)
+        ]
+        if references:
+            component["externalReferences"] = references
+        components.append(component)
+
+    root_ref = f"june-server@{root_version}"
+    root_component = {
+        "type": "application",
+        "bom-ref": root_ref,
+        "name": "june-server",
+        "version": root_version,
+    }
+    if wheel:
+        root_component["hashes"] = [{"alg": "SHA-256", "content": sha256_of(wheel)}]
+        root_component["properties"] = [{"name": "june:wheel", "value": Path(wheel).name}]
+    properties = [{"name": "june:uv-lock-sha256", "value": lock_hash}]
+    if commit:
+        properties.append({"name": "june:commit", "value": commit})
+    if contract:
+        properties.append({"name": "june:contract-version", "value": contract})
+    root_component.setdefault("properties", [])
+    root_component["properties"] += properties
+
+    graph = [{
+        "ref": root_ref,
+        "dependsOn": sorted(purl(n, packages[n]["version"]) for n, _, _ in edges(packages[root])),
+    }]
+    for name in sorted(kinds):
+        graph.append({
+            "ref": purl(name, packages[name]["version"]),
+            "dependsOn": sorted({
+                purl(n, packages[n]["version"]) for n, _, _ in edges(packages[name]) if n in packages
+            }),
+        })
+
+    metadata = {
+        "tools": {"components": [{"type": "application", "name": "make-parts-list"}]},
+        "component": root_component,
+    }
+    if timestamp:
+        metadata["timestamp"] = timestamp
+    return {
+        "bomFormat": "CycloneDX",
+        "specVersion": "1.5",
+        # The same lock always gives the same number, so the file stays reproducible.
+        "serialNumber": f"urn:uuid:{uuid.uuid5(uuid.NAMESPACE_URL, 'june-parts-list:' + lock_hash)}",
+        "version": 1,
+        "metadata": metadata,
+        "components": components,
+        "dependencies": graph,
+    }
+
+
+# MARK: Checking an install
+
+def installed_packages(python):
+    result = subprocess.run(
+        [python, "-I", "-c", LIST_INSTALLED], capture_output=True, text=True, check=False
+    )
+    if result.returncode != 0:
+        raise PartsError(f"can't list the packages of {python}")
+    return {normalize(name): version for name, version in json.loads(result.stdout).items()}
+
+
+def compare(parts, installed):
+    """Returns (lines, ok)."""
+    root = parts["metadata"]["component"]
+    listed = {component["name"]: component for component in parts["components"]}
+    lines, ok = [], True
+
+    def problem(text):
+        nonlocal ok
+        ok = False
+        lines.append(f"✗ {text}")
+
+    seen = installed.get(normalize(root["name"]))
+    if seen is None:
+        problem(f"{root['name']} is not installed")
+    elif seen != root["version"]:
+        problem(f"{root['name']} is {seen}, the parts list says {root['version']}")
+    else:
+        lines.append(f"✓ {root['name']} {seen}")
+
+    for name, component in sorted(listed.items()):
+        have = installed.get(name)
+        if have is None:
+            if component["scope"] == "required":
+                problem(f"{name} {component['version']} is missing")
+        elif have != component["version"]:
+            problem(f"{name} is {have}, the parts list says {component['version']}")
+    for name, have in sorted(installed.items()):
+        if name != normalize(root["name"]) and name not in listed:
+            problem(f"{name} {have} is installed but not in the parts list")
+    if ok:
+        matching = sum(1 for name in listed if name in installed)
+        lines.append(f"✓ {matching} packages match the parts list, and nothing else is installed")
+    return lines, ok
+
+
+# MARK: Command line
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Write June's parts list, or check an install against one.")
+    parser.add_argument("--lock", default=str(DEFAULT_LOCK), help="the uv.lock to read (default: server/uv.lock)")
+    parser.add_argument("-o", "--output", help="write the parts list here (default: standard output)")
+    parser.add_argument("--version", help="June's version (default: the one in the lock)")
+    parser.add_argument("--commit", help="the commit this was made from")
+    parser.add_argument("--wheel", help="a built server wheel; its SHA-256 goes on the June entry")
+    parser.add_argument("--contract", help="the API contract version, for the record")
+    parser.add_argument("--timestamp", help="an ISO 8601 time for the file (default: none, so it stays reproducible)")
+    parser.add_argument("--check", metavar="PARTS", help="compare an install with this parts list instead")
+    parser.add_argument("--python", help="with --check: the install's Python (default: server/.venv/bin/python)")
+    args = parser.parse_args(argv)
+    try:
+        if args.check:
+            python = args.python or str(REPO / "server" / ".venv" / "bin" / "python")
+            if not Path(python).exists():
+                raise PartsError(f"{python} doesn't exist; pass --python")
+            parts = json.loads(Path(args.check).read_text(encoding="utf-8"))
+            lines, ok = compare(parts, installed_packages(python))
+            print("\n".join(lines))
+            return 0 if ok else 1
+        document = build(
+            args.lock, version=args.version, commit=args.commit, wheel=args.wheel,
+            contract=args.contract, timestamp=args.timestamp,
+        )
+        text = json.dumps(document, indent=2) + "\n"
+        if args.output:
+            Path(args.output).write_text(text, encoding="utf-8")
+            print(f"Wrote {args.output}: {len(document['components'])} packages.", file=sys.stderr)
+        else:
+            sys.stdout.write(text)
+        return 0
+    except (PartsError, OSError, json.JSONDecodeError, KeyError) as error:
+        print(f"make-parts-list: {error}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
