@@ -3,6 +3,7 @@
 import datetime as dt
 
 from fastapi import APIRouter, Request, Response
+from starlette.convertors import Convertor, register_url_convertor
 
 from .. import signing
 from ..deps import OUT, calling_device
@@ -10,6 +11,22 @@ from ..errors import not_found
 from ..models import Device, DeviceKeys
 
 router = APIRouter(tags=["Devices"])
+
+
+class DeviceId(Convertor):
+    """Only a device id (``dev_…``) matches ``/devices/{device_id}``, so ``/devices/push`` and ``/devices/keys``
+    reach their own routes whatever order the routers are in."""
+
+    regex = "dev_[A-Za-z0-9_-]+"
+
+    def convert(self, value: str) -> str:
+        return value
+
+    def to_string(self, value: str) -> str:
+        return value
+
+
+register_url_convertor("device_id", DeviceId())
 
 
 def shown(devices, record: dict, me: dict | None) -> Device:
@@ -43,8 +60,8 @@ def devices(request: Request) -> list[Device]:
 
 @router.put("/devices/keys", response_model=Device, **OUT)
 def add_keys(body: DeviceKeys, request: Request) -> Device:
-    """Keys for a device paired before signed approvals, sent once. Taken at once if no device signs yet;
-    otherwise the device waits for one that signs to let it in."""
+    """Keys for a device that has none, sent once. Taken at once if no device signs yet; otherwise the
+    device waits for one that signs to let it in."""
     registry = request.app.state.devices
     keys = signing.keys_from(body)
     token = request.headers.get("authorization", "").partition(" ")[2].strip()
@@ -55,7 +72,7 @@ def add_keys(body: DeviceKeys, request: Request) -> Device:
     return shown(registry, record, record)
 
 
-@router.delete("/devices/{device_id}", status_code=204, response_class=Response)
+@router.delete("/devices/{device_id:device_id}", status_code=204, response_class=Response)
 def unpair(device_id: str, request: Request) -> None:
     """Unpair a device. It only takes power away, so any app device may unpair any other."""
     if request.app.state.devices.revoke_id(device_id) is None:

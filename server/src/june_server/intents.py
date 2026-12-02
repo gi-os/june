@@ -233,7 +233,7 @@ class Parts:
     trigger: str | None = None  # "schedule" for a job June runs on her own; left out for you
     source: str | None = None  # that job's id
     task: str | None = None  # the Desk task that asked, for a grant that lasts the task
-    # Needs a signature from every device, even one paired before 0.10 and before any device signs: an outside
+    # Needs a signature from every device, even one without keys and before any device signs: an outside
     # app's sign-in, which has no pairing code behind it.
     always_signed: bool = False
 

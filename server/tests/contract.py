@@ -289,6 +289,7 @@ DEVICE = {
 }
 STATUS = {
     "version": text,
+    "contract": Opt(text),  # new in 0.10
     "brain": {"where": OneOf("local", "cloud"), "model": text},
     "machines": [{"role": OneOf("gpu", "server", "mac"), "online": boolean, "detail": text}],
     "models": [{"id": ident, "where": OneOf("local", "cloud"), "ready": boolean}],

@@ -23,8 +23,8 @@ wrong codes overall turn pairing off until the server restarts.
 Since contract 0.10 a device also has a scope (``app``, ``mcp`` or ``read``) and, when its app
 makes them, two public keys (``tap`` and ``auth``) that sign its approvals. A new ``app`` device
 that signs can approve at once only if no device signs yet; otherwise it waits until one that does
-lets it in (``signing.py`` makes that ``device.add`` proposal). Who may still approve unsigned is
-in ``signing.py`` too.
+lets it in (``signing.py`` makes that ``device.add`` proposal). A device without keys approves
+unsigned until signed only is on; the rules are in ``signing.py``.
 """
 
 from __future__ import annotations
@@ -442,7 +442,7 @@ class Devices:
             return [_public(record) for record in self._signers()]
 
     def set_keys(self, token: str, keys: dict) -> dict:
-        """Keys for a device paired before 0.10 (``PUT /devices/keys``). Taken at once when no device signs yet;
+        """Keys for a device that has none (``PUT /devices/keys``). Taken at once when no device signs yet;
         otherwise the device waits to be let in. Keys are never replaced: pairing again is the way."""
         with self._changing():
             found = self._devices.get(_digest(token))
@@ -450,8 +450,6 @@ class Devices:
                 raise ApiError(401, "unauthorized", "Missing or unknown device token")
             if found.get("keys"):
                 raise ApiError(409, "conflict", "This device already has keys. To change them, pair it again.")
-            if not self.moving.paired_before(found["id"]):
-                raise ApiError(409, "conflict", "Only a device paired before signed approvals can add keys. Pair it again.")
             found["keys"] = {"tap": keys["tap"], "auth": keys["auth"]}
             found["let_in"] = scope_of(found) == "app" and not self._signers()
             self._save()
@@ -478,8 +476,8 @@ class Devices:
                     return
 
     def can_approve(self, record: dict | None) -> bool:
-        """Whether a device can approve now: an ``app`` device that signs and was let in, or one paired before
-        0.10, without keys, while signed only is off."""
+        """Whether a device can approve now: an ``app`` device that signs and was let in, or one without keys
+        while signed only is off."""
         if not record or scope_of(record) != "app":
             return False
         if signs(record):

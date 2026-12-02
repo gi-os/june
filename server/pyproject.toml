@@ -41,4 +41,3 @@ testpaths = ["tests"]
 addopts = "-q"
 # A stream that never ends should fail a test, not hang the run.
 timeout = 60
-markers = ["signed: the real rule for approving unsigned (see tests/conftest.py)"]

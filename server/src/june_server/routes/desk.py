@@ -62,7 +62,7 @@ async def decide(
     state: State = Depends(get_state),
 ) -> None:
     """For apps from before signed approvals. An approval here is the proposal on the approval event, decided
-    unsigned: only a device paired before 0.10 may, until signed only is on. Denying works for any device."""
+    unsigned: a device without keys may, until signed only is on. Denying works for any device."""
     proposal_id = state.tasks.proposal_of(task_id, approval_id)
     if proposal_id is None or not state.proposals.has(proposal_id):
         # An approval from before proposals (a task kept from an older server): unsigned rules all the same.

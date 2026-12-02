@@ -40,15 +40,3 @@ def client(anon):
     assert paired.status_code == 200, paired.text
     anon.headers["Authorization"] = f"Bearer {paired.json()['token']}"
     return anon
-
-
-@pytest.fixture(autouse=True)
-def paired_the_old_way(request, monkeypatch):
-    """The tests written before signed approvals (contract 0.10) pair like an older app: without keys,
-    approving unsigned. So their devices count as paired before 0.10, as on a server that moved to 0.10 with
-    them. Tests marked ``signed`` get the real rule: only devices the server had when it moved may."""
-    if request.node.get_closest_marker("signed"):
-        return
-    from june_server.signing import Moving
-
-    monkeypatch.setattr(Moving, "paired_before", lambda self, device_id: True)

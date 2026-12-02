@@ -146,7 +146,7 @@ class Intent(Model):
 
 
 class ApprovedBy(Model):
-    """Who approved a proposal, and with which of the device's keys (``none``: a device paired before 0.10)."""
+    """Who approved a proposal, and with which of the device's keys (``none``: a device without keys, approving unsigned)."""
 
     device_id: str | None = None
     name: str | None = None
@@ -306,6 +306,7 @@ class Brain(Model):
 
 class Status(Model):
     version: str
+    contract: str | None = None  # the version of docs/api.md the server follows (new in 0.10)
     brain: Brain
     machines: list[Machine]
     models: list[ModelInfo]

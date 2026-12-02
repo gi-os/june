@@ -1,13 +1,18 @@
 """Who may approve, and how an approval is checked (contract 0.10, Signed approvals and Moving to 0.10).
 
-Two things live in ``<data_dir>/signing.json``, a small file the server writes the first time it runs
-with signed approvals:
+Until the iPhone app signs, nothing changes for it: an ``app`` device that sent no keys approves
+without a signature, the 0.9 way, until signed only is on, whenever it was paired. A device that sent
+keys always signs. Some approvals never go unsigned once a device can sign: letting a new device in
+(``device.add``) and changing the rules (``policy.change``) once any device signs, and an outside
+app's sign-in always.
 
-- ``paired_before``: the devices the server had at that moment. They may still approve without a
-  signature, the 0.9 way, until signed only is on. Devices paired later never may.
+``<data_dir>/signing.json``, written the first time the server runs with signed approvals, keeps:
+
 - ``signed_only``: when on, every approval must be signed. ``set_signed_only`` flips it; turning it on
   needs an ``app`` device that signs, so you can't lock yourself out. (Turning it off is a
   ``policy.change`` the owner approves; the autonomy settings call this once that is approved.)
+- ``paired_before``: the devices the server had at that moment, for the record. Approving unsigned
+  doesn't depend on it.
 
 ``check`` is the signature check ``POST /proposals/{id}`` runs for a first approval, in the
 contract's order after the revision, expiry and pause checks: there is a signature (unless this
@@ -78,8 +83,8 @@ class Moving:
         return device_id in self._before
 
     def may_approve_unsigned(self, device_id: str) -> bool:
-        """A device paired before 0.10 may approve without a signature until signed only is on."""
-        return not self._signed_only and self.paired_before(device_id)
+        """A device without keys may approve without a signature until signed only is on (its app can't sign yet)."""
+        return not self._signed_only
 
     def set_signed_only(self, on: bool, devices=None) -> None:
         """Turn signed only on or off. On needs an ``app`` device that signs (``409 conflict`` otherwise).
@@ -159,9 +164,9 @@ def must_sign(device: dict, devices, kind: str) -> bool:
 def _why_signed(device: dict, devices, kind: str) -> str:
     if device.get("keys"):
         return "Approvals from this device are signed. Update June on your phone."
-    if devices.moving.paired_before(device["id"]) and not devices.moving.signed_only:
+    if not devices.moving.signed_only:
         return "This needs a signed approval from a device that signs."
-    return "This device can't sign approvals. Update June on your phone and pair it again."
+    return "Signed only is on, and this device can't sign approvals. Update June on your phone."
 
 
 # --- letting a new device in ----------------------------------------------------------------------

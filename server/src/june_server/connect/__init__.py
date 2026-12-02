@@ -117,7 +117,7 @@ class Connect:
         found = self.store.access(token)
         if found:
             return Caller(name=(found.claims or {}).get("name") or "Claude", how="connection")
-        if self.devices.knows(token):
+        if self.devices.knows(token) and self.devices.scope_of(token) in ("app", "mcp"):  # a read token only reads /v1
             return Caller(name=self.devices.name_of(token) or "Claude", how="device")
         return None
 

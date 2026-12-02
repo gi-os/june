@@ -28,8 +28,6 @@ from june_server.devices import Devices
 from june_server.models import Intent, Proposal, ProposalDetail
 from june_server.proposals import Proposals
 
-pytestmark = pytest.mark.signed  # the real rule: devices paired here are not "paired before 0.10"
-
 
 class Device:
     """One paired device on the shared test client: its token goes on each of its requests."""
@@ -172,6 +170,33 @@ def test_scopes(server):
     fails(reader.get("/v1/proposals"), 401, "unauthorized")
 
 
+def test_the_device_routes_leave_push_and_keys_to_their_own_routes(server):
+    """``DELETE /devices/{id}`` only matches a device id, so a ``DELETE /devices/push`` (contract 0.9) reaches its own
+    route even when that route is registered after this one."""
+    from fastapi import Response
+
+    phone = pair(server, "iPhone", Phone())
+    server.app.router.add_api_route("/v1/devices/push", lambda: Response(status_code=204), methods=["DELETE"])
+    assert phone.delete("/v1/devices/push").status_code == 204
+    assert phone.delete("/v1/devices/keys").status_code == 405  # PUT only
+    assert phone.get("/v1/devices").status_code == 200
+
+
+def test_status_says_which_contract(server):
+    from june_server import CONTRACT_VERSION
+
+    phone = pair(server, "iPhone")
+    assert ok(phone.get("/v1/status"), contract.STATUS)["contract"] == CONTRACT_VERSION
+
+
+def test_a_read_token_cant_use_mcp(server):
+    reader, tools = pair(server, "Dashboard", scope="read"), pair(server, "Claude Code", scope="mcp")
+    asked = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+    headers = {"Accept": "application/json, text/event-stream"}
+    assert server.post("/mcp", json=asked, headers={**headers, "Authorization": f"Bearer {reader.token}"}).status_code == 401
+    assert server.post("/mcp", json=asked, headers={**headers, "Authorization": f"Bearer {tools.token}"}).status_code == 200
+
+
 def test_unpairing_another_device(server):
     phone, ipad = pair(server, "iPhone", Phone()), pair(server, "iPad")
     assert phone.delete(f"/v1/devices/{ipad.id}").status_code == 204
@@ -231,13 +256,24 @@ def test_a_token_alone_cant_approve_for_a_device_that_signs(server):
     phone = pair(server, "iPhone", Phone())
     fails(phone.approve_unsigned("prop_table"), 403, "signature_required")
     assert phone.proposal("prop_table")["status"] == "waiting"
-    # A device paired on 0.10 without keys (an older app) can read and chat, but never approve.
-    old_app = pair(server, "Old iPhone")
-    assert old_app.paired["can_approve"] is False
-    fails(old_app.approve_unsigned("prop_table"), 403, "signature_required")
-    assert old_app.get("/v1/today").status_code == 200
     # Denying needs no signature.
-    assert ok(old_app.post("/v1/proposals/prop_table", {"decision": "deny", "revision": 1}), contract.PROPOSAL)["status"] == "denied"
+    assert ok(phone.post("/v1/proposals/prop_table", {"decision": "deny", "revision": 1}), contract.PROPOSAL)["status"] == "denied"
+
+
+def test_todays_app_paired_after_the_change_still_approves_until_signed_only(server):
+    """Until the iPhone app signs, nothing changes for it: a phone that sends no keys approves the 0.9 way,
+    whenever it was paired, until signed only is on."""
+    today = pair(server, "iPhone")
+    assert today.paired["can_approve"] is True
+    approved = ok(today.approve_unsigned("prop_latte"), contract.PROPOSAL)
+    assert approved["approved_by"]["signed_with"] == "none" and approved["approved_by"]["device_id"] == today.id
+    assert finished(today, "prop_latte")["status"] == "done"
+    devices = server.app.state.devices
+    phone = pair(server, "New iPhone", Phone())  # the first that signs: let in at once
+    devices.moving.set_signed_only(True, devices)
+    fails(today.approve_unsigned("prop_table"), 403, "signature_required")
+    assert ok(today.get("/v1/devices"), [contract.DEVICE])[0]["can_approve"] is False
+    assert ok(phone.approve("prop_table", key="tap"), contract.PROPOSAL)["status"] == "approved"
 
 
 def test_a_tap_signature_on_an_auth_proposal_is_refused(server):
@@ -529,8 +565,9 @@ def test_an_older_device_adds_its_keys_once(moved):
     old.phone = keys
     fails(old.approve_unsigned("prop_table"), 403, "signature_required")  # from now on it signs
     assert ok(old.approve("prop_table", key="tap"), contract.PROPOSAL)["approved_by"]["signed_with"] == "tap"
-    fresh = pair(server, "iPad")  # paired on 0.10: PUT /devices/keys isn't for it
-    fails(fresh.put("/v1/devices/keys", Phone().keys()), 409, "conflict")
+    fresh = pair(server, "iPad")  # any device without keys may add them once; another signs, so it waits
+    waiting = ok(fresh.put("/v1/devices/keys", Phone().keys()), contract.DEVICE)
+    assert waiting["signs"] is True and waiting["can_approve"] is False and waiting["proposal_id"]
 
 
 def test_an_older_device_adding_keys_waits_when_another_signs(settings):

@@ -2,7 +2,7 @@
 
 from fastapi import APIRouter, Depends, Request, Response
 
-from .. import __version__, sample, signing
+from .. import CONTRACT_VERSION, __version__, sample, signing
 from ..config import Settings
 from ..deps import OUT, bearer_token, get_settings
 from ..models import PairBody, PairResult, Status
@@ -39,5 +39,7 @@ def unpair(request: Request) -> None:
 def status(request: Request, settings: Settings = Depends(get_settings)) -> Status:
     if settings.source is None:
         # No config file: a laptop trying the server out. Show sample machines.
-        return sample.status(__version__, settings)
-    return request.app.state.probes.status(__version__)
+        found = sample.status(__version__, settings)
+    else:
+        found = request.app.state.probes.status(__version__)
+    return found.model_copy(update={"contract": CONTRACT_VERSION})
