@@ -13,9 +13,11 @@ import datetime as dt
 import hashlib
 import json
 import logging
+import os
 import pathlib
 import re
 import secrets
+import tempfile
 import threading
 from collections import Counter
 from collections.abc import AsyncIterator, Callable
@@ -104,6 +106,29 @@ MOST_COMMAND = 2000  # longer than this can't be shown in full for approval
 MOST_CARRY_ON = 4000  # characters of a tool's result June is handed when she carries on after an OK
 BROWSER_CARD = "card_browser"
 STANDALONE = ("msg_checkin_", "msg_say_")  # ids of what June says by herself, not as an answer
+
+
+def _write_atomically(path: pathlib.Path, text: str) -> None:
+    """Write a file so that it is always whole: the new text goes to a scratch file beside it, is flushed to
+    disk, and then replaces the old one in one step. A crash leaves the old file or the new one, never half."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, delete=False) as scratch:
+        scratch_name = scratch.name
+        try:
+            scratch.write(text)
+            scratch.flush()
+            os.fsync(scratch.fileno())
+        except BaseException:
+            scratch.close()
+            with contextlib.suppress(OSError):
+                os.unlink(scratch_name)
+            raise
+    try:
+        os.replace(scratch_name, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(scratch_name)
+        raise
 
 
 class PrivacyChanged(Exception):
@@ -437,15 +462,27 @@ class State:
         return frozenset(self._cloud_sources)
 
     def _note_cloud_source(self, source_id: str) -> None:
-        if source_id in self.cloud_chat_sources():
+        """Mark a source as noted while Claude answered. The whole new list replaces the old file in one step, and
+        counts here only once it is kept: a failed save leaves the old marks as they were and tries again next time."""
+        known = self.cloud_chat_sources()
+        if source_id in known:
             return
-        self._cloud_sources.add(source_id)
-        path = self.settings.server.data_dir / "cloud_chat_sources.json"
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps(sorted(self._cloud_sources)))
+            _write_atomically(self.settings.server.data_dir / "cloud_chat_sources.json", json.dumps(sorted({*known, source_id})))
         except OSError as problem:
             log.warning("Couldn't keep which facts Claude noted: %s", problem.strerror)
+            return
+        self._cloud_sources = {*known, source_id}
+
+    def _tightened(self, brain, was) -> bool:
+        """Whether your privacy settings got stricter for a cloud model since ``was`` was kept home: the cloud
+        turned off, or more kept home. Asked right before every cloud call and every action, never once at
+        the start: a task or a card can wait a long time for an OK."""
+        if getattr(brain, "where", "cloud" if self.on_claude else "local") != "cloud":
+            return False
+        if not self.on_claude and self.privacy.settings.cloud == "never":
+            return True
+        return not self.withheld_for(brain) <= set(was or ())
 
     def model_down(self, brain, problem: Exception) -> str:
         """What the app is told when the model can't answer."""
@@ -605,10 +642,16 @@ class State:
         turn: dict = {"browsed": outside, "fetched": fetched, "withheld": withheld, "brain": brain}  # after outside content a turn saves no skills and writes no files
         offered = await self._offered()
         draft = ""
+
+        def check() -> None:
+            if self._tightened(brain, withheld):  # asked again before each cloud call and each tool, not once at the start
+                raise ModelError("Your privacy settings changed, so this stopped.")
+
         for _ in range(MOST_TOOL_ROUNDS):
             # Streamed: the reply reaches the phone as it's written. The checked version
             # replaces it in `done` if the voice check changes anything.
             answer: dict = {}
+            check()
             async for kind, value in brain.turn(prompt, offered):
                 if kind == "text":
                     yield "delta", value
@@ -618,10 +661,12 @@ class State:
             if not calls:
                 draft = tidy(answer.get("content") or "")
                 if looks_broken(draft):
+                    check()
                     draft = tidy((await brain.call(prompt, offered, choice="none")).get("content") or "")
                 break
             prompt.append(_assistant_turn(answer, calls))
             for call in calls:
+                check()
                 result, line, chip, proposal = await self._use_tool(call, text, turn=turn)
                 prompt.append({"role": "tool", "tool_call_id": call.get("id", ""), "content": result})
                 if line:
@@ -636,12 +681,14 @@ class State:
                     yield "skill", chip
         if not draft:
             # Out of rounds, or a turn with nothing to say: one last answer without tools.
+            check()
             last = await brain.call(prompt, offered, choice="none")
             draft = tidy(last.get("content") or "")
         if looks_broken(draft):
             draft = "hm, that came out garbled. say it again?"
 
         async def rewrite(words: str, hits) -> str:
+            check()
             return await brain.rewrite(prompt, words, hits)
 
         said = chat_tidy(await self.voice.say(chat_tidy(draft), rewrite))
@@ -1580,21 +1627,20 @@ class State:
             nonlocal approvals
             approvals += 1
             where = f" in {folder}" if folder else ""
-            return await run.ask({
+            decision = await run.ask({
                 "id": f"apr_{run.task.id.removeprefix('task_')}_{approvals}",
                 "title": (why or "Run a command")[:120],
                 "command": command,  # the whole command: what's approved is exactly what runs
                 "explain": explain or f"Runs on the home server, in June's workspace{where}. It only runs if you approve.",
             })
+            if self._tightened(brain, withheld):
+                return "deny"  # the OK came after your settings got stricter: nothing happens, and the task stops at its next step
+            return decision
 
         def check() -> None:
             """A task can wait a long time for an OK. If your settings got stricter for a cloud model meanwhile
             (cloud turned off, or more kept home), it stops: what it holds was gathered under the old ones."""
-            if brain.where != "cloud":
-                return
-            if not self.on_claude and self.privacy.settings.cloud == "never":
-                raise PrivacyChanged
-            if not self.withheld_for(brain) <= withheld:
+            if self._tightened(brain, withheld):
                 raise PrivacyChanged
 
         draft = ""
@@ -1675,7 +1721,8 @@ class State:
         if not about or not fact:
             return
         page = store.find(about) or store.create(kind, about)
-        source = PageSource(kind="chat", id="src_" + hashlib.sha256(f"chat:{said}:{fact}".encode()).hexdigest()[:16], title=" ".join(said.split())[:80].strip() or fact[:80])  # one line, as a source title must be
+        who = "claude" if cloud else "home"  # the same words noted at home and with Claude are two sources
+        source = PageSource(kind="chat", id="src_" + hashlib.sha256(f"chat:{who}:{page.id}:{said}:{fact}".encode()).hexdigest()[:16], title=" ".join(said.split())[:80].strip() or fact[:80])  # one line, as a source title must be
         self.mine.index.remember_source(source.id, source.kind, source.title, iso(clock.now()))
         if cloud:
             self._note_cloud_source(source.id)  # before the fact exists: it is never there without its mark
