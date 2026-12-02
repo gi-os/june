@@ -12,7 +12,7 @@ import json
 import re
 from pathlib import Path
 
-VERSION = "0.6"
+VERSION = "0.7"
 
 API_DOC = Path(__file__).resolve().parents[2] / "docs" / "api.md"
 
@@ -263,6 +263,7 @@ ERROR = {"error": {"code": code, "message": text}}
 PAIR = {"token": ident}
 STATUS = {
     "version": text,
+    "brain": {"where": OneOf("local", "cloud"), "model": text},
     "machines": [{"role": OneOf("gpu", "server", "mac"), "online": boolean, "detail": text}],
     "models": [{"id": ident, "where": OneOf("local", "cloud"), "ready": boolean}],
 }

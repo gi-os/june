@@ -326,9 +326,10 @@ class Life:
 
     # --- the day pages ---
 
-    def _entries(self, day: dt.date) -> list[DayEntry]:
+    def _entries(self, day: dt.date, withheld: frozenset[str] = frozenset()) -> list[DayEntry]:
+        """The day's entries. ``withheld`` leaves out the entries of those categories (for a cloud model)."""
         entries = []
-        for moment, item in self._events_on(day):
+        for moment, item in [] if "calendar" in withheld else self._events_on(day):
             all_day = bool((item.get("data") or {}).get("all_day"))
             entries.append(
                 DayEntry(
@@ -338,13 +339,13 @@ class Life:
                     ink="sage",
                 )
             )
-        for moment, item in self._dated("reminders"):
+        for moment, item in [] if "reminders" in withheld else self._dated("reminders"):
             if moment.date() == day and (item.get("data") or {}).get("done"):
                 entries.append(
                     DayEntry(time=_hhmm(moment), text=f"Done: {(item.get('title') or '').strip()}", source=_source("task", "reminders", item, moment), ink="clay")
                 )
         by_place: dict[str, list[dt.datetime]] = {}
-        for moment, item in self._dated("photos"):
+        for moment, item in [] if "photos" in withheld else self._dated("photos"):
             if moment.date() == day:
                 by_place.setdefault((item.get("place") or "").strip(), []).append(moment)
         for place, moments in sorted(by_place.items(), key=lambda pair: pair[1][0]):
@@ -352,7 +353,7 @@ class Life:
             where = f" at {place}" if place else ""
             entries.append(DayEntry(time=_hhmm(moments[0]), text=f"Took {n} photo{'s' if n != 1 else ''}{where}", ink="lilac"))
         seen_places = set()
-        for moment, item in self._dated("location"):
+        for moment, item in [] if "location" in withheld else self._dated("location"):
             place = (item.get("place") or "").strip()
             if moment.date() == day and place and place not in seen_places:
                 seen_places.add(place)
@@ -361,10 +362,13 @@ class Life:
         if chats:
             first = chats[0].created_at.astimezone(clock.now().tzinfo)
             entries.append(DayEntry(time=_hhmm(first), text=f"Talked with June ({len(chats)} message{'s' if len(chats) != 1 else ''})", ink="mist"))
+        # A cloud model is told only of facts noted while Claude answered: one from a chat at home may hold anything.
+        claude_chats = self.state.cloud_chat_sources() if withheld else None
         for page in self.state.mine.store.pages():
             for fact in page.facts:
                 if fact.date == day and fact.source is not None and fact.source.kind == "chat":
-                    entries.append(DayEntry(time="23:59", text=f"Noted on {page.title}: {fact.text}", ink="ochre"))
+                    if claude_chats is None or fact.source.id in claude_chats:
+                        entries.append(DayEntry(time="23:59", text=f"Noted on {page.title}: {fact.text}", ink="ochre"))
         return sorted(entries, key=lambda entry: entry.time)
 
     def day_page(self, day: dt.date) -> DayPage:
@@ -380,7 +384,7 @@ class Life:
         if entries or upcoming:
             busy = len([e for e in entries if e.ink == "sage"]) + len(upcoming)
             note = "A quiet one." if busy <= 1 else "A full day." if busy >= 5 else "A few things on."
-            note = self.written_note(day, entries) or note
+            note = self.written_note(day) or note
         else:
             note = "Nothing here yet."
         return DayPage(
@@ -454,43 +458,50 @@ class Life:
     def _entries_key(entries: list[DayEntry]) -> str:
         return _id(*(f"{e.time} {e.text}" for e in entries))
 
-    def _saved_note(self, day: dt.date, entries: list[DayEntry]) -> dict | None:
-        """What was kept for these entries: {"note": line} or {"note": None} after a line that wasn't kept."""
+    def _seen(self, day: dt.date, brain) -> list[DayEntry]:
+        """The entries the day's line is written from by ``brain``: all of them for a model at home, and for a
+        cloud model only those that may leave home. A line is kept against these, so it's written again when
+        they change (a category let out or kept home again), not only when the day does."""
+        return self._entries(day, self.state.withheld_for(brain))
+
+    def _saved_note(self, day: dt.date) -> dict | None:
+        """What was kept for what the model sees now: {"note": line} or {"note": None} after a line that wasn't kept."""
         try:
             saved = json.loads(self._note_path(day).read_text())
         except (OSError, ValueError):
             return None
-        return saved if saved.get("entries") == self._entries_key(entries) else None
+        return saved if saved.get("entries") == self._entries_key(self._seen(day, self.state.light_brain)) else None
 
-    def written_note(self, day: dt.date, entries: list[DayEntry]) -> str | None:
-        """June's own line for the day, if it has written one for these entries."""
-        saved = self._saved_note(day, entries)
+    def written_note(self, day: dt.date) -> str | None:
+        """June's own line for the day, if it has written one for what the model sees now."""
+        saved = self._saved_note(day)
         return saved.get("note") if saved else None
 
     def needs_note(self, day: dt.date) -> bool:
-        page_entries = self._entries(day)
         return (
             day not in self._writing
-            and bool(page_entries)
-            and self.state.brain is not None
-            and self._saved_note(day, page_entries) is None  # tried once per set of entries
+            and bool(self._entries(day))
+            and self.state.light_brain is not None
+            and self._saved_note(day) is None  # tried once per set of entries
         )
 
-    async def write_note(self, day: dt.date, call=None) -> str | None:
+    async def write_note(self, day: dt.date, call=None, brain=None) -> str | None:
         """Ask the model for the day's line, check it, and keep it. None if it couldn't be had.
 
-        ``call`` is how to ask (the model's ``call`` by default; the background worker passes its own)."""
-        entries = self._entries(day)
-        if not entries or self.state.brain is None or day in self._writing:
+        ``brain`` is the model that will be asked (the brain for small jobs by default). ``call`` is how to ask
+        (that model's ``call`` by default; the background worker passes its own, for the same ``brain``)."""
+        brain = brain or self.state.light_brain  # one lookup: what is private is decided for the model that is sent to
+        if not self._entries(day) or brain is None or day in self._writing:
             return None
         self._writing.add(day)
         try:
-            return await self._write_note(day, entries, call or self.state.brain.call)
+            return await self._write_note(day, call, brain)
         finally:
             self._writing.discard(day)
 
-    async def _write_note(self, day: dt.date, entries: list[DayEntry], call) -> str | None:
-        listing = "\n".join(f"- {e.time} {e.text}" for e in entries)
+    async def _write_note(self, day: dt.date, call, brain) -> str | None:
+        shown = self._seen(day, brain)  # a cloud model is shown only the entries that may leave home
+        listing = "\n".join(f"- {e.time} {e.text}" for e in shown)
         prompt = [
             {"role": "system", "content": self.state.voice.system_prompt()},
             {
@@ -503,7 +514,7 @@ class Life:
             },
         ]
         try:
-            answer = await call(prompt)
+            answer = await (call or brain.call)(prompt) if shown else {}
         except Exception:  # the model is optional here: the plain line stays
             return None
         note = " ".join((answer.get("content") or "").split()).strip('"')
@@ -511,5 +522,5 @@ class Life:
             note = None  # not kept, and not asked for again until the day changes
         path = self._note_path(day)
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"entries": self._entries_key(entries), "note": note}))
+        path.write_text(json.dumps({"entries": self._entries_key(shown), "note": note}))
         return note

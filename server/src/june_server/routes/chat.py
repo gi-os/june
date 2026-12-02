@@ -32,9 +32,10 @@ def messages(
 @router.post("/chat/messages", response_class=StreamingResponse, responses=SSE)
 async def send(body: ChatBody, state: State = Depends(get_state)) -> StreamingResponse:
     images = state.uploads.refs(body.images, "images")
-    # Leaving `agent` out means the local model, as it did before `auto`
-    # existed: an older app must never find its messages going to the cloud.
-    route = state.privacy.route(body.agent or "local", body.text, len(images or []))
+    # Leaving `agent` out means the server's own brain: the model at home, as it did before `auto`
+    # existed (an older app must never find its messages going to the cloud), or Claude on a
+    # server that runs on Claude.
+    route = state.privacy.route(body.agent or state.default_agent(), body.text, len(images or []))
     state.add_your_message(body.text, images)
     pause = state.settings.sample_delay
 
@@ -66,12 +67,14 @@ async def send(body: ChatBody, state: State = Depends(get_state)) -> StreamingRe
                     where = "cloud" if item else "local"
                 else:
                     yield item
-        if where == "local" and state.brain is not None:
-            # The local model, with its tools. Memory, tools and skills are sent as they
+        brain = state.cloud_brain() if where == "cloud" else state.local_brain
+        if brain is not None:
+            # The model, with its tools. Memory, tools and skills are sent as they
             # happen; the reply is checked for bot habits before any of it is sent.
+            # Pictures go only to a cloud model, and only the ones picked for this message.
             reply = None
             try:
-                async for kind, value in state.think(body.text):
+                async for kind, value in state.think(body.text, brain, images):
                     if kind == "done":
                         reply = value
                     elif kind == "delta":
@@ -80,14 +83,19 @@ async def send(body: ChatBody, state: State = Depends(get_state)) -> StreamingRe
                         yield sse.event(kind, dump(value))
             except ModelError as problem:
                 log.warning("Chat: %s", problem)
-                yield sse.event("error", {"code": "unavailable", "message": "Could not reach the model on the GPU box."})
+                yield sse.event("error", {"code": "unavailable", "message": state.model_down(brain, problem)})
                 return
             state.keep(reply)
             yield sse.event("done", dump(reply))  # the checked reply; the app swaps it in
             return
         if state.real:
             # A real server never answers with sample replies.
-            missing = "June has no model set up yet." if where == "local" else "The cloud agent isn't set up yet."
+            if where == "local":
+                missing = "June has no model at home on this server." if state.on_claude else "June has no model set up yet."
+            else:
+                missing = state.claude_problem or (
+                    "June has no Claude key yet." if state.on_claude else "The cloud agent isn't set up yet."
+                )
             yield sse.event("error", {"code": "unavailable", "message": missing})
             return
         reply = state.draft_reply(where, body.text)

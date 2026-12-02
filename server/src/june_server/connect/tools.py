@@ -177,15 +177,16 @@ def build_server(state, journal: Journal, limit: WriteLimit) -> MCPServer:
 
     @mcp.tool(title="Ask June", annotations=reading)
     async def ask_june(question: str) -> str:
-        """Ask June a question. She answers from her own memory, with her local model, and doesn't look anything up or run anything."""
+        """Ask June a question. She answers from her own memory, with her own model, and doesn't look anything up or run anything."""
         question = question.strip()
         if not question:
             raise ToolError("Ask something.")
         if len(question) > MOST_QUESTION:
             raise ToolError(f"Keep the question under {MOST_QUESTION:,} characters.")
         model = brain()
-        pages = recall_for_claude(question)  # the answer goes to Claude
-        system = system_prompt(state.voice.system_prompt(), clock.today(), pages, state.settings.you.name, question)
+        withheld = state.withheld_for(model)  # Claude, if that's June's brain, doesn't read what stays home
+        pages = state.shield(recall_for_claude(question), withheld)  # and the answer goes to Claude too, the one that asked
+        system = system_prompt(state.voice.system_prompt(), clock.today(), pages, state.settings.you.name, question, withheld=withheld)
         messages = [{"role": "system", "content": system + ASK_GUIDE}, {"role": "user", "content": question}]
         try:
             async with model_busy:

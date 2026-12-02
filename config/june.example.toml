@@ -25,11 +25,20 @@ fast_model = "qwen3-30b-a3b"
 # Mac that reads Messages, Notes and Mail for the import
 ssh_host = "MAC-TAILSCALE-NAME"
 
+[brain]
+# Who answers: "local" is the model on the GPU box above. "claude" is Claude through the API, for a
+# home without a GPU box. See server/docs/claude.md.
+provider = "local"
+
 [claude]
-# Optional cloud agent. Put the key in the macOS Keychain or an env var, not here.
+# Claude through the API: June's whole brain with provider = "claude", else the optional cloud agent.
+# Never put the key in this file. Give a file that holds only the key (chmod 600; a relative path is
+# under data_dir), or the name of an environment variable. The file wins when both are set.
 api_key_env = "ANTHROPIC_API_KEY"
+api_key_file = ""
 default_model = "claude-opus-5-5"
 hard_model = "claude-fable-5-2"
+fast_model = "claude-haiku-5-5"   # calls and check-ins
 
 [privacy]
 # Sources June may read. Work accounts stay off.
@@ -72,7 +81,7 @@ daily_spending_cap = ""
 
 [checkins]
 # June looks at your day by herself and speaks up only when something is worth it:
-# a chat message and a Today card, never a push notification. Needs the model on the GPU box.
+# a chat message and a Today card, never a push notification. Needs a brain: the GPU box or Claude.
 enabled = true
 every_minutes = 30         # how often she looks
 start = "08:00"            # she only speaks between these times (the server's timezone)
@@ -80,6 +89,22 @@ end = "22:00"
 most_per_day = 4
 most_looks_per_day = 48    # model looks per day, even if nothing is posted
 min_gap_minutes = 120      # at least this long between two check-ins
+
+# June can use tools from other tool servers (MCP). See docs/mcp-client.md.
+# A program she starts, or a server she reaches over https (headers_file is a private file of "Name: value" lines).
+# approve = "all" (the default): every call waits for your OK. "none": none does.
+# run_at_once lists read-only tools that never wait.
+#
+# [[mcp.servers]]
+# name = "files"
+# command = "files-tool-server"
+# args = ["--read-only", "notes"]
+# run_at_once = ["read_file", "list_files"]
+#
+# [[mcp.servers]]
+# name = "calendar"
+# url = "https://tools.example.com/mcp"
+# headers_file = "calendar.headers"
 
 [worker]
 # June keeps working in the background while nobody is using her model: tidying memory,
