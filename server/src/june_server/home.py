@@ -52,7 +52,7 @@ def write_private(path: Path, text: str, mode: int = 0o600) -> None:
 
 
 def june_home() -> Path:
-    return Path(os.environ.get(HOME_ENV) or "~/.june").expanduser()
+    return Path(os.environ.get(HOME_ENV) or "~/.june").expanduser().absolute()  # absolute: the server may change folders
 
 
 def in_container() -> bool:

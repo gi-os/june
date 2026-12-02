@@ -1021,6 +1021,39 @@ def test_a_server_started_by_hand_finds_the_installed_settings(tmp_path, monkeyp
     assert (install / "data").is_dir() and not (elsewhere / "data").exists()  # relative paths mean what they meant to setup
 
 
+def test_a_relative_june_home_still_works_after_the_server_changes_folders(tmp_path, monkeypatch, capsys):
+    config = tmp_path / "rel-home" / "config" / "june.local.toml"
+    config.parent.mkdir(parents=True)
+    config.write_text("[server]\nport = 8125\n")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("JUNE_HOME", "rel-home")
+    monkeypatch.setattr("june_server.cli.Server.run", lambda self: None)
+    june(["serve", "--pair-code", PAIR_CODE])
+    assert ":8125/v1" in capsys.readouterr().out
+    with pytest.raises(SystemExit):  # it finds the config; the one thing to fix is that this install has no SOUL.md
+        june(["check"])
+    assert f"ok  Config       {config}" in capsys.readouterr().out
+
+
+def test_connections_use_the_installed_data_folder(tmp_path, monkeypatch, capsys):
+    install = tmp_path / "installed"
+    (install / "config").mkdir(parents=True)
+    (install / "config" / "june.local.toml").write_text('[server]\ndata_dir = "data"\n')
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    folders = []
+    monkeypatch.setattr("june_server.connect.admin.Connections", lambda folder: folders.append(folder) or SimpleNamespace(connections=lambda: []))
+    monkeypatch.setenv("JUNE_HOME", str(install))
+    monkeypatch.chdir(elsewhere)
+    june(["connections"])
+    assert [folder.resolve() for folder in folders] == [(install / "data" / "connect").resolve()]
+    # An explicit config still decides.
+    other = tmp_path / "other.toml"
+    other.write_text(f'[server]\ndata_dir = "{tmp_path / "other-data"}"\n')
+    june(["connections", "--config", str(other)])
+    assert folders[-1] == tmp_path / "other-data" / "connect"
+
+
 def test_an_explicit_config_still_wins_over_the_installed_one(tmp_path, monkeypatch, capsys):
     install = tmp_path / "installed"
     (install / "config").mkdir(parents=True)

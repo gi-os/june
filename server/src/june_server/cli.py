@@ -77,6 +77,7 @@ def installed_config(explicit: Path | None) -> Path | None:
         return explicit
     installed = resolve_config()
     if installed is not None:
+        installed = installed.absolute()  # it must still be found after changing folders
         os.chdir(base_folder(installed))
     return installed
 
@@ -190,6 +191,8 @@ def main(argv: list[str] | None = None) -> None:
     if argv[:1] == ["connections"]:
         from .connect.admin import run as connections
 
+        if not any(arg == "--config" or arg.startswith("--config=") for arg in argv[1:]):
+            installed_config(None)  # it works on the data folder the server uses, wherever it is run from
         return connections(argv[1:])
     parser = argparse.ArgumentParser(
         prog="june-server",
