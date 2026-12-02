@@ -141,7 +141,8 @@ final class AccessibilityAuditTests: XCTestCase {
         visible = scroll.isEmpty ? visible : scroll
         var bottom = visible.maxY
         let tabs = app.tabBars.firstMatch
-        if tabs.exists { bottom = min(bottom, tabs.frame.minY) }
+        // Like the ask bar below, the tab bar's glass reaches a little above its frame.
+        if tabs.exists { bottom = min(bottom, tabs.frame.minY - 12) }
         // The ask bar, composer and search field float above the list.
         let field = app.textFields.firstMatch
         if field.exists, field.frame.minY > visible.midY { bottom = min(bottom, field.frame.minY - 12) }
