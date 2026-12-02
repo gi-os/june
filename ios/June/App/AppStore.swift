@@ -541,6 +541,28 @@ final class AppStore {
         try await api.chatMessages(before: before, limit: 50)
     }
 
+    func refreshChatCheckIns() async {
+        guard let api else { return }
+        let version = apiVersion
+        await loadTask?.value
+        func current() -> Bool { !Task.isCancelled && version == apiVersion }
+        guard current() else { return }
+        do {
+            let history = try await chatHistory(from: api)
+            guard current() else { return }
+            // Chat sends keep their own local IDs; don't import duplicate copies of those turns.
+            for message in history where message.role == .june && message.id.hasPrefix("msg_checkin_") {
+                insertCheckIn(message)
+            }
+        } catch { if current() { fail(error) } }
+    }
+
+    private func insertCheckIn(_ checkIn: Message) {
+        guard !messages.contains(where: { $0.id == checkIn.id }) else { return }
+        let index = messages.firstIndex { $0.createdAt > checkIn.createdAt } ?? messages.endIndex
+        messages.insert(checkIn, at: index)
+    }
+
     private func loadCheckIn(_ id: String, cardDate: Date?) {
         checkInLoadTask?.cancel()
         guard let api else { return }
@@ -558,8 +580,7 @@ final class AppStore {
                     let history = try await chatHistory(from: api, before: before)
                     guard current(), !messages.contains(where: { $0.id == id }) else { return }
                     if let checkIn = history.first(where: { $0.id == id && $0.role == .june }) {
-                        let index = messages.firstIndex { $0.createdAt > checkIn.createdAt } ?? messages.endIndex
-                        messages.insert(checkIn, at: index)
+                        insertCheckIn(checkIn)
                         return
                     }
                     guard let oldest = history.first, oldest.createdAt >= earliest,

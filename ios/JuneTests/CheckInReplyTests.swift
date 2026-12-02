@@ -52,6 +52,27 @@ struct CheckInReplyTests {
         #expect(app.messages == [history[0]] + Array(history.suffix(50)))
     }
 
+    @Test func openingChatAddsNewCheckInsWithoutDuplicatingLocalSends() async throws {
+        let now = MockJuneAPI.at(MockJuneAPI.todayKey, 9)
+        let checkIn = Message(id: "msg_checkin_recent", role: .june, text: "Dentist at ten",
+                              createdAt: now, memory: [], tools: [], skills: [], model: nil)
+        let saved = Message(id: "msg_saved", role: .you, text: "Where is it?",
+                            createdAt: now.addingTimeInterval(60), memory: [], tools: [], skills: [], model: nil)
+        let app = AppStore(sampleAPI: MockJuneAPI(history: [checkIn, saved]))
+        app.useSampleData = true
+        try await waitFor { app.dayPages[app.todayKey] != nil }
+        var local = saved
+        local.id = "local_send"
+        let pending = Message(id: "pending_reply", role: .june, text: "",
+                              createdAt: now.addingTimeInterval(61), memory: [], tools: [], skills: [], model: nil)
+        app.messages = [local, pending]
+
+        await app.refreshChatCheckIns()
+        await app.refreshChatCheckIns()
+
+        #expect(app.messages == [checkIn, local, pending])
+    }
+
     private func waitFor(_ condition: () -> Bool) async throws {
         let clock = ContinuousClock()
         let deadline = clock.now + .seconds(5)
