@@ -1,0 +1,83 @@
+name: Dependency audit
+
+# Checks the locked Python dependencies against known vulnerabilities (OSV).
+# It sends only package names and versions, and needs no secrets.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - server/pyproject.toml
+      - server/uv.lock
+      - server/deploy/audit-deps.sh
+      - .github/workflows/audit.yml
+  schedule:
+    # Mondays, so a vulnerability published after a merge still shows up.
+    - cron: '23 6 * * 1'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    name: audit
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        with:
+          version: '0.13.9'
+      - name: Lock file matches pyproject.toml
+        working-directory: server
+        run: uv lock --check
+      - name: Audit
+        run: server/deploy/audit-deps.sh
+
+  weekly:
+    name: audit (weekly)
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        with:
+          version: '0.13.9'
+      - name: Audit
+        id: audit
+        run: |
+          set -o pipefail
+          # The lock file must match pyproject.toml, or the audit reads a stale list.
+          { (cd server && uv lock --check) && server/deploy/audit-deps.sh; } 2>&1 | tee "$RUNNER_TEMP/audit.txt"
+      - name: Open or update the issue
+        if: failure() && steps.audit.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          TITLE: Dependency audit failed
+        run: |
+          {
+            echo "The weekly dependency audit found a problem. Run: $RUN_URL"
+            echo
+            echo '```'
+            tail -c 50000 "$RUNNER_TEMP/audit.txt" | sed 's/```/` ` `/g'
+            echo '```'
+          } > "$RUNNER_TEMP/body.md"
+          existing=$(gh issue list --state open --search "\"$TITLE\" in:title" --json number,title \
+            --jq "map(select(.title == \"$TITLE\")) | .[0].number // empty")
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --body-file "$RUNNER_TEMP/body.md"
+          else
+            gh issue create --title "$TITLE" --body-file "$RUNNER_TEMP/body.md"
+          fi

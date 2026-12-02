@@ -34,6 +34,7 @@ struct LearnedView: View {
             }
             .contentMargins(.bottom, 32, for: .scrollContent)
             .scrollIndicators(.hidden)
+            .scrollEdgeEffectHidden(true, for: .bottom)
         }
         .toolbarBackground(.hidden, for: .navigationBar)
         .navigationBarTitleDisplayMode(.inline)
