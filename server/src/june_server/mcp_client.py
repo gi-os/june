@@ -91,10 +91,11 @@ def render(result) -> str:
 class Link:
     """One tool server: a task that owns its connection, a kept list of its tools, and its calls."""
 
-    def __init__(self, settings: McpServerSettings, base: Settings, auth: httpx2.Auth | None = None) -> None:
+    def __init__(self, settings: McpServerSettings, base: Settings, auth: httpx2.Auth | None = None, hooks: dict | None = None) -> None:
         self.settings = settings
         self._base = base
         self._auth = auth  # a sign-in the server asks for (OAuth), next to or instead of headers_file
+        self._hooks = hooks  # httpx event hooks: a service's sign-in documents may only lead to public addresses
         self._lock = asyncio.Lock()
         self._runner: asyncio.Task | None = None
         self._stop = asyncio.Event()
@@ -112,7 +113,7 @@ class Link:
             errors = open(os.devnull, "w")  # what the program prints stays out of June's logs
             closing.append(errors.close)
             return stdio_client(StdioServerParameters(command=server.command, args=list(server.args)), errlog=errors)
-        http = httpx2.AsyncClient(headers=mcp_headers(self._base, server), auth=self._auth, timeout=CALL_SECONDS)
+        http = httpx2.AsyncClient(headers=mcp_headers(self._base, server), auth=self._auth, timeout=CALL_SECONDS, event_hooks=self._hooks)
         closing.append(http.aclose)
         return streamable_http_client(server.url, http_client=http)
 
@@ -252,12 +253,18 @@ class McpHub:
     def _all(self) -> dict[str, Link]:
         return {**self._links, **(self._extra.links() if self._extra is not None else {})}
 
-    def _owned(self, server: str) -> bool:
+    def connector(self, server: str) -> bool:
+        """Whether a tool server is a connector. A server in the config never is: its name can't start with ``con_``."""
         return self._extra is not None and self._extra.owns(server)
+
+    def session(self, server: str) -> int | None:
+        """Which sign-in a connector is on now (it changes when you sign out or in again), None for any other server.
+        An OK is for the sign-in that was asked about."""
+        return self._extra.session(server) if self.connector(server) else None
 
     def shown(self, server: str) -> str:
         """What June calls a tool server when she talks about it: a connector's own name."""
-        return self._extra.title(server) if self._owned(server) else server
+        return self._extra.title(server) if self.connector(server) else server
 
     @staticmethod
     def owns(name: str) -> bool:
@@ -267,12 +274,13 @@ class McpHub:
         """The tools as June's brains take them (OpenAI-style, converted for Claude by ``ClaudeBrain``),
         at most ``most_tools``. Servers come in config order, then the connectors, each one's tools in its own
         order. Servers named in ``skip`` offer nothing (and aren't reached)."""
+        kept_home = {name for name in skip if self.connector(name)}  # a name in ``skip`` that is a category, not a connector, is none of ours
         names: dict[str, tuple[McpServerSettings, str]] = {
-            name: found for name, found in self._names.items() if found[0].name in skip  # what another turn was offered stays callable
+            name: found for name, found in self._names.items() if found[0].name in kept_home  # what another turn was offered stays callable
         }
-        at_once = {pair for pair in self._at_once if pair[0] in skip}
+        at_once = {pair for pair in self._at_once if pair[0] in kept_home}
         defined: list[dict] = []
-        links = {name: link for name, link in self._all().items() if name not in skip}
+        links = {name: link for name, link in self._all().items() if name not in kept_home}
         lists = await asyncio.gather(*(link.tools() for link in links.values()))
         over = False
         for link, tools in zip(links.values(), lists):
@@ -285,7 +293,7 @@ class McpHub:
                     continue
                 name = tool_name(link.settings.name, tool.name, set(names))
                 names[name] = (link.settings, tool.name)
-                if self._owned(link.settings.name) and self._extra.reads(tool):
+                if self.connector(link.settings.name) and self._extra.reads(link.settings.name, tool):
                     at_once.add((link.settings.name, tool.name))
                 schema.setdefault("type", "object")
                 description = " ".join((tool.description or "").split())[:MOST_DESCRIPTION]
@@ -315,16 +323,19 @@ class McpHub:
         if found is None:
             return True
         server, tool = found
-        if self._owned(server.name):
+        if self.connector(server.name):
             return (server.name, tool) not in self._at_once  # a connector: only what plainly reads runs at once
         return server.approve != "none" and tool not in server.run_at_once
 
-    async def call_tool(self, server: str, tool: str, arguments: dict) -> tuple[str, bool]:
+    async def call_tool(self, server: str, tool: str, arguments: dict, session: int | None = None) -> tuple[str, bool]:
         """Call one tool on one server, by their own names (what an approval was given for), never by a
-        June name that a later look at the tool list may have given to another tool."""
+        June name that a later look at the tool list may have given to another tool. ``session`` is the
+        sign-in the OK was for: after you sign out and in again (perhaps as someone else), it doesn't run."""
         link = self._all().get(server)
         if link is None:
             raise McpUnavailable("that tool server isn't set up")
+        if session is not None and self.session(server) != session:
+            raise McpUnavailable("you signed in again since")
         return await link.call(tool, arguments)
 
     async def call(self, name: str, arguments: dict) -> str:

@@ -28,7 +28,7 @@ from pathlib import Path
 from . import clock
 from .config import MeetingServiceSettings, Settings
 from .mcp_client import Link
-from .mcp_signin import McpSignIn, TokenFile, write_private as _write_private
+from .mcp_signin import McpSignIn, TokenFile, only_public, write_private as _write_private
 from .errors import ApiError, not_found
 from .models import ConnectResult, Meeting, Notes, Owed, Person, Prep, MeetingDoc, MeetingService, Source, SourceRef
 
@@ -212,7 +212,7 @@ class Service(McpSignIn):
     _link: Link | None = None
 
     def __post_init__(self) -> None:
-        self.tokens = TokenFile(self.folder / "connectors" / f"{self.settings.id}.json")
+        self.tokens = TokenFile(self.folder / "connectors" / f"{self.settings.id}.json", self.settings.url)
         self.turned_off = self.folder / "connectors" / f"{self.settings.id}.off"
         if not self.turned_off.exists() and (self._configured() or self.tokens.signed_in()):
             self.status = "on"
@@ -224,7 +224,7 @@ class Service(McpSignIn):
     def link(self) -> Link:
         """The connection, through main's MCP client (its timeouts and its private headers file)."""
         if self._link is None:
-            self._link = Link(self.settings.tool_server(), self.base, auth=None if self._configured() else self._oauth())
+            self._link = Link(self.settings.tool_server(), self.base, auth=None if self._configured() else self._oauth(), hooks=only_public(self.settings.url))
         return self._link
 
     async def drop_link(self) -> None:

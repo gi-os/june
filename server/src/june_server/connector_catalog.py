@@ -28,6 +28,7 @@ class Entry:
     match_case: bool = False  # for a name that is also a plain word ("Linear")
     asks: tuple[str, ...] = ()  # patterns for what you might ask for without naming it ("my todo list")
     docs: str = ""  # the service's own page that names the address
+    approve: str = "writes"  # "writes": a tool that only reads runs at once, the rest ask. "all": every call asks
 
     def __post_init__(self) -> None:
         where = f"[[connectors.add]] {self.id!r}"
@@ -45,6 +46,8 @@ class Entry:
             raise ValueError(f"{where}: url is https (http only for this machine)")
         if not all(isinstance(domain, str) and DOMAIN.fullmatch(domain) for domain in self.domains):
             raise ValueError(f"{where}: domains are lower-case host names like notion.so")
+        if self.approve not in ("writes", "all"):
+            raise ValueError(f'{where}: approve is "writes" or "all"')
         if not all(isinstance(word, str) and word.strip() for word in self.words):
             raise ValueError(f"{where}: words are names, like Notion")
         for pattern in self.asks:

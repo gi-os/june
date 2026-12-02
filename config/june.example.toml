@@ -120,6 +120,7 @@ min_gap_minutes = 120      # at least this long between two check-ins
 # url = "https://mcp.example.com/mcp"
 # domains = ["example.com"]  # mail from these means you use it
 # words = ["Example"]        # names you would say in chat
+# approve = "writes"        # "all": every call asks, reads too
 
 [worker]
 # June keeps working in the background while nobody is using her model: tidying memory,

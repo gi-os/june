@@ -1,9 +1,31 @@
 """Where a service sends you back after you sign in to it from Setup (a notes service, or a connector)."""
 
+import logging
+import re
+
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import HTMLResponse
 
 router = APIRouter()
+
+
+class HideSignInCodes(logging.Filter):
+    """The address a service sends you back to holds the sign-in code and state. They don't go in the access log."""
+
+    _SECRET = re.compile(r"(?<=[?&])(code|state|error_description)=[^&\s\"]*")
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.args, tuple):
+            record.args = tuple(
+                self._SECRET.sub(r"\1=…", arg) if isinstance(arg, str) and "/connectors/callback" in arg else arg for arg in record.args
+            )
+        return True
+
+
+def hide_codes_in_logs() -> None:
+    log = logging.getLogger("uvicorn.access")
+    if not any(isinstance(known, HideSignInCodes) for known in log.filters):
+        log.addFilter(HideSignInCodes())
 
 PAGE = """<!doctype html><meta name="viewport" content="width=device-width"><title>June</title>
 <body style="font: 17px -apple-system, sans-serif; margin: 3em 1.5em"><p>{}</p></body>"""

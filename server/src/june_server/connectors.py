@@ -29,7 +29,7 @@ from .connector_catalog import Entry, catalog
 from .connector_suggest import Suggestions, from_chat, from_mail
 from .errors import ApiError, not_found
 from .mcp_client import Link
-from .mcp_signin import McpSignIn, TokenFile
+from .mcp_signin import McpSignIn, TokenFile, only_public
 from .models import Action, Card, ConnectResult, Source
 
 log = logging.getLogger("june.connectors")
@@ -64,15 +64,14 @@ def tool_words(name: str) -> set[str]:
 def reads_only(tool) -> bool:
     """Whether a tool only looks at things, so it may run without asking. Anything that isn't clearly a read asks first.
 
-    A tool's own hints can only make a call ask more: a name that says create, update, send or delete asks even if the
-    service calls the tool read-only."""
+    Only the tool's name can say it reads (get, list, search, find, fetch…, and nothing that changes things). The
+    service's own hints can only make a call ask more: a tool it calls destructive, or not read-only, asks, and a
+    tool it calls read-only still asks unless its name says it reads."""
     notes = getattr(tool, "annotations", None)
     if notes is not None and (getattr(notes, "destructive_hint", None) is True or getattr(notes, "read_only_hint", None) is False):
         return False
     words = tool_words(getattr(tool, "name", "") or "")
-    if words & WRITE_WORDS:
-        return False
-    return bool(words & READ_WORDS) or (notes is not None and getattr(notes, "read_only_hint", None) is True)
+    return bool(words & READ_WORDS) and not words & WRITE_WORDS
 
 
 # --- one connector -------------------------------------------------------------------
@@ -86,8 +85,9 @@ class Connector(McpSignIn):
         self.base = base
         self.blocked = blocked  # why the server's config keeps it off, if it does
         self.callback_url = "http://127.0.0.1/connectors/callback"  # set to the phone's address at Connect
-        self.tokens = TokenFile(folder / "connectors" / f"{entry.id}.json") if folder is not None else None
+        self.tokens = TokenFile(folder / "connectors" / f"{entry.id}.json", entry.url) if folder is not None else None
         self.expired = False  # the service turned the saved sign-in down
+        self.generation = 0  # which sign-in this is: it changes when you sign in or out, so an old OK can't act on a new one
         self._link: Link | None = None
         self.detail: str | None = blocked
         self.status = "on" if blocked is None and self.tokens is not None and self.tokens.signed_in() else "off"
@@ -100,7 +100,9 @@ class Connector(McpSignIn):
     def link(self) -> Link:
         """The connection, through the MCP client (its timeouts), made the first time it is needed."""
         if self._link is None:
-            self._link = Link(McpServerSettings(name=self.id, url=self.settings.url), self.base, auth=self._oauth())
+            self._link = Link(
+                McpServerSettings(name=self.id, url=self.settings.url), self.base, auth=self._oauth(), hooks=only_public(self.settings.url)
+            )
         return self._link
 
     async def drop_link(self) -> None:
@@ -115,13 +117,19 @@ class Connector(McpSignIn):
         self.status, self.detail = "error", "Sign in again"
         raise RuntimeError("signed out")
 
+    async def begin_sign_in(self) -> ConnectResult:
+        self.generation += 1
+        return await super().begin_sign_in()
+
     def _signed_in(self, task: asyncio.Task) -> None:
         super()._signed_in(task)
         if self.status == "on":
             self.expired = False
+            self.generation += 1
             self.signed_in_hook(self)
 
     async def sign_out(self) -> None:
+        self.generation += 1
         self.cancel_sign_in()
         if self.tokens is not None:
             await asyncio.to_thread(self.tokens.clear)
@@ -398,9 +406,14 @@ class Connectors:
     def any_on(self) -> bool:
         return self._real and any(connector.status == "on" for connector in self.items.values())
 
-    @staticmethod
-    def reads(tool) -> bool:
-        return reads_only(tool)
+    def reads(self, server_id: str, tool) -> bool:
+        """Whether a connector's tool runs without asking: it only reads, and the connector isn't set to ask for everything."""
+        connector = self.items.get(server_id)
+        return connector is not None and connector.settings.approve == "writes" and reads_only(tool)
+
+    def session(self, server_id: str) -> int | None:
+        connector = self.items.get(server_id)
+        return connector.generation if connector is not None else None
 
     async def stop(self) -> None:
         for connector in self.items.values():

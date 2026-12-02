@@ -41,7 +41,7 @@ Text from the web, mail, Messages, calendar invites, Desk task results, files an
 - After a page is read, June can still open any public URL, so she can put memory in a query string. `remember`, `search_memory`, `read_file` and the safe commands also stay open. (Review comment on the browser PR.)
 - `write_file` needs no approval, and an approved `sh x.sh` shows only the command, not the script June wrote. The approval card must show the script, or a script June wrote this session must always ask.
 - Facts and skills that came from outside go into later prompts unmarked, so a poisoned one steers June later. Mail and Messages text is not redacted before the model.
-- Nothing is fenced as data yet (`redact.fence`), and no tool call is checked by the Sentinel.
+- Only what a connector returns is redacted and fenced as data (`redact.fence`); other outside text is not yet. No tool call is checked by the Sentinel, connectors' included.
 - Links in a message June writes are not stripped.
 
 ### 2. A stolen phone or token
@@ -178,6 +178,7 @@ Not wired yet: these files belong to other sessions.
 | downloads, uploads, popups | `browser.download`, `browser.upload` | Denied or asked, never silent |
 | `connect/tools.py` `remember`, `tell_june` | `memory.write`, `tainted=True`, source `mcp` | `ask_june`, `search_memory`, `read_page` are `memory.read` |
 | MCP client (Claude brain branch) | `mcp.call` target `server/tool`; `mcp.connect` | Results are tainted |
+| Connectors (`connectors.py`): `Connectors.connect`; `State._mcp_run` | `mcp.connect` target the connector id; `mcp.call` target `con_x/tool` | The same two kinds as any tool server. Sign-in is the first request to a service. Re-check in `run()` after approval, as for every tool |
 | Claude brain / check-ins / worker loops | `model.background` | Before each unattended model call |
 | `worker` jobs | `job.create` at creation; every step passes its own kind | A job's input decides `tainted` |
 | mail, Messages send paths | `mail.send`, `message.send` | Always ask |

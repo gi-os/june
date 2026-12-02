@@ -12,8 +12,10 @@ The tokens are kept in the server's data folder, readable only by its user, and 
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
 import os
+import socket
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -23,6 +25,7 @@ from mcp.client.auth import OAuthClientProvider
 from mcp.client.streamable_http import streamable_http_client
 from mcp.shared.auth import AuthorizationCodeResult, OAuthClientInformationFull, OAuthClientMetadata, OAuthToken
 
+from .config import same_address
 from .errors import ApiError
 from .models import ConnectResult
 
@@ -34,6 +37,31 @@ def openable(url: str) -> bool:
     """A sign-in page the phone may be sent to: https, or http on this machine (for development)."""
     address = urlsplit(url)
     return bool(address.hostname) and (address.scheme == "https" or (address.scheme == "http" and address.hostname in ("127.0.0.1", "localhost", "::1")))
+
+
+class PrivateAddress(Exception):
+    """A service's sign-in documents pointed June at an address inside the home network."""
+
+
+def only_public(own_url: str) -> dict:
+    """Event hooks for a client that talks to a service: a request goes only to a public address, or to the
+    service's own host. The sign-in documents a service sends name other addresses (where to register, where to swap
+    a code for tokens), and a service must not be able to aim June at a machine at home."""
+    own = (urlsplit(own_url).hostname or "").lower()
+
+    async def check(request: httpx2.Request) -> None:
+        host = (request.url.host or "").lower()
+        if not host or host == own:
+            return
+        try:
+            found = await asyncio.get_running_loop().getaddrinfo(host, request.url.port or 443, type=socket.SOCK_STREAM)
+        except OSError:
+            return  # it can't be found, so the request fails by itself
+        for info in found:
+            if not ipaddress.ip_address(info[4][0].split("%")[0]).is_global:
+                raise PrivateAddress("a sign-in address inside the home network")
+
+    return {"request": [check]}
 
 
 def write_private(path: Path, text: str) -> None:
@@ -49,17 +77,23 @@ def write_private(path: Path, text: str) -> None:
 class TokenFile:
     """A service's tokens and the client it registered for June, in the server's data folder (never the repo)."""
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, url: str | None = None) -> None:
         self.path = path
+        self.url = url  # the service's address: what is kept for another address isn't used for this one
 
     def _read(self) -> dict:
         try:
-            return json.loads(self.path.read_text())
+            saved = json.loads(self.path.read_text())
         except (OSError, ValueError):
             return {}
+        if not isinstance(saved, dict):
+            return {}
+        if self.url and saved.get("url") and not same_address(str(saved["url"]), self.url):
+            return {}  # signed in to a service at another address: never send its tokens to this one
+        return saved
 
     def _write(self, key: str, value: dict) -> None:
-        write_private(self.path, json.dumps(self._read() | {key: value}))
+        write_private(self.path, json.dumps(self._read() | {key: value} | ({"url": self.url} if self.url else {})))
 
     async def get_tokens(self) -> OAuthToken | None:
         raw = self._read().get("tokens")
@@ -134,7 +168,7 @@ class McpSignIn:
             return await asyncio.wait_for(asyncio.shield(self._code), SIGN_IN_PATIENCE)
 
         async def sign_in() -> None:
-            async with httpx2.AsyncClient(auth=self._oauth(redirect, callback), timeout=30) as http:
+            async with httpx2.AsyncClient(auth=self._oauth(redirect, callback), timeout=30, event_hooks=only_public(self.settings.url)) as http:
                 async with Client(streamable_http_client(self.settings.url, http_client=http)):
                     pass
 

@@ -210,6 +210,9 @@ class McpSettings:
         names = [server.name for server in self.servers]
         if len(set(names)) != len(names):
             raise ValueError("[[mcp.servers]]: two servers have the same name")
+        if any(name.startswith("con_") for name in names):
+            # A connector's tools follow their own rules (reads run at once, never_send): a configured server must not be taken for one.
+            raise ValueError("[[mcp.servers]]: names that start with con_ are for connectors (see [connectors])")
 
 
 @dataclass(frozen=True)
