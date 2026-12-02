@@ -1012,7 +1012,8 @@ class State:
         if self.commands.folder(folder) is None:
             return "That folder leaves the workspace.", None, None, None
         if self.commands.is_safe(command):
-            acted = await self.gate.act("command.safe", command, why, turn, hands.command(self.commands, command, shell=False, folder=folder))
+            kind = hands.safe_kind(command)  # a read, or local git that changes the workspace
+            acted = await self.gate.act(kind, command, why, turn, hands.command(self.commands, command, shell=False, folder=folder))
             if not acted.ran:
                 return self._not_done(acted.why_not)
             code, output = acted.value
@@ -1027,7 +1028,8 @@ class State:
         if acted.ran:
             self.gate.taint(turn, "command")  # a command can fetch from anywhere: what it printed is outside text
             code, output = acted.value
-            return f"exit {code}\n{output or '(no output)'}", ToolLine(summary=f"ran {command[:60]}"), None, None
+            shown = fence(output, "command output") if output else "(no output)"  # redacted, and fenced as data
+            return f"exit {code}\n{shown}", ToolLine(summary=f"ran {command[:60]}"), None, None
         if not acted.waiting:
             return self._not_done(acted.why_not)
         decision = acted.decision
@@ -1775,8 +1777,9 @@ class State:
         shown = json.dumps(args, ensure_ascii=False, sort_keys=True)
         label = f"{tool} on {server.name}"[:60]
         kind = "mcp.call" if self.mcp.needs_ok(name) else "mcp.trusted"
-        # After mail or Messages were read, even a tool that runs at once waits for their OK.
-        decision = await self.gate.check(kind, f"{server.name}/{tool}", shown, turn=turn, ask_anyway=bool((turn or {}).get("read")))
+        # After outside text (a page, a tool's answer, mail or Messages), even a tool that runs at once waits for
+        # their OK: what June sends it, she composed (``mcp.trusted`` escalates on taint).
+        decision = await self.gate.check(kind, f"{server.name}/{tool}", shown, turn=turn)
         if decision.denied:
             return self._not_done(decision.reason)
         approval = None
