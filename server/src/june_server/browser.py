@@ -336,7 +336,8 @@ class PlaywrightBackend(Backend):
         return None
 
     async def fill_login(self, username: str, password: str, domain: str) -> str:
-        """Fill the page's sign-in form: "signed_in", "no_form" or "moved".
+        """Fill the page's sign-in form: "signed_in", "no_form", "moved" or "unsafe" (not https, or a form
+        that sends the password to another site).
 
         The password goes straight from here into the field, and only while the page is on ``domain``:
         checked again right before each fill, since the user name step can move to another site.
@@ -362,10 +363,27 @@ class PlaywrightBackend(Backend):
             await name.fill(username)
         if self._page is not page or domain_of(self._page.url) != domain:
             return "moved"
+        if not safe_for_password(self._page.url, await secret.evaluate(_FORM_ACTION)):
+            return "unsafe"
         await secret.fill(password)
         await secret.press("Enter")
         await self.settle()
         return "signed_in"
+
+
+# Where the password field's form sends it ("" when it has no form or no action).
+_FORM_ACTION = "el => (el.form && el.form.getAttribute('action')) ? el.form.action : ''"
+
+
+def safe_for_password(page_url: str, form_action: str) -> bool:
+    """A password goes only into an https page whose form sends it back to that same site."""
+    page = urlsplit(page_url)
+    if page.scheme != "https" or not page.hostname or page.username or page.password:
+        return False
+    if not form_action:
+        return True
+    action = urlsplit(form_action)
+    return action.scheme == "https" and domain_of(form_action) == domain_of(page_url)
 
 
 def domain_of(url: str) -> str:

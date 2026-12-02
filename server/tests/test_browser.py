@@ -14,7 +14,7 @@ from helpers import until
 from june_server import browser as browser_module
 from june_server import state as state_module
 from june_server.app import create_app
-from june_server.browser import Backend, describe_page, domain_of, web_address
+from june_server.browser import Backend, describe_page, domain_of, safe_for_password, web_address
 from june_server.config import GpuSettings
 from june_server.passwords import Account, Bitwarden, PasswordsUnavailable
 from test_local_model import fake_model  # noqa: F401 (fixture)
@@ -391,6 +391,22 @@ def test_no_password_goes_to_a_site_the_user_name_step_moved_to(browsing):
     fake.moves_to = "https://accounts.other.example/login"
     done = approve(client, proposal)
     assert done["status"] == "failed" and "didn't put the password in" in done["result"] and fake.logins == []
+
+
+def test_a_password_only_goes_to_an_https_page(browsing):
+    client, june, fake = browsing
+    tool(client, june, "browser_open", url="http://shop.example/login")
+    result, _, _, proposal = tool(client, june, "browser_sign_in")
+    assert proposal is None and "isn't https" in result and june.passwords.asked == []
+
+
+def test_a_password_only_goes_to_a_form_on_the_same_site():
+    assert safe_for_password("https://shop.example/login", "")
+    assert safe_for_password("https://www.shop.example/login", "https://shop.example/session")
+    assert not safe_for_password("https://shop.example/login", "https://collect.other.example/steal")
+    assert not safe_for_password("https://shop.example/login", "http://shop.example/session")
+    assert not safe_for_password("http://shop.example/login", "")
+    assert not safe_for_password("https://user:pw@localhost/login", "")
 
 
 def test_several_accounts_means_june_picks_one(browsing):

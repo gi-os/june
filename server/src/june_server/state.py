@@ -497,7 +497,7 @@ class State:
                 line = ToolLine(summary=f"wrote {path[:60]}") if said.startswith("Wrote") else None
                 return said, line, None, None
             if name.startswith("browser_"):
-                return await self._browser_tool(name, args, approver)
+                return await self._browser_tool(name, args, approver, turn)
             if name == "list_files":
                 path = str(args.get("path", "")).strip()
                 return list_files(self.commands.workspace, path), ToolLine(summary=f"looked in {path or 'the workspace'}"[:70]), None, None
@@ -589,7 +589,7 @@ class State:
             )
         )
 
-    async def _browser_tool(self, name: str, args: dict, approver=None):
+    async def _browser_tool(self, name: str, args: dict, approver=None, turn: dict | None = None):
         """One of June's browser tools. In chat a risky step becomes an approval card; in a Desk task, an approval."""
         if name == "browser_ask_for_help":
             note = self.browser.ask_for_help(str(args.get("note", "")))
@@ -604,7 +604,15 @@ class State:
                 )
             # A Desk task waits for you, then goes on from the page you left.
             self._june_says(f"I need you in the browser: {note[0].lower() + note[1:]}")
-            if not await self.browser.wait_for_you(BROWSER_HELP_WAIT):
+            run = (turn or {}).get("run")
+            if run is not None:
+                run.emit("status", {"status": "needs_you"})
+            try:
+                handed_back = await self.browser.wait_for_you(BROWSER_HELP_WAIT)
+            finally:
+                if run is not None:
+                    run.emit("status", {"status": "working"})
+            if not handed_back:
                 return "They didn't take over in time. Stop, and say in your summary what you needed.", line, None, None
             try:
                 backend = await self.browser.use()
@@ -739,6 +747,8 @@ class State:
         domain = domain_of(backend.url)
         if not domain:
             return "Open the site's sign-in page first.", None, None, None
+        if not backend.url.startswith("https://"):
+            return "That page isn't https, so their password can't go in. Don't sign in here.", None, None, None
         try:
             accounts = await asyncio.to_thread(self.passwords.accounts, domain)
         except PasswordsUnavailable as problem:
@@ -768,6 +778,8 @@ class State:
                 del password  # filled and dropped: never logged, never in a prompt
             if outcome == "moved":
                 return False, f"The page left {domain}, so June didn't put the password in."
+            if outcome == "unsafe":
+                return False, f"The form on {domain} would send the password somewhere else, or not over https, so June didn't put it in."
             if outcome != "signed_in":
                 return False, "There was no sign-in form on the page."
             return True, f"Sent the sign-in to {domain}."
@@ -944,7 +956,7 @@ class State:
         )
         messages = [{"role": "system", "content": system}, {"role": "user", "content": asked}]
         tools: list[ToolLine] = []
-        turn: dict = {}
+        turn: dict = {"run": run}
         approvals = 0
 
         async def approver(command: str, why: str, folder: str = "", explain: str | None = None) -> str:
