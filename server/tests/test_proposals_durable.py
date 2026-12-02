@@ -337,3 +337,43 @@ def test_a_real_server_keeps_proposals_across_a_restart(settings, tmp_path):
         back = second.get("/v1/proposals/prop_keep").json()
         assert back["status"] == "expired" and back["result"] == NOT_DECIDED
         fails(decide(second, "prop_keep"), 409, "expired")
+
+
+def test_a_save_from_another_thread_never_keeps_an_approval_that_was_undone(tmp_path, monkeypatch):
+    import threading
+
+    async def run():
+        proposals = keeper(tmp_path)
+        proposals.add(make("prop_pay", cost="4.00"))
+        proposals.add(make("prop_old", expires_at=clock.now() - dt.timedelta(seconds=1)))
+        real_save = proposals._save
+        other_done = threading.Event()
+        started = []
+
+        def save():
+            if not started:  # just before the approval's own write, another thread expires something and saves
+                started.append(1)
+                threading.Thread(target=lambda: (proposals.get("prop_old"), other_done.set())).start()
+                other_done.wait(0.3)  # with the approval in the open it would save it here; held back, it waits
+            return real_save()
+
+        proposals._save = save
+        real_replace, failed = __import__("os").replace, []
+
+        def replace(source, target):
+            if not failed:  # only the approval's own write fails
+                failed.append(1)
+                raise OSError(13, "no")
+            real_replace(source, target)
+
+        monkeypatch.setattr("june_server.proposals.os.replace", replace)
+        try:
+            proposals.decide("prop_pay", "approve", 1)
+        except Exception as problem:
+            assert problem.code == "unavailable"
+        other_done.wait(2)
+
+    asyncio.run(run())
+    saved = {entry["proposal"]["id"]: entry["proposal"] for entry in json.loads((tmp_path / "proposals.json").read_text())["proposals"]}
+    assert saved["prop_pay"]["status"] == "waiting" and "approved_by" not in saved["prop_pay"]
+    assert str(keeper(tmp_path).spent_today()) == "0"

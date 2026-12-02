@@ -282,37 +282,44 @@ class Proposals:
         ``done`` (or ``failed``) follows when the thing has been done.
         """
         proposal = self.get(proposal_id)
-        if proposal.status != "waiting":
-            if proposal.status in DECIDED_AS[decision]:
-                return proposal  # the same answer again changes nothing and runs nothing
-            if proposal.status == "expired" and decision == "approve":
-                raise ApiError(409, "expired", "This proposal has expired. Ask again.")
-            raise ApiError(409, "conflict", f"This proposal is already {proposal.status}")
-        if revision != proposal.revision:
-            raise ApiError(409, "conflict", "This proposal has changed since you saw it. Look at it again.")
-        if decision == "deny":
-            proposal.status = "denied"
+        # The checks and the first write are one step: a save from another thread must never see an approval
+        # that is about to be undone, and two answers at once must not both pass the check.
+        with self._lock:
+            if proposal.status != "waiting":
+                if proposal.status in DECIDED_AS[decision]:
+                    return proposal  # the same answer again changes nothing and runs nothing
+                if proposal.status == "expired" and decision == "approve":
+                    raise ApiError(409, "expired", "This proposal has expired. Ask again.")
+                raise ApiError(409, "conflict", f"This proposal is already {proposal.status}")
+            if revision != proposal.revision:
+                raise ApiError(409, "conflict", "This proposal has changed since you saw it. Look at it again.")
+            if decision == "deny":
+                proposal.status = "denied"
+                denied = True
+            else:
+                denied = False
+                was_cost = None
+                proposal.status = "approved"
+                # No signature yet: the name says who tapped, not that the phone vouched for it.
+                proposal.approved_by = ApprovedBy(
+                    device_id=by.device_id if by else None, name=by.name if by else None, signed_with="none", at=clock.now()
+                )
+                if proposal.cost:
+                    try:
+                        was_cost = (clock.today(), Decimal(proposal.cost.amount))
+                        self._approved.append(was_cost)
+                    except InvalidOperation:  # pragma: no cover - costs are written by the server
+                        pass
+                if not self._save():
+                    # An approval that can't be written down would be lost in a restart, after the thing was done. Don't do it.
+                    proposal.status = "waiting"
+                    proposal.approved_by = None
+                    if was_cost is not None:
+                        self._approved.remove(was_cost)
+                    raise ApiError(503, "unavailable", "June couldn't save your answer. Try again.")
+        if denied:
             self._changed(proposal)
             return proposal
-        was_cost = None
-        proposal.status = "approved"
-        # No signature yet: the name says who tapped, not that the phone vouched for it.
-        proposal.approved_by = ApprovedBy(
-            device_id=by.device_id if by else None, name=by.name if by else None, signed_with="none", at=clock.now()
-        )
-        if proposal.cost:
-            try:
-                was_cost = (clock.today(), Decimal(proposal.cost.amount))
-                self._approved.append(was_cost)
-            except InvalidOperation:  # pragma: no cover - costs are written by the server
-                pass
-        if not self._save():
-            # An approval that can't be written down would be lost in a restart, after the thing was done. Don't do it.
-            proposal.status = "waiting"
-            proposal.approved_by = None
-            if was_cost is not None:
-                self._approved.remove(was_cost)
-            raise ApiError(503, "unavailable", "June couldn't save your answer. Try again.")
         self._changed(proposal, save=False)
         job = asyncio.create_task(self._do(proposal))
         self._jobs.add(job)
