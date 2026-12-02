@@ -1346,6 +1346,36 @@ def test_the_docs_show_the_install_line_and_link_to_the_setup_guide():
     assert "docker compose run --rm june june setup" in deploy
 
 
+def test_the_doctor_prints_each_hardening_finding_with_its_fix(setup, serve, claude, monkeypatch):
+    from june_server.hardening import Finding
+
+    june_fake = serve(june_server)
+    good_install(setup, june_fake, claude)
+    findings = [
+        Finding("fail", "Other accounts on this Mac can open June's data folder.", "~/.june", "chmod 700 ~/.june"),
+        Finding("warn", "There is no daily spending cap.", fix="Set daily_spending_cap."),
+        Finding("ok", "The disk is encrypted (FileVault)."),
+    ]
+    monkeypatch.setattr(doctor.hardening, "check_all", lambda settings, fix=False: findings)
+    script = Script()
+    assert run_doctor(setup, script, FakeService(installed=True, running=True)) == 1  # the fail counts, the warn does not
+    assert "!!  Hardening    Other accounts on this Mac can open June's data folder. (~/.june)" in script.out
+    assert "Fix: chmod 700 ~/.june" in script.out
+    assert "??  Hardening    There is no daily spending cap." in script.out
+    assert "ok  Hardening    1 check passed" in script.out
+    assert "1 thing to fix" in script.out
+
+
+def test_the_doctor_warns_when_the_sandbox_is_off_and_still_passes(setup, serve, claude, monkeypatch):
+    june_fake = serve(june_server)
+    good_install(setup, june_fake, claude)
+    monkeypatch.setenv(doctor.sandbox.OFF_VARIABLE, "off")
+    script = Script()
+    assert run_doctor(setup, script, FakeService(installed=True, running=True)) == 0
+    assert "??  Sandbox      JUNE_COMMAND_SANDBOX=off, so commands June runs are not sandboxed" in script.out
+    assert "Fix: unset JUNE_COMMAND_SANDBOX" in script.out
+
+
 # --- june pair, without a link, without settings, and in the right folder ------------------------------------------------
 
 
@@ -1395,33 +1425,3 @@ def test_commands_use_the_configured_folder_unless_told_otherwise(tmp_path, monk
     assert "Other phone" not in "\n".join(lines) and "No phones are paired" in "\n".join(lines)
     control.run("devices", ["--config", config, "--data-dir", "data"], Tools(say=lines.append))
     assert "Other phone" in "\n".join(lines)
-
-
-def test_the_doctor_prints_each_hardening_finding_with_its_fix(setup, serve, claude, monkeypatch):
-    from june_server.hardening import Finding
-
-    june_fake = serve(june_server)
-    good_install(setup, june_fake, claude)
-    findings = [
-        Finding("fail", "Other accounts on this Mac can open June's data folder.", "~/.june", "chmod 700 ~/.june"),
-        Finding("warn", "There is no daily spending cap.", fix="Set daily_spending_cap."),
-        Finding("ok", "The disk is encrypted (FileVault)."),
-    ]
-    monkeypatch.setattr(doctor.hardening, "check_all", lambda settings, fix=False: findings)
-    script = Script()
-    assert run_doctor(setup, script, FakeService(installed=True, running=True)) == 1  # the fail counts, the warn does not
-    assert "!!  Hardening    Other accounts on this Mac can open June's data folder. (~/.june)" in script.out
-    assert "Fix: chmod 700 ~/.june" in script.out
-    assert "??  Hardening    There is no daily spending cap." in script.out
-    assert "ok  Hardening    1 check passed" in script.out
-    assert "1 thing to fix" in script.out
-
-
-def test_the_doctor_warns_when_the_sandbox_is_off_and_still_passes(setup, serve, claude, monkeypatch):
-    june_fake = serve(june_server)
-    good_install(setup, june_fake, claude)
-    monkeypatch.setenv(doctor.sandbox.OFF_VARIABLE, "off")
-    script = Script()
-    assert run_doctor(setup, script, FakeService(installed=True, running=True)) == 0
-    assert "??  Sandbox      JUNE_COMMAND_SANDBOX=off, so commands June runs are not sandboxed" in script.out
-    assert "Fix: unset JUNE_COMMAND_SANDBOX" in script.out
