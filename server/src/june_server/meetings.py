@@ -87,6 +87,10 @@ class _Record:
 
     @property
     def words(self) -> list[TranscriptSegment]:
+        """The words the app is shown: always the ones the notes were written from. While there are no notes yet
+        (a first recording whose notes failed), the words that are waiting for them."""
+        if self.meeting.notes is not None:
+            return self.transcript
         return self.pending if self.pending is not None else self.transcript
 
     def dump(self) -> dict:
