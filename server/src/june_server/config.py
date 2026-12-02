@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import re
+import stat
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -61,13 +62,26 @@ class MacSettings:
     ssh_host: str = ""
 
 
+BRAIN_PROVIDERS = ("local", "claude")
+
+
+@dataclass(frozen=True)
+class BrainSettings:
+    # "local": the OpenAI-compatible model in [machines.gpu]. "claude": Claude through the API.
+    provider: str = "local"
+
+
 @dataclass(frozen=True)
 class ClaudeSettings:
-    # The key itself is never in config or code, only the name of the
-    # environment variable that holds it.
+    # The key itself is never in config or code: the name of the environment variable that
+    # holds it, or a file that holds only the key.
     api_key_env: str = "ANTHROPIC_API_KEY"
+    # A file with only the key in it, private to you (chmod 600). A relative path is under data_dir.
+    # When it is set, it wins over the environment variable.
+    api_key_file: str = ""
     default_model: str = "claude-opus-5-5"
     hard_model: str = "claude-fable-5-2"
+    fast_model: str = "claude-haiku-5-5"  # calls and check-ins
 
 
 @dataclass(frozen=True)
@@ -138,6 +152,7 @@ class Settings:
     you: YouSettings = field(default_factory=YouSettings)
     gpu: GpuSettings = field(default_factory=GpuSettings)
     mac: MacSettings = field(default_factory=MacSettings)
+    brain: BrainSettings = field(default_factory=BrainSettings)
     claude: ClaudeSettings = field(default_factory=ClaudeSettings)
     privacy: PrivacySettings = field(default_factory=PrivacySettings)
     actions: ActionSettings = field(default_factory=ActionSettings)
@@ -169,6 +184,14 @@ def find_config(start: Path | None = None) -> Path | None:
     return None
 
 
+def _provider(value) -> str:
+    """"local" or "claude", checked, so a typo stops the server at startup instead of picking a brain for you."""
+    text = str(value).strip().lower()
+    if text not in BRAIN_PROVIDERS:
+        raise ValueError(f'[brain] provider is "local" or "claude", not {text!r}')
+    return text
+
+
 def _section(cls, table: dict, **converters):
     """Build a settings dataclass from a TOML table, ignoring unknown keys."""
     known = {name for name in cls.__dataclass_fields__}
@@ -197,7 +220,8 @@ def load_settings(path: Path | None = None) -> Settings:
         you=_section(YouSettings, raw.get("you", {})),
         gpu=_section(GpuSettings, machines.get("gpu", {})),
         mac=_section(MacSettings, machines.get("mac", {})),
-        claude=_section(ClaudeSettings, raw.get("claude", {})),
+        brain=_section(BrainSettings, raw.get("brain", {}), provider=_provider),
+        claude=_section(ClaudeSettings, raw.get("claude", {}), api_key_env=str, api_key_file=str),
         privacy=_section(PrivacySettings, raw.get("privacy", {})),
         actions=_section(ActionSettings, raw.get("actions", {}), daily_spending_cap=str),
         checkins=_section(
@@ -213,3 +237,43 @@ def load_settings(path: Path | None = None) -> Settings:
         worker=_section(WorkerSettings, raw.get("worker", {}), quiet_hours=_quiet_hours, cloud_daily_tokens=int),
         source=path,
     )
+
+
+class KeyFileError(Exception):
+    """The Claude key file can't be used. The message is short and never holds the key."""
+
+
+def claude_key_file(settings: Settings) -> Path | None:
+    """The key file the config names, with a relative path put under data_dir."""
+    name = settings.claude.api_key_file.strip()
+    if not name:
+        return None
+    path = Path(name).expanduser()
+    return path if path.is_absolute() else settings.server.data_dir / path
+
+
+def claude_key(settings: Settings) -> str | None:
+    """The Claude API key: from the key file if the config names one, else from the environment.
+
+    None when there is no key. Raises ``KeyFileError`` when the key file is named but can't be
+    used: missing, empty, or readable by other people. The key is never logged and never in an
+    error message, and neither is the path (only the file's name)."""
+    path = claude_key_file(settings)
+    if path is not None:
+        try:
+            info = path.stat()
+        except OSError:
+            raise KeyFileError(f"The Claude key file {path.name} can't be read.") from None
+        if not stat.S_ISREG(info.st_mode):
+            raise KeyFileError(f"The Claude key file {path.name} isn't a file.")
+        if os.name == "posix" and info.st_mode & 0o077:
+            raise KeyFileError(f"The Claude key file {path.name} can be read by other people. Run chmod 600 on it.")
+        try:
+            key = path.read_text(encoding="utf-8").strip()
+        except (OSError, UnicodeDecodeError):
+            raise KeyFileError(f"The Claude key file {path.name} can't be read.") from None
+        if not key or any(ch.isspace() for ch in key):
+            raise KeyFileError(f"The Claude key file {path.name} should hold only the key.")
+        return key
+    name = settings.claude.api_key_env.strip()
+    return (os.environ.get(name) or "").strip() or None if name else None

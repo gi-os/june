@@ -102,6 +102,26 @@ class Importer:
         # Called with (source, ids of items deleted on the phone), or (source, None) when the whole source is forgotten.
         self.on_gone: Callable[[str, list[str] | None], None] | None = None
 
+    # What a contact's summary looks like (see ``_contact``): a birthday and/or an employer, or "In your contacts."
+    _CONTACT_SUMMARY = re.compile(r"Birthday \S+\.(?: Works at .+)?|Works at .+|In your contacts\.")
+
+    def contact_pages(self) -> frozenset[str]:
+        """The pages whose summary June wrote from your contacts (a birthday, an employer).
+
+        Contacts brought in before pages were marked have no mark, so a person page with a summary June wrote
+        in that shape counts too (a page whose summary you wrote never does)."""
+        found = set(self._made.get("_contacts", []))
+        for page in self.wiki.store.pages():
+            if page.kind == "person" and page.summary_by != "you" and self._CONTACT_SUMMARY.fullmatch(page.summary.strip()):
+                found.add(page.id)
+        return frozenset(found)
+
+    def visit_facts(self) -> frozenset[str]:
+        """The facts that came from your location history. They are stored as notes, so this is how they're told apart."""
+        return frozenset(
+            fact_id for key, made in self._made.items() if key.startswith("group:location@") for _, fact_id in made
+        )
+
     # --- files ---
 
     @staticmethod
@@ -441,6 +461,10 @@ class Importer:
         # June keeps the summary it wrote up to date; one you wrote stays as it is.
         if page.summary != summary and page.summary_by != "you":
             self.wiki.store.set_summary(page.id, summary)
+        if page.summary_by != "you":
+            kept = self._made.setdefault("_contacts", [])  # pages whose summary came from your contacts
+            if page.id not in kept:
+                kept.append(page.id)
 
     def _event(self, key: str, title: str, item: IngestItem) -> None:
         if not title:

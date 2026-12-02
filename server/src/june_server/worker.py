@@ -625,16 +625,26 @@ class Worker:
 
     # --- one model call ---
 
-    async def _ask(self, kind: str, messages: list[dict], uses: Iterable[str] = (), max_tokens: int = MAX_TOKENS) -> str:
+    async def _ask(
+        self, kind: str, messages: list[dict], uses: Iterable[str] = (), max_tokens: int = MAX_TOKENS, light: bool = False,
+        brain=None,
+    ) -> str:
         """The model's answer to a background question. Raises ``Paused`` when it isn't the time or
         there was no answer, and nothing has been changed then.
 
         ``uses`` are the privacy categories the prompt draws on. A cloud brain is never asked with a
-        category you put on your never-send list.
+        category you put on your never-send list. ``light`` is for a small job (a day's line): the brain
+        for small jobs, which on a Claude server is the fast model. ``brain`` is the one to ask when the caller
+        has already decided what may be sent to it.
         """
         if (why := self.blocked()) is not None:
             raise Paused(why)
-        brain = self.state.brain
+        brain = brain or (self.state.light_brain if light else self.state.brain)
+        if brain is None:
+            raise Paused("paused")
+        # A small job on a model of its own (the fast model on a Claude server): when only that one fails, it says
+        # so for itself and doesn't back the whole worker off, which would hold up the jobs for the default model.
+        separate = light and getattr(brain, "model", None) != getattr(self.state.brain, "model", None)
         cloud = self._cloud()
         if cloud and (self._withheld() & set(uses)):
             raise Paused("withheld")
@@ -654,8 +664,9 @@ class Worker:
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await call
         if not done:
-            self.pace.bad(self.mono())
-            raise Paused("backing off")
+            if not separate:
+                self.pace.bad(self.mono())
+            raise Paused("small jobs" if separate else "backing off")
         if call.cancelled():
             raise Paused("busy")
         problem = call.exception()
@@ -664,8 +675,9 @@ class Worker:
                 log.warning("The model failed on %s: %s", kind, problem)
             else:
                 log.debug("No answer for %s: %s", kind, problem)
-            self.pace.bad(self.mono())
-            raise Paused("backing off")
+            if not separate:
+                self.pace.bad(self.mono())
+            raise Paused("small jobs" if separate else "backing off")
         answer = tidy(call.result())
         size = sent + tokens_of(answer)
         self.pace.good(self.mono() - began, size, self.mono())
@@ -673,10 +685,10 @@ class Worker:
             self._spend(size)
         return answer
 
-    async def _call(self, messages: list[dict]) -> dict:
+    async def _call(self, messages: list[dict], brain=None) -> dict:
         """``ask`` in the shape ``Life.write_note`` wants (it keeps any exception to itself)."""
         try:
-            return {"content": await self._ask("day", messages, uses=self._day_uses())}
+            return {"content": await self._ask("day", messages, uses=self._day_uses(), light=True, brain=brain)}
         except Paused as stop:
             self._stop = stop
             raise
@@ -984,7 +996,7 @@ class Worker:
                 break  # something for the model; items already read cost no step
         groups = fresh
         text = "\n".join(group.text for group in groups)
-        pages = [page for page in recall(self.state.mine, text, 8) if not (categories_of(page) & withheld)]
+        pages = [page for page in recall(self.state.mine, text, 8) if self._page_allowed(page, withheld)]
         names = [page.title for page in pages]
         lines = "\n".join(f"{n}. {group.line}" for n, group in enumerate(groups, 1))
         context = "\n".join(group.context for group in groups if group.context)
@@ -1120,10 +1132,16 @@ class Worker:
             if self._withheld() & self._day_uses():
                 return None  # a day's entries draw on all of these, so a cloud brain doesn't write it
             self._stop = None
-            note = await life.write_note(day, call=self._call)
+            brain = self.state.light_brain  # the same model decides what is private and is asked
+            if brain is None:
+                return None
+            note = await life.write_note(day, call=functools.partial(self._call, brain=brain), brain=brain)
             if self._stop is not None:
+                stop, self._stop = self._stop, None
+                if stop.why == "small jobs":
+                    return None  # the fast model alone didn't answer: this day waits its own turn, the other jobs go on
                 self._noted.pop(day, None)  # no answer: look again when the model is back
-                raise self._stop
+                raise stop
             return f"wrote the line for {day}" if note else f"no line for {day}"
         return None
 
@@ -1144,7 +1162,14 @@ class Worker:
         return None
 
     def _page_allowed(self, page: Page, withheld: set[str]) -> bool:
-        return not (categories_of(page) & withheld)
+        if categories_of(page) & withheld:
+            return False
+        if self._cloud():
+            # A fact June noted in a chat goes to Claude only if Claude was answering when she noted it.
+            marked = self.state.cloud_chat_sources()
+            if any(fact.source is not None and fact.source.kind == "chat" and fact.source.id not in marked for fact in page.facts):
+                return False
+        return True
 
     @staticmethod
     def _facts_text(page: Page, most: int = 12) -> str:
