@@ -181,9 +181,8 @@ BROWSER_TOOLS = [
         "function": {
             "name": "browser_click",
             "description": (
-                "Click a link or button by its ref from the last read. A click that buys, sends, books, deletes "
-                "or sends a form waits for their OK on a card first. For one that spends money, give the total "
-                "shown on the page as amount and currency."
+                "Follow a plain link or click a page control by its ref from the last read. Controls that may act "
+                "on a site wait for their OK. For a purchase, give the total as amount and currency."
             ),
             "parameters": {
                 "type": "object",
@@ -202,8 +201,8 @@ BROWSER_TOOLS = [
         "function": {
             "name": "browser_type",
             "description": (
-                "Type into a field by its ref. Set submit to press Enter after: a search goes at once, anything else "
-                "waits for their OK. Never type passwords: use browser_sign_in."
+                "Type into a field by its ref, after they approve. Set submit to press Enter afterward in the "
+                "same approved step. Never type passwords: use browser_sign_in."
             ),
             "parameters": {
                 "type": "object",

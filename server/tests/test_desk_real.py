@@ -3,7 +3,6 @@
 import dataclasses
 
 from helpers import until
-from june_server import browser as browser_module
 from june_server.config import GpuSettings
 from test_browser import fake_browser
 from test_local_model import fake_model  # noqa: F401 (fixture)
@@ -54,8 +53,7 @@ def test_a_task_runs_to_done(real_with_model, fake_model):
     assert "## This is a Desk task" in fake_model.calls[0]["messages"][0]["content"]
 
 
-def test_a_task_waits_until_you_hand_back_the_browser(real_with_model, fake_model, monkeypatch):
-    monkeypatch.setattr(browser_module, "WAIT_STEP", 0.02)
+def test_a_task_waits_until_you_hand_back_the_browser(real_with_model, fake_model):
     june, fake = fake_browser(real_with_model)
     fake_model.replies += [call("browser_ask_for_help", note="Solve the captcha"), "done after the captcha"]
     task = new_task(real_with_model, "Open the report")

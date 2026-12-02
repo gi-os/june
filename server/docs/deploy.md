@@ -51,6 +51,8 @@ git clone https://github.com/gi-os/june.git ~/code/june
 cd ~/code/june/server && uv sync
 ```
 
+For the live browser, run `uv run playwright install --only-shell chromium` from the same folder as the launch agent's user. Run it again after upgrading Playwright.
+
 Write `~/code/june/config/june.local.toml` with `host = "127.0.0.1"` (only `tailscale serve` needs to reach it), `port = 8787`, a `data_dir` outside the repository, and `public_url` from step 4. Then copy [`deploy/launchd.example.plist`](../deploy/launchd.example.plist) to `~/Library/LaunchAgents/io.github.gi-os.june-server.plist`, put your user name in it, and load it:
 
 ```bash
@@ -117,6 +119,8 @@ To reach June without Tailscale, put it behind a tunnel to your own domain (Clou
 ## Good to know
 
 - **It is plain http.** That is fine over Tailscale, which encrypts. Don't open port 8787 to the internet. To make the server listen on Tailscale only, put the home server's Tailscale address in front of the port in `compose.yaml`.
+- **The live browser carries typed input and the device token.** Use the HTTPS address from `tailscale serve` for `wss://`. Use plain `ws://` only over an encrypted tailnet or on loopback, not on ordinary Wi-Fi.
+- **Bitwarden sign-in is optional.** Install the [Bitwarden CLI](https://bitwarden.com/help/cli/) where June can run it, and sign in as the June service user. The Docker image already includes Chromium, but not the CLI: use a derived image with the official CLI for the container's Linux architecture, and persist the service user's CLI app-data directory on a private volume. Unlock Bitwarden as that same user and write the raw session to `secrets/bw_session` under June's data directory (for example, use `umask 077` before writing the file). Keep it owner-only with mode `0600` and out of backups and logs. Without Bitwarden, you can still sign in manually in the live browser.
 - **Behind `tailscale serve`, requests come from the machine itself.** Only devices on your tailnet can reach that address, so the cost check below lets them through, as it would over Tailscale directly. That only works with `network_mode: host`: with a published port the container sees Docker's gateway instead.
 - **Approving a cost needs the server to see who is asking.** The server only approves a proposal that costs money when the request came over Tailscale, over https, or from the machine itself. A container with a published port sees every request as coming from its own gateway, so it refuses them all. To approve costs, run the container on the host's network: in `compose.yaml`, replace the `ports:` lines with `network_mode: host`. Nothing real is charged yet, so this only matters for trying the samples.
 - **June's personality is a file.** The server reads `SOUL.md` and gives it to the models. The compose example mounts it from the repository into the container; `june-server check` says whether it was found.
