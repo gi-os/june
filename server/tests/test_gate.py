@@ -34,7 +34,7 @@ EXECUTORS = {
 }
 # Common words count only on these owners: the command runner, the skill store, and State.remember.
 EXECUTOR_METHODS = {
-    ("commands", "run"), ("skills", "save"), ("agent_tools", "run"),
+    ("commands", "run"), ("skills", "save"), ("agent_tools", "run"), ("mcp", "call"), ("hub", "call"),
     ("state", "remember"), ("june", "remember"), ("self", "remember"),
 }
 # The modules that define an executor may use their own. Keep this list short.
@@ -86,6 +86,10 @@ def uses_of_executors(path: Path) -> set[str]:
                 found.add(node.attr)
         elif isinstance(node, ast.ImportFrom) and not (node.module or "").endswith("gate"):
             found |= {alias.name for alias in node.names if alias.name in EXECUTORS}
+        elif isinstance(node, ast.Call) and _owner(node.func) == "getattr" and len(node.args) > 1:
+            name = node.args[1]  # getattr(backend, "click_ref"): the name written as a string
+            if isinstance(name, ast.Constant) and name.value in EXECUTORS:
+                found.add(name.value)
     return found
 
 
@@ -116,8 +120,10 @@ def test_the_check_finds_an_executor_outside_the_gate(tmp_path):
         "    me.remember('Sam', 'person', 'a fact', 'asked')\n"
         "    store = state.skills\n"
         "    store.save('x', 'y', 'z')\n"
+        "    await getattr(backend, 'fill_card')({}, 'https://shop.example')\n"
+        "    await state.mcp.call('notes_search', {})\n"
     )
-    assert uses_of_executors(sneaky) == {"click_ref", "goto", "run", "remember", "write_file", "save"}
+    assert uses_of_executors(sneaky) == {"click_ref", "goto", "run", "remember", "write_file", "save", "fill_card", "call"}
 
 
 def test_every_tool_has_a_kind_the_sentinel_knows():
@@ -307,6 +313,18 @@ def test_an_approved_action_does_not_run_when_the_log_cannot_be_written(tmp_path
 
     asyncio.run(main())
     assert ran == []
+
+
+def test_a_spend_counts_even_when_its_line_cannot_be_written(tmp_path):
+    sentinel = Sentinel(tmp_path, cap="100", per_purchase="100")
+    sentinel.check_now("purchase", "shop", cost="60")  # the log exists
+    sentinel.audit_path.chmod(0o400)
+    try:
+        sentinel.record("purchase", "shop", "ok", spent="60")
+    finally:
+        sentinel.audit_path.chmod(0o600)
+    assert sentinel.spent_today() == Decimal("60")
+    assert sentinel.check_now("purchase", "shop", cost="60").denied  # 120 would pass the cap of 100
 
 
 def test_an_approved_action_stops_if_the_owner_denied_its_kind_meanwhile(tmp_path):
