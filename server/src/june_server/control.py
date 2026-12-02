@@ -48,7 +48,7 @@ def devices_command(argv: list[str], tools: Tools) -> int:
     parser.add_argument("--data-dir", type=Path, help="the server's data folder, for a server started by hand from another folder (it prints it when it starts)")
     parser.add_argument("action", nargs="?", choices=("list", "revoke"), default="list")
     parser.add_argument("device", nargs="?", help="the id to remove, as `june devices list` shows it")
-    args = parser.parse_args(argv)
+    args = parser.parse_intermixed_args(argv)
     say = tools.say
     try:
         view = _view(args.config)
@@ -56,7 +56,8 @@ def devices_command(argv: list[str], tools: Tools) -> int:
         say(f"june devices: {problem}")
         return 1
     try:
-        devices = Devices(data_folder(view, args.data_dir) if view else args.data_dir or Path.cwd() / "data")  # no settings: the built-in default folder
+        folder = data_folder(view, args.data_dir) if view is not None or args.data_dir is not None else Path.cwd() / "data"
+        devices = Devices(folder)  # no settings: the built-in default folder
     except DevicesFileError as problem:
         say(f"june devices: {problem}")
         return 1

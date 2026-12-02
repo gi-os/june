@@ -63,3 +63,21 @@ def test_it_is_reachable_as_june_devices(tmp_path, capsys):
     config, _ = setup_folder(tmp_path)
     main(["devices", "--config", str(config)])
     assert "iPad" in capsys.readouterr().out
+
+
+def test_the_options_can_come_after_revoke_and_the_id(tmp_path):
+    config, registry = setup_folder(tmp_path)
+    phone = registry.listing()[0]
+    code, out = command(config, "revoke", "--data-dir", str(tmp_path / "data"), phone["id"])
+    assert code == 0 and "Removed" in out
+
+
+def test_a_home_folder_in_data_dir_is_expanded_without_settings(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("JUNE_HOME", str(tmp_path / "nowhere"))
+    monkeypatch.delenv("JUNE_CONFIG", raising=False)
+    monkeypatch.chdir(tmp_path)
+    Devices(tmp_path / "data").pair(devices.open_window(tmp_path / "data").code, "Sam's iPhone", "owner-address")
+    lines: list[str] = []
+    assert run("devices", ["--data-dir", "~/data"], Tools(say=lines.append)) == 0
+    assert "Sam's iPhone" in "\n".join(lines) and not (tmp_path / "~").exists()
