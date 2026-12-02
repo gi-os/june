@@ -34,6 +34,9 @@ jobs:
       - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
         with:
           version: '0.13.9'
+      - name: Lock file matches pyproject.toml
+        working-directory: server
+        run: uv lock --check
       - name: Audit
         run: server/deploy/audit-deps.sh
 
@@ -55,7 +58,8 @@ jobs:
         id: audit
         run: |
           set -o pipefail
-          server/deploy/audit-deps.sh 2>&1 | tee "$RUNNER_TEMP/audit.txt"
+          # The lock file must match pyproject.toml, or the audit reads a stale list.
+          { (cd server && uv lock --check) && server/deploy/audit-deps.sh; } 2>&1 | tee "$RUNNER_TEMP/audit.txt"
       - name: Open or update the issue
         if: failure() && steps.audit.outcome == 'failure'
         env:
