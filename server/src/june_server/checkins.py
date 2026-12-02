@@ -128,7 +128,7 @@ def _clock(text: str) -> dt.time:
 
 
 def _fence(text: str) -> str:
-    escaped = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    escaped = text.replace("<", "&lt;").replace(">", "&gt;")
     return f"<untrusted>\n{escaped}\n</untrusted>"
 
 
