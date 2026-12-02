@@ -179,22 +179,41 @@ class WritingStyle:
         with self._lock:
             if self.enabled(source):
                 return
+            samples = self._data["samples"]
+            previous = samples.get(source)
+            chat_started = self._data.get("chat_started")
+            revision = self._revision
+            writing = ()
             if source in EXPORTS and self._folder is not None:
                 try:
                     writing = self._read_export(source)
                 except FileNotFoundError:
                     if not self.count(source):
                         raise
-                else:
-                    self._put(source, writing)
-            if source == "chat" and not self._data.get("chat_started"):
-                self._put(source, history)
-                self._data["chat_started"] = True
-            self._data["enabled"].append(source)
+            start_chat = source == "chat" and not chat_started
+            if start_chat:
+                writing = history
+            if previous is not None:
+                samples[source] = previous.copy()
             try:
+                self._put(source, writing)
+                if start_chat:
+                    self._data["chat_started"] = True
+                self._data["enabled"].append(source)
                 self._save()
-            except OSError:
-                self._data["enabled"].remove(source)
+            except Exception:
+                if self.enabled(source):
+                    self._data["enabled"].remove(source)
+                if previous is None:
+                    samples.pop(source, None)
+                else:
+                    samples[source] = previous
+                if start_chat:
+                    if chat_started is None:
+                        self._data.pop("chat_started", None)
+                    else:
+                        self._data["chat_started"] = chat_started
+                self._revision = revision
                 raise
 
     def disconnect(self, source: str, forget: bool) -> None:

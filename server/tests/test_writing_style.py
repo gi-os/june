@@ -5,6 +5,7 @@ from dataclasses import replace
 from pathlib import Path
 from stat import S_IMODE
 
+import pytest
 from fastapi.testclient import TestClient
 
 from conftest import PAIR_CODE
@@ -107,6 +108,39 @@ class StubLocalModel:
             })
         self.evaluations.append(inputs)
         return "b"
+
+
+def test_failed_connect_does_not_keep_or_train_on_imported_writing(settings, monkeypatch):
+    data_dir = settings.server.data_dir
+    style = WritingStyle(data_dir)
+    write_export(settings, "mail", {"id": "sent", "text": "Previously approved.", "authored_by_you": True})
+    style.connect("mail")
+    style.disconnect("mail", forget=False)
+    write_export(settings, "mail", {"id": "sent", "text": "Not approved.", "authored_by_you": True},
+                 {"id": "new", "text": "Also not approved.", "authored_by_you": True})
+    chat = [Writing(id="chat", text="Chat history.", authored_by_you=True)]
+
+    def failed_save():
+        raise OSError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(style, "_save", failed_save)
+        for source in ("mail", "chat"):
+            with pytest.raises(OSError):
+                style.connect(source, chat if source == "chat" else ())
+            assert not style.enabled(source)
+
+    stub = StubLocalModel()
+    asyncio.run(style.train(GPUStyleModel(stub)))
+    assert stub.training == [["Previously approved."]]
+    restarted = WritingStyle(data_dir)
+    assert restarted.count("mail") == 1
+    assert restarted.count("chat") == 0
+    assert not restarted.enabled("mail")
+    assert not restarted.enabled("chat")
+
+    style.connect("chat", chat)
+    assert style.count("chat") == 1
 
 
 def test_cloud_style_note_requires_consent_for_every_teaching_source(settings):
