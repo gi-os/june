@@ -428,7 +428,7 @@ class Inbox:
             sender="You" if me else (mail.from_name or mail.from_addr.split("@")[0]),
             me=me,
             flag="person" if me else mail.flag,
-            addr=mail.from_addr,
+            addr=", ".join(a for a in mail.to if a != account.user.lower()) if me else mail.from_addr,  # the other side's address(es)
             people=others if me else [],
             body=mail.text,
             idate=fetched.day.isoformat(),
@@ -624,10 +624,12 @@ class Inbox:
         return self._store is not None or (self.folder / "inbox.sqlite").exists()
 
     def readable(self, withheld=()) -> set[str]:
-        """The sources a tool may look in: switched on in the config, and not kept home from the model that asks."""
+        """The sources a tool may look in: connected (an account is signed in, Messages is on) and allowed in the config,
+        and not kept home from the model that asks. What was kept of a source you disconnected is not read."""
         if not self.kept():
             return set()
-        return {source for source in SOURCES if self._allowed(source) and source not in withheld}
+        connected = {"mail": self.mail_on(), "messages": self.messages_on()}
+        return {source for source in SOURCES if connected[source] and source not in withheld}
 
     def find(self, words: list[str], person: str, sources: set[str], since, before, limit: int) -> list[Thread]:
         return self.store.find(words, person, sources, since, before, limit)

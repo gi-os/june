@@ -28,6 +28,7 @@ from june_server.agent_tools import FROM_INVITES, FROM_OTHERS, HOME_ONLY
 from june_server.brain import AGENT_TOOL_NAMES, TOOLS
 from june_server.claude import to_claude_tools
 from june_server.config import GpuSettings
+from june_server.inbox.accounts import Account
 from june_server.inbox.store import Entry, short_id
 from june_server.models import Agent, Meeting, Notes, Person, Space
 from june_server.schedule import MOST_BY_JUNE, MOST_ITEMS, RETRY, TRIES, Item, Schedule, at_wall, next_time, parse_when
@@ -93,9 +94,16 @@ def home(real_settings, fake_model, frozen):
     client.__exit__(None, None, None)
 
 
+def connect(state):
+    """Mail and Messages connected, as they are once the owner has set them up (a seeded store alone is not a connection)."""
+    state.inbox.accounts.add(Account(host="imap.example.test", port=993, user="owner-login", password="pw-" + "for-tests-1", label="Fastmail"))
+    state.inbox._set_flag("messages", True)
+
+
 def seeded(client):
     """Mail and texts with invented words: a lease, an invoice, and (in the texts, kept home from Claude) a secret."""
     state = client.app.state.june
+    connect(state)
     seed(
         state,
         mail_entry(1, 1, "Lease renewal", "Dana Reyes", 3, "Hi, the lease renews on January first. Please sign the form."),
@@ -119,7 +127,7 @@ def test_the_tools_are_offered_and_make_valid_tools_for_claude():
         assert converted[name]["input_schema"]["type"] == "object" and converted[name]["description"]
     assert converted["draft"]["input_schema"]["required"] == ["text"]
     assert "never sent" in converted["draft"]["description"] or "never send" in converted["draft"]["description"]
-    assert "send it from there" in converted["draft"]["description"]
+    assert "Sending is theirs" in converted["draft"]["description"] and "never that you sent it" in converted["draft"]["description"]
 
 
 # --- search_messages ----------------------------------------------------------------------------------
@@ -536,7 +544,7 @@ def test_a_draft_is_made_and_never_sent(home):
     state = june(home)
     result, line, _, proposal = line_of(home, state, "draft", kind="email", to=["Dana Reyes"], subject="Lease", text="Hi Dana, signed and attached.")
     draft_id = re.search(r"id (drf_[0-9a-f]{8})", result).group(1)
-    assert "not sent" in result and "sending asks for their OK" in result and proposal is None
+    assert "not sent" in result.lower() and "can't send email or messages yet" in result and proposal is None
     assert line.summary == "drafted an email to Dana Reyes"
     body = ok(home.get(f"/v1/drafts/{draft_id}"), contract.DRAFT)
     assert (body["kind"], body["to"], body["subject"], body["text"]) == ("email", ["Dana Reyes"], "Lease", "Hi Dana, signed and attached.")
@@ -547,6 +555,10 @@ def test_a_draft_is_made_and_never_sent(home):
     # Sending is the person's, from the draft, and it is a proposal that waits.
     sending = ok(home.post(f"/v1/drafts/{draft_id}/send"), contract.PROPOSAL)
     assert sending["status"] == "waiting"
+    # Nothing delivers on a real server yet, so approving says so: never "Sent" for what went nowhere.
+    home.post(f"/v1/proposals/{sending['id']}", json={"decision": "approve", "revision": sending["revision"]})
+    done = until(lambda: (p := home.get(f"/v1/proposals/{sending['id']}").json())["status"] in ("done", "failed") and p)
+    assert done["status"] == "failed" and done["result"] == "Not sent. June can't send email or messages yet: copy the draft and send it yourself."
 
 
 def test_changing_a_draft_cancels_a_send_that_was_waiting_on_it(home):
@@ -813,12 +825,86 @@ def test_a_task_for_the_cloud_isnt_started_once_the_cloud_is_turned_off(both, fa
     state = june(both)
     assert use(both, state, "schedule_task", on_cloud(state), title="Summarize", instructions="Summarize my week", when="in 1 hour").startswith("Scheduled for")
     item = state.schedule.items[0]
-    assert (item.agent, item.where) == ("claude", "cloud")
+    assert (item.agent, item.where) == ("claude", "cloud") and "messages" in item.kept
     both.patch("/v1/settings/privacy", json={"cloud": "never"})  # the cloud is turned off before it is time
     later = clock.now() + dt.timedelta(hours=2)
-    assert tick(both, later) == []  # Claude isn't an agent June may use now: it isn't started
-    assert both.get("/v1/tasks").json() == [] and fake_claude.calls == []
-    assert state.schedule.items[0].tries == 1
+    assert tick(both, later) == []  # what Claude wrote under looser settings isn't started under stricter ones
+    assert both.get("/v1/tasks").json() == [] and fake_claude.calls == [] and state.schedule.items == []
+    assert both.get("/v1/chat/messages").json()[-1]["text"] == "stopped Summarize because your privacy settings changed"
+
+
+def test_what_claude_scheduled_goes_home_when_your_settings_get_stricter(on_claude):
+    state = june(on_claude)
+    use(on_claude, state, "remind_me", on_cloud(state), text="Reply to Dana about the lease", when="in 1 hour")
+    assert "Reply to Dana" in use(on_claude, state, "scheduled", on_cloud(state))
+    on_claude.patch("/v1/settings/privacy", json={"never_send": ["messages", "health", "money", "location", "mail"]})  # mail moves home
+    now = on_cloud(state)
+    assert use(on_claude, state, "scheduled", now) == "Nothing is scheduled."  # what Claude wrote before is Claude's no longer
+    ident = state.schedule.items[0].id
+    assert use(on_claude, state, "scheduled", on_cloud(state), cancel=ident) == "There's nothing scheduled with that id."
+    assert "Reply to Dana" in use(on_claude, state, "scheduled", {"withheld": frozenset()})  # the model at home still sees it
+    tick(on_claude, clock.now() + dt.timedelta(hours=2))
+    said = state.messages[-1]
+    assert (said.text, said.where) == ("reminder: Reply to Dana about the lease", "local")  # it still reaches them, but not Claude's history
+    assert "reminder: Reply to Dana about the lease" not in [m.text for m in state.history_for(state.cloud_brain(), state.messages)]
+    # Looser settings change nothing: Claude already had it.
+    use(on_claude, state, "remind_me", on_cloud(state), text="Water the plants", when="in 3 hours")
+    on_claude.patch("/v1/settings/privacy", json={"never_send": []})
+    assert "Water the plants" in use(on_claude, state, "scheduled", on_cloud(state))
+
+
+def test_after_reading_something_from_outside_nothing_can_be_taken_off_the_schedule(home):
+    state = june(home)
+    use(home, state, "remind_me", {}, text="Call Dana", when="in 1 hour")
+    ident = state.schedule.items[0].id
+    for flag in ("read", "browsed", "fetched"):
+        said = use(home, state, "scheduled", {flag: True}, cancel=ident)
+        assert said.startswith("You read something from outside in this turn, so that waits") and [i.id for i in state.schedule.items] == [ident]
+    assert "Call Dana" in use(home, state, "scheduled", {"read": True})  # looking is fine
+    assert use(home, state, "scheduled", {}, cancel=ident) == "Cancelled: Call Dana."
+
+
+def test_weekdays_start_on_a_weekday(real, monkeypatch):
+    state = real.app.state.june
+    friday_evening = dt.datetime(2026, 12, 4, 17, 0).astimezone()
+    monkeypatch.setattr(clock, "now", lambda: friday_evening)
+    said = use(real, state, "remind_me", text="Stand up", when="09:00", repeat="weekdays")  # the next 09:00 is a Saturday
+    assert said.startswith("Set for Mon Dec 7 at 09:00, weekdays")
+    assert state.schedule.items[0].at == dt.datetime(2026, 12, 7, 9, 0).astimezone()
+    said = use(real, state, "remind_me", text="Stand up again", when="2026-12-05 10:00", repeat="weekdays")  # a Saturday, asked for by date
+    assert said.startswith("Set for Mon Dec 7 at 10:00, weekdays")
+    assert use(real, state, "remind_me", text="Weekend", when="2026-12-05 10:00").startswith("Set for tomorrow at 10:00 (")  # once: as asked, a Saturday
+    assert use(real, state, "remind_me", text="Weekly", when="2026-12-05 10:00", repeat="weekly").startswith("Set for tomorrow at 10:00, weekly")
+
+
+def test_mail_you_sent_is_found_by_the_address_it_went_to(rig):
+    box = rig.mailbox()
+    add_account(rig)
+    box.add("Sent Messages", clock.now() - dt.timedelta(days=2), make_mail("owner", "dana", "Lease question", "Could you send the lease?", clock.now() - dt.timedelta(days=2), "s1"))
+    box.add("INBOX", clock.now() - dt.timedelta(days=1), make_mail("sam", "owner", "Slides", "Here they are.", clock.now() - dt.timedelta(days=1), "s2", name="Sam Okafor"))
+    rig.cycle()
+    found = use(rig.client, rig.state, "search_messages", person=address("dana"))  # sent only, never answered
+    assert "Lease question" in found and "Slides" not in found
+    assert "Slides" in use(rig.client, rig.state, "search_messages", person=address("sam"))  # received: as before
+    assert "Lease question" not in use(rig.client, rig.state, "search_messages", person=address("owner"))  # your own address is on none of them
+
+
+def test_a_source_you_disconnected_cant_be_searched_or_read_though_it_was_kept(rig, chat):
+    box = rig.mailbox()
+    add_account(rig)
+    fill_mail(box)
+    fill_texts(rig, chat)
+    rig.cycle()
+    robin = thread_id(rig.state, "messages", "Robin Vale")
+    assert "Messages with Robin Vale" in use(rig.client, rig.state, "search_messages", person="Robin")
+    rig.inbox.disconnect("messages")  # disconnected, not forgotten: what was kept is still in the store
+    assert rig.inbox.store.thread_for(robin) is not None
+    assert use(rig.client, rig.state, "search_messages", source="messages") == "Mail and Messages aren't connected yet."
+    assert "Messages with" not in use(rig.client, rig.state, "search_messages", person="Robin")  # (the mail from Robin is still there)
+    assert use(rig.client, rig.state, "read_message", id=robin).startswith("There's no message with that id.")
+    assert "Saturday dinner?" in use(rig.client, rig.state, "search_messages", query="saturday")  # mail is still connected
+    rig.inbox.disconnect("mail")
+    assert use(rig.client, rig.state, "search_messages") == "Mail and Messages aren't connected yet."
 
 
 # --- after the review: summer time, retries, reminders, the send approval, kept spaces, hung servers, bad files, caps ---

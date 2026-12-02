@@ -31,7 +31,7 @@ from .errors import ApiError
 from .importer import clean
 from .models import DraftPatch, ToolLine
 from .proposals import draft_card
-from .schedule import HOW_TO_SAY_WHEN, MOST_PROMPT, MOST_TEXT, REPEATS, Item, Schedule, parse_when, when_words
+from .schedule import HOW_TO_SAY_WHEN, MOST_PROMPT, MOST_TEXT, REPEATS, Item, Schedule, at_wall, parse_when, wall_of, when_words
 
 log = logging.getLogger("june.tools")
 
@@ -297,7 +297,9 @@ class AgentTools:
         state.voice.review(text, "draft")
         if draft_id:
             draft = state.drafts.revise(draft_id, DraftPatch(text=text, subject=subject, to=names))
-            said = "Updated. It's still only a draft: they edit it and send it from the app, and sending asks for their OK."
+            said = "Updated. It's still only a draft" + (
+                ": they edit it and send it from the app, and sending asks for their OK." if state.drafts.sends else ", and June can't send it for them yet."
+            )
         else:
             kind = str(args.get("kind") or "").strip().lower()
             if kind not in ("email", "message"):
@@ -306,8 +308,13 @@ class AgentTools:
                 return "An email needs who it's to.", None
             draft = state.drafts.create(kind, names, subject if kind == "email" else None, text)
             said = (
-                "Saved as a draft, not sent. It's on their Today screen: they open it, edit it and send it from there, and "
-                "sending asks for their OK. Tell them it's ready to look at."
+                "Saved as a draft, not sent. It's on their Today screen: they open it and edit it there. "
+                + (
+                    "They send it from there, and sending asks for their OK. "
+                    if state.drafts.sends
+                    else "June can't send email or messages yet, so they copy it and send it themselves. "
+                )
+                + "Tell them it's ready to look at."
             )
         who = ", ".join(draft.to or [])
         state.today.put(draft_card(draft))
@@ -316,11 +323,11 @@ class AgentTools:
 
     # --- later ---
 
-    def _made_by(self, turn: dict) -> tuple[str, str]:
-        """Where the words of what is scheduled came from: the model's place and name."""
+    def _made_by(self, turn: dict) -> tuple[str, str, list[str]]:
+        """Where the words of what is scheduled came from: the model's place and name, and what was kept home from it."""
         brain = turn.get("brain")
-        cloud = bool(turn.get("withheld"))
-        return ("cloud" if cloud else "local"), str(getattr(brain, "model", "") or "")
+        withheld = sorted(turn.get("withheld") or ())
+        return ("cloud" if withheld else "local"), str(getattr(brain, "model", "") or ""), withheld
 
     def _time(self, args: dict) -> tuple[dt.datetime, str]:
         now = clock.now()
@@ -332,6 +339,10 @@ class AgentTools:
         repeat = str(args.get("repeat") or "").strip().lower()
         if repeat and repeat not in REPEATS:
             raise ValueError("repeat is daily, weekdays or weekly. Leave it out for just once.")
+        if repeat == "weekdays":  # the first time is a weekday too: "09:00 on weekdays" asked on a Friday evening starts on Monday
+            wall = wall_of(at)
+            while at.astimezone().weekday() >= 5:
+                at = at_wall(at.astimezone().date() + dt.timedelta(days=1), wall)
         return at, repeat
 
     @staticmethod
@@ -351,8 +362,8 @@ class AgentTools:
         if not text:
             return "Say what to remind them of.", None
         at, repeat = self._time(args)
-        where, model = self._made_by(turn)
-        item = self.state.schedule.add(Item(Schedule.new_id(), "reminder", text, at, repeat, where=where, model=model))
+        where, model, kept = self._made_by(turn)
+        item = self.state.schedule.add(Item(Schedule.new_id(), "reminder", text, at, repeat, where=where, model=model, kept=kept))
         when = when_words(at, clock.now()) + (f", {repeat}" if repeat else "")
         return f"Set for {when} (id {item.id}).", ToolLine(summary=f"reminder for {when}"[:70])
 
@@ -371,21 +382,25 @@ class AgentTools:
         if len(prompt) > MOST_PROMPT:
             return f"Those instructions are too long ({len(prompt)} characters). Keep them under {MOST_PROMPT}.", None
         at, repeat = self._time(args)
-        where, model = self._made_by(turn)
+        where, model, kept = self._made_by(turn)
         agent_id = "claude" if where == "cloud" else "local"
         agent = next((a for a in self.state.agents() if a.id == agent_id), None)
         if agent is None or not agent.ready:
             return f"{'Claude' if where == 'cloud' else 'The model at home'} isn't ready, so a task can't be set for it now.", None
-        item = self.state.schedule.add(Item(Schedule.new_id(), "task", title, at, repeat, prompt, agent_id, where, model))
+        item = self.state.schedule.add(Item(Schedule.new_id(), "task", title, at, repeat, prompt, agent_id, where, model, kept=kept))
         when = when_words(at, clock.now()) + (f", {repeat}" if repeat else "")
         return f"Scheduled for {when} (id {item.id}). It starts a Desk task then.", ToolLine(summary=f"scheduled {title} for {when}"[:70])
 
     def scheduled(self, args: dict, turn: dict) -> tuple[str, ToolLine | None]:
         schedule = self.state.schedule
         cloud = bool(turn.get("withheld"))
-        mine: Iterable[Item] = [i for i in schedule.items if i.where == "cloud"] if cloud else list(schedule.items)  # what was made at home may hold what stays there
+        # What was made at home may hold what stays there, and so may what Claude made before your settings got stricter.
+        mine: Iterable[Item] = [i for i in schedule.items if i.where == "cloud" and not schedule.tightened(i)] if cloud else list(schedule.items)
         cancel = str(args.get("cancel") or "").strip()
         if cancel:
+            if self._read_outside(turn):
+                # Taking something off the schedule is a change they didn't ask for in this turn, if it was asked for in what was read.
+                return "You read something from outside in this turn, so that waits: tell them what you'd cancel, and do it when they ask.", None
             item = next((i for i in mine if i.id == cancel), None)
             if item is None or schedule.cancel(item.id) is None:
                 return "There's nothing scheduled with that id.", None

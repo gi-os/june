@@ -333,8 +333,8 @@ AGENT_TOOLS = [
     _tool(
         "draft",
         "Write a draft email or message for them, or change one you made by giving its id. A draft is never sent. "
-        "It shows on Today, and they open it in the app, edit it and send it from there: sending asks for their OK. "
-        "So tell them it's ready to look at, never that you sent it.",
+        "It shows on Today, and they open it in the app and edit it there. Sending is theirs, from the draft, and "
+        "asks for their OK; where June can't send yet they copy it. So tell them it's ready to look at, never that you sent it.",
         {
             "kind": {"type": "string", "enum": ["email", "message"], "description": "Needed for a new draft"},
             "to": {"type": "array", "items": {"type": "string"}, "description": "Who it is for, by name or address"},

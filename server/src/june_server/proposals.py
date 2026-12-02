@@ -202,10 +202,17 @@ class Proposals:
         self._jobs.clear()
 
 
+async def _not_sent() -> tuple[bool, str]:
+    """What approving a send comes to where nothing delivers yet: it says so, instead of "Sent" for what went nowhere."""
+    return False, "Not sent. June can't send email or messages yet: copy the draft and send it yourself."
+
+
 class Drafts:
     def __init__(
-        self, drafts: list[Draft], proposals: Proposals, path: Path | None = None, on_evicted: Callable[[str], None] | None = None
+        self, drafts: list[Draft], proposals: Proposals, path: Path | None = None, on_evicted: Callable[[str], None] | None = None,
+        sends: bool = True,
     ) -> None:
+        self.sends = sends  # False on a real server for now: nothing delivers mail or texts yet, so an approval says so
         self._items = {draft.id: draft for draft in drafts}
         self._originals = {draft.id: draft.text for draft in drafts}
         self._proposals = proposals
@@ -363,6 +370,7 @@ class Drafts:
                 status="waiting",
             ),
             outcome="Sent",
+            action=None if self.sends else _not_sent,
         )
         self._sending[draft_id] = proposal.id
         return proposal

@@ -263,6 +263,7 @@ class State:
             self.proposals,
             path=settings.server.data_dir / "drafts.json" if self.real else None,
             on_evicted=lambda draft_id: self.today.remove(f"{DRAFT_CARD}{draft_id}"),  # a draft put away takes its card with it
+            sends=not self.real,  # nothing delivers on a real server yet: approving a send says "Not sent", never "Sent"
         )
         if not self.real:
             for draft in sample_life.drafts():

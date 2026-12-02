@@ -133,6 +133,7 @@ class Item:
     retry_at: dt.datetime | None = None  # a task that couldn't start waits for this; ``at`` (the schedule's own time) never moves for it
     by: str = "june"  # who made it: june, or you (a later screen in the app)
     wall: str = ""  # a repeat's clock on the wall, "09:00", kept so one shifted by summer time once doesn't stay shifted
+    kept: list[str] = dataclasses.field(default_factory=list)  # what was kept home from the model that wrote it (Claude), as it was then
 
     def wall_time(self) -> dt.time | None:
         try:
@@ -158,6 +159,7 @@ class Item:
             agent=str(saved.get("agent") or ""), where="cloud" if saved.get("where") == "cloud" else "local",
             model=str(saved.get("model") or ""), made=when(saved.get("made")), tries=int(saved.get("tries") or 0),
             retry_at=when(saved.get("retry_at")), by="you" if saved.get("by") == "you" else "june", wall=str(saved.get("wall") or ""),
+            kept=[str(k) for k in saved["kept"]] if isinstance(saved.get("kept"), list) else [],
         )
 
 
@@ -361,10 +363,14 @@ class Schedule:
         item.retry_at = now + RETRY
         self._save()
 
+    def tightened(self, item: Item) -> bool:
+        """Whether your privacy settings got stricter for a cloud model since Claude wrote this: its words may hold what is
+        now kept home, so they stay home too."""
+        return item.where == "cloud" and self.state._tightened(self.state.cloud_brain(), set(item.kept))
+
     def _say(self, item: Item, text: str) -> None:
-        self.state._june_says(
-            text, message_id=f"{SCHEDULED}{secrets.token_hex(4)}", brain=SimpleNamespace(where=item.where, model=item.model or "june")
-        )
+        where = "local" if self.tightened(item) else item.where  # what Claude may no longer see doesn't join what Claude reads
+        self.state._june_says(text, message_id=f"{SCHEDULED}{secrets.token_hex(4)}", brain=SimpleNamespace(where=where, model=item.model or "june"))
 
     def _missed(self, item: Item, now: dt.datetime) -> None:
         """It was due while the server was off, and too long ago to be worth saying now."""
@@ -373,6 +379,10 @@ class Schedule:
         self._after(item, now)
 
     async def _start(self, item: Item, now: dt.datetime) -> bool:
+        if self.tightened(item):  # a task Claude wrote under looser settings doesn't start under stricter ones
+            self._say(item, f"stopped {item.title[:100]} because your privacy settings changed")
+            self._after(item, now)
+            return False
         agent = next((a for a in self.state.agents() if a.id == item.agent), None)
         if agent is None or not agent.ready:
             self._failed(item, now)  # no model right now (or the cloud was turned off)

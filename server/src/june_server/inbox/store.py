@@ -83,7 +83,7 @@ class Entry:
     sender: str  # a name to show
     me: bool
     flag: str = "person"  # person | auto | bulk | group
-    addr: str = ""  # who it came from, for bulk mail
+    addr: str = ""  # the other side's address: who it came from, or (mail you wrote) who it went to
     idate: str = ""  # mail: the date part of the server's INTERNALDATE, the day its searches go by
     people: list[str] = field(default_factory=list)  # everyone else in it, by name
     body: str = ""
