@@ -532,6 +532,42 @@ def test_private_tab_has_no_model_page_data(tmp_path):
     asyncio.run(check())
 
 
+def test_leaving_private_tab_at_the_limit_preserves_other_tabs(tmp_path):
+    async def check():
+        backend = PlaywrightBackend(tmp_path)
+
+        class Page:
+            def is_closed(self):
+                return self not in context.pages
+
+            async def close(self):
+                context.pages.remove(self)
+
+            async def goto(self, *_args, **_kwargs):
+                raise RuntimeError("Page did not load")
+
+        class Context:
+            def __init__(self):
+                self.pages = [Page() for _ in range(browser_module.MOST_PAGES)]
+
+            async def new_page(self):
+                backend._page = page = Page()
+                self.pages.append(page)
+                return page
+
+        backend._context = context = Context()
+        *other_tabs, private = context.pages
+        backend._page = private
+        backend._private_pages.update(context.pages)
+        with pytest.raises(RuntimeError, match="did not load"):
+            await backend.goto("https://example.com/")
+        assert private.is_closed()
+        assert all(not tab.is_closed() for tab in other_tabs)
+        assert backend.model_private
+
+    asyncio.run(check())
+
+
 def test_a_password_only_goes_to_an_https_page(browsing):
     client, june, fake = browsing
     tool(client, june, "browser_open", url="http://shop.example/login")

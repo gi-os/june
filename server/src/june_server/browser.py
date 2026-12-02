@@ -324,13 +324,19 @@ class PlaywrightBackend(Backend):
             # Explicit navigation starts a new tab, with the same session cookies but no credential history.
             previous = page
             if len(self._context.pages) >= MOST_PAGES:
-                await next(tab for tab in self._context.pages if tab is not previous).close()
+                await previous.close()
             page = await self._context.new_page()
             self._private_pages.add(page)
-            await page.goto(url, wait_until="domcontentloaded", timeout=30_000)
+            try:
+                await page.goto(url, wait_until="domcontentloaded", timeout=30_000)
+            except Exception:
+                if not previous.is_closed():
+                    await page.close()
+                raise
             if self._page is page:
                 self._private_pages.discard(page)
-            await previous.close()
+            if not previous.is_closed():
+                await previous.close()
         else:
             await page.goto(url, wait_until="domcontentloaded", timeout=30_000)
         await self.settle()
