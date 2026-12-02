@@ -338,6 +338,15 @@ if [ "$ZONES" = 1 ]; then
     done
   fi
 
+  #    Out of Time Machine: Keys' folder, and June's browser profile and secrets folder. The browser's
+  #    cookies are locked with a key anyone can know, so a backup copy of the profile signs in as you.
+  #    Each is marked by the account it belongs to; running again changes nothing.
+  for spot in "$KEYS:$KEYS_DIR" "$NAME:$CORE_DATA/browser" "$NAME:$CORE_DATA/secrets"; do
+    who="${spot%%:*}"; path="${spot#*:}"
+    if [ "$APPLY" = 1 ] && ! sudo -u "$who" test -e "$path"; then continue; fi
+    run sudo -u "$who" tmutil addexclusion "$path" || echo "Note: couldn't keep $path out of Time Machine. Run: sudo -u $who tmutil addexclusion $path"
+  done
+
   # 7. The two services, as launch daemons under their accounts.
   install_from "$DEPLOY/june-keys.example.plist" "/Library/LaunchDaemons/$KEYS_LABEL.plist" 644
   install_from "$DEPLOY/june-reader.example.plist" "/Library/LaunchDaemons/$READER_LABEL.plist" 644

@@ -16,6 +16,8 @@ What it looks for, and why:
 - the data folder is not inside a folder that a sync service copies off the machine;
 - the server is not running as root;
 - the disk is encrypted (macOS FileVault);
+- the browser profile and the secrets folder are kept out of Time Machine: the profile's cookies are
+  locked with a key anyone can know, so a backup copy of it signs in to the owner's accounts;
 - settings that matter when the server is reachable from the internet;
 - with the zones on (``server/docs/zones.md``): that Keys and the Messages reader run as accounts of
   their own, from code this account cannot change, and that no copy of a secret they hold is still here.
@@ -33,7 +35,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-__all__ = ["Finding", "check_all", "check_permissions", "check_settings", "check_system", "check_zones", "render"]
+__all__ = ["Finding", "check_all", "check_backups", "check_permissions", "check_settings", "check_system", "check_zones", "render"]
 
 Level = Literal["ok", "warn", "fail"]
 
@@ -258,6 +260,38 @@ def check_system() -> list[Finding]:
     return [Finding("fail", "The disk is not encrypted. Anyone who takes this Mac can read June's data.", fix="Turn on FileVault in System Settings, Privacy & Security.")]
 
 
+BACKED_UP = {
+    "browser": "June's browser profile is in your Time Machine backups. Its cookies are locked with a key anyone can know, so a copy of it signs in to your accounts.",
+    "secrets": "June's secrets folder is in your Time Machine backups.",
+}
+
+
+def check_backups(data_dir: Path, run=subprocess.run) -> list[Finding]:
+    """Whether the browser profile and the secrets folder are kept out of Time Machine (macOS only).
+
+    Chromium under Playwright locks its cookies with a fixed key (the "mock keychain"), not one from
+    the Keychain, so the profile itself has to stay off backup disks."""
+    if platform.system() != "Darwin":
+        return []
+    found: list[Finding] = []
+    checked = 0
+    for name, what in BACKED_UP.items():
+        path = Path(data_dir).expanduser() / name
+        if not path.exists():
+            continue
+        try:
+            said = run(["/usr/bin/tmutil", "isexcluded", str(path)], capture_output=True, text=True, timeout=10).stdout
+        except (OSError, subprocess.SubprocessError):
+            return []
+        if "[Excluded]" in said:
+            checked += 1
+        elif "[Included]" in said:
+            found.append(Finding("warn", what, _shown(path), f"tmutil addexclusion {_shown(path)}"))
+    if checked and not found:
+        found.append(Finding("ok", "The browser profile and secrets are kept out of Time Machine."))
+    return found
+
+
 def check_settings(settings) -> list[Finding]:
     """What matters in the settings when the server can be reached from outside the home."""
     found: list[Finding] = []
@@ -327,7 +361,10 @@ def check_zones(settings) -> list[Finding]:
 def check_all(settings, *, fix: bool = False) -> list[Finding]:
     """Everything above, for one ``june doctor`` section."""
     data_dir = settings.server.data_dir
-    return [*check_permissions(data_dir, config_file=settings.source, fix=fix), *check_system(), *check_settings(settings), *check_zones(settings)]
+    return [
+        *check_permissions(data_dir, config_file=settings.source, fix=fix), *check_system(), *check_backups(data_dir),
+        *check_settings(settings), *check_zones(settings),
+    ]
 
 
 def render(findings: list[Finding]) -> str:

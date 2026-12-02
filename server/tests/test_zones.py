@@ -651,3 +651,39 @@ def test_the_settings_go_to_keys_and_back_with_the_old_chat_db(tmp_path):
     run("ZONES_OFF")
     assert not zones.Zones.load(config).on
     assert 'chat_db = "/srv/export/chat.db"' in config.read_text() and "zones" not in config.read_text()
+
+
+# --- the browser profile and secrets stay out of backups ------------------------------------------
+
+
+def test_the_browser_profile_and_secrets_in_a_backup_are_a_warning(tmp_path, monkeypatch):
+    monkeypatch.setattr(hardening.platform, "system", lambda: "Darwin")
+    (tmp_path / "browser").mkdir()
+    (tmp_path / "secrets").mkdir()
+    excluded: set[str] = set()
+
+    def tmutil(argv, **kwargs):
+        path = argv[-1]
+        return subprocess.CompletedProcess(argv, 0, f"[{'Excluded' if path in excluded else 'Included'}]    {path}\n", "")
+
+    found = hardening.check_backups(tmp_path, run=tmutil)
+    assert [(f.level, f.what.split(".")[0]) for f in found] == [
+        ("warn", "June's browser profile is in your Time Machine backups"),
+        ("warn", "June's secrets folder is in your Time Machine backups"),
+    ]
+    assert found[0].fix == f"tmutil addexclusion {tmp_path / 'browser'}"
+    excluded |= {str(tmp_path / "browser"), str(tmp_path / "secrets")}
+    assert [(f.level, f.what) for f in hardening.check_backups(tmp_path, run=tmutil)] == [("ok", "The browser profile and secrets are kept out of Time Machine.")]
+
+
+def test_the_backup_check_says_nothing_it_cannot_know(tmp_path, monkeypatch):
+    assert hardening.check_backups(tmp_path / "nothing-here") == []
+    monkeypatch.setattr(hardening.platform, "system", lambda: "Linux")
+    (tmp_path / "browser").mkdir()
+    assert hardening.check_backups(tmp_path) == []
+    monkeypatch.setattr(hardening.platform, "system", lambda: "Darwin")
+
+    def missing(argv, **kwargs):
+        raise OSError("no tmutil here")
+
+    assert hardening.check_backups(tmp_path, run=missing) == []

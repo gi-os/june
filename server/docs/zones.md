@@ -73,8 +73,9 @@ The first makes Core's own account, if June doesn't have one yet. `--zones --app
 4. Writes `keys.toml` (root, 644), with the spending caps from June's settings (amounts only). It does this once: later runs leave your edits alone.
 5. Moves the Claude key file that `[claude] api_key_file` names into Keys' `secrets/`, and deletes Core's Bitwarden session. The key is read as Core's account and written as Keys': root never opens a path from June's settings, and a key file that is a link stops the script before anything changes. A key that comes from an environment variable, or sits in a folder Core's account can't change, is yours to move (below); the script stops and says so.
 6. Adds read rules, each set by the account whose files they are: Keys may read Core's `audit.jsonl` (and pass through the folders above it); the reader may read your Messages folder. Your Terminal needs Full Disk Access for that step.
-7. Installs and starts the two launch daemons, `io.github.gi-os.june-keys` and `io.github.gi-os.june-reader`.
-8. Points June's settings at them (it keeps a `.bak` of the file, and a `chat_db` you had set as `[zones] chat_db_before`) and restarts June:
+7. Keeps Keys' folder, and Core's `browser/` and `secrets/`, out of Time Machine (`tmutil addexclusion`, as the account each belongs to).
+8. Installs and starts the two launch daemons, `io.github.gi-os.june-keys` and `io.github.gi-os.june-reader`.
+9. Points June's settings at them (it keeps a `.bak` of the file, and a `chat_db` you had set as `[zones] chat_db_before`) and restarts June:
 
    ```toml
    [zones]
@@ -120,7 +121,11 @@ sudo -u junekeys sh -c 'umask 077; cat > ~/keys/secrets/anthropic_key'
 **What still passes through Core's memory.** A password, on its way into the sign-in page: Keys hands it to
 Core, and Core types it into Chromium, which runs in Core. The same for a card at checkout. That stays so
 until the browser moves into the workroom and Keys can type into it there itself. Claude's prompts and
-answers pass through Core too (the key does not). The mail accounts' app passwords (`secrets/mail.json`),
+answers pass through Core too (the key does not). So does June's browser profile, with every site she is
+signed in to: Chromium under Playwright locks its cookies with a key anyone can know (Playwright's "mock
+keychain"), so a copy of the profile is a set of working sign-ins. The set-up keeps it out of Time Machine and
+`june doctor` warns when it is in a backup; the fix itself is the browser moving into the workroom, or
+Chromium using a real Keychain key, which is a change to `browser.py` of its own. The mail accounts' app passwords (`secrets/mail.json`),
 tool servers' header files and the phones' device tokens are still in Core: Keys doesn't serve them yet.
 
 **What a bug in Core can still ask Keys for.**
