@@ -389,7 +389,8 @@ def test_a_tool_that_runs_at_once_asks_after_a_page(browsing):
 def test_a_secret_name_with_a_letter_that_matches_without_case_is_still_found():
     from june_server.redact import redact
 
-    for line in ("ap\u0130_key = abcd1234efgh5678", "to\u212aen: abcdefgh12345678", "CLIENT_SECRET_ID\u0131 = abcdefgh12345678"):
+    for line in ("ap\u0130_key = abcd1234efgh5678", "to\u212aen: abcdefgh12345678", "CLIENT_SECRET_ID\u0131 = abcdefgh12345678",
+                 "cl\u00e9_secret = abcd1234efgh5678", "secret_cl\u00e9: abcdefgh12345678"):
         assert "12345678" not in redact(line), line
 
 
@@ -443,6 +444,8 @@ def test_a_git_listing_still_runs_while_june_is_paused(browsing):
     for line in ("git branch --sort refname", "git branch --format %(refname) -a"):
         assert gate.safe_kind(line) == "command.safe", line  # the word after --sort is its value, not a name
     assert gate.safe_kind("git branch --sort refname new-idea") == "command.workspace"
+    for line in ("git branch --del old", "git branch --unset-up", "git branch --set-up=origin/x", "git branch -rd origin/x", "git branch --edit-desc"):
+        assert gate.safe_kind(line) == "command.workspace", line  # abbreviated or grouped changes are still changes
 
 
 def test_what_the_owner_allowed_still_asks_after_outside_text(tmp_path):
@@ -451,6 +454,13 @@ def test_what_the_owner_allowed_still_asks_after_outside_text(tmp_path):
         sentinel.set_verdict(kind, "allow")
         assert sentinel.check_now(kind, "x").verdict == "allow"
         assert sentinel.check_now(kind, "x", tainted=True).verdict == "ask", kind
+
+
+def test_a_malformed_config_cap_that_the_policy_file_replaces_does_not_block(tmp_path):
+    (tmp_path / "sentinel.json").write_text(json.dumps({"daily_spending_cap": "100"}))
+    sentinel = Sentinel(tmp_path, cap="50 EUR", per_purchase="40")
+    assert sentinel.caps_set() and sentinel.check_now("purchase", "shop", cost="10").verdict == "ask"
+    assert not Sentinel(tmp_path / "other", cap="50 EUR", per_purchase="40").caps_set()  # without the policy file it still blocks
 
 
 def test_a_malformed_cap_never_counts_as_set(tmp_path):
@@ -491,6 +501,26 @@ def test_a_search_with_no_source_reads_only_what_the_gate_allows(browsing):
     june.gate.sentinel.set_verdict("mail.read", "deny")
     result, *_ = client.portal.call(june._use_tool, call("search_messages", query="invoice"), "asked", None)
     assert result.startswith("That didn't happen") and len(searched) == 1  # neither: nothing is searched
+
+
+def test_a_search_checks_only_the_sources_it_can_read(browsing):
+    client, june, fake = browsing
+    june.inbox.readable = lambda withheld=(): {"mail"}  # Messages isn't connected
+    searched: list[dict] = []
+    run = june.agent_tools.run
+
+    async def watching(name, args, turn):
+        searched.append(dict(args))
+        return await run(name, args, turn)
+
+    june.agent_tools.run = watching
+    june.gate.sentinel.set_verdict("messages.read", "deny")
+    result, *_ = client.portal.call(june._use_tool, call("search_messages", query="invoice"), "asked", None)
+    assert not result.startswith("That didn't happen") and searched[-1].get("source") in (None, "mail")  # it reads mail
+    june.gate.sentinel.set_verdict("messages.read", "allow")
+    june.gate.sentinel.set_verdict("mail.read", "deny")
+    result, *_ = client.portal.call(june._use_tool, call("search_messages", query="invoice"), "asked", None)
+    assert result.startswith("That didn't happen") and len(searched) == 1  # mail, the only source it could read, is off
 
 
 def test_choosing_what_a_search_reads_counts_once(tmp_path):
