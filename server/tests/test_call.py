@@ -1,6 +1,8 @@
 """Calls (contract 0.4): text over a WebSocket, speech on the phone."""
 
 import dataclasses
+import logging
+import re
 
 import pytest
 
@@ -136,3 +138,17 @@ def test_an_empty_answer_adds_nothing_to_the_call(real_call, fake_model):
         until_said(socket)
     contents = [m["content"] for m in fake_model.calls[-1]["messages"]]
     assert sum(c.endswith("you there") for c in contents) == 1  # the question once, not twice
+
+
+def test_each_turn_logs_how_long_each_step_took(real_call, fake_model, caplog):
+    fake_model.replies.append("it's at 71 percent.")
+    with caplog.at_level(logging.INFO, logger="june.call"):
+        with real_call.websocket_connect("/v1/call") as socket:
+            socket.receive_json()
+            socket.send_json({"type": "say", "id": "t1", "text": "is training done"})
+            until_said(socket)
+    lines = [r.getMessage() for r in caplog.records if r.name == "june.call" and r.getMessage().startswith("call t1:")]
+    assert len(lines) == 1
+    steps = r"asked \+\d+ ms, first token \+\d+ ms, first words sent \+\d+ ms, said \+\d+\.\d\d s, 4 words, prompt [\d,]+ chars"
+    assert re.fullmatch(r"call t1: " + steps, lines[0]), lines[0]
+    assert "training" not in lines[0]  # what was said never goes in the log

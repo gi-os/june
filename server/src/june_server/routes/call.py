@@ -9,11 +9,14 @@ Each ``say`` starts an answer. An ``interrupt``, or a new ``say``, stops the
 one in flight; ``said`` then carries what had been sent. On a real server the
 fast local model answers; with sample data a canned reply does, so the app can
 be tried without a model.
+
+Each turn writes one line to the log with how long each step took, counted from the ``say``.
 """
 
 import asyncio
 import contextlib
 import json
+import logging
 import re
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
@@ -25,6 +28,7 @@ from ..errors import ApiError
 from ..models import Card, dump
 from ..voice import chat_tidy
 
+log = logging.getLogger("june.call")
 router = APIRouter()
 
 SAMPLE_ANSWER = "it still needs ethernet. the longer cable lands thursday"
@@ -57,27 +61,31 @@ async def call(socket: WebSocket) -> None:
         with contextlib.suppress(RuntimeError, WebSocketDisconnect):
             await socket.send_text(json.dumps(message, ensure_ascii=False))
 
-    async def answer(turn: str, text: str) -> None:
+    async def answer(turn: str, text: str, heard: float) -> None:
         spoken: list[str] = []
+        timing: dict = {"heard": heard}
         await send({"type": "state", "state": "thinking"})
         try:
             if state.real:
                 if state.fast_brain is None:
                     await send({"type": "error", "code": "unavailable", "message": "June has no model set up yet."})
                     return
-                pieces = state.call_words(text, history)
+                pieces = state.call_words(text, history, timing)
             else:
                 pieces = _sample_words(pause)
             async for piece in pieces:
                 if not spoken:
+                    timing["first token"] = _now()
                     await send({"type": "state", "state": "speaking"})
                 spoken.append(piece)
                 await send({"type": "words", "turn": turn, "text": piece})
+                timing.setdefault("first words sent", _now())
             said = chat_tidy("".join(spoken))
             await send({"type": "said", "turn": turn, "text": said, "interrupted": False})
             if state.real and (kept := state.keep_call_answer(said)):
                 history.append(kept)
         except asyncio.CancelledError:
+            timing["stopped"] = True
             said = "".join(spoken).strip()
             await send({"type": "said", "turn": turn, "text": said, "interrupted": True})
             if state.real and said and (kept := state.keep_call_answer(said + "…")):
@@ -91,6 +99,9 @@ async def call(socket: WebSocket) -> None:
                     state.keep_call_answer(said + "…")  # what the phone already spoke stays in the history
             await send({"type": "error", "code": "unavailable", "message": state.model_down(state.fast_brain, problem)})
         finally:
+            timing["said"] = _now()
+            if spoken or "asked" in timing:
+                log.info("call %s: %s", turn, _timing_line(timing, len("".join(spoken).split())))
             await send({"type": "state", "state": "listening"})
 
     async def stop() -> None:
@@ -125,13 +136,14 @@ async def call(socket: WebSocket) -> None:
                 if not text:
                     continue
                 turns += 1
+                heard = _now()
                 await stop()  # a new say stops the answer in flight
                 if state.real:
                     # Kept at once, whatever happens to the answer; the model gets it as the question.
                     state.add_your_message(text)
                     history.append(state.messages[-1])
                     trim(history)
-                current["answer"] = asyncio.create_task(answer(str(control.get("id") or f"t{turns}"), text))
+                current["answer"] = asyncio.create_task(answer(str(control.get("id") or f"t{turns}"), text, heard))
             elif kind == "interrupt":
                 await stop()
             elif kind == "image":
@@ -140,6 +152,25 @@ async def call(socket: WebSocket) -> None:
         return
     finally:
         await stop()
+
+
+def _now() -> float:
+    return asyncio.get_running_loop().time()
+
+
+def _timing_line(timing: dict, words: int) -> str:
+    """One turn's steps, counted from the ``say``: "asked +3 ms, first token +210 ms, first words sent +211 ms, said +1.84 s, 31 words, prompt 1,402 chars"."""
+    heard = timing["heard"]
+    steps = [
+        f"{name} +{(timing[name] - heard) * 1000:.0f} ms"
+        for name in ("asked", "first token", "first words sent")
+        if name in timing
+    ]
+    steps.append(f"{'stopped' if timing.get('stopped') else 'said'} +{timing['said'] - heard:.2f} s")
+    steps.append(f"{words} words")
+    if "chars" in timing:
+        steps.append(f"prompt {timing['chars']:,} chars")
+    return ", ".join(steps)
 
 
 async def _sample_words(pause: float):

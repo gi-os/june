@@ -1716,13 +1716,13 @@ class State:
         return self._fast
 
     @interactive
-    async def call_words(self, text: str, history: list | None = None):
+    async def call_words(self, text: str, history: list | None = None, timing: dict | None = None):
         """June's spoken answer, in pieces as the fast model writes them.
 
         ``history`` is the call's own: the chat as it was when the call began, plus the call's turns.
         It only grows during a call, so each turn's prompt starts with the last one and the model
         server can reuse what it already read. (A sliding window of the latest messages would change
-        the start of the prompt every turn.)"""
+        the start of the prompt every turn.) ``timing`` gets when the model was asked, and the prompt's size."""
         brain = self.fast_brain
         withheld = self.withheld_for(brain)
         past = list(self.messages if history is None else history)
@@ -1740,6 +1740,8 @@ class State:
             *conversation(past, text, limit=None if history is not None else 10)[:-1],
             {"role": "user", "content": asked},
         ]
+        if timing is not None:
+            timing.update(asked=asyncio.get_running_loop().time(), chars=sum(len(m["content"]) for m in messages))
         async for kind, value in brain.turn(messages, max_tokens=400):
             if kind == "text":
                 yield value
