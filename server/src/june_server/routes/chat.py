@@ -12,6 +12,8 @@ from ..state import State
 from ..threads import Reply
 
 router = APIRouter(tags=["Chat"])
+# Every route here is async: the queue, the notes and the replies change only on the event loop, never from the
+# thread pool FastAPI runs plain functions in.
 # The routes contract 0.11 adds stay out of the schema until docs/api.md has them (tests/test_contract_doc.py checks
 # the schema against it). Then drop ``include_in_schema``.
 new = APIRouter(tags=["Chat"], include_in_schema=False)
@@ -32,7 +34,7 @@ def _stream(state: State, reply: Reply | None, first: list[tuple[str, dict]], st
 
 
 @router.get("/chat/messages", response_model=list[Message], **OUT)
-def messages(
+async def messages(
     before: str | None = None,
     limit: int = Query(50, ge=1, le=200),
     thread: str | None = None,
@@ -59,37 +61,37 @@ async def reply(message_id: str, state: State = Depends(get_state)) -> Streaming
 
 
 @new.get("/chat/threads", response_model=list[Thread], **OUT)
-def threads(archived: bool = False, state: State = Depends(get_state)) -> list[Thread]:
+async def threads(archived: bool = False, state: State = Depends(get_state)) -> list[Thread]:
     return state.chat.all(archived)
 
 
 @new.post("/chat/threads", response_model=Thread, **OUT)
-def start_thread(body: ThreadBody, state: State = Depends(get_state)) -> Thread:
+async def start_thread(body: ThreadBody, state: State = Depends(get_state)) -> Thread:
     return state.chat.start_thread(body.from_.kind, body.from_.id)
 
 
 @new.patch("/chat/threads/{thread_id}", response_model=Thread, **OUT)
-def patch_thread(thread_id: str, body: ThreadPatch, state: State = Depends(get_state)) -> Thread:
+async def patch_thread(thread_id: str, body: ThreadPatch, state: State = Depends(get_state)) -> Thread:
     return state.chat.patch(thread_id, body.title, body.archived)
 
 
 @new.get("/chat/queue", response_model=Queue, **OUT)
-def queue(thread: str | None = None, state: State = Depends(get_state)) -> Queue:
+async def queue(thread: str | None = None, state: State = Depends(get_state)) -> Queue:
     return state.chat.queue(thread)
 
 
 @new.delete("/chat/queue/{message_id}", status_code=204, response_class=Response)
-def take_back(message_id: str, state: State = Depends(get_state)) -> None:
+async def take_back(message_id: str, state: State = Depends(get_state)) -> None:
     state.chat.take_back(message_id)
 
 
 @new.post("/chat/steer", response_model=Steer, **OUT)
-def steer(body: SteerBody, state: State = Depends(get_state)) -> Steer:
+async def steer(body: SteerBody, state: State = Depends(get_state)) -> Steer:
     return state.chat.steer(body.text, body.thread)
 
 
 @new.post("/tasks/{task_id}/steer", response_model=Steer, tags=["Desk"], **OUT)
-def steer_task(task_id: str, body: TaskSteerBody, state: State = Depends(get_state)) -> Steer:
+async def steer_task(task_id: str, body: TaskSteerBody, state: State = Depends(get_state)) -> Steer:
     return state.tasks.get(task_id).steer(body.text)
 
 

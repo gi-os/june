@@ -18,9 +18,10 @@ import contract
 from helpers import empty, fails, live, ok, until
 from june_server.config import GpuSettings
 from june_server.gate import Acting
-from june_server.models import Card, SourceRef
+from june_server.models import Card, Message, SourceRef, Steer
 from june_server.privacy import Route
-from june_server.threads import MAIN, Waiting
+from june_server.state import State
+from june_server.threads import MAIN, Reply, Waiting
 from test_local_model import fake_model  # noqa: F401 (fixture)
 from test_real_server import NOW, frozen, real, real_settings, start  # noqa: F401 (fixtures)
 
@@ -551,16 +552,19 @@ def test_the_queue_survives_a_restart(real_settings, fake_model, frozen):
         for text in ("then this", "and this"):
             response = streams.enter_context(client.stream("POST", "/v1/chat/messages", json={"text": text}))
             ids.append(first_event(response)[1]["id"])
-    client.__exit__(None, None, None)  # the server stops with June mid-reply, and two messages waiting
+        assert client.post("/v1/chat/steer", json={"text": "keep it short"}).status_code == 200
+    client.__exit__(None, None, None)  # the server stops with June mid-reply, a note unread and two messages waiting
     go.set()
-    assert json.loads((settings.server.data_dir / "queue.json").read_text())["main"][0]["id"] == ids[0]
+    kept = json.loads((settings.server.data_dir / "queue.json").read_text())["main"]
+    assert [item["text"] for item in kept] == ["keep it short", "then this", "and this"]  # the note goes first
 
-    fake_model.replies += ["answered after the restart", "and the second"]
+    fake_model.replies += ["short, then", "answered after the restart", "and the second"]
     again = start(settings)
     try:
-        until(lambda: [m["text"] for m in history(again)][-4:] == ["then this", "answered after the restart", "and this", "and the second"], seconds=10)
+        expected = ["keep it short", "short, then", "then this", "answered after the restart", "and this", "and the second"]
+        until(lambda: [m["text"] for m in history(again)][-6:] == expected, seconds=10)
         assert [m["id"] for m in history(again) if m["role"] == "you"][-2:] == ids
-        assert [call["messages"][-1]["content"] for call in fake_model.calls] == ["then this", "and this"]
+        assert [call["messages"][-1]["content"] for call in fake_model.calls] == ["keep it short", "then this", "and this"]
         # The one she was writing when the server stopped says so, and can be sent again.
         lost = next(m for m in history(again) if m["text"] == "the long one")["id"]
         with again.stream("GET", f"/v1/chat/messages/{lost}/reply") as response:
@@ -596,3 +600,77 @@ def test_an_older_app_sees_main_only_and_its_messages_still_wait_their_turn(june
         ("you", "check the mac mini"), ("you", "the long cable"), ("june", "done with that"), ("you", "and the cable"), ("june", "and this too"),
     ]
     assert main[-4].get("steer") is True  # shown as your message; an older app ignores the new key
+
+
+# --- what may reach a cloud model ----------------------------------------------------
+
+
+def test_claude_keeps_a_request_with_the_notes_read_while_it_answered():
+    def message(id_, role, text, where=None, steer=None):
+        return Message(id=id_, role=role, text=text, created_at=NOW, where=where, memory=[], tools=[], skills=[], model="", steer=steer)
+
+    history = [
+        message("msg_1", "you", "answered at home"), message("msg_2", "june", "local answer", "local"),
+        message("msg_3", "you", "find a train to Lyon"), message("msg_4", "you", "only nonstop", steer=True),
+        message("msg_5", "june", "the 9:04", "cloud"),
+    ]
+    assert [m.id for m in State._with_claude(history)] == ["msg_3", "msg_4", "msg_5"]
+
+
+def test_a_thread_from_a_question_claude_answered_shows_claude_the_question(june):
+    state = june.app.state.june
+
+    async def talk():
+        state.add_your_message("which train is fastest?")
+        state.keep(Message(id="msg_cloud_1", role="june", text="the 9:04", created_at=NOW, where="cloud", memory=[], tools=[], skills=[], model="c"))
+        state.add_your_message("and my heart rate this week?")
+        state.keep(Message(id="msg_home_1", role="june", text="a bit high", created_at=NOW, where="local", memory=[], tools=[], skills=[], model="l"))
+
+    june.portal.call(talk)
+    asked = next(m for m in history(june) if m["text"] == "which train is fastest?")
+    local = next(m for m in history(june) if m["text"] == "and my heart rate this week?")
+    claude_one = june.post("/v1/chat/threads", json={"from": {"kind": "message", "id": asked["id"]}}).json()
+    home_one = june.post("/v1/chat/threads", json={"from": {"kind": "message", "id": local["id"]}}).json()
+    cloud = frozenset({"health"})
+    assert [m.text for m in state.chat.seed_for(claude_one["id"], cloud)] == ["which train is fastest?"]
+    assert "and my heart rate this week?" not in [m.text for m in state.chat.seed_for(home_one["id"], cloud)]
+    assert [m.text for m in state.chat.seed_for(home_one["id"], frozenset())][-1] == "and my heart rate this week?"
+
+
+def test_a_cloud_model_never_sees_a_cards_words(june):
+    state = june.app.state.june
+    state.privacy.settings.cloud = "allowed"
+    card = Card(
+        id="card_dinner", kind="other", tag="Calendar", pebble="ochre", title="Dinner at 12 Rue Example", actions=[],
+        sources=[SourceRef(kind="calendar", id="src_cal_1", title="Dinner", at=NOW)], created_at=NOW,
+    )
+    june.portal.call(_put_card, state, card)
+    thread = june.post("/v1/chat/threads", json={"from": {"kind": "card", "id": "card_dinner"}}).json()
+    at_home = state.chat.seed_for(thread["id"], frozenset())
+    assert "12 Rue Example" in at_home[0].text
+    in_the_cloud = state.chat.seed_for(thread["id"], frozenset({"location"}))
+    assert "12 Rue Example" not in json.dumps([m.text for m in in_the_cloud]) and "stays at home" in in_the_cloud[0].text
+    assert state.chat._route(Waiting("msg_x", thread["id"], "search the web for a bread recipe", NOW, agent="auto")) == Route("local")
+
+
+def test_a_note_about_what_stays_home_never_rides_along_to_claude(june):
+    state = june.app.state.june
+    lane = state.chat.lane(MAIN)
+    lane.steers = [Steer(id="stn_1", text="and my heart rate", status="waiting", at=NOW), Steer(id="stn_2", text="be quick", status="waiting", at=NOW)]
+    june.portal.call(_read_notes, state, lane, "auto", frozenset({"health"}))
+    assert [note.text for note in lane.steers] == ["and my heart rate", "be quick"]  # held, in order, for the next message
+    june.portal.call(_read_notes, state, lane, "auto", frozenset())
+    assert lane.steers == [] and [m["text"] for m in history(june)][-2:] == ["and my heart rate", "be quick"]
+
+
+async def _read_notes(state, lane, agent, withheld):
+    return state.chat._notes(lane, None, agent)(withheld)
+
+
+def test_picking_a_reply_up_again_asks_a_waiting_consent_question_again(june):
+    state = june.app.state.june
+    reply = Reply("msg_asking", MAIN)
+    reply.asking = {"id": "cns_1", "agent": "claude", "reason": "This needs a web search.", "shares": ["Your message"]}
+    state.chat.replies["msg_asking"] = reply
+    following, opening = state.chat.follow("msg_asking")
+    assert following is reply and opening == [("consent", reply.asking)]

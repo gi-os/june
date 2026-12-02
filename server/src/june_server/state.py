@@ -598,18 +598,18 @@ class State:
     @staticmethod
     def _with_claude(history: list[Message]) -> list[Message]:
         kept: list[Message] = []
-        asked: Message | None = None
+        asked: list[Message] = []  # your message, and the steer notes read while it was answered
         for message in history:
             if message.role == "you":
-                asked = message
+                asked = [*asked, message] if message.steer and asked else [message]
             elif message.where == "cloud":
                 # A check-in or a note from a Desk task answers nothing: it never makes the message before it Claude's to read.
-                if asked is not None and not message.id.startswith(STANDALONE):
-                    kept.append(asked)
+                if asked and not message.id.startswith(STANDALONE):
+                    kept.extend(asked)
                 kept.append(message)
-                asked = None
+                asked = []
             else:
-                asked = None
+                asked = []
         return kept
 
     def cloud_chat_sources(self) -> frozenset[str]:
@@ -747,7 +747,7 @@ class State:
     async def think(
         self, text: str, brain=None, images: list[ImageRef] | None = None, outside: bool = False, fetched: bool = False,
         acting: Acting | None = None, request: str | None = None, *, thread: str = MAIN,
-        notes: Callable[[], list[str]] | None = None,
+        notes: Callable[..., list[str]] | None = None,
     ) -> AsyncIterator[tuple[str, object]]:
         """June's answer from a model (the server's own, unless ``brain`` says another), as it happens.
 
@@ -842,7 +842,7 @@ class State:
 
         for _ in range(MOST_TOOL_ROUNDS):
             # Steer notes: the owner's own words, read before each round. They approve nothing.
-            for note in notes() if notes else ():
+            for note in notes(withheld) if notes else ():
                 prompt.append({"role": "user", "content": note})
                 links.see(note)
             # Streamed: the reply reaches the phone as it's written. The checked version

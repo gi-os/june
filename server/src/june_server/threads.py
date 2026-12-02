@@ -64,6 +64,7 @@ MOST_WAITING = 10  # messages waiting in one thread
 MOST_STEERS = 5  # notes waiting for one reply
 SEED_BEFORE = 4  # messages before the one a thread starts from that it keeps in view
 SEED_MOST = SEED_BEFORE + 1
+SEED_AFTER = 6  # messages after it looked at (never kept) to tell whether Claude answered it
 MOST_KEPT = 2000  # messages of one side thread read back after a restart
 MOST_REPLIES = 200  # finished replies kept for GET /chat/messages/{id}/reply
 MOST_TURNS = 500  # chat turns remembered for what carries on after an OK
@@ -105,6 +106,7 @@ class Reply:
         self.events: list[Event] = []
         self.text = ""
         self.ended = False
+        self.asking: dict | None = None  # a consent question waiting for its answer
         self._tick = asyncio.Event()
 
     def emit(self, name: str, data: dict) -> None:
@@ -221,6 +223,7 @@ class ThreadRecord:
     card: bool = False
     kinds: list[str] = field(default_factory=list)  # a card's source kinds (for what stays home)
     seed_outside: str | None = None  # the seed held outside text when the thread started
+    cloud_ids: list[str] | None = None  # the seed messages Claude took part in (seen with what came after them)
 
     def to_json(self) -> dict:
         return {
@@ -229,6 +232,7 @@ class ThreadRecord:
             "card": self.card,
             "kinds": self.kinds,
             "seed_outside": self.seed_outside,
+            "cloud_ids": self.cloud_ids,
         }
 
     @classmethod
@@ -239,6 +243,7 @@ class ThreadRecord:
             card=bool(raw.get("card")),
             kinds=[str(kind) for kind in raw.get("kinds") or []],
             seed_outside=raw.get("seed_outside") or None,
+            cloud_ids=[str(i) for i in raw["cloud_ids"]] if isinstance(raw.get("cloud_ids"), list) else None,
         )
 
 
@@ -378,16 +383,26 @@ class Chat:
         return record.seed_outside or self.state.outside.carried(record.seed)
 
     def seed_for(self, thread_id: str, withheld) -> list[Message]:
-        """What the thread started from that a model may see. All of it at home. For a cloud model: a card only when
-        none of its sources and nothing in its words stays home, and of the messages, as in main, only what that
-        cloud model took part in."""
+        """What the thread started from that a model may see. All of it at home. For a cloud model: of the messages,
+        as in main, only what that cloud model took part in, and never a card's words. A card can hold what the
+        model at home read (a check-in) or a detail no word check finds (an event's address), and it doesn't say
+        where each word came from, so the cloud model is told it stays home."""
         record = self.threads.get(thread_id)
         if record is None:
             return []
         if not withheld:
             return list(record.seed)
         if record.card:
-            return [] if self._private(record, set(withheld)) else list(record.seed)
+            card = record.seed[0] if record.seed else None
+            return [
+                Message(
+                    id=f"{card.id if card else 'card'}_kept", role="june", where="cloud", created_at=record.thread.created_at,
+                    text="(They're asking about a card on their Today screen. It stays at home, so you can't see it. Ask them what you need from it.)",
+                    memory=[], tools=[], skills=[], model="",
+                )
+            ]
+        if record.cloud_ids is not None:
+            return [message for message in record.seed if message.id in record.cloud_ids]
         return self.state._with_claude(list(record.seed))
 
     def _private(self, record: ThreadRecord, withheld: set[str] | None = None) -> bool:
@@ -433,7 +448,12 @@ class Chat:
         else:
             where, index = self._find(from_id)
             history = self.history(where)
-            seed = list(history[max(0, index - SEED_BEFORE) : index + 1])
+            start = max(0, index - SEED_BEFORE)
+            seed = list(history[start : index + 1])
+            # Whether Claude took part shows only in what came after (its reply to the last of them), so it's
+            # decided here, where that is at hand. Nothing after the seed is kept.
+            seen = {message.id for message in self.state._with_claude(list(history[start : index + 1 + SEED_AFTER]))}
+            cloud_ids = [message.id for message in seed if message.id in seen]
             title = history[index].text or "a picture"
             record_kinds = []
             is_card = False
@@ -449,6 +469,7 @@ class Chat:
         record = ThreadRecord(thread=thread, seed=seed, card=is_card, kinds=record_kinds)
         if not is_card:
             record.seed_outside = self.state.outside.carried(seed)
+            record.cloud_ids = cloud_ids
         self.threads[thread.id] = record
         self.messages[thread.id] = []
         self._save_threads()
@@ -656,7 +677,8 @@ class Chat:
                 return reply, [("queued", {"id": message_id, "position": self.position(lane, message_id)})]
             if ending:
                 return None, [ending]
-            return reply, [("delta", {"text": reply.text})] if reply.text else []
+            opening: list[Event] = [("consent", reply.asking)] if reply.asking else []
+            return reply, opening + ([("delta", {"text": reply.text})] if reply.text else [])
         thread_id, index = self._find(message_id)
         history = self.history(thread_id)
         if history[index].role != "you":
@@ -735,7 +757,7 @@ class Chat:
 
     async def _other(self, lane: Lane, job: Other) -> None:
         try:
-            await job.work(self._notes(lane, None))
+            await job.work(self._notes(lane, None, None))
         except asyncio.CancelledError:
             raise
         except Exception as problem:  # one turn going wrong never stops the thread
@@ -748,8 +770,10 @@ class Chat:
     async def _answer_one(self, lane: Lane, item: Waiting) -> None:
         reply = self.replies.get(item.id) or self._reply(item)
         try:
-            ending = await self._answer(item, reply, self._notes(lane, reply))
+            ending = await self._answer(item, reply, self._notes(lane, reply, item.agent))
         except asyncio.CancelledError:
+            # The server is stopping: notes she hasn't read yet wait in the queue for after the restart.
+            self._leftover(lane, reply, item.agent)
             reply.end()
             raise
         except ApiError as problem:
@@ -784,15 +808,22 @@ class Chat:
         if isinstance(current, Waiting) and (reply := self.replies.get(current.id)) is not None:
             reply.emit("steer", dump(note))
 
-    def _notes(self, lane: Lane, reply: Reply | None) -> Callable[[], list[str]]:
+    def _notes(self, lane: Lane, reply: Reply | None, agent: str | None) -> Callable[..., list[str]]:
         """What June reads before each tool round: the notes waiting, in order. Each stays in the thread as your
-        message, where she read it."""
+        message, where she read it. ``withheld`` is what stays home from the model answering: when the server chose
+        a cloud model (``auto``, or a turn that answers no message), a note about what stays home isn't read there.
+        It waits, with the ones after it, and becomes your next message, which is routed like any other."""
+        state = self.state
 
-        def read() -> list[str]:
+        def private(text: str) -> bool:
+            return bool(state.privacy.touches(text) or state.privacy.touches_spaces(text))
+
+        def read(withheld=frozenset()) -> list[str]:
+            guarded = bool(withheld) and agent != "claude" and not state.on_claude
             texts = []
-            notes, lane.steers = lane.steers, []
-            for note in notes:
-                message = self.state.add_your_message(note.text, None, thread=lane.thread, steer=True)
+            while lane.steers and not (guarded and private(lane.steers[0].text)):
+                note = lane.steers.pop(0)
+                message = state.add_your_message(note.text, None, thread=lane.thread, steer=True)
                 note.status, note.message_id = "read", message.id
                 self._tell(lane, note)
                 texts.append(note.text)
@@ -826,15 +857,16 @@ class Chat:
         agent = item.agent or state.default_agent()
         route = state.privacy.route(agent, item.text, len(item.images or []))
         record = self.threads.get(item.thread)
-        if record is not None and agent == "auto" and route.where != "local" and not state.on_claude and self._private(record):
-            return Route("local")
+        if record is not None and agent == "auto" and route.where != "local" and not state.on_claude and (record.card or self._private(record)):
+            return Route("local")  # a cloud model never sees a card's words, so a card thread is answered at home
         return route
 
     async def _consent(self, route: Route, reply: Reply) -> bool:
         """Ask, then wait for the answer: no answer in time means no."""
         privacy = self.state.privacy
         consent_id, answer = privacy.ask(route.shares)
-        reply.emit("consent", {"id": consent_id, "agent": "claude", "reason": route.reason, "shares": route.shares})
+        reply.asking = {"id": consent_id, "agent": "claude", "reason": route.reason, "shares": route.shares}
+        reply.emit("consent", reply.asking)
         waited = 0
         try:
             while waited < privacy.consent_seconds and not self.closing:
@@ -844,6 +876,7 @@ class Chat:
                     waited += 1
         finally:
             privacy.forget(consent_id)
+            reply.asking = None
         return False
 
     async def _answer(self, item: Waiting, reply: Reply, notes: Callable[[], list[str]]) -> Event:
