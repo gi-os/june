@@ -744,6 +744,7 @@ def test_the_launch_agent_is_a_valid_plist_that_starts_the_server(tmp_path):
     assert plist["EnvironmentVariables"]["PATH"].startswith("/custom/bin:")  # the machine's PATH first, then the usual places
     assert "/usr/bin" in plist["EnvironmentVariables"]["PATH"]
     assert plist["StandardOutPath"] == str(tmp_path / "Library" / "Logs" / "june-server.log")
+    assert stat.S_IMODE(Path(plist["StandardOutPath"]).stat().st_mode) == 0o600  # the log can show a pairing link
     # Reloaded, so a changed file takes effect.
     assert [command[:2] for command in ran] == [["launchctl", "bootout"], ["launchctl", "bootstrap"]]
     assert ran[1] == ["launchctl", "bootstrap", "gui/501", str(agent.file())]
@@ -1093,8 +1094,9 @@ def test_the_install_script_is_valid_and_does_what_it_says():
     assert script.stat().st_mode & 0o111, "the script must be executable"
     subprocess.run(["sh", "-n", str(script)], check=True)
     text = script.read_text()
-    for step in ("astral.sh/uv/install.sh", "uv tool install", "subdirectory=server", "june install-browser", "june setup"):
+    for step in ("astral.sh/uv/${UV_VERSION}/install.sh", "UV_INSTALLER_SHA256=", "uv tool install", "subdirectory=server", "june install-browser", "june setup"):
         assert step in text
+    assert "astral.sh/uv/install.sh" not in text  # uv's installer is pinned and checked, never "latest"
     # It may tell you to use sudo (in a message), but it never runs it.
     for line in text.splitlines():
         if "sudo" in line:

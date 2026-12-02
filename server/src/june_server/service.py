@@ -99,8 +99,16 @@ class Service:
     def installed(self) -> bool:
         return self.file().is_file()
 
+    def private_log(self) -> Path | None:
+        """The file the service writes to, if it has one. It can show the pairing link, so only this user may read it."""
+        return None
+
     def install(self, job: Job) -> bool:
         """Write the file and start the service. True if it was started."""
+        if log := self.private_log():
+            log.parent.mkdir(parents=True, exist_ok=True)
+            os.close(os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600))
+            os.chmod(log, 0o600)  # launchd keeps the mode of a file that is already there
         target = self.file()
         target.parent.mkdir(parents=True, exist_ok=True)
         content = self.render(job)
@@ -133,6 +141,9 @@ class LaunchAgent(Service):
 
     def log_file(self) -> Path:
         return self.user_home / "Library" / "Logs" / "june-server.log"
+
+    def private_log(self) -> Path:
+        return self.log_file()
 
     def render(self, job: Job) -> bytes:
         log = str(self.log_file())

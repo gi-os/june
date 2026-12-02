@@ -4,8 +4,9 @@
 #   curl -fsSL https://raw.githubusercontent.com/gi-os/june/main/server/deploy/install.sh | sh
 #
 # In order, it:
-#   1. installs uv (the tool that installs June) if it is missing. uv's own installer
-#      puts it in your home folder and adds that folder to your shell's PATH.
+#   1. installs uv (the tool that installs June) if it is missing: a pinned version, and its
+#      installer is checked against a checksum first. It goes in your home folder, and its
+#      installer adds that folder to your shell's PATH.
 #   2. installs June with `uv tool install`, from the GitHub repository.
 #   3. downloads Chromium, which June's browser uses.
 #   4. runs `june setup`.
@@ -35,9 +36,31 @@ if ! git --version >/dev/null 2>&1; then
   stop "git is missing. Install it with your package manager (for example: sudo apt install git). Then run this again."
 fi
 
+# uv's own installer, pinned to one version and checked against the checksum of the file that
+# was reviewed, so what runs is what we looked at, not whatever the site serves today.
+UV_VERSION="0.13.9"
+UV_INSTALLER_SHA256="ccc888115ac831bd9c30855c1d4abeae32fce679701d2aac8e72eb0beffb41c2"
+
+sha256() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | cut -d ' ' -f 1
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1" | cut -d ' ' -f 1
+  else
+    stop "sha256sum or shasum is needed to check the uv installer, and neither is here."
+  fi
+}
+
 if ! command -v uv >/dev/null 2>&1; then
-  say "Installing uv..."
-  curl -LsSf https://astral.sh/uv/install.sh | sh
+  say "Installing uv ${UV_VERSION}..."
+  UV_INSTALLER="$(mktemp)"
+  curl -fsSL "https://astral.sh/uv/${UV_VERSION}/install.sh" -o "$UV_INSTALLER" || stop "could not download the uv installer."
+  if [ "$(sha256 "$UV_INSTALLER")" != "$UV_INSTALLER_SHA256" ]; then
+    rm -f "$UV_INSTALLER"
+    stop "the uv installer is not the file we checked, so it was not run."
+  fi
+  sh "$UV_INSTALLER"
+  rm -f "$UV_INSTALLER"
   PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
   export PATH
   command -v uv >/dev/null 2>&1 || stop "uv did not install. See docs.astral.sh/uv, then run this again."
