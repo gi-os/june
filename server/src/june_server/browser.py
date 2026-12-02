@@ -471,10 +471,27 @@ class PlaywrightBackend(Backend):
             return "moved"
         # Keep both the sign-in tab and any redirects or popups out of the model's page bridge.
         self._private_pages.update(self._context.pages)
-        result = await field.evaluate(_SIGN_IN, {"approved": approved_url, "username": username, "password": password})
-        if result == "signed_in":
+        sent = asyncio.Event()
+
+        def submitted(request) -> None:
+            with contextlib.suppress(Exception):
+                if (request.method == "POST" and request.is_navigation_request() and request.frame == page.main_frame
+                        and origin_of(request.url) == origin_of(approved_url)):
+                    sent.set()
+
+        page.on("request", submitted)
+        try:
+            result = await field.evaluate(_SIGN_IN, {"approved": approved_url, "username": username, "password": password})
+            if result != "submitted":
+                return result
+            try:
+                await asyncio.wait_for(sent.wait(), timeout=2)
+            except TimeoutError:
+                return "filled"
             await self.settle()
-        return result
+            return "signed_in"
+        finally:
+            page.remove_listener("request", submitted)
 
 
 _SIGN_IN = """
@@ -524,7 +541,7 @@ _SIGN_IN = """
   if (submitter?.type === 'image') return 'filled';
   if (submitter) HTMLFormElement.prototype.requestSubmit.call(form, submitter);
   else HTMLFormElement.prototype.requestSubmit.call(form);
-  return 'signed_in';
+  return 'submitted';
 }
 """
 
