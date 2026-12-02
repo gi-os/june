@@ -386,6 +386,13 @@ def test_a_tool_that_runs_at_once_asks_after_a_page(browsing):
     assert proposal is not None and sent == [{"query": "lamps"}]  # after a page, it asks
 
 
+def test_a_secret_name_with_a_letter_that_matches_without_case_is_still_found():
+    from june_server.redact import redact
+
+    for line in ("ap\u0130_key = abcd1234efgh5678", "to\u212aen: abcdefgh12345678", "CLIENT_SECRET_ID\u0131 = abcdefgh12345678"):
+        assert "12345678" not in redact(line), line
+
+
 def test_a_page_cannot_close_its_own_fence(browsing):
     client, june, fake = browsing
     reads = fake.read
@@ -431,6 +438,8 @@ def test_a_git_listing_still_runs_while_june_is_paused(browsing):
         assert gate.safe_kind(line) == "command.safe", line
         client.portal.call(june._use_tool, call("run_command", command=line, why=""), "asked", None)
     assert gate.safe_kind("git branch new-idea") == "command.workspace" and len(ran) == 3
+    for line in ("git branch -a new-idea", "git branch -v new-idea", "git branch --sort=name new-idea", "git branch -l new-idea"):
+        assert gate.safe_kind(line) == "command.workspace", line  # a name after a display option still makes a branch
 
 
 def test_what_the_owner_allowed_still_asks_after_outside_text(tmp_path):
@@ -463,11 +472,22 @@ def test_a_held_back_hand_off_is_not_reported_as_handed_over(browsing):
     assert result.startswith("That didn't happen") and line is None and june.browser.state != "needs_you"
 
 
-def test_searching_mail_and_messages_needs_both_allowed(browsing):
+def test_a_search_with_no_source_reads_only_what_the_gate_allows(browsing):
     client, june, fake = browsing
+    searched: list[dict] = []
+    run = june.agent_tools.run
+
+    async def watching(name, args, turn):
+        searched.append(dict(args))
+        return await run(name, args, turn)
+
+    june.agent_tools.run = watching
     june.gate.sentinel.set_verdict("messages.read", "deny")
     result, *_ = client.portal.call(june._use_tool, call("search_messages", query="invoice"), "asked", None)
-    assert result.startswith("That didn't happen")
+    assert not result.startswith("That didn't happen") and searched[-1]["source"] == "mail"  # narrowed to mail
+    june.gate.sentinel.set_verdict("mail.read", "deny")
+    result, *_ = client.portal.call(june._use_tool, call("search_messages", query="invoice"), "asked", None)
+    assert result.startswith("That didn't happen") and len(searched) == 1  # neither: nothing is searched
 
 
 # --- taint: what June composes after reading outside text ---------------------------------------
