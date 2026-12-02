@@ -857,8 +857,8 @@ class Chat:
         agent = item.agent or state.default_agent()
         route = state.privacy.route(agent, item.text, len(item.images or []))
         record = self.threads.get(item.thread)
-        if record is not None and agent == "auto" and route.where != "local" and not state.on_claude and (record.card or self._private(record)):
-            return Route("local")  # a cloud model never sees a card's words, so a card thread is answered at home
+        if record is not None and agent == "auto" and route.where != "local" and not state.on_claude and self._private(record):
+            return Route("local")
         return route
 
     async def _consent(self, route: Route, reply: Reply) -> bool:

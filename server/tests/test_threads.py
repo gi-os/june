@@ -650,7 +650,9 @@ def test_a_cloud_model_never_sees_a_cards_words(june):
     assert "12 Rue Example" in at_home[0].text
     in_the_cloud = state.chat.seed_for(thread["id"], frozenset({"location"}))
     assert "12 Rue Example" not in json.dumps([m.text for m in in_the_cloud]) and "stays at home" in in_the_cloud[0].text
-    assert state.chat._route(Waiting("msg_x", thread["id"], "search the web for a bread recipe", NOW, agent="auto")) == Route("local")
+    # Nothing in it stays home by its sources, so auto may still pick the cloud (a photo search needs it): the card's
+    # words stay out of that prompt all the same.
+    assert state.chat._route(Waiting("msg_x", thread["id"], "search the web for a bread recipe", NOW, agent="auto")).where == "cloud"
 
 
 def test_a_note_about_what_stays_home_never_rides_along_to_claude(june):
