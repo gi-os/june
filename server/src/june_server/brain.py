@@ -182,15 +182,13 @@ BROWSER_TOOLS = [
             "name": "browser_click",
             "description": (
                 "Follow a plain link or click a page control by its ref from the last read. Controls that may act "
-                "on a site wait for their OK. For a purchase, give the total as amount and currency."
+                "on a site wait for their OK. Never complete a purchase yourself; hand checkout to the owner."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
                     "ref": {"type": "string"},
                     "why": {"type": "string", "description": "One line for an approval card, if it needs one"},
-                    "amount": {"type": "string", "description": "The total it spends, as shown on the page, like 42.50"},
-                    "currency": {"type": "string", "description": "Like USD or EUR"},
                 },
                 "required": ["ref"],
             },

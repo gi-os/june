@@ -158,7 +158,6 @@ def fake_browser(client):
 
 @pytest.fixture
 def browsing(client, monkeypatch):
-    monkeypatch.setattr(state_module, "BROWSER_WAIT_STEP", 0.02)
     june, fake = fake_browser(client)
     return client, june, fake
 
@@ -309,15 +308,13 @@ def test_unknown_button_requires_approval_even_outside_a_form(browsing):
     assert approve(client, proposal)["status"] == "done" and fake.clicked == ["e7"]
 
 
-def test_a_purchase_needs_its_cost(browsing):
+@pytest.mark.parametrize(("path", "ref"), [("/", "e2"), ("/checkout/review", "e5")])
+def test_checkout_hands_off_even_if_the_submit_label_is_generic(browsing, path, ref):
     client, june, fake = browsing
-    tool(client, june, "browser_open", url="https://shop.example")
-    result, _, _, proposal = tool(client, june, "browser_click", ref="e2")
-    assert proposal is None and "amount" in result and fake.clicked == []
-    result, _, _, proposal = tool(client, june, "browser_click", ref="e2", amount="42.50", currency="usd", why="The two lamps")
-    assert (proposal.kind, proposal.cost.amount, proposal.cost.currency) == ("purchase", "42.50", "USD")
-    assert {d.label: d.value for d in proposal.details} == {"Page": "https://shop.example", "Button": "Place order"}
-    assert approve(client, proposal)["status"] == "done" and fake.clicked == ["e2"]
+    tool(client, june, "browser_open", url=f"https://shop.example{path}")
+    result, _, _, proposal = tool(client, june, "browser_click", ref=ref)
+    assert proposal is None and "must finish checkout" in result and fake.clicked == []
+    assert client.get("/v1/browser").json()["state"] == "needs_you"
 
 
 def test_purchase_words_in_a_link_url_do_not_require_a_total(browsing, monkeypatch):
@@ -332,18 +329,6 @@ def test_purchase_words_in_a_link_url_do_not_require_a_total(browsing, monkeypat
     assert approve(client, proposal)["status"] == "done" and fake.clicked == ["e8"]
 
 
-def test_a_purchase_counts_against_the_spending_cap(settings, monkeypatch):
-    capped = dataclasses.replace(settings, actions=dataclasses.replace(settings.actions, daily_spending_cap="20"))
-    with TestClient(create_app(capped), client=("127.0.0.1", 50000)) as client:
-        paired = client.post("/v1/pair", json={"code": PAIR_CODE, "device_name": "Test phone"})
-        client.headers["Authorization"] = f"Bearer {paired.json()['token']}"
-        june, fake = fake_browser(client)
-        tool(client, june, "browser_open", url="https://shop.example")
-        _, _, _, proposal = tool(client, june, "browser_click", ref="e2", amount="42.50", currency="USD")
-        response = client.post(f"/v1/proposals/{proposal.id}", json={"decision": "approve", "revision": 1})
-        assert response.status_code == 403 and fake.clicked == []
-
-
 def test_an_ok_is_for_that_element_on_that_page(browsing):
     client, june, fake = browsing
     tool(client, june, "browser_open", url="https://shop.example")
@@ -353,6 +338,16 @@ def test_an_ok_is_for_that_element_on_that_page(browsing):
     _, _, _, proposal = tool(client, june, "browser_click", ref="e5")
     fake.url = "https://shop.example/other"
     assert approve(client, proposal)["status"] == "failed" and fake.clicked == []
+
+
+def test_a_closed_browser_expires_its_waiting_approvals(browsing):
+    client, june, fake = browsing
+    tool(client, june, "browser_open", url="https://shop.example")
+    _, _, _, proposal = tool(client, june, "browser_click", ref="e5")
+    client.portal.call(june.browser.close)
+    assert client.get(f"/v1/proposals/{proposal.id}").json()["status"] == "expired"
+    response = client.post(f"/v1/proposals/{proposal.id}", json={"decision": "approve", "revision": 1})
+    assert response.status_code == 409 and fake.clicked == []
 
 
 def test_a_desk_task_asks_its_own_approval(browsing):
@@ -371,41 +366,35 @@ def test_a_desk_task_asks_its_own_approval(browsing):
     assert asked[0][0] == "Click “Continue” on shop.example" and "June's browser" in asked[0][1]
 
 
-def test_a_desk_purchase_waits_for_the_card_in_chat(browsing):
+def test_desk_checkout_waits_for_hand_back_not_an_approval(browsing):
     client, june, fake = browsing
     tool(client, june, "browser_open", url="https://shop.example")
     events = []
     run = SimpleNamespace(emit=lambda name, value: events.append((name, value)))
 
     async def purchase():
-        return await june._use_tool(call("browser_click", ref="e2", amount="9.99", currency="USD"), "asked", yes, {"run": run})
+        return await june._use_tool(call("browser_click", ref="e2"), "asked", yes, {"run": run})
 
     pending = client.portal.start_task_soon(purchase)
     try:
-        mine = lambda: [p for p in client.get("/v1/proposals").json() if p["id"].startswith("prop_web_")]  # noqa: E731
-        proposal = until(mine)[0]
-        assert proposal["cost"] == {"amount": "9.99", "currency": "USD"}
-        message = client.get("/v1/chat/messages").json()[-1]
-        assert message["proposals"][0]["id"] == proposal["id"]
-        assert ("status", {"status": "needs_you"}) in events
+        until(lambda: ("status", {"status": "needs_you"}) in events)
+        assert not any(p["id"].startswith("prop_web_") for p in client.get("/v1/proposals").json())
         assert not pending.done() and fake.clicked == []
-        client.post(f"/v1/proposals/{proposal['id']}", json={"decision": "approve", "revision": 1})
+        client.portal.call(june.browser.your_input, {"type": "hand_back"})
         result, *_ = pending.result(timeout=5)
     finally:
         pending.cancel()
-    assert fake.clicked == ["e2"] and "Page: Shop" in result
+    assert fake.clicked == [] and "don't assume it was placed" in result
     assert events[-1] == ("status", {"status": "working"})
 
 
-def test_a_desk_purchase_cannot_be_approved_after_timeout(browsing, monkeypatch):
+def test_desk_checkout_does_not_act_after_timeout(browsing, monkeypatch):
     client, june, fake = browsing
     monkeypatch.setattr(state_module, "BROWSER_HELP_WAIT", 0.05)
     tool(client, june, "browser_open", url="https://shop.example")
     result, *_ = tool(client, june, "browser_click", yes, ref="e2", amount="9.99", currency="USD")
-    assert "(expired)" in result
-    proposal = client.get("/v1/chat/messages").json()[-1]["proposals"][0]
-    response = client.post(f"/v1/proposals/{proposal['id']}", json={"decision": "approve", "revision": 1})
-    assert response.status_code == 409
+    assert "didn't finish checkout in time" in result
+    client.portal.call(june.browser.your_input, {"type": "hand_back"})
     assert fake.clicked == []
 
 
@@ -452,6 +441,29 @@ def test_desk_sign_in_does_not_read_the_filled_page(browsing, monkeypatch):
     monkeypatch.setattr(fake, "read", unexpected_read)
     result, *_ = tool(client, june, "browser_sign_in", yes)
     assert result == "Requested sign-in on shop.example; the site hasn't confirmed it."
+
+
+def test_desk_sign_in_waits_for_manual_submission_without_reading(browsing, monkeypatch):
+    client, june, fake = browsing
+    tool(client, june, "browser_open", url="https://shop.example/login")
+
+    async def filled(*_):
+        return "filled"
+
+    async def unexpected_read():
+        pytest.fail("A sign-in result must not inspect the filled page")
+
+    monkeypatch.setattr(fake, "fill_login", filled)
+    monkeypatch.setattr(fake, "read", unexpected_read)
+    pending = tool_soon(client, june, "browser_sign_in", yes)
+    try:
+        until(lambda: client.get("/v1/browser").json()["state"] == "needs_you")
+        assert not pending.done()
+        client.portal.call(june.browser.your_input, {"type": "hand_back"})
+        result, *_ = pending.result(timeout=5)
+        assert result.startswith("They handed the browser back after the sign-in step.")
+    finally:
+        pending.cancel()
 
 
 def test_credential_document_stays_private_until_navigation(tmp_path):

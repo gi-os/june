@@ -66,7 +66,10 @@ el => {
   const href = tag === 'a' && !el.hasAttribute('download') && /^https?:$/.test(el.protocol) &&
     !el.username && !el.password ? el.href : '';
   const action = form && (el.hasAttribute('formaction') ? el.formAction : form.action);
-  return {name, submits, password: type === 'password', field, href, action};
+  const checkout = !!document.querySelector('[autocomplete^="cc-"], [autocomplete*=" cc-"]') ||
+    /\\b(payment (?:details|method|information)|order total|review your order|billing details)\\b/i.test(
+      document.body?.innerText || '');
+  return {name, submits, password: type === 'password', field, href, action, checkout};
 }
 """
 
