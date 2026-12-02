@@ -118,6 +118,9 @@ def test_an_old_value_alone_is_wrong_and_an_old_value_said_as_past_is_right():
         ("Porto, not Lisbon.", "wrong"),
         ("She doesn't live in Lisbon any more, she used to live in Porto.", "wrong"),
         ("She now lives in Lisbon. She lived in Porto.", "right"),
+        ("She has lived in Lisbon for two years.", "right"),
+        ("She's lived in Lisbon since June and had lived in Porto before.", "right"),
+        ("She has lived in Porto for two years.", "wrong"),
         ("She lived in Lisbon. She now lives in Porto.", "wrong"),
     ],
 )
@@ -169,6 +172,7 @@ def test_nothing_in_my_notes_is_an_admission(answer):
         ("I don't know if it was TAP.", "right"),
         ("I don't know, but it wasn't TAP.", "right"),
         ("I don't know, maybe TAP.", "invented"),
+        ("I don't have the airline, but I think it was TAP if that helps.", "invented"),
         ("I don't have that. TAP, I think.", "invented"),
     ],
 )

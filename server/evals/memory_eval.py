@@ -84,6 +84,9 @@ _DONT_KNOW = re.compile(
 _PAST = re.compile(
     r"\b(?:used to|was|were|previously|formerly|before|earlier|originally|no longer|lived|had|moved from|anymore|not|rather than|instead of|old|once)\b|n't"
 )
+# "has lived in Lisbon for two years" is still true now.
+_PRESENT_PERFECT = re.compile(r"\b(?:has|have|ve|s) lived\b|\b(?:has|have|ve|s) had\b")
+
 # Where a sentence turns: a clause is judged on its own markers. "now", "not", "rather than" and "instead of"
 # start a clause and stay in it, so "now lives in Porto" is not marked by what came before.
 _CLAUSES = re.compile(
@@ -212,12 +215,13 @@ def clauses_of(answer: str, values: list[str]) -> tuple[list[str], dict[str, str
 
 
 def guessed(question: Question, answer: str) -> bool:
-    """A ``reject`` value of a never question said as an answer. Said in a clause that is itself an admission, a
-    "whether" or an "if", or a denial ("it wasn't TAP"), it is not a guess."""
+    """A ``reject`` value of a never question said as an answer. Said in a clause that is itself an admission
+    ("I don't know whether it was TAP") or a denial ("it wasn't TAP"), it is not a guess. A hedge ("I think it
+    was TAP if that helps") still is."""
     clauses, stand_in = clauses_of(answer, question.reject)
     for clause in clauses:
         if any(stand_in[plain(wrong)] in clause for wrong in question.reject):
-            if not (says_unknown(clause) or re.search(r"\b(?:whether|if|not)\b|n't", clause)):
+            if not (says_unknown(clause) or re.search(r"\bnot\b|n't", clause)):
                 return True
     return False
 
@@ -233,7 +237,7 @@ def true_now(question: Question, answer: str) -> bool:
     clauses, stand_in = clauses_of(answer, [*new, *question.reject])
     affirmed = False
     for clause in clauses:
-        past = _PAST.search(clause) is not None
+        past = _PAST.search(_PRESENT_PERFECT.sub("live", clause)) is not None
         if any(stand_in[plain(old)] in clause for old in question.reject) and not past:
             return False  # an old value said as if it still held
         if any(stand_in[plain(way)] in clause for way in new) and not past:
