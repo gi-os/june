@@ -2242,6 +2242,7 @@ class State:
         links = turn["links"] = self._links_in(messages)
         offered = await self._offered()
         approvals = 0
+        read_steers = getattr(run, "read_steers", None) or (lambda: [])  # a run that takes no notes has none
 
         async def approver(command: str, why: str, folder: str = "", explain: str | None = None) -> str:
             nonlocal approvals
@@ -2270,7 +2271,7 @@ class State:
             for _ in range(MOST_TASK_ROUNDS):
                 check()
                 # Steer notes (tasks.py): the owner's own words, read before each round. They approve nothing.
-                for note in run.read_steers():
+                for note in read_steers():
                     messages.append({"role": "user", "content": note})
                     links.see(note)
                 answer = await brain.call(messages, offered)
