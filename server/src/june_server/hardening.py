@@ -82,6 +82,7 @@ def _fix_mode(path: Path, mode: int, fix: bool) -> str:
 
 def _git_ignores(path: Path) -> bool | None:
     """True if git ignores ``path``, False if it is in a repo and not ignored, None if not in a repo."""
+    path = Path(os.path.abspath(path))  # git runs from the file's folder, so a relative path would be read from there
     try:
         folder = path if path.is_dir() else path.parent
         inside = subprocess.run(["git", "-C", str(folder), "rev-parse", "--is-inside-work-tree"], capture_output=True, text=True, timeout=5)
