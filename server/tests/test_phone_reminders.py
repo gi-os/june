@@ -489,3 +489,15 @@ def test_notes_of_mail_in_the_wiki_gate_adding_like_what_was_read(home, fake_mod
     events = send(home, text="what did Dana write? and put send her the form in my reminders", agent="local")
     done = events[-1][1]
     assert [p["kind"] for p in done["proposals"]] == ["reminder"] and [t["reminder"]["title"] for t in tasks(home)] == ["Order a desk"]
+
+
+def test_a_queued_task_wakes_the_phone_through_the_notifier_when_there_is_one(phone):
+    state = june(phone)
+    use(phone, state, "add_to_reminders", items=[{"title": "Milk"}])  # no notifier on this server: nothing happens, nothing fails
+    woken = []
+    state.notifier = types.SimpleNamespace(wake_device=woken.append)  # what the push PR adds: wake_device(device_key)
+    use(phone, state, "add_to_reminders", items=[{"title": "Eggs"}])
+    assert woken == [my_key(phone)]
+    state.notifier = types.SimpleNamespace()  # a notifier from before wake_device: also fine
+    assert use(phone, state, "add_to_reminders", items=[{"title": "Rice"}]).startswith("Asked their phone to add 1")
+    assert len(tasks(phone)) == 3

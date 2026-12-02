@@ -338,6 +338,7 @@ class State:
         # Things only the phone can do (add to Reminders, tick one off): queued for it, picked up with GET /phone/tasks.
         self.phone = PhoneTasks(self)
         self.phone.on_failed = self._phone_task_failed
+        self.phone.on_queued = self._wake_phone
         self._undo_names: set[str] = set()
 
     # --- starting and stopping ---
@@ -455,6 +456,13 @@ class State:
         except Exception as problem:
             log.warning("Couldn't offer to undo an add to Reminders (%s)", type(problem).__name__)
             return None
+
+    def _wake_phone(self, device_key: str) -> None:
+        """A phone task was queued: the silent push {"june": {"tasks": true}} wakes the app so it asks for it. Where this
+        server has no notifier (or no APNs key) nothing happens, and the app asks when it opens."""
+        wake = getattr(getattr(self, "notifier", None), "wake_device", None)
+        if wake is not None:
+            wake(device_key)
 
     def _phone_task_failed(self, task: dict) -> None:
         verb = {"reminder_add": "add", "reminder_done": "tick off", "reminder_remove": "remove"}.get(task["kind"], "do")

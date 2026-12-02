@@ -33,5 +33,5 @@ A reminder that is due or overdue shows on Today as a `reminder` card whose `sou
 
 Neither the notifications nor What June Did is on this server yet, so both are hooks:
 
-- `state.phone.on_queued(device_key)` is called when a task is queued. The push sender sets it to send the silent push `{"june": {"tasks": true}}` (`apns-push-type: background`, `content-available: 1`) to that device, whose key is the SHA-256 of its token, as `devices.json` and the push store keep it. A hook that fails changes nothing: the app also looks when it opens.
+- `state.phone.on_queued(device_key)` is called when a task is queued, and `State._wake_phone` hands it to `state.notifier.wake_device(device_key)`: the silent push `{"june": {"tasks": true}}` (background, `content-available: 1`) to that device, whose key is the SHA-256 of its token, as `devices.json` and the push store keep it. It does nothing where there is no notifier (push isn't on this server yet) or no APNs key. A push that fails changes nothing: the app also looks when it opens.
 - `state.record_change(kind, title, ...)` calls `state.activity.record(...)` when the server has one, and `state.reminders_undo(task_ids)` builds the `Undo("reminders.remove", "Remove", {...})` and registers its handler with `activity.on_undo`. Failed tasks go there too. Where there is no `state.activity`, nothing happens.
