@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 @testable import June
 
@@ -75,4 +76,63 @@ struct MeetingServicesTests {
         let json = try #require(JSONSerialization.jsonObject(with: data) as? NSDictionary)
         #expect(json == ["spaces": [["id": "work", "keep_action_items": false]]] as NSDictionary)
     }
+
+    @Test @MainActor func rejectedWorkPrivacyEditReloadsServerStateAndShowsError() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [RejectedWorkPrivacyProtocol.self]
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+        let api = try HTTPJuneAPI(serverAddress: "https://example.com", token: "sample", session: session)
+        let store = PrivacyStore(api: api)
+        await store.load()
+        let initial = try #require(store.privacy?.spaces?.first)
+        #expect(initial.cloud == .never)
+        #expect(store.errorMessage == nil)
+
+        await store.setSpace(.init(id: "work", cloud: .allowed))
+
+        let reloaded = try #require(store.privacy?.spaces?.first)
+        #expect(reloaded == .init(id: "work", label: "Work", cloud: .ask, keepActionItems: true, sources: ["svc_notes"]))
+        #expect(store.errorMessage == "This work privacy setting is not allowed.")
+    }
+}
+
+private final class RejectedWorkPrivacyProtocol: URLProtocol, @unchecked Sendable {
+    private static let didReject = Mutex(false)
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let url = request.url, url.path == "/v1/settings/privacy" else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        let status: Int
+        let body: String
+        switch request.httpMethod {
+        case "PATCH":
+            Self.didReject.withLock { $0 = true }
+            status = 422
+            body = #"{"error":{"code":"invalid_request","message":"This work privacy setting is not allowed."}}"#
+        case "GET":
+            status = 200
+            body = Self.didReject.withLock {
+                let current = $0
+                $0 = false
+                return current
+                    ? #"{"spaces":[{"id":"work","label":"Work","cloud":"ask","keep_action_items":true,"sources":["svc_notes"]}]}"#
+                    : #"{"spaces":[{"id":"work","label":"Work","cloud":"never","keep_action_items":false,"sources":["svc_notes"]}]}"#
+            }
+        default:
+            client?.urlProtocol(self, didFailWithError: URLError(.unsupportedURL))
+            return
+        }
+        guard let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil) else { return }
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
 }

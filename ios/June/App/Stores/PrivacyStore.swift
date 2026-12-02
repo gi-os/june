@@ -9,15 +9,16 @@ final class PrivacyStore {
     private(set) var isLoading = false
     var errorMessage: String?
 
-    @ObservationIgnored private unowned let app: AppStore
+    @ObservationIgnored private let resolveAPI: @MainActor () -> (any JuneAPI)?
     @ObservationIgnored private var queue: Task<Void, Never>?
     @ObservationIgnored private var generation = 0
-    init(app: AppStore) { self.app = app }
+    init(app: AppStore) { resolveAPI = { [unowned app] in app.api } }
+    init(api: any JuneAPI) { resolveAPI = { api } }
 
     func reset() { privacy = nil; errorMessage = nil; queue = nil; generation += 1 }
 
     private func client() throws -> any JuneAPI {
-        guard let api = app.api else { throw JuneAPIError.notConfigured }
+        guard let api = resolveAPI() else { throw JuneAPIError.notConfigured }
         return api
     }
 
