@@ -292,7 +292,7 @@ private struct BrowserContent: View {
         .highPriorityGesture(
             DragGesture(minimumDistance: 10)
                 .onChanged { drag($0) }
-                .onEnded { _ in flushScroll(); dragLast = nil }
+                .onEnded { value in flushScroll(at: value.startLocation); dragLast = nil }
         )
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("June's browser, \(model.title.isEmpty ? "loading" : model.title)")
@@ -382,19 +382,19 @@ private struct BrowserContent: View {
 
     private func drag(_ value: DragGesture.Value) {
         // Dragging the page up moves it down, so the scroll distance is the opposite of the finger.
-        if let last = dragLast {
-            dragAccum.width -= value.location.x - last.x
-            dragAccum.height -= value.location.y - last.y
-        }
+        // The first move counts from where the finger came down, so the first few points aren't lost.
+        let last = dragLast ?? value.startLocation
+        dragAccum.width -= value.location.x - last.x
+        dragAccum.height -= value.location.y - last.y
         dragLast = value.location
         if Date.now.timeIntervalSince(lastScroll) >= 0.25 { flushScroll(at: value.startLocation) }
     }
 
-    private func flushScroll(at start: CGPoint? = nil) {
+    /// Sends what the finger has moved since the last time, at the point where it came down.
+    private func flushScroll(at start: CGPoint) {
         guard dragAccum != .zero else { return }
-        let origin = start ?? CGPoint(x: viewSize.width / 2, y: viewSize.height / 2)
         let distance = BrowserGeometry.frameDistance(dragAccum, view: viewSize, frame: model.frameSize)
-        let at = BrowserGeometry.framePoint(origin, view: viewSize, frame: model.frameSize)
+        let at = BrowserGeometry.framePoint(start, view: viewSize, frame: model.frameSize)
             ?? CGPoint(x: model.frameSize.width / 2, y: model.frameSize.height / 2)
         model.send(.scroll(x: at.x.rounded(), y: at.y.rounded(), dx: distance.width.rounded(), dy: distance.height.rounded()))
         dragAccum = .zero
