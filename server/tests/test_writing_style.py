@@ -110,6 +110,39 @@ class StubLocalModel:
         return "b"
 
 
+def test_style_redacts_stored_samples_and_model_input(settings):
+    data_dir = settings.server.data_dir
+    redactable = "Your verification code is 482913."
+    rejected = {
+        "card": "Card: " + "4111" + "1" * 12,
+        "key": "The key is " + "gh" + "p_" + "Ab3dE6gH9jK2mN5pQ8sT1vW4yZ7cF0hJkL2m",
+        "pem": "-" * 5 + "BEGIN RSA PRIVATE KEY" + "-" * 5 + "\ninvented contents",
+        "password": "password: invented-secret",
+    }
+    write_export(settings, "mail",
+                 {"id": "keep", "text": redactable, "authored_by_you": True},
+                 *({"id": key, "text": text, "authored_by_you": True} for key, text in rejected.items()))
+    style = WritingStyle(data_dir)
+    style.connect("mail")
+    state_path = data_dir / "style" / "state.json"
+    state = json.loads(state_path.read_text())
+    assert list(state["samples"]["mail"]) == ["keep"]
+    assert state["samples"]["mail"]["keep"]["text"] == "Your verification code is [code removed]."
+
+    state["samples"]["mail"]["keep"]["text"] = redactable
+    state["samples"]["mail"]["legacy"] = {"id": "legacy", "text": rejected["password"], "authored_by_you": True}
+    state_path.write_text(json.dumps(state))
+    restarted = WritingStyle(data_dir)
+    assert list(json.loads(state_path.read_text())["samples"]["mail"]) == ["keep"]
+    assert "482913" not in state_path.read_text()
+
+    restarted._data["samples"]["mail"]["keep"]["text"] = redactable
+    restarted._data["samples"]["mail"]["legacy"] = state["samples"]["mail"]["legacy"]
+    stub = StubLocalModel()
+    asyncio.run(restarted.train(GPUStyleModel(stub)))
+    assert stub.training == [["Your verification code is [code removed]."]]
+
+
 def test_failed_connect_does_not_keep_or_train_on_imported_writing(settings, monkeypatch):
     data_dir = settings.server.data_dir
     style = WritingStyle(data_dir)

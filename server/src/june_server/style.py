@@ -15,7 +15,7 @@ from typing import Literal, Protocol
 
 from pydantic import BaseModel, Field, ValidationError
 
-from . import clock
+from . import clock, redact
 from .brain import LocalModel
 from .errors import ApiError, not_found
 from .models import DraftEditScore, Privacy, StyleCheck, StyleChoice, StyleItem
@@ -24,6 +24,7 @@ EXPORTS = ("mail", "notes", "docs")
 SOURCES = (*EXPORTS, "chat")
 SOURCE_SHARES = {"mail": "mail", "chat": "messages", "notes": "notes"}
 MAX_EXAMPLES = 24
+DROP_SAMPLE = {"card", "api_key", "private_key", "password"}
 
 TRAITS = {
     "length": {"brief": "Short and plain", "detailed": "Gives a little more detail"},
@@ -48,6 +49,20 @@ class Writing(BaseModel):
     person_label: str | None = Field(default=None, max_length=80)
     thread: str | None = Field(default=None, max_length=240)
     place: str | None = Field(default=None, max_length=80)
+
+
+def clean_sample(writing: Writing) -> Writing | None:
+    cleaned = {}
+    for field, value in writing.model_dump(exclude_none=True).items():
+        if isinstance(value, str):
+            scan = redact.scan(value)
+            if DROP_SAMPLE.intersection(scan.kinds):
+                return None
+            if field == "text" or scan.changed:
+                cleaned[field] = scan.text
+    if not cleaned["text"].strip() or not cleaned.get("id", writing.id):
+        return None
+    return writing.model_copy(update=cleaned)
 
 
 class StyleModel(Protocol):
@@ -126,6 +141,7 @@ class WritingStyle:
         self._path = self._folder / "state.json" if self._folder is not None else None
         self._data = self._read()
         self._revision = 0
+        self._clean_saved_samples()
         if self._folder is None:
             for dimension, text in (("length", "Short and plain"), ("spelling", "American spelling")):
                 item = StyleItem(id=f"sty_sample_{dimension}", scope="general", text=text)
@@ -158,6 +174,17 @@ class WritingStyle:
                 temporary.replace(self._path)
             finally:
                 temporary.unlink(missing_ok=True)
+
+    def _clean_saved_samples(self) -> None:
+        samples = self._data["samples"]
+        clean = {
+            source: {writing.id: writing.model_dump(exclude_none=True) for value in records.values()
+                     if (writing := clean_sample(Writing.model_validate(value))) is not None}
+            for source, records in samples.items()
+        }
+        if clean != samples:
+            self._data["samples"] = clean
+            self._save()
 
     def _path_for(self, source: str) -> Path:
         return self._folder / f"{source}.jsonl"
@@ -237,7 +264,8 @@ class WritingStyle:
     def _put(self, source: str, writing: Iterable[Writing]) -> None:
         samples = self._data["samples"].setdefault(source, {})
         for item in writing:
-            if not item.text.strip():
+            item = clean_sample(item)
+            if item is None:
                 continue
             value = item.model_dump(exclude_none=True)
             if samples.get(item.id) != value:
@@ -366,7 +394,9 @@ class WritingStyle:
             answer = self._data.get("answer")
             for source, samples in self._data["samples"].items():
                 for value in samples.values():
-                    writing = Writing.model_validate(value)
+                    writing = clean_sample(Writing.model_validate(value))
+                    if writing is None:
+                        continue
                     keys = [("general", "", "")]
                     if writing.place and (place := identity(writing.place)):
                         keys.append(("place", place, ""))

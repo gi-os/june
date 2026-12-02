@@ -146,7 +146,7 @@ What the check cannot see (restating your question, a last line that only sums u
 
 Connect **Chats with June** in Setup to learn from your side of the chat. To use exported sent mail, notes, or documents, put a private JSON Lines copy in the configured data folder under `style/mail.jsonl`, `style/notes.jsonl`, or `style/docs.jsonl`, then connect that source in Setup. Export only your own unquoted writing; nothing connects to a mail or notes provider automatically. Each line needs a stable `id`, `authored_by_you: true`, and `text`. Optional `person` (a stable recipient address or id), `person_label`, `thread` and `place` let June match your style to that person, conversation or setting. Keep the copy readable only by the server account; don't use your original files as the staging copies.
 
-Keep the entire `style/` directory out of backups and synced folders.
+June redacts the samples it keeps and skips samples containing card numbers, API keys, private keys, or passwords. It does not rewrite your staging exports. Keep the entire `style/` directory out of backups and synced folders.
 
 June fits a small style-instruction add-on using the configured home GPU model at startup, on initial connection and at 2 a.m. server time. It doesn't change the base model's weights. The Setup answer is held out from training. Forgetting removes the staging copy, the learned samples and any style based on them; the original files and your chat history remain where you wrote them.
 
