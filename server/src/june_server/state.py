@@ -682,6 +682,7 @@ class State:
         return f"msg_{self._message_count:04d}"
 
     def add_your_message(self, text: str, images: list[ImageRef] | None = None) -> Message:
+        self._said_no.clear()  # they said something new: June may ask again
         message = Message(
             id=self._next_message_id(),
             role="you",
@@ -693,7 +694,6 @@ class State:
             skills=[],
             model="",
         )
-        self._said_no.clear()  # they said something new: June may ask again
         self.messages.append(message)
         self._log_message(message)
         self.signals["chats"] += 1
