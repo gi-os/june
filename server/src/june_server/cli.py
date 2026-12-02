@@ -25,7 +25,7 @@ LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 PAIR_CODE_ENV = "JUNE_PAIR_CODE"
 
 # The commands of `june` (the friendly name for this program), each run by its own module.
-SUBCOMMANDS = ("setup", "doctor", "pair", "devices", "start", "stop", "restart", "status", "logs", "install-browser", "uninstall")
+SUBCOMMANDS = ("setup", "doctor", "pair", "devices", "start", "stop", "restart", "status", "logs", "trace", "install-browser", "uninstall")
 
 USAGE = """june: set up and run June, your home AI.
 
@@ -38,6 +38,7 @@ USAGE = """june: set up and run June, your home AI.
   june restart           restart June, after changing settings
   june status            show whether June is running
   june logs              follow June's log
+  june trace             follow what June's loop does, step by step
   june install-browser   download the browser June uses
   june uninstall         remove the background service (your data stays)
   june serve             run the server in this window
@@ -171,6 +172,8 @@ def subcommand(command: str, argv: list[str]) -> None:
         from .wizard import run as run_command_
     elif command == "doctor":
         from .doctor import run as run_command_
+    elif command == "trace":
+        from .trace import run as run_command_
     else:
         from .control import run as control
 
