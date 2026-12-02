@@ -118,7 +118,8 @@ _BRANCH_LISTS = {"--list", "--show-current", "--contains", "--no-contains", "--m
 _BRANCH_READ_LONG = _BRANCH_LISTS | {"--all", "--remotes", "--verbose", "--sort", "--format", "--color", "--no-color",
                                      "--column", "--no-column", "--abbrev", "--no-abbrev", "--ignore-case", "--omit-empty"}
 _BRANCH_READ_SHORT = set("arvli")  # -a -r -v -l -i, alone or grouped (-av)
-_BRANCH_VALUES = {"--sort", "--format", "--contains", "--no-contains", "--merged", "--no-merged", "--points-at"}  # value can be the next word
+_BRANCH_VALUES = {"--sort", "--format", "--points-at"}  # their value can be the next word, even one starting with -
+_BRANCH_OPTIONAL = {"--contains", "--no-contains", "--merged", "--no-merged"}  # an optional value: never an option
 
 
 def _git_writes(words: list[str]) -> bool:
@@ -126,17 +127,23 @@ def _git_writes(words: list[str]) -> bool:
         return False
     if words[1] != "branch":
         return True
-    names, listing, rest = [], False, iter(words[2:])
-    for word in rest:
+    names, listing, args, at = [], False, words[2:], 0
+    while at < len(args):
+        word, at = args[at], at + 1
         if word == "--":
-            names += list(rest)
-        elif word.startswith("--"):
+            names += args[at:]
+            break
+        if word.startswith("--"):
             option = word.split("=", 1)[0]
             if option not in _BRANCH_READ_LONG:
                 return True
             listing = listing or option in _BRANCH_LISTS
-            if option in _BRANCH_VALUES and "=" not in word:
-                next(rest, None)  # --sort refname: the word after is the option's value, not a branch name
+            if "=" in word or at >= len(args):
+                continue
+            if option in _BRANCH_VALUES:
+                at += 1  # --sort refname: the word after is the option's value, not a branch name
+            elif option in _BRANCH_OPTIONAL and not args[at].startswith("-"):
+                at += 1  # --merged main; but in --merged -D x, -D is an option and is checked as one
         elif word.startswith("-") and len(word) > 1:
             if any(letter not in _BRANCH_READ_SHORT for letter in word[1:]):
                 return True

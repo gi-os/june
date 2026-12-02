@@ -444,8 +444,11 @@ def test_a_git_listing_still_runs_while_june_is_paused(browsing):
     for line in ("git branch --sort refname", "git branch --format %(refname) -a"):
         assert gate.safe_kind(line) == "command.safe", line  # the word after --sort is its value, not a name
     assert gate.safe_kind("git branch --sort refname new-idea") == "command.workspace"
-    for line in ("git branch --del old", "git branch --unset-up", "git branch --set-up=origin/x", "git branch -rd origin/x", "git branch --edit-desc"):
-        assert gate.safe_kind(line) == "command.workspace", line  # abbreviated or grouped changes are still changes
+    for line in ("git branch --del old", "git branch --unset-up", "git branch --set-up=origin/x", "git branch -rd origin/x", "git branch --edit-desc",
+                 "git branch --merged -D old", "git branch --contains -d old"):
+        assert gate.safe_kind(line) == "command.workspace", line  # abbreviated, grouped or hidden behind an optional value
+    for line in ("git branch --merged main", "git branch --contains", "git branch --sort -committerdate"):
+        assert gate.safe_kind(line) == "command.safe", line
 
 
 def test_what_the_owner_allowed_still_asks_after_outside_text(tmp_path):
