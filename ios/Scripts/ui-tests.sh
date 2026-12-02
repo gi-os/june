@@ -11,7 +11,8 @@
 #
 # Why a rerun: about one fresh simulator in three comes up in a state where the audit hangs at the end of the Today list
 # (and reports noise on Days). Nothing in the app or the tests can fix that. A test that failed is run again, alone, on
-# another new simulator, up to two more times, and the exit status is that of the last run. Every run is printed.
+# another new simulator, up to two more times, and the exit status is that of the last run. Every run is printed. When
+# anything else failed too (a Swift Testing test, a crash), the whole selection goes again instead.
 #
 # Set DEVELOPER_DIR to pick another Xcode, DERIVED_DATA_PATH for the build folder, and RERUNS=0 to turn the reruns off.
 set -uo pipefail
@@ -83,6 +84,9 @@ for run in $(seq 0 "${RERUNS:-2}"); do
   while IFS= read -r spec; do
     [ -n "$spec" ] && failed+=("-only-testing:$spec")
   done < <(sed -nE "s/^Test Case '-\[([A-Za-z0-9_]+)\.([A-Za-z0-9_]+) (test[A-Za-z0-9_]+)\]' failed.*/\1\/\2\/\3/p" "$log")
-  if [ "${#failed[@]}" -gt 0 ]; then tests=("${failed[@]}"); fi
+  # Narrow the rerun only when those are all the failures. Swift Testing (the unit tests) marks a failed test with "✘",
+  # which the line above does not read; with one of those in the log, or no XCTest failure at all (a crash before the
+  # tests ran), the whole selection goes again.
+  if [ "${#failed[@]}" -gt 0 ] && ! grep -q "✘" "$log"; then tests=("${failed[@]}"); else tests=(${asked[@]+"${asked[@]}"}); fi
 done
 exit "$status"
