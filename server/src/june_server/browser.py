@@ -428,21 +428,57 @@ class PlaywrightBackend(Backend):
         if not safe_for_password(self._page.url, await secret.evaluate(_FORM_ACTION)):
             return "unsafe"
         await secret.fill(password)
+        box = await secret.element_handle()
+
+        async def still_waiting() -> bool:
+            """The very box we filled is still on the page with the password in: nothing was sent."""
+            try:
+                return bool(await box.evaluate("el => el.isConnected && el.value.length > 0"))
+            except Exception:
+                return False  # the page went away: it was sent
+
         await secret.press("Enter")
         await self.settle()
+        if self._page is page and await still_waiting():
+            # This form only sends on its button.
+            form = secret.locator("xpath=ancestor::form[1]")
+            button = await self._first(
+                ("button[type=submit]:visible", "button:not([type]):visible", "input[type=submit]:visible"), within=form
+            ) if await form.count() else None
+            if button is None:
+                return "filled"
+            await button.click(timeout=10_000)
+            await self.settle()
+            if self._page is page and await still_waiting():
+                return "filled"
         return "signed_in"
 
 
-# Where the password field's form sends it ("" when it has no form or no action).
-_FORM_ACTION = "el => (el.form && el.form.getAttribute('action')) ? el.form.action : ''"
+# Where the field's form sends it, and how: "" when it has no form or no action. A submit button's own
+# formaction and formmethod win over the form's, so they count too.
+_FORM_ACTION = """
+el => {
+  const form = el.form;
+  if (!form) return '';
+  const buttons = [...form.querySelectorAll('button:not([type]), button[type=submit], input[type=submit], input[type=image]')];
+  // An explicit GET puts what's typed in the address. No method at all usually means a script sends it.
+  if ((form.getAttribute('method') || '').toLowerCase() === 'get' ||
+      buttons.some(b => (b.getAttribute('formmethod') || '').toLowerCase() === 'get')) return 'not-post:';
+  const targets = buttons.filter(b => b.hasAttribute('formaction')).map(b => b.formAction);
+  return [form.getAttribute('action') ? form.action : '', ...targets].join(' ');
+}
+"""
 
 
 def safe_for_password(page_url: str, form_action: str) -> bool:
-    """A password goes only into an https page whose form sends it back to that same origin."""
+    """A password or card goes only into an https page whose form posts it back to that same origin:
+    the form's action and every submit button's own formaction."""
     page = urlsplit(page_url)
     if page.scheme != "https" or not page.hostname or page.username or page.password:
         return False
-    return not form_action or origin_of(form_action) == origin_of(page_url)
+    if form_action.startswith("not-post:"):
+        return False  # a GET form would put it in the address
+    return all(origin_of(target) == origin_of(page_url) for target in form_action.split())
 
 
 def origin_of(url: str) -> str:
@@ -456,6 +492,14 @@ def origin_of(url: str) -> str:
         return ""
     default = {"https": 443, "http": 80}.get(parts.scheme)
     return f"{parts.scheme}://{parts.hostname.lower()}" + (f":{port}" if port and port != default else "")
+
+
+def shows_total(text: str, amount: str) -> bool:
+    """Whether a page still shows the total that was approved (42.50, 42,50 or 1,042.50 style)."""
+    whole, _, cents = amount.partition(".")
+    grouped = f"{int(whole):,}"
+    forms = {amount, f"{whole},{cents}" if cents else whole, f"{grouped}.{cents}" if cents else grouped}
+    return any(re.search(r"(?<![\d.,])" + re.escape(form) + r"(?![\d])", text) for form in forms)
 
 
 def domain_of(url: str) -> str:
@@ -708,6 +752,11 @@ class JuneBrowser:
             await asyncio.sleep(WAIT_STEP)
         return False
 
+    def stop_waiting(self) -> None:
+        """Nobody came: June stops waiting for help, and the browser is free again."""
+        if self.state == "needs_you":
+            self._set("idle")
+
     def ask_for_help(self, note: str) -> str:
         note = " ".join(note.split())[:140] or "Take a look at the browser"
         if self._idle_later:
@@ -728,10 +777,12 @@ def describe_page(page: dict) -> str:
     text = (page.get("text") or "").strip()
     if len(text) > MOST_TEXT:
         text = text[:MOST_TEXT] + "\n… (more below: scroll and read again)"
+    address = urlsplit(page.get("url", ""))
     lines = [
         UNTRUSTED,
         f"Page: {page.get('title') or '(no title)'}",
-        f"Address: {page.get('url', '')}",
+        # Never the part after "?" or "#": sites put tokens, reset codes and sometimes typed values there.
+        f"Address: {address.scheme}://{address.netloc}{address.path}" if address.scheme else "Address: (none)",
     ]
     if page.get("scrolled"):
         lines.append("(Scrolled down: this is from the top of the screen on.)")
