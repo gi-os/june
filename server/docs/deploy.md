@@ -22,6 +22,7 @@ On the home server, make a folder for June with `config/` and `data/` inside it.
 | `[machines.gpu] base_url` | The GPU box's Tailscale name, the model server's port, and `/v1` |
 | `[machines.gpu] main_model`, `fast_model` | The ids exactly as the model server lists them |
 | `[machines.mac] ssh_host` | The Mac's Tailscale name |
+| `[checkins]` | Optional. How June checks your day by herself: `enabled` (`true`), `every_minutes` (`30`), `start` and `end` (`"08:00"`, `"22:00"`, the server's timezone), `most_per_day` (`4` posts), `most_looks_per_day` (`48` model looks, even without a post), `min_gap_minutes` (`120`). In the app only, never a push. Uses the local GPU model only. |
 
 The cloud agent's key is not in this file. If you want the cloud agent, put `ANTHROPIC_API_KEY=...` in a `.env` file next to `compose.yaml`, readable only by you.
 
@@ -66,6 +67,28 @@ To have June update itself, copy [`deploy/update.example.plist`](../deploy/updat
 June's browser runs Chromium with its sandbox on, so a web page can't reach the rest of the container. Docker's default seccomp profile blocks the kernel calls that sandbox needs, so in Docker the browser can't start until you give the container [Playwright's seccomp profile](https://github.com/microsoft/playwright/blob/main/utils/docker/seccomp_profile.json). Save it as `chromium-seccomp.json` next to `compose.yaml` and uncomment the `security_opt:` lines there. The host's kernel must allow user namespaces (most do).
 
 If you can't use the profile, `JUNE_BROWSER_NO_SANDBOX=1` in `.env` turns Chromium's sandbox off. Pages then run with only the container around them, so only do that if you trust the sites June opens. On a Mac without Docker, none of this applies.
+
+### Sign-ins and saved cards in Docker
+
+Signing in with Bitwarden and paying with a saved card need the Bitwarden command-line tool (`bw`) and an unlocked vault, and the container doesn't have them yet. In Docker, June says so and stops before asking you anything. On a Mac without Docker, see "Passwords and saved cards" below.
+
+### Passwords and saved cards
+
+June signs in to sites and pays with cards from your Bitwarden vault. Her model never sees a password or a card number: the server takes it from Bitwarden and puts it straight into the page, only after you approve. On the Mac that runs June:
+
+```bash
+brew install bitwarden-cli
+```
+
+```bash
+bw login
+```
+
+```bash
+umask 077; mkdir -p DATA_DIR/secrets && bw unlock --raw > DATA_DIR/secrets/bw_session
+```
+
+`DATA_DIR` is the `data_dir` from your config. The session file must be readable only by you, or June won't use it. Run the last line again if Bitwarden locks itself.
 
 ## 3. Check it
 

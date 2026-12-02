@@ -243,6 +243,29 @@ BROWSER_TOOLS = [
     {
         "type": "function",
         "function": {
+            "name": "browser_pay",
+            "description": (
+                "On a checkout page with card fields, place the order with a card saved in their password manager. "
+                "Give the ref of the button that places the order and the total shown on the page. It waits for "
+                "their OK (with Face ID); then the card goes into the page and the order is placed. You never see "
+                "the card number. If they have several cards, say which with card (its name or last four digits)."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "ref": {"type": "string", "description": "The button that places the order"},
+                    "amount": {"type": "string", "description": "The total, as shown on the page, like 42.50"},
+                    "currency": {"type": "string", "description": "Like USD or EUR"},
+                    "card": {"type": "string", "description": "Which saved card: its name or last four digits"},
+                    "why": {"type": "string", "description": "One line for the card: what this buys"},
+                },
+                "required": ["ref", "amount", "currency"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "browser_ask_for_help",
             "description": (
                 "Stop and ask them to take over your browser: for a captcha, a one-time code, or anything you "
