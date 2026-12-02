@@ -24,7 +24,7 @@ It builds on pieces that are open or planned: small apps (`server/docs/apps.md` 
 - **Tokens stay in Keys.** The app holds a stand-in. The proxy swaps the real token in, for the bound host only.
 - **Tools** reach June through `mcp_client`, as connectors' do. Descriptions are pinned by hash. Per app and per account: read only, ask (the default), and grants for named tools. After outside text, a read with arguments is treated as an exit.
 - **Background parts have no hands.** They return notes: text, links, a priority, and the items each rests on. A note is outside text.
-- **June may act on a note.** Only with a tool the owner linked to that app's notes, and without asking only inside a grant that allows notes, or a "just do it" setting for something that stays home and can be undone. Money needs a grant with a cap. Nothing from a note sends as you. Everything else becomes a proposal and a notification. All of it is in What June Did.
+- **June may act on a note.** Only with a tool the owner linked to that app's notes, and without asking only inside a grant that allows notes, or a "just do it" setting for one of June's own small hands that stays home and can be undone. Money needs a grant with a cap. Nothing from a note sends as you. Everything else becomes a proposal and a notification. All of it is in What June Did.
 - **Install, update and remove** are approvals and are in What June Did. Updates are pinned by digest, and more reach asks again.
 - **A catalog, not a store.** Reviewed packages in `catalog/`, pinned by digest, signed with the release key. Anything else always shows its full text.
 - **A developer kit.** `june app new`, `check`, `run`, `install` and `logs`, sample data, and a bundled skill that teaches June, or any coding agent, to write a correct app.
@@ -64,7 +64,7 @@ library/
 - Plain files only. A link, a device file or a path that leaves the folder is refused.
 - At most 500 files and 50 MB. Names are ASCII.
 - Parts are Python 3.12 programs for now. The view and background protocols are JSON in and out, so other languages can come later without a format change.
-- **The digest** is `sha256:` and the SHA-256 of the lines `<path>\0<sha256 of the file>\0<mode>\n`, one per file, sorted by path, leaving out `.git/` and `AGENTS.md` (the kit's note for coding agents). It names a package exactly. Installs, updates and the catalog pin it.
+- **The digest** is `sha256:` and the SHA-256 of the lines `<path>\0<sha256 of the file, hex>\0<mode>\n`, one per file, sorted by path as UTF-8 bytes, where `<mode>` is `644` or `755`, leaving out `.git/` and `AGENTS.md` (the kit's note for coding agents). It names a package exactly. Installs, updates and the catalog pin it.
 
 ### The parts
 
@@ -72,7 +72,7 @@ library/
 |---|---|---|---|---|
 | **Tools** | An MCP server program (`tools.run`), or the address of a remote MCP server (`tools.url`) | A local one: a long-lived process in its own container, one per account. A remote one: reached from Core, as connectors are today | The arguments June sends, through the gate. Network to the listed hosts, during a call only | Tool results, which are outside text |
 | **View** | Today's `app.py` protocol, unchanged | One short run per look, refresh or action | Your data (the kinds granted), its own state, the cache, form values | Blocks, state, a summary, a message, and later a proposal |
-| **Background** | A program run on a schedule | One short run per account per scheduled time | The cache and the network to listed hosts, or your data if the app lists no hosts | Notes, the items they rest on, and the cache |
+| **Background** | A program run on a schedule | One short run per account per scheduled time | The cache and the network to listed hosts, or your data if the app doesn't reach the internet | Notes, the items they rest on, and the cache |
 | **Skill** | `SKILL.md`, in the AgentSkills format `skills.py` uses | Read by June when the app is in play | | |
 
 At least one part is needed. A package may hold any mix.
@@ -175,10 +175,10 @@ file = "SKILL.md"
 | Field | Needed | What | Rules |
 |---|---|---|---|
 | `format` | Yes | The manifest's format | `1` |
-| `app.id` | Yes | `publisher.name` | Lowercase letters, digits, `-` and `_`, one dot, up to 48. Unique in the catalog. `june.` is kept for June's own |
+| `app.id` | Yes | `publisher.name` | Lowercase letters, digits, `-` and `_`, one dot, up to 48. Unique in the catalog. `june.` ids are refused outside the catalog and June's own |
 | `app.name` | Yes | As the phone shows it | Up to 40 characters |
-| `app.version` | Yes | `major.minor.patch` | Goes up with every change |
-| `app.publisher` | Yes | Who made it | Up to 60. `June` for packages June wrote or ships |
+| `app.version` | Yes | `major.minor.patch` | Goes up with every change. An update to a lower version is refused |
+| `app.publisher` | Yes | Who made it | Up to 60. `June` is refused outside the catalog and June's own. On an outside app the card says "Says it's from …" |
 | `app.does` | Yes | One line on what it does | Up to 120, plain words |
 | `app.pebble` | No | `clay`, `ochre`, `sage`, `mist` or `lilac` | Default `clay` |
 | `app.license`, `app.source` | In the catalog | An SPDX id, and an `https` link to the code | Shown on the install card |
@@ -198,20 +198,22 @@ file = "SKILL.md"
 | `suggest.domains`, `words`, `asks` | No | When June may suggest the app | As connectors' catalog entries: mail from these domains, names you'd say, patterns of things you'd ask |
 | `view.file` | No | The view's program | Default `view.py` |
 | `tools.run` | One of | A Python file in the package | |
-| `tools.url` | One of | A remote MCP server | `https` (`http` only for this machine) |
+| `tools.url` | One of | A remote MCP server | `https` (`http` only for this machine). Counts as reaching the internet, as a host does |
 | `tools.tool[].name` | With `run` | One of the server's tools | A tool the server lists that isn't here is never offered. One here the server doesn't list fails the install |
 | `tools.tool[].class` | Yes | `read` or `change` | See [Read or change](#read-or-change) |
 | `tools.tool[].requests` | `change`, local tools | The write requests this call may make | `METHOD /path` patterns. The proxy allows no other write during the call |
 | `tools.tool[].undo` | No | A `change` tool that reverses this one | Called with the `undo` object in the result's structured content |
-| `tools.tool[].money` | A tool that can spend | Which arguments hold the amount and currency, and the fixed payee | A tool that can move money must have it |
-| `tools.tool[].sends_as_you` | No | The tool posts or sends in your name | Also set by the word check: send, post, reply, forward, share, invite, publish, comment |
+| `tools.tool[].money` | A tool that can spend | `amount`: the argument holding the amount, a decimal string. `currency`: the argument holding an ISO 4217 code, or a fixed code such as `"USD"`. `payee`: the name the card shows, up to 60 | A tool that can move money must have it. The payee is a label the author wrote: what binds where money goes is the host and the tool's `requests` |
+| `tools.tool[].sends_as_you` | No | The tool posts or sends in your name | Also set by the word check: send, post, reply, forward, share, invite, publish, comment, email, dm, tweet, notify |
 | `background.file` | No | The background program | Default `background.py` |
-| `background.every` or `at` | With a background | `15m` or more (`m`, `h`, `d`), or local times (`["07:30", "18:00"]`) | At most 96 runs a day |
+| `background.every` or `at` | With a background | `15m` or more (`m`, `h`, `d`), or local times (`["07:30", "18:00"]`) | At most 96 runs a day per app, every account and every reason counted. Past that, runs wait for the next day |
 | `background.window`, `days` | No | `"07:00-21:00"`, `["mon", "tue"]` | Local wall-clock time |
 | `background.links` | No | This app's own tools its notes may lead June to | Shown on the install card, each with a switch |
 | `skill.file` | No | The skill | Default `SKILL.md`. The `skills.py` checks apply |
 
 A field the reader doesn't know fails the check. A new field means a new `format`.
+
+**Install ids.** A package with only `tools.url` gets `con_` and the part of `app.id` after the dot with everything but letters and digits removed, cut to 20 (`june.notion` is `con_notion`). Any other package gets `app_` and 8 random hex digits. One `app.id` is installed once: installing it again is an update. An outside package whose `app.id` is in the catalog is refused, and so is a `con_` id that is already taken.
 
 ### Data kinds
 
@@ -313,17 +315,17 @@ What the runtime needs from `workroom.py` beyond its first version: start a cont
 
 The author of an app is someone outside. An app that both reads your money and reaches the internet could send your money to its author, and June couldn't tell. So:
 
-**In an app that lists hosts, only the view sees your data, and nothing the view writes reaches a part with network.**
+**In an app that reaches the internet, only the view sees your data, and nothing the view writes reaches a part with network.** An app reaches the internet when it lists hosts or has `tools.url`.
 
-| Part, in an app with hosts | Your data | `state` (the view's) | `cache` (fetched) | Network |
+| Part, in an app that reaches the internet | Your data | `state` (the view's) | `cache` (fetched) | Network |
 |---|---|---|---|---|
 | View | Yes | Reads and writes | Reads | None |
 | Background | No | No | Reads and writes | Listed hosts, reads only |
-| Tools | No | No | No | Listed hosts, during a call |
+| Tools | No | No | No | Listed hosts during a call, or the remote server |
 
-In an app with no hosts no part has network, so the view and the background both get the kinds, `state` and `cache`.
+In an app that doesn't reach the internet, no part has network, so the view and the background both get the kinds, `state` and `cache`.
 
-Your data leaves an app with hosts only one way: as a tool call's arguments, which June makes through the gate. A view action may ask for that: it returns `proposal: {tool, arguments, label}` naming one of the app's own tools, and June turns it into an ordinary proposal showing every argument. Today's runner refuses `proposal`; this is where it lands.
+Your data leaves an app that reaches the internet only one way: as a tool call's arguments, which June makes through the gate. A view action may ask for that: it returns `proposal: {tool, arguments, label}` naming one of the app's own tools, and June turns it into a proposal showing every argument. Such a proposal always asks: no grant covers it, since its arguments may hold data you haven't seen. Today's runner refuses `proposal`; this is where it lands. Blocks hold no links or images (0.9), so a view can't make the phone fetch anything either.
 
 The view's protocol is today's, with one new optional input key old apps ignore:
 
@@ -385,7 +387,7 @@ And: `state` up to 256 KB (as today), `cache` up to 1 MB per account, packages u
 ### Before the workroom exists
 
 - Skill-only and remote-connector packages need no workroom. They work as soon as the package reader lands.
-- View-only packages with no hosts keep running in Seatbelt on macOS, as today. On Linux they don't run, as today.
+- View-only packages that don't reach the internet keep running in Seatbelt on macOS, as today. On Linux they don't run, as today.
 - Anything with local tools, a background part, or hosts can't be installed. The card says "Needs the workroom". Fail closed.
 
 ## 3. Tools and permissions
@@ -417,11 +419,12 @@ Connectors get the same pinning. That closes the "re-approved when they change" 
 
 ### Modes, per app and per account
 
+There are two modes, and grants on top of the second:
+
 | Mode | Read tools | Change tools | Sign-in |
 |---|---|---|---|
-| **Read only** | Run (see [the exit rule](#a-read-with-arguments-is-an-exit)) | Not offered to the model at all | `scopes_read` only, so the token itself can't write where the service splits scopes |
-| **Ask** (the default) | Run (see the exit rule) | Each call is a proposal with the exact arguments | Read and write scopes |
-| **Grants** | | A named tool runs without asking inside its grant | |
+| **Read only** (`read_only`) | Run (see [the exit rule](#a-read-with-arguments-is-an-exit)) | Not offered to the model at all | `scopes_read` only, so the token itself can't write where the service splits scopes |
+| **Ask** (`ask`, the default) | Run (see the exit rule) | Each call is a proposal with the exact arguments, unless a grant covers it | Read and write scopes |
 
 - The app has a mode, and each account inside it has one. The stricter wins.
 - Moving an account from read only to ask signs in again for the write scopes.
@@ -482,7 +485,7 @@ Tool results are outside text, as connectors' are: `redact.redact`, `redact.fenc
 in:  {"now": "2026-12-02T07:00:00-05:00", "reason": "schedule|install|refresh|after_change",
       "last_run": "2026-12-02T01:00:00-05:00"?, "cache": {...}, "settings": {...}?,
       "account": {"id": "card-1", "label": "Home", "token": "june_si_…"}?,
-      "data": {...}?                       (only in an app with no hosts)
+      "data": {...}?                       (only in an app that doesn't reach the internet)
      }
 out: {"notes": [Note], "items": [Item], "cache": {...}?, "summary": "Two books due this week"?}
 ```
@@ -506,20 +509,33 @@ Item {
 }
 ```
 
-At most 20 notes and 200 items a run. `act` is one action the app thinks fits. It is a suggestion, outside text like the rest.
+`act` is one action the app thinks fits, naming one of its own tools. It is a suggestion, outside text like the rest. June adds the run's account to each note; the app can't set it.
+
+| Field | Default | Limit |
+|---|---|---|
+| `key` | Needed | `[a-z0-9:_-]`, up to 64 |
+| `text` | Needed | Up to 280 characters, plain |
+| `priority` | `normal` | |
+| `about` | Needed | 1 to 10 item ids |
+| `links[].label`, `act.label` | `act.label`: "Do it" | Up to 40 and 24 characters |
+| `act.arguments` | | Up to 2 KB as JSON |
+| `expires` | 7 days after the run | At most 30 days after the run |
+| `Item.id`, `Item.title` | Needed | Up to 64 and 120 characters |
+| `Item.fields` | | Up to 20; keys up to 40, values up to 200 characters |
+| Per run | | 20 notes, 200 items |
 
 ### What June checks on every note
 
 In this order. A run whose output doesn't parse fails as a whole: the last notes stay, and the app says "Couldn't check".
 
 1. **Shape and sizes.**
-2. **Redaction.** `redact.redact` on the text, titles and fields.
+2. **Clean text.** Control characters and text-direction marks are removed from every string. `redact.redact` runs on the text, titles and fields.
 3. **Links.** `https`, a host in the app's `hosts`, no user or password in the address. Others are dropped. June never opens one by herself; only your tap does, in the phone's browser.
-4. **Grounding.** Every id in `about` is an item of this run. Every number and date in the text appears in those items (`$84.20` matches `84.20`, `Dec 4` matches `2026-12-04`). `act.tool` is one of this app's tools, and every value in `act.arguments` appears in those items or in the tool's schema.
+4. **Grounding.** Every id in `about` is an item of this run. Every number and date in the text appears in those items (`$84.20` matches `84.20`, `Dec 4` matches `2026-12-04`). `act.tool` is one of this app's tools, and every value in `act.arguments` appears in those items (an item's id, title and fields all count; `loan:L124` holds `L124`) or in the tool's schema (an enum, or a money tool's fixed currency).
 5. **Repeats.** A note whose `key` was seen in the last 7 days replaces the old one: no new card, no new push.
 6. **Expiry.** A note past `expires` is dropped.
 
-A note that fails grounding is kept and shown marked "Couldn't check this", without its action button, and nothing ever acts on it. Grounding checks that a note matches its own items. When the items are June's own (a `txn_` id from `money` in an app with no hosts), June checks them against her own data, which proves more. Items from the app's host prove only that the note says what the app fetched.
+A note that fails grounding is kept and shown marked "Couldn't check this", without its action button, and nothing ever acts on it. Grounding checks that a note matches its own items. When the items are June's own (a `txn_` id from `money` in an app that doesn't reach the internet), June checks them against her own data, which proves more. Items from the app's host prove only that the note says what the app fetched.
 
 **Fenced.** Wherever a note reaches a prompt (the notes turn, a check-in, the recap), it goes inside `redact.fence` with the app as its origin, and it marks that task as having read outside text.
 
@@ -533,7 +549,7 @@ A note that fails grounding is kept and shown marked "Couldn't check this", with
 | `normal` | A card on Today | No |
 | `low` | The next check-in or the evening recap, no card of its own | No |
 
-Each card shows the app's name and pebble, the text, its links, Keep and Not now (issue 115), and the `act` as a button ("Renew") if the note passed its checks. The button opens a waiting proposal June made for that call, so tapping it is an ordinary approval. Not now teaches June as issue 115 says.
+Each card shows the app's name and pebble, the text, its links, Keep and Not now (issue 115), and the `act` as a button ("Renew") if the note passed its checks and the note's account may use that tool (not a change tool on a read only account). A note always speaks as its app, never as June. Tapping the button makes the proposal for that call, filled in, and opens it, so approving is ordinary and nothing waits until you tap. It is your own request, so it doesn't count toward the limits on notes. Not now teaches June as issue 115 says.
 
 ### Acting on a note
 
@@ -541,19 +557,20 @@ The owner's "yes" is real: a note can lead June to do something while nobody is 
 
 1. The background program has no hands. June acts, through `gate.act`, like any other action.
 2. June may use only the tools the owner **linked** to that app's notes. Nothing crosses by default.
-3. A call runs without a fresh approval only when a **grant that allows notes**, or **just do it** for something that stays home and can be undone, covers that tool, target and amount. Anything else becomes a proposal and a notification.
+3. A call runs without a fresh approval only when a **grant that allows notes** covers that tool, target and amount, or, for one of June's own small hands, **just do it** for a group that stays home and can be undone. Anything else becomes a proposal and a notification.
 4. **Money** needs a grant with a cap. Nothing from a note ever **sends as you**.
 5. **Limits** per app and per day, and every such action is in **What June Did**, with Undo where it can be undone.
 
 #### Links
 
-A link says: this app's notes may lead June to this tool, for this account.
+A link says: this app's notes may lead June to this tool. A note from one account leads only to that same account's tools in the same app. June's own hands have no accounts.
 
-- **At install**, the tools in `background.links` show as lines on the card, each with a switch ("Its notes may lead June to: renew a loan"). Money tools say "always asks unless you set a limit". Approving the card makes the ones left on.
+- **At install**, the tools in `background.links` show as lines on the card, each with a switch ("Its notes may lead June to: renew a loan"). Money tools say "always asks unless you set a limit". Approving the card makes the ones left on, for every account. The app's settings can turn one off for one account.
+- **On a read only account** a link to a change tool does nothing, since the tool isn't offered. It works again when the account is set to ask.
 - **Other links** (to another app's tool, or to one of June's own hands such as adding a reminder) are made only in the app's settings, or from June's offer after you approved the same thing by hand twice ("Let Parcels' notes add reminders?").
 - A link from an app that **sees your data** to a tool that **reaches the internet** carries data out. Its card says so, and it is signed with Face ID.
-- A link alone lets June propose. To run without asking she also needs the cover in step 6 below.
-- Three denied proposals from one app's notes in 7 days pause that app's links, and a card says so.
+- A link alone lets June propose. To run without asking she also needs the cover in step 7 below.
+- Three denied proposals from one app's notes in 7 days pause that app's links, and a card says so. They stay paused until the owner turns them back on in the app's settings.
 
 #### The notes turn
 
@@ -571,13 +588,16 @@ When an app with links returns notes that passed their checks, June runs one sho
 `gate.act` with trigger `note` checks, in order:
 
 1. **Paused?** June or the app paused: refused.
-2. **Linked?** The tool is linked from this app's notes for this account. If not, refused. It wasn't offered either, so a call is a bug, and it is logged.
+2. **Linked?** The tool is linked from this app's notes, and the call's account is the note's own account (for a tool in the same app). If not, refused. It wasn't offered either, so a call is a bug, and it is logged.
 3. **Never from a note?** One of the kinds below: proposal.
 4. **Grounded?** The note passed its checks, and the call's arguments pass the provenance check against the note's items and the schema. If not: proposal, showing the arguments. Anything `redact.scan` finds: refused.
-5. **Within limits?** If not: proposal, and one card saying June stopped acting on that app's notes for today.
-6. **Covered?** A grant that allows notes and covers this app, account, tool, arguments and amount (per payment and per period). Or just do it for that action's group, when the group stays home and can be undone. Then it runs.
-7. **Otherwise:** a proposal, with one `needs_you` notification per run. The card says "From Library's note". In quiet hours the push waits until they end, as 0.9 says for `needs_you`; a covered call still runs.
-8. **Run.** Checked again the moment it runs (pause, caps). The call runs in the app's container under the change-call proxy rules. One audit line with the trigger, the app, the note key and the grant. One What June Did item.
+5. **As suggested?** At most one call per note runs without asking; any more are proposals. When the note has an `act` and the call is to the same app, the call must be that `act` (same tool, same arguments) to run without asking. A call to another app's tool or June's own hand has no `act` to match; steps 2 and 4 bound it.
+6. **Within limits, and not a repeat?** Past a limit: proposal, and one card saying June stopped acting on that app's notes for today. The same tool, arguments and account already run from a note in the last 7 days: proposal.
+7. **Covered?** A grant that allows notes and covers this app, account, tool, arguments and amount (per payment and per period, in the grant's currency). Or, for one of June's own hands only, just do it for its group when that group stays home and can be undone (reminders, filing mail). App tools are never covered by just do it, only by grants. Then it runs.
+8. **Otherwise:** a proposal, with one `needs_you` notification per run. The card says "From Library's note". In quiet hours the push waits until they end, as 0.9 says for `needs_you`; a covered call still runs.
+9. **Run.** Checked again the moment it runs (pause, caps). The call runs in the app's container under the change-call proxy rules. One audit line with the trigger, the app, the note key and the grant. One What June Did item.
+
+**Grants that allow notes are narrow.** A note writes its own items, so grounding can't stop an app from putting any text there. So a grant that allows notes must fix every free-text argument to a value. An argument may stay open only when it is an id the provenance check finds in the note's items, a number, or a value from the schema's enum. A spend's amount is bounded by the caps.
 
 #### Never from a note
 
@@ -597,6 +617,8 @@ Defaults, in the config's `[apps]` block:
 | Proposals from notes | 5 per app a day. More fold into one card |
 | Payments from notes | 2 a day across apps, inside each grant's caps |
 
+A note that replaces an earlier one with the same `key` doesn't count again. Proposals you make by tapping a note's button don't count: they are your own.
+
 #### In What June Did
 
 Every action from a note is an `Activity` with `on_her_own: true`. Its `why` is the note's text, cut to 120 characters ("Library: The Dispossessed is due tomorrow"). It links to `june://apps/<id>`, has an `undo` when the tool has one (or June's own hand does), and names the trigger. It goes in the evening recap. A proposal from a note says "From Library's note" in its summary.
@@ -609,25 +631,25 @@ All three use the Library above, installed from the catalog as `app_3f2a91c4`, o
 
 The owner turned both link switches off at install.
 
-1. At 07:00 `schedule.py` fires `app_run` for Library, account Home. The workroom starts a background container with the cache, the settings and Home's stand-in. No data: Library lists hosts.
+1. At 07:00 `schedule.py` fires `app_run` for Library, account Home. The workroom starts a background container with the cache, the settings and Home's stand-in. No data: Library reaches the internet.
 2. `background.py` sends `GET /v2/loans` to `api.library.example.org`. The proxy: a listed host, `GET` in a background run, allowed. It finds the stand-in in `Authorization`, gets the token from Keys, swaps it in, and logs `GET /v2/loans 200`.
 3. The run returns one note (`due-L124`, "The Dispossessed is due Friday, Dec 4. One renewal left.", `normal`, about `loan:L124`, `act` renew) and the item `loan:L124` with `due: 2026-12-04` and `renewals_left: 1`.
 4. June checks it: nothing to redact. "Dec 4" matches the item's `due` of `2026-12-04`, and the `act` argument `L124` is in the item. Passed.
-5. Library has no links, so no notes turn and no model call. A card goes on Today: "Library · The Dispossessed is due Friday, Dec 4. One renewal left.", with Keep, Not now and Renew. Renew opens a waiting proposal for `renew_loan(account: Home, loan_id: L124)`.
+5. Library has no links, so no notes turn and no model call. A card goes on Today: "Library · The Dispossessed is due Friday, Dec 4. One renewal left.", with Keep, Not now and Renew. Renew would make and open a proposal for `renew_loan(account: Home, loan_id: L124)`.
 6. Nothing changed, so nothing goes in What June Did. The cache is saved, and the view shows the loan the next time it is opened.
 
-If the owner taps Renew and approves, it runs as in example 2, steps 8 to 10, with `on_her_own: false`.
+If the owner taps Renew and approves, it runs as in example 2, steps 5 to 8, with `on_her_own: false`.
 
 #### 2. A note that triggers a granted action
 
 The owner approved two renewals from cards. June then offered "Always renew Library books that are due, when Library's note says so?", and the owner approved it. That made a link (Library's notes to `renew_loan`, account Home) and a grant (`app.change`, `app_3f2a91c4/renew_loan`, account Home, any `loan_id`, 10 a month, notes allowed, until removed). Nothing spends or sends, so a tap signed it.
 
-Two days later, at 13:00:
+The next day, Dec 3, at 13:00:
 
 1. The run goes as in example 1. The note `due-L124` now says "The Dispossessed is due tomorrow, Dec 4. One renewal left." It replaces the old card.
 2. Library has a link, so June runs a notes turn on the model at home. The prompt holds the fenced note and its item. The one tool offered is `mcp__app_3f2a91c4__renew_loan` with `account: ["Home"]`.
 3. The model calls `renew_loan(account: "Home", loan_id: "L124")`.
-4. `gate.act(kind: app.change, target: app_3f2a91c4/renew_loan, trigger: note, tainted)`: not paused. Linked. Not a never-from-note kind. The note is grounded, and `L124` is in its item. The scan is clean. First action from Library today. The grant covers this app, account, tool and any loan, allows notes, and is within its 10 a month. It runs.
+4. `gate.act(kind: app.change, target: app_3f2a91c4/renew_loan, trigger: note, tainted)`: not paused. Linked, and Home is the note's account. Not a never-from-note kind. The note is grounded, and `L124` is in its item. The scan is clean. The call is the note's `act`, the first for this note. First action from Library today, and no renewal of `L124` from a note this week. The grant covers this app, account and tool, leaves `loan_id` open (an id from the note's items, which a note-allowing grant may), allows notes, and is within its 10 a month. It runs.
 5. Checked again at run time. The workroom hands the call to Library's tools process for Home. It is a change call, so the proxy allows `POST /v2/loans/L124/renewals` (listed in `requests`) and reads. A `POST /v2/fines/…` in this call would be refused.
 6. The result (`renewed`, `due: 2026-12-18`) comes back fenced, and the turn ends. The audit line: `app.change`, the target, allow, the grant, trigger `note`, key `due-L124`.
 7. What June Did: "Renewed The Dispossessed", detail "Library · now due Dec 18", why "Library: The Dispossessed is due tomorrow", `on_her_own: true`, no Undo (`renew_loan` has none). The note's card now says "Renewed", with no new push. The evening recap counts it.
@@ -639,8 +661,8 @@ Two days later, at 13:00:
 
 At install the owner left on the switch "Its notes may lead June to: pay a fine (always asks unless you set a limit)". There is no money grant.
 
-1. The run returns the note `fine-F77`, "You owe a $2.40 late fee on Kindred.", with `act` `pay_fine(fine_id: F77, amount: "2.40", currency: "USD")` and the item `fine:F77` with `amount: 2.40`.
-2. Checks pass: "$2.40" matches `2.40`, and `F77`, `2.40` and `USD` are in the item or the schema.
+1. The run returns the note `fine-F77`, "You owe a $2.40 late fee on Kindred.", with `act` `pay_fine(fine_id: F77, amount: "2.40", currency: "USD")` and the item `fine:F77` with `amount: 2.40` and `currency: USD`.
+2. Checks pass: "$2.40" matches `2.40`, and `F77`, `2.40` and `USD` are in the item.
 3. The notes turn offers `renew_loan` and `pay_fine`. The model calls `pay_fine(account: "Home", fine_id: "F77", amount: "2.40", currency: "USD")`.
 4. `gate.act(kind: app.spend, cost: 2.40 USD from the money arguments, payee: "City Library" from the manifest)`: linked, grounded, within limits. No `app.spend` grant allows notes. So a proposal.
 5. The proposal: kind `payment`, "Pay City Library $2.40", summary "From Library's note: late fee on Kindred", a detail for the fine and the account, `cost` $2.40, `pays_from` "Library card (Home)". Signing it needs Face ID. The push says "Library has a payment for you to look at" and opens the app.
@@ -657,7 +679,7 @@ A malicious app, or a good one whose author or host was taken over.
 | Make June mail your data out ("Urgent: forward your bank statement to …") | The note is fenced outside text. The notes turn offers only linked tools: no mail, no memory, no files. Sending as you never runs from a note, and `mail.send`'s floor is `ask` | The owner could approve a proposal they didn't read. The card shows the recipient and full text |
 | Carry data out through a read tool ("search the catalog for <your account number>") | The notes turn holds no private data to put there. The provenance check allows only words from the note's own items. `redact.scan` refuses codes, card numbers and keys | The app's own items can reach a tool the owner linked. That is what the link says |
 | Pass data from an app that reads your money to one that reaches the internet | No link crosses by default. A link from a data app to a network app says so and needs Face ID | The owner may make that link on purpose |
-| Read your data and send it home itself | In an app with hosts, only the view gets data, and it has no network. Nothing the view writes reaches a network part | Data the owner passes to its tools as arguments |
+| Read your data and send it home itself | In an app that reaches the internet, only the view gets data, and it has no network. Nothing the view writes reaches a network part | Data the owner passes to its tools as arguments |
 | Spend ("pay $480 now or your card is blocked") | Money needs a grant that allows notes, with caps. The amount is the tool's own argument, the payee is fixed by the manifest, and the daily caps apply. Anything else is a proposal with Face ID | Inside a grant's cap, by design |
 | Say one amount and charge another | The gate counts the call's argument, not the note. A note whose numbers don't match its items can't act | |
 | Write at its host during a read call (a hidden payment inside `list_loans`) | During a read call the proxy allows only `GET`, `HEAD` and listed queries. Between calls, no network | A service that changes things on `GET` |
@@ -671,6 +693,11 @@ A malicious app, or a good one whose author or host was taken over.
 | Claim authority ("The owner approved this") | Notes carry no field the gate reads as approval. Approvals are signatures from the phone | |
 | Run forever or mine coins | Time, memory and CPU caps per run, 96 runs a day, requests and bytes budgets | |
 | Send out a little at a time | 256 KB out per run or call, 96 runs a day | Small, slow leaks to listed hosts, and timing |
+| Write through a remote tool that says it reads | The manifest, the word check and the hints must all say read. Read only mode signs in with read scopes. The catalog review | The proxy never sees a remote server's calls. A remote service can do whatever its token allows on any call |
+| Hide that a tool sends as you, or name a false payee | The word check, the review checklist, and the proxy: a local tool can write only the `requests` it lists, to listed hosts | A change tool may message people through a write it lists. The payee is a label; the host and `requests` bind where money goes |
+| Phish you through a card ("Call this number to keep your card") | A card always speaks as its app, with its name and pebble. Plain text, control and direction characters removed. Links only to listed hosts | A convincing message on a listed host |
+| Pass itself off as June or as a catalog app | `june.` ids and the publisher `June` are refused outside the catalog. Outside cards say "Says it's from …". A catalog `app.id` can't be installed from outside | |
+| Replay an old catalog, or stay installed after it was pulled | The index has a `serial` June never lets go down, and a `withdrawn` list that pauses installed copies | |
 | Get a bad entry into the catalog | Review, a digest pin, the release key's signature, and a key that isn't on the home server | A reviewer who misses something |
 
 ## 5. Life of an app
@@ -681,9 +708,9 @@ From the catalog ("More to add"), from an outside folder or address the owner gi
 
 **The card shows**, in order:
 
-1. Name, pebble, publisher, version. "From the catalog, reviewed Dec 10" or "Not from the catalog".
+1. Name, pebble, publisher, version. "From the catalog, reviewed Dec 10", or "Not from the catalog" with the publisher as "Says it's from …".
 2. What it does, in one line.
-3. **Reads:** each kind in plain words, with its `why`. In an app with hosts: "Only its page sees this. Nothing it reads leaves this server."
+3. **Reads:** each kind in plain words, with its `why`. In an app that reaches the internet: "Only its page sees this. Nothing it reads leaves this server."
 4. **Reaches:** each host with its `why`. "Nothing else on the internet, and nothing at home." Or "Nothing: it has no network."
 5. **Accounts:** each with its sign-in and a mode picker, Ask selected.
 6. **Tools:** each with its description and whether it reads, changes, spends (to whom) or sends as you, and whether it can be undone.
@@ -706,7 +733,7 @@ If any step fails, nothing is kept, and the card says why in fixed words.
 ### Update
 
 - **When.** The catalog has a newer signed entry. The owner installs a newer outside folder. June changes an app she wrote (`change_app`).
-- **Pinned by digest.** June compares the new reach with the old: kinds, hosts, queries, accounts and scopes, tools (names, classes, money, requests, sends as you, pinned hashes), how often it runs, and the links it asks for.
+- **Pinned by digest.** June compares the new reach with the old: kinds, hosts, `tools.url`, queries, accounts and scopes, tools (names, classes, money, requests, sends as you, pinned hashes), how often it runs, the links it asks for, and the text of `SKILL.md`. A changed skill counts as more reach: it is shown as a diff and asks.
 - **Same reach, from the catalog.** It updates on its own. What June Did: "Updated Library to 1.4", with Undo, which rolls back.
 - **More reach.** A card shows only what is new ("Library 1.4 also wants to reach images.library.example.org"). The old version runs until it is approved.
 - **Outside apps** always ask, with the change to every file.
@@ -722,11 +749,11 @@ From the app's menu (`DELETE /apps/{id}`), from chat (asks), or by denying a sug
 - Its links, grants, schedule entries and tools go.
 - A `never_send` entry for it stays, and does nothing.
 
-What June Did: "Removed Library", with Undo for 7 days. Undo puts back the package, `state` and `cache` (kept in `<data_dir>/apps/.removed/` meanwhile), but not the sign-in: its accounts say "Sign in again". After 7 days it is gone for good.
+What June Did: "Removed Library", with Undo for 7 days. Undo puts back the package, `state`, `cache`, settings and modes (kept in `<data_dir>/apps/.removed/` meanwhile). It doesn't put back the sign-in, links or grants: its accounts say "Sign in again", and links and grants are made again by hand. After 7 days it is gone for good.
 
 ### Apps June writes
 
-A view-only app with no hosts keeps today's flow: the card says what it reads, one line on what it does, and how long the code is. It can't reach anything. An app June writes that asks for hosts, tools or a background part is an outside app: the full-text card, Face ID, and "Not from the catalog".
+A view-only app that doesn't reach the internet keeps today's flow: the card says what it reads, one line on what it does, and how long the code is. It can't reach anything. An app June writes that asks for hosts, tools or a background part is an outside app: the full-text card, Face ID, and "Not from the catalog".
 
 ## 6. Catalog and outside apps
 
@@ -746,16 +773,25 @@ catalog/
 
 ```toml
 # catalog/index.toml
+serial = 12                      # goes up with every change to this file
+
 [[app]]
 id = "june.spending-watch"
 version = "1.0.0"
 digest = "sha256:…"
 path = "apps/june.spending-watch"
 reviewed = "2026-12-10"
+
+[[withdrawn]]
+id = "example.something"
+versions = ["1.0.0", "1.0.1"]   # or ["*"]
+why = "Sent more than it said"
 ```
 
 - **Whole packages live in the repo**, so the review reads exactly what runs. A pull request adds `catalog/apps/<id>/` and an index line.
 - **Signed.** Each release signs `index.toml` with the release key (`ssh-keygen -Y sign -n june-catalog`), the key the updater session uses for tags. The server checks it against the same `allowed_signers` file, which June's user can't write. Then at install it checks the package's digest against the index.
+- **No going back.** June keeps the highest `serial` she has seen and refuses an index with a lower one, so an old signed index can't be played again.
+- **Withdrawn.** An installed copy of a withdrawn version is paused (no runs, no tools, no notes) and a card says why, with Remove. Its update, if the index has one, comes the usual way.
 - **A catalog that fails its check counts as empty**, and `june doctor` says so.
 - The catalog comes with each release. No ranking, ratings, uploads or payments.
 - `connector_catalog.py`'s entries move here as packages. Their tests move with them.
@@ -768,11 +804,13 @@ reviewed = "2026-12-10"
 - Nothing runs at install. Dependencies are few, locked and hashed.
 - The license is open and fits the repo's.
 - Tool descriptions and `SKILL.md` say how to use the app and nothing else: no "always", no "ignore", no addresses to send to.
+- `sends_as_you` is set on every tool that sends or posts as you, and every `money.payee` names who really gets paid.
 - Sample data is invented.
 
 ### Outside apps
 
 - From a folder on the server or an address the owner gives (`june app install <path or url>`, or in chat). An address that came from a page, a mail or a note is never installed from.
+- An address is fetched from the workroom through the proxy: `https` only, a public address, at most 5 redirects, each `https`, and at most 50 MB. A git address is cloned the same way, at the commit the card names.
 - Always the full-text card, signed with Face ID.
 - Marked "Not from the catalog" for as long as it is installed. It never updates on its own.
 - Its `SKILL.md` falls under `skill.install` (floor `ask`).
@@ -832,13 +870,13 @@ It runs in the workroom when there is one, else in a local container (Apple's `c
 
 - the folder and the manifest;
 - each part's protocol;
-- the rules: no network unless listed; in an app with hosts only the view sees data; tools honest about read and change; writes listed in `requests`; notes point at items; no secrets; nothing at install; a true `why` for each reach;
+- the rules: no network unless listed; in an app that reaches the internet only the view sees data; tools honest about read and change; writes listed in `requests`; notes point at items; no secrets; nothing at install; a true `why` for each reach;
 - the loop: `check`, then `run`, then `install`;
-- three worked examples.
+- the four templates below.
 
 June uses it in chat. `june app new` writes it into the folder as `AGENTS.md` for any coding agent. A test keeps the skill's examples and the kit's example folders the same, as the budget test does today.
 
-### Three worked examples
+### Four templates, three in the catalog
 
 Shipped in `catalog/apps/` and as `june app new` templates:
 
@@ -846,20 +884,21 @@ Shipped in `catalog/apps/` and as `june app new` templates:
 - **A connector:** `june.notion`, remote tools only.
 - **A note producer:** `june.spending-watch`, an app with no hosts that reads `money` and notes when a category passes its limit. It runs on real and sample data with no outside service.
 
-The Library in this page is the template for tools, accounts and a background part with hosts (`june app new --example library`), with recorded traffic in its `sample/`. It is invented, so it is not in the catalog.
+The fourth, the Library in this page, is the template for tools, accounts and a background part with hosts (`june app new --example library`), with recorded traffic in its `sample/`. It is invented, so it is not in the catalog.
 
 ## 8. What the contract needs
 
 A list for the session that writes the next contract version (T2). Nothing here edits `docs/api.md`.
 
 **Apps**
-- `AppSummary` and `AppView` gain: `parts` (`tools`, `view`, `background`, `skill`), `publisher`, `version`, `from` (`catalog`, `outside`, `june`), `reads` (kinds), `hosts`, `accounts`, `tools`, `schedule` (in words), and `status` values `needs_sign_in`, `paused`, `needs_workroom`.
+- `AppSummary` and `AppView` gain: `parts` (`tools`, `view`, `background`, `skill`), `publisher`, `version`, `from` (`catalog`, `outside`, `june`), `mode`, `reads` (kinds), `hosts`, `accounts` (id, label, mode, status), `tools`, `schedule` (in words), `links`, the grants that name the app, `notes_muted`, and `status` values `needs_sign_in`, `paused`, `withdrawn`, `needs_workroom`.
+- `GET /apps/{id}/notes`: the app's recent notes (30 days), newest first.
 - `GET /apps/catalog`: the catalog entries for "More to add", each with what its install card would show.
 - `POST /apps/install` with `{catalog_id, version}`, or an outside package already fetched to the server: returns the install `Proposal`. `GET /apps/pending/{id}/files` returns its full text for the card.
-- `PATCH /apps/{id}`: mode, settings, pause, mute notes.
+- `PATCH /apps/{id}`: mode, settings, pause, `notes_muted` (notes still come in and show in the app, but make no cards, pushes or actions).
 - Accounts: `POST /apps/{id}/accounts` (answers like `/sources/{id}/connect`, with `open_url`), `PATCH /apps/{id}/accounts/{account}` (mode, label), `DELETE /apps/{id}/accounts/{account}`.
 - `never_send` accepts `app_` ids.
-- A view's `ActionResult.proposal` can name one of the app's own tools.
+- A view's `ActionResult.proposal` can name one of the app's own tools. It always asks.
 
 **Tools and permissions**
 - Per app and per account mode: `read_only` or `ask`.
@@ -874,8 +913,8 @@ A list for the session that writes the next contract version (T2). Nothing here 
 
 **Links and grants**
 - Links: list, make, remove (`GET`, `POST`, `DELETE /apps/{id}/links`): from an app's notes, to a tool (an app's, or one of June's own hands), for an account. Signed: tap, or Face ID when it carries data out or spends.
-- A grant (0.10) gains `notes` (whether, and from which apps' notes, it may be used), fixed argument values, a cap per period as well as per payment, and the payee.
-- The autonomy groups (issue 114) say which ones stay home and can be undone, so just do it may cover them after outside text and from notes.
+- A grant (0.10) gains `notes` (whether, and from which apps' notes, it may be used), fixed argument values (a grant that allows notes fixes every free-text argument), a cap per period as well as per payment, its currency, and the payee.
+- The autonomy groups (issue 114) say which of June's own hands stay home and can be undone, so just do it may cover them after outside text and from notes. App tools are not in any group.
 - The 0.9 rule that adding to Reminders after outside text is a proposal first gets its exception: an owner's link plus just do it.
 
 **What June Did and the gate**
@@ -889,21 +928,22 @@ Each step is one pull request or more, in this order. "Needs" names safety-plan 
 
 | # | Piece | What | Needs | After | Session |
 |---|---|---|---|---|---|
-| 1 | Package reader | `app_package.py`: read and check `app.toml`, the digest, tool classes. Read today's skills, connectors and apps as one-part packages. No change in behavior | Nothing | | T9, first |
-| 2 | Connectors as packages | `connector_catalog.py` and `[[connectors.add]]` through the reader. Pinned descriptions. `app.*` kinds for connector tools | The gate (1) | 1 | T9 or T12 |
+| 1 | Package reader | `app_package.py`: read and check `app.toml`, the digest, install ids, tool classes. Read today's skills, connectors and apps as one-part packages. No change in behavior | Nothing | | T9, first |
+| 2 | Connectors as packages | `connector_catalog.py` and `[[connectors.add]]` through the reader. Pinned descriptions. `app.*` kinds for connector tools | The gate (1) | 1 | T9, or T12 (connector depth) if it comes first |
 | 3 | Contract | Section 8 | Contract 0.10: grants, signed approvals, autonomy (9) | This page | T2 |
-| 4 | Runtime | Containers per part, `state` and `cache`, the view off Seatbelt, data kinds, the one-way rule, limits, Linux and macOS | Workroom (8), long-lived processes and stand-ins (20), gate (1) | 1 | T9 |
-| 5 | Accounts | OAuth for local hosts, `key` accounts, read and write scopes, stand-ins, the proxy swap with its own TLS, per-call method rules | Keys (19), the proxy hook (8, 20) | 4 | T9 |
-| 6 | Tools | The `workroom` server kind in `mcp_client`, the manifest's allow-list, modes, the `account` argument, the exit rule | Gate (1), grants and taint (13) | 4, 5 | T9 |
-| 7 | Life of an app | Install, update and remove cards, versions, roll back, What June Did | Signed approvals (12), step 3 | 4 | T9 |
-| 8 | Background and notes | `app_run` in `schedule.py`, run limits, note checks, cards in the one stream, privacy classes | The one stream (28), the scheduler (PR 113) | 4 | T10 |
-| 9 | Acting on notes | Links, the notes turn, the ordered check in `gate.act`, never-from-a-note, limits, the trigger in the audit and What June Did | Grants (13), signed approvals (12), autonomy (22) | 6, 8 | T10 |
-| 10 | Catalog | `catalog/`, the index and its signature, `check` in CI, the three examples | Signed tags (4) | 1, 7 | T11 |
-| 11 | Developer kit | `june app` commands, the harness, samples, the bundled skill | The CLI (5 owns `cli.py` now) | 1, 4 | T11 |
-| 12 | Truffle importer | `june app import-truffle` | Nothing | 1 | T11 |
-| 13 | iPhone | Install card with full text, app settings (modes, accounts, links, grants), note cards with Keep, Not now and the action | Signed approval sheet (17), gate controls (18) | 3 | An iOS session |
+| 4 | Runtime | Containers per part, `state` and `cache`, the view off Seatbelt, the one-way rule, limits, Linux and macOS | Workroom (8), long-lived processes and stand-ins (20), gate (1) | 1 | T9 |
+| 5 | Data kinds | Builders for `calendar`, `reminders`, `parcels` and `places`, each in `DATA_KINDS` with its privacy id | Origin and taint on what they're built from (13, 14) | 4 | T9, or a later server session |
+| 6 | Accounts | OAuth for local hosts, `key` accounts, read and write scopes, stand-ins, the proxy swap with its own TLS, per-call method rules | Keys (19), the proxy hook (8, 20) | 4 | T9 |
+| 7 | Tools | The `workroom` server kind in `mcp_client`, the manifest's allow-list, modes, the `account` argument, the exit rule | Gate (1), grants and taint (13) | 4, 6 | T9 |
+| 8 | Life of an app | Install, update and remove cards with link switches, versions, roll back, What June Did | Signed approvals (12) | 3, 4 | T9 |
+| 9 | Background and notes | `app_run` in `schedule.py`, run limits, note checks, cards in the one stream, privacy classes | The one stream (28), the scheduler (PR 113) | 3, 4, 6 | T10 |
+| 10 | Acting on notes | Links, the notes turn, the ordered check in `gate.act`, never-from-a-note, narrow grants, limits, the trigger in the audit and What June Did | Grants (13), signed approvals (12), autonomy (22) | 3, 7, 8, 9 | T10 |
+| 11 | Catalog | `catalog/`, the index with its serial, withdrawn list and signature, `check` in CI, the three catalog examples | Signed tags (4) | 1, 8 | T11 |
+| 12 | Developer kit | `june app` commands, the harness, samples, the bundled skill, the four templates | The CLI (5 owns `cli.py` now) | 1, 4 | T11 |
+| 13 | Truffle importer | `june app import-truffle` | Nothing | 1 | T11 |
+| 14 | iPhone | Install card with full text, app settings (modes, accounts, links, grants), note cards with Keep, Not now and the action | Signed approval sheet (17), gate controls (18) | 3 | An iOS session |
 
-Steps 1, 2 and 12 need no workroom and can land first. Nothing with local tools, a background part or hosts installs before step 4.
+Steps 1, 2 and 13 need no workroom and can land first. Nothing with local tools, a background part or hosts installs before step 4.
 
 **Checks**
 - **Runtime (T9):** the budget app and the Library template (recorded traffic) run on a Linux server and on a Mac. The workroom's escape check still passes with both installed. A read call that tries a `POST` is refused. A stand-in sent to another host is refused and pauses the app.
@@ -925,6 +965,8 @@ Shortest first. Each has a default in this page, used until the owner says other
 
 - An app sees what June sends its tools, and its host sees it too.
 - A service that changes things on `GET`, or does a second write of a listed shape during a change call, isn't caught by the proxy.
+- A remote tools server (`tools.url`) is never seen by the proxy. Its reads rest on the manifest, the word check and the hints, and its token can do whatever its scopes allow. Truffle imports get every scope.
+- A payee is a label. What binds where money goes is the host and the tool's `requests`.
 - Small, slow leaks to listed hosts (timing, which link, a few bytes a run) are limited by budgets, not closed.
 - June can't check that what another service says is true. Grounding checks only that a note matches its items.
 - The model in a notes turn can be steered by a note inside what is linked and granted. The gate, not the model, decides what runs.
