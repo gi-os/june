@@ -296,9 +296,13 @@ struct AppRouteTests {
 @MainActor
 struct AppsStoreTests {
     /// A store on the sample server, with its own fresh sample apps.
+    /// `AppsStore` doesn't own its `AppStore`, so the tests keep every one alive until the run ends.
+    private static var alive: [AppStore] = []
+
     private func makeStore() -> (AppStore, AppsStore) {
         let app = AppStore(defaults: UserDefaults(suiteName: "AppsStoreTests-\(UUID().uuidString)")!)
         app.useSampleData = true
+        Self.alive.append(app)
         return (app, AppsStore(app: app))
     }
 
@@ -443,11 +447,8 @@ struct AppsStoreTests {
             if case .chart(_, let points, _) = block { return points.first { $0.label == "Nov 8" }?.value } else { return nil }
         }.first
         #expect(week2 == 168.8)
-        // It still shows in Recent.
-        let recent = view.blocks.compactMap { block -> [Block.Row]? in
-            if case .list(let rows, let empty) = block, empty == "No spending yet" { return rows } else { return nil }
-        }.first
-        #expect(recent?.contains { $0.title == "Coffee beans" } == true)
+        // It is kept: clearing the budget clears it too.
+        #expect(await store.run(MockApps.budgetID, action: "clear_expenses") == .done(message: "Cleared 17 expenses"))
     }
 
     @Test func theCoffeeChartCountsWhatIsLogged() async throws {
