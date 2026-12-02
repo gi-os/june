@@ -1,0 +1,395 @@
+#!/usr/bin/env python3
+"""Check that June is ready to be tagged, then print the commands that tag it.
+
+  tools/release-check             check the version in server/pyproject.toml
+  tools/release-check 0.6.0       check that version (v0.6.0 works too)
+
+This only reads. It never makes or signs a tag, never pushes, and never touches a key: the
+commands at the end are for you to run. The rules it checks are in docs/releases.md.
+
+  --offline     don't ask GitHub; compare with the last fetched origin/main instead
+  --privacy-since REV  scan commits after REV for personal data (default: the last release.
+                For the first one: the commit in tools/release-privacy-since if that file
+                exists, else everything since tools/privacy-check was added)
+  --after-push  check a tag that is already pushed and checked out (the release workflow
+                uses this); nothing is printed to run afterwards
+"""
+import argparse
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+REPO = Path(__file__).resolve().parents[1]
+TAG = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
+OK, FAIL, WARN, SKIP = "✓", "✗", "!", "–"
+
+
+def run(*command, cwd=None):
+    """Runs a command and returns (exit code, output). A missing program is code 127."""
+    try:
+        result = subprocess.run(
+            command, cwd=cwd or REPO, capture_output=True, text=True, check=False
+        )
+    except FileNotFoundError:
+        return 127, f"{command[0]}: not installed"
+    return result.returncode, (result.stdout + result.stderr).strip()
+
+
+def git(*args):
+    return run("git", *args)
+
+
+def tail(text, lines=6):
+    return "\n    ".join(text.splitlines()[-lines:])
+
+
+def version_key(tag):
+    return tuple(int(part) for part in TAG.match(tag).groups())
+
+
+def read(path):
+    return (REPO / path).read_text(encoding="utf-8")
+
+
+# MARK: Versions
+
+def project_version():
+    match = re.search(r'(?m)^version\s*=\s*"([^"]+)"', read("server/pyproject.toml"))
+    return match[1] if match else None
+
+
+def package_version():
+    match = re.search(r'(?m)^__version__\s*=\s*"([^"]+)"', read("server/src/june_server/__init__.py"))
+    return match[1] if match else None
+
+
+def contract_in_code():
+    match = re.search(r'(?m)^CONTRACT_VERSION\s*=\s*"([^"]+)"', read("server/src/june_server/__init__.py"))
+    return match[1] if match else None
+
+
+def contract_in_doc():
+    match = re.search(r"\*\*Version ([0-9.]+)\*\*", read("docs/api.md"))
+    return match[1] if match else None
+
+
+def lock_version():
+    import tomllib
+    packages = tomllib.loads(read("server/uv.lock")).get("package", [])
+    for package in packages:
+        source = package.get("source", {})
+        if package.get("name") == "june-server" and ("editable" in source or "virtual" in source):
+            return package.get("version")
+    return None
+
+
+def app_version():
+    match = re.search(r"(?m)^\s*MARKETING_VERSION\s*=\s*(\S+)", read("ios/Config/June.xcconfig"))
+    return match[1] if match else None
+
+
+# MARK: Checks
+
+class Checker:
+    def __init__(self, version, *, offline, after_push, privacy_since=None):
+        self.version = version
+        self.tag = f"v{version}"
+        self.offline = offline
+        self.after_push = after_push
+        self.privacy_since = privacy_since
+        self.lines = []
+        self.failed = False
+
+    def report(self, mark, text):
+        self.lines.append(f"{mark} {text}")
+        print(f"{mark} {text}", flush=True)
+        if mark == FAIL:
+            self.failed = True
+
+    def head(self):
+        return git("rev-parse", "HEAD")[1]
+
+    def origin_main(self):
+        """The commit origin's main is at, and a note when it comes from the last fetch."""
+        if not self.offline and not self.after_push:
+            code, out = git("ls-remote", "origin", "refs/heads/main")
+            if code != 0 or not out:
+                return None, f"could not ask GitHub for main ({tail(out, 1) or 'no answer'}); use --offline to compare with the last fetch"
+            return out.split()[0], None
+        code, out = git("rev-parse", "--verify", "--quiet", "refs/remotes/origin/main")
+        if code != 0:
+            return None, "there is no origin/main here; run git fetch origin"
+        return out, None if self.after_push else "compared with the last fetch, not with GitHub"
+
+    def tags_here(self):
+        return [tag for tag in git("tag", "--list", "v*")[1].split() if tag]
+
+    def tags_there(self):
+        if self.offline or self.after_push:
+            return []
+        code, out = git("ls-remote", "--tags", "--refs", "origin", "v*")
+        if code != 0:
+            return None
+        return [line.split("refs/tags/", 1)[1] for line in out.splitlines() if "refs/tags/" in line]
+
+    def clean_tree(self):
+        code, out = git("status", "--porcelain", "--untracked-files=all")
+        if code != 0:
+            return self.report(FAIL, f"could not read the git status: {tail(out, 1)}")
+        if out:
+            names = [line[3:] for line in out.splitlines()]
+            shown = ", ".join(names[:4]) + (f" and {len(names) - 4} more" if len(names) > 4 else "")
+            return self.report(FAIL, f"the tree has changes that aren't committed ({shown}); commit or remove them")
+        self.report(OK, "the tree is clean")
+
+    def on_main(self):
+        if self.after_push:
+            return
+        code, out = git("symbolic-ref", "--short", "-q", "HEAD")
+        if code != 0 or out != "main":
+            return self.report(FAIL, f"you are on {out or 'no branch'}, not main; run git switch main && git pull")
+        self.report(OK, "on main")
+
+    def at_origin_main(self):
+        remote, note = self.origin_main()
+        if remote is None:
+            return self.report(FAIL, note)
+        head = self.head()
+        if self.after_push:
+            code, _ = git("merge-base", "--is-ancestor", head, remote)
+            if code != 0:
+                return self.report(FAIL, "the tagged commit isn't on main; release only what is merged")
+            return self.report(OK, "the tagged commit is on main")
+        if head != remote:
+            ahead, _ = git("merge-base", "--is-ancestor", remote, head)
+            hint = "this copy has commits origin/main doesn't, so push or drop them first" if ahead == 0 else "run git pull"
+            return self.report(FAIL, f"main here is not where origin's main is ({hint})")
+        self.report(OK if not note else WARN, "main is at origin/main" + (f" ({note})" if note else ""))
+
+    def tag_state(self):
+        here = self.tags_here()
+        if self.after_push:
+            return self.pushed_tag()
+        there = self.tags_there()
+        if there is None:
+            self.report(FAIL, "could not list the tags on GitHub; use --offline to check only the ones here")
+            there = []
+        if self.tag in here or self.tag in there:
+            return self.report(FAIL, f"{self.tag} already exists. A published tag is never moved: pick the next version")
+        existing = here + [tag for tag in there if tag not in here]
+        odd = [tag for tag in existing if not TAG.match(tag)]
+        if odd:
+            self.report(WARN, f"tag {odd[0]} isn't plain vX.Y.Z; the updater would sort it unpredictably")
+        newest = max((tag for tag in existing if TAG.match(tag)), key=version_key, default=None)
+        if newest and version_key(self.tag) <= version_key(newest):
+            return self.report(FAIL, f"{self.tag} isn't higher than {newest}; home servers only move forward")
+        self.report(OK, f"{self.tag} is free" + (f" and higher than {newest}" if newest else " (first release)"))
+
+    def pushed_tag(self):
+        ref = f"refs/tags/{self.tag}"
+        code, kind = git("cat-file", "-t", ref)
+        if code != 0:
+            return self.report(FAIL, f"there is no tag {self.tag} here")
+        if kind != "tag":
+            return self.report(FAIL, f"{self.tag} is not an annotated tag; the home servers would ignore it")
+        inner = re.search(r"(?m)^tag (.+)$", git("cat-file", "tag", ref)[1])
+        if not inner or inner[1] != self.tag:
+            return self.report(FAIL, f"the name inside {self.tag} doesn't match the name it is published under")
+        if git("rev-parse", f"{ref}^{{commit}}")[1] != self.head():
+            return self.report(FAIL, f"{self.tag} doesn't point at the commit that is checked out")
+        self.report(OK, f"{self.tag} is an annotated tag on this commit")
+
+    def versions(self):
+        found = {
+            "server/pyproject.toml": project_version(),
+            "server/src/june_server/__init__.py": package_version(),
+            "server/uv.lock": lock_version(),
+        }
+        bad = False
+        for place, value in found.items():
+            if value != self.version:
+                bad = True
+                self.report(FAIL, f"{place} says {value or 'nothing'}, the release is {self.version}")
+        if not bad:
+            self.report(OK, f"server version is {self.version} in the package, the code and the lock")
+        in_code, in_doc = contract_in_code(), contract_in_doc()
+        if not in_code or in_code != in_doc:
+            self.report(FAIL, f"the contract is {in_doc or 'unknown'} in docs/api.md and {in_code or 'unknown'} in the server")
+        else:
+            self.report(OK, f"contract version {in_doc} in docs/api.md and in the server")
+        app = app_version()
+        self.report(SKIP, f"the app is {app or 'unknown'}: its number is its own (ios/release.sh) and isn't checked")
+
+    def changelog(self):
+        pattern = rf"(?m)^## \[?{re.escape(self.version)}\]?(?:\s|$)"
+        if re.search(pattern, read("CHANGELOG.md")):
+            return self.report(OK, f"CHANGELOG.md has a section for {self.version}")
+        self.report(FAIL, f"CHANGELOG.md has no '## {self.version}' section; rename Unreleased")
+
+    def lock(self):
+        code, out = run("uv", "lock", "--check", cwd=REPO / "server")
+        if code == 0:
+            return self.report(OK, "uv.lock matches pyproject.toml")
+        self.report(FAIL, f"uv lock --check failed (run uv lock in server/ and commit it):\n    {tail(out, 4)}")
+
+    def fixtures(self):
+        code, out = run(
+            "uv", "run", "--no-project", "--with-requirements", "tools/fixtures-requirements.txt",
+            "python", "tools/check-fixtures",
+        )
+        if code == 0:
+            return self.report(OK, "the fixtures match the contract (tools/check-fixtures)")
+        self.report(FAIL, f"tools/check-fixtures failed:\n    {tail(out)}")
+
+    def previous_tag(self):
+        older = [
+            tag for tag in self.tags_here()
+            if TAG.match(tag) and tag != self.tag and version_key(tag) < version_key(self.tag)
+        ]
+        return max(older, key=version_key, default=None)
+
+    def recorded_cutoff(self):
+        """The first release's privacy cutoff, if the owner committed one. It is a file in
+        the repository, so the release pull request that adds it is where it gets reviewed,
+        and the release workflow reads the same file. Once there is a release it is ignored."""
+        path = REPO / "tools" / "release-privacy-since"
+        if not path.is_file():
+            return None
+        lines = [
+            line.split("#", 1)[0].strip()
+            for line in path.read_text(encoding="utf-8").splitlines()
+        ]
+        lines = [line for line in lines if line]
+        if not lines:
+            return None
+        code, full = git("rev-parse", "--verify", "--quiet", f"{lines[0]}^{{commit}}")
+        if code != 0 or git("merge-base", "--is-ancestor", full, "HEAD")[0] != 0:
+            raise ValueError("tools/release-privacy-since doesn't name a commit in this history")
+        return full
+
+    def privacy_scope(self):
+        """What to scan, and a name for it. The last release if there is one; otherwise
+        everything since the commit that added the checker, because pull requests were not
+        checked before then."""
+        if self.privacy_since:
+            return f"{self.privacy_since}..HEAD", f"since {self.privacy_since}"
+        previous = self.previous_tag()
+        if previous:
+            return f"{previous}..HEAD", f"since {previous}"
+        cutoff = self.recorded_cutoff()
+        if cutoff:
+            return f"{cutoff}..HEAD", f"since the cutoff in tools/release-privacy-since ({cutoff[:7]})"
+        code, out = git("log", "--diff-filter=A", "--format=%H", "--", "tools/privacy-check")
+        if code == 0 and out:
+            first = out.splitlines()[-1]
+            return f"{first}..HEAD", f"since the checker was added ({first[:7]})"
+        return "HEAD", "in the whole history"
+
+    def privacy(self):
+        scope, what = self.privacy_scope()
+        code, out = run(sys.executable, "tools/privacy-check", scope)
+        if code == 0:
+            return self.report(OK, f"privacy-check is clean {what}")
+        if code != 1:
+            return self.report(FAIL, f"tools/privacy-check could not scan {scope}:\n    {tail(out, 3)}")
+        # GitHub writes its own merge commits with the email of whoever merged. Those are
+        # reported, not blocking: they are already on main and can't be fixed from here.
+        merges = set(git("rev-list", "--merges", scope)[1].split())
+        identity = re.compile(r"^commit ([0-9a-f]{40}):0: (?:author|committer)-email$")
+        soft, hard = [], []
+        for line in out.splitlines():
+            match = identity.match(line)
+            (soft if match and match[1] in merges else hard).append(line)
+        if hard:
+            return self.report(FAIL, f"tools/privacy-check found something {what}:\n    {tail(chr(10).join(hard), 8)}")
+        self.report(
+            WARN,
+            f"{len(soft)} merge commits {what} carry a personal email in author or committer. "
+            "They are already on main. For new merges, turn on Keep my email addresses private in GitHub's email settings",
+        )
+
+    def injection(self):
+        if not (REPO / "server" / "tests" / "injection").is_dir():
+            return self.report(SKIP, "no injection suite on this branch yet (server/tests/injection), so not run")
+        code, out = run("uv", "run", "--locked", "pytest", "-q", "tests/injection", cwd=REPO / "server")
+        if code == 0:
+            return self.report(OK, "the injection suite passes")
+        self.report(FAIL, f"the injection suite failed:\n    {tail(out)}")
+
+    def green(self):
+        code, out = run(
+            "gh", "run", "list", "--branch", "main", "--commit", self.head(), "--limit", "50",
+            "--json", "workflowName,status,conclusion",
+        )
+        if code != 0:
+            return self.report(WARN, "could not read CI results with gh; check the Actions page for this commit yourself")
+        try:
+            runs = json.loads(out)
+        except json.JSONDecodeError:
+            return self.report(WARN, "could not read CI results with gh; check the Actions page for this commit yourself")
+        if not runs:
+            return self.report(WARN, "GitHub has no CI runs for this commit; check the Actions page")
+        waiting = sorted({r["workflowName"] for r in runs if r["status"] != "completed"})
+        broken = sorted({
+            r["workflowName"] for r in runs
+            if r["status"] == "completed" and r["conclusion"] not in ("success", "skipped", "neutral")
+        })
+        if broken:
+            return self.report(FAIL, f"CI failed on this commit: {', '.join(broken)}")
+        if waiting:
+            return self.report(FAIL, f"CI is still running on this commit: {', '.join(waiting)}")
+        self.report(OK, f"CI is green on this commit ({len(runs)} runs)")
+
+    def run_all(self):
+        for check in (
+            self.clean_tree, self.on_main, self.at_origin_main, self.tag_state, self.versions,
+            self.changelog, self.lock, self.fixtures, self.privacy, self.injection, self.green,
+        ):
+            try:
+                check()
+            except (OSError, ValueError) as error:
+                self.report(FAIL, f"{check.__name__}: could not run ({error})")
+
+
+def commands(tag, version):
+    return [
+        f'git -c gpg.format=ssh -c user.signingkey=~/.ssh/june_release tag -s {tag} -m "June {version}"',
+        f"git -c gpg.ssh.allowedSignersFile=<your copy of allowed_signers> verify-tag {tag}",
+        f"git push origin {tag}",
+    ]
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Check that June is ready to be tagged. Only reads.")
+    parser.add_argument("version", nargs="?", help="the version to release, like 0.6.0 (default: server/pyproject.toml)")
+    parser.add_argument("--offline", action="store_true", help="compare with the last fetched origin/main")
+    parser.add_argument("--privacy-since", metavar="REV", help="scan commits after REV for personal data (default: the last release)")
+    parser.add_argument("--after-push", action="store_true", help="check a tag that is already pushed")
+    args = parser.parse_args(argv)
+
+    version = (args.version or project_version() or "").removeprefix("v")
+    if not TAG.match(f"v{version}"):
+        print(f"{FAIL} '{version}' is not a plain version like 0.6.0 (no -rc or +build parts: the updater can't order them)")
+        return 1
+    checker = Checker(version, offline=args.offline, after_push=args.after_push,
+                      privacy_since=args.privacy_since)
+    print(f"Checking June {version} ({checker.tag})\n")
+    checker.run_all()
+    print()
+    if checker.failed:
+        print("Not ready. Fix the lines marked ✗ and run this again. Nothing was tagged or pushed.")
+        return 1
+    if args.after_push:
+        print("Ready: the tag passes the same checks.")
+        return 0
+    print(f"Ready. To release June {version}, run these on your own computer, from this checkout:\n")
+    for command in commands(checker.tag, version):
+        print(f"  {command}")
+    print("\nThis script did not tag or push anything.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
