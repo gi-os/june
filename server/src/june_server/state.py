@@ -915,7 +915,8 @@ class State:
                 kind = args.get("kind") if args.get("kind") in ("person", "place", "project", "device") else "project"
                 if not about or not fact:
                     return "Say what it's about and the fact.", None, None, None
-                self.remember(about, kind, fact, asked, cloud=bool(turn.get("withheld")), asked_for=owner_asked("fact", asked, desk="run" in turn))
+                self._asked_for = owner_asked("fact", asked, desk="run" in turn)  # read by remember() for What June Did
+                self.remember(about, kind, fact, asked, cloud=bool(turn.get("withheld")))
                 return f"Saved on {about}.", ToolLine(summary=f"noted on {about[:60]}"), None, None
             if name == "read_skill":
                 allowed = self.skills_for(turn.get("withheld") or frozenset())
@@ -1941,9 +1942,10 @@ class State:
             model=run.model,
         )
 
-    def remember(self, about: str, kind: str, fact: str, said: str, cloud: bool = False, asked_for: bool = False) -> None:
+    def remember(self, about: str, kind: str, fact: str, said: str, cloud: bool = False) -> None:
         """A fact from chat, on its page in your own wiki. ``cloud`` says Claude was answering: the fact
         is then Claude's to know later (see ``cloud_chat_sources``)."""
+        asked_for = self.__dict__.pop("_asked_for", False)  # set by _use_tool: whether they asked for it (What June Did)
         store = self.mine.store
         about, fact = clean(about, 80), clean_fact(fact)
         if not about or not fact:
