@@ -22,6 +22,7 @@ import segno
 
 from . import tomlwrite
 from .checks import Tools, claude_key_works, healthy
+from .devices import close_window, open_window
 from .home import (
     CLAUDE_KEY_FILE,
     CLAUDE_MODELS,
@@ -514,15 +515,11 @@ class Wizard:
         self.say("All set. Run june doctor any time to check that everything works.")
 
     def pair(self) -> bool:
-        """Show the pairing link and QR code, and wait until a phone pairs."""
+        """Open pairing for ten minutes, show the link and QR code, and wait until a phone pairs."""
         view = self.view
-        code = self.read_code()
-        if code is None:
-            self.say("June is not running, so there is no pairing code yet.")
-            if self.t.container:
-                self.say("Start it with docker compose up -d, then run: docker compose run --rm june june pair")
-            else:
-                self.say("Start it with june start (or june serve), then run june pair.")
+        if not self.t.container and not healthy(view.local_address, timeout=2.0):
+            self.say("June is not running, so a phone can't pair yet.")
+            self.say("Start it with june start (or june serve), then run june pair.")
             return False
         host = view.host
         if not view.public_url:
@@ -534,6 +531,8 @@ class Wizard:
                 if not host:
                     return False
         known = set(devices_in(view.data_dir))
+        window = open_window(view.data_dir, WAIT_SECONDS)
+        code = window.code
         shown: str | None = None
         try:
             for _ in range(WAIT_SECONDS):
@@ -542,28 +541,32 @@ class Wizard:
                     link = pairing_link(code, view.public_url, host, view.port)
                     if link is None:
                         return False
-                    self.show_link(link, first=shown is None)
+                    self.show_link(link, first=shown is None, code=code)
                     shown = code
                 paired = {token: info for token, info in devices_in(view.data_dir).items() if token not in known}
                 if paired:
                     name = str(next(iter(paired.values())).get("device_name") or "Your phone")
-                    self.say(f"Paired: {name}.")
+                    self.say(f"Paired: {name}. Pairing is closed again.")
                     return True
                 self.t.sleep(1)
         except KeyboardInterrupt:
             self.say()
-            self.say("Stopped waiting.")
+            self.say("Stopped waiting. Pairing is closed.")
             return False
-        self.say("No phone paired yet.")
+        finally:
+            close_window(view.data_dir)  # the code does not stay on disk after this command
+        self.say("No phone paired yet. Pairing is closed. Run june pair to open it again.")
         return False
 
-    def show_link(self, link: str, first: bool) -> None:
-        self.say("Scan this with the iPhone camera, or open the link on the phone:" if first else "The pairing code changed. Use this one:")
+    def show_link(self, link: str, first: bool, code: str = "") -> None:
+        self.say("Pairing is open for 10 minutes. Scan this with the iPhone camera, or open the link on the phone:" if first else "The pairing code changed. Use this one:")
         self.say()
         for line in qr_lines(link, self.t.color):
             self.say("  " + line)
         self.say()
         self.say(f"  {link}")
+        if code:
+            self.say(f"  Code: {code}")
         self.say()
         if first:
             self.say("Waiting for the phone... (Ctrl+C to stop waiting)")

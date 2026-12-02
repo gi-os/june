@@ -1,0 +1,65 @@
+"""``june devices``: list the paired phones and remove one, with no server running."""
+
+import json
+
+from june_server import devices
+from june_server.checks import Tools
+from june_server.cli import main
+from june_server.control import run
+from june_server.devices import Devices
+
+
+def setup_folder(tmp_path):
+    config = tmp_path / "june.toml"
+    config.write_text(f'[server]\ndata_dir = "{tmp_path / "data"}"\n')
+    registry = Devices(tmp_path / "data")
+    registry.pair(devices.open_window(tmp_path / "data").code, "Sam's iPhone", "198.51.100.4")
+    registry.pair(devices.open_window(tmp_path / "data").code, "iPad", "198.51.100.4")
+    return config, registry
+
+
+def command(config, *args):
+    lines: list[str] = []
+    code = run("devices", ["--config", str(config), *args], Tools(say=lines.append))
+    return code, "\n".join(lines)
+
+
+def test_the_list_shows_id_name_and_dates_and_no_token(tmp_path):
+    config, registry = setup_folder(tmp_path)
+    code, out = command(config)
+    assert code == 0
+    assert "Sam's iPhone" in out and "iPad" in out
+    for item in registry.listing():
+        assert item["id"] in out
+    saved = json.loads((tmp_path / "data" / "devices.json").read_text())
+    assert not any(digest in out for digest in saved)  # not even a hash
+
+
+def test_list_is_the_default_and_says_so_when_nothing_is_paired(tmp_path):
+    config = tmp_path / "june.toml"
+    config.write_text(f'[server]\ndata_dir = "{tmp_path / "data"}"\n')
+    code, out = command(config)
+    assert code == 0 and "No phones are paired" in out and "june pair" in out
+
+
+def test_revoke_removes_one_device_by_id(tmp_path):
+    config, registry = setup_folder(tmp_path)
+    phone = next(item for item in registry.listing() if item["device_name"] == "Sam's iPhone")
+    code, out = command(config, "revoke", phone["id"])
+    assert code == 0 and "Removed Sam's iPhone" in out
+    assert [item["device_name"] for item in Devices(tmp_path / "data").listing()] == ["iPad"]
+
+
+def test_revoke_says_what_is_wrong(tmp_path):
+    config, registry = setup_folder(tmp_path)
+    code, out = command(config, "revoke", "dev_nope")
+    assert code == 1 and "no paired device dev_nope" in out
+    code, out = command(config, "revoke")
+    assert code == 2 and "june devices revoke <id>" in out
+    assert len(registry.listing()) == 2
+
+
+def test_it_is_reachable_as_june_devices(tmp_path, capsys):
+    config, _ = setup_folder(tmp_path)
+    main(["devices", "--config", str(config)])
+    assert "iPad" in capsys.readouterr().out

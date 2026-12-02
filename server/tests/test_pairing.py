@@ -2,6 +2,7 @@
 
 import dataclasses
 import json
+import logging
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -11,6 +12,7 @@ import contract
 from conftest import PAIR_CODE
 from helpers import empty, fails, ok
 from june_server.app import create_app
+from june_server import devices
 from june_server.cli import main
 from june_server.devices import Devices, DevicesFileError
 from june_server.errors import ApiError
@@ -89,25 +91,192 @@ def test_the_token_itself_is_not_stored(settings):
     assert token not in saved
 
 
-def test_a_random_code_works_once(settings):
-    app = create_app(dataclasses.replace(settings, pair_code=None))
-    code = app.state.devices.code
-    assert len(code) == 6 and code.isdigit()
-    with TestClient(app) as client:
-        ok(client.post("/v1/pair", json={"code": code, "device_name": "iPhone"}), contract.PAIR)
-        assert app.state.devices.code != code
-        fails(client.post("/v1/pair", json={"code": code, "device_name": "iPad"}), 401, "invalid_code")
+def pair_body(code, name="iPhone"):
+    return {"code": code, "device_name": name}
 
 
-def test_a_random_code_changes_after_five_wrong_guesses(settings):
-    app = create_app(dataclasses.replace(settings, pair_code=None))
-    code = app.state.devices.code
-    wrong = "000000" if code != "000000" else "111111"
+def closed_server(settings):
+    """A server with no fixed code: pairing is closed until a window is opened."""
+    return create_app(dataclasses.replace(settings, pair_code=None))
+
+
+# --- pairing is closed unless the owner opens it -------------------------------------------------------------------
+
+
+def test_pairing_is_closed_by_default(settings):
+    with TestClient(closed_server(settings)) as client:
+        response = client.post("/v1/pair", json=pair_body("123456"))
+        fails(response, 401, "invalid_code")
+        assert "june pair" in response.json()["error"]["message"]
+        assert not (settings.server.data_dir / "pairing.json").exists()
+
+
+def test_an_open_window_lets_one_phone_pair_with_its_code(settings):
+    with TestClient(closed_server(settings)) as client:
+        window = devices.open_window(settings.server.data_dir)  # what `june pair` does, with no server involved
+        assert len(window.code) == 6 and window.code.isdigit()
+        body = ok(client.post("/v1/pair", json=pair_body(window.code)), contract.PAIR)
+        ok(client.get("/v1/status", headers={"Authorization": f"Bearer {body['token']}"}), contract.STATUS)
+        # The code worked once, and the window closed with it.
+        fails(client.post("/v1/pair", json=pair_body(window.code, "iPad")), 401, "invalid_code")
+        assert not (settings.server.data_dir / "pairing.json").exists()
+        assert not (settings.server.data_dir / "secrets" / "pairing_code").exists()
+
+
+def test_the_window_runs_out_after_ten_minutes(tmp_path):
+    epoch = Clock()
+    registry = Devices(tmp_path, epoch=epoch)
+    window = devices.open_window(tmp_path, epoch=epoch)
+    assert window.until == epoch.time + 600
+    epoch.time += 599
+    assert registry.pair(window.code, "iPhone")
+    window = devices.open_window(tmp_path, epoch=epoch)
+    epoch.time += 601
+    refused(registry, window.code)
+    # An old code does not stay on disk either.
+    assert not (tmp_path / "pairing.json").exists() and not (tmp_path / "secrets" / "pairing_code").exists()
+
+
+def test_opening_again_gives_a_new_code_and_the_old_one_stops(tmp_path):
+    registry = Devices(tmp_path)
+    first = devices.open_window(tmp_path)
+    second = devices.open_window(tmp_path)
+    if first.code != second.code:
+        refused(registry, first.code)
+    assert registry.pair(second.code, "iPhone")
+
+
+def test_closing_the_window_removes_the_code(tmp_path):
+    registry = Devices(tmp_path)
+    window = devices.open_window(tmp_path)
+    devices.close_window(tmp_path)
+    refused(registry, window.code)
+    assert not (tmp_path / "secrets" / "pairing_code").exists()
+
+
+def test_the_server_learns_about_a_window_without_a_restart(settings):
+    app = closed_server(settings)
     with TestClient(app) as client:
+        fails(client.post("/v1/pair", json=pair_body("000000")), 401, "invalid_code")
+        window = devices.open_window(settings.server.data_dir)
+        ok(client.post("/v1/pair", json=pair_body(window.code)), contract.PAIR)
+
+
+def test_the_code_is_never_logged(settings, caplog):
+    caplog.set_level(logging.DEBUG)
+    with TestClient(closed_server(settings)) as client:
+        window = devices.open_window(settings.server.data_dir)
+        wrong = "000000" if window.code != "000000" else "111111"
+        for _ in range(devices.MAX_WRONG_PER_ADDRESS - 1):
+            client.post("/v1/pair", json=pair_body(wrong))
+        ok(client.post("/v1/pair", json=pair_body(window.code)), contract.PAIR)
+    # Pausing an address and closing the window are logged too, without any code.
+    registry = Devices(settings.server.data_dir)
+    window = devices.open_window(settings.server.data_dir)
+    for number in range(devices.MAX_WRONG_IN_WINDOW):
+        with pytest.raises(ApiError):
+            registry.pair(wrong, "x", f"203.0.113.{number % 4}")
+    assert "paused" in caplog.text and "closed" in caplog.text
+    assert window.code not in caplog.text and wrong not in caplog.text
+
+
+def test_the_server_prints_no_code_when_it_starts(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr("june_server.cli.Server.run", lambda self: None)
+    monkeypatch.chdir(tmp_path)
+    devices.open_window(tmp_path / "data")  # the code file exists, but the server must not show it
+    code = (tmp_path / "data" / "secrets" / "pairing_code").read_text().strip()
+    config = tmp_path / "june.toml"
+    config.write_text(f'[server]\ndata_dir = "{tmp_path / "data"}"\n')
+    main(["--config", str(config)])
+    out = capsys.readouterr()
+    assert code not in out.out + out.err and "Pairing code" not in out.out
+
+
+# --- wrong codes ----------------------------------------------------------------------------------------------------
+
+
+def test_wrong_codes_pause_only_the_address_that_sent_them(tmp_path):
+    clock = Clock()
+    registry = Devices(tmp_path, now=clock)
+    window = devices.open_window(tmp_path)
+    wrong = "000000" if window.code != "000000" else "111111"
+    for _ in range(5):
+        with pytest.raises(ApiError):
+            registry.pair(wrong, "Stranger", "203.0.113.9")
+    # The stranger is paused, even with the right code.
+    with pytest.raises(ApiError, match="Wait a little"):
+        registry.pair(window.code, "Stranger", "203.0.113.9")
+    # The owner, from another address, is not.
+    assert registry.pair(window.code, "iPhone", "198.51.100.4")
+
+
+def test_an_address_gets_a_longer_pause_each_time(tmp_path):
+    clock = Clock()
+    registry = Devices(tmp_path, now=clock)
+    window = devices.open_window(tmp_path)
+    wrong = "000000" if window.code != "000000" else "111111"
+
+    def five_wrong_codes():
         for _ in range(5):
-            fails(client.post("/v1/pair", json={"code": wrong, "device_name": "iPhone"}), 401, "invalid_code")
-        assert app.state.devices.code != code
-        fails(client.post("/v1/pair", json={"code": code, "device_name": "iPhone"}), 401, "invalid_code")
+            with pytest.raises(ApiError):
+                registry.pair(wrong, "x", "203.0.113.9")
+
+    five_wrong_codes()
+    clock.time += 59
+    with pytest.raises(ApiError, match="Wait a little"):
+        registry.pair(window.code, "x", "203.0.113.9")
+    clock.time += 2
+    five_wrong_codes()  # the second time: two minutes
+    clock.time += 61
+    with pytest.raises(ApiError, match="Wait a little"):
+        registry.pair(window.code, "x", "203.0.113.9")
+    clock.time += 60
+    assert registry.pair(window.code, "iPhone", "203.0.113.9")
+
+
+def test_many_wrong_codes_from_many_addresses_close_the_window(tmp_path):
+    registry = Devices(tmp_path)
+    window = devices.open_window(tmp_path)
+    wrong = "000000" if window.code != "000000" else "111111"
+    for number in range(devices.MAX_WRONG_IN_WINDOW):
+        with pytest.raises(ApiError):
+            registry.pair(wrong, "x", f"203.0.113.{number}")
+    assert not (tmp_path / "pairing.json").exists() and not (tmp_path / "secrets" / "pairing_code").exists()
+    refused(registry, window.code)
+    # The owner opens it again and pairs at once: no hour of waiting.
+    again = devices.open_window(tmp_path)
+    assert registry.pair(again.code, "iPhone", "198.51.100.4")
+
+
+def test_the_http_route_counts_wrong_codes_per_address(settings):
+    with TestClient(closed_server(settings)) as client:
+        window = devices.open_window(settings.server.data_dir)
+        wrong = "000000" if window.code != "000000" else "111111"
+        for _ in range(5):
+            fails(client.post("/v1/pair", json=pair_body(wrong)), 401, "invalid_code")
+        # Every request here comes from one address (the test client's), so it is paused as a whole.
+        assert "Wait a little" in client.post("/v1/pair", json=pair_body(window.code)).json()["error"]["message"]
+
+
+def test_a_fixed_code_is_always_open_and_turns_off_after_many_wrong_codes(tmp_path):
+    registry = Devices(tmp_path, fixed_code=PAIR_CODE)
+    for number in range(devices.MAX_WRONG_IN_WINDOW):
+        with pytest.raises(ApiError):
+            registry.pair("000000", "x", f"203.0.113.{number}")
+    with pytest.raises(ApiError, match="Restart"):
+        registry.pair(PAIR_CODE, "iPhone", "198.51.100.4")
+    assert Devices(tmp_path, fixed_code=PAIR_CODE).pair(PAIR_CODE, "iPhone", "198.51.100.4")
+
+
+def test_addresses_are_remembered_only_up_to_a_limit(tmp_path):
+    registry = Devices(tmp_path)
+    devices.open_window(tmp_path)
+    for number in range(devices.MAX_ADDRESSES + 50):
+        with pytest.raises(ApiError):
+            registry.pair("x", "x", f"a{number}")
+        if not (tmp_path / "pairing.json").exists():
+            devices.open_window(tmp_path)  # twenty wrong codes closed it; keep it open for this test
+    assert len(registry._addresses) <= devices.MAX_ADDRESSES
 
 
 class Clock:
@@ -120,63 +289,86 @@ class Clock:
         return self.time
 
 
-def refused(devices, code):
+def refused(registry, code):
     with pytest.raises(ApiError) as error:
-        devices.pair(code, "iPhone")
+        registry.pair(code, "iPhone")
     assert (error.value.status, error.value.code) == (401, "invalid_code")
 
 
-def test_guessing_gets_slower_every_time(tmp_path):
-    clock = Clock()
-    devices = Devices(tmp_path, now=clock)
-
-    def five_wrong_codes():
-        wrong = "000000" if devices.code != "000000" else "111111"
-        for _ in range(5):
-            refused(devices, wrong)
-
-    # First five wrong codes: a new code, and a minute's pause in which even
-    # the right code is refused.
-    five_wrong_codes()
-    refused(devices, devices.code)
-    clock.time += 59
-    refused(devices, devices.code)
-    clock.time += 2
-    # Wrong again straight away: the pause doubles.
-    five_wrong_codes()
-    clock.time += 61
-    refused(devices, devices.code)
-    clock.time += 60
-    assert devices.pair(devices.code, "iPhone")
-    # A good pairing wipes the slate: back to a minute.
-    five_wrong_codes()
-    clock.time += 61
-    assert devices.pair(devices.code, "iPad")
-
-
-def test_a_fixed_code_turns_pairing_off_after_five_wrong_codes(settings):
-    with TestClient(create_app(settings)) as client:
-        for _ in range(5):
-            fails(client.post("/v1/pair", json={"code": "000000", "device_name": "iPhone"}), 401, "invalid_code")
-        # Even the right code is refused now, until a restart.
-        fails(client.post("/v1/pair", json={"code": PAIR_CODE, "device_name": "iPhone"}), 401, "invalid_code")
-    with TestClient(create_app(settings)) as restarted:
-        ok(restarted.post("/v1/pair", json={"code": PAIR_CODE, "device_name": "iPhone"}), contract.PAIR)
-
-
 def test_one_code_pairs_one_device_even_when_two_ask_at_once(tmp_path):
-    devices = Devices(tmp_path)
-    code = devices.code
+    registry = Devices(tmp_path)
+    code = devices.open_window(tmp_path).code
 
     def attempt(name):
         try:
-            return devices.pair(code, name)
+            return registry.pair(code, name, "198.51.100.4")
         except ApiError:
             return None
 
     with ThreadPoolExecutor(max_workers=8) as pool:
         tokens = [token for token in pool.map(attempt, [f"Phone {number}" for number in range(8)]) if token]
     assert len(tokens) == 1
+
+
+# --- seeing and removing devices ------------------------------------------------------------------------------------
+
+
+def test_each_device_has_an_id_a_name_and_a_last_seen_time(tmp_path):
+    epoch = Clock()
+    registry = Devices(tmp_path, epoch=epoch)
+    token = registry.pair(registry_code(tmp_path), "Sam's iPhone", "198.51.100.4")
+    (one,) = registry.listing()
+    assert one["id"].startswith("dev_") and one["device_name"] == "Sam's iPhone"
+    assert one["paired_at"] and one["last_seen"]
+    # Neither the token nor its hash is ever in the listing.
+    assert token not in json.dumps(registry.listing()) and devices._digest(token) not in json.dumps(registry.listing())
+
+
+def registry_code(folder):
+    return devices.open_window(folder).code
+
+
+def test_last_seen_is_written_at_most_every_few_minutes(tmp_path):
+    epoch = Clock()
+    registry = Devices(tmp_path, epoch=epoch)
+    token = registry.pair(registry_code(tmp_path), "iPhone", "198.51.100.4")
+    path = tmp_path / "devices.json"
+    first = json.loads(path.read_text())
+    stamp = path.stat().st_mtime_ns
+    for _ in range(20):
+        epoch.time += 10
+        assert registry.knows(token)
+    assert path.stat().st_mtime_ns == stamp  # 200 seconds of use: nothing written
+    epoch.time += devices.LAST_SEEN_EVERY
+    assert registry.knows(token)
+    assert json.loads(path.read_text()) != first
+    [record] = json.loads(path.read_text()).values()
+    assert record["last_seen"] > list(first.values())[0]["last_seen"]
+
+
+def test_revoking_by_id_needs_no_server_and_the_token_stops_working(settings):
+    with TestClient(closed_server(settings)) as client:
+        token = client.post("/v1/pair", json=pair_body(registry_code(settings.server.data_dir))).json()["token"]
+        headers = {"Authorization": f"Bearer {token}"}
+        ok(client.get("/v1/today", headers=headers), contract.TODAY)
+        # A second process, as `june devices revoke` is, while the server runs.
+        offline = Devices(settings.server.data_dir)
+        (one,) = offline.listing()
+        assert offline.revoke_id(one["id"])["device_name"] == "iPhone"
+        fails(client.get("/v1/today", headers=headers), 401, "unauthorized")
+    assert Devices(settings.server.data_dir).listing() == []
+
+
+def test_revoking_an_unknown_id_changes_nothing(tmp_path):
+    registry = Devices(tmp_path)
+    registry.pair(registry_code(tmp_path), "iPhone", "198.51.100.4")
+    assert registry.revoke_id("dev_nope") is None and len(registry.listing()) == 1
+
+
+def test_a_phone_paired_before_ids_existed_gets_a_steady_one(tmp_path):
+    (tmp_path / "devices.json").write_text(json.dumps({"ab" * 32: {"device_name": "Old phone", "paired_at": "2026-11-01T10:00:00+00:00"}}))
+    first = Devices(tmp_path).listing()
+    assert first[0]["id"] == "dev_abababab" and first == Devices(tmp_path).listing()
 
 
 def test_forget_this_phone(client, settings):

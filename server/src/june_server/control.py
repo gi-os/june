@@ -1,4 +1,4 @@
-"""The everyday ``june`` commands: start, stop, restart, status, logs, pair, install-browser, uninstall."""
+"""The everyday ``june`` commands: start, stop, restart, status, logs, pair, devices, install-browser, uninstall."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 from .checks import Tools, healthy, playwright_present
+from .devices import Devices, DevicesFileError
 from .home import DEFAULT_PORT, View, load_view, resolve_config
 from .wizard import Wizard, devices_in, real_tools
 
@@ -17,7 +18,8 @@ HELP = {
     "restart": "Restart June, for example after changing settings.",
     "status": "Show whether June is running and how many phones are paired.",
     "logs": "Follow June's log.",
-    "pair": "Show the pairing link and QR code, and wait for a phone.",
+    "pair": "Open pairing for ten minutes, show the link and QR code, and wait for a phone.",
+    "devices": "List the paired phones, or remove one: june devices revoke <id>.",
     "install-browser": "Download Chromium, which June's browser uses.",
     "uninstall": "Remove June's background service. Your data and settings stay.",
 }
@@ -38,7 +40,51 @@ def _wait_until_up(address: str, tools: Tools) -> bool:
     return False
 
 
+def devices_command(argv: list[str], tools: Tools) -> int:
+    """``june devices`` and ``june devices revoke <id>``. They work on the files, so June need not be running."""
+    parser = argparse.ArgumentParser(prog="june devices", description=HELP["devices"])
+    parser.add_argument("--config", type=Path, help="settings file (default: found like the server finds it, else in ~/.june)")
+    parser.add_argument("action", nargs="?", choices=("list", "revoke"), default="list")
+    parser.add_argument("device", nargs="?", help="the id to remove, as `june devices list` shows it")
+    args = parser.parse_args(argv)
+    say = tools.say
+    try:
+        view = _view(args.config)
+    except ValueError as problem:
+        say(f"june devices: {problem}")
+        return 1
+    if view is None:
+        say("There are no settings yet. Run june setup first.")
+        return 1
+    try:
+        devices = Devices(view.data_dir)
+    except DevicesFileError as problem:
+        say(f"june devices: {problem}")
+        return 1
+    if args.action == "revoke":
+        if not args.device:
+            say("Say which one: june devices revoke <id>. The ids are in june devices.")
+            return 2
+        removed = devices.revoke_id(args.device)
+        if removed is None:
+            say(f"There is no paired device {args.device}. See june devices.")
+            return 1
+        say(f"Removed {removed.get('device_name') or 'the device'} ({args.device}). It can't use June any more.")
+        return 0
+    found = devices.listing()
+    if not found:
+        say("No phones are paired. Run june pair to add one.")
+        return 0
+    width = max(len(item["device_name"]) for item in found)
+    say(f"{'ID':<12} {'NAME':<{max(width, 4)}}  {'PAIRED':<10}  LAST SEEN")
+    for item in found:
+        say(f"{item['id']:<12} {item['device_name']:<{max(width, 4)}}  {item['paired_at'][:10]:<10}  {item['last_seen'][:16].replace('T', ' ') or 'never'}")
+    return 0
+
+
 def run(command: str, argv: list[str], tools: Tools | None = None) -> int:
+    if command == "devices":
+        return devices_command(argv, tools or real_tools())
     parser = argparse.ArgumentParser(prog=f"june {command}", description=HELP[command])
     parser.add_argument("--config", type=Path, help="settings file (default: found like the server finds it, else in ~/.june)")
     args = parser.parse_args(argv)

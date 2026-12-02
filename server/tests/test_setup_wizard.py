@@ -21,6 +21,7 @@ import pytest
 import dataclasses
 
 from conftest import PAIR_CODE
+from june_server import devices
 from fake_anthropic import fake_claude  # noqa: F401 (fixture)
 from june_server import checks, doctor, home, tomlwrite, wizard
 from june_server.checks import Tools, Verdict
@@ -259,6 +260,12 @@ def setup(tmp_path):
     return Setup(tmp_path)
 
 
+@pytest.fixture(autouse=True)
+def known_code(monkeypatch):
+    """Every pairing window `june pair` opens gets this code, so the output can be checked."""
+    monkeypatch.setattr("june_server.devices._new_code", lambda: PAIR_CODE)
+
+
 @pytest.fixture
 def running_june(serve, setup):
     """A fake June answering /healthz, and a config that points at it."""
@@ -283,7 +290,6 @@ def no_secret(text, *keys):
 
 
 def test_first_run_with_claude_ends_with_a_paired_phone(setup, running_june, claude):
-    setup.pairing_code()
     script, service = Script(FIRST_RUN, [KEY]), FakeService()
     setup.pair_when_asked(script)
 
@@ -331,7 +337,6 @@ def test_the_key_is_read_without_echo(setup, running_june, claude):
     """The key goes through the hidden prompt, never the visible one."""
     script = Script(FIRST_RUN, [KEY])
     setup.pair_when_asked(script)
-    setup.pairing_code()
     run_wizard(setup, script, FakeService())
     assert any("API key" in line and line.endswith("(hidden): ") for line in script.lines)
     assert KEY not in script.answers  # nothing visible was left to type
@@ -339,7 +344,6 @@ def test_the_key_is_read_without_echo(setup, running_june, claude):
 
 
 def test_a_second_run_keeps_everything(setup, running_june, claude):
-    setup.pairing_code()
     first = Script(FIRST_RUN, [KEY])
     setup.pair_when_asked(first)
     run_wizard(setup, first, FakeService())
@@ -390,7 +394,6 @@ anything = [1, 2]
 """
     )
     original = setup.config.read_text()
-    setup.pairing_code()
     script = Script(FIRST_RUN, [KEY])
     setup.pair_when_asked(script)
     run_wizard(setup, script, FakeService())
@@ -407,7 +410,6 @@ anything = [1, 2]
 
 
 def test_the_config_loads_in_the_server(setup, running_june, claude):
-    setup.pairing_code()
     script = Script(FIRST_RUN, [KEY])
     setup.pair_when_asked(script)
     run_wizard(setup, script, FakeService())
@@ -498,7 +500,6 @@ def test_an_empty_key_file_setting_from_the_example_config_is_filled_in(setup, r
 
 def test_a_wrong_key_is_not_saved_and_a_right_one_can_follow(setup, running_june, claude):
     bad = "test-" + "key-nope0000"
-    setup.pairing_code()
     # data, name, brain, then "yes" to try again, phone access, background
     script = Script(["", "", "", "y", "", ""], [bad, KEY])
     setup.pair_when_asked(script)
@@ -547,7 +548,6 @@ def test_each_kind_of_api_problem_gets_a_short_name(serve, monkeypatch):
 
 def test_first_run_with_a_model_on_the_network(setup, running_june, serve):
     models = serve(model_server)
-    setup.pairing_code()
     # data, name, brain (2), address, main model (2), fast model (3), phone access, background
     script = Script(["", "", "2", f"{models.url}/v1", "2", "3", "", ""])
     setup.pair_when_asked(script)
@@ -608,7 +608,6 @@ def test_tailscale_sets_the_public_address_and_turns_on_serve(setup, running_jun
     monkeypatch.setattr(wizard, "healthy", lambda address, timeout=3.0: address == running_june.url or address.endswith("example-tailnet.test"))
     calls = []
     which = lambda name: "/usr/bin/tailscale" if name == "tailscale" else None  # noqa: E731
-    setup.pairing_code()
     # data, name, brain, phone access (Tailscale), run serve, background
     script = Script(["", "", "", "2", "", ""], [KEY])
     setup.pair_when_asked(script)
@@ -685,7 +684,6 @@ def test_an_address_that_does_not_answer_yet_is_checked_again_once_june_runs(set
     monkeypatch.setattr(wizard, "healthy", lambda address, timeout=3.0: next(answers) if address.startswith("https://") else True)
     script = Script(["", "", "", "3", "https://june.example.test", ""], [KEY])
     setup.pair_when_asked(script)
-    setup.pairing_code()
     run_wizard(setup, script, FakeService())
     assert "does not answer yet. That is normal until June is running." in script.out
     assert "https://june.example.test answers." in script.out
@@ -702,19 +700,21 @@ def test_the_phone_step_defaults_to_what_is_already_set(setup, running_june, cla
 # --- the background service and pairing ---------------------------------------------------------------------
 
 
-def test_without_a_background_service_it_says_how_to_start(setup, running_june, claude):
+def test_without_a_background_service_it_says_how_to_start(setup, running_june, claude, monkeypatch):
+    monkeypatch.setattr(wizard, "healthy", lambda address, timeout=3.0: False)  # nothing is serving
     script = Script(["", "", "", "", "n"], [KEY])
     run_wizard(setup, script, FakeService())
     assert "Start it any time with: june serve" in script.out
-    assert "June is not running, so there is no pairing code yet." in script.out
+    assert "June is not running, so a phone can't pair yet." in script.out
+    assert not (setup.data / "pairing.json").exists() and not (setup.data / home.PAIRING_CODE_FILE).exists()
     assert "You can pair later with: june pair" in script.out
 
 
 def test_in_docker_there_is_no_background_step(setup, running_june, claude):
-    script = Script(["", "", "", ""], [KEY])  # data, name, brain, phone access
+    script = Script(["", "", "", "", PHONE], [KEY])  # data, name, brain, phone access, this machine's address
     run_wizard(setup, script, None, container=True)
     assert "In Docker, compose keeps June running: docker compose up -d" in script.out
-    assert "June is not running, so there is no pairing code yet." in script.out
+    assert "No phone paired yet." in script.out and "docker compose run --rm june june pair" in script.out
 
 
 def test_a_service_that_does_not_start_is_reported(setup, running_june, claude):
@@ -724,11 +724,12 @@ def test_a_service_that_does_not_start_is_reported(setup, running_june, claude):
 
 
 def test_waiting_for_the_phone_can_be_stopped_and_can_time_out(setup, running_june, claude, monkeypatch):
-    setup.pairing_code()
     script = Script(FIRST_RUN, [KEY])
     script.on_sleep = lambda count: (_ for _ in ()).throw(KeyboardInterrupt())
     run_wizard(setup, script, FakeService())
     assert "Stopped waiting." in script.out and "You can pair later with: june pair" in script.out
+    # The code is not left on disk after the command stops.
+    assert not (setup.data / "pairing.json").exists() and not (setup.data / home.PAIRING_CODE_FILE).exists()
 
     monkeypatch.setattr(wizard, "WAIT_SECONDS", 3)
     script = Script(["", "", "", "", ""], [""])
@@ -737,8 +738,8 @@ def test_waiting_for_the_phone_can_be_stopped_and_can_time_out(setup, running_ju
     assert script.slept == 3
 
 
-def test_a_new_pairing_code_is_shown_again(setup, running_june, claude):
-    setup.pairing_code("111111")
+def test_a_new_pairing_code_is_shown_again(setup, running_june, claude, monkeypatch):
+    monkeypatch.setattr("june_server.devices._new_code", lambda: "111111")
     script = Script(FIRST_RUN, [KEY])
 
     def change(count):
@@ -795,7 +796,6 @@ def test_the_cli_reads_the_key_with_getpass(setup, running_june, claude, monkeyp
     # The real keyboard functions (input and getpass), and a fake service and clock.
     monkeypatch.setattr(wizard, "real_tools", lambda: Tools(service=FakeService(), sleep=lambda seconds: None, lan_address=lambda: PHONE, fetch_soul=lambda: "x"))
     monkeypatch.setattr(wizard, "WAIT_SECONDS", 1)
-    setup.pairing_code()
     june(["setup", "--config", str(setup.config)])
     out = capsys.readouterr()
     assert secret_prompts == ["Paste your API key (hidden): "]
@@ -1142,7 +1142,6 @@ def test_start_stop_restart_status_uninstall(setup, running_june, capsys):
 def test_pair_shows_the_link_for_a_running_june(setup, running_june):
     from june_server import control
 
-    setup.pairing_code()
     script = Script()
     setup.pair_when_asked(script, name="Alex's phone")
     assert control.run("pair", ["--config", str(setup.config)], script.tools(FakeService())) == 0
@@ -1161,20 +1160,32 @@ def test_install_browser_without_playwright_says_so(monkeypatch):
 # --- the server side of pairing ----------------------------------------------------------------------------------------
 
 
-def test_the_server_keeps_the_pairing_code_in_a_private_file_while_it_runs(tmp_path, monkeypatch):
+def test_the_server_never_prints_a_pairing_code_and_clears_an_old_one(tmp_path, monkeypatch, capsys):
     config = tmp_path / "june.toml"
     config.write_text(f'[server]\ndata_dir = "{tmp_path / "data"}"\n')
-    code_file = tmp_path / "data" / "secrets" / "pairing_code"
+    data = tmp_path / "data"
+    old = devices.open_window(data, seconds=60, epoch=lambda: 1.0)  # a window that ran out long ago
+    code_file = data / "secrets" / "pairing_code"
+    assert code_file.read_text().strip() == old.code
     seen = {}
 
     def run(self):
-        seen["code"] = code_file.read_text().strip()
-        seen["mode"] = stat.S_IMODE(code_file.stat().st_mode)
+        seen["code_file"] = code_file.exists()
 
     monkeypatch.setattr("june_server.cli.Server.run", run)
-    main(["--config", str(config), "--pair-code", PAIR_CODE])
-    assert seen == {"code": PAIR_CODE, "mode": 0o600}
-    assert not code_file.exists()  # gone when the server stops
+    main(["--config", str(config)])
+    out = capsys.readouterr()
+    assert seen == {"code_file": False} and not (data / "pairing.json").exists()
+    assert old.code not in out.out + out.err
+    assert "Pairing is closed" in out.out and "june pair" in out.out
+
+
+def test_a_window_keeps_its_code_in_private_files(tmp_path):
+    window = devices.open_window(tmp_path / "data")
+    for name in ("pairing.json", "secrets/pairing_code"):
+        assert stat.S_IMODE((tmp_path / "data" / name).stat().st_mode) == 0o600
+    assert (tmp_path / "data" / "secrets" / "pairing_code").read_text().strip() == window.code
+    assert window.code not in (tmp_path / "data" / "pairing.json").read_text()  # only a hash of it
 
 
 def test_a_server_started_by_hand_finds_the_installed_settings(tmp_path, monkeypatch, capsys):
