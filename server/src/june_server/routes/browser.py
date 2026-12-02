@@ -10,6 +10,7 @@ import contextlib
 import json
 import logging
 
+from anyio import CancelScope
 from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
 
 from ..deps import OUT, bearer_token, get_state, token_is_known
@@ -20,6 +21,7 @@ log = logging.getLogger("june.browser")
 
 router = APIRouter(tags=["Browser"])
 socket_router = APIRouter()
+REVOKE_CHECK_SECONDS = 1.0
 
 
 @router.get("/browser", response_model=BrowserStatus, **OUT)
@@ -29,15 +31,20 @@ def browser(state: State = Depends(get_state)) -> BrowserStatus:
 
 @socket_router.websocket("/browser/live")
 async def live(socket: WebSocket) -> None:
-    if not token_is_known(socket, bearer_token(socket.headers.get("authorization"))):
+    token = bearer_token(socket.headers.get("authorization"))
+
+    def allowed() -> bool:
+        return token_is_known(socket, token)
+
+    if not allowed():
         await socket.close(code=1008, reason="Missing or unknown device token")
         return
     await socket.accept()
     browser = socket.app.state.june.browser
     try:
         queue = await browser.watch()
-    except Exception as problem:
-        log.warning("The browser didn't start: %s", problem)
+    except Exception:
+        log.warning("The browser didn't start")
         with contextlib.suppress(RuntimeError, WebSocketDisconnect):
             await socket.send_text(json.dumps({"type": "error", "code": "unavailable", "message": "The browser couldn't start."}))
             await socket.close(code=1011)
@@ -46,22 +53,38 @@ async def live(socket: WebSocket) -> None:
     async def send_changes() -> None:
         while True:
             message = await queue.get()
+            if not allowed():
+                return
             await socket.send_text(json.dumps(message, ensure_ascii=False))
 
-    sender = asyncio.create_task(send_changes())
-    try:
+    async def receive_input() -> None:
         while True:
-            raw = await socket.receive_text()
+            event = await socket.receive()
+            if event["type"] == "websocket.disconnect" or not allowed():
+                return
+            raw = event.get("text")
+            if raw is None:
+                continue
             try:
                 message = json.loads(raw)
             except ValueError:
                 continue
             if isinstance(message, dict):
-                await browser.your_input(message)
-    except (WebSocketDisconnect, RuntimeError):
-        pass
+                await browser.your_input(message, allowed)
+
+    async def wait_for_revocation() -> None:
+        while allowed():
+            await asyncio.sleep(REVOKE_CHECK_SECONDS)
+
+    workers = [asyncio.create_task(work()) for work in (send_changes, receive_input, wait_for_revocation)]
+    try:
+        await asyncio.wait(workers, return_when=asyncio.FIRST_COMPLETED)
     finally:
-        sender.cancel()
-        with contextlib.suppress(asyncio.CancelledError, Exception):
-            await sender
-        await browser.unwatch(queue)
+        for worker in workers:
+            worker.cancel()
+        with CancelScope(shield=True):
+            await asyncio.gather(*workers, return_exceptions=True)
+            if not allowed():
+                with contextlib.suppress(RuntimeError, WebSocketDisconnect):
+                    await socket.close(code=1008, reason="Unknown device token")
+            await browser.unwatch(queue)
