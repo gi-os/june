@@ -72,6 +72,12 @@ final class AppStore {
     var moneyRoute = UserDefaults.standard.bool(forKey: "JuneMoney")
     /// June's browser showing as a sheet or on the right page.
     var browserRoute = false
+    /// What June Did, showing as a sheet. `-JuneActivity YES` opens it on launch.
+    var activityRoute = UserDefaults.standard.bool(forKey: "JuneActivity")
+    /// The notification settings, showing as a sheet. Settings shows the same screen as a row. `-JuneNotifications YES` opens it on launch.
+    var notificationSettingsRoute = UserDefaults.standard.bool(forKey: "JuneNotifications")
+    /// Set once a phone is paired: the app offers notifications when the person is back on the main screen.
+    var notificationOfferPending = false
     /// The Desk task showing on the right page.
     var deskTaskID: String?
     /// True while the window is wide enough for the two-page spread. RootView keeps this up to date;
@@ -310,6 +316,7 @@ final class AppStore {
         refreshPairing()
         guard HTTPJuneAPI.normalizedAddress(serverURL) == HTTPJuneAPI.normalizedAddress(address) else { return }
         if useSampleData { useSampleData = false } else { rebuildAPI(); reload() }
+        notificationOfferPending = true
     }
 
     /// A pairing link waiting for the person to confirm it in Settings. Nothing changes until they do.
@@ -320,7 +327,7 @@ final class AppStore {
     /// Handles a link opened in the app. A pairing link opens Settings, which asks before pairing.
     func open(_ url: URL) {
         guard url.scheme?.lowercased() == "june" else { return }
-        if url.host()?.lowercased() == "meetings" {
+        if ["meetings", "activity", "settings"].contains(url.host()?.lowercased() ?? "") {
             openLink(url.absoluteString)
             return
         }
@@ -509,13 +516,15 @@ final class AppStore {
         wikiRoute = WikiRoute(id: id)
     }
 
-    private func openLink(_ target: String) {
+    func openLink(_ target: String) {
         guard let url = URL(string: target), let scheme = url.scheme?.lowercased() else { return }
         switch scheme {
         case "june":
             guard let screen = url.host()?.lowercased() else { return }
             if screen == "browser" { openBrowser(); return }
             let rest = url.pathComponents.filter { $0 != "/" }.first
+            if screen == "activity" { openActivity(); return }
+            if screen == "settings" { openSettings(rest); return }
             if screen == "meetings" {
                 if let rest { meetingRoute = rest }
                 return

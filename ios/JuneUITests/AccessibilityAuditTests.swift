@@ -289,6 +289,25 @@ final class AccessibilityAuditTests: XCTestCase {
         try audit(app, screen: "Proposal")
     }
 
+    /// What June Did opens as a sheet over Today (`-JuneActivity YES`), one page of items with Undo.
+    @MainActor
+    func testWhatJuneDid() throws {
+        let app = launch(["-JuneTab", "today", "-JuneActivity", "YES"])
+        XCTAssertTrue(app.buttons["undo-atv_budget"].waitForExistence(timeout: 15))
+        ignoresHiddenScreen = true
+        try audit(app, screen: "What June Did")
+    }
+
+    /// The notification settings, as a sheet (`-JuneNotifications YES`).
+    @MainActor
+    func testNotificationSettings() throws {
+        let app = launch(["-JuneTab", "today", "-JuneNotifications", "YES"])
+        XCTAssertTrue(app.switches["quietHours"].waitForExistence(timeout: 15))
+        expandSheet(app)
+        ignoresHiddenScreen = true
+        try audit(app, screen: "Notifications")
+    }
+
     @MainActor
     func testWikiPage() throws {
         let app = launch(["-JuneTab", "map", "-JuneWiki", "pg_mac_mini"])

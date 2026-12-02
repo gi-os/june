@@ -29,6 +29,13 @@ targets:
         ENABLE_PREVIEWS: YES
         SUPPORTS_MACCATALYST: NO
         SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: YES
+    # Push notifications. `development` is what Xcode writes for a capability; exporting for TestFlight and the App Store
+    # re-signs with the distribution profile, which makes it `production` (ios/release.sh). A free Apple ID can't sign this
+    # capability, so ios/install.sh builds without the file.
+    entitlements:
+      path: June/June.entitlements
+      properties:
+        aps-environment: development
     info:
       path: June/Info.plist
       properties:

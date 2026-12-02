@@ -1,0 +1,177 @@
+import XCTest
+
+/// Notifications and What June Did in sample mode: the recap card and Settings lead to the page, Undo works, and the
+/// notification settings save quiet hours.
+final class PushActivityUITests: XCTestCase {
+
+    override func setUp() {
+        continueAfterFailure = false
+    }
+
+    @MainActor
+    private func launch(_ arguments: [String]) -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = ["-useSampleData", "YES", "-JuneSkipDeviceAuth", "YES", "-JuneWelcomed", "YES"] + arguments
+        app.launch()
+        return app
+    }
+
+    /// Anything on screen with this label or identifier.
+    @MainActor
+    private func element(_ app: XCUIApplication, _ id: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(format: "identifier == %@ OR label == %@", id, id)).firstMatch
+    }
+
+    /// Flips a switch. A row's switch is the whole row, and its middle is the label, so the tap goes to the switch at the end.
+    @MainActor
+    private func flip(_ toggle: XCUIElement) {
+        toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+    }
+
+    /// Swipes the front list up until `target` is on screen.
+    @MainActor
+    private func scrollTo(_ target: XCUIElement, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+        for _ in 0..<12 {
+            if target.exists, target.isHittable { return }
+            app.scrollViews.firstMatch.swipeUp()
+        }
+        XCTAssertTrue(target.exists && target.isHittable, "Could not scroll to \(target)", file: file, line: line)
+    }
+
+    @MainActor
+    func testRecapCardOpensWhatJuneDidAndUndoWorks() {
+        let app = launch(["-JuneTab", "today"])
+        let recap = app.buttons["See what I did"]
+        XCTAssertTrue(app.buttons["Days"].firstMatch.waitForExistence(timeout: 15), "No tabs")
+        scrollTo(recap, in: app)
+        recap.tap()
+
+        XCTAssertTrue(app.navigationBars["What June Did"].waitForExistence(timeout: 10))
+        // Newest first, by day, with the reason and the "On her own" mark.
+        XCTAssertTrue(app.staticTexts["Today"].waitForExistence(timeout: 10))
+        XCTAssertTrue(element(app, "Made the Budget app").exists)
+        XCTAssertTrue(app.staticTexts["You connected your cards"].exists)
+        XCTAssertTrue(app.staticTexts["On her own"].firstMatch.exists)
+        XCTAssertTrue(app.staticTexts["Yesterday"].waitForExistence(timeout: 5))
+        // Already undone in the sample data.
+        XCTAssertTrue(element(app, "undone-atv_undone").waitForExistence(timeout: 5))
+
+        // "Remove" takes something away, so it asks first. Cancel leaves it alone.
+        let remove = app.buttons["undo-atv_budget"]
+        XCTAssertTrue(remove.waitForExistence(timeout: 5))
+        remove.tap()
+        XCTAssertTrue(app.buttons["Cancel"].waitForExistence(timeout: 5), "Remove didn't ask first")
+        app.buttons["Cancel"].tap()
+        XCTAssertFalse(element(app, "undone-atv_budget").exists)
+        remove.tap()
+        let confirm = app.buttons["Remove"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        confirm.tap()
+        XCTAssertTrue(element(app, "undone-atv_budget").waitForExistence(timeout: 10), "The item doesn't show as undone")
+        XCTAssertFalse(remove.exists, "Undo is still offered")
+
+        // "Put back" goes straight through.
+        let putBack = app.buttons["undo-atv_filed"]
+        XCTAssertTrue(putBack.exists)
+        putBack.tap()
+        XCTAssertTrue(element(app, "undone-atv_filed").waitForExistence(timeout: 10))
+
+        // Older days load with Show more. One of them can't be undone anymore.
+        let more = app.buttons["activityMore"]
+        scrollTo(more, in: app)
+        more.tap()
+        let late = app.buttons["undo-atv_expired"]
+        XCTAssertTrue(late.waitForExistence(timeout: 10))
+        scrollTo(late, in: app)
+        late.tap()
+        XCTAssertTrue(app.staticTexts["Can't undo this anymore"].waitForExistence(timeout: 10))
+        XCTAssertFalse(late.exists)
+        XCTAssertFalse(more.exists, "Show more should be gone after the last page")
+
+        app.buttons["Done"].tap()
+        XCTAssertFalse(app.navigationBars["What June Did"].waitForExistence(timeout: 2))
+    }
+
+    @MainActor
+    func testSettingsOpensWhatJuneDid() {
+        let app = launch(["-JuneTab", "today"])
+        app.buttons["Settings"].firstMatch.tap()
+        let row = app.buttons["openActivity"]
+        scrollTo(row, in: app)
+        row.tap()
+        XCTAssertTrue(app.navigationBars["What June Did"].waitForExistence(timeout: 10))
+        XCTAssertTrue(element(app, "Made the Budget app").waitForExistence(timeout: 10))
+    }
+
+    @MainActor
+    func testNotificationsSaveKindsAndQuietHours() {
+        let app = launch(["-JuneTab", "today"])
+        app.buttons["Settings"].firstMatch.tap()
+        let row = app.buttons["openNotifications"]
+        scrollTo(row, in: app)
+        row.tap()
+        XCTAssertTrue(app.navigationBars["Notifications"].waitForExistence(timeout: 10))
+
+        // The five kinds, with the short names.
+        for name in ["Needs You", "Reminders", "Finished", "Suggestions", "Evening Recap"] {
+            XCTAssertTrue(app.switches[name].waitForExistence(timeout: 5), "No switch for \(name)")
+        }
+        let suggestions = app.switches["Suggestions"]
+        XCTAssertEqual(suggestions.value as? String, "1")
+        flip(suggestions)
+        XCTAssertEqual(suggestions.value as? String, "0")
+
+        // The master switch dims the rest.
+        let master = app.switches["notificationsOn"]
+        XCTAssertEqual(master.value as? String, "1")
+        flip(master)
+        XCTAssertEqual(master.value as? String, "0")
+        XCTAssertFalse(app.switches["Reminders"].isEnabled)
+        flip(master)
+        XCTAssertTrue(app.switches["Reminders"].isEnabled)
+
+        // Quiet hours: on from 10 PM to 7 AM. Move the start, then turn them off and on again.
+        let quiet = app.switches["quietHours"]
+        scrollTo(quiet, in: app)
+        XCTAssertEqual(quiet.value as? String, "1")
+        let from = app.datePickers["quietFrom"]
+        XCTAssertTrue(from.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.datePickers["quietTo"].exists)
+        let before = from.value as? String
+        from.tap()
+        // The picker opens as a popover with a wheel for the hour. Move it one hour on.
+        let hour = app.pickerWheels.element(boundBy: 0)
+        XCTAssertTrue(hour.waitForExistence(timeout: 10), "No time wheel:\n\(app.debugDescription)")
+        let shown = hour.value as? String ?? ""
+        let digits = String(shown.prefix { $0.isNumber })
+        XCTAssertFalse(digits.isEmpty, "Unexpected hour wheel value \(shown)")
+        hour.adjust(toPickerWheelValue: shown.replacingOccurrences(of: digits, with: String(((Int(digits) ?? 10) % 12) + 1)))
+        // Tap away to close the popover.
+        let away = [app.otherElements["PopoverDismissRegion"], app.buttons["PopoverDismissRegion"]].first { $0.exists }
+        (away ?? app.windows.firstMatch).coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.04)).tap()
+        let changed = NSPredicate(format: "value != %@", before ?? "")
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: changed, object: app.datePickers["quietFrom"])], timeout: 10),
+                       .completed, "The start time didn't change")
+
+        flip(quiet)
+        XCTAssertEqual(quiet.value as? String, "0")
+        XCTAssertFalse(app.datePickers["quietFrom"].exists)
+        flip(quiet)
+        XCTAssertEqual(quiet.value as? String, "1")
+        XCTAssertTrue(app.datePickers["quietFrom"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testLinksOpenTheScreens() {
+        let app = launch(["-JuneTab", "today"])
+        XCTAssertTrue(app.buttons["Days"].firstMatch.waitForExistence(timeout: 15), "No tabs")
+
+        app.open(URL(string: "june://activity")!)
+        XCTAssertTrue(app.navigationBars["What June Did"].waitForExistence(timeout: 10))
+        app.buttons["Done"].tap()
+
+        app.open(URL(string: "june://settings/notifications")!)
+        XCTAssertTrue(app.navigationBars["Notifications"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.switches["notificationsOn"].waitForExistence(timeout: 5))
+    }
+}

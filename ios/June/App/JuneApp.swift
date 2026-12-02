@@ -10,6 +10,9 @@ struct JuneApp: App {
     @State private var meetings: MeetingsStore
     @State private var money: MoneyStore
     @State private var desk: DeskStore
+    @State private var notifications: NotificationsStore
+    @State private var activity: ActivityStore
+    @UIApplicationDelegateAdaptor(PushAppDelegate.self) private var pushDelegate
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
@@ -25,6 +28,10 @@ struct JuneApp: App {
         _meetings = State(initialValue: MeetingsStore(app: app))
         _money = State(initialValue: MoneyStore(app: app))
         _desk = State(initialValue: DeskStore(app: app))
+        let push = NotificationsStore(app: app)
+        _notifications = State(initialValue: push)
+        _activity = State(initialValue: ActivityStore(app: app))
+        PushRouter.shared.attach(app: app, notifications: push)
     }
 
     var body: some Scene {
@@ -38,6 +45,8 @@ struct JuneApp: App {
                 .environment(meetings)
                 .environment(money)
                 .environment(desk)
+                .environment(notifications)
+                .environment(activity)
                 .task { store.reload() }
                 // june://pair links from the server.
                 .onOpenURL { store.open($0) }
@@ -45,10 +54,15 @@ struct JuneApp: App {
                 .onChange(of: store.apiVersion) {
                     setupStore.reset(); actions.reset(); liveCards.reset()
                     privacy.reset(); meetings.reset(); money.reset(); desk.reset()
+                    notifications.reset(); activity.reset()
+                    Task { await notifications.refresh() }
                 }
                 // Each time June comes to the front, send what's new on the phone (at most hourly).
                 .onChange(of: scenePhase) { _, phase in
-                    if phase == .active { Task { await setupStore.keepUp() } }
+                    if phase == .active {
+                        Task { await setupStore.keepUp() }
+                        Task { await notifications.refresh() }
+                    }
                 }
         }
     }

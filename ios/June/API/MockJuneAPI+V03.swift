@@ -247,6 +247,10 @@ final class MockState: @unchecked Sendable {
             Card(id: "card_3", kind: .overnight, tag: "Overnight", pebble: .lilac,
                  title: "Training finished. Your test score went from 71 to 76.", body: nil,
                  actions: [Action(id: "act_3", label: "See what changed", kind: .link, target: "june://learned")],
+                 sources: [], createdAt: created),
+            Card(id: "card_recap", kind: .other, tag: "Recap", pebble: .ochre,
+                 title: "Today I filed 12 emails and made a budget app.", body: nil,
+                 actions: [Action(id: "act_recap", label: "See what I did", kind: .link, target: "june://activity")],
                  sources: [], createdAt: created)
         ]
         let series = moneySeries()

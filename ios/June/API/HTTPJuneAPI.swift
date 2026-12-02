@@ -61,7 +61,7 @@ struct HTTPJuneAPI: JuneAPI {
 
     // MARK: Plumbing
 
-    private func makeRequest(_ method: String, _ path: String, query: [URLQueryItem] = [],
+    func makeRequest(_ method: String, _ path: String, query: [URLQueryItem] = [],
                              body: (any Encodable & Sendable)? = nil, authorized: Bool = true,
                              sse: Bool = false) throws -> URLRequest {
         guard var comps = URLComponents(url: baseURL.appendingPathComponent(path), resolvingAgainstBaseURL: false) else {
@@ -105,13 +105,13 @@ struct HTTPJuneAPI: JuneAPI {
         guard (200..<300).contains(http.statusCode) else { throw failure(status: http.statusCode, data: data) }
     }
 
-    private func send<T: Decodable>(_ type: T.Type, _ req: URLRequest) async throws -> T {
+    func send<T: Decodable>(_ type: T.Type, _ req: URLRequest) async throws -> T {
         let (data, response) = try await session.data(for: req)
         try check(response, data: data)
         return try JuneCoding.makeDecoder().decode(T.self, from: data)
     }
 
-    private func sendEmpty(_ req: URLRequest) async throws {
+    func sendEmpty(_ req: URLRequest) async throws {
         let (data, response) = try await session.data(for: req)
         try check(response, data: data)
     }

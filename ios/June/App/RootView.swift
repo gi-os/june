@@ -3,6 +3,7 @@ import SwiftUI
 struct RootView: View {
     @Environment(AppStore.self) private var store
     @Environment(SetupStore.self) private var setupStore
+    @Environment(NotificationsStore.self) private var notifications
 
     /// Presents setup when the server wants it (or `-JuneSetup YES`) and the person hasn't closed it.
     private var setupBinding: Binding<Bool> {
@@ -13,7 +14,7 @@ struct RootView: View {
     /// One sheet at a time. Welcome, Setup, Settings and meetings can present on any layout.
     /// Other details are sheets on the phone and show on the spread in the same order as `AppStore.detail`.
     private enum RootSheet: Identifiable, Equatable {
-        case welcome, setup, settings
+        case welcome, setup, settings, activity, notificationSettings
         case proposal(String), draft(DraftRoute), money, browser, wiki(WikiRoute), meeting(String)
 
         var id: String {
@@ -21,6 +22,8 @@ struct RootView: View {
             case .welcome: "welcome"
             case .setup: "setup"
             case .settings: "settings"
+            case .activity: "activity"
+            case .notificationSettings: "notificationSettings"
             case .proposal(let id): "proposal:\(id)"
             case .draft(let route): "draft:\(route.id)"
             case .money: "money"
@@ -35,6 +38,8 @@ struct RootView: View {
         if store.showWelcome { return .welcome }
         if setupBinding.wrappedValue { return .setup }
         if store.showSettings { return .settings }
+        if store.activityRoute { return .activity }
+        if store.notificationSettingsRoute { return .notificationSettings }
         if let id = store.meetingRoute { return .meeting(id) }
         if wide { return nil }
         if let id = store.proposalRoute { return .proposal(id) }
@@ -51,6 +56,8 @@ struct RootView: View {
         case .welcome: store.showWelcome = false
         case .setup: store.setupDismissed = true
         case .settings: store.showSettings = false
+        case .activity: store.activityRoute = false
+        case .notificationSettings: store.notificationSettingsRoute = false
         case .proposal: store.proposalRoute = nil
         case .draft: store.draftRoute = nil
         case .money: store.moneyRoute = false
@@ -66,6 +73,8 @@ struct RootView: View {
         case .welcome: WelcomeView()
         case .setup: SetupView()
         case .settings: SettingsView()
+        case .activity: ActivitySheet()
+        case .notificationSettings: NotificationSettingsSheet()
         case .proposal(let id): ProposalSheet(proposalID: id)
         case .draft(let route): DraftSheet(draftID: route.id, fallbackText: route.text)
         case .money: MoneyView()
@@ -95,6 +104,13 @@ struct RootView: View {
         .alert("Tasks open in Desk on iPad and Mac.", isPresented: Bindable(store).showDeskNotice) {
             Button("OK", role: .cancel) {}
         }
+        // After pairing, once the person is back on the main screen: one line on why, then the system's question.
+        .alert("Turn on notifications?", isPresented: notificationOffer) {
+            Button("Turn On") { Task { await notifications.requestPermission() } }
+            Button("Not Now", role: .cancel) {}
+        } message: {
+            Text("June can tell you when something needs you.")
+        }
         .task {
             #if DEBUG
             // `-JuneServer <address> -JunePairCode <code>`: switch to a test server and pair at launch.
@@ -114,6 +130,13 @@ struct RootView: View {
             }
         }
         .preferredColorScheme(.light)
+    }
+
+    /// Asks once after pairing, while iOS hasn't been asked yet and no sheet is up (Setup may follow pairing).
+    private var notificationOffer: Binding<Bool> {
+        let wide = store.isWide
+        return Binding(get: { store.notificationOfferPending && notifications.permission == .notDetermined && activeSheet(wide: wide) == nil },
+                       set: { if !$0 { store.notificationOfferPending = false } })
     }
 
     private func layout(wide: Bool) -> some View {
