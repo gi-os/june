@@ -6,7 +6,7 @@
 
 - Base URL: `http://<home-server>:8787/v1`, reached over Tailscale. Behind `tailscale serve` it is `https://<home-server>.<tailnet>.ts.net/v1`, with a path in front if June is served under one.
 - Auth: `Authorization: Bearer <device token>` on every route except `POST /pair`. The app gets the token once, when you pair the phone, and keeps it in the Keychain. A token says which device is asking, not that you agreed: since 0.10 an approval also carries a signature from the phone's own key (see Signed approvals), and each token has a scope (see Devices).
-- JSON, `snake_case` keys, ids are strings. Id prefixes: `src_` source refs, `img_` images, `pg_` wiki pages, `act_` actions, `prop_` proposals, `drf_` drafts, `mtg_` meetings, `acct_` accounts, `txn_` transactions, `cns_` consents, `prf_` profile items, `app_` apps, `con_` connectors, `atv_` activity items, `ptk_` phone tasks, `dev_` devices, `grt_` grants, `ntf_` notifications.
+- JSON, `snake_case` keys, ids are strings. Id prefixes: `src_` source refs, `img_` images, `pg_` wiki pages, `act_` actions, `prop_` proposals, `drf_` drafts, `mtg_` meetings, `acct_` accounts, `txn_` transactions, `cns_` consents, `prf_` profile items, `app_` apps, `con_` connectors, `atv_` activity items, `ptk_` phone tasks, `dev_` devices, `grt_` grants, `ntf_` notifications, `job_` jobs June runs on a schedule.
 - Binary values (keys, signatures, nonces) are base64url without padding (RFC 4648 section 5). SHA-256 digests are 64 lowercase hex characters.
 - Times are ISO 8601 with a numeric offset and no fractional seconds: `2026-11-30T07:45:00-05:00`. Readers accept fractional seconds too. Dates (a day, no time) are `YYYY-MM-DD`. Every field below named `at`, `when`, `eta`, `*_at` or `starts_at`/`ends_at` is a time; `date` is a date.
 - Optional fields (marked `?`) are left out when empty, never sent as `null`. The exceptions are `rating` in `POST /feedback`, where `null` clears a rating, and the money caps in `PATCH /settings/autonomy`, where `null` clears a cap.
@@ -327,13 +327,15 @@ A device token proves a device is paired. It doesn't prove you saw the card and 
 ```jsonc
 Intent { "v": 1, "proposal_id": "prop_…", "revision": 2, "kind": "purchase", "tier": "auth",
          "target": "Café Rouge", "origin": "https://shop.example"?, "amount": "6.75"?, "currency": "USD"?,
-         "digest": "<SHA-256 of the content>", "expires_at": "…", "nonce": "<16 random bytes>" }
+         "digest": "<SHA-256 of the content>", "expires_at": "…", "nonce": "<16 random bytes>",
+         "trigger": "you|schedule|app"?, "source": "job_…"? }
 ```
 
 - `kind` is the gate's name for the action (`purchase`, `mail.send`, `command.run`; see Autonomy for the list), finer than `Proposal.kind`. `target` is what it acts on, and `origin` the web origin (`scheme://host[:port]`) it acts on, if any. `amount` and `currency` are what it spends, if anything.
 - `digest` covers everything else: the whole message, the whole script, the arguments, the cart. `GET /proposals/{id}/content` returns that content as UTF-8 text, and `digest` is the SHA-256 of exactly those bytes. Files that go with it (an attachment, a script the command runs) are written out in it, or listed by name and SHA-256 when they aren't text.
 - `tier` says which key must sign. `auth` is for money, sending as you, sign-ins, commands, a new connector, a new device, and any change to the rules (autonomy, privacy, resuming, turning signed only off). `tap` is for the rest: small things that can be undone. The server sets it and never goes below this list.
 - `nonce` is new for each revision, so each intent is unique, even across a server restart. `expires_at` is the proposal's.
+- `trigger` says what started the action. Left out, it is `you`: a chat or task you started. `schedule` is a job June runs on her own, and `app` a background note from one of her apps (a later version adds app packages and their notes; a 0.10 server never sends `app`). `source` is that job's or app's id. The card says what started it ("Your morning mail sweep wants to…").
 
 | `intent.kind` | `target` | `origin` | Content |
 |---|---|---|---|
@@ -408,7 +410,7 @@ The signature verifies with that key over those bytes, and fails if any byte cha
 An approval can cover more than one action, so June doesn't ask for every click on the same shop. `grant_options` lists what the server offers for a proposal, and the app shows them under Approve.
 
 - `once`: this action only. The default, and the only choice for `device.add`, `policy.change`, `mcp.connect` and `skill.install`.
-- `task`: the same `kind` on the same `target`, until the task that asked is over (a Desk task until it's `done` or `failed`; in chat, until June's reply is finished), and at most 24 hours.
+- `task`: the same `kind` on the same `target`, until the task that asked is over (a Desk task until it's `done` or `failed`; in chat, until June's reply is finished; a scheduled run until it ends), and at most 24 hours.
 - `until`: the same `kind` on the same `target` until `grant_until`, at most 30 days ahead.
 - For money (`purchase`, `payment`, `browser.checkout`), `task` and `until` need `grant_cap`, a decimal string in the intent's currency: the most June may spend under the grant in all. The daily and per-purchase caps and the daily Just do it limit (see Autonomy) still apply.
 - A grant is a signed approval, made with the key the tier needs. It is in the signed bytes, so nobody can widen it on the way.
@@ -421,10 +423,12 @@ An approval can cover more than one action, so June doesn't ask for every click 
 ```jsonc
 Grant { "id": "grt_…", "title": "Type on shop.example", "kind": "browser.type", "target": "shop.example",
         "origin": "https://shop.example"?, "scope": "task|until", "task_id": "…"?, "until": "…"?,
+        "trigger": "you|schedule|app", "source": "job_…"?,
         "cap": Money?, "spent": Money?, "uses": 3, "proposal_id": "prop_…", "device_id": "dev_…", "made_at" }
 ```
 
-- A grant covers an action only when `kind` and `target` are the same, and `origin` too when it has one. No wildcards.
+- A grant covers an action only when `kind` and `target` are the same, and `origin` too when it has one. No wildcards. For a connector, the kind is `mcp.call` and the target names the tool, so a grant covers one tool.
+- **What it covers starting.** A grant covers the `trigger` of the proposal it came from, and its `source` when there is one. So when a scheduled run asks and you approve until a date, the grant covers that schedule's later runs until then. A grant made in your chat doesn't cover June acting on her own, and one made for one schedule doesn't cover another. Both come from the signed intent, so nobody can widen them. Whatever a grant doesn't cover still becomes a proposal.
 - A grant ends when its time or task ends, when its cap is spent, when you end it, or when the device that signed it is unpaired. While June is paused, grants don't work either.
 - Each action done under a grant is in the gate's log with the grant's id, and in What June Did with `grant_id`.
 ## Live cards (new in 0.3)
@@ -722,7 +726,7 @@ Gate       { "paused": false, "since": "…"?, "why": "…"?, "by": "iPhone"?,
 AuditEntry { "seq": 1042, "at", "event": "check|approval|result|admin", "kind": "mail.send", "target": "…"?,
              "verdict": "allow|ask|deny"?, "rule": "default|setting|floor|grant|taint|paused|limit|spending"?,
              "result": "…"?, "proposal_id"?, "grant_id"?, "device_id"?, "signed_with": "tap|auth|none"?,
-             "amount": Money?, "by": "…"?, "hash" }
+             "amount": Money?, "trigger": "you|schedule|app"?, "source": "job_…"?, "by": "…"?, "hash" }
 ```
 
 - **Pause** stops June acting at once: a running task stops before its next step. Reading, chat answers and the app keep working. Waiting proposals stay, but approving one is `409 paused`, except a `policy.change` or `device.add`. Pausing needs only an `app` token, since it only takes power away. The server's command line can pause too, and the gate pauses itself if it can't read its rules or write its log. Then `by` is `June`, `why` says what's wrong, and `problem` stays until it's fixed.
@@ -751,6 +755,7 @@ AutonomyGroup { "id": "reminders", "label": "Reminders", "detail": "Add and comp
 
 - The app shows `allow` as Just do it, `ask` as Ask me and `deny` as Never. `floor` is the loosest choice allowed: with `ask`, Just do it isn't offered. A choice past the floor is `422`.
 - **Changing.** What makes June do less (a stricter choice, a lower cap, signed only on) applies at once. What makes her do more comes back as `proposal`, a `policy.change` (tier `auth`) whose content is the new settings, and applies once you approve it. `autonomy` is the settings as they are now. A change that mixes both applies the stricter part and waits on the rest. A cap sent as `null` is cleared.
+- **Whatever started it.** The choices apply the same way to what you started and to what June starts on her own, from a schedule or (in a later version) an app's background note. A run nobody is watching does what Just do it and its grants allow. Anything else becomes a proposal and a `needs_you` notification, and the run waits for it or moves on.
 - **Just do it** still asks when the task has read outside text (a web page, a mail, a connector's answer) and the action could carry something out: typing, sending, a command, a connector call, or an address June put together herself. Everything June does on her own is in What June Did, with Undo where it can be undone.
 - **Money.** `per_day` and `per_purchase` cap all spending, approved or not. Past them is `403 over_limit`. Spending is never Just do it as a group: each purchase asks, or runs under a grant with a cap. `just_do_it` is the most grants may spend in a day without asking you. Without it, a grant for money is refused (`422`). Amounts are in the server's one currency.
 - **Signed only.** When on, every approval must be signed, including from devices paired before 0.10. Turning it on needs an `app` device that signs (`409 conflict` otherwise), so you can't lock yourself out. Turning it off is a `policy.change`.
@@ -829,7 +834,7 @@ The security version. A token says which device is asking; approving now also ta
 
 - **New: device keys.** `POST /pair` takes `keys`, two P-256 public keys from the Secure Enclave (`tap` and `auth`), and `scope`. It returns `device_id`, `scope` and `can_approve`. A new device waits for one that already signs to let it approve.
 - **New: signed approvals.** Proposals carry `intent` and `tier`. `POST /proposals/{id}` takes `signature`, `signed_with` and a grant, and `GET /proposals/{id}/content` returns what `intent.digest` covers. Signed approvals gives the exact bytes, the encodings and a test vector. Every proposal has `expires_at`. Desk approvals are proposals too (`proposal_id` on the `approval` event), and a new connector needs an `mcp.connect` approval.
-- **New: grants.** An approval can cover this task or last until a time, on one kind and target, with a cap for money: `GET /grants`, `DELETE /grants/{id}`.
+- **New: grants.** An approval can cover this task or last until a time, on one kind and target, with a cap for money: `GET /grants`, `DELETE /grants/{id}`. Intents and grants say what started the action (`trigger`: you, a schedule, or later an app's background note, with its `source`), so a grant can cover what June starts on her own, and Just do it applies there too.
 - **New: devices.** `GET /devices`, `DELETE /devices/{id}` and `PUT /devices/keys`, and token scopes `app`, `mcp` and `read`.
 - **New: the gate.** `GET /gate`, `POST /gate/pause`, `POST /gate/resume`, `GET /gate/audit`, and a `gate` event on `/today/stream`.
 - **New: autonomy.** `GET` and `PATCH /settings/autonomy`: Ask me, Just do it or Never per group, with floors, money caps and signed only. Settings that let June do more, privacy ones included, come back as a proposal to sign.
