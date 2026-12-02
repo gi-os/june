@@ -121,6 +121,15 @@ class ProposalDetail(Model):
     editable: bool  # only these can be changed with PATCH before you decide
 
 
+class ApprovedBy(Model):
+    """Who approved a proposal. ``signed_with`` is ``none`` until approvals are signed."""
+
+    device_id: str | None = None
+    name: str | None = None
+    signed_with: Literal["tap", "auth", "none"] = "none"
+    at: IsoTime
+
+
 class Proposal(Model):
     id: str
     kind: ProposalKind
@@ -135,6 +144,7 @@ class Proposal(Model):
     image: ImageRef | None = None
     status: ProposalStatus
     result: str | None = None
+    approved_by: ApprovedBy | None = None
 
 
 # --- Card views: what a live card shows beyond text ---------------------------

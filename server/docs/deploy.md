@@ -68,7 +68,7 @@ docker compose up -d --build
 docker compose logs june
 ```
 
-The log shows the pairing code.
+Pairing is closed until you open it: run `june pair` to open it for ten minutes and see the code, link and QR code. The log never shows the code.
 
 ### On a Mac without Docker
 
@@ -88,7 +88,7 @@ Write `~/code/june/config/june.local.toml` with `host = "127.0.0.1"` (only `tail
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.github.gi-os.june-server.plist
 ```
 
-It starts at login and again if it stops. The log, with the pairing code and link, is `~/Library/Logs/june-server.log`.
+It starts at login and again if it stops. The log is `~/Library/Logs/june-server.log`. It never holds the pairing code: `june pair` shows that.
 
 To have June update itself, copy [`deploy/update.example.plist`](../deploy/update.example.plist) the same way, as `io.github.gi-os.june-update`. Every 10 minutes it pulls `main`; when there's something new it installs it, runs the server tests and restarts June, and if the tests fail it stays on the version that was running. What it did is in `~/Library/Logs/june-update.log`. A merged pull request is live within about 10 minutes. To update, `git pull`, run `uv sync` again, then `launchctl kickstart -k gui/$(id -u)/io.github.gi-os.june-server`. Turn off sleep in Energy settings so June stays reachable.
 
@@ -144,7 +144,7 @@ ok  Main model   gpt-oss-120b is there
 
 ## 4. Pair the phone
 
-The easy way is a pairing link: the server prints one next to the code, and opening it on the iPhone pairs June after you tap Pair. For that the server needs an https address the phone can open, which `tailscale serve` gives it with a real certificate.
+The easy way is a pairing link: `june pair` shows one next to the code, and opening it on the iPhone pairs June after you tap Pair. For that the server needs an https address the phone can open, which `tailscale serve` gives it with a real certificate.
 
 On the home server:
 
@@ -163,11 +163,11 @@ The status shows the address, `https://<home-server>.<tailnet>.ts.net`. The firs
 public_url = "https://<home-server>.<tailnet>.ts.net"
 ```
 
-Restart June. The log now shows a line like `Pairing link: https://<home-server>.<tailnet>.ts.net/pair#code=123456`. Send it to the phone (AirDrop, Notes, a message to yourself) and open it there, or open June, go to Settings and paste it into the server field. The link works once; after each pairing the log prints a new one. The code is after `#`, so the browser never sends it to the server.
+Restart June, then run `june pair`. It shows a link like `https://<home-server>.<tailnet>.ts.net/pair#code=123456`. Send it to the phone (AirDrop, Notes, a message to yourself) and open it there, or open June, go to Settings and paste it into the server field. The link works once, for ten minutes; run `june pair` again for the next phone. The code is after `#`, so the browser never sends it to the server.
 
-Without `public_url` the server prints a `june://pair` link when it listens on a specific address, and nothing when it listens on `0.0.0.0`. You can always pair by hand: in Settings, enter the server's address (the https one, or the Tailscale name with port 8787), then the code from the log.
+Without `public_url` `june pair` shows a `june://pair` link when the server listens on a specific address, and nothing when it listens on `0.0.0.0`. You can always pair by hand: in Settings, enter the server's address (the https one, or the Tailscale name with port 8787), then the code from `june pair`.
 
-If the phone can't open the https address (Safari says it can't find the server even with Tailscale on), its DNS isn't using Tailscale's: check **Use Tailscale DNS settings** in the Tailscale app and any DNS profile on the phone. Until that's fixed, June can listen on the home server's Tailscale address instead: set `host` to that address (`tailscale ip -4`) and leave out `public_url`. The server then prints a `june://pair` link with `http://<address>:8787`, which the app accepts because it's a Tailscale address. Only tailnet devices can reach it.
+If the phone can't open the https address (Safari says it can't find the server even with Tailscale on), its DNS isn't using Tailscale's: check **Use Tailscale DNS settings** in the Tailscale app and any DNS profile on the phone. Until that's fixed, June can listen on the home server's Tailscale address instead: set `host` to that address (`tailscale ip -4`) and leave out `public_url`. `june pair` then shows a `june://pair` link with `http://<address>:8787`, which the app accepts because it's a Tailscale address. Only tailnet devices can reach it.
 
 To reach June without Tailscale, put it behind a tunnel to your own domain (Cloudflare Tunnel, for one): point a hostname at `http://localhost:8787`, keep `host = "127.0.0.1"`, set `public_url` to the tunnel's https address, and set `docs = false` under `[server]` so the API docs aren't public. Device tokens and the pairing-code limit are then June's front door.
 
