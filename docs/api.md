@@ -1,6 +1,6 @@
 # June API contract
 
-**Version 0.4** · the only shared surface between `ios/` and `server/`. Change it only in its own pull request labeled `contract`, and bump the version. Changes are listed at the end.
+**Version 0.5** · the only shared surface between `ios/` and `server/`. Change it only in its own pull request labeled `contract`, and bump the version. Changes are listed at the end.
 
 ## Basics
 
@@ -393,7 +393,28 @@ Speech stays on the phone: it turns what you say into text and speaks June's ans
 - A new `say` while June is answering stops that answer first, as if `interrupt` had come.
 - Calls use the fast local model. What's said in a call is kept in the chat history, your turns and June's, so June remembers it.
 
+## Browser (new in 0.5)
+
+June has its own web browser on the home server. You can watch it and take it over at any time.
+
+| Method | Path | Returns |
+|---|---|---|
+| GET | `/browser` | `{ "state": "idle|working|needs_you|yours", "url"?, "title"?, "note"? }` |
+| GET | `/browser/live` | WebSocket (below) |
+
+- `working`: June is using it. `needs_you`: June stopped and needs you to do something (a captcha, a one-time code, a check it can't do); `note` says what, in a few words. `yours`: you have it, and June waits until you hand it back.
+- `/browser/live` upgrades to a WebSocket. Send the same `Authorization` header with the handshake.
+  - Down: `{"type":"frame","image":"<base64 JPEG>","width":1280,"height":800}` whenever the page changes, at most about ten a second; `{"type":"page","url","title"}`; `{"type":"state","state","note"?}`.
+  - Up: `{"type":"tap","x","y"}` and `{"type":"scroll","x","y","dx","dy"}` in frame pixels; `{"type":"text","text"}` types at the focus; `{"type":"key","key":"Enter|Tab|Backspace|Escape|ArrowUp|ArrowDown|ArrowLeft|ArrowRight"}`; `{"type":"go","url"}`; `{"type":"back"}`; `{"type":"hand_back"}`.
+  - Any input from you makes the state `yours`: June stops using the browser until `hand_back`, or until two minutes pass with no input from you.
+- When June needs you, the browser's state is `needs_you`, and a Today card (with a `link` action to `june://browser`) and a chat message say so.
+- Sign-ins use your password manager. Each one is a proposal (`kind: other`, "Sign in to example.com", with the account name, never the password) and happens only when you approve it. The password goes from the password manager into the page; June's model never sees it.
+
 ## Changes
+
+### 0.5
+
+- **New: Browser.** `GET /browser` and the `/browser/live` WebSocket: watch June's browser, and take it over with taps, scrolls, typing and keys, then hand it back. `june://browser` opens it in the app. Nothing else changes.
 
 ### 0.4
 
