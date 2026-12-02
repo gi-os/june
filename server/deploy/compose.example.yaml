@@ -5,9 +5,10 @@
 #   data/                    June's data; back this folder up
 #   compose.yaml             a copy of this file
 #
-# Then:  docker compose up -d --build
-#        docker compose logs june      (the pairing code is printed here)
-#        docker compose exec june june-server check
+# Then:  docker compose run --rm june june setup    (asks a few questions, writes the config)
+#        docker compose up -d --build
+#        docker compose run --rm june june pair     (a QR code and link for the phone)
+#        docker compose exec june june doctor       (checks everything)
 
 services:
   june:
@@ -27,7 +28,8 @@ services:
     # the `ports:` lines above and use the host's network instead:
     # network_mode: host
     volumes:
-      - ./config:/srv/june/config:ro
+      # Not read-only: `june setup` writes the config here.
+      - ./config:/srv/june/config
       - ./data:/srv/june/data
       # June's personality. Point the left side at SOUL.md in the repository.
       - ../../SOUL.md:/srv/june/SOUL.md:ro

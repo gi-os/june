@@ -9,6 +9,12 @@ from june_server.config import ServerSettings, Settings
 PAIR_CODE = "123456"
 
 
+@pytest.fixture(autouse=True)
+def no_installed_june(tmp_path_factory, monkeypatch):
+    """A machine that has June installed (~/.june) must not change what a test finds."""
+    monkeypatch.setenv("JUNE_HOME", str(tmp_path_factory.mktemp("june-home") / "none"))
+
+
 @pytest.fixture
 def settings(tmp_path) -> Settings:
     """Defaults, a throwaway data folder, a fixed code and no waiting."""
