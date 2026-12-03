@@ -302,8 +302,8 @@ final class SetupStore {
                     guard let result = await ingest(k, items: batch) else { await loadSetup(); return }
                     sent += result.accepted
                     refused += result.refusedCount
-                    var note = "Sent \(sent.formatted(.number.locale(Locale(identifier: "en_US")))) items"
-                    if refused > 0 { note += ", \(refused) skipped" }
+                    var note = "Sent \(CountText.items(sent))"
+                    if refused > 0 { note += ", \(CountText.number(refused)) skipped" }
                     notes[source.id] = note
                 }
             }

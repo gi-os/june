@@ -434,10 +434,10 @@ struct Night: Codable, Hashable, Identifiable, Sendable {
             var parts: [String] = []
             if checked > 0 {
                 parts.append(flagged == 0 ? "Never sounded like a bot · \(checked) checked"
-                                          : "Sounded like a bot \(flagged) of \(checked) times · \(rewritten) rewritten")
+                                          : "Sounded like a bot \(flagged) of \(checked) \(checked == 1 ? "time" : "times") · \(rewritten) rewritten")
             }
             if let tf = testFlagged, let tq = testQuestions, tq > 0 {
-                parts.append(parts.isEmpty ? "Sounded like a bot \(tf) of \(tq) times on the test set"
+                parts.append(parts.isEmpty ? "Sounded like a bot \(tf) of \(tq) \(tq == 1 ? "time" : "times") on the test set"
                                            : "\(tf) of \(tq) on the test set")
             }
             return parts.isEmpty ? nil : parts.joined(separator: " · ")

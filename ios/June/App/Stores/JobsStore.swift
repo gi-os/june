@@ -176,9 +176,9 @@ enum JobText {
         }
     }
 
-    static func relative(_ date: Date, now: Date = .now) -> String {
+    static func relative(_ date: Date, now: Date = .now, locale: Locale = .autoupdatingCurrent) -> String {
         let f = RelativeDateTimeFormatter()
-        f.locale = Locale(identifier: "en_US")
+        f.locale = locale
         f.unitsStyle = .full
         return f.localizedString(for: date, relativeTo: now)
     }

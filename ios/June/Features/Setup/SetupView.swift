@@ -266,7 +266,7 @@ struct SetupView: View {
 private struct ReadingStep: View {
     @Environment(SetupStore.self) private var setup
 
-    private func number(_ value: Int) -> String { value.formatted(.number.locale(Locale(identifier: "en_US"))) }
+    private func number(_ value: Int) -> String { CountText.number(value) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
