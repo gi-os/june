@@ -388,7 +388,10 @@ def said_by_owner(arguments: Any, words: str) -> bool:
     said = unicodedata.normalize("NFKC", raw)
     said_words, said_gaps, said_decorations = _scan(said)
     tokens, typed_gaps = set(said_words), set(said_gaps)
-    decorated = {(word, decoration) for word, decoration in zip(said_words, said_decorations) if decoration}
+    # A decoration is theirs on the word it was on, and on that token's last part after an ellipsis (which is the word
+    # it decorates when the ellipsis has no spaces).
+    decorated = {(part, decoration) for word, decoration in zip(said_words, said_decorations) if decoration
+                 for part in {word, _ELLIPSIS.split(word)[-1]} if part}
     # An ellipsis between two words joins them into one token once it is three dots: each word on its own is theirs too.
     theirs = {norm(part) for word in tokens for part in (word, *_ELLIPSIS.split(word))}
     allowed = _SEPARATORS | {char for gap in typed_gaps for char in gap}

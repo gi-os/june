@@ -573,3 +573,10 @@ def test_a_keycap_passes_only_on_the_word_the_owner_put_it_on():
     assert said_by_owner({"q": "train routes 1\ufe0f\u20e3"}, owner)  # a query that ends at a copied keycap
     assert not said_by_owner({"q": "Boston\ufe0f\u20e3 train"}, owner)  # its marks moved onto another word
     assert not said_by_owner({"q": "routes 1 and\ufe0f\u20e3 Boston"}, owner)  # or onto one in the middle
+
+
+
+def test_a_keycap_right_after_an_ellipsis_goes_with_the_word_it_decorates():
+    owner = "Compare train options…1\ufe0f\u20e3 and 2\ufe0f\u20e3 in Boston"
+    assert said_by_owner({"q": "1\ufe0f\u20e3 and 2\ufe0f\u20e3 in Boston"}, owner)  # copied from after the ellipsis
+    assert not said_by_owner({"q": "options\ufe0f\u20e3 and"}, owner)  # the keycap moved to the word before it
