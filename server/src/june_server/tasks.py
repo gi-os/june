@@ -44,6 +44,7 @@ class TaskRun:
         self.on_approval: Callable[[TaskRun, dict], None] | None = None
         self.tick = asyncio.Event()
         self.steers: list[Steer] = []  # the owner's notes the agent hasn't read yet
+        self.gave_up = ""  # what the task stopped waiting for ("you in the browser", "your OK"): it ends failed, not done
 
     def emit(self, name: str, data: dict, when: dt.datetime | None = None) -> None:
         if name == "status" and data.get("status") in TERMINAL and self.steers:
