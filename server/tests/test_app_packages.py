@@ -299,3 +299,29 @@ def test_long_tool_names_and_a_tools_own_account_argument(tmp_path):
     assert model_name("app_0a1b2c3d", "list_loans") == "mcp__app_0a1b2c3d__list_loans"
     assert selector({"properties": {"query": {}}}) == "account"
     assert selector({"properties": {"account": {"type": "string"}}}) == "june_account"
+
+
+def test_a_desk_approval_for_an_app_call_keeps_its_tier_cost_and_content(settings):
+    from types import SimpleNamespace
+
+    from june_server.state import State
+    from june_server.uploads import Uploads
+
+    state = State(settings, Uploads(settings.server.data_dir))
+    run = SimpleNamespace(task=SimpleNamespace(id="task_42"))
+    asked = {"id": "apr_42_1", "title": "Use pay_fine in Library", "command": "Library: pay_fine {}", "explain": "Calls pay_fine.",
+             "at_least": "auth", "cost": {"amount": "2.40", "currency": "USD"}, "content": "App: Library\nTool: pay_fine\nAmount: 2.40\n"}  # fmt: skip
+    state._desk_proposal(run, asked, "app.change", "", "app_0a1b2c3d/pay_fine@card-1")
+    proposal = state.proposals.get("prop_apr_42_1")
+    assert proposal.intent.tier == "auth" and proposal.intent.kind == "app.change" and proposal.intent.amount == "2.40"
+    assert proposal.cost.amount == "2.40" and proposal.kind == "payment"
+    assert state.proposals.content(proposal.id) == asked["content"]
+    assert asked["proposal_id"] == proposal.id
+
+
+def test_an_offered_label_wins_over_another_accounts_id():
+    from june_server.app_packages.store import AccountRecord, Record
+
+    record = Record("app_0a1b2c3d", "example.library", "Library", "1.0.0", "sha256:x", "outside", "", "",
+                    accounts=[AccountRecord("card-1", "card", "card-2"), AccountRecord("card-2", "card", "Home")])  # fmt: skip
+    assert record.by_label("card-2").id == "card-1" and record.by_label("Home").id == "card-2" and record.by_label("card-1").id == "card-1"

@@ -482,9 +482,10 @@ class AppProxy:
             body += data
         del body[MOST_ANSWER:]
         kept = [f"{name}: {value}" for name, value in reply if name.lower() not in ("connection", "keep-alive", "proxy-connection")]
-        head = ("\r\n".join([status_line, *kept, "Connection: close"]) + "\r\n\r\n").encode("latin-1")
-        if secret and (secret.encode() in head or secret.encode() in body):
+        forwarded = "\r\n".join([status_line, *kept]).encode("latin-1")  # what the service sent: the proxy's own line is left out
+        if secret and (secret.encode() in forwarded or secret.encode() in body):
             raise _Refused(502, "The service sent its key back, so June kept its answer")
+        head = forwarded + b"\r\nConnection: close\r\n\r\n"
         writer.write(head + bytes(body))
         await writer.drain()
         return status, len(body)
