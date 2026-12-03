@@ -30,7 +30,7 @@ struct PageDrag: UIGestureRecognizerRepresentable {
 
     final class Track {
         var start = CGPoint.zero
-        var last = CGPoint.zero
+        var lastTranslation = CGPoint.zero
     }
 
     func makeCoordinator(converter: CoordinateSpaceConverter) -> Track { Track() }
@@ -45,17 +45,19 @@ struct PageDrag: UIGestureRecognizerRepresentable {
 
     func handleUIGestureRecognizerAction(_ recognizer: UIPanGestureRecognizer, context: Context) {
         let track = context.coordinator
-        let here = context.converter.localLocation
+        // How far the gesture has gone since it began. A finger moves the place it is at, a mouse wheel or a trackpad
+        // doesn't (the pointer stays where it is), so the distance is read from the translation, not from the place.
+        let moved = context.converter.localTranslation ?? .zero
         switch recognizer.state {
         case .began:
             // A pan begins once the finger has moved a little: count from where it came down, so those points count too.
-            let moved = context.converter.localTranslation ?? .zero
+            let here = context.converter.localLocation
             track.start = CGPoint(x: here.x - moved.x, y: here.y - moved.y)
-            track.last = track.start
+            track.lastTranslation = .zero
             fallthrough
         case .changed:
-            onMove(track.start, CGSize(width: here.x - track.last.x, height: here.y - track.last.y))
-            track.last = here
+            onMove(track.start, CGSize(width: moved.x - track.lastTranslation.x, height: moved.y - track.lastTranslation.y))
+            track.lastTranslation = moved
         case .ended, .cancelled, .failed:
             onEnd(track.start)
         default:

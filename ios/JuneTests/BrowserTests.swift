@@ -164,6 +164,20 @@ struct BrowserViewportTests {
         #expect(BrowserViewport.pinched(from: start, magnification: 0.01, around: anchor, moved: .zero, view: narrow, frame: frame) == BrowserViewport())
     }
 
+    @Test func aPinchThatLeavesThePageAndComesBackKeepsThePointUnderTheFingers() throws {
+        let tall = CGSize(width: 361, height: 410)
+        let start = BrowserViewport()
+        let anchor = CGPoint(x: 180, y: 305)
+        let moved = CGSize(width: 0, height: 80)
+        let pixel = try #require(start.framePoint(anchor, view: tall, frame: frame))
+        let end = BrowserViewport.pinched(from: start, magnification: 2, around: anchor, moved: moved, view: tall, frame: frame)
+        // Zoomed alone, the page would be pushed past the edge here and held back; with the fingers' move it is inside
+        // again, and the point that was under the fingers is still under them.
+        let under = try #require(end.framePoint(CGPoint(x: anchor.x + moved.width, y: anchor.y + moved.height), view: tall, frame: frame))
+        #expect(abs(under.x - pixel.x) < 1)
+        #expect(abs(under.y - pixel.y) < 1)
+    }
+
     @Test func theZoomedPageAlwaysCoversTheViewAndBarsStayBars() {
         // A tall view: the page is 361 wide and 226 tall with bars above and below at first.
         let tall = CGSize(width: 361, height: 410)

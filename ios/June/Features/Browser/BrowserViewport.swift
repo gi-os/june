@@ -20,9 +20,9 @@ struct BrowserViewport: Equatable, Sendable {
         let fit = BrowserGeometry.imageRect(view: view, frame: frame)
         guard fit.width > 0 else { return .zero }
         let size = CGSize(width: fit.width * scale, height: fit.height * scale)
-        return CGRect(x: view.width / 2 + offset.width - size.width / 2,
-                      y: view.height / 2 + offset.height - size.height / 2,
-                      width: size.width, height: size.height)
+        let x = view.width / 2 + offset.width - size.width / 2
+        let y = view.height / 2 + offset.height - size.height / 2
+        return CGRect(x: x, y: y, width: size.width, height: size.height)
     }
 
     /// A point in the view as a pixel in the page, or nil when it falls on the bars around the page.
@@ -30,8 +30,9 @@ struct BrowserViewport: Equatable, Sendable {
         let rect = pageRect(view: view, frame: frame)
         guard rect.width > 0, rect.contains(point) else { return nil }
         let pixelsPerPoint = frame.width / rect.width
-        return CGPoint(x: min(max((point.x - rect.minX) * pixelsPerPoint, 0), frame.width - 1),
-                       y: min(max((point.y - rect.minY) * pixelsPerPoint, 0), frame.height - 1))
+        let x = (point.x - rect.minX) * pixelsPerPoint
+        let y = (point.y - rect.minY) * pixelsPerPoint
+        return CGPoint(x: min(max(x, 0), frame.width - 1), y: min(max(y, 0), frame.height - 1))
     }
 
     /// A move in view points as a distance in page pixels.
@@ -48,10 +49,11 @@ struct BrowserViewport: Equatable, Sendable {
         out.scale = min(max(scale, 1), Self.maxScale)
         let fit = BrowserGeometry.imageRect(view: view, frame: frame)
         guard fit.width > 0 else { out.offset = .zero; return out }
-        let spare = CGSize(width: max(0, (fit.width * out.scale - view.width) / 2),
-                           height: max(0, (fit.height * out.scale - view.height) / 2))
-        out.offset = CGSize(width: min(max(offset.width, -spare.width), spare.width),
-                            height: min(max(offset.height, -spare.height), spare.height))
+        let spareX = max(0, (fit.width * out.scale - view.width) / 2)
+        let spareY = max(0, (fit.height * out.scale - view.height) / 2)
+        let x = min(max(offset.width, -spareX), spareX)
+        let y = min(max(offset.height, -spareY), spareY)
+        out.offset = CGSize(width: x, height: y)
         return out
     }
 
@@ -59,19 +61,29 @@ struct BrowserViewport: Equatable, Sendable {
     mutating func zoom(to newScale: CGFloat, around anchor: CGPoint, view: CGSize, frame: CGSize) {
         let target = min(max(newScale, 1), Self.maxScale)
         let ratio = target / scale
-        let dx = anchor.x - view.width / 2, dy = anchor.y - view.height / 2
-        offset = CGSize(width: dx - (dx - offset.width) * ratio, height: dy - (dy - offset.height) * ratio)
+        let dx = anchor.x - view.width / 2
+        let dy = anchor.y - view.height / 2
+        let x = dx - (dx - offset.width) * ratio
+        let y = dy - (dy - offset.height) * ratio
+        offset = CGSize(width: x, height: y)
         scale = target
         self = clamped(view: view, frame: frame)
     }
 
     /// A pinch: the view as it was when the fingers came down, zoomed by `magnification` about where they came down
-    /// and moved with them by `moved`.
+    /// and moved with them by `moved`. The page is kept inside the view once, at the end: keeping it inside half way
+    /// loses the part of the move that the fingers would have brought back.
     static func pinched(from start: BrowserViewport, magnification: CGFloat, around anchor: CGPoint, moved: CGSize,
                         view: CGSize, frame: CGSize) -> BrowserViewport {
+        let target = min(max(start.scale * magnification, 1), maxScale)
+        let ratio = target / start.scale
+        let dx = anchor.x - view.width / 2
+        let dy = anchor.y - view.height / 2
+        let x = dx - (dx - start.offset.width) * ratio
+        let y = dy - (dy - start.offset.height) * ratio
         var out = start
-        out.zoom(to: start.scale * magnification, around: anchor, view: view, frame: frame)
-        out.offset = CGSize(width: out.offset.width + moved.width, height: out.offset.height + moved.height)
+        out.scale = target
+        out.offset = CGSize(width: x + moved.width, height: y + moved.height)
         return out.clamped(view: view, frame: frame)
     }
 
@@ -93,8 +105,9 @@ struct BrowserViewport: Equatable, Sendable {
         guard fit.width > 0, frame.width > 0 else { return }
         scale = min(max(target, scale), Self.maxScale)
         let pointsPerPixel = fit.width * scale / frame.width
-        offset = CGSize(width: -(point.x - frame.width / 2) * pointsPerPixel,
-                        height: -(point.y - frame.height / 2) * pointsPerPixel)
+        let x = -(point.x - frame.width / 2) * pointsPerPixel
+        let y = -(point.y - frame.height / 2) * pointsPerPixel
+        offset = CGSize(width: x, height: y)
         self = clamped(view: view, frame: frame)
     }
 

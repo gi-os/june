@@ -13,6 +13,9 @@ final class ThreadChatStore {
     }
 
     let threadID: String
+    /// What is typed in the thread and not sent yet. It lives here, with the rest of the thread's state, so closing the
+    /// sheet (or something more urgent covering it) doesn't throw it away.
+    var draft = ""
     private(set) var messages: [Message] = []
     private(set) var waiting: [Waiting] = []
     private(set) var steerNotes: [Steer] = []

@@ -255,11 +255,14 @@ private struct BrowserContent: View {
     /// Where the last tap landed, in page pixels: the field being typed in, as far as the app can tell.
     @State private var lastTap: CGPoint?
     @State private var dragAccum = CGSize.zero
+    /// Where the finger that is moving the page came down, as a pixel of the page.
+    @State private var dragAnchor: CGPoint?
     @State private var lastScroll = Date.distantPast
     @FocusState private var addressFocused: Bool
     @FocusState private var typingFocused: Bool
 
     private static let zoomStep: CGFloat = 1.6
+    private static let zoomOutStep: CGFloat = 0.625   // one step back: 1 / 1.6
     /// How far in the page goes when the keyboard comes up for the field that was tapped.
     private static let typingScale: CGFloat = 1.8
 
@@ -404,55 +407,82 @@ private struct BrowserContent: View {
     /// The page's title and what the browser is doing. One line, so it never moves the page when the words change.
     private var statusRow: some View {
         let large = dynamicTypeSize.isAccessibilitySize
-        let row = large ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
-                        : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
-        return row {
-            Text(model.title.isEmpty ? " " : model.title)
-                .font(.footnote).foregroundStyle(Color.ink2).lineLimit(large ? nil : 1)
+        let lines: Int? = large ? nil : 1
+        let calling = model.state == .needsYou && model.connected
+        let stateColor: Color = calling ? Color.clayText : Color.ink
+        let title = model.title.isEmpty ? " " : model.title
+        return statusLayout {
+            Text(title)
+                .font(.footnote).foregroundStyle(Color.ink2).lineLimit(lines)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityHidden(model.title.isEmpty)
                 .accessibilityIdentifier("browserTitle")
             Text(model.stateLine)
                 .font(.subheadline.weight(.medium))
-                .foregroundStyle(model.state == .needsYou && model.connected ? Color.clayText : Color.ink)
-                .lineLimit(large ? nil : 1)
+                .foregroundStyle(stateColor)
+                .lineLimit(lines)
                 .accessibilityIdentifier("browserState")
         }
     }
 
-    /// The page, drawn aspect-fit in the room there is, and zoomable.
+    /// One line while the words are small; stacked and whole when they are not.
+    private var statusLayout: AnyLayout {
+        if dynamicTypeSize.isAccessibilitySize { return AnyLayout(VStackLayout(alignment: .leading, spacing: 2)) }
+        return AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
+    }
+
+    /// The page, drawn aspect-fit in the room there is, and zoomable. Kept in small pieces: one long chain of modifiers
+    /// and closures is more than some compilers can type-check.
     private var page: some View {
+        pageCanvas
+            .gesture(tapGesture)
+            .gesture(dragGesture)
+            .gesture(pinchGesture)
+            .modifier(PageAccessibility(title: model.title,
+                                        zoomIn: { zoom(by: Self.zoomStep) },
+                                        zoomOut: { zoom(by: Self.zoomOutStep) },
+                                        fit: { viewport = BrowserViewport() }))
+    }
+
+    private var pageCanvas: some View {
         ZStack {
             Color.gridPaper
-            if let image = model.frame {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFit()
-                    .scaleEffect(viewport.scale)
-                    .offset(viewport.offset)
-                    .accessibilityHidden(true)
-            } else {
-                ProgressView()
-            }
+            pageImage
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .clipShape(RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.line, lineWidth: 1))
-        .onGeometryChange(for: CGSize.self) { $0.size } action: { viewSize = $0 }
+        .onGeometryChange(for: CGSize.self) { proxy in proxy.size } action: { size in viewSize = size }
         .contentShape(Rectangle())
-        .gesture(PageTap { tap($0) })
-        .gesture(PageDrag(onMove: { drag(from: $0, by: $1) }, onEnd: { flushScroll(at: $0) }))
-        .gesture(PagePinch(onBegin: { pinchStart = viewport },
-                           onChange: { pinch($0, around: $1, moved: $2) },
-                           onEnd: { pinchStart = nil }))
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("June's browser, \(model.title.isEmpty ? "loading" : model.title)")
-        .accessibilityHint("Tap or drag to use the page.")
-        .accessibilityAddTraits([.isImage, .allowsDirectInteraction])
-        .accessibilityAction(named: "Zoom in") { zoom(by: Self.zoomStep) }
-        .accessibilityAction(named: "Zoom out") { zoom(by: 1 / Self.zoomStep) }
-        .accessibilityAction(named: "Show whole page") { viewport = BrowserViewport() }
-        .accessibilityIdentifier("browserFrame")
+    }
+
+    @ViewBuilder
+    private var pageImage: some View {
+        if let image = model.frame {
+            Image(uiImage: image)
+                .resizable()
+                .scaledToFit()
+                .scaleEffect(viewport.scale)
+                .offset(viewport.offset)
+                .accessibilityHidden(true)
+        } else {
+            ProgressView()
+        }
+    }
+
+    private var tapGesture: PageTap {
+        PageTap { point in tap(point) }
+    }
+
+    private var dragGesture: PageDrag {
+        PageDrag(onMove: { start, delta in drag(from: start, by: delta) },
+                 onEnd: { _ in endDrag() })
+    }
+
+    private var pinchGesture: PagePinch {
+        PagePinch(onBegin: { pinchStart = viewport },
+                  onChange: { magnification, anchor, moved in pinch(magnification, around: anchor, moved: moved) },
+                  onEnd: { pinchStart = nil })
     }
 
     private var failedView: some View {
@@ -547,20 +577,32 @@ private struct BrowserContent: View {
 
     /// The finger moves the zoomed page; what the page can't take scrolls the page itself.
     private func drag(from start: CGPoint, by delta: CGSize) {
+        // Where the finger came down is a point on the page. Found now, before the page moves under it, and kept.
+        if dragAnchor == nil { dragAnchor = pagePoint(under: start) }
         let left = viewport.pan(by: delta, view: viewSize, frame: model.frameSize)
         // Dragging the page up moves it down, so the scroll distance is the opposite of the finger.
         dragAccum.width -= left.width
         dragAccum.height -= left.height
-        if Date.now.timeIntervalSince(lastScroll) >= 0.25 { flushScroll(at: start) }
+        if Date.now.timeIntervalSince(lastScroll) >= 0.25 { flushScroll() }
     }
 
-    /// Sends what the finger has moved the page since the last time, at the point where it came down.
-    private func flushScroll(at start: CGPoint) {
+    private func endDrag() {
+        flushScroll()
+        dragAnchor = nil
+    }
+
+    /// The page pixel under a point of the view, or the middle of the page when the point is on the bars.
+    private func pagePoint(under point: CGPoint) -> CGPoint {
+        if let found = viewport.framePoint(point, view: viewSize, frame: model.frameSize) { return found }
+        return CGPoint(x: model.frameSize.width / 2, y: model.frameSize.height / 2)
+    }
+
+    /// Sends what the finger has moved the page since the last time, at the page point where it came down.
+    private func flushScroll() {
         defer { dragAccum = .zero }
         let distance = viewport.frameDistance(dragAccum, view: viewSize, frame: model.frameSize)
         guard abs(distance.width) >= 0.5 || abs(distance.height) >= 0.5 else { return }
-        let at = viewport.framePoint(start, view: viewSize, frame: model.frameSize)
-            ?? CGPoint(x: model.frameSize.width / 2, y: model.frameSize.height / 2)
+        let at = dragAnchor ?? CGPoint(x: model.frameSize.width / 2, y: model.frameSize.height / 2)
         model.send(.scroll(x: at.x.rounded(), y: at.y.rounded(), dx: distance.width.rounded(), dy: distance.height.rounded()))
         lastScroll = .now
     }
@@ -618,12 +660,14 @@ private struct BrowserBannerView: View {
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
+    /// Side by side while the words are small; the button goes under them from the larger sizes on.
+    private var row: AnyLayout {
+        if dynamicTypeSize >= .xLarge { return AnyLayout(VStackLayout(alignment: .leading, spacing: 10)) }
+        return AnyLayout(HStackLayout(alignment: .center, spacing: 12))
+    }
+
     var body: some View {
-        // Side by side while the words are small; the button goes under them from the larger sizes on.
-        let row = dynamicTypeSize >= .xLarge
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
-            : AnyLayout(HStackLayout(alignment: .center, spacing: 12))
-        return VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 6) {
             row { heading; button }
             if showsSite, let site = banner.site { BrowserSiteLine(site: site) }
             if let note = banner.note, !note.isEmpty {
@@ -679,5 +723,31 @@ private struct BrowserBannerView: View {
                 .accessibilityHint("Gives the browser back to June.")
                 .accessibilityIdentifier("browserHandBack")
         }
+    }
+}
+
+/// What VoiceOver says about the page, and the three things it can do with its zoom.
+private struct PageAccessibility: ViewModifier {
+    let title: String
+    let zoomIn: () -> Void
+    let zoomOut: () -> Void
+    let fit: () -> Void
+
+    private var label: String {
+        if title.isEmpty { return "June's browser, loading" }
+        return "June's browser, " + title
+    }
+
+    func body(content: Content) -> some View {
+        let traits: AccessibilityTraits = [.isImage, .allowsDirectInteraction]
+        return content
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(label)
+            .accessibilityHint("Tap or drag to use the page.")
+            .accessibilityAddTraits(traits)
+            .accessibilityAction(named: "Zoom in", zoomIn)
+            .accessibilityAction(named: "Zoom out", zoomOut)
+            .accessibilityAction(named: "Show whole page", fit)
+            .accessibilityIdentifier("browserFrame")
     }
 }

@@ -8,7 +8,14 @@ struct ThreadView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var chat: ThreadChatStore?
-    @State private var draft = ""
+    /// What is typed and not sent yet is kept with the thread's chat, not in this sheet, so it survives the sheet closing.
+    private var draft: String {
+        get { chat?.draft ?? "" }
+        nonmutating set { chat?.draft = newValue }
+    }
+    private var draftBinding: Binding<String> {
+        Binding(get: { draft }, set: { draft = $0 })
+    }
     @State private var renaming = false
     @State private var newTitle = ""
     @FocusState private var focused: Bool
@@ -178,7 +185,7 @@ struct ThreadView: View {
     }
 
     private func composer(_ chat: ThreadChatStore) -> some View {
-        let field = TextField("Message June", text: $draft)
+        let field = TextField("Message June", text: draftBinding)
             .font(.subheadline)
             .focused($focused)
             .submitLabel(.send)

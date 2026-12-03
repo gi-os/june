@@ -29,6 +29,8 @@ final class MockBrowserLive: BrowserLive, @unchecked Sendable {
     static let checkBox = CGRect(x: 384, y: 392, width: 56, height: 56)
     /// What counts as a tap on it: the box and its words, as on a real check.
     static let checkRow = CGRect(x: 364, y: 372, width: 520, height: 96)
+    /// The checkout's button, in page pixels. It takes you on once the box is ticked.
+    static let continueButton = CGRect(x: 384, y: 524, width: 260, height: 76)
 
     private static let pages: [(url: String, title: String, tint: UIColor)] = [
         (checkURL, "Checkout", UIColor(red: 0.96, green: 0.92, blue: 0.85, alpha: 1)),
@@ -71,7 +73,9 @@ final class MockBrowserLive: BrowserLive, @unchecked Sendable {
                 verified = true
                 return true
             }
-            if ticked { push(page: 0) }
+            // With the box ticked, the button takes you on to the next page.
+            let goesOn = lock.withLock { page == 0 && verified && !ticked && Self.continueButton.contains(CGPoint(x: x, y: y)) }
+            if ticked { push(page: 0) } else if goesOn { push(page: 1) }
         default:
             took()
         }
