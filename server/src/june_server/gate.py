@@ -263,16 +263,6 @@ def type_marked(backend, pin: str, text: str, submit: bool) -> Hand:
     return Hand("type", lambda: backend.type_marked(pin, text, submit), lambda done: "ok" if done else "page changed")
 
 
-def fill_login(backend, username: str, password: str, approved_url: str) -> Hand:
-    """The password goes from the password manager into the page, and nowhere else (never the log)."""
-    return Hand("sign in", lambda: backend.fill_login(username, password, approved_url), str)
-
-
-def fill_card(backend, card: dict, origin: str) -> Hand:
-    """The card goes from the password manager into the checkout, and nowhere else (never the log)."""
-    return Hand("fill the card", lambda: backend.fill_card(card, origin), str)
-
-
 def issue_card(cards, proposal_id: str, amount: str, currency: str, merchant: str, origin: str) -> Hand:
     """A one-time card for one approved purchase (``cards.py``). Returns its record and the stand-in for its number."""
     return Hand("make a one-time card", lambda: cards.issue(proposal_id, amount, currency, merchant, origin), lambda made: f"card ending {made[0].last4}")
@@ -292,6 +282,16 @@ def fill_one_time_card(backend, vault, stand_in: str, origin: str) -> Hand:
             details.clear()
 
     return Hand("fill the card", go, str)
+
+
+def fill_login(backend, username: str, password: str, approved_url: str) -> Hand:
+    """The password goes from the password manager into the page, and nowhere else (never the log)."""
+    return Hand("sign in", lambda: backend.fill_login(username, password, approved_url), str)
+
+
+def fill_card(backend, card: dict, origin: str) -> Hand:
+    """The card goes from the password manager into the checkout, and nowhere else (never the log)."""
+    return Hand("fill the card", lambda: backend.fill_card(card, origin), str)
 
 
 def agent_tool(tools, name: str, arguments: dict, turn: dict) -> Hand:
