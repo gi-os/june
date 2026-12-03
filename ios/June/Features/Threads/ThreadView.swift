@@ -194,7 +194,7 @@ struct ThreadView: View {
             .accessibilityIdentifier("threadField")
         let steer = Button {
             let text = draft
-            Task { if await chat.steer(text) { draft = "" } }
+            Task { if await chat.steer(text) { chat.clearDraft(ifSent: text) } }
         } label: {
             Image(systemName: "arrow.turn.up.right").font(.system(size: 16)).foregroundStyle(Color.ink2)
                 .frame(width: 44, height: 44).contentShape(Rectangle())

@@ -105,6 +105,16 @@ struct BrowserGeometryTests {
 }
 
 /// The page can be zoomed and moved, and a tap still lands under the finger.
+struct PageDragTests {
+    @Test func aFingerBeganWhereItCameDownAndAWheelWhereThePointerIs() {
+        let here = CGPoint(x: 200, y: 150)
+        // A finger that has moved 30 points right and 12 down came down at 170, 138.
+        #expect(PageDrag.origin(at: here, moved: CGPoint(x: 30, y: 12), touches: 1) == CGPoint(x: 170, y: 138))
+        // A wheel or a trackpad has no finger: what it has scrolled is not how far the pointer has moved.
+        #expect(PageDrag.origin(at: here, moved: CGPoint(x: 0, y: -40), touches: 0) == here)
+    }
+}
+
 struct BrowserViewportTests {
     let frame = CGSize(width: 1280, height: 800)
     let view = CGSize(width: 640, height: 400)

@@ -35,6 +35,14 @@ struct PageDrag: UIGestureRecognizerRepresentable {
 
     func makeCoordinator(converter: CoordinateSpaceConverter) -> Track { Track() }
 
+    /// Where the gesture began. A pan only begins once a finger has moved a little, so a finger's origin is where it is
+    /// less how far it has gone. A mouse wheel or a trackpad has no finger and no place of its own: the pointer is
+    /// where the gesture is, and what it has gone is a scroll, not a move of the pointer.
+    static func origin(at here: CGPoint, moved: CGPoint, touches: Int) -> CGPoint {
+        if touches == 0 { return here }
+        return CGPoint(x: here.x - moved.x, y: here.y - moved.y)
+    }
+
     func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
         let pan = UIPanGestureRecognizer()
         pan.minimumNumberOfTouches = 1
@@ -50,9 +58,9 @@ struct PageDrag: UIGestureRecognizerRepresentable {
         let moved = context.converter.localTranslation ?? .zero
         switch recognizer.state {
         case .began:
-            // A pan begins once the finger has moved a little: count from where it came down, so those points count too.
+            // Count from where it came down, so the points moved before the pan began count too.
             let here = context.converter.localLocation
-            track.start = CGPoint(x: here.x - moved.x, y: here.y - moved.y)
+            track.start = Self.origin(at: here, moved: moved, touches: recognizer.numberOfTouches)
             track.lastTranslation = .zero
             fallthrough
         case .changed:

@@ -16,6 +16,13 @@ final class ThreadChatStore {
     /// What is typed in the thread and not sent yet. It lives here, with the rest of the thread's state, so closing the
     /// sheet (or something more urgent covering it) doesn't throw it away.
     var draft = ""
+
+    /// Empties the draft once what was sent from it is on its way, unless it has been changed since: a send that
+    /// finishes late must not take with it what was typed meanwhile.
+    func clearDraft(ifSent text: String) {
+        if draft == text { draft = "" }
+    }
+
     private(set) var messages: [Message] = []
     private(set) var waiting: [Waiting] = []
     private(set) var steerNotes: [Steer] = []
