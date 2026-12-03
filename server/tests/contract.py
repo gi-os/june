@@ -482,6 +482,14 @@ TASK_EVENTS = {
 
 # --- setup ------------------------------------------------------------------
 
+CONNECTOR_ACCOUNT = {
+    "id": ident,
+    "label": text,
+    "mode": OneOf("read_only", "ask"),
+    "status": OneOf("on", "connecting", "needs_sign_in", "error"),
+    "detail": Opt(text),
+    "token_can_write": Opt(boolean),
+}
 SOURCE = {
     "id": ident,
     "name": text,
@@ -494,6 +502,8 @@ SOURCE = {
     "suggested": Opt(boolean),
     "why": Opt(text),
     "does": Opt(text),
+    "mode": Opt(OneOf("read_only", "ask")),
+    "accounts": Opt([CONNECTOR_ACCOUNT]),
 }
 SETUP = {
     "stage": OneOf("connect", "reading", "review", "done"),

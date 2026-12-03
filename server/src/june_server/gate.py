@@ -371,10 +371,11 @@ def connect(connector) -> Hand:
     return Hand("connect a service", connector.approve)
 
 
-def mcp_call(hub, server: str, tool: str, arguments: dict, session: int | None = None) -> Hand:
+def mcp_call(hub, server: str, tool: str, arguments: dict, session: int | None = None, account: str | None = None) -> Hand:
     """A tool on another tool server, by its own names. Returns (what came back, whether it failed). ``session`` is a
-    connector's sign-in the OK was for: after you sign in again (perhaps as someone else), it doesn't run."""
-    return Hand("call a tool server", lambda: hub.call_tool(server, tool, arguments, session), lambda sent: "failed" if sent[1] else "ok")
+    connector's sign-in the OK was for: after you sign in again (perhaps as someone else), it doesn't run. ``account`` is
+    the connector's account it is for."""
+    return Hand("call a tool server", lambda: hub.call_tool(server, tool, arguments, session, account), lambda sent: "failed" if sent[1] else "ok")
 
 
 def research(browse: Callable[[], Awaitable[Any]]) -> Hand:

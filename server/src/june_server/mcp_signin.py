@@ -16,6 +16,7 @@ import ipaddress
 import json
 import os
 import socket
+import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -178,6 +179,8 @@ class McpSignIn:
     callback_url: str
     status: str
     detail: str | None
+    metadata_url: str | None = None  # a client ID metadata document to name June by, for a service that takes one
+    _state_at: float = 0.0  # when the sign-in's state was made (monotonic), for ``Connectors.take_code``
     _sign_in: asyncio.Task | None = None
     _code: asyncio.Future | None = None
     _state: str | None = None
@@ -189,13 +192,18 @@ class McpSignIn:
     async def _nobody_to_sign_in(self) -> AuthorizationCodeResult:
         raise RuntimeError("signed out")  # the SDK wants a handler for the code too, even when the page was never opened
 
+    def sign_in_scope(self) -> str | None:
+        """The scopes to ask for, or None to leave it to the service."""
+        return None
+
     def _oauth(self, redirect=None, callback=None) -> OAuthClientProvider:
         metadata = OAuthClientMetadata(
             client_name="June", redirect_uris=[self.callback_url], grant_types=["authorization_code", "refresh_token"],
-            response_types=["code"], token_endpoint_auth_method="none",
+            response_types=["code"], token_endpoint_auth_method="none", scope=self.sign_in_scope(),
         )
         return OAuthClientProvider(
-            self.settings.url, metadata, self.tokens, redirect or self._asked_to_sign_in, callback or self._nobody_to_sign_in
+            self.settings.url, metadata, self.tokens, redirect or self._asked_to_sign_in, callback or self._nobody_to_sign_in,
+            client_metadata_url=self.metadata_url,
         )
 
     async def begin_sign_in(self) -> ConnectResult:
@@ -208,6 +216,7 @@ class McpSignIn:
 
         async def redirect(url: str) -> None:
             self._state = httpx2.URL(url).params.get("state")
+            self._state_at = time.monotonic()
             if not address.done():
                 address.set_result(url)
 

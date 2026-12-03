@@ -39,19 +39,19 @@ def build(calls: list, feed: dict | None = None) -> MCPServer:
         calls.append(("read_inbox", {}))
         return feed["text"]
 
-    @acme.tool()
+    @acme.tool(annotations=ToolAnnotations(read_only_hint=True))
     def search_pages(query: str) -> dict:
         """Find pages by words in them."""
         calls.append(("search_pages", {"query": query}))
         return {"results": [{"id": "p1", "title": "Garden plan"}, {"id": "p2", "title": "Trip list", "note": INJECTION}]}
 
-    @acme.tool()
+    @acme.tool(annotations=ToolAnnotations(read_only_hint=True))
     def get_page(id: str) -> dict:
         """Read one page."""
         calls.append(("get_page", {"id": id}))
         return {"id": id, "title": "Garden plan", "text": "Plant beans in May."}
 
-    @acme.tool()
+    @acme.tool(annotations=ToolAnnotations(read_only_hint=True))
     def get_note() -> dict:
         """Read a note that holds a key (made here from parts) and tries to close the fence around it."""
         calls.append(("get_note", {}))

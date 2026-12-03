@@ -38,6 +38,11 @@ class Entry:
     asks: tuple[str, ...] = ()  # patterns for what you might ask for without naming it ("my todo list")
     docs: str = ""  # the service's own page that names the address
     approve: str = "writes"  # "writes": a tool that only reads runs at once, the rest ask. "all": every call asks
+    # What a sign-in asks for. A service with read scopes gives June a key that can only read when the account is read
+    # only; one with none can't (the account says so: ``token_can_write``). ``write_scopes`` are asked for as well when
+    # changes are allowed. Space-separated, as OAuth writes them.
+    read_scopes: str = ""
+    write_scopes: str = ""
 
     def __post_init__(self) -> None:
         where = f"[[connectors.add]] {self.id!r}"

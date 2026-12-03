@@ -364,9 +364,9 @@ class Rig:
         # Tool servers: what June sends, with the arguments as a card shows them.
         call_tool = state.mcp.call_tool
 
-        async def mcp_call(server, tool, arguments, session=None):
+        async def mcp_call(server, tool, arguments, session=None, account=None):
             self.out("mcp", tool, json.dumps(arguments, ensure_ascii=False, sort_keys=True))
-            return await call_tool(server, tool, arguments, session)
+            return await call_tool(server, tool, arguments, session, account)
 
         state.mcp.call_tool = mcp_call
 
