@@ -205,8 +205,12 @@ struct ChatView: View {
 
     /// Notes sent to June while she works, with what became of each.
     @ViewBuilder private var steerNoteRow: some View {
-        if !store.steerNotes.isEmpty {
+        if !store.steerNotes.isEmpty || store.steerError != nil {
             VStack(alignment: .trailing, spacing: 4) {
+                if let error = store.steerError {
+                    Text(error).font(.footnote).foregroundStyle(Color.clayText)
+                        .accessibilityIdentifier("steerError")
+                }
                 ForEach(store.steerNotes) { note in
                     VStack(alignment: .trailing, spacing: 2) {
                         Text(note.text).font(.footnote).foregroundStyle(Color.ink2).lineLimit(2)
@@ -361,7 +365,18 @@ private struct MessageView: View {
 
     /// A message the server knows by its own id (not one still being sent) can start a thread.
     private var canThread: Bool {
-        threads.available == true && !message.id.hasPrefix("local_") && !message.id.hasPrefix("pending_") && !message.text.isEmpty
+        threads.available == true && !message.id.hasPrefix("local_") && !message.id.hasPrefix("pending_")
+            && (!message.text.isEmpty || message.images?.isEmpty == false)
+    }
+
+    /// What a thread started from this message is called until the server names it.
+    private var titleHint: String { message.text.isEmpty ? "Photo" : String(message.text.prefix(60)) }
+
+    /// The threads started from this message: what the server said, plus one this phone started since.
+    private var threadLinks: [ThreadLink] {
+        if let known = message.threads, !known.isEmpty { return known }
+        guard let id = threads.existing(.message, message.id), let thread = threads.threads.first(where: { $0.id == id }) else { return [] }
+        return [ThreadLink(id: thread.id, title: thread.title, count: thread.count)]
     }
 
     var body: some View {
@@ -382,19 +397,19 @@ private struct MessageView: View {
             if let id = threads.existing(.message, message.id), let thread = threads.threads.first(where: { $0.id == id }) {
                 threads.show(thread)
             } else {
-                await threads.start(.message, id: message.id, title: String(message.text.prefix(60)))
+                await threads.start(.message, id: message.id, title: titleHint)
             }
         }
     }
 
     /// "3 replies" under a message that threads started from.
     @ViewBuilder private var repliesLine: some View {
-        if let links = message.threads, !links.isEmpty, threads.available == true {
-            ForEach(links) { link in
+        if !threadLinks.isEmpty, threads.available == true {
+            ForEach(threadLinks) { link in
                 Button {
                     Task {
                         if let known = threads.threads.first(where: { $0.id == link.id }) { threads.show(known) }
-                        else { await threads.start(.message, id: message.id, title: String(message.text.prefix(60))) }
+                        else { await threads.start(.message, id: message.id, title: titleHint) }
                     }
                 } label: {
                     Label(link.repliesText, systemImage: "text.bubble")

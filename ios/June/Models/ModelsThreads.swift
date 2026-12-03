@@ -84,6 +84,17 @@ struct ThreadLink: Codable, Hashable, Sendable, Identifiable {
 /// The body of `POST /chat/threads`.
 struct NewThreadRequest: Encodable, Sendable, Equatable {
     var from: ChatThread.From
+
+    private enum CodingKeys: String, CodingKey { case from }
+    private enum FromKeys: String, CodingKey { case kind, id }
+
+    /// The contract's body is `{ "from": { "kind", "id" } }`; the title is only a hint for the sample server.
+    func encode(to encoder: Encoder) throws {
+        var outer = encoder.container(keyedBy: CodingKeys.self)
+        var inner = outer.nestedContainer(keyedBy: FromKeys.self, forKey: .from)
+        try inner.encode(from.kind, forKey: .kind)
+        try inner.encode(from.id, forKey: .id)
+    }
 }
 
 // MARK: Queue and steer

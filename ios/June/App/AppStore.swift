@@ -131,6 +131,8 @@ final class AppStore {
     private(set) var queuedPositions: [String: Int] = [:]
     /// Notes sent to June while she works in main, with their status.
     private(set) var steerNotes: [Steer] = []
+    /// Why the last steer note didn't go, shown above the composer. Cleared by the next one that does.
+    var steerError: String?
     var agent: SendMessageRequest.Agent = .auto
     /// Where June's default model runs, from `/status`. Nil until known, and on servers older than 0.7 (at home).
     var brain: ServerStatus.Brain?
@@ -418,7 +420,7 @@ final class AppStore {
     private func loadAll() async {
         let version = apiVersion
         // Clear first, so data from the previous source (sample data or another server) never lingers.
-        today = nil; setup = nil; brain = nil; needsSetup = false; setupDismissed = false; pendingConsent = nil; chatQueueing = false; steerNotes = []; queuedPositions = [:]; messages = []; chatSeenUpTo = nil; boards = []; nights = []; dayPages = [:]; agents = []; openBoardID = nil
+        today = nil; setup = nil; brain = nil; needsSetup = false; setupDismissed = false; pendingConsent = nil; chatQueueing = false; steerNotes = []; steerError = nil; queuedPositions = [:]; messages = []; chatSeenUpTo = nil; boards = []; nights = []; dayPages = [:]; agents = []; openBoardID = nil
         failedMessageIDs = []
         unsentPhotos = [:]
         guard let api else {
@@ -877,12 +879,13 @@ final class AppStore {
     func steer(_ text: String) async -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, let api else { return false }
-        guard trimmed.count <= SteerLimits.longest else { errorMessage = "That note is too long."; return false }
+        guard trimmed.count <= SteerLimits.longest else { steerError = "That note is too long."; return false }
         do {
             upsertSteer(try await api.steer(text: trimmed, thread: nil))
+            steerError = nil
             return true
         } catch {
-            errorMessage = ThreadChatStore.steerMessage(error)
+            steerError = ThreadChatStore.steerMessage(error)
             return false
         }
     }

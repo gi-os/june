@@ -15,6 +15,19 @@ final class ThreadsStore {
     /// The thread showing as a sheet.
     var open: ChatThread?
 
+    /// The chat state of each thread opened, kept while the connection stays, so a message still waiting keeps its
+    /// "Take back" when the sheet is closed and opened again.
+    private var chats: [String: ThreadChatStore] = [:]
+
+    /// The chat for a thread: the one already open or sending, or a new one.
+    func chat(for id: String) -> ThreadChatStore {
+        if let known = chats[id] { return known }
+        let made = ThreadChatStore(threadID: id, resolver: resolveAPI)
+        made.onConsent = { [weak self] consent in self?.app?.pendingConsent = consent }
+        chats[id] = made
+        return made
+    }
+
     /// Threads this phone started or learned of, by what they started from, so a card or message says "Open thread".
     private(set) var byOrigin: [String: String] = [:]
 
@@ -25,7 +38,7 @@ final class ThreadsStore {
     init(api: any JuneAPI) { resolveAPI = { api } }
 
     func reset() {
-        threads = []; archived = []; available = nil; starting = []; errorMessage = nil; open = nil; byOrigin = [:]
+        threads = []; archived = []; available = nil; starting = []; errorMessage = nil; open = nil; byOrigin = [:]; chats = [:]
         generation += 1
         app?.chatQueueing = false
     }
@@ -45,6 +58,7 @@ final class ThreadsStore {
     func existing(_ kind: ChatThread.From.Kind, _ id: String) -> String? { byOrigin[Self.originKey(kind, id)] }
 
     func load() async {
+        guard resolveAPI() != nil else { return }      // nothing to ask yet (no server, or not paired)
         let mine = generation
         isLoading = true
         defer { isLoading = false }
@@ -67,7 +81,8 @@ final class ThreadsStore {
     func loadArchived() async {
         let mine = generation
         do {
-            let list = try await client().threads(archived: true)
+            // The server's archived list may hold active threads too: only the archived ones belong in this section.
+            let list = try await client().threads(archived: true).filter { $0.archived == true }
             guard mine == generation else { return }
             archived = list
             remember(list)

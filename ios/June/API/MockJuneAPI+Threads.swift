@@ -43,8 +43,9 @@ final class MockThreadsState: @unchecked Sendable {
 
     // MARK: Threads
 
+    /// Like the real server: asking for archived ones also returns the active ones, so the app has to tell them apart.
     func list(archived: Bool) -> [ChatThread] {
-        locked { threads.filter { ($0.archived ?? false) == archived }.sorted { ($0.updatedAt ?? .distantPast) > ($1.updatedAt ?? .distantPast) } }
+        locked { threads.filter { archived || ($0.archived ?? false) == false }.sorted { ($0.updatedAt ?? .distantPast) > ($1.updatedAt ?? .distantPast) } }
     }
 
     func thread(_ id: String) -> ChatThread? { locked { threads.first { $0.id == id } } }
@@ -187,6 +188,7 @@ extension MockJuneAPI {
             title = main.first { $0.id == from.id }?.text
                 ?? MockThreadsState.shared.list(archived: false).flatMap { MockThreadsState.shared.history($0.id) }.first { $0.id == from.id }?.text
         }
+        title = title ?? from.title                    // a photo with no words: the app's hint
         if let short = title, short.count > 40 { title = String(short.prefix(40)) + "…" }
         guard let made = MockThreadsState.shared.thread(for: from, title: title) else { throw Self.threadNotFound }
         return made

@@ -53,12 +53,15 @@ struct JuneApp: App {
                 .environment(pinned)
                 .environment(threads)
                 .task { store.reload() }
+                // Does this server have threads? (Today shows "Ask about this card" only if it does.)
+                .task { await threads.load() }
                 // june://pair links from the server.
                 .onOpenURL { store.open($0) }
                 // A new connection (sample data on or off, another server): forget what the stores hold.
                 .onChange(of: store.apiVersion) {
                     setupStore.reset(); actions.reset(); liveCards.reset()
                     privacy.reset(); meetings.reset(); money.reset(); apps.reset(); desk.reset(); pinned.reset(); threads.reset()
+                    Task { await threads.load() }
                 }
                 // Each time June comes to the front, send what's new on the phone (at most hourly), and bring in
                 // what June said by herself meanwhile, whichever tab is open.

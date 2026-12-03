@@ -27,6 +27,7 @@ final class ThreadChatStore {
     @ObservationIgnored private var streams = 0
     init(threadID: String, app: AppStore) { self.threadID = threadID; resolveAPI = { [unowned app] in app.api } }
     init(threadID: String, api: any JuneAPI) { self.threadID = threadID; resolveAPI = { api } }
+    init(threadID: String, resolver: @escaping @MainActor () -> (any JuneAPI)?) { self.threadID = threadID; resolveAPI = resolver }
 
     private func client() throws -> any JuneAPI {
         guard let api = resolveAPI() else { throw JuneAPIError.notConfigured }
@@ -34,6 +35,8 @@ final class ThreadChatStore {
     }
 
     func load() async {
+        // While a reply or a waiting message is in flight this store already has the latest; reading would drop it.
+        guard !working else { return }
         isLoading = true
         defer { isLoading = false }
         do {

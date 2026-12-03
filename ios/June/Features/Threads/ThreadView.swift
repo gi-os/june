@@ -40,8 +40,7 @@ struct ThreadView: View {
             }
         }
         .task {
-            let store = ThreadChatStore(threadID: thread.id, app: app)
-            store.onConsent = { [weak app] consent in app?.pendingConsent = consent }
+            let store = threads.chat(for: thread.id)
             chat = store
             await store.load()
         }
@@ -92,12 +91,42 @@ struct ThreadView: View {
                 .padding(.leading, 48)
                 .accessibilityLabel("You: \(message.text)")
         case .june:
-            Text(message.text.isEmpty ? "…" : message.text)
-                .serif(18, relativeTo: .body).foregroundStyle(Color.ink)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityLabel("June: \(message.text)")
+            VStack(alignment: .leading, spacing: 8) {
+                Text(message.text.isEmpty ? "…" : message.text)
+                    .serif(18, relativeTo: .body).foregroundStyle(Color.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel("June: \(message.text)")
+                ForEach(message.proposals ?? []) { proposal in proposalRow(proposal) }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+
+    /// A request June made in the thread. Review closes the thread first, so the review sheet can open.
+    private func proposalRow(_ proposal: Proposal) -> some View {
+        Button {
+            threads.open = nil
+            Task {
+                try? await Task.sleep(for: .milliseconds(450))
+                app.perform(Action(id: "act_\(proposal.id)", label: "Review", kind: .approve, target: proposal.id))
+            }
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "checkmark.seal").font(.footnote.weight(.semibold))
+                Text(proposal.title + (proposal.cost.map { " · " + $0.formatted } ?? ""))
+                    .font(.subheadline).lineLimit(2).multilineTextAlignment(.leading)
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right").font(.caption.weight(.bold)).foregroundStyle(Color.ink2)
+            }
+            .foregroundStyle(Color.ink)
+            .padding(.horizontal, 14).frame(minHeight: 44)
+            .background(Color.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Color.line, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(proposal.title)
+        .accessibilityHint("Opens the request")
+        .accessibilityIdentifier("threadProposal-\(proposal.id)")
     }
 
     private func waitingRow(_ item: ThreadChatStore.Waiting, _ chat: ThreadChatStore) -> some View {

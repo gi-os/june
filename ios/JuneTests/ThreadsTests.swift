@@ -172,6 +172,48 @@ struct ThreadsStoreTests {
         #expect(store.existing(.card, card.id) == store.open?.id)
     }
 
+    @Test func theArchivedListHoldsOnlyArchivedThreadsEvenIfTheServerSendsBoth() async throws {
+        let (store, _) = makeStore()
+        await store.load()
+        await store.start(.message, id: "msg_2", title: "Where did I leave the GPU box setup?")
+        let second = try #require(store.open)
+        store.open = nil
+        let first = try #require(store.threads.first { $0.id == "thr_sample" })
+        await store.archive(first, true)
+        // The sample server, like the real one, answers `archived=true` with active threads too.
+        let all = try await MockJuneAPI().threads(archived: true)
+        #expect(all.map(\.id).contains(second.id) && all.map(\.id).contains(first.id))
+        await store.loadArchived()
+        #expect(store.archived.map(\.id) == [first.id])
+        await store.archive(first, false)
+        #expect(store.threads.filter { $0.id == first.id }.count == 1)       // restored once, not twice
+    }
+
+    @Test func aThreadKeepsItsChatWhileTheConnectionStays() async {
+        let (store, _) = makeStore()
+        await store.load()
+        let one = store.chat(for: "thr_sample")
+        #expect(store.chat(for: "thr_sample") === one)
+        #expect(store.chat(for: "thr_other") !== one)
+        store.reset()
+        #expect(store.chat(for: "thr_sample") !== one)
+    }
+
+    @Test func aPhotoWithNoWordsStillStartsAThread() async throws {
+        let (store, _) = makeStore()
+        await store.load()
+        await store.start(.message, id: "img_msg_1", title: "Photo")
+        #expect(store.open?.from.id == "img_msg_1" && store.open?.shownTitle == "About: Photo")
+    }
+
+    @Test func withNoConnectionThereIsNothingToAsk() async {
+        let app = AppStore(defaults: UserDefaults(suiteName: "test.\(UUID().uuidString)")!)
+        app.useSampleData = false           // no server set: no api
+        let store = ThreadsStore(app: app)
+        await store.load()
+        #expect(store.available == nil && store.errorMessage == nil)
+    }
+
     @Test func renameAndArchive() async throws {
         let (store, _) = makeStore()
         await store.load()
@@ -340,10 +382,24 @@ struct MainChatQueueTests {
         #expect(app.steerNotes.first?.status == .read)
     }
 
-    @Test func aNoteWithNothingInProgressIsTurnedDown() async {
+    @Test func aNoteWithNothingInProgressIsTurnedDownAndSaysWhy() async {
         let app = makeApp()
         #expect(!(await app.steer("hello?")))
-        #expect(app.errorMessage == "June isn't writing a reply right now. Send a message instead.")
+        #expect(app.steerError == "June isn't writing a reply right now. Send a message instead.")
+        #expect(!(await app.steer(String(repeating: "a", count: SteerLimits.longest + 1))))
+        #expect(app.steerError == "That note is too long.")
+    }
+
+    @Test func aNoteThatGoesClearsTheReason() async {
+        let app = makeApp()
+        app.chatQueueing = true
+        _ = await app.steer("too early")
+        #expect(app.steerError != nil)
+        app.submit("Tell me about the box")
+        for _ in 0..<40 where !app.isSending { try? await Task.sleep(nanoseconds: 25_000_000) }
+        #expect(await app.steer("one line please"))
+        #expect(app.steerError == nil)
+        for _ in 0..<400 where app.isSending { try? await Task.sleep(nanoseconds: 25_000_000) }
     }
 }
 
@@ -372,6 +428,9 @@ struct ThreadsWireTests {
         seen = try #require(ThreadsStubProtocol.seen(host: host))
         #expect(seen.method == "POST" && seen.path == "/v1/chat/threads")
         #expect(body() == #"{"from":{"kind":"message","id":"m1"}}"# || body() == #"{"from":{"id":"m1","kind":"message"}}"#)
+        // The title is only a hint for the sample server: the contract's body has kind and id, nothing else.
+        _ = try await client.createThread(from: .init(kind: .card, id: "c9", title: "Order a latte"))
+        #expect(!body().contains("title") && !body().contains("Order a latte"))
 
         _ = try await client.patchThread(id: "thr_2", title: "New name", archived: nil)
         seen = try #require(ThreadsStubProtocol.seen(host: host))
