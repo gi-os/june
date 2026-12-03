@@ -35,7 +35,7 @@ class FakeMailbox:
         self.inside[copy.message_id] = {"to": list(to), "subject": subject, "text": text}
         return copy
 
-    def take_back(self, copy: Copy) -> str:
+    def remove_copy(self, copy: Copy) -> str:
         if self.down:
             raise MailError(self.down)
         if copy.message_id in self.edited:

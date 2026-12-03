@@ -20,7 +20,7 @@ async def save_draft(draft_id: str, state: State = Depends(get_state)) -> Draft:
 
 
 @router.delete("/drafts/{draft_id}/save", response_model=Draft, **OUT)
-async def take_back_draft(draft_id: str, state: State = Depends(get_state)) -> Draft:
+async def remove_copy_draft(draft_id: str, state: State = Depends(get_state)) -> Draft:
     """Undo: take the copy out of the Drafts folder, if it is still there."""
     draft, _ = await state.save_to_mail(draft_id, owner=True, undo=True)
     return state.styled_draft(draft)

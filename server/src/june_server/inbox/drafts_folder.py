@@ -5,7 +5,7 @@ the one other thing June does to a mailbox, and it is kept apart from the reader
 
 - ``file_draft``: add one message, flagged ``\\Draft``, to the account's Drafts folder (IMAP ``APPEND``). Nothing is
   sent. Saving again takes the earlier copy out first, if it is still there.
-- ``take_back``: find a copy June made by its ``Message-ID`` and delete that one message, if it is still there.
+- ``remove_copy``: find a copy June made by its ``Message-ID`` and delete that one message, if it is still there.
   The owner's own drafts, and anything they changed in their mail app, are never touched, and June doesn't read
   the folder back.
 
@@ -58,7 +58,7 @@ class MailWriter(Protocol):
 
     def file_draft(self, draft_id: str, to: list[str], subject: str, text: str, *, account: str | None = None, replace: Copy | None = None) -> Copy: ...
 
-    def take_back(self, copy: Copy) -> str: ...
+    def remove_copy(self, copy: Copy) -> str: ...
 
 
 def fingerprint(text: str) -> str:
@@ -163,7 +163,7 @@ class ImapDrafts:
         finally:
             _close(client)
 
-    def take_back(self, copy: Copy) -> str:
+    def remove_copy(self, copy: Copy) -> str:
         """Take June's copy out. ``removed``, ``gone`` (it was already not there) or ``changed`` (the owner edited it in
         their mail app, so June leaves it). A mailbox that refuses, or can't be searched, raises ``MailError``: the copy
         may still be there, so June keeps pointing at it."""

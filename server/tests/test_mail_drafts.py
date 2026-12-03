@@ -322,13 +322,13 @@ def test_a_folder_is_found_by_its_flag_or_its_usual_name_and_a_missing_one_is_sa
 def test_a_copy_is_removed_by_its_message_id_and_only_that_message(tmp_path):
     client = Client(found=(b"7",))
     box = writer(tmp_path, client)
-    gone = box.take_back(Copy(box.accounts()[0], "My Drafts", mid("drf_1.abc")))
+    gone = box.remove_copy(Copy(box.accounts()[0], "My Drafts", mid("drf_1.abc")))
     assert gone == "removed"
     kinds = [call[:3] for call in client.calls if call[0] == "uid"]
     assert ("uid", "SEARCH", None) in kinds and any(call[:3] == ("uid", "STORE", "7") for call in client.calls)
     assert any(call[:2] == ("uid", "EXPUNGE") and call[2] == "7" for call in client.calls)  # UID EXPUNGE: never the owner's own marked mail
     assert not any(call[0] == "expunge" for call in client.calls)
-    assert writer(tmp_path, Client(found=())).take_back(Copy(box.accounts()[0], "My Drafts", mid("x"))) == "gone"  # already gone
+    assert writer(tmp_path, Client(found=())).remove_copy(Copy(box.accounts()[0], "My Drafts", mid("x"))) == "gone"  # already gone
 
 
 def test_saving_again_removes_the_earlier_copy_first(tmp_path):
@@ -363,10 +363,10 @@ def test_a_copy_the_owner_edited_in_their_mail_app_is_left_alone_even_with_the_s
     box = writer(tmp_path, Client(body=edited))
     copy = Copy(box.accounts()[0], "My Drafts", ident, fingerprint("Hi Dana, the words June wrote."))
     client = Client(body=edited)
-    assert writer(tmp_path, client).take_back(copy) == "changed"
+    assert writer(tmp_path, client).remove_copy(copy) == "changed"
     assert not any(call[0] == "uid" and call[1] == "STORE" for call in client.calls)
     same = Client(body=mine)  # still the words June put in (a mail app may re-wrap them): it goes
-    assert writer(tmp_path, same).take_back(copy) == "removed"
+    assert writer(tmp_path, same).remove_copy(copy) == "removed"
     # Saving again leaves the owner's edit alone as well, and still adds the new copy.
     again = Client(body=edited)
     writer(tmp_path, again).file_draft("drf_1", [DANA], "Lease", "A new version.", replace=copy)
@@ -378,7 +378,7 @@ def test_a_server_that_refuses_a_step_never_reads_as_the_copy_being_gone(tmp_pat
     copy = Copy(box.accounts()[0], "My Drafts", mid("drf_1.abc"))
     for failing in ("select", "SEARCH", "STORE"):
         with pytest.raises(MailError):
-            writer(tmp_path, Client(fail=failing)).take_back(copy)
+            writer(tmp_path, Client(fail=failing)).remove_copy(copy)
 
 
 def test_a_replacement_goes_to_the_account_that_holds_the_copy_even_after_the_accounts_were_reordered(tmp_path):

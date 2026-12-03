@@ -32,7 +32,7 @@ EXECUTORS = {
     "call_tool",  # a call to another tool server
     "write_file",  # commands.write_file
     "_go",  # a Hand, carried out
-    "file_draft", "take_back",  # the owner's Drafts folder: a copy of a draft put in, and taken out (inbox/drafts_folder.py)
+    "file_draft", "remove_copy",  # the owner's Drafts folder: a copy of a draft put in, and taken out (inbox/drafts_folder.py)
 }
 # Common words count only on these owners: the command runner, the skill store, and State.remember.
 EXECUTOR_METHODS = {
