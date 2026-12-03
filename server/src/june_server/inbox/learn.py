@@ -45,7 +45,7 @@ Reply with only a JSON object:
   "promises": [{{"what": "...", "to": "...", "by": "YYYY-MM-DD or empty"}}]
 }}
 
-- facts: short plain sentences that stand on their own, using names, never "he" or "she". Who people are and how the owner knows them, plans and dates, orders and deliveries, bills, what someone asked for or promised. "about" is the page it belongs on: a person, a place or company (kind "place"), or a plan, order or bill (kind "project"). Facts about the owner go on "{owner}". At most {most}.
+- facts: short plain sentences that stand on their own, using names, never "he" or "she", and calling the person this wiki is about {owner}, never "the owner" or "the user". Who people are and how the owner knows them, plans and dates, orders and deliveries, bills, what someone asked for or promised. "about" is the page it belongs on: a person, a place or company (kind "place"), or a plan, order or bill (kind "project"). Facts about the owner go on "{owner}". At most {most}.
 - waiting_on_owner: true only if the last message is from someone else and asks the owner something or expects an answer that has not been given.
 - events: things coming up with a date or time. deliveries: orders or packages on their way, with the day they should arrive. promises: things the owner said they would do for someone, as a short phrase that starts with a verb ("send Robin the slides"), with "to" the person it is for.
 - Today is {today}. Turn words like "Thursday" or "next week" into dates. Leave out anything you can't date.

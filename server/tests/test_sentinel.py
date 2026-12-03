@@ -613,7 +613,7 @@ def test_guard_stops_when_the_owner_says_no(sentinel, tmp_path):
         raise AssertionError("ran")
 
     result = run(sentinel.guard("command.run", "rm x", "", action, ask=ask))
-    assert not result.ran and result.why_not == "The owner said no"
+    assert not result.ran and result.why_not == "They said no"
     assert lines(tmp_path / "audit.jsonl")[-1]["result"] == "declined"
 
 
