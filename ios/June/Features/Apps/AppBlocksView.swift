@@ -198,6 +198,7 @@ private struct AppListView: View {
     let items: [Block.Row]
     let empty: String?
     let context: AppContext
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         if items.isEmpty {
@@ -236,12 +237,11 @@ private struct AppListView: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(item.title).font(.subheadline).foregroundStyle(Color.ink)
                 if let detail = item.detail { Text(detail).font(.caption).foregroundStyle(Color.ink2) }
+                // At accessibility sizes there is no room beside the title, so the value goes under it.
+                if typeSize.isAccessibilitySize, let value = item.value { valueText(value, tone: item.tone) }
             }
             Spacer(minLength: 8)
-            if let value = item.value {
-                Text(value).font(.subheadline.monospacedDigit()).foregroundStyle((item.tone ?? .neutral).text)
-                    .multilineTextAlignment(.trailing)
-            }
+            if !typeSize.isAccessibilitySize, let value = item.value { valueText(value, tone: item.tone) }
             if tappable {
                 Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(Color.ink3)
                     .accessibilityHidden(true)
@@ -251,6 +251,11 @@ private struct AppListView: View {
         .padding(.vertical, 10)
         .frame(minHeight: 44)
         .contentShape(Rectangle())
+    }
+
+    private func valueText(_ value: String, tone: Tone?) -> some View {
+        Text(value).font(.subheadline.monospacedDigit()).foregroundStyle((tone ?? .neutral).text)
+            .multilineTextAlignment(typeSize.isAccessibilitySize ? .leading : .trailing)
     }
 }
 
