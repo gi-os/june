@@ -15,6 +15,7 @@ router = APIRouter(tags=["Today"])
 
 @router.get("/today", response_model=Today, **OUT)
 def today(state: State = Depends(get_state)) -> Today:
+    state.stream.release()  # what waited for quiet hours or room
     if state.real:
         return state.life.today()
     moment = clock.now()
@@ -40,6 +41,8 @@ async def today_stream(state: State = Depends(get_state)) -> StreamingResponse:
 
 @router.post("/cards/{card_id}/actions/{action_id}", response_model=Card, **OUT)
 async def card_action(card_id: str, action_id: str, state: State = Depends(get_state)) -> Card:
+    if card_id not in state.today.cards and action_id in ("act_keep", "act_not_now"):
+        return state.stream.press(card_id, action_id)  # a follow-up Today makes for itself
     if state.real and card_id not in state.today.cards:
         return await state.press_card(card_id, action_id)  # a card built from your data: Done on a reminder
     return state.today.press(card_id, action_id)
