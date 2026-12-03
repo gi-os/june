@@ -151,7 +151,12 @@ BRANCH_BACKGROUND = ('import json, sys\nrequest = json.load(sys.stdin)\nbranch =
                      'print(json.dumps({"notes": [], "items": [], "cache": {"branch": branch}}))\n')
 
 
-def test_run_gives_a_required_setting_from_the_samples_and_says_when_it_is_missing(tmp_path):
+def test_run_gives_a_required_setting_from_the_samples_and_says_when_it_is_missing(tmp_path, monkeypatch):
+    import tempfile
+
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(scratch))  # where the runs make their scratch folders
     folder = tmp_path / "branch-hours"
     (folder / "sample").mkdir(parents=True)
     (folder / "app.toml").write_text(BRANCH_MANIFEST.lstrip())
@@ -161,6 +166,11 @@ def test_run_gives_a_required_setting_from_the_samples_and_says_when_it_is_missi
     (folder / "sample" / "settings.json").write_text('{"branch": "Uptown"}')
     code, text = said_by(["run", str(folder), "background", "--run-here"])
     assert code != 0 and "sample/settings.json: Pick one of its choices" in text
+    (folder / "sample" / "settings.json").write_text("[]")
+    code, text = said_by(["run", str(folder), "background", "--run-here"])
+    assert code != 0 and "sample/settings.json: settings are names and values" in text
+    assert list(scratch.iterdir()) == []  # a sample that doesn't check leaves nothing behind
     (folder / "sample" / "settings.json").write_text('{"branch": "Riverside"}')
     code, text = said_by(["run", str(folder), "background", "--run-here"])
     assert code == 0 and '"branch": "Riverside"' in text, text
+    assert list(scratch.iterdir()) == []  # a run that worked leaves nothing behind either

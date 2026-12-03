@@ -205,20 +205,37 @@ async def dry_run(folder: Path, part: str, *, tool: str = "", arguments: dict | 
     except ManifestError as problem:
         raise SystemExit("june app: " + "; ".join(problem.problems)) from None
     m = package.manifest
-    fenced = backend is None or getattr(backend, "name", "") != "fake"
-    if backend is None:
-        backend, fenced = _backend()
-    if not fenced:
-        if not here:
-            raise SystemExit(f"june app: {NOT_RUN}")
-        say(NOT_FENCED)
-    scratch = Path(tempfile.mkdtemp(prefix="june-app-run-"))
+    # Every sample is read and checked before anything is made on disk, so a bad one leaves nothing behind.
     data = _sample(folder, "data.json", {})
     recorded_lines = []
     if (folder / "sample" / "http.jsonl").is_file():
         for line in (folder / "sample" / "http.jsonl").read_text(encoding="utf-8").splitlines():
             if line.strip():
-                recorded_lines.append(json.loads(line))
+                try:
+                    recorded_lines.append(json.loads(line))
+                except ValueError:
+                    raise SystemExit("june app: sample/http.jsonl has a line that isn't JSON") from None
+    # The settings an owner would set, from sample/settings.json, checked as PATCH /apps/{id} checks them. A required
+    # one that is still missing is said before anything runs: an installed app with it unset doesn't run either.
+    try:
+        settings = Packages._settings(m, _sample(folder, "settings.json", {}))
+    except ApiError as problem:
+        raise SystemExit(f"june app: sample/settings.json: {problem.message}") from None
+    missing = [s.id for s in m.settings if s.required and not settings.get(s.id, "").strip()]
+    if missing and part in ("view", "background"):
+        raise SystemExit(f"june app: put a value for {', '.join(missing)} in sample/settings.json (a required setting)")
+    fenced = backend is None or getattr(backend, "name", "") != "fake"
+    made = None  # a fallback back end's folder, made here and removed at the end
+    if backend is None:
+        backend, fenced = _backend()
+        made = getattr(backend, "root", None) if not fenced else None
+    if not fenced:
+        if not here:
+            if made is not None:
+                shutil.rmtree(made, ignore_errors=True)
+            raise SystemExit(f"june app: {NOT_RUN}")
+        say(NOT_FENCED)
+    scratch = Path(tempfile.mkdtemp(prefix="june-app-run-"))
     sentinel = Sentinel(scratch / "data")
     gate = Gate(sentinel)
     packages = Packages(
@@ -229,16 +246,6 @@ async def dry_run(folder: Path, part: str, *, tool: str = "", arguments: dict | 
     runtime = packages.runtime
     runtime._connect, runtime._upstream = site.connect, ssl.create_default_context(cadata=runtime.ca.pem().decode())
     now = "2026-12-02T07:00:00+00:00"
-    # The settings an owner would set, from sample/settings.json, checked as PATCH /apps/{id} checks them. A required
-    # one that is still missing is said before anything runs: an installed app with it unset doesn't run either.
-    raw_settings = _sample(folder, "settings.json", {})
-    try:
-        settings = packages._settings(m, raw_settings) if raw_settings else {}
-    except ApiError as problem:
-        raise SystemExit(f"june app: sample/settings.json: {problem.message}") from None
-    missing = [s.id for s in m.settings if s.required and not settings.get(s.id, "").strip()]
-    if missing and part in ("view", "background"):
-        raise SystemExit(f"june app: put a value for {', '.join(missing)} in sample/settings.json (a required setting)")
     record = Record(
         install_id="app_00000000", package_id=m.id, name=m.name, version=m.version, digest=package.digest, origin="catalog" if catalog else "outside",
         installed_at=now, updated_at=now, hosts=[host.host for host in m.hosts], settings=settings,
@@ -282,6 +289,8 @@ async def dry_run(folder: Path, part: str, *, tool: str = "", arguments: dict | 
     finally:
         await runtime.stop()
         shutil.rmtree(scratch, ignore_errors=True)
+        if made is not None:
+            shutil.rmtree(made, ignore_errors=True)
 
 
 # --- check ---------------------------------------------------------------------------------------------

@@ -49,6 +49,13 @@ UPDATE_FIELDS = ("name", "version", "digest", "reviewed", "reach", "hosts", "pin
                  "review_pins", "updated_at")  # fmt: skip
 
 
+
+def _key(version: str) -> tuple[int, ...]:
+    try:
+        return tuple(int(n) for n in version.split("."))
+    except ValueError:
+        return ()
+
 @dataclass
 class AccountRecord:
     id: str  # card-1
@@ -298,7 +305,9 @@ class Store:
             shutil.rmtree(folder / "package")
             shutil.copytree(last / "package", folder / "package")
             shutil.rmtree(last)
-            current.skipped = current.version
+            # The highest version the owner rolled back from: a second roll back doesn't let the first one in again.
+            if not current.skipped or _key(current.version) > _key(current.skipped):
+                current.skipped = current.version
             for key in ("version", "digest", "pins", "tool_defs", "reach", "hosts", "held", "name"):
                 setattr(current, key, old.get(key, getattr(current, key)))
             current.updated_at = self._now().isoformat()

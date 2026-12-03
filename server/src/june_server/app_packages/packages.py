@@ -257,8 +257,8 @@ class Packages:
             newest = index.latest(record.package_id)
             if newest is None or newest.key() <= tuple(int(n) for n in record.version.split(".")):
                 continue
-            if newest.version == record.skipped:  # the owner rolled back from this one: only a newer one goes in by itself
-                continue
+            if record.skipped and newest.key() <= tuple(int(n) for n in record.skipped.split(".")):
+                continue  # the owner rolled back from this one (or a later one): only a newer one goes in by itself
             try:
                 done = await self.update(record.install_id, self.catalog.package(newest).folder, "catalog", newest.reviewed)
             except Exception as problem:  # one app's broken update (rolled back already) never stops the others
@@ -832,7 +832,8 @@ class Packages:
             out["proposal"] = proposal
         return out
 
-    def _settings(self, manifest: Manifest, values: dict) -> dict:
+    @staticmethod
+    def _settings(manifest: Manifest, values: dict) -> dict:
         if not isinstance(values, dict):
             raise ApiError(422, "invalid_request", "settings are names and values")
         kept = {}
