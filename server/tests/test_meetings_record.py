@@ -320,6 +320,38 @@ def test_an_upload_with_no_new_part_for_a_day_is_deleted(home, monkeypatch):
     assert home.files(meeting) == ["parts/000001"]
 
 
+def test_a_sweep_that_fails_does_not_end_the_sweeping(home, monkeypatch, caplog):
+    """A full disk or a permission error is one bad sweep. The loop says so and sweeps again, so audio kept "for a day"
+    is still deleted after it, and so are the parts of an upload nobody finished."""
+    from june_server import meetings
+
+    calls: list[int] = []
+
+    def sweep() -> None:
+        calls.append(1)
+        if len(calls) == 1:
+            raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(home.meetings, "sweep", sweep)
+    monkeypatch.setattr(meetings, "SWEEP_EVERY", 0.01)
+
+    async def run() -> bool:
+        task = asyncio.create_task(home.meetings._sweep_forever())
+        for _ in range(750):
+            if len(calls) >= 3 or task.done():
+                break
+            await asyncio.sleep(0.02)
+        ended = task.done()
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        return ended
+
+    with caplog.at_level("ERROR", logger="june.meetings"):
+        ended = asyncio.run(run())
+    assert not ended and len(calls) >= 3  # the failed sweep did not end the loop: it went on, twice more
+    assert "Couldn't clear out old recordings" in caplog.text
+
+
 # --- when transcribing fails ---------------------------------------------------------------------------------
 
 
