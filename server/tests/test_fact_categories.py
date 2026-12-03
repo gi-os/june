@@ -124,7 +124,8 @@ def test_a_bank_and_a_doctor_mail_fact_stay_home_from_a_cloud_model_and_go_to_th
     store = rig.state.mine.store
     sam(store)
     pages = store.pages()
-    assert "mail" not in cloud(rig)  # the default never-send does not hold mail back
+    rig.state.privacy.settings.never_send = ["messages", "health", "money", "location"]  # mail is let go: what a setup before 0.11 kept
+    assert "mail" not in cloud(rig)  # so the list does not hold mail back, and only the category tags do
     seen = texts(rig.state.shield(pages, cloud(rig)))
     assert PLAIN_FACT in seen and "balance due on a loan" in " ".join(seen)  # the owner's own note stays
     assert BANK_FACT not in seen and DOCTOR_FACT not in seen
@@ -134,6 +135,7 @@ def test_a_bank_and_a_doctor_mail_fact_stay_home_from_a_cloud_model_and_go_to_th
 
 def test_a_bank_and_a_doctor_mail_fact_are_not_given_over_mcp(rig):  # noqa: F811
     store = rig.state.mine.store
+    rig.state.privacy.settings.never_send = ["messages", "health", "money", "location"]  # mail is let go: only the category tags hold the bank and the doctor back
     sam(store)
     rig.state.mine.index.rebuild(store.pages(), store.head())
     token = pair(rig.client)

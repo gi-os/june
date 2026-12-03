@@ -1,12 +1,11 @@
 """App packages (contract 0.11, "App packages"): the catalog, installing, modes and pauses, accounts and keys.
 
-Served now, and left out of the OpenAPI schema until contract 0.11 (PR 139) is on main and lists them
-(``tests/test_contract_doc.py`` checks the schema against docs/api.md). Then drop ``include_in_schema``.
+In the OpenAPI schema, as contract 0.11 lists them (``tests/test_contract_doc.py`` checks the schema against
+docs/api.md).
 
-``GET /apps``, ``GET /apps/{id}`` and ``DELETE /apps/{id}`` belong to the 0.9 apps (``routes/apps.py``). They don't
-hand ids of packages to ``state.packages`` (``summary``, ``view``, ``remove``) yet, so a package's view is at
-``GET /apps/{id}/about``. This router must come before ``routes/apps.py`` in ``routes/__init__.py``, so
-``/apps/catalog`` and ``/apps/install`` aren't taken for an app id.
+``GET /apps``, ``GET /apps/{id}``, its ``refresh`` and ``actions``, and ``DELETE /apps/{id}`` are the 0.9 apps'
+routes (``routes/apps.py``), which hand a package's id to ``state.packages``. This router must come before
+``routes/apps.py`` in ``routes/__init__.py``, so ``/apps/catalog`` and ``/apps/install`` aren't taken for an app id.
 """
 
 from fastapi import APIRouter, Body, Depends, Request, Response
@@ -16,7 +15,7 @@ from ..errors import ApiError
 from ..state import State
 from .proposals import came_privately
 
-router = APIRouter(tags=["Apps"], include_in_schema=False)
+router = APIRouter(tags=["Apps"])
 
 
 @router.get("/apps/catalog")
@@ -32,16 +31,10 @@ async def install(body: dict = Body(...), state: State = Depends(get_state)):
     return await state.packages.install_from_catalog(str(body.get("package_id") or ""), body.get("version"))
 
 
-@router.get("/apps/{app_id}/about")
-async def about(app_id: str, state: State = Depends(get_state)) -> dict:
-    """A package's ``AppView``, with ``about``."""
-    return state.packages.view(app_id)
-
-
 @router.patch("/apps/{app_id}")
 async def patch_app(app_id: str, body: dict = Body(...), state: State = Depends(get_state)) -> dict:
     """Mode, pause, notes muted and settings. Less applies at once; more comes back as a ``policy.change`` proposal."""
-    return state.packages.patch(app_id, body)
+    return await state.packages.change(app_id, body)
 
 
 @router.post("/apps/{app_id}/accounts")

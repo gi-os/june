@@ -63,7 +63,7 @@ If it fails, the script names the step, and the full output is in `ios/release-b
 - `ios/June/PrivacyInfo.xcprivacy` is the privacy manifest. `ITSAppUsesNonExemptEncryption` is `NO` in the app's Info.plist.
 - A fresh install opens with a welcome, and the app runs on sample data with no server. That is what App Review sees.
 - `ios/screenshots.sh` makes the App Store screenshots in `ios/screenshots/`.
-- `ios/install.sh` still installs on your own phone with a free Apple ID. It ignores `Signing.xcconfig`.
+- `ios/install.sh` still installs on your own phone with a free Apple ID. It ignores `Signing.xcconfig`. A free Apple ID can't sign Push Notifications, so it builds without that capability: notifications only arrive on TestFlight and App Store builds.
 
 ## One-time steps
 
@@ -77,7 +77,7 @@ If it fails, the script names the step, and the full output is in `ios/release-b
 ### 2. Make the app
 
 1. Pick a bundle ID you own, in reverse-domain form, like `com.yourname.june`. `io.github.gi-os.june` also works if that is already registered to your paid team.
-2. [Certificates, Identifiers & Profiles](https://developer.apple.com/account/resources/identifiers/list) > Identifiers > + > App IDs > App. Enter the description and the explicit bundle ID. June needs no capabilities (no push, no iCloud), so leave them all off.
+2. [Certificates, Identifiers & Profiles](https://developer.apple.com/account/resources/identifiers/list) > Identifiers > + > App IDs > App. Enter the description and the explicit bundle ID. June needs one capability: tick **Push Notifications**, so June can reach you when the app is closed. Leave the rest off (no iCloud, no sign in with Apple). The project's entitlement says `development`; the export for App Store Connect re-signs it as `production`.
 3. [App Store Connect](https://appstoreconnect.apple.com) > Apps > + > New App:
    - Platform: iOS. Primary language: English (U.S.).
    - Bundle ID: the one you just made.

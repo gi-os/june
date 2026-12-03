@@ -33,7 +33,11 @@ final class MockPhoneState: @unchecked Sendable {
                       reminder: .init(title: "Oat milk", list: "Groceries")),
             PhoneTask(id: "ptk_sample_card", kind: .reminderAdd, createdAt: .now.addingTimeInterval(-60),
                       reminder: .init(title: "Buy a birthday card", list: "Reminders", due: tomorrow,
-                                      notes: "For Sam", priority: .medium))
+                                      notes: "For Sam", priority: .medium)),
+            // June adds lunch to the calendar: the phone does it with EventKit (sample mode: the sample calendar).
+            PhoneTask(id: "ptk_sample_lunch", kind: .eventAdd, createdAt: .now.addingTimeInterval(-30),
+                      event: .init(title: "Lunch with Avery", startsAt: "\(tomorrow)T12:30:00-05:00",
+                                   endsAt: "\(tomorrow)T13:30:00-05:00", calendar: "Home", location: "Fig & Olive", alerts: [15]))
         ]
     }
 

@@ -79,6 +79,14 @@ final class AppStore {
     var moneyRoute = LaunchFlags.bool("JuneMoney")
     /// June's browser showing as a sheet or on the right page.
     var browserRoute = false
+    /// What June Did, showing as a sheet. `-JuneActivity YES` opens it on launch.
+    var activityRoute = UserDefaults.standard.bool(forKey: "JuneActivity")
+    /// The notification settings, showing as a sheet. Settings shows the same screen as a row. `-JuneNotifications YES` opens it on launch.
+    var notificationSettingsRoute = UserDefaults.standard.bool(forKey: "JuneNotifications")
+    /// Set once a phone is paired: the app offers notifications when the person is back on the main screen.
+    var notificationOfferPending = false
+    /// A notification tapped while a wiki page or a draft is open. It waits, so unsaved text isn't thrown away.
+    var pendingNotification: PushPayload?
     /// The Reminders screen showing as a sheet or on the right page.
     var remindersRoute = false
     /// The apps June made, showing as a sheet or on the right page. `-JuneApp app_budget` opens one on launch.
@@ -219,7 +227,7 @@ final class AppStore {
     /// Bumps whenever `api` is rebuilt, so the area stores know to forget what they hold.
     private(set) var apiVersion = 0
     private let sampleAPI: MockJuneAPI
-    private let defaults: UserDefaults
+    let defaults: UserDefaults
     private enum Keys {
         static let sample = "useSampleData"
         static let welcomed = "JuneWelcomed"
@@ -275,6 +283,7 @@ final class AppStore {
     }
 
     private func rebuildAPI() {
+        let previousAPI = api
         resetForNewConnection()
         apiVersion += 1
         appliedServerURL = HTTPJuneAPI.normalizedAddress(serverURL)
@@ -288,6 +297,7 @@ final class AppStore {
                 Task { @MainActor in self?.handleUnauthorized(server: address, token: token) }
             }
         }
+        notePushConnection(server: appliedServerURL, token: appliedToken, previous: previousAPI)
     }
 
     /// True when the address in the field is the server the client talks to, however it's spelled.
@@ -363,6 +373,21 @@ final class AppStore {
         refreshPairing()
         guard HTTPJuneAPI.normalizedAddress(serverURL) == HTTPJuneAPI.normalizedAddress(address) else { return }
         if useSampleData { useSampleData = false } else { rebuildAPI(); reload() }
+        notificationOfferPending = true
+    }
+
+    /// "Set up June at home" is showing (from the welcome).
+    var showFirstRun = false
+
+    /// Pairs for the first-run steps and answers nil, or why not. The steps show the reason themselves, so the
+    /// Settings link and its message are left empty.
+    func firstRunPair(_ link: PairingLink) async -> String? {
+        pairingNote = nil
+        pairingLinkMessage = nil
+        await pair(with: link)
+        defer { pairingLinkMessage = nil }
+        if pairingLinkMessage != nil, pairingNote == nil { return nil }
+        return pairingNote ?? "Could not pair."
     }
 
     /// A pairing link waiting for the person to confirm it in Settings. Nothing changes until they do.
@@ -378,6 +403,7 @@ final class AppStore {
             if url.scheme?.lowercased() == "june", url.host()?.lowercased() == "pair" {
                 pairingNote = nil
                 showWelcome = false
+                showFirstRun = false   // a link from outside goes to Settings, where it is read and confirmed
                 pairingLink = nil
                 pairingLinkMessage = "Could not read this pairing link."
                 setupDismissed = true
@@ -389,6 +415,7 @@ final class AppStore {
         case .pair(let pairing):
             pairingNote = nil
             showWelcome = false
+            showFirstRun = false   // guided setup steps aside: Settings shows this link and waits for the tap
             pairingLink = pairing
             pairingLinkMessage = nil
             setupDismissed = true   // Setup would cover Settings; it comes back with the next load if it's still needed.
@@ -566,6 +593,18 @@ final class AppStore {
         proposalRoute = nil; draftRoute = nil; moneyRoute = false; browserRoute = false; remindersRoute = false; appsRoute = nil; wikiRoute = nil; deskTaskID = nil
     }
 
+    /// A tab chosen from the menu or the keyboard: what covers the tabs goes (on the phone layout, the details are sheets; on
+    /// the spread they are the right page and stay). Desk is only there on the spread, so on the phone layout it isn't chosen.
+    func showTabFromMenu(_ tab: JuneTab) {
+        if tab == .desk, !isWide { return }
+        showSettings = false
+        if !isWide {
+            proposalRoute = nil; draftRoute = nil; moneyRoute = false; browserRoute = false; appsRoute = nil; wikiRoute = nil
+        }
+        meetingRoute = nil
+        self.tab = tab
+    }
+
     /// Shows the apps June made, or one of them: a sheet on the phone, the right page on the spread.
     func openApps(_ id: String? = nil) {
         if showSettings { applyServerAddress() }
@@ -600,7 +639,7 @@ final class AppStore {
         wikiRoute = WikiRoute(id: id)
     }
 
-    private func openLink(_ target: String) {
+    func openLink(_ target: String) {
         guard let url = URL(string: target), let scheme = url.scheme?.lowercased() else { return }
         switch scheme {
         case "june":
@@ -619,6 +658,8 @@ final class AppStore {
         case .browser: openBrowser()
         case .reminders: openReminders()
         case .apps(let id): openApps(id)
+        case .activity: openActivity()
+        case .notificationSettings: openSettings("notifications")
         case .meeting(let id): meetingRoute = id
         case .screen(let tab, let detail):
             self.tab = tab
@@ -903,6 +944,8 @@ final class AppStore {
             for try await event in stream {
                 handoff?.finish()
                 switch event {
+                case .accepted:
+                    break         // only here to let the next message go (above)
                 case .queued(let id, let position):
                     queuedPositions[pending] = position
                     queuedIDs[pending] = (id, mine)
