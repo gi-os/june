@@ -863,6 +863,19 @@ def test_claude_cant_use_a_connector_kept_home_even_when_it_asks_for_it(real_set
         client.__exit__(None, None, None)
 
 
+def test_what_i_can_do_doesnt_list_a_connector_kept_home_for_claude(real_settings, acme, fake_claude):
+    client = claude_server(real_settings, acme)
+    try:
+        sign_in(client, acme)
+        keep_home(client, ACME)
+        fake_claude.replies += [tool_call("what_i_can_do"), "ok"]
+        send(client, text="what can you do for me?")
+        handed = json.dumps(fake_claude.calls[-1].body["messages"])
+        assert "mcp__con_acme__" not in handed and "search_pages" not in handed  # its tools are not named to Claude either
+    finally:
+        client.__exit__(None, None, None)
+
+
 def test_a_change_you_approved_doesnt_run_if_you_then_keep_the_connector_home(real_settings, acme, fake_claude):
     client = claude_server(real_settings, acme)
     try:

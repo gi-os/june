@@ -1,0 +1,28 @@
+format = 1
+
+[app]
+id = "june.spending-watch"
+name = "Spending Watch"
+version = "1.0.0"
+publisher = "June"
+does = "Tells you when a category's spending this month passes your limit"
+pebble = "ochre"
+license = "Apache-2.0"
+source = "https://github.com/gi-os/june/tree/main/server/src/june_server/app_catalog/apps/june.spending-watch"
+
+[reads]
+kinds = ["money"]
+why = "To add up this month's spending by category"
+
+[[settings]]
+id = "limit"
+label = "Monthly limit per category"
+kind = "text"
+
+[view]
+file = "view.py"
+
+[background]
+file = "background.py"
+every = "6h"
+window = "08:00-20:00"
