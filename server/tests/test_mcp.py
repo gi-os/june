@@ -252,6 +252,15 @@ def test_the_claude_app_s_own_address_wins_over_the_phone_s(settings):
         assert resource["resource"] == "https://june.example.com/mcp"
 
 
+def test_a_server_with_only_the_claude_app_s_tunnel_has_no_docs(settings):
+    import dataclasses
+
+    tunnel = dataclasses.replace(settings, server=dataclasses.replace(settings.server, connect_url="https://june.example.com", docs=True))
+    with TestClient(create_app(tunnel)) as client:
+        for path in ("/docs", "/redoc", "/openapi.json"):
+            assert client.get(path).status_code == 404, path
+
+
 def test_a_client_at_the_phone_s_address_signs_in_there(settings):
     """Claude Code on the tailnet, while the Claude app has its own tunnel: each is told about, and signs in at, its own address."""
     import dataclasses
