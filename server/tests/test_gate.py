@@ -43,6 +43,7 @@ EXECUTOR_METHODS = {
     # The live view's keys and scrolling, on the browser (press and scroll are common words elsewhere: a card's press).
     *((owner, method) for owner in ("backend", "_backend", "browser") for method in ("press", "scroll", "type_text", "tap")),
     ("state", "remember"), ("june", "remember"), ("self", "remember"),
+    ("pinned", "apply"), ("pinned", "owner_edit"),  # the owner's pinned texts: approved by the gate, or by the owner's own app
 }
 # The modules that define an executor may use their own. Keep this list short.
 ALLOWED = {
@@ -52,6 +53,7 @@ ALLOWED = {
     "workroom.py": {"run", "put"},  # the workroom's own command line
     "rooms.py": {"run", "put", "spawn"},  # the rooms' back ends for commands, the browser and tool programs
     "commands.py": {"write_file", "run_command"},  # Commands.run_in_room, which only the gate calls
+    "routes/pinned.py": {"owner_edit"},  # a PATCH from an app device: the owner's own hand
     "app_packages/runtime.py": {"run", "put", "spawn", "call_tool"},  # an app's rooms, and AppRuntime.call_tool, which only the gate calls
 }
 
