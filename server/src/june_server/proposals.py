@@ -590,6 +590,18 @@ class Drafts:
         self._save()
         return draft
 
+    def discard(self, draft_id: str) -> None:
+        """Put away a draft June wrote (the undo of writing it), with its card on Today. Refused (409) for one you
+        edited, opened or are sending: it is yours now."""
+        self.get(draft_id)
+        if self._kept(draft_id):
+            raise ApiError(409, "conflict", "This draft is yours now")
+        self._items.pop(draft_id)
+        self._originals.pop(draft_id, None)
+        self._save()
+        if self._on_evicted:
+            self._on_evicted(draft_id)
+
     def open(self, draft_id: str) -> Draft:
         """You looked at a draft: it stays."""
         draft = self.get(draft_id)
