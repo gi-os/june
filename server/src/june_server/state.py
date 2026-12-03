@@ -394,6 +394,7 @@ class State:
         self.today = TodayCards(sample_cards, settings.sample_delay, review=self.voice.review)
         self.trace = Trace(settings.server.data_dir if self.real else None)  # what the loop does, for `june trace`
         self.proposals = Proposals(settings.sample_delay, self._proposal_changed, settings.server.data_dir / "proposals.json" if self.real else None)
+        self.proposals.on_decided = self._answer_logged  # every yes and no goes in the gate's log
         # App packages (app_packages/): installed apps, their rooms in the workroom and their tools through the gate.
         self.packages = Packages(
             self.gate, self.proposals, root=settings.server.data_dir / "packages", backend=self.rooms.backend if self.rooms.on else None,
@@ -2083,6 +2084,14 @@ class State:
             self.changes.task_done(task)
         if (jobs := getattr(self, "jobs", None)) is not None:
             jobs.task_ended(task)  # a run of a job that failed after it started
+
+    def _answer_logged(self, proposal: Proposal, result: str, who) -> None:
+        """A yes or no to a proposal, in the gate's log: which one, and from which device and with which key."""
+        intent = proposal.intent
+        self.gate.sentinel.approval(
+            intent.kind if intent else proposal.kind, intent.target if intent else proposal.title, result, proposal=proposal.id,
+            device=(who.device_id or "") if who else "", by=(who.name or "") if who else "", signed_with=who.signed_with if who else "",
+        )
 
     def _proposal_changed(self, proposal: Proposal) -> None:
         if getattr(self, "notifier", None) is not None:  # not yet, while the sample proposals are being added

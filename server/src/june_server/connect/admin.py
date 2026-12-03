@@ -57,7 +57,10 @@ def run(argv: list[str]) -> None:
     if args.action == "revoke":
         if not args.id:
             raise SystemExit("june: say which connection to end. june connections lists them.")
-        if args.id not in {app["id"] for app in _apps(devices)} or devices.revoke_id(args.id) is None:
+        from ..sentinel import Sentinel  # late: only a removal writes to the log
+
+        devices.note = Sentinel(settings.server.data_dir, repair=False).admin  # the gate's log, as the server writes it
+        if args.id not in {app["id"] for app in _apps(devices)} or devices.revoke_id(args.id, by="terminal") is None:
             raise SystemExit(f"june: there is no connected app {args.id}. june connections lists them.")
         print(f"Ended {args.id}. It stops working at once.")
         return
