@@ -138,7 +138,7 @@ struct LearnedView: View {
                     .foregroundStyle(Color.ink)
                     .fixedSize(horizontal: false, vertical: true)
                 if let score = night.score {
-                    Text("Test score \(score.before) to \(score.after) · \(score.questions) questions")
+                    Text("Test score \(score.before) to \(score.after) · \(CountText.count(score.questions, "question"))")
                         .font(.caption).foregroundStyle(Color.ink2)
                 }
                 if let voice = night.voice?.summary {

@@ -35,7 +35,7 @@ struct SourcesList: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(phase.label).font(.subheadline.weight(.medium)).foregroundStyle(Color.ink)
                         if let progress = setup.setup?.progress, let total = progress.itemsTotal, total > 0 {
-                            Text("\(progress.itemsRead.formatted(.number.locale(Locale(identifier: "en_US")))) of \(total.formatted(.number.locale(Locale(identifier: "en_US"))))")
+                            Text("\(CountText.number(progress.itemsRead)) of \(CountText.number(total))")
                                 .font(.footnote).foregroundStyle(Color.ink2)
                         }
                     }
@@ -196,7 +196,7 @@ private struct SourceRow: View {
     private var detailLine: String? {
         var parts: [String] = []
         if let detail = source.detail, !source.isNotBuiltYet { parts.append(detail) }
-        if let items = source.items { parts.append("\(items.formatted(.number.locale(Locale(identifier: "en_US")))) items") }
+        if let items = source.items { parts.append(CountText.items(items)) }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
