@@ -155,6 +155,7 @@ class TaskStore:
         self._delay = delay
         self._runs: dict[str, TaskRun] = {}
         self._jobs: set[asyncio.Task] = set()
+        self._running: dict[str, asyncio.Task] = {}  # the real tasks, by id, so one can be stopped
         self._count = 0
         self._to_start: list[TaskRun] = []
         self.on_approval: Callable[[TaskRun, dict], None] | None = None  # see TaskRun.on_approval
@@ -277,8 +278,21 @@ class TaskStore:
                 run.emit("message", _message(run, f"couldn't finish this: {problem}", []))
                 run.emit("status", {"status": "failed"})
 
-        self._spawn(guarded())
+        job = self._spawn(guarded())
+        self._running[run.task.id] = job
+        job.add_done_callback(lambda _, task_id=run.task.id: self._running.pop(task_id, None))
         return run.task
+
+    def cancel(self, task_id: str, why: str = "stopped") -> bool:
+        """Stop a real task that is still going (working, or waiting for an OK). It ends as failed, with ``why`` as its last
+        message. False when there is nothing running to stop."""
+        run, job = self._runs.get(task_id), self._running.get(task_id)
+        if run is None or job is None or job.done() or run.task.status in TERMINAL:
+            return False
+        job.cancel()
+        run.emit("message", _message(run, why, []))
+        run.emit("status", {"status": "failed"})
+        return True
 
     def create(self, title: str, agent_id: str, model: str) -> Task:
         """A new task. The scripted agent starts on it right away."""
@@ -334,10 +348,11 @@ class TaskStore:
         await asyncio.gather(*self._jobs, return_exceptions=True)
         self._jobs.clear()
 
-    def _spawn(self, work) -> None:
+    def _spawn(self, work) -> asyncio.Task:
         job = asyncio.create_task(work)
         self._jobs.add(job)
         job.add_done_callback(self._jobs.discard)
+        return job
 
     async def _work(self, run: TaskRun, slow: bool = False) -> None:
         pause = self._delay * (6 if slow else 2)

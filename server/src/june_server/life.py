@@ -21,7 +21,7 @@ from collections import Counter
 
 from . import clock
 from .activity import RECAP_AT
-from .importer import clean
+from .places import MOST_PLACES, observe
 from .voice import check
 from .notes_service import meeting_id
 from .models import (
@@ -40,31 +40,6 @@ from .models import (
 )
 
 log = logging.getLogger("june.life")
-
-PLACED_SOURCES = ("photos", "location")
-
-
-def _moment(raw) -> dt.datetime | None:
-    try:
-        moment = dt.datetime.fromisoformat(str(raw).replace("Z", "+00:00")) if raw else None
-    except ValueError:
-        return None
-    if moment is not None and moment.tzinfo is None:
-        moment = moment.replace(tzinfo=dt.timezone.utc)
-    return moment
-
-
-def _spot(data) -> tuple[float, float] | None:
-    """(lat, lon) from an item's ``data``, rounded to three decimals, or None when it has none that make sense."""
-    if not isinstance(data, dict):
-        return None
-    lat, lon = data.get("lat"), data.get("lon")
-    for value in (lat, lon):
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
-            return None
-    if not (-90 <= lat <= 90 and -180 <= lon <= 180):
-        return None
-    return round(lat, 3), round(lon, 3)
 
 CARD_LIMIT = 8
 SOON = dt.timedelta(hours=3)
@@ -556,53 +531,29 @@ class Life:
                     item.on_map = True
         return boards
 
-    MOST_PLACES = 1000
-
     def places(self) -> list[Place]:
-        """The places with a page and a spot: one per place name in your named photos and visits.
+        """The places with a page and a spot: one per place page in your named photos and visits (``places.observe``).
 
-        A place stands at the spot (the phone's coordinates, rounded to three decimals) most of its photos
-        and visits share. One without a spot, a time or a page isn't listed. Newest first. Coordinates are
-        read here and nowhere else: they are not in any page, card or prompt (``brain.shielded``)."""
-        store = self.state.mine.store
-        pages: dict[str, object] = {}  # a name's page, looked up once
-        found: dict[str, dict] = {}  # by page: two names can lead to one page (a merge keeps the old title as an alias)
-        for source in PLACED_SOURCES:
-            for item in self.state.importer.items(source).values():
-                name = clean(item.get("place"), 80)
-                moment = _moment(item.get("at"))
-                if not name or moment is None:
-                    continue
-                if name not in pages:
-                    page = store.find(name)
-                    pages[name] = page if page is not None and page.kind == "place" else None  # a project of that name is no place
-                page = pages[name]
-                if page is None:
-                    continue
-                here = found.setdefault(page.id, {"page": page, "count": 0, "last": moment, "spots": {}})
-                here["count"] += 1
-                here["last"] = max(here["last"], moment)
-                spot = _spot(item.get("data"))
-                if spot is not None:
-                    here["spots"][spot] = here["spots"].get(spot, 0) + 1
+        A place stands at the spot (the phone's coordinates, rounded to three decimals) most of its photos and
+        visits share. One without a spot isn't listed. Newest first. Coordinates are read here and nowhere
+        else: they are not in any page, card or prompt (``brain.shielded``)."""
         places = []
-        for here in found.values():
-            if not here["spots"]:
+        for here in observe(self.state.importer, self.state.mine.store).values():
+            if here.spot is None:
                 continue
-            page = here["page"]
-            lat, lon = max(here["spots"].items(), key=lambda spot: (spot[1], spot[0]))[0]
+            lat, lon = here.spot
             places.append(
                 Place(
-                    id="plc_" + hashlib.sha256(page.id.encode()).hexdigest()[:12],
-                    name=page.title,
+                    id="plc_" + hashlib.sha256(here.page.id.encode()).hexdigest()[:12],
+                    name=here.page.title,
                     lat=lat,
                     lon=lon,
-                    count=here["count"],
-                    last_seen=here["last"],
-                    page_id=page.id,
+                    count=here.count,
+                    last_seen=here.last,
+                    page_id=here.page.id,
                 )
             )
-        return sorted(places, key=lambda place: (-place.last_seen.timestamp(), place.name))[: self.MOST_PLACES]
+        return sorted(places, key=lambda place: (-place.last_seen.timestamp(), place.name))[:MOST_PLACES]
 
 
     # --- June's line for a day ---

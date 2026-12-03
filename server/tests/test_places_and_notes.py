@@ -20,15 +20,26 @@ def photo(n, hour, place=None, day=1):
     return {**item, "place": place} if place else item
 
 
-def test_named_photos_become_one_fact_per_place_and_day(real):
+def test_named_photos_become_one_count_fact_per_place(real):
     state = real.app.state.june
     send_items(real, "photos", photo(1, 10, "Prospect Park, Brooklyn"), photo(2, 11, "Prospect Park, Brooklyn"), photo(3, 12))
     assert state.mine.store.find("Prospect Park, Brooklyn").kind == "place"
     assert facts(state, "Prospect Park, Brooklyn") == [("2026-12-01", "Took 2 photos")]
-    # More that day: the same fact, a new count. Another day: another fact.
+    # More that day, and another day: the same one fact, a new count, dated by the newest.
+    send_items(real, "photos", photo(4, 13, "Prospect Park, Brooklyn"), photo(5, 9, "Prospect Park, Brooklyn", day=2))
+    assert facts(state, "Prospect Park, Brooklyn") == [("2026-12-02", "Took 4 photos")]
+    # A photo deleted on the phone counts down.
+    real.post("/v1/ingest", json={"source": "photos", "items": [{"id": "p5", "kind": "photo", "deleted": True}]})
+    assert facts(state, "Prospect Park, Brooklyn") == [("2026-12-01", "Took 3 photos")]
+
+
+def test_data_from_before_keeps_one_fact_per_place_and_day_until_apply(real):
+    state = real.app.state.june
+    state.importer._made["_places_mode"] = {"one_page": False}  # what a server with per-day facts says
+    send_items(real, "photos", photo(1, 10, "Prospect Park, Brooklyn"), photo(2, 11, "Prospect Park, Brooklyn"), photo(3, 12))
+    assert facts(state, "Prospect Park, Brooklyn") == [("2026-12-01", "Took 2 photos")]
     send_items(real, "photos", photo(4, 13, "Prospect Park, Brooklyn"), photo(5, 9, "Prospect Park, Brooklyn", day=2))
     assert facts(state, "Prospect Park, Brooklyn") == [("2026-12-01", "Took 3 photos"), ("2026-12-02", "Took 1 photo")]
-    # A photo deleted on the phone counts down.
     real.post("/v1/ingest", json={"source": "photos", "items": [{"id": "p4", "kind": "photo", "deleted": True}]})
     assert facts(state, "Prospect Park, Brooklyn")[0] == ("2026-12-01", "Took 2 photos")
 

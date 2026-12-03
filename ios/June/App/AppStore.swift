@@ -403,6 +403,9 @@ final class AppStore {
     /// What happened to the last link (paired, or it could not be read). Settings shows it at the top.
     var pairingLinkMessage: String?
 
+    /// Starts connecting a source for a `june://connect/<id>` link. Set by the app, which owns the setup store.
+    @ObservationIgnored var onConnect: (@MainActor (String) -> Void)?
+
     /// Handles a link opened from outside the app. A link `DeepLink` doesn't know is dropped without a word.
     /// A pairing link opens Settings, which asks before pairing; nothing else it can open changes anything.
     func open(_ url: URL) {
@@ -667,6 +670,7 @@ final class AppStore {
         case .reminders: openReminders()
         case .apps(let id): openApps(id)
         case .activity: openActivity()
+        case .connect(let id): onConnect?(id)
         case .notificationSettings: openSettings("notifications")
         case .meeting(let id): meetingRoute = id
         case .screen(let tab, let detail):
