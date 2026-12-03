@@ -336,6 +336,20 @@ final class AppStore {
         if useSampleData { useSampleData = false } else { rebuildAPI(); reload() }
     }
 
+    /// "Set up June at home" is showing (from the welcome).
+    var showFirstRun = false
+
+    /// Pairs for the first-run steps and answers nil, or why not. The steps show the reason themselves, so the
+    /// Settings link and its message are left empty.
+    func firstRunPair(_ link: PairingLink) async -> String? {
+        pairingNote = nil
+        pairingLinkMessage = nil
+        await pair(with: link)
+        defer { pairingLinkMessage = nil }
+        if pairingLinkMessage != nil, pairingNote == nil { return nil }
+        return pairingNote ?? "Could not pair."
+    }
+
     /// A pairing link waiting for the person to confirm it in Settings. Nothing changes until they do.
     var pairingLink: PairingLink?
     /// What happened to the last link (paired, or it could not be read). Settings shows it at the top.

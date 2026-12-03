@@ -48,7 +48,7 @@ final class FirstRunModel {
     private(set) var pasteProblem: String?
 
     /// Pairs with a link and answers nil, or why not. The app's own pairing (`AppStore.pair(with:)`).
-    private let pair: @MainActor (PairingLink) async -> String?
+    var pair: @MainActor (PairingLink) async -> String?
 
     init(pair: @escaping @MainActor (PairingLink) async -> String?) { self.pair = pair }
 

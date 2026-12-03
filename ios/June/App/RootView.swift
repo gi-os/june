@@ -13,12 +13,13 @@ struct RootView: View {
     /// One sheet at a time. Welcome, Setup, Settings and meetings can present on any layout.
     /// Other details are sheets on the phone and show on the spread in the same order as `AppStore.detail`.
     private enum RootSheet: Identifiable, Equatable {
-        case welcome, setup, settings
+        case welcome, firstRun, setup, settings
         case proposal(String), draft(DraftRoute), money, browser, apps(AppsRoute), wiki(WikiRoute), meeting(String)
 
         var id: String {
             switch self {
             case .welcome: "welcome"
+            case .firstRun: "firstRun"
             case .setup: "setup"
             case .settings: "settings"
             case .proposal(let id): "proposal:\(id)"
@@ -34,6 +35,7 @@ struct RootView: View {
 
     private func activeSheet(wide: Bool) -> RootSheet? {
         if store.showWelcome { return .welcome }
+        if store.showFirstRun { return .firstRun }
         if setupBinding.wrappedValue { return .setup }
         if store.showSettings { return .settings }
         if let id = store.meetingRoute { return .meeting(id) }
@@ -51,6 +53,7 @@ struct RootView: View {
         guard let current = activeSheet(wide: wide) else { return }
         switch current {
         case .welcome: store.showWelcome = false
+        case .firstRun: store.showFirstRun = false
         case .setup: store.setupDismissed = true
         case .settings: store.showSettings = false
         case .proposal: store.proposalRoute = nil
@@ -67,6 +70,7 @@ struct RootView: View {
     private func sheetContent(_ sheet: RootSheet) -> some View {
         switch sheet {
         case .welcome: WelcomeView()
+        case .firstRun: FirstRunView()
         case .setup: SetupView()
         case .settings: SettingsView()
         case .proposal(let id): ProposalSheet(proposalID: id)
