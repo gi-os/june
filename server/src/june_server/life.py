@@ -20,6 +20,7 @@ import math
 
 from . import clock
 from .activity import RECAP_AT
+from .importer import clean
 from .voice import check
 from .notes_service import meeting_id
 from .models import (
@@ -31,12 +32,38 @@ from .models import (
     DayNext,
     DayPage,
     DaySummary,
+    Place,
     SourceRef,
     Today,
     Proposal,
 )
 
 log = logging.getLogger("june.life")
+
+PLACED_SOURCES = ("photos", "location")
+
+
+def _moment(raw) -> dt.datetime | None:
+    try:
+        moment = dt.datetime.fromisoformat(str(raw).replace("Z", "+00:00")) if raw else None
+    except ValueError:
+        return None
+    if moment is not None and moment.tzinfo is None:
+        moment = moment.replace(tzinfo=dt.timezone.utc)
+    return moment
+
+
+def _spot(data) -> tuple[float, float] | None:
+    """(lat, lon) from an item's ``data``, rounded to three decimals, or None when it has none that make sense."""
+    if not isinstance(data, dict):
+        return None
+    lat, lon = data.get("lat"), data.get("lon")
+    for value in (lat, lon):
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            return None
+    if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+        return None
+    return round(lat, 3), round(lon, 3)
 
 CARD_LIMIT = 8
 SOON = dt.timedelta(hours=3)
@@ -479,7 +506,61 @@ class Life:
             boards.append(
                 Board(id=f"bd_{kind}", title=title, pebble=pebbles[kind], count=len(mine), items=items, links=[], notes=[])
             )
+        return self._flag_places(boards)
+
+    def _flag_places(self, boards: list[Board]) -> list[Board]:
+        """Mark the board items whose page is on the map, so an app that draws the map leaves them out."""
+        on_map = {place.page_id for place in self.places()}
+        for board in boards:
+            for item in board.items:
+                if item.page_id in on_map:
+                    item.on_map = True
         return boards
+
+    MOST_PLACES = 1000
+
+    def places(self) -> list[Place]:
+        """The places with a page and a spot: one per place name in your named photos and visits.
+
+        A place stands at the spot (the phone's coordinates, rounded to three decimals) most of its photos
+        and visits share. One without a spot, a time or a page isn't listed. Newest first. Coordinates are
+        read here and nowhere else: they are not in any page, card or prompt (``brain.shielded``)."""
+        found: dict[str, dict] = {}
+        for source in PLACED_SOURCES:
+            for item in self.state.importer.items(source).values():
+                name = clean(item.get("place"), 80)
+                moment = _moment(item.get("at"))
+                if not name or moment is None:
+                    continue
+                here = found.setdefault(name, {"count": 0, "last": moment, "spots": {}})
+                here["count"] += 1
+                here["last"] = max(here["last"], moment)
+                spot = _spot(item.get("data"))
+                if spot is not None:
+                    here["spots"][spot] = here["spots"].get(spot, 0) + 1
+        store = self.state.mine.store
+        places = []
+        for name, here in found.items():
+            page = store.find(name) if here["spots"] else None
+            if page is None:
+                continue
+            lat, lon = max(here["spots"].items(), key=lambda spot: (spot[1], spot[0]))[0]
+            places.append(
+                Place(
+                    id="plc_" + hashlib.sha256(page.id.encode()).hexdigest()[:12],
+                    name=page.title,
+                    lat=lat,
+                    lon=lon,
+                    count=here["count"],
+                    last_seen=here["last"],
+                    page_id=page.id,
+                )
+            )
+        by_page = {}
+        for place in places:  # two names can lead to one page (an alias): keep the one seen last
+            if place.page_id not in by_page or place.last_seen > by_page[place.page_id].last_seen:
+                by_page[place.page_id] = place
+        return sorted(by_page.values(), key=lambda place: (-place.last_seen.timestamp(), place.name))[: self.MOST_PLACES]
 
 
     # --- June's line for a day ---
