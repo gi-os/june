@@ -557,6 +557,10 @@ class Sentinel:
     def _decide(self, kind: str, target: str, cost: Any, tainted: bool) -> tuple[Verdict, str, str, Kind]:
         spec = KINDS.get(kind, UNKNOWN)
         policy = self._policy
+        if policy.broken:
+            # The owner's rules can't be read, and some of them may have closed reads (a folder, a mailbox): a pause
+            # would leave reads open, so June does nothing at all until the file is fixed.
+            return "deny", "June's policy file can't be read, so she does nothing, reading included, until it is fixed", "broken", spec
         pause = self._current_pause()
         if pause is not None and not spec.reads:
             why = clean_text(pause.get("reason") or "", 120)
