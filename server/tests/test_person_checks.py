@@ -54,18 +54,93 @@ def test_a_page_in_front_of_a_site_is_a_check():
     assert find(CHECK_PAGE, SHOP) == Check("page", "shop.example", "Cloudflare", False)
 
 
-def test_on_a_short_page_its_words_say_so_even_without_a_frame():
-    # A check the frame list missed: its words, on a page with little else, are enough.
-    assert find(page(text="Checking your browser before you go on."), SHOP) == Check("page", "shop.example")
-    assert find(page(text="Press & Hold to confirm you are a human."), SHOP).kind == "page"
-    assert find(page(text="Press and hold the button. Human verification."), SHOP).kind == "page"
-    assert find(page(text="Sorry, we just need to make sure you're not a robot."), SHOP).kind == "page"
+# The rule for words (person_check.py, above CHALLENGE), tried on every sentence a review has quoted and the ones it was
+# written from. Each is the whole of a short page with no check frame or mark.
+CHECKS = [
+    "Verify you are human by completing the action below.",
+    "Verifying you are human. This may take a few seconds.",
+    "Checking your browser before you go on.",
+    "Checking if the site connection is secure",
+    "Press & Hold to confirm you are a human (and not a bot).",
+    "Press and hold the button to verify you are human.",
+    "Please prove you're not a robot.",
+    "Sorry, we just need to make sure you're not a robot. Type the characters you see in this image:",
+    "Type the characters you see in the image",
+    "Enter the characters shown",
+    "I'm not a robot",
+    "Are you a robot?",
+]
+NOT_CHECKS = [
+    "We verified you're not a robot.",  # a result, not a test
+    "You are not a robot. Thanks!",
+    "Verification complete. Taking you back to the site.",
+    "Verifying you are human. Verification successful. Waiting for the site to respond.",  # the result wins
+    "Press and hold the reset button for ten seconds.",  # an instruction about something else
+    "Enter the characters printed on the back of your card.",
+    "Complete the security check list before you open the box.",
+    "Sign in. Email. Password. This site is protected by reCAPTCHA and the Privacy Policy applies.",
+]
+REFUSALS = [
+    ("Blocked", "Sorry, you have been blocked. You are unable to reach this site. Cloudflare Ray ID: 8f2a1c"),  # a block page's marks
+    ("Access Denied", "Access Denied\nYou don't have permission to access this page.\nReference #18.2f3a.1700000000.1a2b3c"),
+    ("", "Automated requests are not allowed here."),
+    ("", "Request blocked: we think you are a bot."),
+    ("Request blocked", "We think you are a bot."),  # the refusal in the title, the bot in the text
+    ("", "Automated requests\nare not allowed."),  # a line break in between
+    ("", "We block bots and scrapers."),
+    ("", "Automated access to this page is prohibited."),
+    ("", "Automated requests from your network have been blocked."),
+    ("", "Access denied for automated requests."),
+]
+NOT_REFUSALS = [
+    "Automated requests are welcome. See our documentation.",  # automation without a refusal
+    "This page lists the limits for automated requests.",
+    "Our crawlers respect robots.txt. Bots are welcome to read it.",
+    "Crawlers are not blocked on this site.",
+    "No crawlers detected.",
+    "No unusual traffic detected. All systems normal.",
+    "Bot traffic detected.",
+    "Your request was blocked because a required field was missing.",  # a refusal without automation: the site's own error
+    "Request blocked: your session has expired. Please sign in again.",
+    "Unusual traffic detected from your network.",
+    "Suspicious activity detected on your account.",
+    "Sorry, you have been blocked from posting for a day.",
+    "Access denied. Sign in to see this page.",
+]
 
 
-def test_instructions_that_sound_like_a_check_are_not_one():
-    for words in ("Press and hold the reset button for ten seconds.", "Enter the characters printed on the back of your card.",
-                  "Complete the security check list before you open the box."):
-        assert find(page(text=words), SHOP) is None, words
+@pytest.mark.parametrize("words", CHECKS)
+def test_a_short_page_that_sets_a_test_is_a_check(words):
+    assert find(page(text=words), SHOP) == Check("page", "shop.example"), words
+
+
+@pytest.mark.parametrize("words", NOT_CHECKS)
+def test_a_short_page_that_reports_a_result_or_says_something_else_is_not(words):
+    assert find(page(text=words), SHOP) is None, words
+
+
+@pytest.mark.parametrize(("title", "words"), REFUSALS)
+def test_a_refusal_says_it_refuses_and_names_automation_or_is_a_block_page(title, words):
+    assert find(page(title=title, text=words), SHOP) == Check("refused", "shop.example"), words
+
+
+@pytest.mark.parametrize("words", NOT_REFUSALS)
+def test_automation_alone_or_a_refusal_alone_is_no_refusal(words):
+    assert find(page(text=words), SHOP) is None, words
+
+
+def test_a_desk_task_goes_on_from_the_page_that_says_the_check_passed(checking):
+    client, june, fake = checking
+    fake.signals = CHECK_PAGE
+    pending = tool_soon(client, june, "browser_open", yes, url=SHOP)
+    try:
+        until(lambda: june.browser.state == "needs_you")
+        fake.signals = page(title="Thanks", text="We verified you're not a robot. Taking you to the site.")
+        client.portal.call(june.browser.your_input, {"type": "hand_back"})
+        result, *_ = pending.result(timeout=5)
+    finally:
+        pending.cancel()
+    assert result.startswith("They handed it back. The page now:")
 
 
 def test_a_check_in_a_real_page_is_a_widget_until_someone_answers_it():
@@ -96,30 +171,6 @@ def test_a_check_with_its_words_inside_a_site_layout_is_still_the_page():
 
 def test_a_captcha_field_is_a_check():
     assert find(page(**LONG, marks=["field"]), SHOP) == Check("widget", "shop.example")
-
-
-def test_a_refusal_of_automated_visitors_is_not_a_check():
-    assert find(BLOCKED, SHOP) == Check("refused", "shop.example")
-    denied = page(title="Access Denied", text="Access Denied\nYou don't have permission to access this page.\nReference #18.2f3a.1700000000.1a2b3c")
-    assert find(denied, SHOP).kind == "refused"
-    for words in ("Automated requests are not allowed here.", "Request blocked: we think you are a bot.",
-                  "Automated requests\nare not allowed.",  # a line break in between
-                  "We block bots and scrapers.", "Automated access to this page is prohibited.",
-                  "Automated requests from your network have been blocked.", "Access denied for automated requests.",
-                  "Bot traffic detected."):
-        assert find(page(text=words), SHOP) == Check("refused", "shop.example"), words
-
-
-def test_automation_words_alone_are_no_refusal():
-    for words in ("Automated requests are welcome. See our documentation.", "This page lists the limits for automated requests.",
-                  "Our crawlers respect robots.txt. Bots are welcome to read it.", "Crawlers are not blocked on this site.",
-                  "No crawlers detected.", "No unusual traffic detected. All systems normal.",
-                  # a refusal that doesn't name automation is the site's own error, not a ban
-                  "Your request was blocked because a required field was missing.",
-                  "Request blocked: your session has expired. Please sign in again.",
-                  "Unusual traffic detected from your network.", "Suspicious activity detected on your account.",
-                  "Sorry, you have been blocked from posting for a day."):
-        assert find(page(text=words), SHOP) is None, words
 
 
 @pytest.mark.parametrize(
