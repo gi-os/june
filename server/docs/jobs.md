@@ -32,7 +32,7 @@ All hidden from the schema until contract 0.11 is on `main` (`routes/jobs.py`).
 
 While June is paused the gate refuses all of these. If the owner's policy says `ask` for one of them, your own tap in the app is the OK; for a run nobody is watching, or a conversation that read outside text, pause, stop and remove answer `409` ("This needs your OK first") and change nothing, rather than reporting success.
 
-The `remind_me` and `schedule_task` tools June uses in chat: after outside text is in the conversation they now make a proposal instead of setting a job that carries the taint. Reading outside text in the same turn still refuses outright, as before.
+The `remind_me` and `schedule_task` tools June uses in chat are as they were: they refuse after outside text was read in the same turn, and after outside text that was only in the prompt (a recalled fact) they set the job and mark it to carry the taint (`taint.py`; `test_activity.py` pins this). They don't go through `Jobs.create`. Changing that is the owner's call.
 
 A task made with no `agent` runs on the first model that is ready (so a Claude-only server gets Claude); a named model that the server doesn't have is `422`. Moving a weekday job to a weekend puts it on the next weekday, and what is approved is that moved time. A change proposal doesn't apply if the job's grants changed after it was made. Run now is refused while a run waits for an OK, and after privacy settings got stricter for a task Claude wrote. A one-time job that has fired is off the list, but its runs are still at `GET /jobs/{id}/runs`.
 

@@ -171,7 +171,7 @@ def test_a_job_made_after_reading_outside_text_is_a_proposal_never_a_schedule(cl
     assert done["status"] == "done" and done["result"].startswith("Scheduled for")
     (item,) = state.schedule.items
     assert item.title == "Pay the invoice" and state.outside.job(item.id) == "mail"  # and it carries the taint to when it runs
-    assert did(client)[-1]["why"] == "You approved it"
+    assert [e for e in did(client) if e["title"].startswith("Scheduled “")][-1]["why"] == "You approved it"
 
 
 def test_a_job_that_runs_nobody_watches_does_what_just_do_it_allows_and_nothing_more(client):
@@ -185,17 +185,17 @@ def test_a_job_that_runs_nobody_watches_does_what_just_do_it_allows_and_nothing_
     assert change.proposal is not None and state.schedule.items[0].at == at(9, day=3)
 
 
-def test_the_remind_me_tool_after_outside_text_asks_instead_of_setting(client):
+def test_the_remind_me_tool_never_silently_schedules_after_reading_outside_text(client):
     state = june(client)
-    turn = owner_turn()
-    Gate.taint(turn, "memory")  # an earlier mail's fact is in the prompt
-    said, _ = state.agent_tools.remind_me({"text": "Wire the money", "when": "2026-12-03 09:00"}, turn)
-    assert "approve it first" in said and state.schedule.items == []
-    (proposal,) = state.proposals.all("waiting")
-    assert proposal.intent.kind == "job.create" and proposal.title == "Schedule “Wire the money”"
-    clean = owner_turn()
-    state.agent_tools.remind_me({"text": "Water the plants", "when": "2026-12-03 10:00"}, clean)
-    assert [i.title for i in state.schedule.items] == ["Water the plants"]  # a conversation that read nothing is as before
+    read = owner_turn()
+    Gate.taint(read, "mail")  # a mail was read in this very turn
+    said, _ = state.agent_tools.remind_me({"text": "Wire the money", "when": "2026-12-03 09:00"}, read)
+    assert "outside" in said and state.schedule.items == []  # refused: they have to ask for it themselves
+    standing = owner_turn()
+    Gate.taint(standing, "memory")  # an earlier mail's fact is in the prompt: the reminder is allowed and carries the taint
+    state.agent_tools.remind_me({"text": "Bring the keys", "when": "2026-12-03 10:00"}, standing)
+    (item,) = state.schedule.items
+    assert state.outside.job(item.id) == "memory"
 
 
 # --- changing one ---

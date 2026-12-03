@@ -381,14 +381,6 @@ class AgentTools:
         if Gate.tainted(turn):
             self.state.outside.mark_job(item.id, str(turn.get("tainted") or "outside"))
 
-    def _waits_for_them(self, item, turn: dict) -> tuple[str, ToolLine | None]:
-        """A job asked for in a conversation that has outside text in it is a proposal (jobs.py); nothing is scheduled yet."""
-        proposal = self.state.jobs.propose_create(item, turn)
-        return (
-            f"This conversation has outside text in it, so they have to approve it first. I've put it on their Today as “{proposal.title}”. Nothing is set until they do.",
-            ToolLine(summary=f"asked them to approve: {item.title}"[:70]),
-        )
-
     def remind_me(self, args: dict, turn: dict) -> tuple[str, ToolLine | None]:
         if self._read_outside(turn):
             # A reminder comes back later as June's own words in the chat, in a turn that read nothing: what was read must not
@@ -403,10 +395,9 @@ class AgentTools:
             return "Say what to remind them of.", None
         at, repeat = self._time(args)
         where, model, kept = self._made_by(turn)
-        made = Item(Schedule.new_id(), "reminder", text, at, repeat, where=where, model=model, kept=kept, touched=sorted(turn.get("touched") or ()))
-        if Gate.tainted(turn):  # outside text is in this conversation: never a silent schedule, they approve it first
-            return self._waits_for_them(made, turn)
-        item = self.state.schedule.add(made)
+        item = self.state.schedule.add(
+            Item(Schedule.new_id(), "reminder", text, at, repeat, where=where, model=model, kept=kept, touched=sorted(turn.get("touched") or ()))
+        )
         self._carries(turn, item)
         when = when_words(at, clock.now()) + (f", {repeat}" if repeat else "")
         self.state.changes.scheduled(item, when)
@@ -432,10 +423,7 @@ class AgentTools:
         agent = next((a for a in self.state.agents() if a.id == agent_id), None)
         if agent is None or not agent.ready:
             return f"{'Claude' if where == 'cloud' else 'The model at home'} isn't ready, so a task can't be set for it now.", None
-        made = Item(Schedule.new_id(), "task", title, at, repeat, prompt, agent_id, where, model, kept=kept)
-        if Gate.tainted(turn):
-            return self._waits_for_them(made, turn)
-        item = self.state.schedule.add(made)
+        item = self.state.schedule.add(Item(Schedule.new_id(), "task", title, at, repeat, prompt, agent_id, where, model, kept=kept))
         self._carries(turn, item)
         when = when_words(at, clock.now()) + (f", {repeat}" if repeat else "")
         self.state.changes.scheduled(item, when)
