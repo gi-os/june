@@ -202,15 +202,17 @@ def _in_a_container() -> bool:
 
 
 def _one_turn_at_a_time(think):
-    """For ``State.think``: chat turns take turns. A wake-up after a card waits until the turn that asked has
-    ended, so its reply is kept first, and the two never drive the browser or the model at once. The messages
-    of turns still waiting are in ``State._queued``, so a wake-up that goes first leaves them to their own turn."""
+    """For ``State.think``: chat turns in a thread take turns. A wake-up after a card waits until the turn that
+    asked has ended, so its reply is kept first. The messages of turns still waiting are in ``State._queued``, so
+    a wake-up that goes first leaves them to their own turn. Threads don't wait for each other (contract 0.11),
+    except for the browser: a turn that uses it has it to itself until it ends (``State._hold_browser``)."""
 
     @wraps(think)
     async def turn(self, text: str, *args, **kwargs):
+        lock = self._chat_turns.setdefault(kwargs.get("thread", MAIN), asyncio.Lock())
         self._queued.append(text)
         try:
-            await self._chat_turn.acquire()
+            await lock.acquire()
         finally:
             self._queued.remove(text)
         try:
@@ -218,7 +220,8 @@ def _one_turn_at_a_time(think):
                 async for item in items:
                     yield item
         finally:
-            self._chat_turn.release()
+            self._let_go_of_browser()
+            lock.release()
 
     return turn
 
@@ -372,7 +375,10 @@ class State:
         self._wakes: dict[str, Callable[[Proposal], None]] = {}  # cards from chat whose answer wakes June: see _wake_after
         self._woken: weakref.WeakSet[asyncio.Task] = weakref.WeakSet()  # card actions that woke June themselves
         self._handback: asyncio.Task | None = None  # the one wake-up waiting for them to hand the browser back
-        self._chat_turn = asyncio.Lock()  # one chat turn at a time (see _one_turn_at_a_time)
+        self._chat_turn = asyncio.Lock()  # one chat turn at a time in main (see _one_turn_at_a_time)
+        self._chat_turns: dict[str, asyncio.Lock] = {MAIN: self._chat_turn}  # and in each thread
+        self._browser_turn = asyncio.Lock()  # the chat turn using the browser has it to itself (see _hold_browser)
+        self._browser_holder: asyncio.Task | None = None
         self._queued: list[str] = []  # the messages of chat turns waiting for theirs
         self._said_no: set[tuple] = set()  # (folder, command) they turned down since their last chat message: June doesn't ask again
         self._asking = ""  # what they asked for in the turn now using the browser
@@ -997,6 +1003,21 @@ class State:
             links.see(str(content or ""))
         return links
 
+    async def _hold_browser(self) -> None:
+        """A chat turn about to use the browser: it waits for a turn in another thread that has it, then has it
+        to itself until it ends, so what one turn asked (``_asking``) never goes with another's page or card."""
+        here = asyncio.current_task()
+        if here is None or self._browser_holder is here:
+            return
+        await self._browser_turn.acquire()
+        self._browser_holder = here
+
+    def _let_go_of_browser(self) -> None:
+        """At the end of a chat turn: the browser is free for the next turn that wants it."""
+        if self._browser_holder is not None and self._browser_holder is asyncio.current_task():
+            self._browser_holder = None
+            self._browser_turn.release()
+
     async def _use_tool(
         self, call: dict, asked: str, approver=None, turn: dict | None = None
     ) -> tuple[str, ToolLine | None, SkillChip | None, Proposal | None]:
@@ -1024,6 +1045,8 @@ class State:
         turn.setdefault("asked", asked)
         read_before = self.gate.tainted(turn)
         if name.startswith("browser_"):
+            if approver is None:
+                await self._hold_browser()
             self.gate.taint(turn, "page")  # a page comes back: from here on the turn has read outside text
             self._asking = str(turn.get("asked", ""))
             self._asking_brain = turn.get("brain")

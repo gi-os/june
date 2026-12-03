@@ -695,3 +695,60 @@ def test_picking_a_reply_up_again_asks_a_waiting_consent_question_again(june):
     state.chat.replies["msg_asking"] = reply
     following, opening = state.chat.follow("msg_asking")
     assert following is reply and opening == [("consent", reply.asking)]
+
+
+# --- threads at the same time ------------------------------------------------------
+
+
+def test_threads_dont_wait_for_each_other(june):
+    """Contract 0.11: a reply in one thread never waits for a reply in another to end."""
+    chat(june, "something to talk about")
+    asked = next(m for m in history(june) if m["text"] == "re: something to talk about")
+    thread = ok(june.post("/v1/chat/threads", json={"from": {"kind": "message", "id": asked["id"]}}), contract.THREAD)
+    go = threading.Event()
+    june.brain.then("main's long answer", hold=go).then("the side thread's answer")
+    with june.stream("POST", "/v1/chat/messages", json={"text": "a long one, please"}) as main:
+        until(june.brain.holding.is_set)
+        events = send(june, "a quick one", thread=thread["id"])
+        assert "queued" not in [name for name, _ in events]
+        assert events[-1][0] == "done" and events[-1][1]["text"] == "the side thread's answer"
+        assert queue(june)["working"]  # main is still answering
+        go.set()
+        assert events_of(main)[-1][1]["text"] == "main's long answer"
+
+
+def test_a_turn_using_the_browser_has_it_to_itself_until_it_ends(june):
+    state = june.app.state.june
+
+    async def two_turns() -> list[str]:
+        order: list[str] = []
+
+        async def first() -> None:
+            await state._hold_browser()
+            await state._hold_browser()  # its next browser step doesn't wait for itself
+            order.append("first has it")
+            await asyncio.sleep(0.05)
+            order.append("first ends")
+            state._let_go_of_browser()
+
+        async def second() -> None:
+            await asyncio.sleep(0.01)
+            await state._hold_browser()
+            order.append("second has it")
+            state._let_go_of_browser()
+
+        await asyncio.gather(first(), second())
+        return order
+
+    assert june.portal.call(two_turns) == ["first has it", "first ends", "second has it"]
+    assert not state._browser_turn.locked()
+
+    # A chat turn takes it at its first browser step and lets go when it ends.
+    go = threading.Event()
+    june.brain.then(tool("browser_open", url="https://shop.example/")).then("looked", hold=go)
+    with june.stream("POST", "/v1/chat/messages", json={"text": "look at the shop"}) as response:
+        until(june.brain.holding.is_set)
+        assert state._browser_turn.locked()
+        go.set()
+        assert events_of(response)[-1][0] == "done"
+    assert not state._browser_turn.locked() and state._browser_holder is None
