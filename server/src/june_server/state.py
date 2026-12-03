@@ -133,7 +133,7 @@ from .importer import Importer, clean, clean_fact
 from .inbox import Inbox
 from .inbox.drafts_folder import Copy, ImapDrafts
 from .inbox.imap import MailError
-from .life import REMINDER_DONE, Life
+from .life import REMINDER_DONE, RESTART_SEEN, Life
 from .connectors import Connectors
 from .outlook import Outlook
 from .zones import Zones
@@ -540,6 +540,8 @@ class State:
         if self.real:
             self.suggestions.resume()
             self.inbox.start()
+        if self.real:
+            self._tell_restart()
         self.checkins.start()
         self.cards.start()  # one-time cards: their charges are looked at until each is closed
         self.schedule.start()
@@ -551,6 +553,46 @@ class State:
         self.brain_watch.start()
         if self.real and self.style_model is not None:
             self._style_job = asyncio.create_task(self._style_nights())
+
+    _RESTART_WORDS = {
+        "failed": "I restarted before that finished. It may or may not have happened. Check before asking again.",
+        "expired": "I restarted before you answered that. Ask again if you still want it.",
+    }
+
+    def _tell_restart(self) -> None:
+        """Say in plain words what a restart ended: a line in the chat the card came from, an entry in What June Did.
+        Once each: the activity key and the message id are the same on every start, so a second start adds nothing."""
+        ended, self.proposals.ended_by_restart = self.proposals.ended_by_restart, []
+        for proposal_id in ended:
+            proposal = self.proposals.get(proposal_id)
+            if proposal.status not in self._RESTART_WORDS:
+                continue
+            title = proposal.title[0].lower() + proposal.title[1:] if proposal.title else "a request"
+            try:
+                self.activity.record(
+                    "other", f"Did not finish: {title}" if proposal.status == "failed" else f"Did not run: {title}",
+                    detail=proposal.result, key=f"restart:{proposal_id}",
+                )
+                where = self._raised_in(proposal_id)
+                if where is None:  # not from a chat (or a Desk task, which says it itself)
+                    continue
+                message_id = f"msg_say_restart_{proposal_id}"
+                if message_id in {m.id for m in self.messages} | self.chat.message_ids():
+                    continue
+                self.keep(Message(
+                    id=message_id, role="june", text=self._RESTART_WORDS[proposal.status], created_at=clock.now(),
+                    where="local", memory=[], tools=[], skills=[], model="",
+                ), where)
+            except Exception as problem:  # noqa: BLE001 - saying so is a bonus: it never stops a start
+                log.warning("Could not say that a restart ended %s (%s)", proposal_id, type(problem).__name__)
+
+    def _raised_in(self, proposal_id: str) -> str | None:
+        """The thread of the chat message that raised this card, or None if no chat message did (or a Desk task did)."""
+        for thread, messages in [(MAIN, self.messages), *self.chat.messages.items()]:
+            for message in messages:
+                if any(p.id == proposal_id for p in message.proposals or []):
+                    return None if message.text.startswith("A Desk task needs") else thread
+        return None
 
     def close_streams(self) -> None:
         """Ask every open event stream to end. Safe to call from a signal handler."""
@@ -801,6 +843,9 @@ class State:
             if not acted.ran:
                 raise ApiError(409, "conflict", acted.why_not or "That isn't allowed right now.")
             return acted.value
+        if action_id == RESTART_SEEN and card.proposal_id:
+            self.proposals.acknowledge(card.proposal_id)
+            return card.model_copy(update={"actions": []})
         raise ApiError(422, "invalid_request", "That action isn't one the server does")
 
     # --- feedback ---
