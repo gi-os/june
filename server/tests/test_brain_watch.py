@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from june_server import brain_watch, home, selftest
+from june_server import brain_watch, home, probe, selftest
 from june_server.brain import LocalModel
 from june_server.brain_watch import CARD_ID, BrainWatch, said
 from june_server.config import BrainSettings, CheckinSettings, GpuSettings, WorkerSettings
@@ -170,6 +170,28 @@ def test_a_box_that_is_gone_is_told_once_on_today_and_in_chat(june, box):
     assert card["title"] == "June can't think right now" and card["body"].startswith("The model box hasn't answered since ")
     assert chat(june)[-1]["model"] == ""  # the server wrote it, no model
     assert chat(june)[-1]["id"].startswith("msg_checkin_")  # what the app takes in when it refreshes the chat
+
+
+def test_status_and_the_watch_tell_one_story_about_the_box(june, box, monkeypatch):
+    """/status says what the box is (#173); the watch's looks feed it and its card gives status's fix."""
+    monkeypatch.setattr(probe, "QUIET_BEFORE_ASLEEP", 0.0)  # asleep as soon as it goes quiet, not after 2 minutes
+    asleep = lambda url, timeout=0: probe.Seen("down", quiet=True)  # noqa: E731 (nothing came back: an asleep box)
+    assert look(june) is True  # the app hasn't asked for status yet: the watch's look is what status knows
+    answered = june.client.app.state.probes._answered["gpu"]
+    june.watch.look = asleep
+    monkeypatch.setattr(probe, "look_at", asleep)
+    look(june)
+    look(june)  # told
+    gpu = next(m for m in june.client.get("/v1/status").json()["machines"] if m["role"] == "gpu")
+    assert gpu["online"] is False and gpu["asleep"] is True and gpu["since"] == answered.isoformat()
+    card = next(c for c in june.client.get("/v1/today").json()["cards"] if c["id"] == CARD_ID)
+    assert gpu["fix"] == probe.FIX["gpu"] and gpu["fix"] in card["body"]
+    june.watch.look = brain_watch.look_at  # back, and awake (the real look, as brain_watch imported it)
+    monkeypatch.setattr(probe, "look_at", brain_watch.look_at)
+    assert look(june) is True
+    until(lambda: not any(c["id"] == CARD_ID for c in june.client.get("/v1/today").json()["cards"]))
+    gpu = next(m for m in june.client.get("/v1/status").json()["machines"] if m["role"] == "gpu")
+    assert gpu["online"] is True and not gpu.get("asleep") and june.watch.fix is None
 
 
 def test_a_message_while_it_is_gone_is_told_why_at_once_and_answered_late_when_it_is_back(june, box):

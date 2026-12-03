@@ -11,7 +11,9 @@ The watch knows, and says so:
   remembered as a slow switch; ``june doctor`` and ``june selftest`` name the fix (``switch_note``).
 - **Telling you.** After ``TELL_AFTER`` with no answer from the box: one Today card and one chat line in June's
   name, written by the server, once. When it's back: one line, and the card goes. ``on_news`` is the hook for a
-  push (see ``notify``).
+  push (see ``notify``). ``/status`` stays the one place that says what the box is (``probe.Probes``): each look
+  goes to it (``saw_gpu``), so its ``since`` is the box's real last answer even with the app closed, and when it
+  calls the box asleep, its fix is the one the card gives.
 - **What was missed.** A message whose turn failed because the box was down is answered when it's back, oldest
   first, each marked late, at most ``MOST_LATE`` of them and none older than ``LATE_WINDOW``. Not one whose turn
   had already used a tool: answering it again could do the same thing twice (a second reminder, say).
@@ -184,6 +186,10 @@ class BrainWatch:
         self.active = bool(self.real and self.url)  # the model box is watched; the policy is whenever real
         self.look = look
         self.on_news: Callable[[str, str, str | None], None] | None = None  # (key, title, body): a push, once #119 lands
+        # /status (probe.Probes, set by app.py): each look goes to it, so it knows when the box really last answered,
+        # and its fix line for the box ("asleep") is the one the card gives.
+        self.status = None
+        self.fix: str | None = None
         # Here, so a test can make them short.
         self.every, self.first_look = EVERY, FIRST_LOOK
         self.tell_after, self.first_word_wait, self.look_again_after = TELL_AFTER, FIRST_WORD_WAIT, LOOK_AGAIN_AFTER
@@ -294,7 +300,8 @@ class BrainWatch:
 
     async def look_now(self, quick: bool = False) -> bool:
         """Look at the model server now. True when it answers. A change is acted on: told, or back."""
-        seen = await asyncio.to_thread(self.look, self.url, QUICK_LOOK_SECONDS if quick else LOOK_SECONDS)
+        fix = self.fix
+        seen = await asyncio.to_thread(self._look, quick)
         now = clock.now()
         if seen.state != "down":  # "loading" and "needs key" are a box that answers
             self.last_ok = now
@@ -307,7 +314,15 @@ class BrainWatch:
             log.warning("The model server at %s doesn't answer", self.url)
         elif not self.told and now - self.down_since >= self.tell_after:
             self._tell_down()
+        elif self.told and self.fix != fix:
+            self._show_card()  # status has a fix for it now (the box went quiet long enough to look asleep)
         return False
+
+    def _look(self, quick: bool):
+        seen = self.look(self.url, QUICK_LOOK_SECONDS if quick else LOOK_SECONDS)
+        if self.status is not None and not quick:  # a quick look's short wait proves less: status doesn't take it
+            self.fix = self.status.saw_gpu(seen).fix
+        return seen
 
     def _gone_since(self) -> dt.datetime:
         return self.last_ok if self.last_ok is not None and (self.down_since is None or self.last_ok <= self.down_since) else self.down_since or clock.now()
@@ -321,7 +336,7 @@ class BrainWatch:
             tag="Home lab",
             pebble="clay",
             title="June can't think right now",
-            body=f"The model box hasn't answered since {said(self._gone_since())}. What you send now gets an answer when it's back.",
+            body=f"The model box hasn't answered since {said(self._gone_since())}. {self.fix + ' ' if self.fix else ''}What you send now gets an answer when it's back.",
             actions=[Action(id="act_brain_chat", label="Open chat", kind="link", target="june://chat")],
             sources=[],
             created_at=self.down_since or clock.now(),
@@ -355,7 +370,7 @@ class BrainWatch:
         since = said(self._gone_since())
         self._show_card()
         self._say(f"i can't think right now: the model box hasn't answered since {since}. i'll answer what you send once it's back")
-        self.notify("down", "June can't think right now", f"The model box hasn't answered since {since}.")
+        self.notify("down", "June can't think right now", f"The model box hasn't answered since {since}." + (f" {self.fix}" if self.fix else ""))
         log.warning("Told you the model server is down")
 
     # --- the policy file ---
