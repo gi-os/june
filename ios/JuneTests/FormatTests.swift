@@ -44,7 +44,8 @@ struct ClockTextTests {
         #expect(plain(ClockText.format("07:45", locale: us)) == "7:45 AM")
         #expect(plain(ClockText.format("13:30", locale: us)) == "1:30 PM")
         #expect(plain(ClockText.format("00:05", locale: us)) == "12:05 AM")
-        #expect(ClockText.format("07:45", locale: de) == "07:45")
+        // German writes 24-hour time; its data decides whether the hour has a leading zero.
+        #expect(["07:45", "7:45"].contains(ClockText.format("07:45", locale: de)))
         #expect(ClockText.format("13:30", locale: de) == "13:30")
         #expect(ClockText.format("13:30", locale: gb) == "13:30")
     }
