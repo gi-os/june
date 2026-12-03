@@ -1,6 +1,7 @@
 """Privacy settings, and where a chat message is answered: at home or in the cloud."""
 
 import dataclasses
+import json
 
 from fastapi.testclient import TestClient
 
@@ -8,6 +9,7 @@ import contract
 from conftest import PAIR_CODE
 from helpers import empty, fails, live, ok
 from june_server.app import create_app
+from test_real_server import real_settings  # noqa: F401 (fixture)
 
 WEB = "Search the web for a good bread recipe"
 
@@ -30,12 +32,12 @@ def names(events):
 
 def test_privacy_starts_careful(client):
     privacy = ok(client.get("/v1/settings/privacy"), contract.PRIVACY)
-    assert privacy == {"cloud": "ask", "never_send": ["messages", "health", "money", "location"], "remembered": []}
+    assert privacy == {"cloud": "ask", "never_send": ["mail", "messages", "health", "money", "location"], "remembered": []}
 
 
 def test_changing_privacy(client):
     changed = ok(client.patch("/v1/settings/privacy", json={"cloud": "allowed"}), contract.PRIVACY)
-    assert changed["cloud"] == "allowed" and len(changed["never_send"]) == 4 and changed["remembered"] == []
+    assert changed["cloud"] == "allowed" and len(changed["never_send"]) == 5 and changed["remembered"] == []
     changed = ok(client.patch("/v1/settings/privacy", json={"never_send": ["money", "mail"]}), contract.PRIVACY)
     assert (changed["cloud"], sorted(changed["never_send"])) == ("allowed", ["mail", "money"])
     assert client.get("/v1/settings/privacy").json() == changed
@@ -187,3 +189,49 @@ def test_history_says_where_each_answer_ran(client):
     history = ok(client.get("/v1/chat/messages"), [contract.MESSAGE])
     assert {message.get("where") for message in history if message["role"] == "june"} == {None, "local", "cloud"}
     assert all("where" not in message for message in history if message["role"] == "you")
+
+
+# --- the default never-send list (mail joined it in 0.11) ---------------------------------------------------
+
+
+def test_a_new_setup_keeps_mail_home_by_default_and_saves_it(real_settings):
+    from june_server.privacy import DEFAULT_NEVER_SEND, PrivacyStore
+
+    kept = real_settings.server.data_dir / "privacy.json"
+    assert "mail" in DEFAULT_NEVER_SEND
+    first = PrivacyStore(1, path=kept)
+    assert first.settings.never_send == ["mail", "messages", "health", "money", "location"]
+    assert json.loads(kept.read_text())["never_send"] == first.settings.never_send  # saved from the first run
+
+
+def test_a_server_that_was_already_set_up_keeps_what_it_had(real_settings):
+    from june_server.privacy import PrivacyStore
+
+    folder = real_settings.server.data_dir
+    folder.mkdir(parents=True, exist_ok=True)
+    old = PrivacyStore(1, path=folder / "privacy.json", set_up_before=True)  # paired devices, no saved privacy settings yet
+    assert old.settings.never_send == ["messages", "health", "money", "location"]
+    assert sorted(PrivacyStore(1, path=folder / "privacy.json").settings.never_send) == sorted(["messages", "health", "money", "location"])  # and it stays so
+
+
+def test_saved_privacy_settings_are_never_replaced_by_a_new_default(real_settings):
+    from june_server.privacy import PrivacyStore
+
+    folder = real_settings.server.data_dir
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "privacy.json").write_text(json.dumps({"cloud": "never", "never_send": ["calendar"], "remembered": []}))
+    kept = PrivacyStore(1, path=folder / "privacy.json")
+    assert (kept.settings.never_send, kept.settings.cloud) == (["calendar"], "never")
+    (folder / "privacy.json").write_text(json.dumps({"cloud": "ask", "never_send": [], "remembered": []}))
+    assert PrivacyStore(1, path=folder / "privacy.json").settings.never_send == []  # an empty list is a choice too
+
+
+def test_a_real_server_with_a_paired_phone_but_no_saved_privacy_keeps_the_old_default(real_settings):
+    """Through the server: a paired phone (devices.json) from before mail joined the list is the mark of an older setup."""
+    folder = real_settings.server.data_dir
+    with TestClient(create_app(real_settings), client=("127.0.0.1", 50000)) as first:
+        assert first.app.state.june.privacy.settings.never_send[0] == "mail"  # a new setup
+        assert first.post("/v1/pair", json={"code": PAIR_CODE, "device_name": "Phone"}).status_code == 200
+    (folder / "privacy.json").unlink()  # as if it had never saved any
+    with TestClient(create_app(real_settings), client=("127.0.0.1", 50000)) as again:
+        assert sorted(again.app.state.june.privacy.settings.never_send) == sorted(["messages", "health", "money", "location"])

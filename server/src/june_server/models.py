@@ -858,6 +858,20 @@ SourceId = Literal["mail", "calendar", "contacts", "photos", "health", "location
 PhoneSource = Literal["calendar", "contacts", "photos", "health", "location", "reminders"]
 
 
+ConnectorMode = Literal["read_only", "ask"]
+
+
+class ConnectorAccount(Model):
+    """One sign-in of a connector (contract 0.11)."""
+
+    id: str
+    label: str
+    mode: ConnectorMode
+    status: Literal["on", "connecting", "needs_sign_in", "error"]
+    detail: str | None = None
+    token_can_write: bool | None = None  # its key can write even in read_only: the service has no read-only scopes
+
+
 class Source(Model):
     id: str
     name: str
@@ -870,6 +884,8 @@ class Source(Model):
     suggested: bool | None = None  # a connector June suggests (see connector_suggest)
     why: str | None = None  # one line on why
     does: str | None = None  # one line on what June can do with a connector
+    mode: ConnectorMode | None = None  # a connector: whether June may change things through it (the stricter of it and its accounts)
+    accounts: list[ConnectorAccount] | None = None  # a connector signed in more than once
 
 
 class Phase(Model):
@@ -895,6 +911,29 @@ class Setup(Model):
 class ConnectResult(Model):
     next: Literal["done", "open_url", "on_phone", "on_mac"]
     url: str | None = None
+
+
+class ConnectBody(Body):
+    allow_changes: bool = False  # off: the account starts read only and signs in with read scopes alone
+
+
+class AccountBody(ConnectBody):
+    label: str | None = Field(default=None, max_length=40)
+
+
+class AccountPatch(Body):
+    label: str | None = Field(default=None, max_length=40)
+    mode: ConnectorMode | None = None
+
+
+class SourcePatch(Body):
+    mode: ConnectorMode
+
+
+class OAuthCallbackBody(Body):
+    state: str = Field(min_length=1, max_length=512)
+    code: str | None = Field(default=None, max_length=4096)
+    error: str | None = Field(default=None, max_length=200)
 
 
 class IngestItem(Body):
@@ -1000,6 +1039,13 @@ class ProposalDecision(Body):
     assertion: Assertion | None = None  # a web device's passkey, in place of signature (contract 0.11)
 
 
+class DraftSaved(Model):
+    """A copy of an email draft is in the owner's own Drafts folder (contract 0.11)."""
+
+    folder: str
+    at: IsoTime
+
+
 class Draft(Model):
     id: str
     kind: Literal["email", "message", "post", "note"]
@@ -1008,6 +1054,8 @@ class Draft(Model):
     text: str
     updated_at: IsoTime
     style_note: str | None = None
+    saved: DraftSaved | None = None  # kept with the draft
+    can_send: bool | None = None  # set when it is shown (``State.styled_draft``), never kept
     style_thread: str = Field(default="", exclude=True)
     style_place: str = Field(default="", exclude=True)
 

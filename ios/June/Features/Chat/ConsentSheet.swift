@@ -52,9 +52,10 @@ struct ConsentSheet: View {
             .padding(.top, 4)
         }
         .padding(.horizontal, 20).padding(.top, 24).padding(.bottom, 12)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        // Fills the sheet at any height, so the paper reaches every edge at half height and at full height.
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Color.paper.ignoresSafeArea())
-        .presentationDetents([.medium, .large])
+        .halfSheetDetents()
         .presentationDragIndicator(.visible)
     }
 }

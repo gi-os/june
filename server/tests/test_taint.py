@@ -380,7 +380,7 @@ class Feed:
     def shown(self, server):
         return server
 
-    async def call_tool(self, server, tool, arguments, session=None):
+    async def call_tool(self, server, tool, arguments, session=None, account=None):
         self.called.append(arguments)
         return "nothing found", False
 

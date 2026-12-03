@@ -128,6 +128,8 @@ struct SettingsView: View {
                     Text("Watch June's web browser and take it over.")
                 }
 
+                NotificationsSection()
+
                 Section {
                     Picker("Cloud agents", selection: Binding(
                         get: { privacy.privacy?.cloud ?? .ask },
@@ -267,7 +269,7 @@ struct SettingsView: View {
             store.pairingLink = nil
             store.pairingLinkMessage = nil
         }
-        .presentationDetents([.medium, .large])
+        .halfSheetDetents()
     }
 }
 
