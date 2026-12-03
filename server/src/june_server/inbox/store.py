@@ -139,6 +139,15 @@ class InboxStore:
         with self._lock, self._db:
             self._db.execute("INSERT OR REPLACE INTO cursors VALUES (?, ?)", (key, value))
 
+    def sender_counts(self, source: str, since: dt.datetime) -> list[tuple[str, int]]:
+        """Who wrote to you since then, as (address, how many messages): mail that isn't yours."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT addr, COUNT(*) FROM messages WHERE source = ? AND me = 0 AND addr != '' AND at >= ? GROUP BY addr",
+                (source, stamp(since)),
+            ).fetchall()
+        return [(addr, count) for addr, count in rows]
+
     # --- who you have written to ---
 
     def note_wrote_to(self, addresses: list[str]) -> None:

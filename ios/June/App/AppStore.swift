@@ -134,7 +134,24 @@ final class AppStore {
     var messages: [Message] = []
     /// Your messages that didn't get a reply. Chat shows "Not sent" and Try again under them.
     var failedMessageIDs: Set<String> = []
-    var isSending = false
+    /// How many sends are in flight. More than one only when the server lets messages wait (`chatQueueing`).
+    private(set) var sendingCount = 0
+    var isSending: Bool { sendingCount > 0 }
+    /// True once the server has answered `/chat/threads`: it has the queue and steer too (contract 0.11), so a message
+    /// sent while June works waits its turn instead of being refused here.
+    var chatQueueing = false
+    /// Where each waiting reply stands, by the id of its placeholder bubble: 1 is next.
+    private(set) var queuedPositions: [String: Int] = [:]
+    /// For a waiting reply (by its placeholder id): the server's id for the message, and the local bubble of yours.
+    private(set) var queuedIDs: [String: (server: String, local: String?)] = [:]
+    @ObservationIgnored private var cancelledPending: Set<String> = []
+    /// Steer notes that became a message: message id → the notes it holds, in order.
+    @ObservationIgnored private var followedSteers: [String: [String]] = [:]
+    @ObservationIgnored private var lastHandoff: Handoff?
+    /// Notes sent to June while she works in main, with their status.
+    private(set) var steerNotes: [Steer] = []
+    /// Why the last steer note didn't go, shown above the composer. Cleared by the next one that does.
+    var steerError: String?
     var agent: SendMessageRequest.Agent = .auto
     /// Where June's default model runs, from `/status`. Nil until known, and on servers older than 0.7 (at home).
     var brain: ServerStatus.Brain?
@@ -278,6 +295,10 @@ final class AppStore {
 
     /// The server the client actually talks to (not an edit in Settings that isn't applied yet).
     var activeServer: String { appliedServerURL }
+
+    /// True when the address in Settings' field is the one the app is using (or sample data is on, which has no address).
+    /// Anything that acts on the server (the gate, devices) waits until it is, so it never acts on the one that was typed over.
+    var addressIsApplied: Bool { useSampleData || isActiveServer }
 
     /// Applies an edited server address. Settings calls this on submit and whenever it closes,
     /// including a swipe down, so the screen never shows one server while talking to another.
@@ -447,7 +468,7 @@ final class AppStore {
     private func loadAll() async {
         let version = apiVersion
         // Clear first, so data from the previous source (sample data or another server) never lingers.
-        today = nil; setup = nil; brain = nil; needsSetup = false; setupDismissed = false; pendingConsent = nil; messages = []; chatSeenUpTo = nil; boards = []; nights = []; dayPages = [:]; agents = []; openBoardID = nil
+        today = nil; setup = nil; brain = nil; needsSetup = false; setupDismissed = false; pendingConsent = nil; chatQueueing = false; steerNotes = []; steerError = nil; queuedIDs = [:]; queuedPositions = [:]; messages = []; chatSeenUpTo = nil; boards = []; nights = []; dayPages = [:]; agents = []; openBoardID = nil
         failedMessageIDs = []
         unsentPhotos = [:]
         guard let api else {
@@ -805,7 +826,7 @@ final class AppStore {
     @discardableResult
     func submit(_ text: String, photos: [Data] = []) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty || !photos.isEmpty, !isSending else { return false }
+        guard !trimmed.isEmpty || !photos.isEmpty, !isSending || chatQueueing else { return false }
         guard let api else {
             errorMessage = JuneAPIError.notConfigured.localizedDescription
             return false
@@ -820,15 +841,23 @@ final class AppStore {
     }
 
     private func start(_ text: String, images: [ImageRef], api: any JuneAPI) -> Bool {
-        isSending = true
+        sendingCount += 1
         chatFocusID = nil
-        Task { await send(text, images: images, api: api) }
+        steerNotes.removeAll { $0.status != .waiting }
+        // Messages reach the server in the order they were sent, whatever each one has to upload first. Only the hand-off is
+        // in order: the replies are not held back for each other.
+        let before = lastHandoff
+        let mine = Handoff()
+        lastHandoff = mine
+        // The model picked now is the one this message goes with, even if it waits behind another.
+        let chosen = agent
+        Task { await send(text, images: images, agent: chosen, api: api, after: before, handoff: mine) }
         return true
     }
 
     /// Sends a failed message again, with its text and photos.
     func retry(_ id: String) {
-        guard !isSending, let api, let i = messages.firstIndex(where: { $0.id == id }) else { return }
+        guard !isSending || chatQueueing, let api, let i = messages.firstIndex(where: { $0.id == id }) else { return }
         let text = messages[i].text
         let images = messages[i].images ?? []
         messages.remove(at: i)
@@ -836,13 +865,15 @@ final class AppStore {
         _ = start(text, images: images, api: api)
     }
 
-    private func send(_ trimmed: String, images: [ImageRef], api: any JuneAPI) async {
-        defer { isSending = false }
+    private func send(_ trimmed: String, images: [ImageRef], agent: SendMessageRequest.Agent, api: any JuneAPI, after before: Handoff?, handoff: Handoff) async {
+        defer { sendingCount -= 1; handoff.finish() }
         let mine = "local_\(UUID().uuidString)"
         var failed = false
         messages.append(Message(id: mine, role: .you, text: trimmed, createdAt: .now,
                                 memory: [], tools: [], skills: [], model: nil,
                                 images: images.isEmpty ? nil : images))
+        // The one before has to be on its way to the server first, or this one could be answered ahead of it.
+        await before?.wait()
 
         // Upload photos first, then send the message with their ids.
         var uploaded = images
@@ -862,16 +893,38 @@ final class AppStore {
         let pending = "pending_\(UUID().uuidString)"
         messages.append(Message(id: pending, role: .june, text: "", createdAt: .now,
                                 memory: [], tools: [], skills: [], model: nil))
+        let stream = api.sendMessage(text: trimmed, agent: agent, images: uploaded.map(\.id))
+        let result = await consume(stream, pending: pending, mine: mine, handoff: handoff)
+        failed = result.failed
+        if cancelledPending.remove(pending) != nil {
+            // Taken back before June started on it: neither sent nor failed, and nothing is left on screen.
+            messages.removeAll { $0.id == pending || $0.id == mine }
+            return
+        }
+        if failed { failedMessageIDs.insert(mine) } else { await reconcileSent(local: mine, text: trimmed, serverID: result.queuedID, api: api) }
+    }
 
+    /// Reads a reply's events into its placeholder. Answers true when it failed. The first event means the server has the
+    /// message, so the next one may go.
+    private func consume(_ stream: AsyncThrowingStream<ChatEvent, Error>, pending: String, mine: String?, handoff: Handoff?) async -> (failed: Bool, queuedID: String?) {
+        var failed = false
+        var queuedID: String?
         func update(_ change: (inout Message) -> Void) {
             guard let i = messages.firstIndex(where: { $0.id == pending }) else { return }
             change(&messages[i])
         }
-
         do {
-            for try await event in api.sendMessage(text: trimmed, agent: agent, images: uploaded.map(\.id)) {
+            for try await event in stream {
+                handoff?.finish()
                 switch event {
-                case .delta(let piece): update { $0.text += piece }
+                case .queued(let id, let position):
+                    queuedPositions[pending] = position
+                    queuedIDs[pending] = (id, mine)
+                    queuedID = id
+                case .steer(let note): upsertSteer(note)
+                case .delta(let piece):
+                    queuedPositions[pending] = nil
+                    update { $0.text += piece }
                 case .memory(let ref): update { $0.memory.append(ref) }
                 case .tool(let summary): update { $0.tools.append(.init(summary: summary)) }
                 case .skill(let name, let kind): update { $0.skills.append(.init(name: name, event: kind)) }
@@ -888,6 +941,9 @@ final class AppStore {
             if !error.isCancellation { failed = true }
             fail(error)
         }
+        handoff?.finish()
+        queuedPositions[pending] = nil
+        queuedIDs[pending] = nil
         if let i = messages.firstIndex(where: { $0.id == pending }) {
             if messages[i].text.isEmpty {
                 messages.remove(at: i)
@@ -896,7 +952,102 @@ final class AppStore {
                 messages[i].id = "local_\(UUID().uuidString)"
             }
         }
-        if failed { failedMessageIDs.insert(mine) }
+        return (failed, queuedID)
+    }
+
+    // MARK: Taking a waiting message back
+
+    /// Withdraws a message that is still waiting its turn (the "Take back" under a waiting reply). Once June has started on
+    /// it the server says no, and it carries on.
+    func takeBack(pending: String) async {
+        guard let waiting = queuedIDs[pending], let api else { return }
+        do {
+            try await api.cancelQueued(id: waiting.server)
+            cancelledPending.insert(pending)
+            queuedPositions[pending] = nil
+            queuedIDs[pending] = nil
+            messages.removeAll { $0.id == pending || $0.id == waiting.local }
+            steerError = nil
+        } catch {
+            if case JuneAPIError.server(_, let code, _) = error, code == "conflict" {
+                errorMessage = "June has already started on it."
+                queuedIDs[pending] = nil
+                queuedPositions[pending] = nil
+            } else if !error.isCancellation { errorMessage = error.userMessage }
+        }
+    }
+
+    // MARK: Matching a sent message to the server's copy
+
+    /// The server's copy of a message just sent, when it can only be one: the message of yours with the same words that isn't
+    /// already shown. With two of them (the same words sent twice) nothing can tell which is which, so none is picked.
+    nonisolated static func matchSent(text: String, in history: [Message], knownIDs: Set<String>) -> Message? {
+        let candidates = history.filter { $0.role == .you && $0.text == text && !knownIDs.contains($0.id) }
+        return candidates.count == 1 ? candidates[0] : nil
+    }
+
+    /// Gives a sent message the server's id once the reply is in, so it can start a thread. Quiet when it can't tell.
+    private func reconcileSent(local: String, text: String, serverID: String?, api: any JuneAPI) async {
+        // A message that waited was given its id by the `queued` event: no guessing.
+        if let serverID, let i = messages.firstIndex(where: { $0.id == local }), !messages.contains(where: { $0.id == serverID }) {
+            messages[i].id = serverID
+            return
+        }
+        guard let history = try? await api.chatMessages(before: nil, limit: 8, thread: nil),
+              let match = Self.matchSent(text: text, in: history, knownIDs: Set(messages.map(\.id))),
+              let i = messages.firstIndex(where: { $0.id == local }) else { return }
+        messages[i].id = match.id
+    }
+
+    // MARK: A steer note that became a message
+
+    /// June didn't read a note before her reply ended, so the server sent it as your next message and is answering it. Shows
+    /// the note as your message and follows the reply. Once per message, since several notes can become one.
+    func followSentSteer(_ note: Steer) {
+        guard note.status == .sent, let id = note.messageId, let api else { return }
+        if var texts = followedSteers[id] {
+            // Another note that went in the same message: the bubble holds all of them.
+            guard !texts.contains(note.text) else { return }
+            texts.append(note.text)
+            followedSteers[id] = texts
+            if let i = messages.firstIndex(where: { $0.id == id }) { messages[i].text = texts.joined(separator: "\n") }
+            return
+        }
+        followedSteers[id] = [note.text]
+        if !messages.contains(where: { $0.id == id }) {
+            messages.append(Message(id: id, role: .you, text: note.text, createdAt: note.at ?? .now, memory: [], tools: [], skills: [], model: nil))
+        }
+        let pending = "pending_\(UUID().uuidString)"
+        messages.append(Message(id: pending, role: .june, text: "", createdAt: .now, memory: [], tools: [], skills: [], model: nil))
+        sendingCount += 1
+        Task {
+            _ = await consume(api.replyStream(messageID: id), pending: pending, mine: nil, handoff: nil)
+            sendingCount -= 1
+        }
+    }
+
+    // MARK: Steer
+
+    private func upsertSteer(_ note: Steer) {
+        if let i = steerNotes.firstIndex(where: { $0.id == note.id }) { steerNotes[i] = note } else { steerNotes.append(note) }
+        followSentSteer(note)
+    }
+
+    /// A word to June while she writes a reply in main (contract 0.11, Steer). Without a reply in progress the server
+    /// says to send a message instead. Returns whether it went.
+    @discardableResult
+    func steer(_ text: String) async -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let api else { return false }
+        guard trimmed.count <= SteerLimits.longest else { steerError = "That note is too long."; return false }
+        do {
+            upsertSteer(try await api.steer(text: trimmed, thread: nil))
+            steerError = nil
+            return true
+        } catch {
+            steerError = ThreadChatStore.steerMessage(error)
+            return false
+        }
     }
 
     /// Answers the cloud question from the chat stream; the stream carries on with the answer.
@@ -932,5 +1083,29 @@ final class AppStore {
         } catch {
             fail(error)
         }
+    }
+}
+
+
+/// A message is on its way to the server: the next one may go. Waited on by the one after it, finished once.
+final class Handoff: @unchecked Sendable {
+    private let lock = NSLock()
+    private var done = false
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+
+    func wait() async {
+        await withCheckedContinuation { continuation in
+            lock.lock()
+            if done { lock.unlock(); continuation.resume() } else { waiting.append(continuation); lock.unlock() }
+        }
+    }
+
+    func finish() {
+        lock.lock()
+        done = true
+        let all = waiting
+        waiting = []
+        lock.unlock()
+        all.forEach { $0.resume() }
     }
 }

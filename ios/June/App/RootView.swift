@@ -3,6 +3,7 @@ import SwiftUI
 struct RootView: View {
     @Environment(AppStore.self) private var store
     @Environment(SetupStore.self) private var setupStore
+    @Environment(ThreadsStore.self) private var threads
 
     /// Presents setup when the server wants it (or `-JuneSetup YES`) and the person hasn't closed it.
     private var setupBinding: Binding<Bool> {
@@ -100,7 +101,9 @@ struct RootView: View {
                 }
                 // Only while no other sheet is up; every sheet above carries its own, so a cloud question
                 // is always reachable.
-                .consentSheet(wide: sheetsWide, enabled: activeSheet(wide: wide) == nil)
+                .consentSheet(wide: sheetsWide, enabled: activeSheet(wide: wide) == nil && threads.open == nil)
+                // A side thread, from Chat or from a card.
+                .sheet(item: Bindable(threads).open) { ThreadView(thread: $0) }
                 .environment(\.juneWide, wide)
         }
         .background(Color.paper.ignoresSafeArea())
