@@ -616,3 +616,35 @@ def test_a_long_title_is_checked_whole(phone):
     state.gate.sentinel.add_rule("reminders.add", long.strip(), "deny")
     assert "didn't happen" in use(phone, state, "add_to_reminders", items=[{"title": long}])
     assert tasks(phone) == []
+
+
+def test_a_grant_for_one_title_cant_clear_the_approval_another_title_in_the_batch_needs(phone):
+    state = june(phone)
+    state.gate.sentinel.add_rule("reminders.add", "Pay *", "ask")
+    state.grants.add(kind="reminders.add", target="Buy milk", mode="until", until=max(clock.now(), dt.datetime.now().astimezone()) + dt.timedelta(hours=2))
+    said, _, _, proposal = line_of(phone, state, "add_to_reminders", {}, items=[{"title": "Buy milk"}, {"title": "Pay Dana"}])
+    assert proposal is not None and [d.value for d in proposal.details][1] == "Pay Dana" and tasks(phone) == []  # the whole batch waits
+    line_of(phone, state, "add_to_reminders", {}, items=[{"title": "Buy milk"}])  # the grant still covers what it was for
+    assert [t["reminder"]["title"] for t in tasks(phone)] == ["Buy milk"]
+
+
+def test_a_scheduled_desk_approval_is_for_that_schedule_and_that_job(phone):
+    import types
+
+    state = june(phone)
+    run = types.SimpleNamespace(task=types.SimpleNamespace(id="task_sched1"))
+    data = {"id": "apr_sched1_1", "title": "Add to your Reminders", "command": "Milk", "explain": "Adds it"}
+    state._desk_proposal(run, data, "reminders.add", "", "Milk", "schedule", "job_weekly")
+    intent = state.proposals.get(data["proposal_id"]).intent
+    assert (intent.kind, intent.trigger, intent.source) == ("reminders.add", "schedule", "job_weekly")
+    data2 = {"id": "apr_you1_1", "title": "Add to your Reminders", "command": "Milk", "explain": "Adds it"}
+    state._desk_proposal(types.SimpleNamespace(task=types.SimpleNamespace(id="task_you1")), data2, "reminders.add", "", "Milk")
+    assert state.proposals.get(data2["proposal_id"]).intent.trigger is None  # one you started is yours
+
+
+def test_spaces_inside_a_reminders_title_dont_get_around_a_rule(phone):
+    state = june(phone)
+    send_items(phone, "reminders", {"id": "r9", "kind": "reminder", "title": "Pay   the  rent"})
+    state.gate.sentinel.add_rule("reminders.done", "Pay the rent", "deny")
+    assert "didn't happen" in use(phone, state, "complete_reminder", title="Pay the rent")
+    assert tasks(phone) == []
