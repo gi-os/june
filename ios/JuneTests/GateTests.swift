@@ -190,6 +190,15 @@ struct GateStoreTests {
         #expect(store.autonomy?.groups.count == 16)
     }
 
+    @Test func anotherServerIsAskedAgainAfterAReset() async {
+        let (store, _, _) = makeStore()
+        await store.load()
+        store.reset()                                                   // a new connection forgets what it knew
+        #expect(store.available == nil && store.devicesAvailable == nil)
+        await store.load()                                              // what JuneApp does right after the reset
+        #expect(store.available == true && store.devicesAvailable == true && !store.devices.isEmpty)
+    }
+
     @Test func pausingIsAtOnce() async {
         let (store, _, _) = makeStore()
         await store.load()
