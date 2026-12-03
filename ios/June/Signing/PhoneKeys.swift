@@ -150,39 +150,48 @@ enum PhoneKeyStore {
         }
     }
 
-    /// The name sample data uses instead of an address.
-    static let sample = "sample"
+    /// Whose keys: sample data's, or one server's. A server is named by its address normalized exactly once, the way
+    /// its token is: normalizing again could change it (each pass drops one trailing `/v1`).
+    enum Slot: Hashable, Sendable {
+        case sample
+        /// An address that is already normalized, such as `AppStore.activeServer`.
+        case server(String)
 
-    /// Sample data's keys, and what was read from the Keychain (screens ask often), by account.
-    @MainActor private static var inMemory: [String: Record?] = [:]
+        /// A server by the address as typed or linked: normalized here, once.
+        static func server(address: String) -> Slot { .server(HTTPJuneAPI.normalizedAddress(address)) }
 
-    private static func account(_ server: String) -> String {
-        server == sample ? sample : "approvalKeys|" + HTTPJuneAPI.normalizedAddress(server)
+        /// The Keychain account. Sample data has none: its keys stay in memory.
+        var account: String? {
+            switch self {
+            case .sample: nil
+            case .server(let address): "approvalKeys|" + address
+            }
+        }
     }
 
+    /// Sample data's keys, and what was read from the Keychain (screens ask often).
+    @MainActor private static var inMemory: [Slot: Record?] = [:]
+
     @MainActor
-    static func record(for server: String) -> Record? {
-        let account = account(server)
-        if let known = inMemory[account] { return known }
-        guard account != sample else { return nil }
+    static func record(for slot: Slot) -> Record? {
+        if let known = inMemory[slot] { return known }
+        guard let account = slot.account else { return nil }
         let found = Keychain.get(account).flatMap { Data(base64Encoded: $0) }.flatMap { try? JSONDecoder().decode(Record.self, from: $0) }
-        inMemory[account] = .some(found)
+        inMemory[slot] = .some(found)
         return found
     }
 
     @MainActor
-    static func save(_ record: Record, for server: String) {
-        let account = account(server)
-        inMemory[account] = .some(record)
-        guard account != sample, let data = try? JSONEncoder().encode(record) else { return }
+    static func save(_ record: Record, for slot: Slot) {
+        inMemory[slot] = .some(record)
+        guard let account = slot.account, let data = try? JSONEncoder().encode(record) else { return }
         Keychain.set(data.base64EncodedString(), for: account)
     }
 
     @MainActor
-    static func remove(for server: String) {
-        let account = account(server)
-        inMemory[account] = .some(nil)
-        if account != sample { Keychain.remove(account) }
+    static func remove(for slot: Slot) {
+        inMemory[slot] = .some(nil)
+        if let account = slot.account { Keychain.remove(account) }
     }
 }
 

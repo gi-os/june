@@ -314,6 +314,20 @@ struct SignedApprovalTests {
         #expect(ProposalCheck.message(for: .cancelled) == "Cancelled. Nothing was approved.")
     }
 
+    // MARK: Where keys are kept
+
+    @Test func aServerIsNamedByItsAddressNormalizedOnce() {
+        // Normalizing drops one trailing /v1 per pass: pairing (the address as typed) and approving (the connection's
+        // already normalized address) must still name the same slot.
+        let typed = "http://june-test.local/v1/v1"
+        let active = HTTPJuneAPI.normalizedAddress(typed)
+        #expect(PhoneKeyStore.Slot.server(address: typed) == .server(active))
+        #expect(PhoneKeyStore.Slot.server(address: typed).account == "approvalKeys|http://june-test.local/v1")
+        // A server named "sample" is a server, not sample data.
+        #expect(PhoneKeyStore.Slot.server(address: "sample") != .sample)
+        #expect(PhoneKeyStore.Slot.sample.account == nil)
+    }
+
     // MARK: Encodings
 
     @Test func base64urlIsStrict() {
@@ -360,6 +374,17 @@ struct PhoneKeyTests {
         let bytes = try ApprovalBytes.signedBytes(intent: intent)
         #expect(ApprovalBytes.verify(signature: signature, publicKey: keys.publicKeys.auth, bytes: bytes))
         #expect(!ApprovalBytes.verify(signature: signature, publicKey: keys.publicKeys.tap, bytes: bytes))
+    }
+
+    /// Saved after pairing (the typed address) and found when approving (the connection's normalized address).
+    @MainActor @Test func keysSavedAtPairingAreFoundWhenApproving() throws {
+        let typed = "http://june-test.local/v1/v1"
+        let record = PhoneKeyStore.Record(TestOnlySoftwareKeys.make(), sent: true, waiting: false)
+        PhoneKeyStore.save(record, for: .server(address: typed))
+        defer { PhoneKeyStore.remove(for: .server(address: typed)) }
+        let found = try #require(PhoneKeyStore.record(for: .server(HTTPJuneAPI.normalizedAddress(typed))))
+        #expect(found.tapPublic == record.tapPublic)
+        #expect(PhoneKeyStore.record(for: .sample)?.tapPublic != record.tapPublic)
     }
 
     @Test func aCancelledDeviceCheckSignsNothing() async throws {
