@@ -20,7 +20,7 @@ from june_server.config import GpuSettings, ResearchSettings, ServerSettings, Se
 from june_server.errors import ApiError
 from june_server.gate import RESEARCH_MAY, Gate
 from june_server.privacy import PrivacyStore
-from june_server.research import SYSTEM, Page, RoomReader, check_question
+from june_server.research import SYSTEM, Page, RoomReader, check_question, search_words_from_sources
 from june_server.rooms import Rooms
 from june_server.sentinel import Sentinel
 from june_server.state import State
@@ -581,21 +581,13 @@ def test_a_question_the_owner_typed_with_curly_quotes_runs_as_theirs(tmp_path):
 
 
 @pytest.mark.parametrize(("question", "query"), [
-    ("Compare heat pumps…boilers in cold climates", "heat pumps cold climates"),  # an ellipsis with no spaces, copied
+    ("Compare heat pumps…boilers in cold climates", "pumps…boilers cold climates"),  # an ellipsis with no spaces, copied
     ("Explain ｈｅａｔ ｐｕｍｐｓ.", "ｈｅａｔ ｐｕｍｐｓ"),  # full-width words, searched without the full stop
 ])  # fmt: skip
 def test_a_question_and_a_search_copied_from_it_are_the_owners(tmp_path, question, query):
     state = make_state(tmp_path)
     brain = Scripted(call("search", query=query), call("open_page", url=HEAT), "It moves heat rather than making it [1].")
     run = research(state, brain, Web(PAGES, results=[("Heat pumps", HEAT)]), question)
-    assert run.task.status == "done", steps(run)
-    assert [entry["verdict"] for entry in audit(state, "browser.search") if entry["ev"] == "check"] == ["allow"]
-
-
-def test_a_search_joining_two_copied_terms_with_the_owners_comma_is_theirs(tmp_path):
-    state = make_state(tmp_path)
-    brain = Scripted(call("search", query="東京、ｶﾌｪ"), call("open_page", url=HEAT), "It moves heat rather than making it [1].")
-    run = research(state, brain, Web(PAGES, results=[("Heat pumps", HEAT)]), "東京、京都の「ｶﾌｪ」を比較して")
     assert run.task.status == "done", steps(run)
     assert [entry["verdict"] for entry in audit(state, "browser.search") if entry["ev"] == "check"] == ["allow"]
 
@@ -613,10 +605,45 @@ def test_a_question_and_a_search_in_a_script_with_vowel_signs_are_the_owners(tmp
 
 
 
-@pytest.mark.parametrize("query", ["train routes 1 Boston", "train routes 1\ufe0f\u20e3"])  # plain, and ending at a copied keycap
-def test_a_plain_number_search_from_a_question_with_keycaps_is_the_owners(tmp_path, query):
+@pytest.mark.parametrize("query", ["train routes 1\ufe0f\u20e3", "Boston 2\ufe0f\u20e3 routes"])  # its words as written, any order
+def test_a_search_from_a_question_with_keycaps_uses_them_as_written(tmp_path, query):
     state = make_state(tmp_path)
     brain = Scripted(call("search", query=query), call("open_page", url=HEAT), "It moves heat rather than making it [1].")
     run = research(state, brain, Web(PAGES, results=[("Heat pumps", HEAT)]), "Compare train routes 1\ufe0f\u20e3 and 2\ufe0f\u20e3 in Boston")
     assert run.task.status == "done", steps(run)
     assert [entry["verdict"] for entry in audit(state, "browser.search") if entry["ev"] == "check"] == ["allow"]
+
+
+
+# --- the search's word check (issue 389): words of the question or of what it read, exactly, in any order ----------
+
+
+def test_a_search_is_words_of_the_question_or_what_it_read_exactly_in_any_order():
+    sources = ["How do heat pumps work in cold climates?", "Heat pumps in winter: cold climate models keep working."]
+    assert search_words_from_sources("cold climates heat pumps", sources)  # reordered: the research loop holds nothing private
+    assert search_words_from_sources("winter climate models", sources)  # words from a page it read
+    assert not search_words_from_sources("heat pumps Paris", sources)  # a word from nowhere
+    assert not search_words_from_sources("HEAT pumps", sources)  # capitals nobody wrote
+    assert not search_words_from_sources("ｈｅａｔ pumps", sources)  # another form
+    assert not search_words_from_sources("he\u200bat pumps", sources)  # an invisible character inside a word
+
+
+def test_the_research_loop_holds_nothing_of_the_owners_but_the_question(tmp_path):
+    """What makes its word check safe (issue 389): the model of a research task sees its system prompt, the question,
+    two web tools and what the web sent back, and nothing else of the owner's. Seed every kind of the owner's data
+    June keeps and check that none of it reaches the research model."""
+    state = make_state(tmp_path)
+    secrets_of_the_owner = ["zanzibar-umbrella", "quokka-lantern", "marmalade-orbit", "tangerine-harbor"]
+    store = state.mine.store  # the wiki and what June learned
+    page = store.find("Boiler") or store.create("device", "Boiler")
+    store.add_fact(page.id, f"The boiler is a {secrets_of_the_owner[0]} model", by="you")
+    state.pinned.owner_edit({"profile": f"I live near {secrets_of_the_owner[1]}.", "instructions": f"Call me {secrets_of_the_owner[2]}."})
+    state.add_your_message(f"Remind me about {secrets_of_the_owner[3]} tomorrow")  # the chat
+    brain = Scripted(call("search", query="heat pumps cold climates"), call("open_page", url=HEAT), "It moves heat rather than making it [1].")
+    run = research(state, brain, Web(PAGES, results=[("Heat pumps", HEAT)]), "how do heat pumps work in cold climates")
+    assert run.task.status == "done", steps(run)
+    seen = brain.everything()
+    assert not [secret for secret in secrets_of_the_owner if secret in seen] and "Sam" not in seen  # nor their name
+    first, tools, _ = brain.seen[0]
+    assert first == [{"role": "system", "content": SYSTEM}, {"role": "user", "content": "how do heat pumps work in cold climates"}]
+    assert all(offered == ["search", "open_page"] for _, offered, _ in brain.seen)  # no tool that reaches their things

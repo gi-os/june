@@ -38,6 +38,7 @@ import hashlib
 import json
 import logging
 import re
+import string
 import time
 from collections.abc import Awaitable, Callable
 from typing import Any, Protocol
@@ -102,6 +103,23 @@ SYSTEM = (
     f"- If you found nothing you can stand behind, answer with exactly {NOTHING}."
 )
 
+
+
+# A search's words, split at plain whitespace and ASCII punctuation (the run rule's boundary, issue 389), compared as is.
+_SEARCH_WORDS = re.compile(r"[ \t\r\n" + re.escape(string.punctuation) + "]+")
+
+
+def search_words_from_sources(query: str, sources: list[str]) -> bool:
+    """The research loop's own check on a search: each word of the query is, exactly, a word of the question or of a
+    page or result list it read. No normalizing, no case folding, any order.
+
+    This is the one place the run rule (``taint.said_by_owner``) doesn't apply. A research task has no card to ask with,
+    so a refused search ends there, and keyword searches are rarely one run of the question. It is safe because the
+    research loop holds nothing of the owner's but the question (its system prompt, the question and two web tools;
+    ``tests/test_research.py`` pins it), so the order of its words carries nothing private. Once a research task can
+    ask the owner instead of refusing, this goes and the run rule applies here too."""
+    known = {word for text in sources for word in _SEARCH_WORDS.split(text) if word}
+    return all(word in known for word in _SEARCH_WORDS.split(query) if word)
 
 # --- the budget ---------------------------------------------------------------------------------
 
@@ -599,7 +617,7 @@ class Research:
         url = self.search_url.replace("{query}", quote_plus(query))
         if stop := self._room_for_more(state, host_of(url)):
             return stop
-        ours = said_by_owner(query, "\n".join(state.words))
+        ours = search_words_from_sources(query, state.words)
         # A search with words from nowhere could carry something out: the gate sees it as composed after outside
         # text, and with nobody to ask it doesn't go.
         decision = await self.gate.check("browser.search", query, "a research search", turn=state.turn, tainted=not ours)
