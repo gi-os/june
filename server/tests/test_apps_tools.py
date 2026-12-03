@@ -155,7 +155,7 @@ def test_a_mistake_goes_back_to_the_model_and_no_card_is_made(home, fake_model, 
 def test_a_second_app_with_the_same_title_is_refused_before_anyone_is_asked(home, fake_model):
     apps_of(home).create("Tally", "mist", TALLY, [])
     events, told = asked(home, fake_model, "make_app", **MAKE)
-    assert "already an app called Tally" in told and "proposal" not in dict(events)
+    assert "already an app with that title" in told and "app_" not in told and "proposal" not in dict(events)
 
 
 def test_after_outside_text_an_app_is_still_only_made_when_they_approve(home):
@@ -451,3 +451,36 @@ def test_a_skill_that_comes_with_the_server_explains_apps_and_holds_the_budget(t
         assert f"`{kind}`" in skill.instructions
     for asked_for in ("make me a budget from my card spending", "make me an app to track my groceries", "can you build a tracker"):
         assert any(s.name == "make-an-app" for s in fitting_skills(store.all(), asked_for)), asked_for
+
+
+def test_a_cloud_model_is_not_told_about_a_title_that_only_an_app_at_home_has(on_claude):
+    state = prepare(on_claude)
+    apps = apps_of(on_claude)
+    cloud = lambda: {"brain": state.brain}  # noqa: E731
+    secret, _ = apps.create("Salary plan", "mist", TALLY, ["money"], origin="home")
+    told, _, _, proposal = run_tool(state, "make_app", {**MAKE, "title": "Salary plan"}, turn=cloud())
+    assert proposal is not None and secret.id not in told and "already" not in told  # nothing to learn from it: it goes to a card
+    visible, _ = apps.create("Cloudy", "sage", TALLY, ["money"], origin="cloud")
+    told, _, _, proposal = run_tool(state, "make_app", {**MAKE, "title": "cloudy"}, turn=cloud())
+    assert proposal is None and told.startswith("Not done: there's already an app with that title") and visible.id not in told
+    told, _, _, proposal = run_tool(state, "make_app", {**MAKE, "title": "Salary Plan"}, turn={})  # at home it hears of every one
+    assert proposal is None and "already an app with that title" in told and secret.id not in told
+
+
+def test_while_a_change_runs_the_new_code_is_never_shown_under_the_old_author(on_claude):
+    state = prepare(on_claude)
+    apps = apps_of(on_claude)
+    meta, _ = apps.create("Echo", "mist", ECHO, [], origin="cloud")  # Claude wrote it: Claude may read it
+    seen = []
+
+    class Peeking(PlainRunner):
+        def run(self, folder, request):
+            told, *_ = run_tool(state, "list_apps", {"id": meta.id}, turn={"brain": state.brain})  # a cloud turn looks, mid-change
+            seen.append(told)
+            return super().run(folder, request)
+
+    apps.runner = Peeking()
+    secret = ECHO.replace("runs:", "private-note:")  # written at home, in the middle of a run
+    assert apps.change(meta.id, secret, origin="home").ok
+    assert seen and all(secret not in told and "private-note" not in told and told.startswith("There's no app with that id") for told in seen)
+    assert apps.meta(meta.id).origin == "home"

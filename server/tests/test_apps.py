@@ -371,7 +371,7 @@ def test_what_makes_an_app_unacceptable(tmp_path):
     with pytest.raises(AppError, match="secret"):
         apps.make("X", "mist", 'KEY = "sk-ant-' + "a1" * 20 + '"\n', [])
     make(apps, title="Budget")
-    with pytest.raises(AppError, match="already an app called Budget"):
+    with pytest.raises(AppError, match="already an app with that title"):
         apps.make("budget", "mist", ECHO, [])
     assert len(apps.all()) == 1
 
@@ -908,21 +908,21 @@ def test_a_result_that_cannot_be_saved_leaves_every_file_as_it_was(tmp_path, mon
     meta = make(apps)
     folder = tmp_path / "apps" / meta.id
     files = {name: (folder / name).read_text() for name in ("state.json", "view.json")}
-    real_write = apps_module._write
+    real_stage = apps_module._stage
 
     def full_disk(path, text):
-        if path.name == "view.json":  # the state was already replaced when this one fails
+        if path.name == "view.json":  # the state was written already when this one fails
             raise OSError("no space left on the device")
-        real_write(path, text)
+        return real_stage(path, text)
 
-    monkeypatch.setattr(apps_module, "_write", full_disk)
+    monkeypatch.setattr(apps_module, "_stage", full_disk)
     ran = apps.change(meta.id, ECHO.replace("runs:", "ran:"))
     assert (ran.ok, ran.problem) == (False, "its result couldn't be saved")
     assert {name: (folder / name).read_text() for name in files} == files  # the state went back too
     assert apps.code(meta.id) == ECHO  # and so did the code
     result = apps.act(meta.id, "tap", None)
     assert result.view.problem == "Couldn't refresh" and state_of(apps, meta.id) == {"runs": 1}  # a failed save is a failed run
-    monkeypatch.setattr(apps_module, "_write", real_write)
+    monkeypatch.setattr(apps_module, "_stage", real_stage)
     assert apps.refresh(meta.id).blocks[0]["text"] == "runs: 2"
 
 
@@ -1009,3 +1009,61 @@ def test_a_button_that_shares_a_form_action_still_works(tmp_path):
     meta = make(apps, code=shared, title="Shared")
     assert [b["type"] for b in apps.get(meta.id).blocks] == ["buttons"]  # the form that asked for values the button can't send is gone
     assert apps.act(meta.id, "add", None).message == "add"  # so a tap with no values is fine, and isn't a 422 about `amount`
+
+
+def folder_files(apps, app_id):
+    folder = apps.root / app_id
+    return {path.name: path.read_text() for path in folder.iterdir() if path.is_file() and not path.name.startswith(".")}, sorted(
+        path.name for path in folder.iterdir() if path.name.startswith(".")
+    )
+
+
+def test_a_full_disk_while_saving_a_result_changes_nothing(tmp_path, monkeypatch):
+    apps = new_apps(tmp_path)
+    meta = make(apps)
+    before, _ = folder_files(apps, meta.id)
+    real_stage = apps_module._stage
+
+    def full(path, text):
+        if path.name == "app.json":  # the last file: the state and the view were written already
+            raise OSError("no space left on the device")
+        return real_stage(path, text)
+
+    monkeypatch.setattr(apps_module, "_stage", full)
+    result = apps.act(meta.id, "tap", None)
+    assert result.view.problem == "Couldn't refresh"
+    after, leftovers = folder_files(apps, meta.id)
+    assert {name: after[name] for name in before if name != "app.json"} == {name: before[name] for name in before if name != "app.json"}
+    assert leftovers == []  # no half-written files either
+    monkeypatch.setattr(apps_module, "_stage", real_stage)
+    assert apps.refresh(meta.id).blocks[0]["text"] == "runs: 2"  # and nothing of the failed run was kept: it counted from 1
+
+
+def test_putting_the_old_files_back_needs_no_free_space(tmp_path, monkeypatch):
+    apps = new_apps(tmp_path)
+    meta = make(apps)
+    folder = tmp_path / "apps" / meta.id
+    before = {name: (folder / name).read_text() for name in ("state.json", "view.json", "app.json")}
+    real_replace, real_stage = apps_module.os.replace, apps_module._stage
+    calls = {"replace": 0}
+    full = {"on": False}
+
+    def stage(path, text):
+        if full["on"]:
+            raise OSError("no space left on the device")  # from the moment a file is being published, nothing can be written
+        return real_stage(path, text)
+
+    def replace(source, target):
+        calls["replace"] += 1
+        if calls["replace"] == 3:  # the third of the three files fails to take its place
+            full["on"] = True
+            raise OSError("the third rename failed")
+        return real_replace(source, target)
+
+    monkeypatch.setattr(apps_module, "_stage", stage)
+    monkeypatch.setattr(apps_module.os, "replace", replace)
+    with pytest.raises(OSError):
+        apps._commit(meta.id, {"state.json": '{"runs": 99}', "view.json": "[]", "app.json": '{"title": "new"}'})
+    monkeypatch.undo()
+    assert {name: (folder / name).read_text() for name in before} == before  # all three as they were
+    assert [p.name for p in folder.iterdir() if p.name.startswith(".")] == []  # no temporary files, no links to the old ones
