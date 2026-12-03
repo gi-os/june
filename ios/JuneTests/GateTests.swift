@@ -83,6 +83,28 @@ struct AutonomyChoiceTests {
     }
 }
 
+@MainActor
+struct AddressAppliedTests {
+    @Test func theGateWaitsUntilTheTypedAddressIsTheOneInUse() {
+        let app = AppStore(defaults: UserDefaults(suiteName: "test.\(UUID().uuidString)")!)
+        app.useSampleData = false
+        app.serverURL = "https://home.example.com"
+        app.applyServerAddress()
+        #expect(app.addressIsApplied)
+        app.serverURL = "https://studio.example.com"                  // typed over, not applied
+        #expect(!app.addressIsApplied)
+        app.applyServerAddress()
+        #expect(app.addressIsApplied)
+    }
+
+    @Test func sampleDataHasNoAddressToWaitFor() {
+        let app = AppStore(defaults: UserDefaults(suiteName: "test.\(UUID().uuidString)")!)
+        app.useSampleData = true
+        app.serverURL = "https://anything.example.com"
+        #expect(app.addressIsApplied)
+    }
+}
+
 struct AutonomySwitchTests {
     private func autonomy(signed: Bool?, mail: Bool?) -> Autonomy { Autonomy(groups: [], money: nil, signedOnly: signed, sendMail: mail) }
 
@@ -166,6 +188,15 @@ struct GateStoreTests {
         #expect(store.gate?.paused == false)
         #expect(store.devices.count == 4)
         #expect(store.autonomy?.groups.count == 16)
+    }
+
+    @Test func anotherServerIsAskedAgainAfterAReset() async {
+        let (store, _, _) = makeStore()
+        await store.load()
+        store.reset()                                                   // a new connection forgets what it knew
+        #expect(store.available == nil && store.devicesAvailable == nil)
+        await store.load()                                              // what JuneApp does right after the reset
+        #expect(store.available == true && store.devicesAvailable == true && !store.devices.isEmpty)
     }
 
     @Test func pausingIsAtOnce() async {
@@ -321,6 +352,20 @@ struct GateStoreTests {
         #expect(store.devices.count == 4)
     }
 
+    @Test func anExpiredResumeRequestIsNotOfferedAgain() async throws {
+        let (store, api, _) = makeStore()
+        await store.load()
+        await store.pause()
+        let first = MockGateState.shared.resumeProposal()
+        #expect(MockGateState.shared.resumeProposal().id == first.id)                 // the same one while it is good
+        let later = MockGateState.shared.resumeProposal(now: .now.addingTimeInterval(2 * 3600))
+        #expect(later.id != first.id && later.status == .waiting)
+        #expect(MockState.shared.proposal(first.id)?.status == .expired)
+        _ = try await api.decideProposal(id: later.id, decision: .approve, revision: later.revision)
+        await store.refreshAfterApproval()
+        #expect(store.gate?.paused == false)
+    }
+
     @Test func resetForgetsEverything() async {
         let (store, _, _) = makeStore()
         await store.load()
@@ -383,6 +428,31 @@ struct GateWireTests {
         #expect(store.gate == nil && store.errorMessage == nil)
     }
 
+    @MainActor @Test func aServerWithDevicesAndNoGateStillShowsDevices() async throws {
+        let host = "gate-devices-only.example.com"
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [GatePathStubProtocol.self]
+        let client = try HTTPJuneAPI(serverAddress: "https://\(host)", token: "t", session: URLSession(configuration: config))
+        GatePathStubProtocol.answer(host: host, path: "/v1/gate", status: 404, body: #"{"error":{"code":"not_found","message":"Not found"}}"#)
+        GatePathStubProtocol.answer(host: host, path: "/v1/devices", status: 200, body: #"[{"id":"dev_a","name":"iPhone","this_device":true},{"id":"dev_b","name":"Browser"}]"#)
+        let store = GateStore(api: client)
+        await store.load()
+        #expect(store.available == false && store.devicesAvailable == true && store.devices.map(\.id) == ["dev_a", "dev_b"])
+        #expect(store.gate == nil && store.errorMessage == nil)
+    }
+
+    @MainActor @Test func aServerWithNeitherHidesBoth() async throws {
+        let host = "gate-neither.example.com"
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [GatePathStubProtocol.self]
+        let client = try HTTPJuneAPI(serverAddress: "https://\(host)", token: "t", session: URLSession(configuration: config))
+        GatePathStubProtocol.answer(host: host, path: "/v1/gate", status: 404, body: "{}")
+        GatePathStubProtocol.answer(host: host, path: "/v1/devices", status: 404, body: "{}")
+        let store = GateStore(api: client)
+        await store.load()
+        #expect(store.available == false && store.devicesAvailable == false && store.errorMessage == nil)
+    }
+
     @MainActor @Test func aWrongScopeSaysToPairAgain() async throws {
         let host = "gate-scope.example.com"
         let client = try api(host)
@@ -426,6 +496,28 @@ private final class GateStubProtocol: URLProtocol, @unchecked Sendable {
             Self.requests[host] = seen
             return Self.answers[host] ?? (500, Data())
         }
+        let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: data)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
+
+/// Answers by host and path, so one server can have one route and not another.
+private final class GatePathStubProtocol: URLProtocol, @unchecked Sendable {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var answers: [String: (Int, Data)] = [:]
+
+    static func answer(host: String, path: String, status: Int, body: String) { lock.withLock { answers[host + path] = (status, Data(body.utf8)) } }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let url = request.url, let host = url.host else { return }
+        let (status, data) = Self.lock.withLock { Self.answers[host + url.path] ?? (500, Data()) }
         let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: data)

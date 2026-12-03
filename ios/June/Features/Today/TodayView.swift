@@ -121,6 +121,7 @@ struct TodayCardView: View {
     @Environment(AppStore.self) private var store
     @Environment(LiveCardsStore.self) private var live
     @Environment(ActionsStore.self) private var actions
+    @Environment(ThreadsStore.self) private var threads
     let card: Card
     var openMoney: () -> Void = {}
     @State private var viewing: ImageRef?
@@ -185,6 +186,7 @@ struct TodayCardView: View {
                         }
                     }
                     Spacer(minLength: 0)
+                    askButton
                     ratingButton(.up, current: rating)
                     ratingButton(.down, current: rating)
                 }
@@ -241,6 +243,28 @@ struct TodayCardView: View {
         if case .media = card.view { list = list.filter { $0.kind != .server } }
         if let status = proposal?.status, status != .waiting { list = list.filter { $0.kind != .approve } }
         return list
+    }
+
+    /// "Ask about this card" opens a side thread that starts from the card (contract 0.11). A card that has one opens it.
+    @ViewBuilder private var askButton: some View {
+        if threads.available == true {
+            let known = card.threadId ?? threads.existing(.card, card.id)
+            Button {
+                Task {
+                    if let known, let thread = threads.threads.first(where: { $0.id == known }) { threads.show(thread) }
+                    else { await threads.start(.card, id: card.id, title: card.title) }
+                }
+            } label: {
+                Image(systemName: known == nil ? "text.bubble" : "text.bubble.fill")
+                    .font(.system(size: 17))
+                    .foregroundStyle(Color.ink2)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(known == nil ? "Ask about this card" : "Open the thread about this card")
+            .accessibilityIdentifier("askAbout-\(card.id)")
+        }
     }
 
     private func ratingButton(_ value: Rating, current: Rating?) -> some View {
