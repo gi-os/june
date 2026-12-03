@@ -285,6 +285,10 @@ struct HTTPJuneAPI: JuneAPI {
         try await send(Board.self, makeRequest("GET", "map/boards/\(id)"))
     }
 
+    func places() async throws -> [MapPlace] {
+        try await send(PlacesResponse.self, makeRequest("GET", "map/places")).places
+    }
+
     // MARK: Learned
 
     func nights(limit: Int) async throws -> [Night] {

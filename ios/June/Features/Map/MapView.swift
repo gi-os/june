@@ -4,11 +4,28 @@ import SwiftUI
 /// and scaled to the screen width. Item x/y from the API are 0 to 1 inside a board region.
 struct MapView: View {
     @Environment(AppStore.self) private var store
+    @Environment(PlacesStore.self) private var places
     @Environment(\.juneWide) private var wide
+    @State private var mode: Mode?
+    @State private var selectedPlaceID: String? = LaunchFlags.string("JunePlace")
+    @State private var fitToken = 0
     @State private var query = ""
     @State private var searchRoute: SearchRoute?
     @State private var checklist: [ChecklistEntry] = ChecklistEntry.sample
     @State private var headerHeight: CGFloat = 0
+
+    enum Mode: String, CaseIterable, Identifiable {
+        case map = "Map", board = "Board"
+        var id: String { rawValue }
+    }
+
+    /// The map when the server has places, else the board. A choice made with the switch wins.
+    private var shownMode: Mode { places.hasMap ? (mode ?? .map) : .board }
+
+    /// The boards as drawn: without the items that are places, once the places are on the map.
+    private var boards: [Board] { places.hasMap ? BoardFilter.withoutPlaces(store.boards) : store.boards }
+
+    private var selectedPlace: MapPlace? { places.places.first { $0.id == selectedPlaceID } }
 
     private struct Slot {
         var label: CGPoint
@@ -31,13 +48,13 @@ struct MapView: View {
     /// The board drawn in full: the one opened last, else the first.
     private var openID: String? {
         let wanted = store.openBoardID
-        return store.boards.first { $0.id == wanted }?.id ?? store.boards.first?.id
+        return boards.first { $0.id == wanted }?.id ?? boards.first?.id
     }
 
     /// The open board first, so it takes the big slot; the rest follow as stacks in their own order.
     private var ordered: [Board] {
-        guard let id = openID, let open = store.boards.first(where: { $0.id == id }) else { return store.boards }
-        return [open] + store.boards.filter { $0.id != id }
+        guard let id = openID, let open = boards.first(where: { $0.id == id }) else { return boards }
+        return [open] + boards.filter { $0.id != id }
     }
 
     private func open(_ board: Board) {
@@ -53,7 +70,7 @@ struct MapView: View {
     }
 
     private var canvasHeight: CGFloat {
-        let extra = max(0, store.boards.count - Self.slots.count)
+        let extra = max(0, boards.count - Self.slots.count)
         return 730 + CGFloat((extra + 1) / 2) * 130
     }
 
@@ -65,12 +82,17 @@ struct MapView: View {
 
             VStack(spacing: 0) {
                 header.readHeight($headerHeight)
-                ScrollView {
-                    if wide { wideBoards } else { canvas }
+                if shownMode == .map {
+                    mapPane
+                } else {
+                    ScrollView {
+                        if wide { wideBoards } else { canvas }
+                    }
+                    .scrollIndicators(.hidden)
                 }
-                .scrollIndicators(.hidden)
             }
         }
+        .task(id: store.apiVersion) { await places.load() }
         .sheet(item: $searchRoute) { WikiSearchView(query: $0.query) }
         .onAppear {
             if let q = store.launchSearch {
@@ -91,7 +113,9 @@ struct MapView: View {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button { store.openApps() } label: { Image(systemName: "square.grid.2x2") }
                     .accessibilityLabel("Apps")
-                Button { query = "" } label: { Image(systemName: "arrow.up.left.and.arrow.down.right") }
+                Button {
+                    if shownMode == .map { fitToken += 1 } else { query = "" }
+                } label: { Image(systemName: "arrow.up.left.and.arrow.down.right") }
                     .accessibilityLabel("Show everything")
                 Button { searchRoute = SearchRoute(query: query.trimmingCharacters(in: .whitespacesAndNewlines)) } label: {
                     Image(systemName: "magnifyingglass")
@@ -113,13 +137,68 @@ struct MapView: View {
         HStack(alignment: .top, spacing: 10) {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Map").serif(36, relativeTo: .largeTitle).accessibilityAddTraits(.isHeader)
-                Text("Everything · \(store.boards.count) boards · \(store.boards.reduce(0) { $0 + $1.count }) items")
+                Text(shownMode == .map
+                     ? PlacesText.summary(places.places.count)
+                     : "Everything · \(boards.count) boards · \(boards.reduce(0) { $0 + $1.count }) items")
                     .font(.footnote).foregroundStyle(Color.ink3)
+                if places.available != true, let message = places.errorMessage {
+                    HStack(spacing: 8) {
+                        Text(message).font(.footnote).foregroundStyle(Color.ink3)
+                        Button("Try again") { Task { await places.load() } }.font(.footnote)
+                    }
+                }
             }
             Spacer()
+            if places.hasMap {
+                Picker("View", selection: Binding(get: { shownMode }, set: { mode = $0 })) {
+                    ForEach(Mode.allCases) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .frame(maxWidth: 170)
+                .padding(.top, 4)
+            }
         }
         .padding(.horizontal, 20)
         .padding(.top, 6)
+        .padding(.bottom, shownMode == .map ? 8 : 0)
+    }
+
+    // MARK: Places
+
+    private var mapPane: some View {
+        PlacesMapView(places: places.places, fitToken: fitToken, selectedID: $selectedPlaceID)
+            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(Color.line, lineWidth: 1))
+            .padding(.horizontal, 16)
+            .overlay(alignment: .bottom) {
+                if let place = selectedPlace { placeCard(place).padding(.horizontal, 28).padding(.bottom, 12) }
+            }
+            .accessibilityIdentifier("places-map")
+    }
+
+    private func placeCard(_ place: MapPlace) -> some View {
+        PaperCard {
+            HStack(alignment: .center, spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(place.name).font(.headline).foregroundStyle(Color.ink)
+                    Text(PlacesText.detail(place)).font(.footnote).foregroundStyle(Color.ink3)
+                }
+                .accessibilityElement(children: .combine)
+                Spacer(minLength: 8)
+                Button("Open") { store.openPage(place.pageId) }
+                    .buttonStyle(.borderedProminent)
+                    .tint(Color.clay)
+                    .accessibilityLabel("Open page \(place.name)")
+                Button { selectedPlaceID = nil } label: {
+                    Image(systemName: "xmark.circle.fill").font(.title3).foregroundStyle(Color.ink3)
+                        .frame(minWidth: 44, minHeight: 44)
+                }
+                .accessibilityLabel("Close")
+            }
+            .padding(.leading, 16).padding(.trailing, 4).padding(.vertical, 8)
+        }
+        .frame(maxWidth: 460)
+        .accessibilityIdentifier("place-card")
     }
 
     // MARK: Wide: every board at once
@@ -127,7 +206,7 @@ struct MapView: View {
     /// With room to spare, every board shows with all its items; tapping one opens its page on the right.
     private var wideBoards: some View {
         VStack(alignment: .leading, spacing: 26) {
-            ForEach(store.boards) { board in
+            ForEach(boards) { board in
                 let dim = !matches(board.title) && !board.items.contains { matches($0.title, $0.subtitle) }
                 VStack(alignment: .leading, spacing: 12) {
                     HStack(spacing: 10) {
@@ -178,7 +257,7 @@ struct MapView: View {
                 ForEach(Array(ordered.enumerated()), id: \.element.id) { index, board in
                     boardView(board, index: index, scale: s)
                 }
-                if store.useSampleData, !store.boards.isEmpty { featured(scale: s) }
+                if store.useSampleData, !boards.isEmpty { featured(scale: s) }
             }
             .frame(width: geo.size.width, height: canvasHeight * s, alignment: .topLeading)
         }
