@@ -96,7 +96,7 @@ GROUPS: tuple[Group, ...] = (
     Group("sending", "Send as you", "Send mail and messages in your name", ("mail.send", "message.send"), "ask"),
     Group("money", "Spend money", "Buy things and pay", ("purchase", "payment", "browser.checkout"), "ask"),
     Group("signins", "Sign in to sites", "Use your saved sign-ins and secrets", ("browser.signin", "secret.read"), "ask"),
-    Group("trust", "New connectors, skills and apps", "Add connectors and skills from outside", ("mcp.connect", "skill.install"), "ask"),
+    Group("trust", "New connectors, skills and apps", "Add connectors and skills from outside", ("mcp.connect", "skill.install", "app.install"), "ask"),
 )
 BY_ID = {group.id: group for group in GROUPS}
 BY_KIND = {kind: group for group in GROUPS for kind in group.kinds}
