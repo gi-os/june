@@ -40,9 +40,8 @@ class StateHooks(Hooks):
         # The app's own words are outside text: nothing it says runs, and its links are the ones the notes check let through.
         when = clock.now()
         things = [stream.evidence("app", f"{record.install_id}:{item.id}", item.title, " ".join(item.words()), when, outside=True) for item in note.items]
-        self.state.today.remove(card_id)  # a repeat replaces its card
         raised = self.state.stream.offer(
-            from_="app", id=card_id, title=record.name, body=text, evidence=things, priority=note.priority, subject=note.key,
+            from_="app", id=card_id, title=record.name, body=text, evidence=things, priority=note.priority, subject=f"{record.install_id}:{note.account}:{note.key}", exact_subject=True, identity=note.id, update=True,
             kind_key=f"app:{record.install_id}", actions=actions, tag=record.name, pebble=pebble, checked=None if note.checked else False,
             trusted_priority=True, links_vetted=True, app={"id": record.install_id, "title": record.name, "pebble": pebble}, note_id=note.id,
             stale_at=dt.datetime.fromisoformat(note.expires_at),

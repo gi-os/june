@@ -353,8 +353,10 @@ def normal(text: str) -> str:
     return re.sub(r"[\W_]+", " ", text.casefold()).strip()
 
 
-def fingerprint(from_: str, subject: str) -> str:
-    return hashlib.sha256(f"{from_}|{normal(subject)}".encode()).hexdigest()[:12]
+def fingerprint(from_: str, subject: str, exact: bool = False) -> str:
+    """Who a thing is: its producer and subject. Punctuation and case don't tell titles apart; an ``exact`` subject (a key)
+    is taken as written."""
+    return hashlib.sha256(f"{from_}|{subject if exact else normal(subject)}".encode()).hexdigest()[:12]
 
 
 def kind_label(key: str) -> str:
@@ -498,7 +500,8 @@ class Stream:
         subject: str = "", kind_key: str = "", actions: Iterable[Action] = (), offer: Action | None = None, app: dict | None = None,
         note_id: str | None = None, job_id: str | None = None, drop_unchecked: bool = False, now_only: bool = False, tag: str | None = None,
         stale_at: dt.datetime | None = None, id: str | None = None, check_text: str | None = None, pebble: str | None = None,
-        checked: bool | None = None, trusted_priority: bool = False, links_vetted: bool = False, now: dt.datetime | None = None,
+        checked: bool | None = None, trusted_priority: bool = False, links_vetted: bool = False, identity: str | None = None,
+        exact_subject: bool = False, update: bool = False, now: dt.datetime | None = None,
     ) -> Offered:
         """Bring something up. It becomes a card, waits, goes into the next check-in, or is turned away, and the
         answer says which. Nothing here runs anything: ``offer`` is an ``approve`` or ``link`` action Keep stands for,
@@ -510,7 +513,12 @@ class Stream:
         (an app note its run couldn't ground). ``trusted_priority`` keeps ``high`` on outside words when the caller already
         decides what notifies (a note's own push rules). ``links_vetted`` lets a ``link`` action keep an ``https`` address the
         caller already checked against hosts the owner approved. ``now_only`` returns ``waiting`` and keeps nothing when it can't
-        be a card right now (a check-in that must go out when it is made, or not at all)."""
+        be a card right now (a check-in that must go out when it is made, or not at all).
+
+        ``identity`` is what makes two cards the same card while both are there, when their titles are no way to tell (every
+        note of an app has the app's name for a title). ``exact_subject`` takes the ``subject`` as written, not with its
+        punctuation and case folded (a key). ``update`` replaces the card with this ``id`` in place, keeping it kept if it was
+        kept: a repeat of something already on Today, not a new card for the pace to hold back."""
         now = now or clock.now()
         things = list(evidence)
         words = "\n".join(part for part in (title, body) if part)
@@ -521,15 +529,17 @@ class Stream:
         outside = any(thing.outside for thing in things)
         if LINK.search(words):
             return Offered("unusable", why="A card carries no link: what it offers goes through its own action.")
-        subject = subject or title
-        fp = fingerprint(from_, subject)
+        fp = fingerprint(from_, subject or title, exact=exact_subject and bool(subject))
         key = kind_key or from_
+        replacing = bool(update and id and id in self.items)  # already on Today: it is updated, not raised again
+        if update and id:
+            self.queue = [i for i in self.queue if i["id"] != id]
         if self.quiet_thing(fp, now):
             return Offered("quiet", why="Not now was said about this, and 90 days haven't passed.")
-        if (until := self.quiet_until(key, now)) is not None:
+        if not replacing and (until := self.quiet_until(key, now)) is not None:
             return Offered("quiet", why=f"{kind_label(key).capitalize()} are held until {until:%b %-d}.")
-        said = fingerprint(from_, title)  # the same words, while they are still there, are one card; the same subject may be new words
-        if any(i.get("said", i["fp"]) == said for i in [*self.items.values(), *self.queue, *self.low]):
+        said = fingerprint(from_, identity or title, exact=bool(identity))  # the same words, while they are still there, are one card
+        if not replacing and any(i.get("said", i["fp"]) == said for i in [*self.items.values(), *self.queue, *self.low]):
             return Offered("repeat", why="It's already there.")
         missing = unsupported(check_text if check_text is not None else words, [thing.text for thing in things] + [t.ref.title for t in things])
         if missing and drop_unchecked:
@@ -552,6 +562,13 @@ class Stream:
                         and (not outside or a.target.startswith("june://") or (links_vetted and a.target.startswith("https://")))],
             "created_at": now.isoformat(), "stale_at": (stale_at or now + dt.timedelta(days=STALE_DAYS)).isoformat(),
         }
+        if replacing:
+            old = self.items[item["id"]]
+            item.update(created_at=old.get("created_at", item["created_at"]), kept=old.get("kept"),
+                        stale_at=old.get("stale_at") if old.get("kept") else item["stale_at"])
+            self.items[item["id"]] = item
+            self._save()
+            return Offered("raised", self.state.today.put(self._card(item)))
         if priority == "low":
             self.low.append(item)
             self._save()

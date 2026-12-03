@@ -321,11 +321,11 @@ class Rec:
     install_id, name = "app_00000001", "Library"
 
 
-def raise_note(client, note):
+def raise_note(client, note, rec=Rec):
     from june_server.app_packages.hooks import StateHooks
 
-    state(client).packages.notebook(Rec.install_id).add([note], at(10))
-    StateHooks(state(client)).card(Rec(), note.text, note)
+    state(client).packages.notebook(rec.install_id).add([note], at(10))
+    StateHooks(state(client)).card(rec, note.text, note)
 
 
 def test_a_note_from_an_app_is_a_stream_card_that_speaks_as_the_app(real, now):
@@ -373,3 +373,40 @@ def test_a_repeat_of_a_note_replaces_its_card(real, now):
     raise_note(real, a_note(text="Dune is due Dec 5, one day left"))
     (card,) = stream_cards(real, "app")
     assert card["body"] == "Dune is due Dec 5, one day left"
+
+
+def test_two_different_notes_of_one_app_both_reach_today(real, now):
+    now["now"] = at(10)
+    raise_note(real, a_note())
+    raise_note(real, a_note(id="ntf_2", key="due-2", text="Emma is due Dec 7", items=[__import__("june_server.app_packages.notes", fromlist=["Item"]).Item("book:2", "Emma", {"due": "2026-12-07"})]))
+    assert sorted(c["body"] for c in stream_cards(real, "app")) == ["Dune is due Dec 5", "Emma is due Dec 7"]  # the app's name is no way to tell them apart
+
+
+def test_a_kept_note_that_repeats_is_updated_in_place_and_stays_kept(real, now, monkeypatch):
+    now["now"] = at(10)
+    raise_note(real, a_note())
+    (card,) = stream_cards(real, "app")
+    press(real, card["id"], "act_keep")
+    monkeypatch.setattr(Stream, "_in_hours", lambda self, moment: False)  # quiet hours: a new card would wait
+    raise_note(real, a_note(text="Dune is due Dec 5, one day left"))
+    (again,) = stream_cards(real, "app")
+    assert again["id"] == card["id"] and again["body"] == "Dune is due Dec 5, one day left" and again["stream"]["kept"] is True
+    assert state(real).stream.queue == []
+
+
+def test_not_now_on_a_note_holds_only_that_note_of_that_app_and_account(real, now):
+    now["now"] = at(10)
+    raise_note(real, a_note())
+    (card,) = stream_cards(real, "app")
+    press(real, card["id"], "act_not_now")
+
+    class Other:
+        install_id, name = "app_00000002", "Money"
+
+    raise_note(real, a_note(id="ntf_4", app_id="app_00000002", text="Dune is due Dec 5, said by another app"), Other)
+    assert [c["tag"] for c in stream_cards(real, "app")] == ["Money"]  # another app is not held (the first app is, for a day)
+    now["now"] = at(10, day=4)  # the day's hold on that app is over; the 90 days on that one note are not
+    raise_note(real, a_note(id="ntf_2", key="due_1", text="Dune is due Dec 5 too"))  # another key: due_1 is not due-1
+    raise_note(real, a_note(id="ntf_3", account="a2", text="Dune is due Dec 5 on the other account"))
+    raise_note(real, a_note(id="ntf_5", text="Dune is due Dec 5 once more"))  # the held note itself
+    assert sorted(c["id"] for c in stream_cards(real, "app")) == ["card_ntf_2", "card_ntf_3", "card_ntf_4"]
