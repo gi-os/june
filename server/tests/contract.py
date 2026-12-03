@@ -12,7 +12,7 @@ import json
 import re
 from pathlib import Path
 
-VERSION = "0.11"
+VERSION = "0.12"
 
 API_DOC = Path(__file__).resolve().parents[2] / "docs" / "api.md"
 
@@ -491,6 +491,7 @@ BOARD = {
             "subtitle": text,
             "status": Opt(OneOf("ok", "warn")),
             "image": Opt(IMAGE_REF),
+            "on_map": Opt(boolean),  # 0.12
             "x": unit,
             "y": unit,
         }
@@ -499,6 +500,28 @@ BOARD = {
     "notes": [{"text": text, "x": unit, "y": unit}],
 }
 MAP = {"boards": [BOARD]}
+
+
+def latitude(value, path):
+    assert isinstance(value, (int, float)) and not isinstance(value, bool), f"{path}: expected a number, got {value!r}"
+    assert -90 <= value <= 90, f"{path}: expected -90 to 90, got {value!r}"
+
+
+def longitude(value, path):
+    assert isinstance(value, (int, float)) and not isinstance(value, bool), f"{path}: expected a number, got {value!r}"
+    assert -180 <= value <= 180, f"{path}: expected -180 to 180, got {value!r}"
+
+
+PLACE = {  # new in 0.12
+    "id": prefixed("plc_"),
+    "name": text,
+    "lat": latitude,
+    "lon": longitude,
+    "count": integer,
+    "last_seen": iso_time,
+    "page_id": prefixed("pg_"),
+}
+PLACES = {"places": [PLACE]}
 
 # --- learned ----------------------------------------------------------------
 
