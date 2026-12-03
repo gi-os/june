@@ -538,7 +538,17 @@ def test_kept_cards_come_after_what_needs_you_now_so_they_cannot_crowd_it_out(cl
 
 def test_a_month_or_a_weekday_is_in_the_source_when_the_source_has_a_date_that_fits():
     assert unsupported("Due Dec 5", ["Dune", "due 2026-12-05"]) == []
-    assert unsupported("Due Jan 5", ["Dune", "due 2026-12-05"]) == ["jan"]
+    assert unsupported("Due Jan 5", ["Dune", "due 2026-12-05"]) == ["jan", "1/5"]
     assert unsupported("Due Saturday", ["due 2026-12-05"]) == []  # 5 December 2026 is a Saturday
     assert unsupported("Due Friday", ["due 2026-12-05"]) == ["friday"]
     assert unsupported("Due Friday", ["due on Friday"]) == []
+
+
+def test_a_date_written_out_is_one_date_of_a_source_not_a_weekday_here_and_a_day_there():
+    evidence_ = ["14:00 Dentist (in 4 h) December 5 2026-12-05"]  # Saturday 5 December, four hours away
+    assert unsupported("Your dentist is on Saturday Dec 5", evidence_) == []
+    assert unsupported("Your dentist is on Saturday Dec 4", evidence_) == ["12/4"]  # the 4 is the countdown, not the day
+    assert unsupported("Your dentist is on Friday Dec 5", evidence_) == ["friday"]
+    assert unsupported("Dentist 5 December 2026", evidence_) == []
+    assert unsupported("Dentist 5 December 2027", evidence_) == ["2027", "12/5"]  # the year is not there, and nor is the date as one
+    assert unsupported("Dentist on the 4th of December", evidence_) == ["12/4"]

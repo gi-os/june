@@ -141,6 +141,29 @@ def _date_word_in(claim: str, low: str, haystack: str) -> bool:
     return any(d.weekday() == _WEEKDAYS[claim] for d in dates)
 
 
+_MONTH_WORDS = "|".join(sorted(_MONTHS, key=len, reverse=True))
+_WEEKDAY_WORDS = "|".join(sorted(_WEEKDAYS, key=len, reverse=True))
+_DATE_PHRASE = re.compile(
+    rf"(?:\b({_WEEKDAY_WORDS})\.?,?\s+)?(?:\b({_MONTH_WORDS})\.?\s+(\d{{1,2}})|\b(\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+)?({_MONTH_WORDS})\b)"
+    rf"(?:st|nd|rd|th)?(?:,?\s+(\d{{4}}))?", re.IGNORECASE,
+)
+
+
+def _dates_said(text: str) -> list[tuple[int, int, int | None, int | None]]:
+    """The dates written as words in ``text`` ("Saturday Dec 5", "5 December 2026") and as 2026-12-05, each as (month, day, year or
+    None, weekday or None). A weekday is the one written, or the one an ISO date falls on."""
+    found = []
+    for match in _DATE_PHRASE.finditer(text):
+        weekday, month_a, day_a, day_b, month_b, year = match.groups()
+        month, day = _MONTHS[(month_a or month_b).lower()], int(day_a or day_b)
+        found.append((month, day, int(year) if year else None, _WEEKDAYS[weekday.lower()] if weekday else None))
+    for year, month, day in _ISO.findall(text):
+        with contextlib.suppress(ValueError):
+            moment = dt.date(int(year), int(month), int(day))
+            found.append((moment.month, moment.day, moment.year, moment.weekday()))
+    return found
+
+
 def _twelve_hour(text: str) -> dict[str, set[str]]:
     """The way people say the times in ``text``, with the half of the day each is from: 15:00 is also "3" (pm), 15:30 is
     "3:30" (pm), 03:30 is "3:30" (am), and 00:15 is "12:15" (am)."""
@@ -225,6 +248,13 @@ def unsupported(text: str, texts: Iterable[str]) -> list[str]:
                 missing.append(claim)
         elif claim.replace("’", "'") not in low:
             missing.append(claim)
+    # A date written out is checked as one thing: the month and day together (and the weekday and year, if it says them) have to be
+    # one date of a source, not a weekday from one place and a day number from another (a countdown, a count).
+    known = _dates_said(haystack)
+    for month, day, year, weekday in _dates_said(text):
+        if not any(m == month and d == day and (year is None or y is None or y == year) and (weekday is None or w is None or w == weekday)
+                   for m, d, y, w in known):
+            missing.append(f"{month}/{day}")
     return missing
 
 
