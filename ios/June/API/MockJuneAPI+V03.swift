@@ -566,6 +566,8 @@ extension MockJuneAPI {
 
     func cardAction(cardId: String, actionId: String) async throws -> Card {
         await wait(150)
+        // Outside the card's own update: both take the sample state's lock.
+        if actionId == "act_connect_notnow" { MockState.shared.dismissConnectSuggestion(cardID: cardId) }
         let card = MockState.shared.updateCard(cardId) { card in
             switch actionId {
             case "act_photos_drop":
@@ -575,7 +577,6 @@ extension MockJuneAPI {
                 card.title = "Kept both photos"
                 card.actions = []
             case "act_connect_notnow":
-                MockState.shared.dismissConnectSuggestion(cardID: cardId)
                 card.title = "Okay, I won't suggest it again"
                 card.body = nil
                 card.actions = []
