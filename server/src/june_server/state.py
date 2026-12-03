@@ -27,7 +27,7 @@ from uuid import uuid4
 
 from pydantic import ValidationError
 
-from . import clock, gate as hands, sample, sample_life
+from . import clock, gate as hands, intents, sample, sample_life
 from .config import KeyFileError, Settings, claude_key
 from .errors import ApiError, not_found
 from .memory.wiki import WikiMemory
@@ -261,6 +261,9 @@ class State:
             sample_cards = [*cards, *sample_life.live_cards()]
         self.today = TodayCards(sample_cards, settings.sample_delay, review=self.voice.review)
         self.proposals = Proposals(settings.sample_delay, self._proposal_changed, settings.server.data_dir / "proposals.json" if self.real else None)
+        self.tasks.on_approval = self._desk_proposal  # each Desk approval is a proposal too
+        for run, waiting in self.tasks.unanswered():
+            self._desk_proposal(run, waiting)
         if not self.real:
             for proposal, outcome in sample_life.proposals():
                 self.proposals.add(proposal, outcome)
@@ -1024,10 +1027,51 @@ class State:
         if approver is None:
             return None
 
-        async def ask(_decision) -> str | None:
-            return "desk" if await approver(*asked, **more) == "approve" else None
+        async def ask(decision) -> str | None:
+            return "desk" if await approver(*asked, kind=decision.kind, **more) == "approve" else None
 
         return ask
+
+    def _desk_proposal(self, run, data: dict, kind: str = "command.run", folder: str = "", target: str = "") -> None:
+        """A Desk approval is a proposal too (contract 0.10): the app approves it with ``POST /proposals/{id}``,
+        signed, and its ``proposal_id`` is on the approval event. Approving the proposal answers the task; so
+        does a no, or the command changing between your approval and its run."""
+        approval_id, task_id = data["id"], run.task.id
+        command = str(data.get("command") or "")
+        if kind.startswith("command."):  # every command kind (run, workspace, local git): the script and the workspace
+            commands = getattr(self, "commands", None)
+            base = commands.folder(folder) if commands is not None and self.real else None
+            room = commands.workspace if commands is not None and self.real else None
+            write = lambda: intents.command_content(command, folder, base, room)  # noqa: E731 - read again just before it runs
+            target = folder or "."
+        else:
+            write = f"{command}\n{data.get('explain') or ''}\n"
+            target = target or (command.splitlines() or [kind])[0][:200]
+        proposal = Proposal(
+            id=f"prop_{approval_id}",
+            kind="other",
+            title=str(data.get("title") or "Approve a step")[:120],
+            summary=str(data.get("explain") or "")[:200] or "A step in a Desk task",
+            details=[ProposalDetail(id="command", label="Command" if kind.startswith("command.") else "Step", value=command or kind, editable=False)],
+            revision=1,
+            can_undo=False,
+            status="waiting",
+        )
+
+        async def answered() -> tuple[bool, str]:
+            self.tasks.decide(task_id, approval_id, "approve")
+            return True, "Approved. The task carries on."
+
+        def said_no() -> None:
+            try:
+                self.tasks.decide(task_id, approval_id, "deny")
+            except ApiError:
+                pass  # answered already on the old route
+
+        self.proposals.add(
+            proposal, action=answered, on_deny=said_no, on_changed=said_no, intent=intents.parts(kind, target, write, task=task_id),
+        )
+        data["proposal_id"] = proposal.id
 
     async def _run_command(
         self, command: str, why: str, folder: str = "", approver=None, turn: dict | None = None
@@ -1082,7 +1126,11 @@ class State:
             last = (output.strip().splitlines() or [""])[-1][:200]
             return code == 0, (f"Done. {last}" if code == 0 else f"Exit {code}. {last}").strip()
 
-        self.proposals.add(proposal, action=run)
+        base = self.commands.folder(folder)
+        self.proposals.add(
+            proposal, action=run,
+            intent=intents.parts(decision.kind, folder or ".", lambda: intents.command_content(command, folder, base, self.commands.workspace)),
+        )
         return (
             "Waiting for their OK: the card is in this chat, and it runs when they approve. Tell them in a few words what it does.",
             ToolLine(summary=f"asked to run {command[:60]}"),
@@ -1450,7 +1498,7 @@ class State:
             asked = f"{title}:\n{text}" if typing else title  # what's approved is exactly what's typed
             if goes_to:
                 asked += f"\nGoes to: {goes_to}"
-            if await approver(asked, why or title, explain=explain) != "approve":
+            if await approver(asked, why or title, explain=explain, kind=decision.kind) != "approve":
                 self.gate.declined(decision, url)
                 return "They said no. Don't do it.", ToolLine(summary=f"skipped {label[:50]}"), None, None
             ok, said = await act("desk")
@@ -1458,7 +1506,7 @@ class State:
         in_task = approver is not None
         proposal = self._browser_proposal(
             title, why or "June wants to do this", details, act, cost=cost, carry_on=not in_task,
-            expires_in=BROWSER_HELP_WAIT if in_task else None,
+            expires_in=BROWSER_HELP_WAIT if in_task else None, intent=(decision.kind, domain_of(url), origin_of(url)),
         )
         if in_task:
             # Spending goes through the card in chat, with the spending checks; the task waits for it.
@@ -1495,7 +1543,7 @@ class State:
             return True, "Opened it."
 
         if approver is not None:
-            if await approver(f"{title}:\n{url}", why or title, explain="In June's browser. It only happens if you approve.") != "approve":
+            if await approver(f"{title}:\n{url}", why or title, explain="In June's browser. It only happens if you approve.", kind=decision.kind) != "approve":
                 self.gate.declined(decision, url)
                 return "They said no. Don't open it.", ToolLine(summary=f"skipped {domain_of(url)}"), None, None
             try:
@@ -1503,7 +1551,9 @@ class State:
             except Refused as stop:
                 return self._not_done(str(stop))
             return describe_page(await backend.read()), ToolLine(summary=f"opened {domain_of(url)}"), None, None
-        proposal = self._browser_proposal(title, why or "June wants to open this page", details, open_it)
+        proposal = self._browser_proposal(
+            title, why or "June wants to open this page", details, open_it, intent=(decision.kind, domain_of(url), origin_of(url)),
+        )
         return (
             "June composed that address after reading something from outside, so it waits for their OK on the card in "
             "this chat. Tell them why in a few words; you'll carry on when they approve.",
@@ -1583,7 +1633,7 @@ class State:
         title = f"Sign in to {domain}"
         if approver is not None:
             title = f"Sign in on {site}"
-            if await approver(f"{title} as {shown}", title, explain="The password goes from Bitwarden into the page. June never sees it.") != "approve":
+            if await approver(f"{title} as {shown}", title, explain="The password goes from Bitwarden into the page. June never sees it.", kind=decision.kind) != "approve":
                 self.gate.declined(decision, site)
                 return "They said no. Don't sign in.", ToolLine(summary=f"skipped signing in to {domain}"), None, None
             ok, said = await sign_in("desk")
@@ -1597,6 +1647,7 @@ class State:
                 ProposalDetail(id="account", label="Account", value=shown[:200], editable=False),
             ],
             sign_in,
+            intent=(decision.kind, shown, origin_of(site)),
         )
         return (
             "Waiting for their OK on the card in this chat. Tell them. When they approve, it signs in and you'll carry on from there.",
@@ -1714,6 +1765,7 @@ class State:
         proposal = self._browser_proposal(
             title, str(args.get("why", "")).strip() or "June wants to place this order", details, pay,
             cost=cost, pays_from=card.shown, carry_on=not in_task, expires_in=BROWSER_HELP_WAIT if in_task else None,
+            intent=(decision.kind, domain, origin_of(url)),
         )
         if in_task:
             self._june_says(f"A Desk task needs your OK to spend {amount} {currency}.", proposals=[proposal])
@@ -1734,8 +1786,10 @@ class State:
 
     def _browser_proposal(
         self, title: str, summary: str, details: list, action, cost=None, carry_on: bool = True, expires_in: float | None = None,
-        pays_from: str | None = None,
+        pays_from: str | None = None, intent: tuple[str, str, str] | None = None,
     ) -> Proposal:
+        """A card for a browser step. ``intent`` is (gate kind, target, origin) for what the phone signs; the
+        card's own page, fields and cost are its content."""
         self._browser_asks += 1
         proposal = Proposal(
             id=f"prop_web_{self._browser_asks}_{secrets.token_hex(4)}",
@@ -1761,7 +1815,11 @@ class State:
                 self._carry_on(asked, brain=answering, was=was)
             return ok, said
 
-        self.proposals.add(proposal, action=run)
+        kind, target, origin = intent or ("browser.click", title, None)
+        self.proposals.add(
+            proposal, action=run,
+            intent=intents.parts(kind, target, lambda: intents.describe(proposal), origin=origin or None),
+        )
         return proposal
 
     async def _wait_for_proposal(self, proposal_id: str, most: float) -> str:
@@ -1824,6 +1882,7 @@ class State:
                     f"{server.name}: {tool} {shown}",
                     f"Use {tool} from {server.name}",
                     explain=f"Calls {tool} on the {server.name} tool server with these arguments. It only happens if you approve.",
+                    kind=decision.kind, target=f"{server.name}/{tool}",
                 )
                 if answer != "approve":
                     self.gate.declined(decision, f"{server.name}/{tool}")
@@ -1857,7 +1916,13 @@ class State:
                         self._carry_on(asked, fetched=sent, brain=answering, was=was)
                     return ok, "Done." if ok else sent
 
-                self.proposals.add(proposal, action=run)
+                self.proposals.add(
+                    proposal, action=run,
+                    intent=intents.parts(
+                        decision.kind if decision.kind.startswith("mcp.") else "mcp.call", f"{server.name}/{tool}",
+                        json.dumps(args, sort_keys=True, ensure_ascii=False, indent=2) + "\n",
+                    ),
+                )
                 return (
                     "Waiting for their OK on the card in this chat. Tell them what it does in a few words. When they approve, "
                     "it runs and you'll carry on from there.",
@@ -2044,16 +2109,20 @@ class State:
         offered = await self._offered()
         approvals = 0
 
-        async def approver(command: str, why: str, folder: str = "", explain: str | None = None) -> str:
+        async def approver(
+            command: str, why: str, folder: str = "", explain: str | None = None, kind: str = "command.run", target: str = "",
+        ) -> str:
             nonlocal approvals
             approvals += 1
             where = f" in {folder}" if folder else ""
-            decision = await run.ask({
+            asked = {
                 "id": f"apr_{run.task.id.removeprefix('task_')}_{approvals}",
                 "title": (why or "Run a command")[:120],
                 "command": command,  # the whole command: what's approved is exactly what runs
                 "explain": explain or f"Runs on the home server, in June's workspace{where}. It only runs if you approve.",
-            })
+            }
+            self._desk_proposal(run, asked, kind, folder, target)  # the same approval as a proposal the phone signs
+            decision = await run.ask(asked)
             if self._tightened(brain, withheld):
                 return "deny"  # the OK came after your settings got stricter: nothing happens, and the task stops at its next step
             return decision
