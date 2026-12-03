@@ -26,9 +26,21 @@ actor EventKitCalendarStore: CalendarStore {
 
     // MARK: Reading
 
+    /// The event a task names. A plain identifier is the event itself. One with an occurrence's start (from `/ingest`)
+    /// is found among the events that start then, and matched by both: the occurrences of a repeating event share an
+    /// identifier, and a task never lands on another occurrence.
+    private func find(_ raw: String) -> EKEvent? {
+        let wanted = EventID.parse(raw)
+        guard let start = wanted.occurrence else { return store.calendarItem(withIdentifier: wanted.id) as? EKEvent }
+        let predicate = store.predicateForEvents(withStart: start.addingTimeInterval(-1), end: start.addingTimeInterval(1), calendars: nil)
+        return store.events(matching: predicate).first {
+            $0.calendarItemIdentifier == wanted.id && EventID.matches(start, start: $0.startDate)
+        }
+    }
+
     func event(id: String) async throws -> CalendarEvent? {
         try needAccess()
-        return (store.calendarItem(withIdentifier: EventID.normalize(id)) as? EKEvent).map(Self.value)
+        return find(id).map(Self.value)
     }
 
     nonisolated private static func value(_ event: EKEvent) -> CalendarEvent {
@@ -61,7 +73,7 @@ actor EventKitCalendarStore: CalendarStore {
 
     func change(id: String, _ change: EventChange) async throws -> CalendarEvent? {
         try needAccess()
-        guard let event = store.calendarItem(withIdentifier: EventID.normalize(id)) as? EKEvent else { return nil }
+        guard let event = find(id) else { return nil }
         // Someone else's event, or one in a calendar that can't be changed, is left alone.
         guard !(event.attendees ?? []).contains(where: { !$0.isCurrentUser }),
               event.calendar?.allowsContentModifications == true else { throw CalendarStoreError.readOnly }
@@ -79,7 +91,7 @@ actor EventKitCalendarStore: CalendarStore {
 
     func remove(id: String) async throws -> Bool {
         try needAccess()
-        guard let event = store.calendarItem(withIdentifier: EventID.normalize(id)) as? EKEvent else { return false }
+        guard let event = find(id) else { return false }
         guard !(event.attendees ?? []).contains(where: { !$0.isCurrentUser }),
               event.calendar?.allowsContentModifications == true else { throw CalendarStoreError.readOnly }
         do { try store.remove(event, span: .thisEvent, commit: true) } catch { throw CalendarStoreError.failed(error.localizedDescription) }

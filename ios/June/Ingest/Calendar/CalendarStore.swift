@@ -54,10 +54,15 @@ actor MemoryCalendarStore: CalendarStore {
 
     private func needAccess() throws { if accessState != .granted { throw CalendarStoreError.denied } }
 
+    /// The event a task names. An id with an occurrence's start only finds that occurrence, never another.
+    private func find(_ raw: String) -> Int? {
+        let wanted = EventID.parse(raw)
+        return events.firstIndex { $0.id == wanted.id && EventID.matches(wanted.occurrence, start: $0.start) }
+    }
+
     func event(id: String) async throws -> CalendarEvent? {
         try needAccess()
-        let wanted = EventID.normalize(id)
-        return events.first { $0.id == wanted }
+        return find(id).map { events[$0] }
     }
 
     /// The calendar called `name` (any capitalization). Without a name, the first one that can be changed.
@@ -86,7 +91,7 @@ actor MemoryCalendarStore: CalendarStore {
 
     func change(id: String, _ change: EventChange) async throws -> CalendarEvent? {
         try needAccess()
-        guard let i = events.firstIndex(where: { $0.id == EventID.normalize(id) }) else { return nil }
+        guard let i = find(id) else { return nil }
         // Someone else's event, or one in a calendar that can't be changed, is left alone.
         guard !events[i].hasGuests, calendars.first(where: { $0.title == events[i].calendar })?.writable ?? true else {
             throw CalendarStoreError.readOnly
@@ -108,7 +113,7 @@ actor MemoryCalendarStore: CalendarStore {
 
     func remove(id: String) async throws -> Bool {
         try needAccess()
-        guard let i = events.firstIndex(where: { $0.id == EventID.normalize(id) }) else { return false }
+        guard let i = find(id) else { return false }
         guard !events[i].hasGuests, calendars.first(where: { $0.title == events[i].calendar })?.writable ?? true else {
             throw CalendarStoreError.readOnly
         }

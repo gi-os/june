@@ -66,6 +66,15 @@ struct CalendarTaskDecodingTests {
         #expect(EventID.normalize("  event:ABC-123:1796306400  ") == "ABC-123")
     }
 
+    @Test func anIngestIdKeepsTheOccurrenceItNames() {
+        let parsed = EventID.parse("event:ABC-123:1796306400.0")
+        #expect(parsed.id == "ABC-123" && parsed.occurrence == Date(timeIntervalSince1970: 1_796_306_400))
+        #expect(EventID.parse("ABC-123").occurrence == nil && EventID.parse("event:ABC-123").occurrence == nil)
+        #expect(EventID.matches(nil, start: .now))
+        #expect(EventID.matches(Date(timeIntervalSince1970: 100), start: Date(timeIntervalSince1970: 100.4)))
+        #expect(!EventID.matches(Date(timeIntervalSince1970: 100), start: Date(timeIntervalSince1970: 100 + 7 * 86_400)))
+    }
+
     @Test func aNewEventNeedsATitleAndTimesThatReadAndOrder() {
         func result(_ edit: (inout PhoneTask.Event) -> Void) -> Result<NewEvent, CalendarStoreError> { lunch(edit).newEvent() }
         guard case .success(let new) = result({ _ in }) else { Issue.record("a good event should read"); return }
@@ -152,8 +161,11 @@ struct CalendarWriteTests {
         let added = CalendarFakeServer([eventTask("ptk_1", .eventAdd, lunch())])
         _ = await runner(calendar).run(server: added)
         let id = try #require(added.reports.first?.report.externalId)
+        let original = try #require(try await calendar.event(id: id))
+        // The id the way /ingest sends it: the identifier and this event's start.
         let server = CalendarFakeServer([eventTask("ptk_2", .eventChange, .init(startsAt: "2026-12-04T13:00:00-05:00",
-                                                                                 endsAt: "2026-12-04T14:00:00-05:00", externalId: "event:\(id):1796306400"))])
+                                                                                 endsAt: "2026-12-04T14:00:00-05:00",
+                                                                                 externalId: "event:\(id):\(original.start.timeIntervalSince1970)"))])
         _ = await runner(calendar).run(server: server)
         let event = try #require(try await calendar.event(id: id))
         #expect(event.end.timeIntervalSince(event.start) == 3600 && event.start == ReminderDue.parse("2026-12-04T13:00:00-05:00")?.date())
@@ -179,6 +191,24 @@ struct CalendarWriteTests {
         let outcome = await runner(calendar).run(server: server)
         #expect(outcome.failed == 3 && server.reports.allSatisfy { $0.report.error == "read_only" })
         #expect(await calendar.allEvents().map(\.title) == ["Team call", "Rota"])
+    }
+
+    @Test func aTaskNamingOneOccurrenceNeverLandsOnAnother() async throws {
+        let calendar = MemoryCalendarStore()
+        let start = Date(timeIntervalSince1970: 1_796_400_000)
+        await calendar.seed(CalendarEvent(id: "SERIES", title: "Yoga", start: start, end: start.addingTimeInterval(3600), allDay: false,
+                                          calendar: "Home", location: nil, notes: nil, url: nil, alerts: [], hasGuests: false, calendarWritable: true))
+        let nextWeek = start.timeIntervalSince1970 + 7 * 86_400
+        let server = CalendarFakeServer([
+            eventTask("ptk_1", .eventChange, .init(title: "Renamed", externalId: "event:SERIES:\(nextWeek)")),     // another occurrence
+            eventTask("ptk_2", .eventRemove, .init(externalId: "event:SERIES:\(nextWeek)")),
+            eventTask("ptk_3", .eventChange, .init(title: "Yoga, new room", externalId: "event:SERIES:\(start.timeIntervalSince1970)")),
+        ])
+        _ = await runner(calendar).run(server: server)
+        #expect(server.reports.first { $0.id == "ptk_1" }?.report.error == "Could not find that event.")
+        #expect(server.reports.first { $0.id == "ptk_2" }?.report.status == .done)          // that occurrence isn't there: nothing to remove
+        #expect(server.reports.first { $0.id == "ptk_3" }?.report.status == .done)
+        #expect(await calendar.allEvents().map(\.title) == ["Yoga, new room"])               // the one named changed; nothing else was touched
     }
 
     @Test func removesAnEventAndAnEventAlreadyGoneIsFine() async throws {

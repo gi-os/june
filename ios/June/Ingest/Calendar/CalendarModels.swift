@@ -77,16 +77,32 @@ enum CalendarStoreError: LocalizedError, Equatable, Sendable {
     }
 }
 
-/// Events go by EventKit's identifier. `/ingest` sends them as `event:<identifier>:<start>`, and the server may hand
-/// either back.
+/// Events go by EventKit's identifier. `/ingest` sends them as `event:<identifier>:<start>`, the start being one
+/// occurrence's start as seconds since 1970, since the occurrences of a repeating event share an identifier. The server
+/// may hand back either form.
 enum EventID {
-    static func normalize(_ id: String) -> String {
-        let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.hasPrefix("event:") else { return trimmed }
+    /// An identifier, and the start of the occurrence it names when it came from `/ingest`.
+    struct Parsed: Equatable, Sendable {
+        var id: String
+        var occurrence: Date?
+    }
+
+    static func parse(_ raw: String) -> Parsed {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("event:") else { return Parsed(id: trimmed, occurrence: nil) }
         let rest = trimmed.dropFirst("event:".count)
-        // `<identifier>:<start>`: the start is a number after the last colon.
-        if let colon = rest.lastIndex(of: ":"), Double(rest[rest.index(after: colon)...]) != nil { return String(rest[..<colon]) }
-        return String(rest)
+        if let colon = rest.lastIndex(of: ":"), let seconds = Double(rest[rest.index(after: colon)...]) {
+            return Parsed(id: String(rest[..<colon]), occurrence: Date(timeIntervalSince1970: seconds))
+        }
+        return Parsed(id: String(rest), occurrence: nil)
+    }
+
+    /// Just the identifier.
+    static func normalize(_ id: String) -> String { parse(id).id }
+
+    /// Whether `start` is the occurrence a task named, to the second.
+    static func matches(_ occurrence: Date?, start: Date) -> Bool {
+        occurrence.map { abs($0.timeIntervalSince(start)) < 1 } ?? true
     }
 }
 

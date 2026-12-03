@@ -149,6 +149,9 @@ final class ActionsStore {
                 do { try await Task.sleep(for: .seconds(1)) } catch { break }
                 // The stream may have delivered the outcome already.
                 if let seen = self.proposal(proposal.id), seen.status != .approved { return seen }
+                // A proposal for the phone (a calendar event, a reminder) becomes a phone task once the decision is
+                // recorded. Look for it now instead of waiting for the next launch or refresh.
+                if proposal.kind == .calendar || proposal.kind == .reminder { await PhoneTasks.run() }
                 guard let next = try? await client().proposal(id: proposal.id) else { break }
                 current = next
                 store(current)
