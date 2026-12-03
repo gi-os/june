@@ -155,6 +155,30 @@ class ApprovedBy(Model):
     at: IsoTime
 
 
+class PaymentCard(Model):
+    last4: str
+    status: Literal["ready", "used", "closed", "declined"]
+    closes_at: IsoTime
+
+
+class PaymentReceipt(Model):
+    status: Literal["waiting", "matched", "differs", "none"]
+    total: Money | None = None
+    source: SourceRef | None = None
+
+
+class Payment(Model):
+    """What pays for a purchase (contract 0.11, Buying)."""
+
+    method: Literal["one_time_card", "by_hand", "saved_card"]
+    merchant: str
+    limit: Money | None = None
+    issuer: str | None = None
+    card: PaymentCard | None = None
+    charged: Money | None = None
+    receipt: PaymentReceipt | None = None
+
+
 class Proposal(Model):
     id: str
     kind: ProposalKind
@@ -173,6 +197,7 @@ class Proposal(Model):
     intent: Intent | None = None
     grant_options: list[Grant] | None = None
     approved_by: ApprovedBy | None = None
+    payment: Payment | None = None  # contract 0.11: a purchase with a one-time card says what pays and what was charged
 
 
 # --- Card views: what a live card shows beyond text ---------------------------
@@ -261,19 +286,30 @@ class DeviceKeys(Body):
     auth: str = Field(min_length=87, max_length=87, pattern=r"^[A-Za-z0-9_-]+$")
 
 
+Client = Literal["ios", "web"]
+
+
 class PairBody(Body):
     code: str = Field(min_length=1, max_length=32)
     device_name: str = Field(min_length=1, max_length=100)
     scope: Scope = "app"
     keys: DeviceKeys | None = None
+    client: Client = "ios"  # a browser pairs with "web" and gets a cookie, not a token (contract 0.11)
 
 
 class PairResult(Model):
-    token: str
+    token: str | None = None  # left out for a browser: it gets the session cookie instead
     device_id: str
     scope: Scope
     can_approve: bool
     proposal_id: str | None = None  # the device.add proposal it waits on
+
+
+class DevicePasskey(Model):
+    """A web device's passkey, as the app shows it: its fingerprint and, when its AAGUID says, where it lives."""
+
+    fingerprint: str
+    provider: str | None = None
 
 
 class Device(Model):
@@ -286,6 +322,28 @@ class Device(Model):
     can_approve: bool
     this_device: bool | None = None
     proposal_id: str | None = None
+    client: Client | None = None  # left out: ios (contract 0.11)
+    passkey: DevicePasskey | None = None
+
+
+_B64 = r"^[A-Za-z0-9_-]+$"
+
+
+class Assertion(Body):
+    """A passkey's answer to ``navigator.credentials.get()``, each part in base64url (contract 0.11, Web client)."""
+
+    credential_id: str = Field(min_length=1, max_length=1400, pattern=_B64)
+    authenticator_data: str = Field(min_length=1, max_length=4096, pattern=_B64)
+    client_data_json: str = Field(min_length=1, max_length=4096, pattern=_B64)
+    signature: str = Field(min_length=1, max_length=1400, pattern=_B64)
+
+
+class PasskeyBody(Body):
+    credential: dict  # RegistrationResponseJSON, checked by web/webauthn.py
+
+
+class SessionBody(Body):
+    assertion: Assertion
 
 
 class Machine(Model):
@@ -425,6 +483,7 @@ class Message(Model):
     created_at: IsoTime
     where: Where | None = None  # where June's answer ran
     sources: list[SourceRef] | None = None
+    report: bool | None = None  # a research task's report (contract 0.11): outside text, with its sources
     proposals: list[Proposal] | None = None
     images: list[ImageRef] | None = None
     memory: list[MemoryRef]
@@ -817,6 +876,7 @@ class ProposalDecision(Body):
     grant: Grant | None = None  # left out: once
     grant_until: str | None = Field(default=None, max_length=40)  # kept as sent: it is in the signed bytes
     grant_cap: str | None = Field(default=None, max_length=40)
+    assertion: Assertion | None = None  # a web device's passkey, in place of signature (contract 0.11)
 
 
 class Draft(Model):

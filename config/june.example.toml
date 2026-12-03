@@ -58,6 +58,15 @@ notes = true
 photos_metadata = true
 work_accounts = false
 
+[research]
+# A research task reads the open web in a room of its own, with none of your data (server/docs/research.md).
+# Each limit can only be made smaller than this.
+pages = 100
+sites = 30
+minutes = 30
+tokens = 400000
+search_url = "https://html.duckduckgo.com/html/?q={query}"
+
 [inbox]
 # Optional. How June reads mail and Messages (see docs/mail-and-messages.md). Defaults shown.
 # chat_db = "~/Library/Messages/chat.db"
@@ -84,6 +93,15 @@ per_purchase_cap = ""
 # browser. On: she fills a card saved in Bitwarden after your OK, and only
 # when both caps above are set.
 pay_with_saved_card = false
+
+[cards]
+# One-time cards (server/docs/one-time-cards.md): with a card service set up, each
+# purchase you approve gets a card of its own, capped at its total, locked to one
+# shop and closed after the charge. Empty: June hands checkout to you.
+issuer = ""                              # "privacy" for Privacy.com
+api_key_file = "secrets/card-issuer.key"  # holds only the key, chmod 600; under data_dir
+base_url = ""                            # "https://sandbox.privacy.com/v1" to try it first
+close_after_minutes = 60                 # an unused card is closed after this long
 
 # A notes service you already use for meetings, read through its MCP server
 # (read only). June ships one generic connector; add one table per service.
