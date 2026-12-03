@@ -109,17 +109,17 @@ struct AppsView: View {
             } description: {
                 Text(error)
             } actions: {
-                Button("Try Again") { Task { await apps.loadList() } }
+                Button("Try again") { Task { await apps.loadList() } }
                     .buttonStyle(PillButtonStyle(height: 44))
             }
             .padding(.top, 40)
         } else {
             ContentUnavailableView {
-                Label("No Apps Yet", systemImage: "square.grid.2x2")
+                Label("No apps yet", systemImage: "square.grid.2x2")
             } description: {
                 Text("Ask June in chat to make one.")
             } actions: {
-                Button("Open Chat") { close(); store.tab = .chat }
+                Button("Open chat") { close(); store.tab = .chat }
                     .buttonStyle(PillButtonStyle(height: 44))
             }
             .padding(.top, 40)

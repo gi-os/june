@@ -313,12 +313,12 @@ struct StreamNote: View {
         .accessibilityIdentifier("streamNote")
     }
 
-    /// "Couldn't check this", or "Based on Mail and Calendar". A kept card says so, and a note from an app names the app.
+    /// "Could not check this", or "Based on Mail and Calendar". A kept card says so, and a note from an app names the app.
     static func text(_ stream: StreamInfo, sources: [SourceRef]) -> String {
         var parts: [String] = []
         if let app = stream.app { parts.append("From \(app.title)") }
         if !stream.isChecked {
-            parts.append("Couldn't check this")
+            parts.append("Could not check this")
         } else if !sources.isEmpty {
             let names = sources.prefix(3).map(\.title)
             let list = names.count == 1 ? names[0] : names.dropLast().joined(separator: ", ") + " and " + names[names.count - 1]

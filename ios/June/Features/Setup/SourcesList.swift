@@ -95,7 +95,7 @@ struct SourcesList: View {
         PaperCard {
             Button { showingMore = true } label: {
                 HStack(spacing: 8) {
-                    Text("More to Connect").font(.body.weight(.medium)).foregroundStyle(Color.ink)
+                    Text("More to connect").font(.body.weight(.medium)).foregroundStyle(Color.ink)
                     Spacer(minLength: 8)
                     Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Color.ink2)
                         .accessibilityHidden(true)

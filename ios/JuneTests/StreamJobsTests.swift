@@ -54,8 +54,8 @@ struct StreamNoteTests {
     }
 
     @Test func aCardJuneCouldNotCheckSaysSo() {
-        #expect(StreamNote.text(StreamInfo(from: .overnight, checked: false), sources: [mail]) == "Couldn't check this")
-        #expect(StreamNote.text(StreamInfo(from: .overnight), sources: []) == "Couldn't check this")
+        #expect(StreamNote.text(StreamInfo(from: .overnight, checked: false), sources: [mail]) == "Could not check this")
+        #expect(StreamNote.text(StreamInfo(from: .overnight), sources: []) == "Could not check this")
     }
 
     @Test func aNoteFromAnAppNamesTheAppAndAKeptCardSaysSo() {
