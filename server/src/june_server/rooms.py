@@ -36,6 +36,7 @@ import os
 import re
 import secrets
 import stat
+import tempfile
 import unicodedata
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -218,14 +219,19 @@ class RoomWorkspace:
 
     Each side's changes go one way: what changed on the server since the last copy goes in, what the command changed
     in the room comes back (when ``returnable``). What the room keeps to itself (links, a ``.git/config``) lasts as long
-    as the room. Coming back, removals go first (a rename, a file that became a folder), and nothing replaces or
-    removes a server copy that changed while the command ran: the server's copy is kept, and June is told."""
+    as the room. Coming back, every changed file is out of the room before anything on the server is removed, and
+    removals wait while any of them didn't come (a rename's old name stays until its new one is here). Then removals
+    (a rename, a file that became a folder), folders, files. Nothing replaces or removes a server copy that changed
+    while the command ran: the server's copy is kept, and June is told."""
 
     def __init__(self, room: Workroom, host: Path) -> None:
         self.room = room
         self.host = host
         self.host_known: dict[str, Entry] = {}  # the server's copy, as of the last copy either way
-        self.room_known: dict[str, Entry] = {}  # the room's, the same
+        self.room_known: dict[str, Entry] = {}  # what is in the room, as of the last look or copy
+        # What the room changed that hasn't reached the server: name -> what the room had there before (None:
+        # nothing). Tried again after the next command, unless the server's copy goes in first.
+        self.owed: dict[str, Entry | None] = {}
         self._hashes: dict[str, tuple[int, int, int, int, str]] = {}
 
     # --- the server's side ---
@@ -374,19 +380,33 @@ class RoomWorkspace:
     # --- in and out ---
 
     async def bring_in(self) -> None:
-        """What changed in the server's workspace since the last copy, into the room."""
+        """What changed in the server's workspace since the last copy, into the room. A change on the server wins over
+        what the room still owes it there."""
         now, unreadable = await asyncio.to_thread(self.scan_host)
         for name, entry in self.host_known.items():  # what couldn't be read now is as it was, not gone
             if name not in now and _under(name, unreadable):
                 now[name] = entry
         gone = [name for name in self.host_known if name not in now]
-        # A file that became a folder, or the other way round, goes first.
-        turned = [name for name, entry in now.items() if name in self.room_known and self.room_known[name][0] != entry[0]]
+        edited = {*gone, *(name for name, entry in now.items() if self.host_known.get(name) != entry)}
+        touched = {folder for name in edited for folder in _and_folders(name)}  # what the owner changed, or under it
+        # Where one side has a file and the other a folder, the server's goes in first: always where the owner changed
+        # something, and elsewhere unless it is the room's own change, still owed to the server.
+        turned = [
+            name for name, entry in now.items()
+            if name in self.room_known and self.room_known[name][0] != entry[0] and (name in touched or name not in self.owed)
+        ]
+        cleared = {*gone, *turned}
+        if self.owed:
+            self.owed = {name: entry for name, entry in self.owed.items() if name not in edited and not _within(name, cleared)}
         await self.room.remove([f"{INSIDE}/{name}" for name in (*gone, *turned)])
-        for name in (*gone, *turned):
-            self.room_known.pop(name, None)
-        sending = [name for name, entry in now.items() if entry[0] == "f" and self.host_known.get(name) != entry]
-        folders = [name for name, entry in now.items() if entry[0] == "d" and name not in self.room_known]
+        if cleared:
+            self.room_known = {name: entry for name, entry in self.room_known.items() if not _within(name, cleared)}
+        # A file goes in when the server's changed, or when the room hasn't got it and didn't remove it itself.
+        sending = [
+            name for name, entry in now.items()
+            if entry[0] == "f" and (self.host_known.get(name) != entry or (name not in self.room_known and name not in self.owed))
+        ]
+        folders = [name for name, entry in now.items() if entry[0] == "d" and name not in self.room_known and name not in self.owed]
         limit = asyncio.Semaphore(AT_ONCE)
 
         async def send(name: str) -> None:
@@ -416,17 +436,26 @@ class RoomWorkspace:
         What didn't come back is tried again after the next command, unless the server's copy goes in first."""
         now: dict[str, Entry] = {}
         unreadable: list[str] = []
-        for name, kind, _size, mode, digest in await self.room.scan(INSIDE):
+        sizes: dict[str, int] = {}
+        for name, kind, size, mode, digest in await self.room.scan(INSIDE):
             if kind == "?":
                 unreadable.append(name)
             else:
                 now[name] = (kind, kind == "f" and bool(mode & 0o100), digest)
+                sizes[name] = size
         for name, entry in self.room_known.items():  # what the room couldn't read is as it was, not gone
             if _under(name, unreadable):
                 now[name] = entry
-        turned = {name for name, entry in now.items() if name in self.room_known and self.room_known[name][0] != entry[0]}
-        gone = [name for name in self.room_known if name not in now or name in turned]
-        changed = [name for name, entry in now.items() if self.room_known.get(name) != entry]
+        # What the server should still match: the room as it was, with what it owed the server put back.
+        base = dict(self.room_known)
+        for name, before in self.owed.items():
+            if before is None:
+                base.pop(name, None)
+            else:
+                base[name] = before
+        turned = {name for name, entry in now.items() if name in base and base[name][0] != entry[0]}
+        gone = [name for name in base if name not in now or name in turned]
+        changed = [name for name, entry in now.items() if base.get(name) != entry]
         kept_back: list[str] = []
         failed: set[str] = set()
 
@@ -434,55 +463,77 @@ class RoomWorkspace:
             kept_back.append(why)
             failed.add(name)
 
-        # 1. Removals, deepest first: a rename, a removed file, and what a file or folder that changed kind leaves.
-        for name in sorted(gone, key=lambda name: name.count("/"), reverse=True):
-            kind = self.room_known[name][0]
-            if kind not in ("f", "d") or not returnable(name, kind) or name not in self.host_known:
-                continue
-            try:
-                why = await asyncio.to_thread(self._remove_host, name, kind)
-            except OSError as problem:
-                why = f"{name} wasn't removed: {problem.strerror or type(problem).__name__}"
-            if why:
-                missed(name, why)
-            else:
-                self.host_known.pop(name, None)
-        # 2. Folders, shallowest first.
-        for name in sorted((name for name in changed if now[name][0] == "d"), key=lambda name: name.count("/")):
-            if not returnable(name, "d"):
-                continue
-            try:
-                made = await asyncio.to_thread(self._folder_on_host, PurePosixPath(name).parts)
-            except OSError:
-                made = None
-            if made is None:
-                missed(name, f"{name}: a link or a file is in the way")
-            else:
-                self.host_known[name] = ("d", False, "")
-        # 3. Files.
+        files = [name for name in changed if now[name][0] == "f" and returnable(name, "f")]
         limit = asyncio.Semaphore(AT_ONCE)
+        with tempfile.TemporaryDirectory(prefix="june-copy-", ignore_cleanup_errors=True) as staging:
+            staged: dict[str, str] = {}
 
-        async def fetch(name: str) -> None:
-            async with limit:
-                data = await self.room.get(f"{INSIDE}/{name}")
-                if _sha(data) != now[name][2]:
-                    return missed(name, f"{name}: it changed while being copied")
+            # 1. Every changed file out of the room, before anything on the server changes.
+            async def fetch(number: int, name: str) -> None:
+                if sizes.get(name, 0) > MOST_FILE:
+                    return missed(name, f"{name}: too big to copy back (over {MOST_FILE // (1024 * 1024)} MB)")
+                async with limit:
+                    try:
+                        data = await self.room.get(f"{INSIDE}/{name}")
+                    except WorkroomError as problem:
+                        return missed(name, f"{name}: {problem}")
+                    if _sha(data) != now[name][2]:
+                        return missed(name, f"{name}: it changed while being copied")
+                    path = os.path.join(staging, str(number))
+                    await asyncio.to_thread(Path(path).write_bytes, data)
+                    staged[name] = path
+
+            await asyncio.gather(*(fetch(number, name) for number, name in enumerate(files)))
+            # 2. Removals, deepest first: a rename, a removed file, and what a file or folder that changed kind leaves.
+            #    They wait while any file didn't come out, so a rename never loses its old name before its new one is here.
+            removals = [
+                name for name in gone
+                if base[name][0] in ("f", "d") and returnable(name, base[name][0]) and name in self.host_known
+            ]
+            if failed and removals:
+                for name in removals:
+                    failed.add(name)
+                count = len(removals)
+                kept_back.append(f"{count} removal{'' if count == 1 else 's'} wait{'s' if count == 1 else ''} until the rest come back")
+                removals = []
+            for name in sorted(removals, key=lambda name: name.count("/"), reverse=True):
                 try:
-                    why = await asyncio.to_thread(self._write_host, name, data)
+                    why = await asyncio.to_thread(self._remove_host, name, base[name][0])
                 except OSError as problem:
-                    why = f"{name}: {problem.strerror or type(problem).__name__}"
+                    why = f"{name} wasn't removed: {problem.strerror or type(problem).__name__}"
                 if why:
                     missed(name, why)
                 else:
-                    self.host_known[name] = ("f", False, now[name][2])
+                    self.host_known.pop(name, None)
+            # 3. Folders, shallowest first.
+            for name in sorted((name for name in changed if now[name][0] == "d"), key=lambda name: name.count("/")):
+                if not returnable(name, "d"):
+                    continue
+                try:
+                    made = await asyncio.to_thread(self._folder_on_host, PurePosixPath(name).parts)
+                except OSError:
+                    made = None
+                if made is None:
+                    missed(name, f"{name}: a link or a file is in the way")
+                else:
+                    self.host_known[name] = ("d", False, "")
 
-        await asyncio.gather(*(fetch(name) for name in changed if now[name][0] == "f" and returnable(name, "f")))
-        # What didn't come back stays "changed", so the next copy tries again.
-        for name in failed:
-            if name in self.room_known:
-                now[name] = self.room_known[name]
-            else:
-                now.pop(name, None)
+            # 4. Files, from where they wait.
+            async def write(name: str, path: str) -> None:
+                async with limit:
+                    try:
+                        data = await asyncio.to_thread(Path(path).read_bytes)
+                        why = await asyncio.to_thread(self._write_host, name, data)
+                    except OSError as problem:
+                        why = f"{name}: {problem.strerror or type(problem).__name__}"
+                    if why:
+                        missed(name, why)
+                    else:
+                        self.host_known[name] = ("f", False, now[name][2])
+
+            await asyncio.gather(*(write(name, path) for name, path in staged.items()))
+        # The room is as it is now; what didn't come back is owed, so the next copy tries again.
+        self.owed = {name: base.get(name) for name in failed}
         self.room_known = now
         if not kept_back:
             return ""
@@ -492,6 +543,22 @@ class RoomWorkspace:
 
 def _under(name: str, tops: Sequence[str]) -> bool:
     return any(name == top or name.startswith(top + "/") for top in tops)
+
+
+def _and_folders(name: str) -> list[str]:
+    """``a/b/c`` gives ``a/b/c``, ``a/b`` and ``a``."""
+    parts = name.split("/")
+    return ["/".join(parts[:end]) for end in range(len(parts), 0, -1)]
+
+
+def _within(name: str, tops: set[str]) -> bool:
+    """Whether ``name`` is one of ``tops`` or under one: a lookup for each of its folders."""
+    while True:
+        if name in tops:
+            return True
+        name, slash, _ = name.rpartition("/")
+        if not slash:
+            return False
 
 
 # --- the browser's debugging pipe, as a WebSocket Playwright can use ------------------------------
@@ -719,13 +786,13 @@ class Rooms:
         """Run an approved command in the commands room, with the workspace copied in before and back after.
         One at a time: the gate knows which command every request belongs to."""
         async with self._commands:
-            if self._idle is not None:
-                self._idle.cancel()
-                self._idle = None
             if why := self.gate.sentinel.recheck("command.run", line):  # June may have been paused while it waited
                 from .gate import Refused
 
-                raise Refused(why)
+                raise Refused(why)  # the room's idle stop stays as it was
+            if self._idle is not None:
+                self._idle.cancel()
+                self._idle = None
             try:
                 room = await self.room(COMMANDS)
                 if self._workspace is None or self._workspace.room is not room or self._workspace.host != workspace:

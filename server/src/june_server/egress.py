@@ -183,18 +183,22 @@ async def _read_head(reader: asyncio.StreamReader) -> tuple[str, list[tuple[str,
 
 
 class _Keep:
-    """Whether a connection may still carry bytes (June isn't paused), asked at most every ``KEEP_EVERY`` seconds."""
+    """Whether a connection may still carry bytes (June isn't paused), asked at most every ``KEEP_EVERY`` seconds.
+    Shared by both directions of a tunnel: once one finds June paused, the other carries nothing more either."""
 
     def __init__(self, still: Callable[[], bool] | None) -> None:
-        self.still, self.asked = still, -KEEP_EVERY
+        self.still, self.asked, self.closed = still, -KEEP_EVERY, False
 
     def check(self) -> None:
+        if self.closed:
+            raise ConnectionAbortedError("closed by June")
         if self.still is None:
             return
         now = asyncio.get_running_loop().time()
         if now - self.asked >= KEEP_EVERY:
             self.asked = now
             if not self.still():
+                self.closed = True
                 raise ConnectionAbortedError("closed by June")
 
 
@@ -402,6 +406,7 @@ class EgressProxy:
 
     async def _serve(self, client: asyncio.StreamReader, writer: asyncio.StreamWriter, who: str | None = None) -> None:
         upstream: asyncio.StreamWriter | None = None
+        keep: _Keep | None = None
         try:
             try:
                 async with asyncio.timeout(HEAD_SECONDS):
@@ -438,9 +443,14 @@ class EgressProxy:
         except (OSError, TimeoutError, ValueError, asyncio.IncompleteReadError, ExceptionGroup):
             pass
         finally:
-            writer.close()
-            if upstream:
-                upstream.close()
+            if keep is not None and keep.closed:  # paused: what is still waiting to be sent is dropped, not sent
+                writer.transport.abort()
+                if upstream:
+                    upstream.transport.abort()
+            else:
+                writer.close()
+                if upstream:
+                    upstream.close()
 
     async def _forward(self, client, writer, method: str, target: str, headers: list[tuple[str, str]], who: str | None = None):
         """One plain http request: rewritten to the site's form, its body, and the answer back."""

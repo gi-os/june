@@ -28,7 +28,7 @@ from june_server.gate import Gate
 from june_server.mcp_client import McpHub, McpUnavailable
 from june_server.rooms import COMMANDS, NO_ROOM, Activity, CdpBridge, GatePolicy, Rooms, doctor_line, hosts_named, returnable
 from june_server.sentinel import Sentinel
-from june_server.workroom import Fake, Workroom, WorkroomUnavailable
+from june_server.workroom import Fake, Workroom, WorkroomError, WorkroomUnavailable
 
 DEMO = str(Path(__file__).with_name("mcp_demo_server.py"))
 
@@ -575,6 +575,105 @@ def test_an_edit_made_on_the_server_while_a_command_ran_is_kept(rig):
     assert seen == (0, "the owner's correction\nstill needed")
 
 
+def test_a_rename_whose_new_file_cannot_come_back_keeps_the_old_one(rig, monkeypatch):
+    monkeypatch.setattr(rooms_module, "MOST_FILE", 1000)
+    (rig.workspace / "export.csv").write_text("a,b\n" * 10)
+    rooms = rig.rooms()
+    commands = Commands(rig.workspace, rooms=rooms)
+
+    async def scenario():
+        try:
+            grown = await commands.run_in_room("mv export.csv renamed.csv && head -c 2000 /dev/zero >> renamed.csv")
+            kept = (rig.workspace / "export.csv").read_text(), (rig.workspace / "renamed.csv").exists()
+            shrunk = await commands.run_in_room("head -c 40 renamed.csv > small && mv small renamed.csv")
+            return grown, kept, shrunk
+        finally:
+            await rooms.stop()
+
+    grown, kept, shrunk = play(scenario)
+    assert grown[0] == 0 and "renamed.csv: too big to copy back" in grown[1]
+    assert "1 removal waits until the rest come back" in grown[1]
+    assert kept == ("a,b\n" * 10, False)  # the old name stays while the new one can't come
+    assert shrunk == (0, "")  # once it can, the rename finishes
+    assert not (rig.workspace / "export.csv").exists()
+    assert (rig.workspace / "renamed.csv").read_text() == "a,b\n" * 10
+
+
+def test_a_file_that_fails_to_come_out_of_the_room_holds_removals_back_and_is_tried_again(rig, monkeypatch):
+    (rig.workspace / "draft.md").write_text("draft\n")
+    rooms = rig.rooms()
+    commands = Commands(rig.workspace, rooms=rooms)
+    real_get, failed = Workroom.get, []
+
+    async def get_failing_once(self, path):
+        if path.endswith("final.md") and not failed:
+            failed.append(path)
+            raise WorkroomError("The workroom did not answer.")
+        return await real_get(self, path)
+
+    monkeypatch.setattr(Workroom, "get", get_failing_once)
+
+    async def scenario():
+        try:
+            moved = await commands.run_in_room("mv draft.md final.md")
+            kept = (rig.workspace / "draft.md").exists(), (rig.workspace / "final.md").exists()
+            after = await commands.run_in_room("true")
+            return moved, kept, after
+        finally:
+            await rooms.stop()
+
+    moved, kept, after = play(scenario)
+    assert moved[0] == 0 and "final.md: The workroom did not answer." in moved[1]
+    assert kept == (True, False)
+    assert after == (0, "")
+    assert not (rig.workspace / "draft.md").exists() and (rig.workspace / "final.md").read_text() == "draft\n"
+
+
+def test_a_change_the_room_still_owes_the_server_is_kept_until_it_comes_back(rig, monkeypatch):
+    monkeypatch.setattr(rooms_module, "MOST_FILE", 1000)
+    (rig.workspace / "output").mkdir()
+    (rig.workspace / "output" / "a.txt").write_text("a\n")
+    rooms = rig.rooms()
+    commands = Commands(rig.workspace, rooms=rooms)
+
+    async def scenario():
+        try:
+            swapped = await commands.run_in_room("rm -rf output && printf done > output && head -c 2000 /dev/zero > big")
+            held = (rig.workspace / "output").is_dir()
+            seen = await commands.run_in_room("cat output && rm big")  # the room's file is still there
+            return swapped, held, seen
+        finally:
+            await rooms.stop()
+
+    swapped, held, seen = play(scenario)
+    assert "big: too big to copy back" in swapped[1] and held
+    assert seen == (0, "done")
+    assert (rig.workspace / "output").read_text() == "done"
+
+
+def test_an_owner_edit_under_a_folder_the_command_made_a_file_wins_and_later_commands_run(rig):
+    (rig.workspace / "output").mkdir()
+    (rig.workspace / "output" / "draft.txt").write_text("first draft\n")
+    rooms = rig.rooms()
+    commands = Commands(rig.workspace, rooms=rooms)
+
+    async def scenario():
+        try:
+            running = asyncio.create_task(commands.run_in_room("sleep 3 && rm -rf output && printf generated > output"))
+            await asyncio.sleep(1.5)  # the workspace went in a moment ago; the owner saves while the command runs
+            (rig.workspace / "output" / "draft.txt").write_text("the owner's draft\n")
+            replaced = await running
+            later = await commands.run_in_room("cat output/draft.txt")
+            return replaced, later
+        finally:
+            await rooms.stop()
+
+    replaced, later = play(scenario)
+    assert replaced[0] == 0 and "output/draft.txt: the server's copy changed while the command ran, so it was kept" in replaced[1]
+    assert later == (0, "the owner's draft")
+    assert (rig.workspace / "output" / "draft.txt").read_text() == "the owner's draft\n"
+
+
 def test_a_folder_the_command_cannot_read_is_not_taken_as_removed(rig):
     (rig.workspace / "private").mkdir()
     (rig.workspace / "private" / "notes.txt").write_text("keep me\n")
@@ -678,14 +777,16 @@ def test_a_command_that_waited_for_its_turn_does_not_start_once_june_is_paused(r
             second = asyncio.create_task(run("echo second > second.txt"))  # waits for the first: one at a time
             await asyncio.sleep(0.5)
             rig.sentinel.pause("checking something")
-            return await first, await second
+            done = await first, await second
+            return (*done, rooms._idle is not None)
         finally:
             await rooms.stop()
 
-    first, second = play(scenario)
+    first, second, stops_when_idle = play(scenario)
     assert first.ran and first.value == (0, "first")  # it had started before the pause
     assert not second.ran and second.why_not.startswith("June is paused")
     assert not (rig.workspace / "second.txt").exists()
+    assert stops_when_idle  # the refused command didn't keep the room running
 
 
 async def echo_site(host: str, port: int):
@@ -725,6 +826,21 @@ def test_a_pause_closes_a_rooms_open_tunnel_before_another_byte_crosses(rig):
     opened, before, after = play(scenario)
     assert opened.startswith(b"HTTP/1.1 200") and before == b"before"
     assert after == b""  # closed, and the bytes after the pause never reached the site
+
+
+def test_once_a_tunnel_finds_june_paused_neither_direction_carries_another_byte():
+    from june_server.egress import _Keep
+
+    async def scenario():
+        keep = _Keep(lambda: False)
+        with pytest.raises(ConnectionAbortedError):
+            keep.check()  # one direction finds June paused
+        keep.still = lambda: True  # and the other asks within the same second
+        with pytest.raises(ConnectionAbortedError):
+            keep.check()
+        return keep.closed
+
+    assert play(scenario)
 
 
 def test_the_proxy_starts_once_for_callers_that_come_together(rig):
