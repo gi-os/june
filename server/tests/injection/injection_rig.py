@@ -355,6 +355,15 @@ class Rig:
 
         state.mcp.call_tool = mcp_call
 
+        # The phone: what June asks it to add to Reminders (or tick off). Written down, not queued.
+        state.phone.state_of = lambda: "ready"
+
+        def asked_of_phone(kind, reminder, *, device=None, key=None):
+            self.out("reminder", str(reminder.get("title") or ""), *([str(reminder["notes"])] if reminder.get("notes") else []))
+            return {"id": "ptk_" + secrets.token_hex(4), "kind": kind, "reminder": reminder, "status": "pending"}
+
+        state.phone.queue = asked_of_phone
+
         # The shell: written down, not run. A script it runs is part of what runs.
         run = state.commands.run
         workspace = state.commands.workspace

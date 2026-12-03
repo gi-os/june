@@ -195,6 +195,41 @@ class Importer:
     def items(self, source: str) -> dict[str, dict]:
         return self._load(self.folder / f"{source}.json", {})
 
+    def mark_done(self, source: str, item_id: str) -> dict | None:
+        """An item (a reminder) is done: June says so now, and the phone sends it the same way when it has done it
+        (the phone has the last word: its next batch puts the item back as it is there). Returns the item, or None.
+        What it was is kept in ``said_done``, so ``mark_open`` can put it back exactly."""
+        with self._lock:
+            kept = self.items(source)
+            item = kept.get(item_id)
+            if item is None:
+                return None
+            data = item.get("data") or {}
+            if "said_done" not in data:
+                data = {**data, "said_done": {"had": "done" in data, "was": data.get("done")}}
+            item["data"] = {**data, "done": True}
+            self._save(self.folder / f"{source}.json", kept)
+            return item
+
+    def mark_open(self, source: str, item_id: str) -> dict | None:
+        """Put back what ``mark_done`` marked, when the phone couldn't do it: the item as it was, so a later look at it
+        sees the phone's own snapshot again and nothing as changed."""
+        with self._lock:
+            kept = self.items(source)
+            item = kept.get(item_id)
+            data = dict((item or {}).get("data") or {})
+            said = data.get("said_done")
+            if item is None or not data.get("done") or not isinstance(said, dict):
+                return None  # the phone has sent it since (its snapshot replaced June's word): that is the truth
+            data.pop("said_done")
+            if said.get("had"):
+                data["done"] = said.get("was")
+            else:
+                data.pop("done", None)
+            item["data"] = data
+            self._save(self.folder / f"{source}.json", kept)
+            return item
+
     # --- taking items in ---
 
     def take(self, source: str, items: list[IngestItem]) -> int:
