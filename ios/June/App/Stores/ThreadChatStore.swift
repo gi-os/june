@@ -27,7 +27,7 @@ final class ThreadChatStore {
     @ObservationIgnored private var streams = 0
     /// Steer notes that became a message: message id → the notes it holds, in order.
     @ObservationIgnored private var followed: [String: [String]] = [:]
-    init(threadID: String, app: AppStore) { self.threadID = threadID; resolveAPI = { [unowned app] in app.api } }
+    init(threadID: String, app: AppStore) { self.threadID = threadID; resolveAPI = { [weak app] in app?.api } }
     init(threadID: String, api: any JuneAPI) { self.threadID = threadID; resolveAPI = { api } }
     init(threadID: String, resolver: @escaping @MainActor () -> (any JuneAPI)?) { self.threadID = threadID; resolveAPI = resolver }
 
