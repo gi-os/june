@@ -2956,6 +2956,7 @@ class State:
             proposal, action=run,
             intent=intents.parts(kind, target, lambda: intents.describe(proposal), origin=origin or None),
         )
+        self.proposals.link_task(proposal.id, who.task)  # a job that is stopped can let go of an approval its task waits on
         return proposal
 
     async def _wait_for_proposal(self, proposal_id: str, most: float) -> str:

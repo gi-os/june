@@ -652,3 +652,29 @@ def test_approving_a_job_proposal_writes_one_entry_not_two(client):
     assert approve(client, made.proposal.id)["status"] == "done"
     scheduled = [e for e in did(client) if "Call Sam" in e["title"] or e["kind"] == "scheduled"]
     assert len(scheduled) == 1 and scheduled[0]["undo"]["label"] == "Cancel"  # the one with Undo, and no generic one beside it
+
+
+def test_stopping_a_job_lets_go_of_a_purchase_its_task_waits_on_and_it_cannot_run_after(client, monkeypatch):
+    import asyncio
+
+    from june_server.gate import ACTING, Acting
+
+    async def go():
+        state, job, item, task = start_a_task_run(client, monkeypatch)
+        await asyncio.sleep(0.05)
+        ran = []
+
+        async def checkout(approval):
+            ran.append(approval)
+            return True, "Ordered"
+
+        ACTING.set(Acting(task=task.id, trigger="schedule", source=item.id))  # the turn the Desk task is in
+        proposal = state._browser_proposal("Buy the lamp", "$20 at a shop", [], checkout)
+        assert state.proposals.get(proposal.id).status == "waiting" and state.proposals.task_of(proposal.id) is None
+        await state.jobs.stop(job["id"])
+        assert state.proposals.get(proposal.id).status == "expired"
+        return state, proposal, ran
+
+    state, proposal, ran = asyncio.run(go())
+    answer = client.post(f"/v1/proposals/{proposal.id}", json={"decision": "approve", "revision": 1})
+    assert answer.status_code >= 400 and ran == []  # no one can approve it, and nothing was ordered

@@ -713,10 +713,9 @@ class Jobs:
             task_id = run.get("task_id")
             if not task_id or not self._active(run):
                 continue
-            for proposal in self.state.proposals.all("waiting"):
-                if self.state.proposals.task_of(proposal.id) == task_id:
-                    self.state.proposals.expire(proposal.id)
-            if self.state.tasks.cancel(task_id, why):
+            for proposal in self.state.proposals.waiting_for_task(task_id):  # a command's OK, or a browser step's (a purchase)
+                self.state.proposals.expire(proposal.id)
+            if self.state.tasks.cancel(task_id, why + ". A step already running may still finish."):
                 run["summary"] = "Stopped with its job"
                 run["result"] = "failed"
 
@@ -786,7 +785,7 @@ class Jobs:
         if result != "asked":
             return False
         task_id = run.get("task_id")
-        return task_id is None or any(self.state.proposals.task_of(p.id) == task_id for p in self.state.proposals.all("waiting"))
+        return task_id is None or bool(self.state.proposals.waiting_for_task(task_id))
 
     async def run_now(self, jid: str) -> dict:
         item = self._item(jid)
