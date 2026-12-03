@@ -307,16 +307,22 @@ struct ConnectorFlowTests {
     }
 
     @Test func connectingSettlesTheTodayCardOnTheStream() async throws {
+        // The events go out on a queue the Today stream drains every second, so this uses a sample state of its own:
+        // a stream open in another test can't take the event.
+        let state = MockState()
+        let notebook = try #require(state.allConnectors().first { $0.id == "con_notebook" })
+        state.settleConnectCard(for: notebook)
+        guard case .card(let card)? = state.drainCardEvents().first else { Issue.record("no card event"); return }
+        #expect(card.id == "card_connect_con_notebook" && card.title == "Notebook is connected" && card.actions.isEmpty)
+        #expect(state.drainCardEvents().isEmpty)
+        // And through the app: connecting settles the card in the sample's Today state.
         let rig = makeStore(); let store = rig.store
         defer { withExtendedLifetime(rig) {} }
         MockState.shared.resetCards()
         await store.loadSetup()
         await store.loadConnectors()
-        let notebook = try #require(store.connectors?.first { $0.id == "con_notebook" })
-        await store.connectAndRun(notebook)
-        let events = MockState.shared.drainCardEvents()
-        guard case .card(let card)? = events.first else { Issue.record("no card event"); return }
-        #expect(card.id == "card_connect_con_notebook" && card.title == "Notebook is connected" && card.actions.isEmpty)
+        await store.connectAndRun(try #require(store.connectors?.first { $0.id == "con_notebook" }))
+        #expect(MockState.shared.allCards().first { $0.id == "card_connect_con_notebook" }?.title == "Notebook is connected")
     }
 
     @Test func notNowOnTheCardEndsTheSuggestionEverywhere() async throws {
@@ -332,6 +338,11 @@ struct ConnectorFlowTests {
     }
 
     @Test func disconnectingTakesTheConnectedCardOffToday() async throws {
+        let state = MockState()
+        state.dropConnectCard(for: "con_notebook")
+        #expect(!state.allCards().contains { $0.id == "card_connect_con_notebook" })
+        #expect(state.drainCardEvents().contains { if case .remove("card_connect_con_notebook") = $0 { true } else { false } })
+        // Through the app: the card is gone from the sample's Today state, and no new suggestion comes back.
         let rig = makeStore(); let store = rig.store
         defer { withExtendedLifetime(rig) {} }
         MockState.shared.resetCards()
@@ -339,13 +350,10 @@ struct ConnectorFlowTests {
         await store.loadConnectors()
         let notebook = try #require(store.connectors?.first { $0.id == "con_notebook" })
         await store.connectAndRun(notebook)
-        _ = MockState.shared.drainCardEvents()
         let connected = try #require(store.setup?.sources.first { $0.id == "con_notebook" })
         await store.disconnect(connected)
         #expect(!MockState.shared.allCards().contains { $0.id == "card_connect_con_notebook" })
-        let events = MockState.shared.drainCardEvents()
-        #expect(events.contains { if case .remove("card_connect_con_notebook") = $0 { true } else { false } })
-        #expect(store.connectors?.first { $0.id == "con_notebook" }?.suggested == nil)   // no new suggestion
+        #expect(store.connectors?.first { $0.id == "con_notebook" }?.suggested == nil)
     }
 
     @Test func aLinkForOneThatIsConnectedDoesNothing() async {
