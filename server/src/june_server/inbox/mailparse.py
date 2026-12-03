@@ -239,13 +239,13 @@ MOST_ADDRESS = 320  # an address is at most 64 + 1 + 255 characters
 
 
 def _tidy(address: str) -> str:
-    """The spaces around an @ or a dot, outside a quoted local part, taken out (what a comment between address parts leaves).
+    """The spaces and tabs around an @ or a dot, outside a quoted local part, taken out (what a comment between address parts leaves).
     Linear: runs of spaces are made one, then the few places a space may go are cleared."""
     parts = re.split(r'("(?:[^"\\]|\\.)*")', address)
     out = []
     for part in parts:
         if not part.startswith('"'):
-            part = re.sub(r"\s+", " ", part)
+            part = re.sub(r"[ \t]+", " ", part)  # only a space and a tab fold a header: any other blank (a no-break space) is part of what was sent
             for around in (" @", "@ ", " .", ". "):
                 part = part.replace(around, around.strip())
         out.append(part)

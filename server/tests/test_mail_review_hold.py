@@ -364,3 +364,16 @@ def test_a_folded_address_is_read_however_long_the_folding_is_but_a_long_address
     folded = _at("robin" + " " * 1500 + "~" + " " * 1500 + "example.org")  # spaces from folding, then a short address
     assert sender_of(_at("Robin <(c)" + folded + ">"))[1] == _at("robin~example.org")
     assert sender_of(_at("Robin <" + "a" * 400 + "~example.org>"))[1] == ""  # no mailbox is that long
+
+
+def test_only_a_space_and_a_tab_are_folding_any_other_blank_is_never_rewritten_away():
+    from june_server.inbox.mailparse import sender_of
+
+    nbsp = "\u00a0"
+    # A no-break space beside a dot in the local part is not folding: the address is refused, never made into another mailbox.
+    for blank in (nbsp, "\u2003", "\u3000"):
+        assert sender_of(_at("Robin <ro(note)" + blank + ".bin ~ example.org>"))[1] == ""
+        assert sender_of(_at("Robin <ro" + blank + ".bin~example.org>"))[1] == ""
+        assert sender_of(_at("Robin <robin" + blank + "~example.org (work)>"))[1] == ""
+    # A tab does fold.
+    assert sender_of(_at("Robin <ro(note)\t.\tbin\t~\texample.org>"))[1] == _at("ro.bin~example.org")
