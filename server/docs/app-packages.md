@@ -3,7 +3,7 @@
 How the server reads, installs and runs app packages (contract 0.11, "App packages"). The design is
 [`docs/app-packages.md`](../../docs/app-packages.md); this page says what is built and where it differs.
 
-The code is in `server/src/june_server/app_packages/`. The 0.9 apps June writes (`apps.py`, [PR 120](https://github.com/gi-os/june/pull/120))
+The code is in `server/src/june_server/app_packages/`; the catalog in `server/catalog/`. The 0.9 apps June writes (`apps.py`, [PR 120](https://github.com/gi-os/june/pull/120))
 live beside it, not inside it.
 
 ## What a package is
@@ -145,10 +145,62 @@ App rooms get their own, which reads inside https:
 
 `app.spend` is money to `intents.py` and `grants.py`: Face ID, and a grant needs a cap. `app.install` is once only.
 
+## The catalog
+
+`catalog.py`. Reviewed packages that come with each release, in `server/catalog/` until `AGENTS.md` gives pond the
+top-level `catalog/` (a line only the owner adds).
+
+```
+server/catalog/
+  README.md        how to add an app, and the review checklist
+  index.toml       serial, and each [[app]]: id, version, digest, path, reviewed. [[withdrawn]] pulls versions
+  index.toml.sig   the release key's signature (ssh-keygen -Y sign -n june-catalog), made by each release
+  apps/<id>/       each app, whole
+```
+
+- June trusts the index only when its signature checks against the allowed-signers file the updater uses
+  (`JUNE_ALLOWED_SIGNERS`, by default `~/.june/allowed_signers`). She keeps the highest `serial` she has seen in
+  `<data_dir>/packages/.catalog-serial` and refuses a lower one. A catalog that fails a check counts as empty, and
+  `june app catalog` says why. The repository has no `index.toml.sig` yet: a release signs it.
+- Each entry's package must match the digest the index pins when it is installed or updated.
+- `GET /apps/catalog` lists the newest version of each app, with what its install card would show. `POST /apps/install`
+  makes the install card for one.
+- At start and every 6 hours, each installed catalog app whose newer version reaches no further updates by itself;
+  one that reaches further asks. A withdrawn version is paused by June, with the catalog's reason.
+- Two sample apps: `june.countdown` (a view, no data, no network) and `june.spending-watch` (reads `money`, a
+  background part that notes a category over its limit, no network). `tests/test_app_catalog.py` checks every entry's
+  digest and runs each app on its samples.
+
+## The developer kit
+
+`kit.py`, as `june app`:
+
+| Command | What it does |
+|---|---|
+| `june app new <dir> [--view] [--tools] [--background]` | A package from a template that passes `check`, with `sample/` and an `AGENTS.md` guide for a coding agent (left out of the digest) |
+| `june app check <dir> [--catalog] [--no-run]` | Everything an install checks, plus: secrets in its files (the kind, never the line), addresses in its code that aren't listed hosts, read tools whose names say they change things, and a run of the view and background part on the samples. Prints the install card. 0 only when clean |
+| `june app run <dir> [view\|background\|tool NAME] [--args JSON] [--action ID --values JSON]` | One part on the samples, with the real app proxy: hosts, methods, `requests`, budgets and stand-ins, playing answers from `sample/http.jsonl` over TLS |
+| `june app install <dir>` | Leaves the package in `<data_dir>/packages/.inbox/`; the running June makes its install card within seconds. Always an outside app |
+| `june app logs <install id> [--part P]` | Each run and call, with the proxy's lines and the app's own error output |
+| `june app import-truffle <file or folder> [--out DIR]` | See below |
+| `june app catalog` | What the catalog holds, and whether its signature checks |
+
+It runs in the workroom when this machine has one, else as a plain program with a line saying it isn't fenced.
+
+## The Truffle importer
+
+`truffle.py`. Truffle's format is public: the SDK repository (github.com/deepshard/truffile, MIT) and its docs
+(github.com/deepshard/docs, `sdk/accounts.mdx`), read in November 2026. Only remote connectors are imported
+(`truffile_version: 5` with `metadata.foreground.connector.upstream_url`); an app with a process or a background part
+needs Truffle's runtime and is refused. The result is a connector package, version `0.1.0`, publisher "Imported from
+Truffle", an outside app. The sign-in step's scopes all go to `scopes_write`, since Truffle doesn't split them, so the
+card says the token can write even in read only. Client ids and secrets, env vars, the redirect address, other steps,
+the icon, identity mapping and transport settings are dropped and listed by name, never by value. The server has no
+YAML library, so the importer reads the block YAML these manifests use and refuses the rest, with the line number.
+
 ## Not built yet
 
 - Notes from background parts, links and acting on them: `server/app-notes`.
-- The catalog, `june app` and the Truffle importer: `server/app-kit`.
 - A package's own Python dependencies (`pyproject.toml` with `uv.lock`) aren't installed in its room. Its code may use
   the standard library and what the workroom image has. The image has no `mcp` package yet, so a local tools part
   runs on a back end only once the image gains it.

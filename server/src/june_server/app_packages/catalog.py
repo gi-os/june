@@ -52,7 +52,7 @@ _DATE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
 
 
 def allowed_signers() -> Path:
-    return Path(os.environ.get("JUNE_ALLOWED_SIGNERS") or Path.home() / ".june" / "allowed_signers")
+    return Path(os.environ.get("JUNE_ALLOWED_SIGNERS") or os.path.expanduser("~/.june/allowed_signers"))
 
 
 @dataclass(frozen=True)
