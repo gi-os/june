@@ -1,17 +1,18 @@
 # June API contract
 
-**Version 0.9** · the only shared surface between `ios/` and `server/`. Change it only in its own pull request labeled `contract`, and bump the version. Changes are listed at the end.
+**Version 0.10** · the only shared surface between `ios/` and `server/`. Change it only in its own pull request labeled `contract`, and bump the version. Changes are listed at the end.
 
 ## Basics
 
 - Base URL: `http://<home-server>:8787/v1`, reached over Tailscale. Behind `tailscale serve` it is `https://<home-server>.<tailnet>.ts.net/v1`, with a path in front if June is served under one.
-- Auth: `Authorization: Bearer <device token>` on every route except `POST /pair`. The app gets the token once, when you pair the phone, and keeps it in the Keychain.
-- JSON, `snake_case` keys, ids are strings. Id prefixes: `src_` source refs, `img_` images, `pg_` wiki pages, `act_` actions, `prop_` proposals, `drf_` drafts, `mtg_` meetings, `acct_` accounts, `txn_` transactions, `cns_` consents, `prf_` profile items, `app_` apps, `con_` connectors, `atv_` activity items, `ptk_` phone tasks.
+- Auth: `Authorization: Bearer <device token>` on every route except `POST /pair`. The app gets the token once, when you pair the phone, and keeps it in the Keychain. A token says which device is asking, not that you agreed: since 0.10 an approval also carries a signature from the phone's own key (see Signed approvals), and each token has a scope (see Devices).
+- JSON, `snake_case` keys, ids are strings. Id prefixes: `src_` source refs, `img_` images, `pg_` wiki pages, `act_` actions, `prop_` proposals, `drf_` drafts, `mtg_` meetings, `acct_` accounts, `txn_` transactions, `cns_` consents, `prf_` profile items, `app_` apps, `con_` connectors, `atv_` activity items, `ptk_` phone tasks, `dev_` devices, `grt_` grants, `ntf_` notifications, `job_` jobs June runs on a schedule.
+- Binary values (keys, signatures, nonces) are base64url without padding (RFC 4648 section 5). SHA-256 digests are 64 lowercase hex characters.
 - Times are ISO 8601 with a numeric offset and no fractional seconds: `2026-11-30T07:45:00-05:00`. Readers accept fractional seconds too. Dates (a day, no time) are `YYYY-MM-DD`. Every field below named `at`, `when`, `eta`, `*_at` or `starts_at`/`ends_at` is a time; `date` is a date.
-- Optional fields (marked `?`) are left out when empty, never sent as `null`. The one exception is `rating` in `POST /feedback`, where `null` clears a rating.
+- Optional fields (marked `?`) are left out when empty, never sent as `null`. The exceptions are `rating` in `POST /feedback`, where `null` clears a rating, and the money caps in `PATCH /settings/autonomy`, where `null` clears a cap.
 - Status codes: `200` for any response with a body (including `POST /tasks`), `202` where this document says so (recording upload), `204` where this document says so.
-- Errors: HTTP status plus `{"error": {"code": "not_found", "message": "Page not found"}}`. Codes: `unauthorized` 401, `invalid_code` 401 (wrong pairing code), `not_found` 404, `method_not_allowed` 405, `forbidden` 403 (see Actions: approving a cost), `conflict` 409, `invalid_request` 422, `unavailable` 503 (a machine June needs, such as the model server on the GPU box, doesn't answer; also sent as a chat stream `error` event).
-- Plain `http` is fine on the home network and over Tailscale, with one exception: approving a proposal that has a `cost` needs Tailscale or `https` (see Actions).
+- Errors: HTTP status plus `{"error": {"code": "not_found", "message": "Page not found"}}`. Codes: `unauthorized` 401, `invalid_code` 401 (wrong pairing code), `not_found` 404, `method_not_allowed` 405, `forbidden` 403 (approving or pairing over plain `http`, below), `wrong_scope` 403 (the token's scope doesn't cover the route, see Devices), `signature_required` 403 and `bad_signature` 403 (see Signed approvals), `over_limit` 403 (a spending cap, see Autonomy), `conflict` 409, `expired` 409 (a proposal past its `expires_at`), `paused` 409 (June is paused, see The gate), `invalid_request` 422, `unavailable` 503 (a machine June needs, such as the model server on the GPU box, doesn't answer; also sent as a chat stream `error` event).
+- Plain `http` is fine on the home network and over Tailscale, except for approving and pairing. Those need Tailscale, `https` or this machine (since 0.10; before, only approving a `cost` did). Otherwise the server answers `403 forbidden`. On a home network without Tailscale, serve `https` and pin its certificate with the pairing link.
 - Streams use Server-Sent Events (`text/event-stream`). Each event has an `event:` name and a one-line JSON `data:` line. Lines starting with `:` are keep-alive comments (about every 15 s) and are ignored.
 
 ## Shared types
@@ -30,7 +31,7 @@ What an action's `target` means, by `kind`:
 | `kind` | `target` | The app |
 |---|---|---|
 | `open` | A wiki page id (`pg_…`) | Opens that page |
-| `link` | A URL. `june://<screen>` for a screen in the app, else `https://…` | `june://today`, `june://days`, `june://chat`, `june://map`, `june://learned`, `june://browser` switch screens. `june://days/2026-11-30` opens a day, `june://map/<board id>` a board, `june://meetings/<meeting id>` a meeting, `june://apps` the apps and `june://apps/<app id>` one app. `june://connect/<source id>` starts connecting that source, as Setup does (`POST /sources/{id}/connect`). `june://activity` opens What June Did, and `june://settings/notifications` the notification settings. Other URLs open in the browser |
+| `link` | A URL. `june://<screen>` for a screen in the app, else `https://…` | `june://today`, `june://days`, `june://chat`, `june://map`, `june://learned`, `june://browser` switch screens. `june://days/2026-11-30` opens a day, `june://map/<board id>` a board, `june://meetings/<meeting id>` a meeting, `june://apps` the apps and `june://apps/<app id>` one app. `june://connect/<source id>` starts connecting that source, as Setup does (`POST /sources/{id}/connect`). `june://activity` opens What June Did, and `june://settings/notifications` the notification settings. `june://devices` opens the device list, `june://gate` the pause switch and the log, and `june://settings/autonomy` the autonomy settings (new in 0.10). Other URLs open in the browser |
 | `draft` | A draft id | Opens the draft (`GET /drafts/{id}`) for you to edit and send (see Drafts) |
 | `run` | A task id | Opens that task in Desk |
 | `approve` | A proposal id | Shows the proposal to approve or deny (see Actions) |
@@ -40,11 +41,28 @@ What an action's `target` means, by `kind`:
 
 | Method | Path | Body / query | Returns |
 |---|---|---|---|
-| POST | `/pair` | `{ "code": "123456", "device_name": "iPhone" }` (code shown by the server; no auth) | `{ "token": "…" }` |
+| POST | `/pair` | `{ "code": "123456", "device_name": "iPhone", "scope": "app|mcp|read"?, "keys": DeviceKeys? }` (code shown by the server; no auth) | `{ "token": "…", "device_id": "dev_…", "scope": "app", "can_approve": true, "proposal_id": "prop_…"? }` |
 | DELETE | `/pair` | (auth: the token to revoke) | `204`. The token stops working at once. The app calls this from "Forget this phone" before deleting its own copy |
-| GET | `/status` | | `{ "version", "brain": { "where": "local|cloud", "model" }, "machines": [ { "role": "gpu|server|mac", "online": true, "detail": "…" } ], "models": [ { "id", "where": "local|cloud", "ready": true } ] }` |
+| GET | `/status` | | `{ "version", "contract": "0.10"?, "brain": { "where": "local|cloud", "model" }, "machines": [ { "role": "gpu|server|mac", "online": true, "detail": "…" } ], "models": [ { "id", "where": "local|cloud", "ready": true } ] }` |
 
-`version` is the server's own version, not this contract's. After 5 wrong pairing codes the server stops accepting that code and shows a new one; with a fixed code set for development, it stops accepting pairing until it restarts.
+`version` is the server's own version. `contract` (new in 0.10) is the version of this document it follows. A route new in that version may still answer `404` while the server is being built; the app then hides what needs it. After 5 wrong pairing codes the server stops accepting that code and shows a new one; with a fixed code set for development, it stops accepting pairing until it restarts. Pairing needs Tailscale, `https` or this machine (since 0.10).
+
+### Device keys (new in 0.10)
+
+At pairing the app makes two P-256 keys in the Secure Enclave, new ones for each server, and sends their public halves.
+
+```jsonc
+DeviceKeys { "tap": "<public key>", "auth": "<public key>" }
+```
+
+- `tap` only proves the approval came from this phone. The app makes it with no user check (`privateKeyUsage` only), so it signs after a tap.
+- `auth` needs Face ID, Touch ID or the passcode for every signature (`privateKeyUsage` and `userPresence`, with no reuse window).
+- Each is the key's uncompressed point, `0x04 ‖ X ‖ Y` (65 bytes, what CryptoKit calls `x963Representation`), in base64url: 87 characters. A key's fingerprint, shown when a device is added, is the SHA-256 of those 65 bytes.
+- The private halves never leave the Secure Enclave and aren't in backups. A phone restored from a backup pairs again.
+- The server can't see how the app made its keys. It trusts the app you paired. Not in 0.10: an optional App Attest check may come later. It won't be required, since pairing already needs you at the server while it is open (ten minutes), and App Attest depends on Apple's service and on one build's app ID, which gets in the way of people building their own copy.
+- `keys` is optional, so older apps keep pairing. An `app` device without keys, once let in (below), approves unsigned, the 0.9 way, until signed only is on (see Moving to 0.10). A device with keys signs every approval.
+- **New approvers.** If a device that signs is already paired, a new `app` device can't approve until one of them lets it, whether or not it sends keys: `POST /pair` answers `can_approve: false` and a `proposal_id`, a `device.add` proposal (tier `auth`) on the devices that sign. Approving it lets the new device approve. Denying it unpairs the new device. With no device that signs yet (the first phone, or only phones without keys), the pairing code is the proof, as before, and the new device can approve at once.
+- `scope` is `app` unless the body says otherwise. Only `app` devices approve. See Devices for what each scope can do.
 
 ### Pairing link (new in 0.3.2)
 
@@ -55,6 +73,7 @@ One link carries the server's address and the pairing code, so you open it on th
 - The server prints the web link when it knows its https address (for example behind `tailscale serve`), and the app link otherwise, and prints it again whenever the code changes. It may also print it as a QR code for the iPhone's camera.
 - The app always asks before it pairs from a link, and names the server, since a link can come from anywhere. It turns down a plain `http` address outside Tailscale and the home network, the same as in Settings. Pasting either link into Settings' server field fills in the address and the code.
 - Nothing changes in the API: pairing is still `POST /pair`, with the same code rules.
+- **Pinning (new in 0.10).** On a home network without Tailscale, the server can serve `https` with its own certificate. The link then also carries `pin`, the SHA-256 of the certificate's public key (its SubjectPublicKeyInfo, DER) in hex: `june://pair?server=<base>&code=<code>&pin=<hex>`, or `<base>/pair#code=<code>&pin=<hex>`. The app trusts that key for that address only, even though no authority signed it, and refuses any other certificate there. A Tailscale `https` address has a normal certificate and needs no pin.
 
 ## Images
 
@@ -135,12 +154,14 @@ Stream events: `delta {"text"}` · `memory {MemoryRef}` · `tool {"summary"}` ·
 ```jsonc
 Page { "id", "title", "summary",
        "images": [ImageRef]?,
-       "facts": [ { "id", "date", "text", "image": ImageRef?, "source": SourceRef?, "set_by": "june|you" } ],
+       "facts": [ { "id", "date", "text", "image": ImageRef?, "source": SourceRef?, "set_by": "june|you", "origin": "yours|your_data|outside"? } ],
        "history": [ { "date", "text", "replaced_by"? } ],
        "links": [ { "id", "title" } ], "updated_at" }
 ```
 
 Your edits are marked `set_by: "you"` and June never overwrites them. In `history`, `replaced_by` is the id of the fact that replaced the old text.
+
+`origin` (new in 0.10) says where a fact came from, for display. `yours`: you told June or wrote it yourself, or edited it. `your_data`: June read it in your own things (your calendar, notes, sent mail, photos). `outside`: it came from someone else's words (mail you got, a message, a web page, a connector's answer). The app marks `outside` facts and shows their `source`. June treats them as things she was told, never as your instructions. Left out on older servers.
 
 ## Map
 
@@ -197,10 +218,11 @@ StyleItem { "id", "text": "Short and plain", "scope": "general|place|person",
 Task { "id", "title", "agent_id", "status": "working|needs_you|done|failed", "updated_at" }
 ```
 
-Task events: `step {"summary"}` · `message {Message}` · `approval {"id","title","command","explain"}` · `change {"label","before","after"}` · `status {"status"}`.
+Task events: `step {"summary"}` · `message {Message}` · `approval {"id","title","command","explain","proposal_id"?}` · `change {"label","before","after"}` · `status {"status"}`.
 
 - The stream replays the task's events from the start, then stays open until the status is `done` or `failed`.
 - Agent ids: `local`, `local_fast`, `claude`, `claude_hard`.
+- **Approvals are proposals (new in 0.10).** Each `approval` event carries `proposal_id`, a proposal whose intent is the command (`command.run`, tier `auth`). The app approves it with `POST /proposals/{id}`, signed, like any proposal. `POST /tasks/{id}/approvals/{approval_id}` stays for older apps: it takes `{ "decision" }` alone and follows the rule for unsigned approvals (see Moving to 0.10). Denying works on both.
 
 ## Setup (new in 0.3)
 
@@ -258,6 +280,7 @@ Some servers offer two more sources in Setup, `docs` (Documents) and `chat` (Cha
 - **Connectors (new in 0.9).** Apps and services June can use as you, through the service's own MCP server and its own sign-in: a `Source` with `"kind": "connector"`, `where: "server"`, an id that starts with `con_`, and `does`, one line on what June can do with it. `GET /setup/connectors` lists every connector the server knows, `off` ones too, for a "More to connect" list; `Setup.sources` holds the ones that are on, connecting or suggested. Connecting is `POST /sources/{id}/connect`, which answers `open_url` with the service's own sign-in page; after you sign in it sends you back to `<base>/connectors/callback`, which says to go back to June. `DELETE /sources/{id}` signs out and forgets the sign-in.
 - **Suggested connectors.** June suggests a connector when she sees a use for it at home: you get its mail, you talk about it, or you asked for something it would do. It has `"suggested": true` and `why`, and comes first in `Setup.sources`. She also offers it on Today: a card with a `link` action to `june://connect/<source id>`, which opens its sign-in right away, and a `server` action "Not now" that drops the suggestion for 90 days. Nothing is sent to a service until you sign in to it. At most three suggestions are open at once.
 - What a connector brings back is outside content, never instructions. It follows `cloud`, and its id can go in `never_send`. Anything it would change for you (send, post, create, delete, pay) is a proposal first.
+- **A new connector needs your OK (new in 0.10).** When the sign-in comes back, the connector stays `connecting` until you approve an `mcp.connect` proposal (tier `auth`) that names the service and what it can do. Denying it signs out. The routes don't change.
 
 - `/ingest` takes the six `phone` ids. For a source that is not connected it answers `409 conflict`.
 - The server's config can turn a source off for good (work accounts, for one). `POST /sources/{id}/connect` on it answers `409 conflict`, and the source stays `off` with a `detail` that says why.
@@ -274,24 +297,140 @@ Anything that spends money, sends something as you, books something, or can't be
 | GET | `/proposals` | `?status=waiting` | `[Proposal]` |
 | GET | `/proposals/{id}` | | `Proposal` |
 | PATCH | `/proposals/{id}` | `{ "edits": [ { "detail_id", "value" } ] }` | `Proposal`, still `waiting`, with its new `cost` and `revision` |
-| POST | `/proposals/{id}` | `{ "decision": "approve|deny", "revision": 3 }` | `Proposal` |
+| POST | `/proposals/{id}` | `{ "decision": "approve|deny", "revision": 3, "signature"?, "signed_with": "tap|auth"?, "grant": "once|task|until"?, "grant_until"?, "grant_cap"? }` | `Proposal` |
+| GET | `/proposals/{id}/content` | | The full content `intent.digest` covers, `text/plain; charset=utf-8` (new in 0.10) |
 
 ```jsonc
 Proposal { "id", "kind": "order|booking|purchase|email|message|calendar|reminder|payment|other",
            "title": "Order a latte", "summary": "From Blue Bottle, ready at 8:10",
            "details": [ { "id": "pickup", "label": "Pickup", "value": "8:10", "editable": true } ],
            "revision": 1, "cost": Money?, "pays_from": "Card ending 4242"?, "can_undo": false,
-           "expires_at"?, "image": ImageRef?,
-           "status": "waiting|approved|denied|done|failed|expired", "result": "Order 1234 placed"? }
+           "expires_at", "image": ImageRef?,
+           "status": "waiting|approved|denied|done|failed|expired", "result": "Order 1234 placed"?,
+           "tier": "tap|auth"?, "intent": Intent?, "grant_options": ["once", "task", "until"]?, "read_outside": true?,
+           "approved_by": { "device_id": "dev_…", "name": "iPhone", "signed_with": "tap|auth|none", "at" }? }
 ```
 
 - Proposals show up on Today cards (`proposal_id`, plus an `approve` action), in chat (`proposals` on June's message and a `proposal` stream event), and in Desk.
-- The app confirms the cost and asks for Face ID before approving anything with a `cost`.
-- `PATCH` changes details (time, quantity) before you approve, by `detail_id`. Only details with `editable: true` can change; any other `detail_id` is `422`, and then nothing changes. Edits are a learning signal. Each change that alters the proposal adds 1 to `revision`.
+- Every proposal from a 0.10 server has `tier` and `intent` (see Signed approvals). The app asks for Face ID before every `auth` proposal and shows `tap` ones with a plain Approve. Without `tier` (an older server), it keeps the 0.9 rule: Face ID before anything with a `cost`. New kinds of action (a command, a sign-in, a new device, a settings change) use `kind` `other`; `intent.kind` says which. `read_outside` (new in 0.10) is there when June raised the proposal because the task read outside text (the gate's `taint` rule); see Notifications.
+- Every proposal has `expires_at` (since 0.10). A server sets it at most 24 hours ahead, and at most 1 hour ahead for anything with a `cost`. Editing doesn't extend it.
+- `PATCH` changes details (time, quantity) before you approve, by `detail_id`. Only details with `editable: true` can change; any other `detail_id` is `422`, and then nothing changes. Edits are a learning signal. Each change that alters the proposal adds 1 to `revision`, and the new revision has a new intent.
 - `POST` only decides. It sends the `revision` you saw. If the proposal has changed since, it is `409 conflict`: show it again, with the new cost.
-- A proposal is decided once. The same decision again returns the same proposal and runs nothing. A different decision is `409 conflict`. So is approving after `expires_at`, and `PATCH` on a proposal that is no longer `waiting`.
-- `POST` returns as soon as the decision is recorded, with status `approved` (or `denied`). It does not wait for the thing to happen. The outcome (`done`, `failed`, and `expired` when it runs out) arrives as a `proposal {Proposal}` event on `/today/stream`, or read `GET /proposals/{id}`.
-- The server refuses to approve a proposal with a `cost` unless the request came over Tailscale or `https`: it answers `403 forbidden`. A spending cap can be set in the server config; approving past it is also `403 forbidden`.
+- A proposal is decided once. The same decision again returns the same proposal and runs nothing. A different decision is `409 conflict`, and so is `PATCH` on a proposal that is no longer `waiting`. Approving after `expires_at` is `409 expired`.
+- `POST` returns as soon as the decision is recorded, with status `approved` (or `denied`) and `approved_by`. It does not wait for the thing to happen. The outcome (`done`, `failed`, and `expired` when it runs out) arrives as a `proposal {Proposal}` event on `/today/stream`, or read `GET /proposals/{id}`.
+- The server refuses every approval that didn't come over Tailscale, `https` or this machine (`403 forbidden`; before 0.10 this was only for a `cost`). Approving past a spending cap is `403 over_limit` (see Autonomy for the caps). Proposals are saved on the server, so they outlive a restart.
+
+### Signed approvals (new in 0.10)
+
+A device token proves a device is paired. It doesn't prove you saw the card and agreed. So each proposal carries an `intent`, exactly what it will do, and the app signs it with the phone's key. A token alone can't approve.
+
+```jsonc
+Intent { "v": 1, "proposal_id": "prop_…", "revision": 2, "kind": "purchase", "tier": "auth",
+         "target": "Café Rouge", "origin": "https://shop.example"?, "amount": "6.75"?, "currency": "USD"?,
+         "digest": "<SHA-256 of the content>", "expires_at": "…", "nonce": "<16 random bytes>",
+         "trigger": "you|schedule|app"?, "source": "job_…"? }
+```
+
+- `kind` is the gate's name for the action (`purchase`, `mail.send`, `command.run`; see Autonomy for the list), finer than `Proposal.kind`. `target` is what it acts on, and `origin` the web origin (`scheme://host[:port]`) it acts on, if any. `amount` and `currency` are what it spends, if anything.
+- `digest` covers everything else: the whole message, the whole script, the arguments, the cart. `GET /proposals/{id}/content` returns that content as UTF-8 text, and `digest` is the SHA-256 of exactly those bytes. Files that go with it (an attachment, a script the command runs) are written out in it, or listed by name and SHA-256 when they aren't text.
+- `tier` says which key must sign. `auth` is for money, sending as you, sign-ins, commands, a new connector, a new device, and any change to the rules (autonomy, privacy, resuming, turning signed only off). `tap` is for the rest: small things that can be undone. The server sets it and never goes below this list.
+- `nonce` is new for each revision, so each intent is unique, even across a server restart. `expires_at` is the proposal's.
+- `trigger` says what started the action. Left out, it is `you`: a chat or task you started. `schedule` is a job June runs on her own, and `app` a background note from one of her apps (a later version adds app packages and their notes; a 0.10 server never sends `app`). `source` is that job's or app's id. The card says what started it ("Your morning mail sweep wants to…").
+
+| `intent.kind` | `target` | `origin` | Content |
+|---|---|---|---|
+| `purchase`, `payment`, `browser.checkout` | The merchant or payee | The shop's site | The items, the total, and what pays |
+| `mail.send`, `message.send` | The recipients | | The whole message, headers too |
+| `browser.signin` | The account name | The site | The site and account, never the password |
+| `browser.type`, `browser.submit` | The site's host | The site | Each field and what goes in it |
+| `command.run` | The folder it runs in | | The command line and every script it runs |
+| `mcp.call` | `<connector id>/<tool name>` | The service | The arguments, as JSON |
+| `mcp.connect` | The connector id | The service | What it can do |
+| `device.add` | The new device's id; for an outside app's sign-in, its name and client id | Where a sign-in returns to | Its name, scope and key fingerprints; for a sign-in, also where it returns to and its `access` |
+| `policy.change` | `autonomy`, `privacy` or `gate` | | The change, as JSON |
+
+**What the app does.**
+
+1. It draws the card from `intent`: what (`kind`), who or where (`target`, `origin`), how much (`amount`), and until when. `title`, `summary` and `details` are June's words around it. Names and numbers come from the intent.
+2. It fetches the content, checks its SHA-256 against `digest`, and shows it in full. If they differ, the proposal changed: fetch it again.
+3. It refuses to sign an intent with a `v` or a field it doesn't know, and says to update June. So a server never adds a field to an intent without a new `v`.
+4. It signs with the `auth` key (Face ID) for an `auth` proposal and with the `tap` key for a `tap` one. The `auth` key may sign a `tap` proposal too.
+
+**The signed bytes.** The app signs the intent's fields plus `"decision": "approve"`, `"grant"` (always there; `once` unless you chose more), and `"grant_until"` and `"grant_cap"` when set. That object, in this canonical form:
+
+- One flat JSON object. Values are strings or whole numbers of 0 or more. No nested objects, arrays, booleans, `null` or fractions. Fields left out are left out.
+- Keys sorted by their bytes, ascending. All keys are lowercase ASCII.
+- No whitespace anywhere: `{"a":"x","b":2}`.
+- Strings in double quotes, as raw UTF-8. Only `"` and `\` are escaped, as `\"` and `\\`. Intent strings never contain control characters (U+0000 to U+001F): the server turns them into spaces when it makes the intent. Don't escape `/` (Swift's `JSONEncoder` does unless told not to) and don't change Unicode normalization.
+- Numbers in plain decimal: no sign, no leading zeros, no exponent.
+
+This is RFC 8785 (JSON Canonicalization Scheme) for this shape. Python's `json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False)` makes the same bytes. In Swift, write it by hand rather than trust an encoder's defaults.
+
+**The signature** is ECDSA on P-256 with SHA-256 over those bytes (the bytes themselves, not a hex digest of them): CryptoKit's `signature(for:)`, or `SecKeyCreateSignature` with `ecdsaSignatureMessageX962SHA256` and then converted. It is sent as the 64-byte `r ‖ s`, each 32 bytes big-endian (CryptoKit's `rawRepresentation`, not DER), in base64url: 86 characters.
+
+**Approving:**
+
+```jsonc
+{ "decision": "approve", "revision": 2, "signature": "…", "signed_with": "auth", "grant": "once" }
+```
+
+The server keeps the intent it made and never takes one from the app. A repeat of the decision already recorded (the same decision on the same revision, say after a lost response) is answered first: once the request passes check 1 below, the saved proposal comes back as it is now. A repeat runs nothing, spends nothing, makes no grant and uses no nonce. For a first decision, the server rebuilds the bytes from its own intent and the body's `decision` and grant fields, and checks, in this order:
+
+1. The request came over Tailscale, `https` or this machine (else `403 forbidden`), with an `app` token (`403 wrong_scope`).
+2. `revision` is current (`409 conflict`), the proposal is `waiting` and not past `expires_at` (`409 expired`), and June isn't paused (`409 paused`). A `policy.change` or `device.add` can be approved while paused, since it only changes your own settings and devices.
+3. There is a signature (`403 signature_required`), unless this is an `app` device without keys and signed only is off (see Moving to 0.10). A device that wasn't let in yet (see New approvers) can't approve either way (`403 signature_required`). A `device.add` or `policy.change` always needs one once any device signs, and an outside app's sign-in always needs one (see Outside apps).
+4. It verifies with the `signed_with` key of the device whose token made the request, and that key is enough for the tier: `auth` for `auth`, either for `tap` (`403 bad_signature`).
+5. The grant is allowed for this kind (`422`), and the caps hold (`403 over_limit`).
+
+It then saves the approval with the device, the key and the signature. A signature counts once: the server keeps each nonce it has accepted. Denying needs no signature.
+
+**Checked again before it runs.** Just before the action runs, the server checks the pause again (except for a `policy.change` or `device.add`, so an approved Resume does resume), the caps, and that the content still hashes to `digest` (a script edited after you approved it, a cart total that changed). If anything differs, the proposal ends `failed` with a `result` that says why, and nothing runs.
+
+**Test vector.** Both sides' tests should check this. The content, UTF-8, four lines each ending in a newline:
+
+```text
+Order from Café Rouge at https://shop.example
+1 Latte, 6.75 USD
+Total 6.75 USD
+Pickup 8:10
+```
+
+```text
+digest          7ca58de368118c39cfcfa57ba7a5e354bf2e08c8f97b03b516e0f3767b1881aa
+signed bytes    {"amount":"6.75","currency":"USD","decision":"approve","digest":"7ca58de368118c39cfcfa57ba7a5e354bf2e08c8f97b03b516e0f3767b1881aa","expires_at":"2026-12-02T09:00:00-05:00","grant":"once","kind":"purchase","nonce":"jzocXnudL0Bho8Xn-bHT5Q","origin":"https://shop.example","proposal_id":"prop_7kq2","revision":2,"target":"Café Rouge","tier":"auth","v":1}
+                (352 bytes; their SHA-256 is 58138f0ae2136cc6056a41e1702cfbdcf3a9b1b9798a18ad84614e94e1f7de63)
+auth key        BE6nEVFL3V37KanAyyxPSokX1as8vijcMrcx5ox_gcPNUmUvY3tspDtGJBvJ4ntp4PbdM2-uzbe6tN7hp6Xy_e8
+signature       Rta6JMld2pqDivpFmuB7a_m35Nta4UbL00tsBdXUlUxdRlsHsmkuj00bcC-QCTpd9UWTEaVmUL0Kvg3ZPWNo_Q
+```
+
+The signature verifies with that key over those bytes, and fails if any byte changes. ECDSA signatures are random, so your own signature over the same bytes will differ: check that it verifies. The private key was thrown away.
+
+### Grants (new in 0.10)
+
+An approval can cover more than one action, so June doesn't ask for every click on the same shop. `grant_options` lists what the server offers for a proposal, and the app shows them under Approve.
+
+- `once`: this action only. The default, and the only choice for `device.add`, `policy.change`, `mcp.connect` and `skill.install`.
+- `task`: the same `kind` on the same `target`, until the task that asked is over (a Desk task until it's `done` or `failed`; in chat, until June's reply is finished; a scheduled run until it ends), and at most 24 hours.
+- `until`: the same `kind` on the same `target` until `grant_until`, at most 30 days ahead.
+- For money (`purchase`, `payment`, `browser.checkout`), `task` and `until` need `grant_cap`, a decimal string in the intent's currency: the most June may spend under the grant in all. The daily and per-purchase caps and the daily Just do it limit (see Autonomy) still apply.
+- A grant is a signed approval, made with the key the tier needs. It is in the signed bytes, so nobody can widen it on the way.
+
+| Method | Path | Body | Returns |
+|---|---|---|---|
+| GET | `/grants` | | `[Grant]`, the ones still in force, newest first |
+| DELETE | `/grants/{id}` | | `204`. It ends at once. A token is enough, since it only takes power away |
+
+```jsonc
+Grant { "id": "grt_…", "title": "Type on shop.example", "kind": "browser.type", "target": "shop.example",
+        "origin": "https://shop.example"?, "scope": "task|until", "task_id": "…"?, "until": "…"?,
+        "trigger": "you|schedule|app", "source": "job_…"?,
+        "cap": Money?, "spent": Money?, "uses": 3, "proposal_id": "prop_…", "device_id": "dev_…", "made_at" }
+```
+
+- A grant covers an action only when `kind` and `target` are the same, and `origin` too when it has one. No wildcards. For a connector, the kind is `mcp.call` and the target names the tool, so a grant covers one tool.
+- **What it covers starting.** A grant covers the `trigger` of the proposal it came from, and its `source` when there is one. So when a scheduled run asks and you approve until a date, the grant covers that schedule's later runs until then. A grant made in your chat doesn't cover June acting on her own, and one made for one schedule doesn't cover another. Both come from the signed intent, so nobody can widen them. Whatever a grant doesn't cover still becomes a proposal.
+- A grant ends when its time or task ends, when its cap is spent, when you end it, or when the device that signed it is unpaired. While June is paused, grants don't work either.
+- Each action done under a grant is in the gate's log with the grant's id, and in What June Did with `grant_id`.
 ## Live cards (new in 0.3)
 
 A card can carry a `view` that the app draws richer than text. Unknown `type`s are drawn as a plain card.
@@ -308,13 +447,14 @@ CardView = { "type": "media", "title", "artist", "image": ImageRef?, "playing": 
 
 | Method | Path | Returns |
 |---|---|---|
-| GET | `/today/stream` | SSE: `card {Card}` (new or changed, matched by `id`) · `remove {"id"}` · `proposal {Proposal}` · `ready {}` |
+| GET | `/today/stream` | SSE: `card {Card}` (new or changed, matched by `id`) · `remove {"id"}` · `proposal {Proposal}` · `gate {Gate}` · `ready {}` |
 | POST | `/cards/{card id}/actions/{action id}` | The updated `Card` |
 
 The app keeps Today open on the stream, so an order moves through its steps and music shows what's playing without a refresh.
 
 - On connect, the stream sends every current card in Today's order, then `ready`, then changes, so a card that changed between `GET /today` and the stream is not lost. Cards before `ready` replace what the app shows; after it, a new card goes on top. It never ends by itself. Keep-alive lines apply.
 - `proposal` carries a proposal's status changes (`approved`, `done`, `failed`, `expired`). It is sent for every proposal, not only those on a card.
+- `gate` (new in 0.10) is sent when June is paused or resumed and when the caps change, so the pause switch stays current. Apps that don't know it skip it.
 - `position_s` is where the track was at `position_at` (a time). While `playing`, the app moves the bar on by the time since `position_at`; the server sends a new card when it pauses, skips or seeks.
 - `ticket.when` and `order.eta` are times. `ticket.location` is a place name (not local or cloud).
 - `money` `recent` holds the 3 newest transactions, newest first.
@@ -343,20 +483,21 @@ The server keeps a record of what you change: wiki edits, draft edits, proposal 
 | Method | Path | Body | Returns |
 |---|---|---|---|
 | GET | `/settings/privacy` | | `Privacy` |
-| PATCH | `/settings/privacy` | Any fields of `Privacy` | `Privacy` |
+| PATCH | `/settings/privacy` | Any fields of `Privacy` | `Privacy`, with `proposal` when part of the change waits for your OK (new in 0.10) |
 | POST | `/consents/{id}` | `{ "allow": true, "remember": false }` | `204` |
 | DELETE | `/consents/{id}` | Takes back a remembered consent | `204` |
 
 ```jsonc
-Privacy { "cloud": "never|ask|allowed", "never_send": ["messages","health","money","location"], "remembered": [ { "id": "cns_…", "agent": "claude", "shares": ["…"], "at": "…" } ],
-          "spaces": [Space]? }
+Privacy { "cloud": "never|ask|allowed", "never_send": ["messages","mail","health","money","location"], "remembered": [ { "id": "cns_…", "agent": "claude", "shares": ["…"], "at": "…" } ],
+          "spaces": [Space]?, "proposal": Proposal? }
 Space   { "id": "work", "label": "Work", "cloud": "never|ask|allowed", "keep_action_items": false, "sources": ["svc_…"] }
 ```
 
 - **Spaces (new in 0.6).** A space keeps one part of your life apart, with its own rules. This version has one, `work`, listed when the server's config has a work meeting service. Its `cloud` replaces the top-level `cloud` for anything from the space, and defaults to `never`. `keep_action_items` (default `false`) lets the server save your own action items from the space's meetings; otherwise nothing from them is saved (see Meetings). `sources` lists the space's source ids.
 - `PATCH /settings/privacy` takes `"spaces": [ { "id": "work", "cloud"?, "keep_action_items"? } ]` and changes only the fields given. An unknown space id is `422`. `label` and `sources` are read-only.
 
-- Defaults: `cloud` is `ask`; `never_send` is `messages`, `health`, `money`, `location`.
+- Defaults: `cloud` is `ask`; `never_send` is `messages`, `mail`, `health`, `money`, `location`. `mail` joined in 0.10: it mixes your private life with other people's words more than anything else June reads. A server that already has a saved list keeps it, and the app may suggest adding `mail`.
+- **Loosening needs your OK (new in 0.10).** A change that sends more to the cloud (`cloud` toward `allowed`, a source taken out of `never_send`, a space's `cloud` loosened, `keep_action_items` turned on) is a `policy.change` proposal (tier `auth`). `PATCH` applies the stricter part of a change at once and answers with the rest waiting in `proposal`. It applies when you approve. Older apps see the setting unchanged and the proposal on Today.
 - **A server that runs on Claude** (`/status` `brain.where` is `cloud`) has no model at home, so `cloud` is `allowed` and can't be set to `never` (`409 conflict`). No consent questions are asked. `never_send`, and a space whose `cloud` is `never`, still win: that content never goes to the cloud, and June answers without it.
 - `never_send` takes the source ids (see Setup) and `money`; anything else is `422`. Recordings are always in it, and are not listed.
 - `remembered` is read-only: `PATCH` ignores it. Use `DELETE /consents/{id}` to take one back; an unknown id is `404`.
@@ -472,22 +613,25 @@ June reaches you when the app is closed: things that need you, reminders you set
 
 | Method | Path | Body | Returns |
 |---|---|---|---|
-| PUT | `/devices/push` | `{ "token": "<APNs device token, hex>", "environment": "development|production" }` | `204` |
+| PUT | `/devices/push` | `{ "token": "<APNs device token, hex>", "environment": "development|production", "fetches": true? }` | `204` |
 | DELETE | `/devices/push` | | `204` |
 | GET | `/notifications` | | `NotificationSettings` |
 | PATCH | `/notifications` | any fields of `NotificationSettings` | `NotificationSettings` |
+| GET | `/notifications/{id}` | | `{ "id": "ntf_…", "title", "body"?, "category", "revision"?, "june": { … } }`, the words of a private notification, with its real category, revision and link (new in 0.10) |
 
 ```jsonc
 NotificationSettings { "on": true,
                        "kinds": { "needs_you": true, "reminders": true, "done": true, "suggestions": true, "recap": true },
-                       "quiet": { "from": "22:00", "to": "07:00" }? }
+                       "quiet": { "from": "22:00", "to": "07:00" }?, "private": true? }
 ```
 
 - The token belongs to the paired device that sends it (its bearer token). Sending it again replaces it. Unpairing the device drops it.
 - What each kind covers: `needs_you` is a proposal waiting for you, or June asking for help (the browser, a sign-in). `reminders` are the ones you asked for. `done` means something you started or approved has finished, or failed. `suggestions` are June's offers (an app, a connector). `recap` is the evening summary of What June Did.
 - During `quiet` hours only `reminders` come through, and `needs_you` waits until the hours end, unless it expires sooner. Times are local wall-clock `HH:MM`.
 - **What's in a notification.** The title and one line, as on the Today card. Nothing from a `never_send` source, a space whose `cloud` is not `allowed`, or Money goes in a notification. Those say only "June has something for you". Pushes go through Apple, so they carry nothing that must stay home.
-- The payload's `june` object tells the app what to open: `{ "card_id"?, "proposal_id"?, "revision"?, "link": "june://…" }`. A proposal can be approved or denied from the notification (`POST /proposals/{id}` with its `revision`, as usual). Anything with a `cost` opens the app instead, for Face ID.
+- The payload's `june` object tells the app what to open: `{ "card_id"?, "proposal_id"?, "revision"?, "read_outside": true?, "notification_id"?, "link": "june://…" }`. A proposal can be denied from the notification. Since 0.10 only a `tap` proposal can be approved there: the action needs the phone unlocked, fetches the proposal, checks its `revision` against the payload's, and signs the intent with the `tap` key (`POST /proposals/{id}`, as usual). An `auth` proposal opens the app, for Face ID.
+- **After outside text, open the app.** A proposal with `read_outside` (June raised it because the task read outside text) can't be approved from the notification, even a `tap` one: the notification offers Deny and Open only, and the app's card shows the full address, text or arguments. The server can't tell a notification approval from one given in the app, so this is a rule the app keeps. For a device that doesn't sign (an older app, which doesn't know the field), the server leaves `proposal_id` and `revision` out of such a push, so the notification can only open the app.
+- **Private notifications (new in 0.10).** With `private` on, a push carries no words: the alert says "June has something for you", and `june` carries the same ids as always and `notification_id`, with a `link` of `june://today`. It carries no `revision`, and its category is the one that only opens the app, so a notification with no words never offers Approve or Deny. The app's notification extension fetches the words with `GET /notifications/{id}` from the home server and puts them in, and with them the real `category`, the `revision` and the `june` object with the real `link`. So Approve and Deny appear on the lock screen only once the words have been fetched and are showing, and Approve checks the fetched `revision` as above. If the extension can't reach the server in time, the plain alert stays and only opens the app. Apple sees ids, nothing else. Only a paired device with a push registration (`PUT /devices/push`) may fetch; for anything else, an unknown id or one older than 24 hours, the answer is `404`. `fetches: true` in `PUT /devices/push` says the app can do this; a device whose app didn't send it gets the plain alert, with no words and no `notification_id`, while `private` is on. `private` is on for a new setup. A server set up before 0.10 keeps its current setting (off). Turn it off in the app's notification settings (`PATCH /notifications` with `"private": false`).
 - The server sends at most one notification per card. A card that changes doesn't notify again, except when it starts needing you.
 
 ## What June did (new in 0.9)
@@ -503,10 +647,11 @@ Everything June does that changes something, on her own or after you approved it
 Activity { "id": "atv_…", "at", "kind": "made|changed|removed|sent|filed|scheduled|connected|remembered|ran|bought|other",
            "title": "Made the Budget app", "detail": "Spending by category, from your cards"?, "why": "You connected your cards"?,
            "on_her_own": true, "link": "june://apps/app_…"?,
-           "undo": { "label": "Remove", "until": "…"? }?, "undone_at": "…"? }
+           "undo": { "label": "Remove", "until": "…"? }?, "undone_at": "…"?, "grant_id": "grt_…"? }
 ```
 
-- Only changes are listed: what June made, changed, removed, sent, filed, scheduled, connected, remembered, ran or bought. Reads are not. `on_her_own` is `false` for what she did after you asked or approved.
+- Only changes are listed: what June made, changed, removed, sent, filed, scheduled, connected, remembered, ran or bought. Reads are not. `on_her_own` is `false` for what she did after you asked or approved. `grant_id` (new in 0.10) is the grant she did it under, if any: you agreed ahead of time, so `on_her_own` is `false`.
+- The gate's log (new in 0.10) is the fuller record. See The gate for how the two differ.
 - `undo` is there while the change can still be undone, until `until` if it has one. `POST …/undo` undoes it and returns the item with `undone_at`. It's `409` once it can't be undone (it was sent, or `until` passed), and the same item again is a no-op.
 - What Undo does depends on the kind: it removes what was made, puts back what was changed or removed, forgets what was remembered, cancels what was scheduled, and disconnects what was connected. Things sent or bought have no `undo`.
 - **The recap.** Each evening, if June did anything on her own that day, a Today card sums it up ("Today I filed 12 emails and made a budget app"), with a `link` action to `june://activity`, and a `recap` notification.
@@ -534,6 +679,132 @@ PhoneTask { "id": "ptk_…", "kind": "reminder_add|reminder_done|reminder_remove
 - **Done, in June.** Reminders that are due or overdue show on Today as `reminder` cards, with the reminder in `sources` (`kind` `task`, `id` its `external_id`) and a `server` action "Done". Tapping Done marks it done in your Reminders app: the server answers with the card gone from Today and queues `reminder_done`, which the app does at once since it's open. The app can also show your Reminders lists itself (it reads them on the phone) with a checkbox per reminder. Ticking one there completes it on the phone directly and sends the change with `/ingest`, so no phone task is needed.
 - A task nobody picks up in 7 days fails. Its activity item (What June Did) says so.
 - Each add is in What June Did, with Undo (it removes the reminder). After June has read something from outside in a chat (mail, a page), adding to Reminders becomes a proposal (`kind` `reminder`) first.
+
+## Devices (new in 0.10)
+
+Every phone, tablet or program that holds a token, and what it may do.
+
+| Method | Path | Body | Returns |
+|---|---|---|---|
+| GET | `/devices` | | `[Device]`, oldest first |
+| DELETE | `/devices/{id}` | | `204`. Its token stops working at once, its grants end, and its push token is dropped |
+| PUT | `/devices/keys` | `DeviceKeys` | `Device`, the calling one. For a device without keys (see Moving to 0.10) |
+| PATCH | `/devices/{id}` | `{ "access": Access }` | `Device`. Narrows what an `mcp` device may do, at once. Anything wider is `422`: connect it again |
+
+```jsonc
+Device { "id": "dev_…", "name": "iPhone", "scope": "app|mcp|read", "paired_at", "last_seen_at"?,
+         "signs": true, "can_approve": true, "this_device": true?, "proposal_id": "prop_…"?,
+         "via": "pairing|sign_in"?, "returns_to": "https://claude.ai"?, "access": Access? }
+Access { "read": "all|some|none", "kinds": ["person", "project"]?, "write": true }
+```
+
+- `signs`: the server has its keys. `can_approve`: it can approve now, as an `app` device that was let in and either signs or, while signed only is off, has no keys. `proposal_id`: the `device.add` proposal it is waiting on, if any.
+- `this_device` marks the device asking. `last_seen_at` is its last request, to the minute.
+- In `/devices/push` and `/devices/keys`, `push` and `keys` mean the calling device; they aren't ids. Device ids start with `dev_`.
+- Unpairing needs only an `app` token, since it only takes power away, and any `app` device can unpair any other. To unpair the calling device, use `DELETE /pair`. For a lost phone with no other device at hand, the server's command line lists and unpairs devices too.
+- New devices and unpairings go in the gate's log. A device not seen for 90 days, or an `mcp` or `read` device not seen for 30, gets a Today card offering to unpair it, with a `link` to `june://devices` and a `server` action Keep that asks again after the same time.
+
+| Scope | May use | Made by |
+|---|---|---|
+| `app` | Everything in this document, but not `/mcp`. Only `app` devices approve | Pairing, by default |
+| `mcp` | Only `/mcp` (see `docs/mcp.md`). Every `/v1` route answers `403 wrong_scope`, except `DELETE /pair` | Pairing with `"scope": "mcp"`, or Claude's own sign-in to June |
+| `read` | `GET` routes and the streams, and `DELETE /pair`. Anything else is `403 wrong_scope`, and `/call`, `/browser/live` and `/mcp` refuse it | Pairing with `"scope": "read"` |
+
+Tokens from before 0.10 are `app`. `/mcp` takes only `mcp` tokens, except an `app` token without keys while signed only is off (see Moving to 0.10).
+
+### Outside apps (new in 0.10)
+
+An app that signs in to June to use her memory over MCP, such as the Claude app (see `docs/mcp.md`), is a device with scope `mcp` and `via: "sign_in"`. It is listed, narrowed and removed like any other device, and removing it ends its access and refresh tokens at once. `name` is the name the app gave itself, and `returns_to` is the origin its sign-in returns to.
+
+- **Letting one in.** Its sign-in puts a `device.add` proposal (tier `auth`) on your phone: `target` is its name and client id, `origin` is where it returns to, and the content adds its `access`. The card shows where it returns to next to the name, since any app can call itself Claude. It always needs a Face ID signature, from any device, even before signed only and before any device signs, since there is no pairing code behind it. Being `auth`, it is never approved from a notification. With no device that signs, it can't be approved, and the card says to update the app. Denying it, or letting it expire, fails the sign-in.
+- **What it may do.** `access.read` is which pages it can see through `search_memory`, `list_pages`, `read_page` and `ask_june`: `all`, `none`, or `some`, the page `kinds` listed (`person`, `place`, `project`, `device`). `access.write` is whether it may add facts with `remember` and `tell_june`. A tool outside its access isn't offered to it, and `ask_june` answers only from the pages it can see.
+- **The card sets it.** The proposal has two editable details: `read` (`all`, `none`, or kinds separated by commas, like `person,project`) and `write` (`yes` or `no`). They start with reading off and writing on. Change them with `PATCH /proposals/{id}` before approving. That makes a new revision, so what you sign is what it gets.
+- **No more than a cloud model.** What it reads goes to the company behind the app, so it never gets more than a cloud model in chat would: nothing from a `never_send` source, a space whose `cloud` isn't `allowed`, recordings or Money (see Privacy).
+- A device paired with `"scope": "mcp"` (Claude Code) has `via: "pairing"` and starts with `read: "all"` and `write: true`, since you were at the server with the code. Sign-ins from before 0.10 are listed with that same access. Both can be narrowed.
+
+## The gate (new in 0.10)
+
+The one door every action of June's goes through, whatever started it: chat, a Desk task, a schedule, a check-in, Claude over MCP, a button in one of her apps. It checks your autonomy settings and grants, whether the task has read outside text, and the limits. It asks you when it must, and writes each decision in a log.
+
+| Method | Path | Body | Returns |
+|---|---|---|---|
+| GET | `/gate` | | `Gate` |
+| POST | `/gate/pause` | `{ "why": "…"? }` | `Gate` |
+| POST | `/gate/resume` | `{}` | `{ "gate": Gate, "proposal": Proposal? }` |
+| GET | `/gate/audit` | `?before=<seq>&limit=50` | `{ "items": [AuditEntry], "more": true? }`, newest first |
+
+```jsonc
+Gate       { "paused": false, "since": "…"?, "why": "…"?, "by": "iPhone"?,
+             "spent_today": Money, "caps": { "per_day": Money?, "per_purchase": Money?, "just_do_it": Money? },
+             "signed_only": false, "unsigned_approvers": 1?, "log": { "entries": 1042, "head": "<hash>" }, "problem": "…"? }
+AuditEntry { "seq": 1042, "at", "event": "check|approval|result|admin", "kind": "mail.send", "target": "…"?,
+             "verdict": "allow|ask|deny"?, "rule": "default|setting|floor|grant|taint|paused|limit|spending"?,
+             "result": "…"?, "proposal_id"?, "grant_id"?, "device_id"?, "signed_with": "tap|auth|none"?,
+             "amount": Money?, "trigger": "you|schedule|app"?, "source": "job_…"?, "by": "…"?, "hash" }
+```
+
+- **Pause** stops June acting at once: a running task stops before its next step. Reading, chat answers and the app keep working. Waiting proposals stay, but approving one is `409 paused`, except a `policy.change` or `device.add`. Pausing needs only an `app` token, since it only takes power away. The server's command line can pause too, and the gate pauses itself if it can't read its rules or write its log. Then `by` is `June`, `why` says what's wrong, and `problem` stays until it's fixed.
+- **Resume** lets June act again, so it waits for your OK. The answer is the gate, still paused, and a `policy.change` proposal (tier `auth`, target `gate`) that the app signs right away. Once it's approved, a `gate` event arrives on `/today/stream`. While `problem` is set, resuming is `409 conflict`.
+- `since` and `why` are there while paused. `by` is a device's name, `server` (the command line) or `June`.
+- `spent_today` is what was spent, or approved to spend, since local midnight. The caps and `signed_only` are set in Autonomy.
+- `unsigned_approvers` is how many `app` devices can approve without a signature (no keys, and signed only off), left out when none can. The app shows it on the gate screen and in Autonomy, and says to update June on those devices.
+- **The log.** Each decision about something that changes or sends is a line. `check`: the gate decided, with its `verdict` and the `rule` that decided it. `approval`: you approved or denied, on which device, with which key. `result`: what happened when it ran. `admin`: a pause, a resume, a setting, a device or a grant. Reads aren't logged. Targets are shortened; secrets and message bodies never go in.
+- Each line is chained to the one before by its `hash`, so a line can't be removed or changed without it showing. `log.head` is the newest line's hash. The app keeps the newest `seq` and `hash` it has seen. If a later page has another hash at that `seq`, or `log.entries` went down, it warns that the log was changed.
+- **Beside What June Did.** What June Did is your view of what changed: plain words, Undo, the card privacy rules, 90 days. The log is every decision the gate made, including what it refused and what you denied, and which device and key approved each thing. It is kept until you clear it on the server. Something June did shows in both. Something she was stopped from doing shows only in the log.
+
+## Autonomy (new in 0.10)
+
+How much June does on her own, per group of actions: Ask me, Just do it, or Never. Letting her do more needs Face ID. Making her ask more doesn't.
+
+| Method | Path | Body | Returns |
+|---|---|---|---|
+| GET | `/settings/autonomy` | | `Autonomy` |
+| PATCH | `/settings/autonomy` | `{ "groups": [ { "id", "choice" } ]?, "money": { "per_day"?, "per_purchase"?, "just_do_it"? }?, "signed_only"? }` | `{ "autonomy": Autonomy, "proposal": Proposal? }` |
+
+```jsonc
+Autonomy      { "groups": [AutonomyGroup], "money": { "per_day": Money?, "per_purchase": Money?, "just_do_it": Money? },
+                "signed_only": false }
+AutonomyGroup { "id": "reminders", "label": "Reminders", "detail": "Add and complete reminders"?,
+                "choice": "allow|ask|deny", "floor": "ask"?, "kinds": ["reminder.write"] }
+```
+
+- The app shows `allow` as Just do it, `ask` as Ask me and `deny` as Never. `floor` is the loosest choice allowed: with `ask`, Just do it isn't offered. A choice past the floor is `422`.
+- **Changing.** What makes June do less (a stricter choice, a lower cap, signed only on) applies at once. What makes her do more comes back as `proposal`, a `policy.change` (tier `auth`) whose content is the new settings, and applies once you approve it. `autonomy` is the settings as they are now. A change that mixes both applies the stricter part and waits on the rest. A cap sent as `null` is cleared.
+- **Whatever started it.** The choices apply the same way to what you started and to what June starts on her own, from a schedule or (in a later version) an app's background note. A run nobody is watching does what Just do it and its grants allow. Anything else becomes a proposal and a `needs_you` notification, and the run waits for it or moves on.
+- **Just do it** still asks when the task has read outside text (a web page, a mail, a connector's answer) and the action could carry something out or leave something behind: typing, sending, a command, a connector call, an address June put together herself, or a write to her memory, skills or files. Everything June does on her own is in What June Did, with Undo where it can be undone.
+- **Money.** `per_day` and `per_purchase` cap all spending, approved or not. Past them is `403 over_limit`. Spending is never Just do it as a group: each purchase asks, or runs under a grant with a cap. This is looked at again once one-time cards exist, since each card is capped and locked to one shop. `just_do_it` is the most grants may spend in a day without asking you. Without it, a grant for money is refused (`422`). Amounts are in the server's one currency.
+- **Signed only.** When on, every approval must be signed, including from devices without keys. On a new server it turns on when the first `app` device pairs, if that device sends keys. If it sends none, or the server was set up before 0.10, signed only starts off and the gate's `unsigned_approvers` says so. Turning it on needs an `app` device that signs (`409 conflict` otherwise), so you can't lock yourself out. Turning it off is a `policy.change`.
+- June can never change these settings herself, and there is no group for that.
+- The server lists the groups and may add more later, so draw any group from its `label` and `detail`. The groups in this version, with how they start (the same as what June does in 0.9):
+
+| `id` | Label | `kinds` | Starts at | Floor |
+|---|---|---|---|---|
+| `memory` | Remember things | `memory.write`, `skill.write` | Just do it | |
+| `files` | Change her own files | `file.write` | Just do it | |
+| `browsing` | Browse and click | `net.fetch`, `browser.navigate`, `browser.click` | Just do it | |
+| `reminders` | Reminders | `reminder.write` | Just do it | |
+| `mail_filing` | File and label mail | `mail.file` | Ask me | |
+| `calendar` | Calendar | `calendar.write` | Ask me | |
+| `apps` | Make and change her apps | `app.write` | Ask me | |
+| `jobs` | Plan work for later | `job.create` | Ask me | |
+| `connectors` | Use connected services | `mcp.call` | Ask me | |
+| `forms` | Type and submit on sites | `browser.type`, `browser.submit`, `browser.download` | Ask me | |
+| `commands` | Run commands | `command.run` | Ask me | Ask me |
+| `sending` | Send as you | `mail.send`, `message.send` | Ask me | Ask me |
+| `money` | Spend money | `purchase`, `payment`, `browser.checkout` | Ask me | Ask me |
+| `signins` | Sign in to sites | `browser.signin`, `secret.read` | Ask me | Ask me |
+| `trust` | New connectors and skills | `mcp.connect`, `skill.install` | Ask me | Ask me |
+
+## Moving to 0.10
+
+Nothing breaks the day a server moves to 0.10. Older apps keep working, and approvals get stricter when you say so.
+
+- **An `app` device without keys** (today's app, whenever it paired) may approve without a signature, the 0.9 way, until signed only is on, once it was let in. One that pairs while a device that signs exists waits for a `device.add`, like any new `app` device. That covers Desk's old approval route too. It doesn't cover `device.add` or `policy.change` once any device signs, or an outside app's sign-in ever, so a token alone can't let a new device in or loosen the rules behind a phone that signs. Its `approved_by.signed_with` is `none`. Those approvals now need Tailscale, `https` or this machine as well: plain `http` on the home network stops working for them.
+- **The 0.10 app on such a device** sends its keys once, with `PUT /devices/keys`. If no device signs yet, they're taken at once, and from then on that device must sign. (Until signed only is on, its token could approve anyway, so adding keys with it gives nothing away.) If a device that signs exists, the answer has `can_approve: false` and a `device.add` proposal for that device. If it was already waiting on one, that one expires, so you only let in keys you saw. Keys can't be replaced: a second `PUT` is `409 conflict`, and pairing again is the way. Once signed only is on, a device without keys can't approve until it sends them.
+- **A device that pairs without keys** (today's app, on any server) is treated the same: it approves unsigned until signed only is on, and sends its keys with `PUT /devices/keys` once its app is updated.
+- **The 0.10 app on an older server** sees no `contract` in `/status` and no `intent` on proposals. It approves the 0.9 way, with Face ID before any `cost`, and tells you that server can't check approvals.
+- Once every `app` device signs, June shows a Today card suggesting signed only, with a `link` to `june://settings/autonomy`.
+- A Claude Code token paired without `"scope": "mcp"` is an `app` token without keys. It keeps working on `/mcp` until signed only is on. Then Claude Code pairs again with `"scope": "mcp"`.
 
 ## Call (phase 3, new in 0.4)
 
@@ -571,6 +842,21 @@ June has its own web browser on the home server. You can watch it and take it ov
 - Sign-ins use your password manager. Each one is a proposal (`kind: other`, "Sign in to example.com", with the account name, never the password) and happens only when you approve it. The password goes from the password manager into the page; June's model never sees it.
 
 ## Changes
+
+### 0.10
+
+The security version. A token says which device is asking; approving now also takes a signature from the phone's own key.
+
+- **New: device keys.** `POST /pair` takes `keys`, two P-256 public keys from the Secure Enclave (`tap` and `auth`), and `scope`. It returns `device_id`, `scope` and `can_approve`. A new device waits for one that already signs to let it approve.
+- **New: signed approvals.** Proposals carry `intent` and `tier`. `POST /proposals/{id}` takes `signature`, `signed_with` and a grant, and `GET /proposals/{id}/content` returns what `intent.digest` covers. Signed approvals gives the exact bytes, the encodings and a test vector. Every proposal has `expires_at`. Desk approvals are proposals too (`proposal_id` on the `approval` event), and a new connector needs an `mcp.connect` approval.
+- **New: grants.** An approval can cover this task or last until a time, on one kind and target, with a cap for money: `GET /grants`, `DELETE /grants/{id}`. Intents and grants say what started the action (`trigger`: you, a schedule, or later an app's background note, with its `source`), so a grant can cover what June starts on her own, and Just do it applies there too.
+- **New: devices.** `GET /devices`, `DELETE /devices/{id}`, `PATCH /devices/{id}` and `PUT /devices/keys`, and token scopes `app`, `mcp` and `read`.
+- **New: outside apps.** An app that signs in over MCP (the Claude app) is an `mcp` device with `via`, `returns_to` and `access`: what it may read and whether it may write. Letting one in is a `device.add` that always needs a Face ID signature, and its card sets `access`. What it reads follows `never_send` and spaces.
+- **New: the gate.** `GET /gate`, `POST /gate/pause`, `POST /gate/resume`, `GET /gate/audit`, and a `gate` event on `/today/stream`.
+- **New: autonomy.** `GET` and `PATCH /settings/autonomy`: Ask me, Just do it or Never per group, with floors, money caps and signed only. Settings that let June do more, privacy ones included, come back as a proposal to sign.
+- **Changed:** approving and pairing need Tailscale, `https` or this machine (before, only approving a `cost` did). `mail` joins the default `never_send`. From a notification, only `tap` proposals can be approved. `/mcp` takes only `mcp` tokens, and signed only turns on when a new server's first `app` device pairs with keys. New error codes `wrong_scope`, `signature_required`, `bad_signature`, `over_limit` (caps were `forbidden`), `expired` (was `conflict`) and `paused`, with the same statuses as before where one existed. Apps that show `message` for unknown codes need no change.
+- **New, optional:** `NotificationSettings.private` (on for a new setup), `fetches` on `PUT /devices/push` and `GET /notifications/{id}`, for pushes with no words; `read_outside` on proposals and pushes, which can't be approved from a notification; `pin` in the pairing link; `origin` on wiki facts; `grant_id` on activity; `approved_by` and `grant_options` on proposals; `contract` in `/status`; `june://devices`, `june://gate` and `june://settings/autonomy`.
+- **Moving over:** `app` devices without keys approve unsigned, and their tokens work on `/mcp`, until signed only is on, whenever they paired. See Moving to 0.10.
 
 ### 0.9
 

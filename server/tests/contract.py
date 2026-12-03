@@ -12,7 +12,7 @@ import json
 import re
 from pathlib import Path
 
-VERSION = "0.9"
+VERSION = "0.10"
 
 API_DOC = Path(__file__).resolve().parents[2] / "docs" / "api.md"
 
@@ -675,11 +675,8 @@ def documented_endpoints() -> set[tuple[str, str]]:
     return found
 
 
-# Routes from contract 0.10 (PR 124, docs/contract-0.10) that the server serves before that version of
-# docs/api.md lands. Remove each once the doc lists it.
-AHEAD_OF_DOC = {
-    ("GET", "/devices"), ("PUT", "/devices/keys"), ("DELETE", "/devices/{}"), ("GET", "/proposals/{}/content"),
-}
+# Routes the server serves before docs/api.md lists them. Remove each once the doc lists it.
+AHEAD_OF_DOC: set[tuple[str, str]] = set()
 
 
 def documented_sockets() -> set[str]:
