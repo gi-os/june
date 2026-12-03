@@ -399,10 +399,16 @@ class Store:
         found = self._json(self.folder(install_id) / "view.json")
         return found.get("blocks", []) if isinstance(found, dict) else []
 
-    def save_view(self, install_id: str, blocks: list) -> None:
+    def save_view(self, install_id: str, blocks: list, settings: dict | None = None) -> None:
+        """The last good view, with the settings it was drawn with (a view drawn before they changed is stale)."""
         if not self.has(install_id):
             return
-        _write(self.folder(install_id) / "view.json", json.dumps({"blocks": blocks}))
+        _write(self.folder(install_id) / "view.json", json.dumps({"blocks": blocks, "settings": settings or {}}))
+
+    def drawn_with(self, install_id: str) -> dict | None:
+        """The settings the last good view was drawn with; None when there is no view yet."""
+        found = self._json(self.folder(install_id) / "view.json")
+        return found.get("settings", {}) if found else None
 
     @staticmethod
     def _json(path: Path) -> dict:

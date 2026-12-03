@@ -2,7 +2,7 @@
 
     june app new <dir> [--view] [--tools] [--background]   a new package from a template, with sample data
     june app check <dir> [--catalog] [--no-run]            everything an install checks, and a run on the samples
-    june app run <dir> [view|background|tool NAME] [--args JSON] [--action ID --values JSON]
+    june app run <dir> [view|background|tool NAME] [--catalog] [--args JSON] [--action ID --values JSON]
     june app install <dir>                                  hand it to the running June: approve it on the phone
     june app logs <install id> [--part P]                   each run and call, never shown to a model
     june app import-truffle <truffile.yaml or folder> [--out DIR]
@@ -410,6 +410,7 @@ def run(argv: list[str], say: Callable[[str], None] = print) -> int:
     ran.add_argument("--args", default="{}", help="the tool's arguments, as JSON")
     ran.add_argument("--action", default=None)
     ran.add_argument("--values", default="{}")
+    ran.add_argument("--catalog", action="store_true", help="run it as a catalog app (the bundled examples are)")
     ran.add_argument("--run-here", action="store_true", help="with no workroom, run it as a plain program here (only code you trust)")
     handed = commands.add_parser("install", help="hand it to the running June")
     handed.add_argument("folder", type=Path)
@@ -439,7 +440,7 @@ def run(argv: list[str], say: Callable[[str], None] = print) -> int:
             return 2
         try:
             out = asyncio.run(dry_run(args.folder, args.part, tool=args.tool, arguments=arguments, action=args.action, values=values, say=say,
-                                      here=args.run_here))  # fmt: skip
+                                      here=args.run_here, catalog=args.catalog))  # fmt: skip
         except SystemExit as stopped:
             say(str(stopped.code))
             return 1

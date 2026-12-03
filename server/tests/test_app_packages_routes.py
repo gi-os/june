@@ -149,3 +149,17 @@ def test_a_packages_form_is_checked_like_a_09_apps_before_it_runs(client, tmp_pa
     assert rig.packages.store.state(install_id).get("added") is None  # neither one ran it
     done = ok(client.post(f"/v1/apps/{install_id}/actions/add", json={"values": {"amount": "12.50"}}), contract.ACTION_RESULT)
     assert done["view"]["blocks"][-1]["text"] == "1"
+
+
+def test_opening_an_app_that_needs_its_settings_runs_nothing_until_they_are_set(client, tmp_path):
+    from test_app_packages import BRANCH, BRANCH_VIEW
+
+    state = client.app.state.june
+    rig = make_rig(tmp_path)
+    state.packages = rig.packages
+    install_id = client.portal.call(rig.install, write_app(tmp_path / "branch", manifest=BRANCH, view=BRANCH_VIEW))
+    waiting = ok(client.get(f"/v1/apps/{install_id}"), contract.APP_VIEW)
+    assert waiting["problem"] == "Needs its settings" and waiting["blocks"] == []
+    changed = client.patch(f"/v1/apps/{install_id}", json={"settings": {"branch": "Riverside"}})
+    assert changed.status_code == 200 and changed.json()["app"]["blocks"] == [{"type": "text", "text": "Hours at Riverside"}]
+    assert ok(client.get(f"/v1/apps/{install_id}"), contract.APP_VIEW)["blocks"] == [{"type": "text", "text": "Hours at Riverside"}]
