@@ -169,66 +169,70 @@ struct LaunchFlagTests {
     }
 }
 
-/// The app's own saved values, and what a Release build ignores.
-struct SavedValueTests {
-    @Test func savedValuesReadLikeDefaults() throws {
-        let defaults = try #require(UserDefaults(suiteName: "test.\(UUID().uuidString)"))
-        defaults.set(true, forKey: "JuneWelcomed")
-        defaults.set("https://june.example.com", forKey: "serverURL")
-        #expect(defaults.savedBool(forKey: "JuneWelcomed"))
-        #expect(defaults.savedObject(forKey: "serverURL") as? String == "https://june.example.com")
-        #expect(!defaults.savedBool(forKey: "Nothing") && defaults.savedObject(forKey: "Nothing") == nil)
-    }
-
-    @MainActor @Test func theConsentSheetKeepsWhyAlwaysDidNotGo() async {
-        let app = AppStore(defaults: UserDefaults(suiteName: "test.\(UUID().uuidString)")!)
-        app.pendingConsent = Consent(id: "cns_1", agent: "Claude", reason: "", shares: [])
-        let saved = DeviceAuth.evaluator
-        defer { DeviceAuth.evaluator = saved }
-        guard !LaunchFlags.bool("JuneSkipDeviceAuth") else { return }
-        DeviceAuth.evaluator = { _ in .noPasscode }
-        app.answerConsent(allow: true, remember: true)
-        for _ in 0..<50 where app.consentAuthMessage == nil { try? await Task.sleep(nanoseconds: 20_000_000) }
-        #expect(app.consentAuthMessage == "Set a passcode on this phone to approve this.")
-        #expect(app.pendingConsent != nil)        // the question stays up
-        DeviceAuth.evaluator = { _ in .cancelled }
-        app.answerConsent(allow: true, remember: true)
-        for _ in 0..<50 where app.consentAuthMessage != nil { try? await Task.sleep(nanoseconds: 20_000_000) }
-        #expect(app.consentAuthMessage == nil)    // cancelling is silent
-    }
-}
-
-/// Face ID before an approval goes out, where the signed sheet doesn't cover it.
-@MainActor
+/// These suites replace `DeviceAuth.evaluator`, a shared setting, so they run one after another.
 @Suite(.serialized)
-struct DeviceAuthTests {
-    /// `DeskStore` holds the app store without owning it, so the test keeps both.
-    private func desk() -> (app: AppStore, store: DeskStore) {
-        let app = AppStore(defaults: UserDefaults(suiteName: "test.\(UUID().uuidString)")!)
-        return (app, DeskStore(app: app))
+enum SharedDeviceAuth {
+    /// The app's own saved values, and what a Release build ignores.
+    struct SavedValueTests {
+        @Test func savedValuesReadLikeDefaults() throws {
+            let defaults = try #require(UserDefaults(suiteName: "test.\(UUID().uuidString)"))
+            defaults.set(true, forKey: "JuneWelcomed")
+            defaults.set("https://june.example.com", forKey: "serverURL")
+            #expect(defaults.savedBool(forKey: "JuneWelcomed"))
+            #expect(defaults.savedObject(forKey: "serverURL") as? String == "https://june.example.com")
+            #expect(!defaults.savedBool(forKey: "Nothing") && defaults.savedObject(forKey: "Nothing") == nil)
+        }
+
+        @MainActor @Test func theConsentSheetKeepsWhyAlwaysDidNotGo() async {
+            let app = AppStore(defaults: UserDefaults(suiteName: "test.\(UUID().uuidString)")!)
+            app.pendingConsent = Consent(id: "cns_1", agent: "Claude", reason: "", shares: [])
+            let saved = DeviceAuth.evaluator
+            defer { DeviceAuth.evaluator = saved }
+            guard !LaunchFlags.bool("JuneSkipDeviceAuth") else { return }
+            DeviceAuth.evaluator = { _ in .noPasscode }
+            app.answerConsent(allow: true, remember: true)
+            for _ in 0..<50 where app.consentAuthMessage == nil { try? await Task.sleep(nanoseconds: 20_000_000) }
+            #expect(app.consentAuthMessage == "Set a passcode on this phone to approve this.")
+            #expect(app.pendingConsent != nil)        // the question stays up
+            DeviceAuth.evaluator = { _ in .cancelled }
+            app.answerConsent(allow: true, remember: true)
+            for _ in 0..<50 where app.consentAuthMessage != nil { try? await Task.sleep(nanoseconds: 20_000_000) }
+            #expect(app.consentAuthMessage == nil)    // cancelling is silent
+        }
     }
 
-    private func answer(_ result: DeviceAuth.Result, _ decision: ApprovalRequest.Decision) async -> (answered: Bool, message: String?) {
-        let saved = DeviceAuth.evaluator
-        defer { DeviceAuth.evaluator = saved }
-        DeviceAuth.evaluator = { _ in result }
-        let rig = desk()
-        await rig.store.decide(taskId: "task_1", approvalId: "apr_1", decision)
-        return withExtendedLifetime(rig.app) { (rig.store.threads["task_1"]?.answers["apr_1"] != nil, rig.store.errorMessage) }
-    }
+    /// Face ID before an approval goes out, where the signed sheet doesn't cover it.
+    @MainActor
+    @Suite(.serialized)
+    struct DeviceAuthTests {
+        /// `DeskStore` holds the app store without owning it, so the test keeps both.
+        private func desk() -> (app: AppStore, store: DeskStore) {
+            let app = AppStore(defaults: UserDefaults(suiteName: "test.\(UUID().uuidString)")!)
+            return (app, DeskStore(app: app))
+        }
 
-    @Test func aDeskApprovalGoesOutOnlyAfterTheCheck() async {
-        guard !LaunchFlags.bool("JuneSkipDeviceAuth") else { return }
-        #expect(await answer(.confirmed, .approve).answered)
-        let cancelled = await answer(.cancelled, .approve)
-        #expect(!cancelled.answered && cancelled.message == nil)
-        let failed = await answer(.failed, .approve)
-        #expect(!failed.answered && failed.message == "Could not confirm it's you.")
-        let none = await answer(.noPasscode, .approve)
-        #expect(!none.answered && none.message == "Set a passcode on this phone to approve this.")
-    }
+        private func answer(_ result: DeviceAuth.Result, _ decision: ApprovalRequest.Decision) async -> (answered: Bool, message: String?) {
+            let saved = DeviceAuth.evaluator
+            defer { DeviceAuth.evaluator = saved }
+            DeviceAuth.evaluator = { _ in result }
+            let rig = desk()
+            await rig.store.decide(taskId: "task_1", approvalId: "apr_1", decision)
+            return withExtendedLifetime(rig.app) { (rig.store.threads["task_1"]?.answers["apr_1"] != nil, rig.store.errorMessage) }
+        }
 
-    @Test func aDenialNeverAsks() async {
-        #expect(await answer(.failed, .deny).answered)
+        @Test func aDeskApprovalGoesOutOnlyAfterTheCheck() async {
+            guard !LaunchFlags.bool("JuneSkipDeviceAuth") else { return }
+            #expect(await answer(.confirmed, .approve).answered)
+            let cancelled = await answer(.cancelled, .approve)
+            #expect(!cancelled.answered && cancelled.message == nil)
+            let failed = await answer(.failed, .approve)
+            #expect(!failed.answered && failed.message == "Could not confirm it's you.")
+            let none = await answer(.noPasscode, .approve)
+            #expect(!none.answered && none.message == "Set a passcode on this phone to approve this.")
+        }
+
+        @Test func aDenialNeverAsks() async {
+            #expect(await answer(.failed, .deny).answered)
+        }
     }
 }
