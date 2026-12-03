@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import datetime as dt
 import email
+import email.header
 import email.policy
 import re
 from dataclasses import dataclass, field
@@ -163,13 +164,72 @@ def thread_root(mail: Mail) -> str:
     return mail.in_reply_to or mail.message_id
 
 
+_LOCAL = r'(?:"(?:[^"\\]|\\.)*"|[^<>\s@,;:"()\[\]\\]+)'  # before the @: a quoted string (it may hold commas and an @) or plain characters
+_ADDRESS = _LOCAL + r"@[^<>\s@,;:\"()\[\]\\]+"  # something that looks like an address
+_ANGLED = re.compile(r"<\s*(" + _ADDRESS + r")\s*>")
+_LISTY = re.compile(r"[,;:\"]")  # what makes a name part something other than a plain name: a list, a group, a quoted string
+
+
+def sender_of(header: str) -> tuple[str, str]:
+    """The display name (as sent, encoded words not decoded: see ``decoded``) and the address in a From header, or ("", "") when
+    the header does not name exactly one mailbox. It is read as it was sent, before anything is decoded, so no encoded word can add
+    structure.
+
+    Real mail has display names that break the rules (``Robin [Vale]`` unquoted); some Python releases read those and later ones give
+    nothing. The mailbox is the one in ``<angle brackets>``: exactly one pair, nothing after it but a comment, and a name part
+    that is not a list (no comma, semicolon, colon or double quote of its own). A name that holds an ``@`` is kept out of the name,
+    never taken for the address. A header with a second mailbox anywhere, in the library's reading or in the text, has no sender."""
+    header = " ".join((header or "").split())
+    if header.startswith('"') and header.endswith('"') and header.count('"') == 2:
+        return parseaddr(header)  # one quoted string and nothing else: one mailbox as the library reads it (its commas are not a list)
+    entries = [(name, address) for name, address in getaddresses([header]) if address]
+    if len(entries) > 1 or header.count("<") > 1 or header.count(">") > 1:
+        return "", ""
+    angled = list(_ANGLED.finditer(header))
+    if not angled:
+        return entries[0] if len(entries) == 1 and "<" not in header and ">" not in header else ("", "")
+    found = angled[0]
+    tail = header[found.end():].strip()
+    if tail and not tail.startswith("("):
+        return "", ""  # something after the mailbox: a second one, or text that is not a comment
+    address = found.group(1)
+    if entries and entries[0][1].lower() == address.lower():
+        return entries[0][0], address  # the library agrees: its name, quotes and escapes handled
+    before = header[: found.start()].strip()
+    if _LISTY.search(before):
+        return "", ""
+    return ("" if "@" in before else before), address
+
+
+def decoded(text: str) -> str:
+    """A display name with its encoded words (``=?utf-8?…?=``) decoded, and quotes and spaces tidied. Done after the header
+    was read, never before: decoded text must not be able to add an address or a bracket."""
+    try:
+        text = str(email.header.make_header(email.header.decode_header(text)))
+    except Exception:  # noqa: BLE001 - a name the library can't decode: the text as it is
+        pass
+    return " ".join(text.split()).strip("\"' ")
+
+
+def _plain(value) -> str:
+    """A header as it was sent, unfolded, with any encoded words (``=?utf-8?…?=``) decoded. The library's own parsed header
+    (``policy.default``) rewrites an address header that breaks the rules, a name with brackets in it for one, into something else
+    (``Robin, <>``); the sender and the recipients are read from what was sent."""
+    try:
+        return " ".join(str(email.header.make_header(email.header.decode_header(str(value)))).split())
+    except Exception:  # noqa: BLE001 - a header the library can't decode: the text as it is
+        return " ".join(str(value).split())
+
+
 def parse(raw: bytes) -> Mail | None:
     try:
         message = email.message_from_bytes(raw, policy=email.policy.default)
     except Exception:
         return None
-    headers = {key: str(value) for key, value in message.items()}
-    name, address = parseaddr(headers.get("From", ""))
+    headers = {key: _plain(value) for key, value in message.raw_items()}
+    sent = {key.title(): " ".join(str(value).split()) for key, value in message.raw_items() if key.lower() in ("from", "to", "cc")}
+    headers.update(sent)  # who it is from and for: as it was sent, never the decoded text
+    name, address = sender_of(sent.get("From", ""))
     address = address.lower()
     if not address:
         return None
@@ -177,7 +237,7 @@ def parse(raw: bytes) -> Mail | None:
         subject = strip_subject(str(message.get("Subject", "") or ""))
     except Exception:
         subject = ""
-    recipients = getaddresses([headers.get("To", ""), headers.get("Cc", "")])
+    recipients = getaddresses([sent.get("To", ""), sent.get("Cc", "")])
     references = _ID.findall(headers.get("References", ""))
     reply_to = _ID.findall(headers.get("In-Reply-To", ""))
     own_id = _ID.findall(headers.get("Message-ID", ""))
@@ -187,10 +247,10 @@ def parse(raw: bytes) -> Mail | None:
         in_reply_to=reply_to[0] if reply_to else "",
         references=references,
         subject=subject,
-        from_name=" ".join(name.split()).strip("\"' "),
+        from_name=decoded(name),
         from_addr=address,
         to=[a.lower() for _, a in recipients if a],
-        to_names=[" ".join(n.split()).strip("\"' ") for n, a in recipients if a],
+        to_names=[decoded(n) for n, a in recipients if a],
         date=_timestamp(headers.get("Date")),
         text=text,
         flag=classify(headers, address, subject, text),
