@@ -38,17 +38,28 @@ jobs:
           # so that is ios/ and this workflow. Any doubt (no base to compare, a fetch that fails)
           # means they run.
           ios_needed=true
+          # --no-renames, so a file moved out of ios/ still shows up as a change under ios/.
           if [[ -n $COMPARE_TO && $COMPARE_TO != 0000000000000000000000000000000000000000 ]] \
               && git fetch --no-tags --depth=1 origin "$COMPARE_TO" \
-              && changed=$(git diff --name-only "$COMPARE_TO" HEAD); then
-            if grep -qE '^(ios/|\.github/workflows/ci\.yml$)' <<< "$changed"; then
+              && changed=$(git diff --no-renames --name-only "$COMPARE_TO" HEAD -- ios/ .github/workflows/ci.yml); then
+            if [[ -n $changed ]]; then
               echo 'This change touches ios/ or the CI workflow, so the iPhone jobs run.'
             else
               ios_needed=false
-              echo "::notice::Skipping ios: nothing under ios/ and not the CI workflow changed ($(wc -l <<< "$changed" | tr -d ' ') files)."
+              echo '::notice::Skipping ios: nothing under ios/ and not the CI workflow changed.'
             fi
           else
             echo "::warning::Could not list the changed files for this $EVENT, so the iPhone jobs run."
+          fi
+          # On main only the newest commit gets a macOS run. If main has moved on since this push (or this is
+          # a re-run of an old one), skip here: the newer commit's own run covers it, and an older commit's
+          # macOS job can't reach the group late and cancel the newer one.
+          if [[ $ios_needed == true && $EVENT == push ]]; then
+            tip=$(git ls-remote origin refs/heads/main | cut -f1)
+            if [[ -n $tip && $tip != "$GITHUB_SHA" ]]; then
+              ios_needed=false
+              echo "::notice::Skipping ios: main has moved on to a newer commit, which gets the macOS run."
+            fi
           fi
           if [[ ! -f ios/project.yml ]]; then
             echo '::notice::Skipping ios: ios/project.yml is missing.'
@@ -69,8 +80,9 @@ jobs:
     runs-on: macos-26
     continue-on-error: ${{ matrix.allow_failure }}
     # On main only the newest commit gets a macOS run: a newer merge cancels the one before it,
-    # queued or running. Pull requests each have their own group (the run id), so this never
-    # touches them; their cancelling is the workflow-level rule above.
+    # queued or running (`detect` already skips a commit that is no longer the tip of main, so an
+    # older one can't arrive late and cancel the newer). Pull requests each have their own group
+    # (the run id), so this never touches them; their cancelling is the workflow-level rule above.
     concurrency:
       group: ${{ github.event_name == 'push' && format('ios-main-{0}', matrix.name) || format('ios-{0}-{1}', github.run_id, matrix.name) }}
       cancel-in-progress: ${{ github.event_name == 'push' }}
