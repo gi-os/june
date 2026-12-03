@@ -256,7 +256,9 @@ def test_june_opens_a_page_and_reads_it_with_refs(browsing):
     assert "Address: https://shop.example/basket" in result and "Two lamps in your basket." in result
     assert "- e2 button 'Place order' (sends a form)" in result and "- e1 button 'Help'\n" in result
     assert line.summary == "opened shop.example" and proposal is None
-    until(lambda: client.get("/v1/browser").json() == {"state": "working", "url": "https://shop.example/basket", "title": "Shop"})
+    until(lambda: client.get("/v1/browser").json() == {
+        "state": "working", "url": "https://shop.example/basket", "title": "Shop", "site": "shop.example", "host": "shop.example",
+    })  # fmt: skip
 
 
 def test_after_reading_a_page_june_saves_no_skill_and_writes_no_file(browsing):

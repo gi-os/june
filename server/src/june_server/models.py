@@ -430,14 +430,18 @@ class BrowserHelp(Model):
     """What June asked you for in the browser, from her ask until you hand it back (issue 410)."""
 
     reason: Literal["person_check", "one_time_code", "sign_in", "payment", "other"]
-    site: str | None = None
+    site: str | None = None  # the registered domain where June asked
+    host: str | None = None  # and the full host
     done: Literal[True] | None = None  # a person check is gone from the page: the app can offer to give it back
+    warning: Literal["password_field", "card_field"] | None = None  # a person check never needs either
 
 
 class BrowserStatus(Model):
     state: Literal["idle", "working", "needs_you", "yours"]
     url: str | None = None
     title: str | None = None
+    site: str | None = None  # the page's registered domain
+    host: str | None = None  # and its full host: both shown all the time you have the browser
     note: str | None = None
     help: BrowserHelp | None = None
 

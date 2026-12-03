@@ -53,6 +53,7 @@ WAIT_STEP = 1.0  # how often a waiting Desk task looks whether you handed the br
 KEYS = {"Enter", "Tab", "Backspace", "Escape", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"}
 HOLD_OFF = 30 * 60.0  # a site that turned June away, or still checks for a person after your turn: not again for this long
 LOOK_EVERY = 2.0  # while June waits on a person check and you watch: how often the server looks whether it's gone
+PUSHED_CHECKS = 3  # person-check requests an hour that reach you as a push, across all sites; more wait on Today
 
 # Why June asked for you (contract: BrowserHelp.reason). The app words the request from it.
 REASONS = ("person_check", "one_time_code", "sign_in", "payment", "other")
@@ -586,6 +587,9 @@ class PlaywrightBackend(Backend):
             return {}
         frames = []
         for frame in page.frames:
+            if frame is not page.main_frame and payment_frame(frame.url) and not found.get("card"):
+                with contextlib.suppress(Exception):  # a card field in a payment processor's own frame
+                    found["card"] = await (await frame.frame_element()).is_visible()
             if frame is page.main_frame or person_check.service_of(frame.url) is None:
                 continue
             try:
@@ -912,6 +916,8 @@ class JuneBrowser:
         self._looked = ""  # the last page a whole-page check got its few seconds on (State._check_on)
         self._looker: asyncio.Task | None = None
         self._moved = asyncio.Event()  # the page changed, or you did something: worth looking again
+        self._check_asks: list[float] = []  # when person-check requests were made, for the hourly ceiling
+        self.quiet = False  # this request waits on Today with no push (``PUSHED_CHECKS``)
 
     # --- who has it ---
 
@@ -923,6 +929,7 @@ class JuneBrowser:
             status["url"] = url
             if self.title:
                 status["title"] = self.title
+            status.update(where(url))
         if self.note:
             status["note"] = self.note
         if self.help:
@@ -948,6 +955,10 @@ class JuneBrowser:
     def _tell_state(self) -> None:
         self._told = self._state_message()
         self._publish(self._told)
+
+    def checking(self) -> bool:
+        """Whether June waits on you for a person check: nothing fills a password or a card meanwhile."""
+        return bool(self.help and self.help.get("reason") == "person_check")
 
     def _end_help(self, solved: bool) -> None:
         """Your turn on what June asked for is over. A person check you didn't get past counts: June won't ask about
@@ -1024,15 +1035,17 @@ class JuneBrowser:
             if backend is None or self.help is None:
                 continue
             try:
-                done = person_check.cleared(person_check.find(await backend.probe(), backend.url))
+                signals = await backend.probe()
+                done = person_check.cleared(person_check.find(signals, backend.url))
+                warning = person_check.secret_field(signals)
             except Exception as problem:
                 log.info("Couldn't look at the check: %s", type(problem).__name__)
                 continue
-            if self.help is not None and done != bool(self.help.get("done")):
-                if done:
-                    self.help["done"] = True
-                else:
-                    self.help.pop("done", None)
+            if self.help is not None and (done, warning) != (bool(self.help.get("done")), self.help.get("warning")):
+                self.help.pop("done", None)
+                self.help.pop("warning", None)
+                # A person check never needs a password or a card: a field for one on this page is worth a warning.
+                self.help.update({**({"done": True} if done else {}), **({"warning": warning} if warning else {})})
                 self._tell_state()
 
     async def _solved(self) -> bool:
@@ -1104,7 +1117,7 @@ class JuneBrowser:
                 self.title = await backend.page_title()
             except Exception:
                 self.title = ""
-            self._publish({"type": "page", "url": backend.url, "title": self.title})
+            self._publish({"type": "page", "url": backend.url, "title": self.title, **where(backend.url)})
 
         asyncio.ensure_future(tell())
 
@@ -1123,7 +1136,7 @@ class JuneBrowser:
         self._is_yours()
         queue.put_nowait(self._state_message())
         if backend.url and backend.url != "about:blank":
-            queue.put_nowait({"type": "page", "url": backend.url, "title": self.title})
+            queue.put_nowait({"type": "page", "url": backend.url, "title": self.title, **where(backend.url)})
         if self._frame:
             queue.put_nowait(self._frame)
         self._viewers.add(queue)
@@ -1255,10 +1268,25 @@ class JuneBrowser:
         if self._idle_later:
             self._idle_later.cancel()
             self._idle_later = None
-        self.help = {"reason": reason if reason in REASONS else "other", **({"site": site} if site else {})}
+        reason = reason if reason in REASONS else "other"
+        host = person_check.host_of(self.url) if site else ""
+        self.help = {"reason": reason, **({"site": site} if site else {}), **({"host": host} if host else {})}
+        self.quiet = False
+        if reason == "person_check":
+            # At most a few an hour ring your phone, across all sites: a page that fakes checks can't keep calling you.
+            now = time.monotonic()
+            self._check_asks = [at for at in self._check_asks if now - at < 3600.0]
+            self.quiet = len(self._check_asks) >= PUSHED_CHECKS
+            self._check_asks.append(now)
         self._set("needs_you", note)
         self._start_looking()
         return note
+
+
+def where(url: str) -> dict:
+    """Where a page is, to show all the time you have the browser: its registered domain and its full host."""
+    host = person_check.host_of(url)
+    return {"site": person_check.registered_domain(host), "host": host} if host else {}
 
 
 def help_title(help: dict | None) -> str:
