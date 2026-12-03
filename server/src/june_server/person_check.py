@@ -113,6 +113,11 @@ FEW_CONTROLS = 15  # ...and fewer controls than this is short: its words may say
 MIN_WIDTH, MIN_HEIGHT = 60, 40  # a check frame smaller than this is a badge or a pixel, not something to do
 MOST_SITE = 60  # characters of a site's name in a request
 
+# What this file decides from a page can only make June stop and ask you, stop and say a site turned her away, or warn
+# you: no rule here may ever let her do something she couldn't do on a page with no check. A page writes its own words
+# and marks, so a rule that unlocked anything would be a key the page holds. Only browser.py and state.py read this
+# file, never the gate, grants, taint or autonomy; test_a_check_can_only_make_june_stop_and_ask pins that.
+#
 # Words are the weakest of the three kinds of evidence (frames, marks, words), so they count only on a short page, and only
 # two ways. A check is a page that sets the visitor a test: an instruction or a question to them ("verify you are human",
 # "prove you're not a robot", "make sure you're not a robot", "type the characters you see", "are you a robot?", "I'm not
@@ -235,8 +240,21 @@ def registered_domain(host: str) -> str:
 
 
 def host_of(url: str) -> str:
-    """A page's full host, lowercase."""
-    return (urlsplit(url).hostname or "").lower()
+    """A page's full host, lowercase, and a name in another script as punycode (``xn--``), as browsers write it: it is
+    shown as it is, so a name can't pass for another one by its letters."""
+    return _ascii((urlsplit(url).hostname or "").lower())
+
+
+def _ascii(host: str) -> str:
+    if host.isascii():
+        return host
+    labels = []
+    for label in host.split("."):
+        try:
+            labels.append(label if label.isascii() else label.encode("idna").decode("ascii"))
+        except UnicodeError:  # not a name IDNA allows: punycode all the same, never the letters
+            labels.append("xn--" + label.encode("punycode").decode("ascii"))
+    return ".".join(labels)
 
 
 def site_of(url: str) -> str:

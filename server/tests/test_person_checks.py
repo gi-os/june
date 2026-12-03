@@ -3,6 +3,7 @@
 The pages here are tiny and invented: only the telltale marks (a check service's frame host, a check's own class or id)
 are real-world facts. The flows use the fake browser from test_browser.py."""
 
+import ast
 import asyncio
 import glob
 import json
@@ -16,7 +17,7 @@ import june_server
 from helpers import until
 from june_server import person_check
 from june_server import state as state_module
-from june_server.browser import PERSON_CHECK_BODY, PlaywrightBackend, describe_page, help_body, help_title
+from june_server.browser import PERSON_CHECK_BODY, REASONS, PlaywrightBackend, describe_page, help_body, help_title, where
 from june_server.person_check import Check, cleared, find, invisible, registered_domain, service_of, site_of
 from test_browser import CARD, CONTROLS, SECRET, approve, browsing, call, control, fake_browser, paying, tool, tool_soon, yes  # noqa: F401 (fixture)
 from test_push import at, fake, june as server_of, key, now, phone, push_settings, sweep  # noqa: F401 (fixtures)
@@ -140,6 +141,53 @@ def test_automation_alone_or_a_refusal_alone_is_no_refusal(words):
 @pytest.mark.parametrize(("title", "words"), NOT_REFUSALS_WITH_TITLES)
 def test_a_refusal_beside_other_words_about_bots_is_no_refusal(title, words):
     assert find(page(title=title, text=words), SHOP) is None, words
+
+
+def test_a_site_shows_only_inside_fixed_words_and_as_punycode():
+    # A registered name is the site owner's choice, and a sentence fits in one: the push and the Today card put it
+    # inside fixed words, never as the title on its own.
+    site = "call-555-0100-now-or-lose-your-account.example"
+    words = {help_title({"reason": reason, "site": site}).replace(site, "<site>") for reason in (*REASONS, "anything")}
+    assert words == {
+        "<site> is checking for a person", "<site> wants a code", "Finish signing in to <site>", "Pay on <site>", "June needs you on <site>",
+    }  # fmt: skip
+    assert help_title({"reason": "person_check"}) == "June needs you in the browser"
+    # A name in another script is shown as punycode, as the browser's own address has it, and never turned back into letters.
+    assert person_check.host_of("https://B\u00fccher.example/kasse") == "xn--bcher-kva.example"
+    assert site_of("https://shop.b\u00fccher.example/") == "xn--bcher-kva.example"
+    assert where("https://xn--bcher-kva.example/") == {"site": "xn--bcher-kva.example", "host": "xn--bcher-kva.example"}
+    assert person_check.host_of("https://\u2603\u2603.example/").startswith("xn--")
+    assert help_title({"reason": "person_check", "site": site_of("https://b\u00fccher.example/")}) == "xn--bcher-kva.example is checking for a person"
+
+
+def test_a_check_can_only_make_june_stop_and_ask():
+    # A page writes the words and marks this reads, so what it decides may only make June stop and ask, stop and say a
+    # site turned her away, or warn you. Only these places read it: never the gate, grants, taint or autonomy. A change
+    # that wants more from it has to change this test, and say why.
+    source = Path(june_server.__file__).parent
+    readers, verdicts = set(), set()
+    for path in sorted(source.rglob("*.py")):
+        tree = ast.parse(path.read_text(), filename=str(path))
+        parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+        name = path.relative_to(source).as_posix()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import | ast.ImportFrom) and any(
+                part == "person_check" for alias in node.names for part in (*(getattr(node, "module", None) or "").split("."), *alias.name.split("."))
+            ):
+                readers.add(name)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name) and node.func.value.id == "person_check":
+                scope = node
+                while scope in parents and not isinstance(scope, ast.FunctionDef | ast.AsyncFunctionDef):
+                    scope = parents[scope]
+                if node.func.attr in ("find", "cleared"):
+                    verdicts.add(f"{node.func.attr}: {name}:{getattr(scope, 'name', '<module>')}")
+    assert readers == {"browser.py", "state.py"}
+    assert verdicts == {
+        "find: state.py:_check_on",  # stop, and ask you or say the site turned her away
+        "find: browser.py:_look", "cleared: browser.py:_look",  # help.done and help.warning for the app
+        "find: browser.py:_solved", "cleared: browser.py:_solved",  # at your hand-back: hold the site off, or not
+        "cleared: state.py:_ask_for_help",  # a Desk task stops, or goes on as before the check
+    }  # fmt: skip
 
 
 def test_a_desk_task_goes_on_from_the_page_that_says_the_check_passed(checking):
