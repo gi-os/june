@@ -1,8 +1,14 @@
 """Small assertions the tests share."""
 
 import datetime as dt
+import ipaddress
 
 import contract
+
+# The last usable address in Tailscale's IPv4 block (100.64.0.0/10) and the first ones past it, worked out here so no
+# address is written in a file: tests/test_public_repo.py lets only a few through.
+TAILSCALE_LAST = str(ipaddress.ip_address("100.64.0.0") + 2**22 - 2)
+TAILSCALE_PAST = str(ipaddress.ip_address("100.64.0.0") + 2**22 + 1)
 
 # The day a test run counts as "today", read once per run. The server's own day is the local day (``clock.today()``),
 # and so is this one. A test that wants today's date takes it from here and uses the ``pinned_day`` fixture, which

@@ -1400,9 +1400,9 @@ def test_the_doctor_says_nothing_when_a_phone_can_approve(setup, serve, claude, 
     monkeypatch.setattr(doctor, "healthy", lambda address, timeout=3.0: True)
     for server in (
         {"public_url": "https://studio.example-tailnet.test", "host": "127.0.0.1"},  # behind tailscale serve
-        {"public_url": "http://100.101.102.103:8787", "host": "0.0.0.0"},  # a Tailscale address, plain http
+        {"public_url": "http://100.64.0.1:8787", "host": "0.0.0.0"},  # a Tailscale address, plain http
         {"host": "127.0.0.1"},  # this machine only
-        {"host": "100.101.102.103"},  # June listens on the Tailscale address only
+        {"host": "100.64.0.1"},  # June listens on a Tailscale address only
     ):
         good_install(setup, fake, claude, **server)
         script = Script()

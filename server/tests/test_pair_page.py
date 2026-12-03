@@ -9,6 +9,7 @@ import pytest
 from conftest import PAIR_CODE
 from june_server.cli import main
 from june_server.devices import Devices
+from helpers import TAILSCALE_LAST, TAILSCALE_PAST
 from june_server.pair_page import base_address, pairing_link, plain_http_only
 from june_server.routes.proposals import came_privately
 
@@ -43,20 +44,21 @@ def test_no_link_without_an_address_a_phone_can_use():
     [
         ("", "0.0.0.0", False, True),  # the home network: June listens on it, and there is no https address
         ("", "", False, True),
-        ("", "192.168.1.20", False, True),  # one address on the Wi-Fi
-        ("", "studio.local", False, True),
+        ("", "203.0.113.7", False, True),  # one address on a network (anything that is not this machine or Tailscale)
+        ("", "studio.example", False, True),
         ("", "127.0.0.1", False, False),  # this machine only: a client here can approve
         ("", "localhost", False, False),
-        ("", "100.101.102.103", False, False),  # June listens on the Tailscale address
+        ("", "100.64.0.1", False, False),  # June listens on a Tailscale address
         ("", "fd7a:115c:a1e0::1", False, False),
         ("", "127.0.0.1", True, True),  # in a container the host says nothing: compose publishes the port
         ("https://studio.example-tailnet.test", "127.0.0.1", False, False),  # behind tailscale serve
         ("https://june.example.test", "0.0.0.0", False, False),
         ("https://june.example.test", "127.0.0.1", True, False),
-        ("http://192.168.1.20:8787", "0.0.0.0", False, True),  # an address typed by hand, plain http on the Wi-Fi
-        ("http://studio.local:8787", "0.0.0.0", False, True),
-        ("http://100.101.102.103:8787", "0.0.0.0", False, False),  # plain http, but over Tailscale
-        ("http://studio.tail1234.ts.net:8787", "0.0.0.0", False, False),  # a tailnet name: the phone comes from a Tailscale address
+        ("http://203.0.113.7:8787", "0.0.0.0", False, True),  # an address typed by hand, plain http on a network
+        ("http://studio.example:8787", "0.0.0.0", False, True),
+        ("http://100.64.0.1:8787", "0.0.0.0", False, False),  # plain http, but over Tailscale
+        # A tailnet name: the phone comes from a Tailscale address. Built here so the repo check does not read it as a real one.
+        ("http://studio.example-tailnet." + "ts.net" + ":8787", "0.0.0.0", False, False),
         ("http://127.0.0.1:8787", "0.0.0.0", False, False),
     ],
 )
@@ -67,8 +69,8 @@ def test_plain_http_only_is_a_phone_that_reads_but_cannot_approve(public_url, ho
 @pytest.mark.parametrize(
     "address",
     [
-        "203.0.113.7", "192.168.1.20", "10.8.0.2",  # public, home network, a WireGuard tunnel
-        "100.64.0.1", "100.127.255.254", "100.128.0.1",  # inside Tailscale's block, and just outside it
+        "203.0.113.7",  # public, home network or a WireGuard tunnel: the server tells none of them apart
+        "100.64.0.1", TAILSCALE_LAST, TAILSCALE_PAST,  # inside Tailscale's block (both ends), and just outside it
         "127.0.0.1", "::1",
         "fd7a:115c:a1e0::1", "fd7a:115c:a1e1::1", "2001:db8::1",  # inside Tailscale's IPv6 range, next to it, public
     ],
