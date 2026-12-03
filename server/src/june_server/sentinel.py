@@ -121,11 +121,21 @@ KINDS: dict[str, Kind] = {
     "job.create": Kind("allow", limit=(60, HOUR)),  # above the schedule's own cap of 20 waiting (schedule.MOST_BY_JUNE)
     "job.cancel": Kind("allow", limit=(60, HOUR)),
     "draft.write": Kind("allow", limit=(60, HOUR)),  # a draft only the owner can send
+    # Their Reminders app, through the phone: add to it, tick one off. A reminder that is theirs, in their own app, and
+    # what an add holds is shown to them; after outside text what to add or tick off may have come from it, so it asks.
+    "reminders.add": Kind("allow", escalate=True, limit=(60, HOUR)),
+    "reminders.done": Kind("allow", escalate=True, limit=(60, HOUR)),
+    # A push through Apple to the owner's own phone (push.py): what June says by herself, worded by the owner's privacy
+    # settings. Not while paused. Its limit is above what the notification settings let through in an hour.
+    "push.send": Kind("allow", limit=(300, HOUR)),
     "model.background": Kind("allow", limit=(120, HOUR)),  # a model call June starts herself (check-ins, jobs)
     # The web and the browser.
     "net.fetch": Kind("allow", limit=(300, HOUR)),
     "browser.navigate": Kind("allow", limit=(300, HOUR)),
     "browser.click": Kind("allow", limit=(600, HOUR)),
+    # A research run (contract 0.11, research.py): the question leaves home as search words. One June wrote asks first
+    # unless its words are all the owner's; the run itself only reads the open web.
+    "research.run": Kind("allow", limit=(30, HOUR)),
     # Words typed into a site's own search box: free, until the turn has read outside text. Then
     # the query is something June composed, and could carry what she knows off to the site.
     "browser.search": Kind("allow", escalate=True, limit=(200, HOUR)),

@@ -35,7 +35,9 @@ from pathlib import Path
 from . import clock
 from . import gate as hands
 from .app_tools import lines_of, reads_text
+from .activity import Undo
 from .apps import AppError, Apps, Meta, revision
+from .errors import ApiError
 from .models import Action, Card, Proposal, ProposalDetail
 from .sample_apps import budget_code
 
@@ -54,10 +56,11 @@ class Template:
     pebble: str
     reads: tuple[str, ...]
     code: str
+    does: str = ""  # one line for What June Did
 
 
 def templates() -> dict[str, Template]:
-    return {"budget": Template("budget", "Budget", "sage", ("money",), budget_code())}
+    return {"budget": Template("budget", "Budget", "sage", ("money",), budget_code(), "Spending by category, against limits you set")}
 
 
 class AppSuggestions:
@@ -67,6 +70,45 @@ class AppSuggestions:
         self.apps.on_removed = self.app_removed
         self._file: Path = state.settings.server.data_dir / "apps" / "suggestions.json"
         self._loop: asyncio.AbstractEventLoop | None = None
+
+    # --- What June Did: every app she makes, changes or removes is written down, with an undo where there is one ---
+
+    def attach(self) -> None:
+        """Say how to take these back. Called once the activity log exists."""
+        self.state.activity.on_undo("app.remove", self._undo_made)
+        self.state.activity.on_undo("app.restore", self._undo_changed)
+
+    def made(self, meta: Meta, detail: str = "", why: str = "", on_her_own: bool = False) -> None:
+        self.state.activity.record(
+            "made", f"Made the {meta.title} app", detail=detail or None, why=why or None, on_her_own=on_her_own,
+            link=f"june://apps/{meta.id}", undo=Undo("app.remove", "Remove", {"id": meta.id}), key=f"app.made:{meta.id}",
+        )
+
+    def changed(self, meta: Meta, detail: str, old: str, now: str, origin: str) -> None:
+        """``old`` is the code it had (kept in the undo, so it can be put back), ``now`` the revision of the new code."""
+        self.state.activity.record(
+            "changed", f"Changed the {meta.title} app", detail=detail or None, link=f"june://apps/{meta.id}",
+            undo=Undo("app.restore", "Put back", {"id": meta.id, "code": old, "base": now, "origin": origin}),
+        )
+
+    def removed(self, meta: Meta) -> None:
+        self.state.activity.record("removed", f"Removed the {meta.title} app")  # no undo: the card said it can't be
+
+    def _undo_made(self, args: dict) -> None:
+        try:
+            self.apps.remove(str(args.get("id", "")))
+        except ApiError:
+            raise ApiError(409, "conflict", "That app is already gone") from None
+
+    def _undo_changed(self, args: dict) -> None:
+        try:
+            ran = self.apps.change(str(args.get("id", "")), str(args.get("code", "")), base=str(args.get("base", "")), origin=str(args.get("origin", "home")))
+        except AppError:
+            raise ApiError(409, "conflict", "The app was changed since, so it can't be put back") from None
+        except ApiError:
+            raise ApiError(409, "conflict", "That app is gone") from None
+        if not ran.ok:
+            raise ApiError(409, "conflict", "The old version doesn't run now, so it wasn't put back")
 
     # --- what has been offered (kept across a restart: she doesn't ask twice) ---
 
@@ -153,6 +195,7 @@ class AppSuggestions:
             log.warning("The %s app didn't run, so it isn't offered: %s", template.kind, ran.problem)
             return None
         self._note("offered", template.kind)
+        self.made(meta, detail=template.does, why=why, on_her_own=True)
         self._offer(meta)
         return f"offered the {meta.title} app"
 
@@ -204,6 +247,7 @@ class AppSuggestions:
                 created_at=clock.now(),
             )
         )
+        self.state.notifier.suggested(proposal.id)  # her push comes under suggestions, not needs_you
         self.state.proposals.add(proposal, action=action)
 
     @staticmethod

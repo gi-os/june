@@ -97,7 +97,7 @@ def size(value, path):
     assert value > 0, f"{path}: expected a size in pixels, got {value!r}"
 
 
-_SCREEN = re.compile(r"^june://(today|days|chat|map|learned|apps|days/\d{4}-\d{2}-\d{2}|map/[^/]+|meetings/mtg_[^/]+|apps/app_[0-9a-f]{8})$")
+_SCREEN = re.compile(r"^june://(today|days|chat|map|learned|activity|settings/notifications|apps|days/\d{4}-\d{2}-\d{2}|map/[^/]+|meetings/mtg_[^/]+|apps/app_[0-9a-f]{8})$")
 
 
 def action(value, path):
@@ -172,13 +172,34 @@ def check(value, spec, path: str = "$") -> None:
         spec(value, path)
 
 
+# --- notifications and What June did (0.9) ------------------------------------
+
+NOTIFICATION_SETTINGS = {
+    "on": boolean,
+    "kinds": {"needs_you": boolean, "reminders": boolean, "done": boolean, "suggestions": boolean, "recap": boolean},
+    "quiet": Opt({"from": clock, "to": clock}),
+}
+ACTIVITY = {
+    "id": prefixed("atv_"),
+    "at": iso_time,
+    "kind": OneOf("made", "changed", "removed", "sent", "filed", "scheduled", "connected", "remembered", "ran", "bought", "other"),
+    "title": text,
+    "detail": Opt(text),
+    "why": Opt(text),
+    "on_her_own": boolean,
+    "link": Opt(text),
+    "undo": Opt({"label": text, "until": Opt(iso_time)}),
+    "undone_at": Opt(iso_time),
+}
+ACTIVITY_PAGE = {"items": [ACTIVITY], "more": Opt(boolean)}
+
 # --- shared types -----------------------------------------------------------
 
 PEBBLE = OneOf("clay", "ochre", "sage", "mist", "lilac")
 
 SOURCE_REF = {
     "kind": OneOf("mail", "chat", "calendar", "note", "photo", "message", "file", "task", "web", "meeting"),
-    "id": prefixed("src_"),
+    "id": ident,  # "src_…", except a reminder card's (kind "task"): the reminder's own id on the phone, its external_id
     "title": text,
     "at": iso_time,
     "url": Opt(https),
@@ -192,6 +213,20 @@ _ACTION = {
     "target": text,
 }
 ACTION = action
+
+PHONE_TASK = {
+    "id": prefixed("ptk_"),
+    "kind": OneOf("reminder_add", "reminder_done", "reminder_remove"),
+    "created_at": iso_time,
+    "reminder": {
+        "title": text,
+        "list": Opt(text),
+        "due": Opt(text),  # "2026-12-03", or "2026-12-03T09:00:00-05:00"
+        "notes": Opt(text),
+        "priority": Opt(OneOf("none", "low", "medium", "high")),
+        "external_id": Opt(ident),
+    },
+}
 
 MONEY = {"amount": decimal, "currency": currency}
 TRANSACTION = {

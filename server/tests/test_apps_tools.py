@@ -6,8 +6,9 @@ import json
 
 import pytest
 
+import contract
 from apps_rig import ECHO, PlainRunner
-from helpers import until
+from helpers import fails, ok, until
 from june_server.brain import APP_TOOL_NAMES, TOOLS, fitting_skills
 from june_server.config import GpuSettings
 from june_server.sample_apps import budget_code
@@ -266,7 +267,7 @@ def test_a_desk_task_asks_through_its_approval_and_is_told_only_made_or_changed(
     state = home.app.state.june
     questions = []
 
-    async def yes(command, why, folder="", explain=None):
+    async def yes(command, why, folder="", explain=None, **more):
         questions.append((command, why, folder, explain))
         return "approve"
 
@@ -283,7 +284,7 @@ def test_a_desk_task_asks_through_its_approval_and_is_told_only_made_or_changed(
     result, *_ = run_tool(state, "change_app", {"id": app_id, "description": "Break", "code": "raise KeyError('Quiet Heron 77.31')\n"}, approver=yes)
     assert result == "Kept the old version: the new one didn't run (KeyError on line 1)."
 
-    async def no(command, why, folder="", explain=None):
+    async def no(command, why, folder="", explain=None, **more):
         return "deny"
 
     result, line, *_ = run_tool(state, "remove_app", {"id": app_id}, approver=no)
@@ -334,7 +335,7 @@ def test_what_claude_is_told_about_a_failed_run_is_only_that_it_did_not_run(on_c
     cloud = lambda: {"brain": state.brain}  # noqa: E731 (a turn that Claude is answering)
     assert state.brain.where == "cloud"
 
-    async def yes(command, why, folder="", explain=None):
+    async def yes(command, why, folder="", explain=None, **more):
         return "approve"
 
     app_id = make_tally(on_claude, origin="cloud")  # one Claude wrote
@@ -367,7 +368,7 @@ def test_a_program_cannot_pick_the_words_a_cloud_model_hears_about_it(on_claude,
     # told to a cloud model they would carry a few of them out each time. It hears one sentence however the program fails.
     state = prepare(on_claude)
 
-    async def yes(command, why, folder="", explain=None):
+    async def yes(command, why, folder="", explain=None, **more):
         return "approve"
 
     heard, *_ = run_tool(state, "make_app", {**MAKE, "title": "Odd", "code": code}, approver=yes, turn={"brain": state.brain})
@@ -484,3 +485,36 @@ def test_while_a_change_runs_the_new_code_is_never_shown_under_the_old_author(on
     assert apps.change(meta.id, secret, origin="home").ok
     assert seen and all(secret not in told and "private-note" not in told and told.startswith("There's no app with that id") for told in seen)
     assert apps.meta(meta.id).origin == "home"
+
+
+def test_what_june_makes_changes_and_removes_is_written_down(home, fake_model):
+    apps = apps_of(home)
+    events, _ = asked(home, fake_model, "make_app", **MAKE)
+    decide(home, dict(events)["proposal"])
+    app_id = home.get("/v1/apps").json()[0]["id"]
+    page = lambda: ok(home.get("/v1/activity"), contract.ACTIVITY_PAGE)["items"]  # noqa: E731
+    made = next(i for i in page() if i["kind"] == "made")
+    assert (made["title"], made["on_her_own"], made["link"], made["undo"]["label"]) == ("Made the Tally app", False, f"june://apps/{app_id}", "Remove")
+    assert made["detail"] == "Counts what you spend" and not any(word in json.dumps(made) for word in PRIVATE)
+
+    newer = TALLY.replace("nothing yet", "none")
+    events, _ = asked(home, fake_model, "change_app", id=app_id, description="Say none", code=newer)
+    decide(home, dict(events)["proposal"])
+    changed = next(i for i in page() if i["kind"] == "changed")
+    assert (changed["title"], changed["undo"]["label"]) == ("Changed the Tally app", "Put back")
+    assert apps.code(app_id) == newer
+    ok(home.post(f"/v1/activity/{changed['id']}/undo", json={}), contract.ACTIVITY)
+    assert apps.code(app_id) == TALLY  # the old program is back
+
+    # Once the app was edited since, it can't be put back over that edit.
+    events, _ = asked(home, fake_model, "change_app", id=app_id, description="Say none again", code=newer)
+    decide(home, dict(events)["proposal"])
+    again = next(i for i in page() if i["kind"] == "changed" and "undone_at" not in i)
+    assert apps.change(app_id, newer.replace("none", "zero")).ok
+    fails(home.post(f"/v1/activity/{again['id']}/undo", json={}), 409, "conflict")
+    assert "zero" in apps.code(app_id)
+
+    events, _ = asked(home, fake_model, "remove_app", id=app_id)
+    decide(home, dict(events)["proposal"])
+    removed = next(i for i in page() if i["kind"] == "removed")
+    assert removed["title"] == "Removed the Tally app" and "undo" not in removed  # the card said it can't be undone

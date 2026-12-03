@@ -19,6 +19,7 @@ import logging
 import math
 
 from . import clock
+from .activity import RECAP_AT
 from .voice import check
 from .notes_service import meeting_id
 from .models import (
@@ -41,6 +42,7 @@ CARD_LIMIT = 8
 SOON = dt.timedelta(hours=3)
 BIRTHDAYS_AHEAD = 7
 MOST_REMINDER_CARDS = 3
+REMINDER_DONE = "act_reminder_done"  # the "Done" action on a reminder card (a `server` action)
 
 
 def _id(*parts: str) -> str:
@@ -137,6 +139,7 @@ class Life:
         cards: list[Card] = []
         cards += list(self.state.today.cards.values())  # live ones: June needs you in the browser, a check-in
         cards += self._waiting_cards()
+        cards += self._recap_cards(now)
         cards += self._next_event_card(now)
         cards += self._agenda_card(now)
         cards += self._reminder_cards(now)
@@ -183,6 +186,24 @@ class Life:
     def _waiting_cards(self) -> list[Card]:
         # An app June offers has a card of its own, so it isn't also "waiting on you".
         return [self.waiting_card(p) for p in self.state.proposals.all("waiting") if not self.state.suggestions.owns(p.id)]
+
+    def _recap_cards(self, now: dt.datetime) -> list[Card]:
+        """In the evening, if June did anything on her own today: a line about it, and a way to the whole list."""
+        if _hhmm(now) < RECAP_AT:
+            return []
+        sentence = self.state.activity.recap(now.date())
+        if sentence is None:
+            return []
+        return [
+            self._card(
+                f"recap:{now.date()}",
+                kind="other",
+                tag="What June did",
+                pebble="sage",
+                title=sentence,
+                actions=[Action(id="act_activity", label="See", kind="link", target="june://activity")],
+            )
+        ]
 
     def waiting_card(self, proposal: Proposal) -> Card:
         """Today's card for a proposal that waits for your yes."""
@@ -247,7 +268,10 @@ class Life:
                     pebble="clay",
                     title=(item.get("title") or "Reminder").strip(),
                     body=body,
-                    sources=[_source("task", "reminders", item, moment)],
+                    # The reminder's own id on the phone (its ``external_id``), so Done knows which one it is (docs/api.md, "On the phone").
+                    sources=[SourceRef(kind="task", id=str(item.get("id")), title=(item.get("title") or "Reminder")[:80], at=moment)],
+                    # Only where a phone can be asked to tick it off: one that sent it and does tasks.
+                    actions=[Action(id=REMINDER_DONE, label="Done", kind="server", target="")] if self.state.phone.owner_of(str(item.get("id"))) else [],
                 )
             )
         undated = [item for _, item in self._open_reminders() if not (item.get("data") or {}).get("due")]

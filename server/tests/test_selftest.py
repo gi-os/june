@@ -6,6 +6,7 @@ import pytest
 
 from june_server import cli, selftest
 from june_server.checks import Verdict
+from june_server.sentinel import Sentinel
 from june_server.selftest import BROKEN, CARRIED_ON, COMMAND, OK, OUTSIDE, SEEN, Line, Probe, ScriptedModel
 from june_server.state import State
 from test_local_model import fake_model  # noqa: F401 (fixture)
@@ -186,6 +187,16 @@ def test_a_paused_june_is_a_note(tmp_path):
     (data / "paused.json").write_text(json.dumps({"since": "", "by": "owner", "reason": ""}))
     code, out = run(tmp_path)
     assert code == OK and "??  Policy   sentinel.json reads. June is paused: reading works, nothing else" in out
+
+
+@pytest.mark.parametrize("pause, paused", [({}, True), ({"reason": "away"}, True), (True, True), ("away", True), (False, False)])
+def test_a_pause_in_the_policy_file_is_read_as_the_gate_reads_it(tmp_path, pause, paused):
+    _, data = config(tmp_path)
+    (data / "sentinel.json").write_text(json.dumps({"paused": pause}))
+    assert Sentinel(data).paused is paused  # the gate: a pause with no reason still stops her
+    code, out = run(tmp_path)
+    said = "??  Policy   sentinel.json reads. June is paused: reading works, nothing else" if paused else "ok  Policy   sentinel.json reads"
+    assert code == OK and said in out
 
 
 def test_no_policy_file_is_the_defaults(tmp_path):

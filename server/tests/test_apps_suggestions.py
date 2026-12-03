@@ -430,3 +430,37 @@ def test_a_change_she_proposed_is_not_applied_over_a_newer_edit(home):
 def test_the_program_she_offers_is_marked_as_shipping_with_the_server(home):
     app = offered(home)
     assert state_of(home).apps.meta(app["id"]).origin == "shipped"  # a cloud model may see it, because it's public
+
+
+# --- What June Did, and the push --------------------------------------------------------------------------
+
+
+def activity(client):
+    return ok(client.get("/v1/activity"), contract.ACTIVITY_PAGE)["items"]
+
+
+def test_an_app_she_offers_is_written_down_as_made_on_her_own_with_an_undo(home):
+    app = offered(home)
+    (item,) = [i for i in activity(home) if i["kind"] == "made"]
+    assert (item["title"], item["on_her_own"], item["why"], item["link"]) == ("Made the Budget app", True, WHY, f"june://apps/{app['id']}")
+    assert item["detail"] == "Spending by category, against limits you set" and item["undo"]["label"] == "Remove"
+    assert not any(word in json.dumps(item) for word in PRIVATE)  # a line about the app, not about the numbers
+    done = ok(home.post(f"/v1/activity/{item['id']}/undo", json={}), contract.ACTIVITY)
+    assert "undone_at" in done
+    fails(home.get(f"/v1/apps/{app['id']}"), 404, "not_found")  # taking it back removes the app
+    assert home.get(f"/v1/proposals/{app['proposal_id']}").json()["status"] == "expired"  # and withdraws the offer
+    assert not any(app["proposal_id"] in json.dumps(card) for card in today_cards(home))
+
+
+def test_her_offer_is_one_of_her_suggestions_for_the_push(home):
+    app = offered(home)
+    assert app["proposal_id"] in state_of(home).notifier._suggested  # the push says "suggestion", not "needs you"
+
+
+def test_a_change_she_proposes_is_a_suggestion_too_and_is_written_down_when_it_is_made(home):
+    state = state_of(home)
+    app_id = kept_app(home)
+    proposal = state.suggestions.propose_change(app_id, NEWER, "Say times", "It reads better")
+    assert proposal.id in state.notifier._suggested
+    assert not [i for i in activity(home) if i["kind"] == "changed"]  # only once it is done
+    decide(home, proposal.id, "approve")

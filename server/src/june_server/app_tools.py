@@ -122,6 +122,7 @@ async def _make(state, apps: Apps, args: dict, approver, cloud: bool, turn: dict
         meta, ran = made
         if not ran.ok:
             return False, "Not kept: it didn't run. Nothing was made." if coarse else f"Not kept: it didn't run ({ran.problem}). Nothing was made."
+        state.suggestions.made(meta, detail=why)
         return True, f"Made {meta.title} ({meta.id}). It's in Apps on their phone."
 
     hand = hands.app("make an app", work, lambda value: "ok" if value[0] is not None and value[0][1].ok else "not made")
@@ -158,6 +159,7 @@ async def _change(state, apps: Apps, args: dict, approver, cloud: bool, turn: di
             return False, f"Not changed: {error}"
         if not ran.ok:
             return False, "Kept the old version: the new one didn't run." if coarse else f"Kept the old version: the new one didn't run ({ran.problem})."
+        state.suggestions.changed(meta, why, now, revision(code), "cloud" if cloud else "home")
         return True, f"Changed {meta.title}."
 
     hand = hands.app("change an app", work, lambda value: "ok" if value[0] is not None and value[0].ok else "not changed")
@@ -181,6 +183,8 @@ async def _remove(state, apps: Apps, args: dict, approver, cloud: bool, turn: di
         return True
 
     def done(removed) -> tuple[bool, str]:
+        if removed:
+            state.suggestions.removed(meta)
         return (True, f"Removed {meta.title}.") if removed else (False, f"{meta.title} was already gone.")
 
     hand = hands.app("remove an app", work, lambda removed: "ok" if removed else "not removed")
