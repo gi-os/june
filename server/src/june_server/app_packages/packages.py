@@ -11,8 +11,8 @@ Every way an app's code reaches the outside goes through the gate:
   only what is new.
 - **Tools** are ``app.read``, ``app.change`` or ``app.spend`` (``message.send`` for a tool that sends as the owner),
   target ``<install id>/<tool>@<account id>``. No autonomy group covers them: each app's mode and its grants decide.
-  A read runs, except after outside text, when its arguments must come from the owner or from this app's own answers
-  in this task (the exit rule); a secret in the arguments is refused. What comes back is outside text and taints
+  A read runs, except after outside text, when it asks first, showing its arguments (the exit rule); a secret in the
+  arguments is refused. What comes back is outside text and taints
   the turn.
 - **Accounts** start ``read_only``. Letting June do more (an account or app to ``ask``, resuming an app June paused)
   is a ``policy.change`` the owner signs. Doing less applies at once.
@@ -52,7 +52,7 @@ PREFIX = "mcp__"  # an app's tools reach the model as mcp__<install id>__<tool>,
 MOST_APPS = 30
 NOTES_A_DAY = 50  # per app
 HIGH_PUSHES_A_DAY = 2  # per app
-FREE_READS = 20  # after outside text, read calls per app per task that run without asking (if their words pass)
+FREE_READS = 20  # after outside text, read calls per app per task that may run without asking (the free pass is off)
 _WORD = re.compile(r"[A-Za-z]{3,}|[0-9]{2,}")
 
 
@@ -1307,14 +1307,10 @@ class Packages:
         elif kind_of == "change":
             prepared.kind, prepared.tier = "app.change", None if tool.undo else "auth"
         elif turn is not None and self.gate.tainted(turn):
-            # The exit rule: after outside text, a read's arguments must come from the owner or this app's answers.
-            said = (turn.get("app_said") or {}).get(f"{record.install_id}@{prepared.account}", "")
-            owner = str(turn.get("owner_said", turn.get("asked", "")) or "")
-            reads = turn.setdefault("app_reads", {})
-            reads[record.install_id] = reads.get(record.install_id, 0) + 1
-            schema = record.tool_defs[tool.name].get("input_schema") or {}
-            if reads[record.install_id] > FREE_READS or not from_owner_or_app(arguments, schema, owner, said):
-                prepared.ask_anyway, prepared.tier = True, "auth"
+            # The exit rule: after outside text, every read asks, showing its arguments, signed with Face ID. The free
+            # pass for arguments made only of the owner's words or this app's answers (from_owner_or_app) is off
+            # until its word test reads every script and every length.
+            prepared.ask_anyway, prepared.tier = True, "auth"
         return prepared
 
     def still(self, prepared: Prepared) -> str:
