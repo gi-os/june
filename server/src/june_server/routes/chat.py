@@ -40,6 +40,7 @@ async def messages(
     thread: str | None = None,
     state: State = Depends(get_state),
 ) -> list[Message]:
+    state.brain_watch.chat_opened()  # load the chat model if the model box last served the other one
     return state.chat.page(state.chat.known(thread), before, limit)
 
 

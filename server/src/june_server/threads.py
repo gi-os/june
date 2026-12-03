@@ -895,12 +895,17 @@ class Chat:
             where = "cloud" if await self._consent(route, reply) else "local"
         brain = state.cloud_brain() if where == "cloud" else state.local_brain
         if brain is not None:
+            watch = state.brain_watch  # the model box: gone for a while, slow to start, or fine
+            asked = next((m for m in reversed(self.history(item.thread)) if m.id == item.id), None)
+            if (gone := await watch.before_turn(asked, brain)) is not None:
+                return "error", {"code": "unavailable", "message": gone}
             # The model, with its tools. Memory, tools and skills are sent as they happen; the reply is checked for
             # bot habits before any of it is sent. Pictures go only to a cloud model, and only the ones picked for
             # this message.
             answer = None
             try:
-                async for kind, value in state.think(item.text, brain, item.images, thread=item.thread, notes=notes):
+                thinking = state.think(item.text, brain, item.images, thread=item.thread, notes=notes)
+                async for kind, value in watch.watching(thinking, brain, asked):
                     if kind == "done":
                         answer = value
                     elif kind == "delta":
@@ -909,7 +914,7 @@ class Chat:
                         reply.emit(kind, dump(value))
             except ModelError as problem:
                 log.warning("Chat: %s", problem)
-                return "error", {"code": "unavailable", "message": state.model_down(brain, problem)}
+                return "error", {"code": "unavailable", "message": await watch.failed_turn(asked, brain, problem)}
             kept = state.keep(answer, item.thread)
             return "done", dump(self.linked([kept])[0])  # the checked reply; the app swaps it in
         if state.real:
