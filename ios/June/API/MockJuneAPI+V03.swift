@@ -225,7 +225,7 @@ final class MockState: @unchecked Sendable {
                   details: [.init(id: "to", label: "To", value: "billing@example.com"),
                             .init(id: "subject", label: "Subject", value: "Re: Invoice 1042")],
                   revision: 1,
-                  canUndo: false)]
+                  canUndo: false)].map { MockSigning.withIntent($0) } + MockSigning.extraProposals
     }
 
     private static func seedCards() -> [Card] {
@@ -431,6 +431,7 @@ extension MockJuneAPI {
                     p.cost = Money(amount: edit.value.lowercased().contains("large") ? "7.75" : "6.75", currency: "USD")
                 }
             }
+            if p.intent != nil { p = MockSigning.withIntent(p) }   // a new revision has a new intent
         }
         guard let updated else { throw Self.notFound }
         return updated
