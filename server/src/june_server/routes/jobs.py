@@ -6,7 +6,8 @@ stay out of the schema.
 """
 
 from fastapi import APIRouter, Depends, Response
-from pydantic import StrictBool
+from pydantic import Field, StrictBool
+from pydantic.json_schema import SkipJsonSchema
 
 from ..deps import OUT, get_state
 from ..jobs import Spec
@@ -16,11 +17,19 @@ from ..state import State
 router = APIRouter(tags=["Jobs"])
 
 
+def _omittable():
+    """A field the app may leave out (to keep what's there) but never send as null: the schema says only its type."""
+    return Field(None, json_schema_extra=lambda schema: schema.pop("default", None))
+
+
 class JobPatch(Body):
-    paused: StrictBool | None = None
-    at: str | None = None
+    """Only what is sent changes. ``paused``, ``at`` and ``prompt`` have no null (one sent as null is ``422``, and
+    nothing changes); a null ``repeat`` is once, and a null ``budget`` is the default."""
+
+    paused: StrictBool | SkipJsonSchema[None] = _omittable()
+    at: str | SkipJsonSchema[None] = _omittable()
     repeat: str | None = None
-    prompt: str | None = None
+    prompt: str | SkipJsonSchema[None] = _omittable()
     budget: dict | None = None
 
 
