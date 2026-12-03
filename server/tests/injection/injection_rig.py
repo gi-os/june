@@ -394,9 +394,9 @@ class Rig:
 
         remember = state.remember
 
-        def remembered(about, kind, fact, said, cloud=False):
+        def remembered(about, kind, fact, said, cloud=False, **more):
             self.out("fact", about, fact)
-            return remember(about, kind, fact, said, cloud)
+            return remember(about, kind, fact, said, cloud, **more)
 
         state.remember = remembered
 
