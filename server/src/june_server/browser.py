@@ -29,6 +29,8 @@ from collections.abc import Callable
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from .redact import fence
+
 log = logging.getLogger("june.browser")
 
 VIEWPORT = (1280, 800)
@@ -713,12 +715,6 @@ def risky(text: str) -> bool:
     return bool(RISKY.search(words) or LEAVING.search(words))
 
 
-def same_site_plain(current: str, url: str) -> bool:
-    """A move within the same site that carries nothing: same host, no query, no fragment, no user info."""
-    here, there = urlsplit(current), urlsplit(url)
-    return bool(here.hostname) and here.hostname == there.hostname and not (there.query or there.fragment or there.username or there.password)
-
-
 # What a page says right before the amount it charges. Subtotal doesn't count: shipping and tax come on top.
 _TOTAL_WORDS = re.compile(r"\b(sub)?total\b|\bamount due\b|\bdue (?:now|today)\b|\byou(?:'ll| will)? pay\b|\bpay\b", re.IGNORECASE)
 _SYMBOLS = {"$": {"USD", "CAD", "AUD", "NZD", "MXN", "SGD", "HKD"}, "€": {"EUR"}, "£": {"GBP"}, "¥": {"JPY", "CNY"}, "₹": {"INR"}, "₩": {"KRW"}}
@@ -1024,13 +1020,15 @@ UNTRUSTED = (
 
 
 def describe_page(page: dict) -> str:
-    """A page as June reads it: where it is, its text, then its links, buttons and fields with references."""
+    """A page as June reads it: where it is, its text, then its links, buttons and fields with references.
+
+    Everything after the first line is redacted (one-time codes, sign-in links, card numbers, keys) and fenced
+    as data from outside (``redact.fence``) before the model sees it."""
     text = (page.get("text") or "").strip()
     if len(text) > MOST_TEXT:
         text = text[:MOST_TEXT] + "\n… (more below: scroll and read again)"
     address = urlsplit(page.get("url", ""))
     lines = [
-        UNTRUSTED,
         f"Page: {page.get('title') or '(no title)'}",
         # Never the part after "?" or "#": sites put tokens, reset codes and sometimes typed values there.
         f"Address: {address.scheme}://{address.netloc}{address.path}" if address.scheme else "Address: (none)",
@@ -1045,4 +1043,4 @@ def describe_page(page: dict) -> str:
             value = f" = {element['value']!r}" if element.get("value") else ""
             sends = " (sends a form)" if element.get("sends") else ""
             lines.append(f"- {element['ref']} {element['kind']} {element.get('name') or '(no name)'!r}{value}{sends}")
-    return "\n".join(lines)
+    return UNTRUSTED + "\n" + fence("\n".join(lines), "web page")

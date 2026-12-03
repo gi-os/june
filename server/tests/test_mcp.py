@@ -8,6 +8,7 @@ import base64
 import datetime as dt
 import hashlib
 import json
+import re
 import secrets
 import time
 from urllib.parse import parse_qs, urlparse
@@ -79,7 +80,10 @@ def pkce() -> tuple[str, str]:
     return verifier, challenge
 
 
-def register(client, redirect=REDIRECT, name="Claude"):
+def register(client, redirect=REDIRECT, name="Claude", opened=True):
+    """Register an app, after opening the window for it as `june connections open` does (unless ``opened`` is False)."""
+    if opened:
+        client.app.state.connect.store.open_registration()
     reply = client.post(
         "/oauth/register",
         json={
@@ -235,6 +239,55 @@ def test_the_public_address_comes_from_config(settings):
         assert 'resource_metadata="https://june.example.com/.well-known/oauth-protected-resource/mcp"' in refusal
 
 
+def test_the_claude_app_s_own_address_wins_over_the_phone_s(settings):
+    import dataclasses
+
+    from june_server.config import ServerSettings
+
+    both = ServerSettings(data_dir=settings.server.data_dir, public_url="https://phone.example-tailnet.test", connect_url="https://june.example.com/")
+    with TestClient(create_app(dataclasses.replace(settings, server=both))) as client:
+        server = client.get("/.well-known/oauth-authorization-server").json()
+        assert server["issuer"] == "https://june.example.com"
+        resource = client.get("/.well-known/oauth-protected-resource").json()
+        assert resource["resource"] == "https://june.example.com/mcp"
+
+
+def test_a_server_with_only_the_claude_app_s_tunnel_has_no_docs(settings):
+    import dataclasses
+
+    tunnel = dataclasses.replace(settings, server=dataclasses.replace(settings.server, connect_url="https://june.example.com", docs=True))
+    with TestClient(create_app(tunnel)) as client:
+        for path in ("/docs", "/redoc", "/openapi.json"):
+            assert client.get(path).status_code == 404, path
+
+
+def test_a_client_at_the_phone_s_address_signs_in_there(settings):
+    """Claude Code on the tailnet, while the Claude app has its own tunnel: each is told about, and signs in at, its own address."""
+    import dataclasses
+
+    from june_server.config import ServerSettings
+
+    both = ServerSettings(data_dir=settings.server.data_dir, public_url="https://phone.example-tailnet.test", connect_url="https://june.example.com")
+    with TestClient(create_app(dataclasses.replace(settings, server=both))) as client:
+        private = {"host": "phone.example-tailnet.test"}
+        refusal = client.post("/mcp", headers=private, json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).headers["www-authenticate"]
+        assert 'resource_metadata="https://phone.example-tailnet.test/.well-known/oauth-protected-resource/mcp"' in refusal
+        found = client.get("/.well-known/oauth-protected-resource/mcp", headers=private).json()
+        assert found["resource"] == "https://phone.example-tailnet.test/mcp" and found["authorization_servers"] == ["https://phone.example-tailnet.test"]
+        assert client.get("/.well-known/oauth-authorization-server", headers=private).json()["issuer"] == "https://phone.example-tailnet.test"
+        # The sign-in takes that resource, as it does the tunnel's; any other address is refused.
+        app = register(client, redirect="http://localhost:3118/callback")
+        _, challenge = pkce()
+        for resource in ("https://phone.example-tailnet.test/mcp", "https://june.example.com/mcp"):
+            started = authorize(client, app["client_id"], challenge, redirect="http://localhost:3118/callback", resource=resource)
+            assert started.headers["location"].startswith("/oauth/approve/"), resource
+        elsewhere = authorize(client, app["client_id"], challenge, redirect="http://localhost:3118/callback", resource="https://other.example.org/mcp")
+        assert parse_qs(urlparse(elsewhere.headers["location"]).query)["error"] == ["invalid_target"]
+        # A request to the tunnel's name, or to any other name, is told about the Claude app's address.
+        assert client.get("/.well-known/oauth-protected-resource", headers={"host": "june.example.com"}).json()["resource"] == "https://june.example.com/mcp"
+        assert client.get("/.well-known/oauth-protected-resource").json()["resource"] == "https://june.example.com/mcp"
+
+
 # --- the Claude app's sign-in ----------------------------------------------------
 
 
@@ -246,14 +299,16 @@ def test_signing_in_waits_for_the_phone_and_then_goes_through(client):
     assert start.status_code == 302
     page = client.get(start.headers["location"])
     assert page.status_code == 200
-    assert "Approve in June on your phone" in page.text
+    assert "Approve in June on your phone" in page.text and "check it shows this code" in page.text
     assert page.headers["cache-control"] == "no-store"
     assert "script-src 'sha256-" in page.headers["content-security-policy"]
     # Still waiting, and the phone has a proposal to answer.
     assert client.get(start.headers["location"] + "/status").json() == {"status": "waiting", "redirect": None}
     proposal = waiting_proposal(client)
     assert proposal["kind"] == "other" and proposal["title"] == "Connect Claude to June"
-    assert {"App": "Claude", "Returns to": "claude.ai"} == {detail["label"]: detail["value"] for detail in proposal["details"]}
+    shown = {detail["label"]: detail["value"] for detail in proposal["details"]}
+    assert shown.keys() == {"App", "Returns to", "Code"} and (shown["App"], shown["Returns to"]) == ("Claude", "claude.ai")
+    assert re.fullmatch(r"\d{3} \d{3}", shown["Code"]) and f'<p class="code">{shown["Code"]}</p>' in page.text
 
     assert decide(client, proposal, "approve").status_code == 200
     final = until(lambda: (lambda r: r if r.json()["status"] != "waiting" else None)(client.get(start.headers["location"] + "/status")))
@@ -350,12 +405,41 @@ def test_an_unknown_client_is_refused(client):
     assert response.status_code == 400 and "location" not in response.headers
 
 
-def test_only_safe_redirect_addresses_can_be_registered(client):
-    bad = ("javascript:alert(1)", "data:text/html,hi", "http://example.org/cb", "https://claude.ai/cb#frag", "file:///etc/passwd")
-    for uri in bad:
-        reply = client.post("/oauth/register", json={"client_name": "X", "redirect_uris": [uri]})
-        assert reply.status_code == 400, uri
-    for uri in ("http://localhost:3118/callback", "http://127.0.0.1:5000/cb", "claude://callback"):
+def test_only_the_claude_app_or_this_machine_can_be_returned_to(client):
+    client.app.state.connect.store.open_registration()
+    refused_shapes = (
+        "https://example.org/cb",  # any other https host
+        "http://example.org/cb",  # plain http off this machine
+        "https://claude.ai.example.org/cb",  # a host that starts like the app's
+        "https://evilclaude.ai/cb",  # or ends like it
+        "https://claude.ai" + "@example.org/cb",  # the app's name as a user name, another host behind it (split, as below)
+        "https://user@" + "claude.ai/cb",  # any user name at all (split so it does not read as an email address)
+        "https://claude.ai:8443/cb",  # the app's host on another port
+        "http://claude.ai/cb",  # the app's host without https
+        "https://claude.ai/cb#frag",  # a # part
+        "claude://callback",  # an app's own scheme: any program can claim one
+        "com.example.app:/oauth",
+        "javascript:alert(1)",
+        "data:text/html,hi",
+        "file:///etc/passwd",
+        "https://" + "a" * 500 + ".claude.ai/cb",  # too long
+    )
+    for uri in refused_shapes:
+        reply = client.post("/oauth/register", json={"client_name": "Claude", "redirect_uris": [uri]})
+        assert reply.status_code == 400 and reply.json()["error"] == "invalid_redirect_uri", uri
+    # One bad address among good ones refuses the whole registration.
+    mixed = client.post("/oauth/register", json={"client_name": "Claude", "redirect_uris": [REDIRECT, "https://example.org/cb"]})
+    assert mixed.status_code == 400
+    accepted = (
+        REDIRECT,
+        "https://claude.com/api/mcp/auth_callback",
+        "https://Claude.AI:443/api/mcp/auth_callback",
+        "http://localhost:3118/callback",
+        "http://127.0.0.1:5000/cb",
+        "http://[::1]:5000/cb",
+        "https://localhost:8443/cb",
+    )
+    for uri in accepted:
         assert client.post("/oauth/register", json={"client_name": "X", "redirect_uris": [uri]}).status_code == 201, uri
     assert client.post("/oauth/register", json={"client_name": "X", "redirect_uris": []}).status_code == 400
 
@@ -372,14 +456,22 @@ def test_one_app_asking_again_and_again_cannot_flood_the_phone(client):
     asked = [p for p in client.get("/v1/proposals").json() if p["title"].startswith("Connect ")]
     assert len(asked) == MOST_ASKED_PER_HOUR
     assert client.get(started[-1].headers["location"] + "/status").json()["status"] == "waiting"  # the refused ones left it alone
-    # Another app still gets in: one app spending its share blocks only itself.
+    # Another app still gets in once the waiting card is answered: one app spending its share blocks only itself.
+    assert decide(client, waiting_proposal(client), "deny").status_code == 200
     other = authorize(client, register(client, name="Claude")["client_id"], challenge, state="other")
     assert other.headers["location"].startswith("/oauth/approve/")
 
 
+def connected(client, name="Claude"):
+    """An app that signed in and has its tokens."""
+    app, verifier, final = sign_in(client, name=name)
+    assert exchange(client, app, verifier, where_to(final)[1]["code"]).status_code == 200
+    return app
+
+
 def test_a_flood_of_sign_ins_cannot_flood_the_phone(client):
     _, challenge = pkce()
-    apps = [register(client, name=f"App {n}") for n in range(7)]
+    apps = [connected(client, name=f"App {n}") for n in range(7)]  # connected, so they may sign in again together
     answers = [authorize(client, app["client_id"], challenge, state=str(n)) for n, app in enumerate(apps)]
     assert [a.status_code for a in answers] == [302] * 7
     started = [a for a in answers if a.headers["location"].startswith("/oauth/approve/")]
@@ -391,6 +483,37 @@ def test_a_flood_of_sign_ins_cannot_flood_the_phone(client):
     assert decide(client, next(p for p in waiting if p["title"] == "Connect App 0 to June"), "deny").status_code == 200
     again = authorize(client, apps[5]["client_id"], challenge, state="later")
     assert again.headers["location"].startswith("/oauth/approve/")
+
+
+def test_only_one_new_app_waits_on_the_phone_at_a_time(client):
+    _, challenge = pkce()
+    first, second = register(client, name="Claude"), register(client, name="Claude")
+    started = authorize(client, first["client_id"], challenge, state="mine")
+    assert started.headers["location"].startswith("/oauth/approve/")
+    # A second new app can't put a second card next to it.
+    busy = authorize(client, second["client_id"], challenge, state="theirs")
+    assert busy.status_code == 409 and "Another app is waiting for approval in June" in busy.text
+    assert "location" not in busy.headers and len(connect_waiting(client)) == 1
+    # The first one asking again is still let through, and replaces its own card.
+    retried = authorize(client, first["client_id"], challenge, state="mine-again")
+    assert retried.headers["location"].startswith("/oauth/approve/") and len(connect_waiting(client)) == 1
+    # Once its card is answered, the next one can start.
+    assert decide(client, waiting_proposal(client), "deny").status_code == 200
+    assert authorize(client, second["client_id"], challenge, state="theirs").headers["location"].startswith("/oauth/approve/")
+
+
+def test_each_sign_in_has_its_own_code(client):
+    _, challenge = pkce()
+    codes = set()
+    for n in range(4):
+        start = authorize(client, register(client)["client_id"], challenge, state=str(n))
+        page = client.get(start.headers["location"]).text
+        proposal = waiting_proposal(client)
+        (code,) = [detail["value"] for detail in proposal["details"] if detail["id"] == "match"]
+        assert f'<p class="code">{code}</p>' in page  # the page that started it shows the card's code
+        codes.add(code)
+        assert decide(client, proposal, "deny").status_code == 200
+    assert len(codes) > 1
 
 
 def test_an_app_that_asks_again_replaces_its_earlier_request(client):
@@ -442,6 +565,114 @@ def test_a_link_that_is_not_waiting_anymore_says_so(client):
     assert client.get("/oauth/approve/not-a-real-one/status").status_code == 404
 
 
+# --- adding an app: closed unless the owner opens it -----------------------------
+
+
+def connect_waiting(client) -> list:
+    return [p for p in client.get("/v1/proposals", params={"status": "waiting"}).json() if p["title"].startswith("Connect ")]
+
+
+def register_raw(client):
+    return client.post("/oauth/register", json={"client_name": "Claude", "redirect_uris": [REDIRECT]})
+
+
+def test_adding_an_app_is_closed_unless_the_owner_opens_it(client):
+    reply = register_raw(client)
+    assert reply.status_code == 403 and reply.json()["error"] == "access_denied"
+    assert "june connections open" in reply.json()["error_description"]
+    assert client.app.state.connect.store.client_count() == 0
+    assert connect_waiting(client) == []
+
+
+def test_the_window_runs_out_after_ten_minutes(client, monkeypatch):
+    client.app.state.connect.store.open_registration()
+    real = clock.now
+    monkeypatch.setattr(clock, "now", lambda: real() + dt.timedelta(minutes=11))
+    assert register_raw(client).status_code == 403
+
+
+def test_the_window_closes_once_an_app_is_connected(client, tokens):
+    assert client.app.state.connect.store.registration_until() is None
+    assert register_raw(client).status_code == 403
+
+
+def test_an_app_never_approved_cannot_start_a_sign_in_once_it_is_closed(client):
+    app = register(client)
+    client.app.state.connect.store.close_registration()
+    _, challenge = pkce()
+    start = authorize(client, app["client_id"], challenge)
+    assert start.status_code == 403 and "june connections open" in start.text
+    assert connect_waiting(client) == []
+
+
+def test_a_sign_in_sent_as_a_form_is_held_to_the_same_rule(client):
+    app = register(client)
+    client.app.state.connect.store.close_registration()
+    _, challenge = pkce()
+    form = {
+        "client_id": app["client_id"], "redirect_uri": REDIRECT, "response_type": "code", "state": "s-form",
+        "code_challenge": challenge, "code_challenge_method": "S256",
+    }  # fmt: skip
+    assert client.post("/oauth/authorize", data=form, follow_redirects=False).status_code == 403
+    client.app.state.connect.store.open_registration()
+    started = client.post("/oauth/authorize", data=form, follow_redirects=False)  # the form still reaches the sign-in
+    assert started.status_code == 302 and started.headers["location"].startswith("/oauth/approve/")
+
+
+def test_an_app_signing_in_again_leaves_the_window_open_for_a_new_one(client, tokens):
+    app, _ = tokens
+    client.app.state.connect.store.open_registration()  # for a second app
+    verifier, challenge = pkce()
+    start = authorize(client, app["client_id"], challenge)
+    assert decide(client, waiting_proposal(client), "approve").status_code == 200
+    final = until(lambda: (lambda r: r if r.json()["status"] != "waiting" else None)(client.get(start.headers["location"] + "/status")))
+    assert exchange(client, app, verifier, where_to(final)[1]["code"]).status_code == 200
+    assert client.app.state.connect.store.registration_until() is not None  # the existing app did not use it up
+    assert register_raw(client).status_code == 201
+
+
+def test_a_connected_app_can_sign_in_again_while_it_is_closed(client, tokens):
+    app, _ = tokens
+    _, challenge = pkce()
+    start = authorize(client, app["client_id"], challenge, state="again")
+    assert start.status_code == 302 and start.headers["location"].startswith("/oauth/approve/")
+
+
+def test_an_app_whose_connection_was_ended_needs_the_window_again(client, tokens):
+    app, _ = tokens
+    store = client.app.state.connect.store
+    (connection,) = store.connections()
+    assert store.revoke(connection["id"])
+    _, challenge = pkce()
+    assert authorize(client, app["client_id"], challenge).status_code == 403
+
+
+def test_apps_that_were_never_approved_are_forgotten_when_the_server_starts(settings, client, monkeypatch):
+    register(client)
+    client.__exit__(None, None, None)
+    real = clock.now
+    monkeypatch.setattr(clock, "now", lambda: real() + dt.timedelta(hours=2))
+    with TestClient(create_app(settings)) as again:
+        assert again.app.state.connect.store.client_count() == 0
+
+
+def test_the_owner_opens_and_closes_it_from_a_terminal(client, settings, tmp_path, capsys):
+    config = tmp_path / "june.toml"
+    config.write_text(f'[server]\ndata_dir = "{settings.server.data_dir}"\n')
+    admin.run(["--config", str(config), "open", "--minutes", "5"])
+    assert "Adding an app is open until" in capsys.readouterr().out
+    window = settings.server.data_dir / "connect" / "registration.json"
+    assert oct(window.stat().st_mode & 0o777) == "0o600"
+    assert register(client, opened=False)["client_id"]  # the running server sees it at once
+    admin.run(["--config", str(config), "close"])
+    assert "closed" in capsys.readouterr().out
+    assert register_raw(client).status_code == 403
+    for minutes in ("0", "61"):
+        with pytest.raises(SystemExit):
+            admin.run(["--config", str(config), "open", "--minutes", minutes])
+    assert not window.exists()
+
+
 # --- tokens: refreshed, revoked, hashed -----------------------------------------
 
 
@@ -464,6 +695,36 @@ def test_an_access_token_runs_out_and_a_refresh_token_brings_it_back(client, tok
     renewed = client.post("/oauth/token", data={"grant_type": "refresh_token", "client_id": app["client_id"], "refresh_token": first["refresh_token"]})
     assert renewed.status_code == 200
     assert rpc(client, renewed.json()["access_token"], "tools/list").status_code == 200
+
+
+def refreshed(client, app, refresh_token):
+    return client.post("/oauth/token", data={"grant_type": "refresh_token", "client_id": app["client_id"], "refresh_token": refresh_token})
+
+
+def test_a_connection_left_unused_for_two_weeks_needs_a_new_approval(client, tokens, monkeypatch):
+    app, first = tokens
+    real = clock.now
+    monkeypatch.setattr(clock, "now", lambda: real() + dt.timedelta(days=13))
+    renewed = refreshed(client, app, first["refresh_token"])
+    assert renewed.status_code == 200  # used within two weeks: it carries on, with a new two weeks
+    second = Token(renewed.json()["refresh_token"])
+    monkeypatch.setattr(clock, "now", lambda: real() + dt.timedelta(days=13 + 15))
+    stale = refreshed(client, app, second)
+    assert stale.status_code == 400 and stale.json()["error"] == "invalid_grant"
+
+
+def test_refresh_tokens_from_before_are_cut_to_two_weeks_when_the_server_starts(settings, client, tokens):
+    app, issued = tokens
+    path = settings.server.data_dir / "connect" / "access.json"
+    saved = json.loads(path.read_text())
+    for item in saved["refresh"].values():
+        item["expires_at"] = int(time.time()) + 60 * 24 * 3600  # what the old lifetime gave
+    path.write_text(json.dumps(saved))
+    client.__exit__(None, None, None)
+    with TestClient(create_app(settings)) as again:
+        kept = json.loads(path.read_text())["refresh"].values()
+        assert kept and all(item["expires_at"] <= time.time() + 14 * 24 * 3600 + 60 for item in kept)
+        assert refreshed(again, app, issued["refresh_token"]).status_code == 200  # cut down, still good today
 
 
 def test_a_refresh_token_cannot_be_used_by_another_app(client, tokens):
@@ -494,22 +755,114 @@ def test_the_owner_can_revoke_a_connection_from_outside_the_server(client, token
 
 
 def test_the_connections_command_lists_and_ends_them(client, tokens, settings, tmp_path, capsys):
-    _, issued = tokens
+    app, issued = tokens
     config = tmp_path / "june.toml"
     config.write_text(f'[server]\ndata_dir = "{settings.server.data_dir}"\n')
     admin.run(["--config", str(config)])
     listed = capsys.readouterr().out
     connection = listed.split()[0]
-    assert connection.startswith("con_") and "Claude" in listed and "approved" in listed
-    leaked = issued["access_token"] in listed
+    assert connection.startswith("dev_") and "Claude" in listed and "approved" in listed
+    assert "last used" in listed and "returns to https://claude.ai" in listed and "Adding an app is closed" in listed
+    leaked = issued["access_token"] in listed or issued["refresh_token"] in listed
     assert not leaked, "the list shows a token"
     admin.run(["--config", str(config), "revoke", connection])
     assert "Ended" in capsys.readouterr().out
+    # Both of its tokens stop at once, in the server that is running.
     assert rpc(client, issued["access_token"], "tools/list").status_code == 401
+    assert refreshed(client, app, issued["refresh_token"]).status_code == 400
     with pytest.raises(SystemExit):
         admin.run(["--config", str(config), "revoke", connection])  # already gone
     admin.run(["--config", str(config), "list"])
     assert "No apps are signed in" in capsys.readouterr().out
+
+
+def test_a_connected_app_is_a_device_listed_and_removed_with_the_phones(client, tokens, settings, tmp_path):
+    from june_server.control import run as control
+    from june_server.devices import Devices
+    from june_server.checks import Tools
+
+    app, issued = tokens
+    (signed_in,) = [item for item in Devices(settings.server.data_dir).listing() if item.get("via") == "sign_in"]
+    assert signed_in["id"].startswith("dev_") and signed_in["scope"] == "mcp"
+    assert signed_in["device_name"] == "Claude" and signed_in["returns_to"] == "https://claude.ai"
+    assert signed_in["paired_at"] and signed_in["last_seen"]  # approved, and used for its first tokens
+    shown = json.dumps(signed_in)
+    leaked = issued["access_token"] in shown or issued["refresh_token"] in shown or digest(issued["access_token"]) in shown
+    assert not leaked, "the device shows a token"
+    config = tmp_path / "june.toml"
+    config.write_text(f'[server]\ndata_dir = "{settings.server.data_dir}"\n')
+    said: list[str] = []
+    assert control("devices", ["--config", str(config)], Tools(say=said.append)) == 0
+    assert any(signed_in["id"] in line and "Claude (app, returns to claude.ai)" in line for line in said), said
+    # Removing it as a device (what DELETE /devices/{id} will do) ends the connection and both tokens.
+    assert control("devices", ["--config", str(config), "revoke", signed_in["id"]], Tools(say=said.append)) == 0
+    assert client.app.state.connect.store.connections() == []
+    assert rpc(client, issued["access_token"], "tools/list").status_code == 401
+    assert refreshed(client, app, issued["refresh_token"]).status_code == 400
+
+
+def test_an_app_with_two_return_addresses_lists_both(client, settings, tmp_path):
+    from june_server.control import run as control
+    from june_server.devices import Devices
+    from june_server.checks import Tools
+
+    app = register(client, redirect=[REDIRECT, "http://localhost:3118/callback"])
+    verifier, challenge = pkce()
+    start = authorize(client, app["client_id"], challenge)
+    assert decide(client, waiting_proposal(client), "approve").status_code == 200
+    final = until(lambda: (lambda r: r if r.json()["status"] != "waiting" else None)(client.get(start.headers["location"] + "/status")))
+    assert exchange(client, app, verifier, where_to(final)[1]["code"]).status_code == 200
+    (signed_in,) = [item for item in Devices(settings.server.data_dir).listing() if item.get("via") == "sign_in"]
+    assert signed_in["returns_to"] == "https://claude.ai, http://localhost:3118"
+    config = tmp_path / "june.toml"
+    config.write_text(f'[server]\ndata_dir = "{settings.server.data_dir}"\n')
+    said: list[str] = []
+    assert control("devices", ["--config", str(config)], Tools(say=said.append)) == 0
+    assert any("Claude (app, returns to claude.ai, localhost)" in line for line in said), said
+
+
+def test_an_app_named_like_the_phone_does_not_take_its_approvals(client, settings):
+    from june_server.devices import Devices
+    from june_server.routes.proposals import approver
+
+    phone = pair(client, name="Sam's iPhone")
+    connected(client, name="Sam's iPhone")
+    devices = Devices(settings.server.data_dir)  # it has no id_of yet, so the id comes from the listing, by name
+    (paired,) = [item for item in devices.listing() if item["device_name"] == "Sam's iPhone" and item.get("via") != "sign_in"]
+    state = type("S", (), {"devices": devices})()
+    request = type("R", (), {"headers": {"authorization": f"Bearer {phone}"}, "app": type("A", (), {"state": state})()})()
+    assert approver(request).device_id == paired["id"]
+
+
+def test_the_connections_command_will_not_remove_a_phone(client, tokens, settings, tmp_path):
+    phone = pair(client, name="Sam's iPhone")
+    config = tmp_path / "june.toml"
+    config.write_text(f'[server]\ndata_dir = "{settings.server.data_dir}"\n')
+    from june_server.devices import Devices
+
+    (listed,) = [item for item in Devices(settings.server.data_dir).listing() if item["device_name"] == "Sam's iPhone"]
+    with pytest.raises(SystemExit):
+        admin.run(["--config", str(config), "revoke", listed["id"]])
+    assert client.get("/v1/today", headers={"Authorization": f"Bearer {phone}"}).status_code != 401
+
+
+def test_connections_from_before_get_device_ids_when_the_server_starts(settings, client, tokens):
+    app, issued = tokens
+    path = settings.server.data_dir / "connect" / "access.json"
+    saved = json.loads(path.read_text())
+    ((key, link),) = saved["connections"].items()
+    old = "con_" + key.removeprefix("dev_")
+    saved["connections"] = {old: link}
+    for kind in ("access", "refresh"):
+        for item in saved[kind].values():
+            item["connection"] = old
+    path.write_text(json.dumps(saved))
+    client.__exit__(None, None, None)
+    with TestClient(create_app(settings)) as again:
+        (connection,) = again.app.state.connect.store.connections()
+        assert connection["id"] == key  # the same id, as a device's
+        assert rpc(again, issued["access_token"], "tools/list").status_code == 200  # its tokens came along
+        assert refreshed(again, app, issued["refresh_token"]).status_code == 200
 
 
 def test_tokens_are_kept_as_hashes(client, tokens, settings):
