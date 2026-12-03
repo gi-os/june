@@ -5,6 +5,7 @@ import Foundation
 /// - Screens: `june://today`, `days/<yyyy-mm-dd>`, `chat`, `map/<board>`, `learned`, `desk`
 /// - `june://meetings/<id>`, `june://browser`, `june://reminders`, `june://apps` or `june://apps/<id>`
 /// - `june://activity` (What June Did) and `june://settings/notifications`
+/// - `june://connect/<source id>` (only from a card: it starts that connector's sign-in)
 /// - `june://pair?server=…&code=…` (only from outside the app)
 ///
 /// A link only goes somewhere. It never approves, pays or changes anything; the one that starts a change
@@ -20,6 +21,8 @@ enum DeepLink: Equatable {
     case apps(String?)
     /// What June Did.
     case activity
+    /// Starts connecting one source, from a Today card's Connect.
+    case connect(String)
     /// The notification settings (`june://settings/notifications`). Plain `june://settings` is not a link.
     case notificationSettings
 
@@ -45,6 +48,11 @@ enum DeepLink: Equatable {
         if host == "pair" {
             guard origin == .outside, parts.isEmpty, let link = PairingLink(url: url) else { return nil }
             return .pair(link)
+        }
+        if host == "connect" {
+            // Connecting is for a card's own button: a link from outside the app is dropped.
+            guard origin == .server, !hasQuery, comps.fragment == nil, parts.count == 1, ConnectLink.isValid(parts[0]) else { return nil }
+            return .connect(parts[0])
         }
         if host == "apps" {
             guard !hasQuery, comps.fragment == nil else { return nil }
