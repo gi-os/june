@@ -304,8 +304,10 @@ enum PhoneTasks {
 
     /// Reads the queue and does what is in it. Safe to call from anywhere, any number of times (a call during a run
     /// joins it). Does nothing without a connection. Shows the Reminders permission prompt only while the app is on screen.
+    /// With a `deadline` it stops starting batches and tasks once the time is up (a task already under way finishes, and
+    /// what it didn't reach stays queued on the server, since nothing is reported before it is done).
     @discardableResult
-    static func run() async -> PhoneTaskOutcome {
+    static func run(until deadline: Date? = nil) async -> PhoneTaskOutcome {
         let setup = await MainActor.run { () -> (api: (any JuneAPI)?, sample: Bool, active: Bool, version: Int) in
             guard let app, app.useSampleData || app.isPaired else { return (nil, false, false, 0) }
             return (app.api, app.useSampleData, UIApplication.shared.applicationState == .active, app.apiVersion)
@@ -313,7 +315,8 @@ enum PhoneTasks {
         guard let api = setup.api else { return PhoneTaskOutcome() }
         let version = setup.version
         let current: @Sendable () async -> Bool = {
-            await MainActor.run { app?.apiVersion == version && app?.api != nil }
+            if let deadline, Date() >= deadline { return false }
+            return await MainActor.run { app?.apiVersion == version && app?.api != nil }
         }
         let outcome = await (setup.sample ? sample : live).run(server: api, canAskForAccess: setup.active, stillCurrent: current)
         if outcome.changedReminders {
