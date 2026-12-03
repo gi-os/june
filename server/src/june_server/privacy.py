@@ -28,7 +28,10 @@ from .models import Privacy, PrivacyPatch, Remembered, Space
 
 # What you can forbid from ever leaving home: the source ids, and money.
 CATEGORIES = ("mail", "calendar", "contacts", "photos", "health", "location", "reminders", "messages", "notes", "money")
-DEFAULT_NEVER_SEND = ["messages", "health", "money", "location"]
+# What a new setup keeps home. Mail joined the list in 0.11: a server that had saved privacy settings, or was set up
+# before it (it already has paired devices), keeps what it had (``LEGACY_NEVER_SEND``), and only a new setup gets this.
+DEFAULT_NEVER_SEND = ["mail", "messages", "health", "money", "location"]
+LEGACY_NEVER_SEND = ["messages", "health", "money", "location"]
 CLOUD_AGENT = "claude"
 
 log = logging.getLogger("june.privacy")
@@ -61,8 +64,11 @@ class Route:
 
 class PrivacyStore:
     def __init__(
-        self, consent_seconds: float, on_claude: bool = False, path: Path | None = None, spaces_file: Path | None = None
+        self, consent_seconds: float, on_claude: bool = False, path: Path | None = None, spaces_file: Path | None = None,
+        set_up_before: bool = False,
     ) -> None:
+        """``set_up_before``: the server was already in use before mail joined the default never-send list, so with no
+        saved settings it starts from the older default. The choice is saved at once, so it stays what it was."""
         # A server that runs on Claude has no model at home: the cloud is always allowed, and
         # never_send is what keeps things home. There is nothing to ask and nowhere else to go.
         self.on_claude = on_claude
@@ -78,7 +84,12 @@ class PrivacyStore:
         self._home_remembered: list[dict] = []
         self._lock = threading.RLock()  # requests overlap in threads: a change and its save go in one piece
         if path is not None:
+            fresh = not path.exists()
+            if fresh and set_up_before:
+                self.settings.never_send = list(LEGACY_NEVER_SEND)
             self._load()
+            if fresh:
+                self._keep()  # a new setup's defaults are saved from the first run: a later change to them never moves it
 
     # --- keeping them ---
 

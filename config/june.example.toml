@@ -85,6 +85,18 @@ per_purchase_cap = ""
 # browser. On: she fills a card saved in Bitwarden after your OK, and only
 # when both caps above are set.
 pay_with_saved_card = false
+# The one currency the caps and the limits in Autonomy are counted in (an ISO code).
+currency = "USD"
+# The two caps above start the limits in the app's Autonomy settings. Once you change a limit there it is kept in
+# <data_dir>/autonomy.json and wins over this file (lowering one in the app applies at once; raising one needs Face ID).
+
+[budgets]
+# Only when June runs on Claude ([brain] provider = "claude"): the most chat, Desk tasks and calls may use in a day,
+# in tokens, counted per local day. 0 turns a budget off. Background work has its own, [worker] cloud_daily_tokens.
+# Nothing is counted or refused on a model at home.
+chat_daily_tokens = 400000
+tasks_daily_tokens = 1000000
+calls_daily_tokens = 150000
 
 [cards]
 # One-time cards (server/docs/one-time-cards.md): with a card service set up, each
