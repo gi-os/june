@@ -81,6 +81,8 @@ TOOL_KINDS: dict[str, tuple[str, ...]] = {
     "change_app": ("app.change",),
     "remove_app": ("app.remove",),
     "suggest_pinned": ("pinned.write",),  # June offers a line for their profile or instructions: a card, never a change
+    "add_to_reminders": ("reminders.add",),
+    "complete_reminder": ("reminders.done",),
 }
 
 
@@ -94,6 +96,12 @@ def agent_kind(name: str, args: dict) -> tuple[str, str]:
         return ("job.cancel", cancel) if cancel else ("memory.read", name)
     if name in ("remind_me", "schedule_task"):
         return "job.create", str(args.get("title") or args.get("text") or "")[:80]
+    if name == "add_to_reminders":
+        items = args.get("items")
+        first = items[0] if isinstance(items, list) and items else ""
+        return "reminders.add", str(first.get("title") if isinstance(first, dict) else first)[:80]
+    if name == "complete_reminder":
+        return "reminders.done", str(args.get("title") or "")[:80]
     return TOOL_KINDS.get(name, ("unknown",))[0], name
 # A tool from another tool server: ``mcp.trusted`` when the owner set it to run at once in the config.
 MCP_KINDS = ("mcp.call", "mcp.trusted")
@@ -295,9 +303,24 @@ def fill_card(backend, card: dict, origin: str) -> Hand:
     return Hand("fill the card", lambda: backend.fill_card(card, origin), str)
 
 
+def reminders_added(tools, reminders: list[dict]) -> Hand:
+    """Add these (already worked out, and shown) to their Reminders app, through the phone."""
+    return Hand("add to Reminders", _sync(tools.add_to_reminders, {}, reminders))
+
+
+def reminder_ticked(tools, item: dict) -> Hand:
+    """Tick this reminder (already found, and shown) off in their Reminders app, through the phone."""
+    return Hand("tick off a reminder", _sync(tools.complete_reminder, {}, frozenset(), item))
+
+
 def agent_tool(tools, name: str, arguments: dict, turn: dict) -> Hand:
     """One of the agent tools (mail, calendar, drafts, things for later). Returns (what to tell the model, line)."""
     return Hand(name, lambda: tools.run(name, arguments, turn))
+
+
+def tick_off(state, item_id: str, card=None) -> Hand:
+    """Ask the phone to tick one of their reminders off (``State.reminder_done``). Returns the card, as it is now."""
+    return Hand("tick off a reminder", _sync(state.reminder_done, item_id, card))
 
 
 def mcp_call(hub, server: str, tool: str, arguments: dict) -> Hand:

@@ -441,7 +441,9 @@ AGENT_TOOLS = [
     ),
     _tool(
         "remind_me",
-        "Remind them of something at a time. It comes as a message in this chat and a card on Today.",
+        "June's own nudge: you tell them yourself at a time, as a message in this chat and a card on Today. It is not in "
+        "their Reminders app. For \"add to my reminders\", a list, or anything they want to see in the Reminders app, use "
+        "add_to_reminders. Use remind_me when they want you to remind them.",
         {
             "text": {"type": "string", "description": "What to remind them of, in a few words"},
             "when": {"type": "string", "description": _WHEN},
@@ -461,6 +463,38 @@ AGENT_TOOLS = [
             "repeat": _REPEAT,
         },
         ["title", "instructions", "when"],
+    ),
+    _tool(
+        "add_to_reminders",
+        "Add items to their Reminders app on the iPhone, so they are there in the app itself (to fill it out for them: "
+        "\"add milk, eggs and bread to Groceries\" is one call with three items and the list). A batch goes in one call. "
+        "It is not for you to nudge them: for that use remind_me. They show up when the phone picks them up, in a moment "
+        "if the app is open. After you read mail, Messages, their calendar or a page, it asks them first.",
+        {
+            "items": {
+                "type": "array",
+                "description": "The items to add, up to 20",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "title": {"type": "string", "description": "The reminder, like Buy milk"},
+                        "list": {"type": "string", "description": "A Reminders list by name, like Groceries. Leave out for the default list"},
+                        "due": {"type": "string", "description": "A day like 2026-12-03, a day and time like 2026-12-03 09:00, today, tomorrow or in 2 hours. Leave out for none"},
+                        "notes": {"type": "string", "description": "A line of notes"},
+                        "priority": {"type": "string", "enum": ["none", "low", "medium", "high"]},
+                    },
+                    "required": ["title"],
+                },
+            }
+        },
+        ["items"],
+    ),
+    _tool(
+        "complete_reminder",
+        "Tick one of their own reminders off as done in the Reminders app, only when they ask (\"mark the milk one done\"). "
+        "Give its title, or the words of it.",
+        {"title": {"type": "string", "description": "The reminder's title"}},
+        ["title"],
     ),
     _tool(
         "scheduled",

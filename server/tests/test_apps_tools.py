@@ -451,3 +451,31 @@ def test_a_skill_that_comes_with_the_server_explains_apps_and_holds_the_budget(t
         assert f"`{kind}`" in skill.instructions
     for asked_for in ("make me a budget from my card spending", "make me an app to track my groceries", "can you build a tracker"):
         assert any(s.name == "make-an-app" for s in fitting_skills(store.all(), asked_for)), asked_for
+
+
+# --- apps go through the gate -----------------------------------------------------------------------------------
+
+
+def test_opening_refreshing_and_pressing_an_app_pass_the_gate_as_app_run(home):
+    state = home.app.state.june
+    meta, _ = state.apps.create("Echo", "mist", ECHO, [])
+    assert home.get(f"/v1/apps/{meta.id}").status_code == 200
+    state.gate.sentinel.add_rule("app.run", meta.id, "deny")  # the owner turns running this one off
+    for response in (home.get(f"/v1/apps/{meta.id}"), home.post(f"/v1/apps/{meta.id}/refresh"), home.post(f"/v1/apps/{meta.id}/actions/tap")):
+        assert response.status_code == 409 and response.json()["error"]["code"] == "conflict"
+    assert home.get("/v1/apps").status_code == 200  # the list runs nothing
+
+
+def test_reading_the_code_of_an_app_taints_the_turn(home):
+    state = home.app.state.june
+    meta, _ = state.apps.create("Echo", "mist", ECHO, [])
+
+    def use(**args):
+        turn: dict = {}
+        said, *_ = home.portal.call(state._use_tool, {"id": "c1", "function": {"name": "list_apps", "arguments": json.dumps(args)}}, "what they asked", None, turn)
+        return said, state.gate.tainted(turn)
+
+    said, tainted = use(id=meta.id)
+    assert "Its code" in said and tainted  # a model wrote it, perhaps after reading outside text
+    said, tainted = use()
+    assert "Echo" in said and not tainted

@@ -71,6 +71,7 @@ async def _list(state, apps: Apps, app_id: str, cloud: bool, turn: dict) -> tupl
         return state._not_done(decision.reason)
     if app_id:
         meta = _known(apps, app_id, cloud)
+        state.gate.taint(turn, "tool")  # its code was written by a model, perhaps one that had read outside text: not the owner's words
         return (
             f"{meta.title} ({meta.id}) reads: {', '.join(meta.reads) or 'nothing'}. Its code:\n\n{apps.code(app_id)}",
             ToolLine(summary=f"read the code of {meta.title[:40]}"),
