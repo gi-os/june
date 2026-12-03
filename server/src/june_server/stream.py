@@ -119,6 +119,74 @@ def _number_forms(text: str) -> set[str]:
     return {":".join(str(int(part)) for part in re.split(r"[:.,]", found) if part.isdigit()) for found in re.findall(r"\d+(?:[:.,]\d+)*", text)}
 
 
+_MONTHS = {name: number for number, names in enumerate(
+    (("jan", "january"), ("feb", "february"), ("mar", "march"), ("apr", "april"), ("may",), ("jun", "june"), ("jul", "july"), ("aug", "august"),
+     ("sep", "sept", "september"), ("oct", "october"), ("nov", "november"), ("dec", "december")), 1) for name in names}  # fmt: skip
+_WEEKDAYS = {name: number for number, names in enumerate(
+    (("mon", "monday"), ("tue", "tues", "tuesday"), ("wed", "wednesday"), ("thu", "thur", "thurs", "thursday"), ("fri", "friday"),
+     ("sat", "saturday"), ("sun", "sunday"))) for name in names}  # fmt: skip
+_ISO = re.compile(r"\b(\d{4})-(\d{2})-(\d{2})\b")
+
+
+def _date_word_in(claim: str, low: str, haystack: str) -> bool:
+    """A month or a weekday in the words is in the source when the source says it, or has a date (2026-12-05) in that month or on that day."""
+    if claim in low:
+        return True
+    dates = []
+    for year, month, day in _ISO.findall(haystack):
+        with contextlib.suppress(ValueError):
+            dates.append(dt.date(int(year), int(month), int(day)))
+    if claim in _MONTHS:
+        return any(d.month == _MONTHS[claim] for d in dates)
+    return any(d.weekday() == _WEEKDAYS[claim] for d in dates)
+
+
+_MONTH_WORDS = "|".join(sorted(_MONTHS, key=len, reverse=True))
+_WEEKDAY_WORDS = "|".join(sorted(_WEEKDAYS, key=len, reverse=True))
+_W, _M, _SUFFIX = f"(?ai:{_WEEKDAY_WORDS})", f"(?ai:{_MONTH_WORDS})", "(?ai:st|nd|rd|th)"  # English names, ASCII only: İ and ſ don't match as i and s
+_DATE_PHRASE = re.compile(  # the spaces and digits around them are not limited: a non-breaking space is a space
+    rf"(?:\b({_W})\.?,?\s+)?(?:\b({_M})\.?\s+(\d{{1,2}})|\b(\d{{1,2}}){_SUFFIX}?\s+(?:(?ai:of)\s+)?({_M})\b){_SUFFIX}?(?:,?\s+(\d{{4}}))?",
+)
+
+
+def _dates_said(text: str) -> list[tuple[int, int, int | None, int | None]]:
+    """The dates written as words in ``text`` ("Saturday Dec 5", "5 December 2026") and as 2026-12-05, each as (month, day, year or
+    None, weekday or None). A weekday is the one written, or the one an ISO date falls on."""
+    found = []
+    for match in _DATE_PHRASE.finditer(text):
+        weekday, month_a, day_a, day_b, month_b, year = match.groups()
+        month, day = _MONTHS.get((month_a or month_b).lower()), int(day_a or day_b)
+        if month is None or (weekday and weekday.lower() not in _WEEKDAYS):
+            continue
+        said_weekday = _WEEKDAYS[weekday.lower()] if weekday else None
+        if year and said_weekday is None:
+            with contextlib.suppress(ValueError):
+                said_weekday = dt.date(int(year), month, day).weekday()  # a date with its year has its weekday
+        found.append((month, day, int(year) if year else None, said_weekday))
+    for year, month, day in _ISO.findall(text):
+        with contextlib.suppress(ValueError):
+            moment = dt.date(int(year), int(month), int(day))
+            found.append((moment.month, moment.day, moment.year, moment.weekday()))
+    return found
+
+
+def _complete(known: list[tuple[int, int, int | None, int | None]]) -> list[tuple[int, int, int | None, int | None]]:
+    """A date a source writes with no year ("December 5") takes its year and weekday from the one full date of that day in the
+    sources (2026-12-05), so a weekday in the words has something to be held to. With none, or with dates of that day in two
+    years, it takes nothing: no year is chosen for it."""
+    full: dict[tuple[int, int], set[tuple[int, int]]] = {}
+    for m, d, y, w in known:
+        if y is not None and w is not None:
+            full.setdefault((m, d), set()).add((y, w))
+    out = []
+    for m, d, y, w in known:
+        if y is None and len(full.get((m, d), ())) == 1:
+            (y, w2), = full[(m, d)]
+            w = w if w is not None else w2
+        out.append((m, d, y, w))
+    return out
+
+
 def _twelve_hour(text: str) -> dict[str, set[str]]:
     """The way people say the times in ``text``, with the half of the day each is from: 15:00 is also "3" (pm), 15:30 is
     "3:30" (pm), 03:30 is "3:30" (am), and 00:15 is "12:15" (am)."""
@@ -186,6 +254,7 @@ def unsupported(text: str, texts: Iterable[str]) -> list[str]:
     """Names, numbers and dates in ``text`` that none of ``texts`` has. Empty means it is grounded. A time said the
     12-hour way ("at 3" for 15:00) counts only when it is said as a time of day and its am or pm, if it has one, is the
     source's: "at 3:30 am" is not 15:30, and "in 3 hours" is not the clock."""
+    texts = list(texts)
     haystack = " ".join(texts)
     numbers = _number_forms(haystack)
     said, (mentions, elsewhere) = _twelve_hour(haystack), _clock_mentions(text)
@@ -198,8 +267,17 @@ def unsupported(text: str, texts: Iterable[str]) -> list[str]:
             if claim in said and claim in mentions and claim not in elsewhere and all(half is None or half in said[claim] for half in mentions[claim]):
                 continue
             missing.append(claim)
+        elif claim in _MONTHS or claim in _WEEKDAYS:
+            if not _date_word_in(claim, low, haystack):
+                missing.append(claim)
         elif claim.replace("’", "'") not in low:
             missing.append(claim)
+    # A date written out is checked as one thing: the month and day together (and the weekday and year, if it says them) have to be
+    # one date of a source, not a weekday from one place and a day number from another (a countdown, a count).
+    known = _complete([found for one in texts for found in _dates_said(one)])  # each source on its own: two can't join into a date
+    for month, day, year, weekday in _dates_said(text):
+        if not any(m == month and d == day and (year is None or y == year) and (weekday is None or w == weekday) for m, d, y, w in known):
+            missing.append(f"{month}/{day}")
     return missing
 
 
@@ -419,7 +497,8 @@ class Stream:
         self, *, from_: str, title: str, body: str | None = None, evidence: Iterable[Evidence] = (), priority: str = "normal",
         subject: str = "", kind_key: str = "", actions: Iterable[Action] = (), offer: Action | None = None, app: dict | None = None,
         note_id: str | None = None, job_id: str | None = None, drop_unchecked: bool = False, now_only: bool = False, tag: str | None = None,
-        stale_at: dt.datetime | None = None, id: str | None = None, check_text: str | None = None, now: dt.datetime | None = None,
+        stale_at: dt.datetime | None = None, id: str | None = None, check_text: str | None = None, pebble: str | None = None,
+        now: dt.datetime | None = None,
     ) -> Offered:
         """Bring something up. It becomes a card, waits, goes into the next check-in, or is turned away, and the
         answer says which. Nothing here runs anything: ``offer`` is an ``approve`` or ``link`` action Keep stands for,
@@ -464,7 +543,7 @@ class Stream:
             "id": id or f"{CARD_PREFIX}{self._number}", "from": from_, "title": title.strip(), "body": body.strip() if body else None,
             "priority": priority, "checked": checked, "outside": outside, "fp": fp, "said": said, "kind_key": key,
             "outside_from": sorted({SOURCE_WORDS.get(t.ref.kind, t.ref.kind) for t in things if t.outside and t.ref.kind != "calendar"}),
-            "sources": [dump(thing.ref) for thing in things][:8], "tag": tag, "app": app, "note_id": note_id, "job_id": job_id,
+            "sources": [dump(thing.ref) for thing in things][:8], "tag": tag, "pebble": pebble, "app": app, "note_id": note_id, "job_id": job_id,
             "offer": dump(offer) if offer is not None and not outside and checked else None,
             "actions": [dump(a) for a in actions if checked and a.kind in SAFE_ACTION_KINDS and a.id not in (KEEP, NOT_NOW)
                         and (not outside or a.target.startswith("june://"))],
@@ -516,6 +595,14 @@ class Stream:
         if gone:
             self._save()
 
+    def dropped(self, card_id: str) -> None:
+        """A card of the stream's left Today some other way (what it offered was decided, or it was put away): its seat is free."""
+        gone = self.items.pop(card_id, None) is not None
+        waiting = [i for i in self.queue if i["id"] != card_id]
+        if gone or len(waiting) != len(self.queue):
+            self.queue = waiting
+            self._save()
+
     def waiting(self) -> int:
         return len(self.queue)
 
@@ -548,7 +635,7 @@ class Stream:
         info = StreamInfo(from_=item["from"], priority=item["priority"], checked=item["checked"], app=item.get("app"),
                           note_id=item.get("note_id"), job_id=item.get("job_id"), kept=True if item.get("kept") else None)
         return Card(
-            id=item["id"], kind="promise" if item["from"] == "follow_up" else "other", tag=tag, pebble="lilac" if item.get("outside_from") else "mist",
+            id=item["id"], kind="promise" if item["from"] == "follow_up" else "other", tag=tag, pebble="lilac" if item.get("outside_from") else (item.get("pebble") or "mist"),
             title=item["title"], body=item.get("body"), actions=actions, proposal_id=proposal, sources=sources, stream=info,
             created_at=_when(item["created_at"]) or clock.now(),
         )
@@ -599,10 +686,10 @@ class Stream:
         return out
 
     def mark_seen(self, cards: Iterable[Card], now: dt.datetime | None = None) -> None:
-        """These follow-ups were sent to the app: a new one starts its three days now. Only an id and a time are kept."""
+        """These cards Today made for itself were sent to the app: a new one starts its three days now. Only an id and a time are kept."""
         now = now or clock.now()
-        fresh = [c.id for c in cards if c.stream is not None and c.stream.from_ == "follow_up" and c.id not in self.derived_seen
-                 and c.id not in self.derived_kept]
+        fresh = [c.id for c in cards if c.stream is not None and c.id not in self.items and c.id not in self.derived_seen
+                 and c.id not in self.derived_kept]  # one Today makes for itself (a follow-up, the recap, what was learned)
         if fresh:
             for card_id in fresh:
                 self.derived_seen[card_id] = now.isoformat()
@@ -628,12 +715,20 @@ class Stream:
             self._save()
             return self.state.today.put(self._card(item))
         # Not now: the card goes, the same thing is quiet for 90 days; a kept one was useful, so its kind isn't marked down.
+        self._withdraw(item)
         self._not_now(item, now, kept=bool(item.get("kept")))
-        del self.items[card_id]
+        self.items.pop(card_id, None)  # letting its proposal go may already have taken the card off
         self.state.today.remove(card_id)
         self.release(now)  # a seat is free
         self._save()
         return card
+
+    def _withdraw(self, item: dict) -> None:
+        """Not now on a card that offered something takes the offer back: its proposal is let go, so nothing waits where no card shows it."""
+        offer = item.get("offer") or {}
+        if offer.get("kind") == "approve" and offer.get("target"):
+            with contextlib.suppress(Exception):
+                self.state.proposals.expire(offer["target"])
 
     def _not_now(self, item: dict, now: dt.datetime, *, kept: bool = False) -> None:
         self.things[item["fp"]] = {"until": (now + dt.timedelta(days=NOT_NOW_DAYS)).isoformat(), "title": item["title"][:100], "kind": item["kind_key"]}
@@ -647,7 +742,8 @@ class Stream:
             raise not_found("Card" if card is None else "Action")
         from_ = card.stream.from_
         # Nothing of what it says is kept: its words may come from a space whose action items June must not save.
-        item = {"fp": fingerprint(from_, card.id), "kind_key": from_, "title": f"a {KIND_WORDS.get(from_, from_).rstrip('s')} from a meeting"}
+        said = {"follow_up": "a follow-up from a meeting", "recap": "the evening recap", "overnight": "what June learned overnight"}
+        item = {"fp": fingerprint(from_, card.id), "kind_key": from_, "title": said.get(from_, f"a card from {from_}")}
         if action_id == KEEP:
             if card_id not in self.derived_kept:
                 self.derived_kept[card_id] = now.isoformat()
@@ -661,6 +757,26 @@ class Stream:
         self._save()
         self.state.today.hide(card_id)  # a card Today made for itself has no live entry: tell the app to take it off
         return card
+
+    def proposal_decided(self, proposal) -> None:
+        """A proposal a card of the stream offered reached an end (done, denied, expired or failed), whether the card is on
+        Today or still waiting for room. Its card goes with it, and when it was approved and done that is Keep, once."""
+        if proposal.status not in ("done", "denied", "expired", "failed"):
+            return
+        for where in (self.items, None):
+            found = list(where.values()) if where is not None else list(self.queue)
+            for item in found:
+                offer = item.get("offer") or {}
+                if offer.get("kind") != "approve" or offer.get("target") != proposal.id:
+                    continue
+                if proposal.status == "done":
+                    self._learn(item, "keep", clock.now())
+                    self._save_learned()
+                if where is not None:
+                    del where[item["id"]]
+                else:
+                    self.queue.remove(item)
+                self._save()
 
     def proposal_done(self, card: Card) -> None:
         """The owner approved the proposal a card offered: that is Keep."""

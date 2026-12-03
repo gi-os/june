@@ -17,9 +17,11 @@ import hashlib
 import json
 import logging
 import math
+from collections import Counter
 
 from . import clock
 from .activity import RECAP_AT
+from .importer import clean
 from .voice import check
 from .notes_service import meeting_id
 from .models import (
@@ -31,12 +33,38 @@ from .models import (
     DayNext,
     DayPage,
     DaySummary,
+    Place,
     SourceRef,
     Today,
     Proposal,
 )
 
 log = logging.getLogger("june.life")
+
+PLACED_SOURCES = ("photos", "location")
+
+
+def _moment(raw) -> dt.datetime | None:
+    try:
+        moment = dt.datetime.fromisoformat(str(raw).replace("Z", "+00:00")) if raw else None
+    except ValueError:
+        return None
+    if moment is not None and moment.tzinfo is None:
+        moment = moment.replace(tzinfo=dt.timezone.utc)
+    return moment
+
+
+def _spot(data) -> tuple[float, float] | None:
+    """(lat, lon) from an item's ``data``, rounded to three decimals, or None when it has none that make sense."""
+    if not isinstance(data, dict):
+        return None
+    lat, lon = data.get("lat"), data.get("lon")
+    for value in (lat, lon):
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            return None
+    if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+        return None
+    return round(lat, 3), round(lon, 3)
 
 CARD_LIMIT = 8
 SOON = dt.timedelta(hours=3)
@@ -150,8 +178,10 @@ class Life:
         cards += self._birthday_cards(now)
         cards += self._learned_cards(now)
         cards += self._meeting_cards(now)
-        cards += [c for c in live if c.stream and c.stream.kept]  # what you kept stays, after what needs you now, so it can't crowd Today
-        return cards
+        cards += [c for c in live if c.stream and c.stream.kept]
+        # What you kept (a card of the stream's, a follow-up, a recap) stays, but after everything that needs you now, so
+        # however many you keep they can't push a due reminder or what is coming up off the few cards Today shows.
+        return [c for c in cards if not (c.stream and c.stream.kept)] + [c for c in cards if c.stream and c.stream.kept]
 
     def _meeting_cards(self, now: dt.datetime) -> list[Card]:
         """From a notes service: prep before a meeting, what was decided, and what you owe."""
@@ -196,22 +226,56 @@ class Life:
         return [self.waiting_card(p) for p in self.state.proposals.all("waiting") if not self.state.suggestions.owns(p.id)]
 
     def _recap_cards(self, now: dt.datetime) -> list[Card]:
-        """In the evening, if June did anything on her own today: a line about it, and a way to the whole list."""
-        if _hhmm(now) < RECAP_AT:
-            return []
-        sentence = self.state.activity.recap(now.date())
+        """In the evening, if June did anything on her own today: a line about it, and a way to the whole list. If quiet hours
+        kept it from coming that evening, yesterday's comes in the morning (until noon), once, worded as yesterday's. One
+        you kept stays until you remove it (up to 30 days): its day is built again each time, worded for that day."""
+        days = []
+        if _hhmm(now) >= RECAP_AT:
+            days.append((now.date(), False))
+        elif now.hour < 12:
+            days.append((now.date() - dt.timedelta(days=1), True))
+        kept = self.state.stream.derived_kept
+        for back in range(0, 31):
+            day = now.date() - dt.timedelta(days=back)
+            if f"card_{_id(f'recap:{day}')}" in kept and all(day != d for d, _ in days):
+                days.append((day, False))
+        cards = []
+        for day, late in days:
+            card = self._recap_card(day, now)
+            if card is None:
+                continue
+            if late and card.id not in kept and (seen_at := self.state.stream.derived_seen.get(card.id)):
+                if dt.datetime.fromisoformat(seen_at).astimezone(now.tzinfo).date() == day:
+                    continue  # it did come that evening (one sent this morning is the same card, and stays)
+            shown = self.state.stream.decorate(card, "recap", self._recap_texts(day))
+            if shown is not None:
+                cards += self.state.stream.admit([shown])
+        return cards
+
+    def _recap_texts(self, day: dt.date) -> list[str]:
+        done = self.state.activity.on_her_own(day)
+        texts = [" ".join(str(part) for part in (item["title"], item.get("detail"), item.get("count", 1), item.get("noun")) if part) for item in done]
+        totals = Counter()
+        for item in done:
+            totals[item.get("noun") or item["kind"]] += int(item.get("count", 1))
+        return texts + [f"{noun} {count}" for noun, count in totals.items()] + [day.isoformat()]  # the day the card names is the day of the items
+
+    def _recap_card(self, day: dt.date, now: dt.datetime) -> Card | None:
+        sentence = self.state.activity.recap(day)
         if sentence is None:
-            return []
-        return [
-            self._card(
-                f"recap:{now.date()}",
-                kind="other",
-                tag="What June did",
-                pebble="sage",
-                title=sentence,
-                actions=[Action(id="act_activity", label="See", kind="link", target="june://activity")],
-            )
-        ]
+            return None
+        label = "Today" if day == now.date() else "Yesterday" if day == now.date() - dt.timedelta(days=1) else f"On {day:%b} {day.day}"
+        sentence = label + sentence.removeprefix("Today")  # the card keeps the day it is about
+        done = self.state.activity.on_her_own(day)
+        return self._card(
+            f"recap:{day}",
+            kind="other",
+            tag="What June did",
+            pebble="sage",
+            title=sentence,
+            actions=[Action(id="act_activity", label="See", kind="link", target="june://activity")],
+            sources=[SourceRef(kind="activity", id=item["id"], title=item["title"][:80], at=dt.datetime.fromisoformat(item["at"])) for item in done[:5]],
+        )
 
     def waiting_card(self, proposal: Proposal) -> Card:
         """Today's card for a proposal that waits for your yes."""
@@ -346,16 +410,18 @@ class Life:
         changes = [change for night in nights for change in night.changes]
         if not changes:
             return []
-        return [
-            self._card(
-                f"learned:{now.date()}:{len(changes)}",
-                kind="overnight",
-                tag="Learned",
-                pebble="sage",
-                title=changes[0].text if len(changes) == 1 else f"{len(changes)} new things June learned",
-                actions=[Action(id="act_learned", label="See", kind="link", target="june://learned")],
-            )
-        ]
+        card = self._card(
+            f"learned:{now.date()}:{len(changes)}",
+            kind="overnight",
+            tag="Learned",
+            pebble="sage",
+            title=changes[0].text if len(changes) == 1 else f"{len(changes)} new things June learned",
+            actions=[Action(id="act_learned", label="See", kind="link", target="june://learned")],
+            sources=[_source("note", "learned", {"id": change.id, "title": change.text}, now) for change in changes[:5]],
+        )
+        # It rests on what the night changed: each change is a source, and the words are checked against them.
+        shown = self.state.stream.decorate(card, "overnight", [change.text for change in changes] + [f"{len(changes)} new things June learned"])
+        return self.state.stream.admit([shown]) if shown is not None else []
 
     # --- the day pages ---
 
@@ -479,7 +545,64 @@ class Life:
             boards.append(
                 Board(id=f"bd_{kind}", title=title, pebble=pebbles[kind], count=len(mine), items=items, links=[], notes=[])
             )
+        return self._flag_places(boards)
+
+    def _flag_places(self, boards: list[Board]) -> list[Board]:
+        """Mark the board items whose page is on the map, so an app that draws the map leaves them out."""
+        on_map = {place.page_id for place in self.places()}
+        for board in boards:
+            for item in board.items:
+                if item.page_id in on_map:
+                    item.on_map = True
         return boards
+
+    MOST_PLACES = 1000
+
+    def places(self) -> list[Place]:
+        """The places with a page and a spot: one per place name in your named photos and visits.
+
+        A place stands at the spot (the phone's coordinates, rounded to three decimals) most of its photos
+        and visits share. One without a spot, a time or a page isn't listed. Newest first. Coordinates are
+        read here and nowhere else: they are not in any page, card or prompt (``brain.shielded``)."""
+        store = self.state.mine.store
+        pages: dict[str, object] = {}  # a name's page, looked up once
+        found: dict[str, dict] = {}  # by page: two names can lead to one page (a merge keeps the old title as an alias)
+        for source in PLACED_SOURCES:
+            for item in self.state.importer.items(source).values():
+                name = clean(item.get("place"), 80)
+                moment = _moment(item.get("at"))
+                if not name or moment is None:
+                    continue
+                if name not in pages:
+                    page = store.find(name)
+                    pages[name] = page if page is not None and page.kind == "place" else None  # a project of that name is no place
+                page = pages[name]
+                if page is None:
+                    continue
+                here = found.setdefault(page.id, {"page": page, "count": 0, "last": moment, "spots": {}})
+                here["count"] += 1
+                here["last"] = max(here["last"], moment)
+                spot = _spot(item.get("data"))
+                if spot is not None:
+                    here["spots"][spot] = here["spots"].get(spot, 0) + 1
+        places = []
+        for here in found.values():
+            if not here["spots"]:
+                continue
+            page = here["page"]
+            lat, lon = max(here["spots"].items(), key=lambda spot: (spot[1], spot[0]))[0]
+            places.append(
+                Place(
+                    id="plc_" + hashlib.sha256(page.id.encode()).hexdigest()[:12],
+                    name=page.title,
+                    lat=lat,
+                    lon=lon,
+                    count=here["count"],
+                    last_seen=here["last"],
+                    page_id=page.id,
+                )
+            )
+        return sorted(places, key=lambda place: (-place.last_seen.timestamp(), place.name))[: self.MOST_PLACES]
 
 
     # --- June's line for a day ---

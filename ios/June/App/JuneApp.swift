@@ -16,6 +16,7 @@ struct JuneApp: App {
     @UIApplicationDelegateAdaptor(PushAppDelegate.self) private var pushDelegate
     @State private var jobs: JobsStore
     @State private var pinned: PinnedStore
+    @State private var places: PlacesStore
     @State private var threads: ThreadsStore
     @State private var gate: GateStore
     @State private var reminders: RemindersStore
@@ -24,7 +25,10 @@ struct JuneApp: App {
     init() {
         let app = AppStore()
         _store = State(initialValue: app)
-        _setupStore = State(initialValue: SetupStore(app: app))
+        let setup = SetupStore(app: app)
+        _setupStore = State(initialValue: setup)
+        // A Today card's "Connect" (`june://connect/<id>`) starts that sign-in from wherever the person is.
+        app.onConnect = { [weak setup] id in Task { await setup?.connectLink(id) } }
         let actionsStore = ActionsStore(app: app)
         _actions = State(initialValue: actionsStore)
         let cards = LiveCardsStore(app: app)
@@ -32,6 +36,8 @@ struct JuneApp: App {
         // A server action (Done on a reminder) may have queued something for the phone: do it right away.
         cards.afterServerAction = { await PhoneTasks.run() }
         _liveCards = State(initialValue: cards)
+        // A connector that comes on changes its Today card, and a server without a stream would not say so.
+        setup.onConnected = { [weak cards] in Task { await cards?.load() } }
         _privacy = State(initialValue: PrivacyStore(app: app))
         _meetings = State(initialValue: MeetingsStore(app: app))
         _money = State(initialValue: MoneyStore(app: app))
@@ -51,6 +57,7 @@ struct JuneApp: App {
         PushRouter.shared.attach(app: app, notifications: push)
         _jobs = State(initialValue: JobsStore(app: app))
         _pinned = State(initialValue: PinnedStore(app: app))
+        _places = State(initialValue: PlacesStore(app: app))
         _threads = State(initialValue: ThreadsStore(app: app))
         let gateStore = GateStore(app: app)
         // Resuming and a looser setting wait on a signed approval: close Settings, then show its sheet.
@@ -82,6 +89,7 @@ struct JuneApp: App {
                 .environment(activity)
                 .environment(jobs)
                 .environment(pinned)
+                .environment(places)
                 .environment(threads)
                 .environment(gate)
                 .environment(reminders)
@@ -97,7 +105,7 @@ struct JuneApp: App {
                 // A new connection (sample data on or off, another server): forget what the stores hold.
                 .onChange(of: store.apiVersion) {
                     setupStore.reset(); actions.reset(); liveCards.reset()
-                    privacy.reset(); meetings.reset(); money.reset(); apps.reset(); desk.reset(); jobs.reset(); pinned.reset(); threads.reset(); gate.reset(); reminders.reset()
+                    privacy.reset(); meetings.reset(); money.reset(); apps.reset(); desk.reset(); jobs.reset(); pinned.reset(); places.reset(); threads.reset(); gate.reset(); reminders.reset()
                     notifications.reset(); activity.reset()
                     Task { await notifications.refresh() }
                     Task { await PhoneTasks.run() }
