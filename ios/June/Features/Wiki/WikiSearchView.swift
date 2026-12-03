@@ -50,7 +50,7 @@ struct WikiSearchView: View {
                 }
             }
         }
-        .presentationDetents([.medium, .large])
+        .halfSheetDetents()
         .presentationDragIndicator(.visible)
         .task(id: query) { await load() }
         .sheet(item: $opened) { WikiPageView(pageID: $0.id).consentSheet() }
