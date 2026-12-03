@@ -18,8 +18,9 @@ from helpers import until
 from june_server import person_check
 from june_server import state as state_module
 from june_server.browser import PERSON_CHECK_BODY, PlaywrightBackend, describe_page, help_body, help_title
-from june_server.person_check import Check, cleared, find, invisible, service_of, site_of
-from test_browser import CONTROLS, browsing, call, control, tool, tool_soon, yes  # noqa: F401 (fixture)
+from june_server.person_check import Check, cleared, find, invisible, registered_domain, service_of, site_of
+from test_browser import CARD, CONTROLS, SECRET, approve, browsing, call, control, paying, tool, tool_soon, yes  # noqa: F401 (fixture)
+from test_push import at, fake, june as server_of, key, now, phone, push_settings, sweep  # noqa: F401 (fixtures)
 
 SHOP = "https://shop.example/menu"
 TURNSTILE = "https://challenges.cloudflare.com/widget/check"
@@ -73,6 +74,11 @@ def test_a_check_someone_answered_is_done_even_on_a_short_form():
     assert answered == Check("widget", "shop.example", "reCAPTCHA", True) and cleared(answered)
 
 
+def test_a_page_in_front_of_a_site_is_done_only_when_it_is_gone():
+    still_there = find({**CHECK_PAGE, "answers": 1, "filled": 1}, SHOP)  # its answer field filled, the page still up
+    assert still_there.kind == "page" and not cleared(still_there)
+
+
 def test_a_check_with_its_words_inside_a_site_layout_is_still_the_page():
     gate = page(**LONG, frames=[frame("https://newassets.hcaptcha.com/captcha/v1/frame", width=303, height=78)],
                 text="Header. Menu. Please verify you are human to continue. Footer.")
@@ -89,11 +95,15 @@ def test_a_refusal_of_automated_visitors_is_not_a_check():
     assert find(denied, SHOP).kind == "refused"
     assert find(page(text="Automated requests are not allowed here."), SHOP).kind == "refused"
     assert find(page(text="Request blocked: we think you are a bot."), SHOP).kind == "refused"
+    assert find(page(text="Automated requests\nare not allowed."), SHOP).kind == "refused"  # a line break in between
+    assert find(page(text="We block bots and scrapers."), SHOP).kind == "refused"
+    assert find(page(text="Unusual traffic detected from your network."), SHOP).kind == "refused"
 
 
 def test_automation_words_alone_are_no_refusal():
     for words in ("Automated requests are welcome. See our documentation.", "This page lists the limits for automated requests.",
-                  "Our crawlers respect robots.txt. Bots are welcome to read it."):
+                  "Our crawlers respect robots.txt. Bots are welcome to read it.", "Crawlers are not blocked on this site.",
+                  "No crawlers detected.", "No unusual traffic detected. All systems normal."):
         assert find(page(text=words), SHOP) is None, words
 
 
@@ -131,11 +141,16 @@ def test_check_services_by_frame_address():
     assert invisible(RECAPTCHA + "?k=test-key&size=invisible") and not invisible(RECAPTCHA + "?k=test-key&size=normal")
 
 
-def test_the_site_a_request_names():
+def test_the_site_a_request_names_is_the_registered_domain():
     assert site_of("https://www.Shop.Example/menu?table=4#top") == "shop.example"
-    long = "https://" + ".".join(["part"] * 20) + ".shop.example/"
-    assert len(site_of(long)) <= person_check.MOST_SITE and site_of(long).endswith("shop.example")
+    assert site_of("https://" + ".".join(["part"] * 20) + ".shop.example/") == "shop.example"  # no room for a message
     assert site_of("about:blank") == ""
+    assert registered_domain("pay.shop.example") == "shop.example"
+    assert registered_domain("www.shop.co.uk") == "shop.co.uk"
+    assert registered_domain("a.b.someone.github.io") == "someone.github.io"  # each name there is someone else's
+    assert registered_domain("example") == "example"
+    address = ".".join(["192", "0", "2", "7"])  # built here: the repository keeps no addresses
+    assert registered_domain(address) == address
 
 
 # --- what June does ---
@@ -155,8 +170,8 @@ def test_a_check_page_asks_for_you_by_itself(checking):
     assert "don't click it" in result and "don't load the page again" in result and "another way" in result
     assert line.summary == "asked for help in the browser"
     assert client.get("/v1/browser").json() == {
-        "state": "needs_you", "url": SHOP, "title": "Shop", "note": "shop.example is checking for a person",
-        "help": {"reason": "person_check", "site": "shop.example"},
+        "state": "needs_you", "url": SHOP, "title": "Shop", "site": "shop.example", "host": "shop.example",
+        "note": "shop.example is checking for a person", "help": {"reason": "person_check", "site": "shop.example", "host": "shop.example"},
     }  # fmt: skip
     card = next(c for c in client.get("/v1/today").json()["cards"] if c["id"] == "card_browser")
     assert (card["title"], card["body"]) == ("shop.example is checking for a person", PERSON_CHECK_BODY)
@@ -232,6 +247,7 @@ def test_a_site_that_turns_june_away_stops_her_and_isnt_opened_again(checking):
     fake.signals = BLOCKED
     result, line, _, _ = tool(client, june, "browser_open", url=SHOP)
     assert result == person_check.refused_note("shop.example") and line.summary == "turned away by shop.example"
+    assert "doesn't let June's browser in" in result and "taking over wouldn't help" in result and "their own browser" in result
     assert june.browser.state != "needs_you" and all(c["id"] != "card_browser" for c in client.get("/v1/today").json()["cards"])
     fake.signals = {}
     result, *_ = tool(client, june, "browser_open", url="https://shop.example/other-way-in")
@@ -313,13 +329,24 @@ def test_a_check_after_an_approved_address_is_noticed_too(checking):
     pending = client.portal.start_task_soon(june._use_tool, call("browser_open", url="https://cafe.example/menu"), "asked", yes, turn)
     try:
         until(lambda: june.browser.state == "needs_you")  # the address waited for an OK, then the check asked for them
-        assert june.browser.help == {"reason": "person_check", "site": "cafe.example"}
+        assert june.browser.help == {"reason": "person_check", "site": "cafe.example", "host": "cafe.example"}
         fake.signals = {}
         client.portal.call(june.browser.your_input, {"type": "hand_back"})
         result, *_ = pending.result(timeout=5)
     finally:
         pending.cancel()
     assert result.startswith("They handed it back. The page now:") and "Address: https://cafe.example/menu" in result
+
+
+def test_asking_again_doesnt_make_the_hold_last_longer(checking, monkeypatch):
+    client, june, fake = checking
+    tool(client, june, "browser_open", url=SHOP)
+    fake.signals = WIDGET
+    tool(client, june, "browser_ask_for_help", note="Tick the box", reason="person_check")
+    client.portal.call(june.browser.your_input, {"type": "hand_back"})  # not ticked: the site is held off from now
+    held = june.browser._holds["shop.example"]
+    tool(client, june, "browser_ask_for_help", note="Tick the box", reason="person_check")
+    assert june.browser._holds["shop.example"] == held
 
 
 def test_after_you_leave_a_check_june_cant_reload_it_or_ask_again(checking):
@@ -370,7 +397,7 @@ def test_the_live_view_says_when_the_check_is_gone(checking):
     client, june, fake = checking
     fake.signals = CHECK_PAGE
     tool(client, june, "browser_open", url=SHOP)
-    asked = {"reason": "person_check", "site": "shop.example"}
+    asked = {"reason": "person_check", "site": "shop.example", "host": "shop.example"}
     with client.websocket_connect("/v1/browser/live") as socket:
         assert socket.receive_json() == {"type": "state", "state": "needs_you", "note": "shop.example is checking for a person", "help": asked}
         socket.send_json({"type": "tap", "x": 640, "y": 330})
@@ -407,12 +434,12 @@ def test_june_says_why_she_asks(checking):
     client, june, fake = checking
     tool(client, june, "browser_open", url=SHOP)
     tool(client, june, "browser_ask_for_help", note="Enter the code they texted you", reason="one_time_code")
-    assert client.get("/v1/browser").json()["help"] == {"reason": "one_time_code", "site": "shop.example"}
+    assert client.get("/v1/browser").json()["help"] == {"reason": "one_time_code", "site": "shop.example", "host": "shop.example"}
     card = next(c for c in client.get("/v1/today").json()["cards"] if c["id"] == "card_browser")
     assert (card["title"], card["body"]) == ("shop.example wants a code", "Enter the code they texted you")
     client.portal.call(june.browser.your_input, {"type": "hand_back"})
     tool(client, june, "browser_ask_for_help", note="Have a look", reason="anything else")
-    assert client.get("/v1/browser").json()["help"] == {"reason": "other", "site": "shop.example"}
+    assert client.get("/v1/browser").json()["help"] == {"reason": "other", "site": "shop.example", "host": "shop.example"}
 
 
 def test_a_note_june_writes_after_reading_a_page_loses_its_links(checking):
@@ -423,6 +450,78 @@ def test_a_note_june_writes_after_reading_a_page_loses_its_links(checking):
     assert "elsewhere.example" not in json.dumps(status) and "(link left out)" in status["note"]
     card = next(c for c in client.get("/v1/today").json()["cards"] if c["id"] == "card_browser")
     assert "elsewhere.example" not in card["body"]
+
+
+def test_the_browser_says_where_the_page_is_all_the_time(checking):
+    client, june, fake = checking
+    tool(client, june, "browser_open", url="https://pay.shop.example/cart")
+    assert {key: client.get("/v1/browser").json()[key] for key in ("site", "host")} == {"site": "shop.example", "host": "pay.shop.example"}
+    with client.websocket_connect("/v1/browser/live") as socket:
+        socket.receive_json()
+        page_message = socket.receive_json()
+    assert page_message == {"type": "page", "url": "https://pay.shop.example/cart", "title": "Shop", "site": "shop.example", "host": "pay.shop.example"}
+
+
+def test_a_page_cannot_rotate_subdomains_to_ask_again(checking):
+    client, june, fake = checking
+    fake.signals = CHECK_PAGE
+    tool(client, june, "browser_open", url="https://a1.shop.example/")
+    assert june.browser.help["site"] == "shop.example"
+    client.portal.call(june.browser.your_input, {"type": "hand_back"})  # left unsolved
+    result, *_ = tool(client, june, "browser_open", url="https://a2.shop.example/")
+    assert result == person_check.held_note("shop.example", "person_check")
+
+
+def test_only_three_person_check_requests_an_hour_ring_your_phone(phone, fake, now):
+    browser = server_of(phone).browser
+    for number in range(4):
+        browser.ask_for_help(f"site{number}.example is checking for a person", "person_check", f"site{number}.example")
+        sweep(phone)
+        cards = [c["title"] for c in phone.get("/v1/today").json()["cards"] if c["id"] == "card_browser"]
+        assert cards == [f"site{number}.example is checking for a person"]  # on Today every time
+        browser._set("idle", None)
+        until(lambda: not server_of(phone).notifier.store.sent("card_browser"))
+    assert [p.body["aps"]["alert"]["title"] for p in fake.pushes] == [f"site{n}.example is checking for a person" for n in range(3)]
+
+
+def test_nothing_fills_a_password_while_a_person_check_is_open(checking):
+    client, june, fake = checking
+    tool(client, june, "browser_open", url="https://shop.example/login")
+    _, _, _, proposal = tool(client, june, "browser_sign_in")
+    tool(client, june, "browser_ask_for_help", note="Tick the box", reason="person_check")
+    done = approve(client, proposal)
+    assert done["status"] == "failed" and "while a person check is open" in done["result"]
+    assert fake.logins == [] and SECRET not in json.dumps(done)
+
+
+def test_nothing_fills_a_card_while_a_person_check_is_open(paying):
+    client, june, fake = paying
+    tool(client, june, "browser_open", url="https://shop.example/checkout")
+    _, _, _, proposal = tool(client, june, "browser_pay", ref="e2", amount="42.50", currency="USD", why="Two lamps")
+    tool(client, june, "browser_ask_for_help", note="Tick the box", reason="person_check")
+    done = approve(client, proposal)
+    assert done["status"] == "failed" and "while a person check is open" in done["result"]
+    assert fake.cards_filled == [] and fake.clicked == []
+
+
+def test_a_password_field_during_a_check_gets_a_warning(checking):
+    client, june, fake = checking
+    fake.signals = CHECK_PAGE
+    tool(client, june, "browser_open", url=SHOP)
+    with client.websocket_connect("/v1/browser/live") as socket:
+        socket.receive_json()
+        socket.send_json({"type": "tap", "x": 640, "y": 330})
+        fake.signals = page(**LONG, password=True)  # past the check, a page that asks for a password
+        client.portal.call(fake.goto, "https://shop.example/login")
+        while (message := socket.receive_json()).get("type") != "state" or "warning" not in message.get("help", {}):
+            pass
+        assert message["help"] == {"reason": "person_check", "site": "shop.example", "host": "shop.example", "done": True, "warning": "password_field"}
+        fake.signals = page(**LONG)
+        client.portal.call(fake.goto, "https://shop.example/menu")
+        while (message := socket.receive_json()).get("type") != "state":
+            pass
+        assert "warning" not in message["help"]
+    assert person_check.secret_field({"card": True}) == "card_field" and person_check.secret_field({}) is None
 
 
 def test_the_push_keeps_the_site_home_when_it_is_private(checking, monkeypatch):

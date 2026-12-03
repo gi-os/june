@@ -726,7 +726,8 @@ class Notifier:
         if self.apns is None:
             return
         if state == "needs_you":
-            self.wake()
+            if not self.state.browser.quiet:
+                self.wake()
         else:
             self._forget_later("card_browser")
             self._forget_later(BROWSER_REMINDER)
@@ -956,7 +957,7 @@ class Notifier:
         notes: list[Note] = []
         waiting = self.state.proposals.all("waiting")
         notes += [self.waiting_note(proposal) for proposal in waiting]
-        if self.state.browser.state == "needs_you":
+        if self.state.browser.state == "needs_you" and not self.state.browser.quiet:  # past the hourly ceiling: Today only
             notes.append(self.browser_note())
             if self._reminder is not None:
                 notes.append(self.browser_reminder_note(self._reminder))
