@@ -49,8 +49,9 @@ MOST_ASKED_PER_HOUR = 10  # sign-ins one app may start an hour: each one is a pr
 IDLE_CLIENT_SECONDS = 60 * 60  # an app that registered and was never approved is forgotten after this
 MOST_REDIRECTS = 5
 LOOPBACK = {"localhost", "127.0.0.1", "[::1]", "::1"}
-# An address like these would run in the browser instead of opening an app.
-UNSAFE_SCHEMES = {"javascript", "data", "vbscript", "file", "about", "blob"}
+# Where a sign-in may return, besides this machine: the Claude app's own addresses (docs/security.md). An app can
+# call itself anything, so the name proves nothing; where the code goes is what keeps a stranger's app out.
+RETURN_HOSTS = {"claude.ai", "claude.com"}
 
 
 def _now() -> float:
@@ -69,6 +70,13 @@ class Pending:
     proposal_id: str
     deadline: float
     code: str | None = None
+    match: str = ""  # shown on the page that started the sign-in and on the phone's card, to check they are the same request
+
+
+def match_code() -> str:
+    """Six digits, as ``482 193``: a stranger's sign-in shows other ones than the page you started."""
+    number = secrets.randbelow(10**6)
+    return f"{number // 1000:03d} {number % 1000:03d}"
 
 
 def client_name(client: OAuthClientInformationFull) -> str:
@@ -76,23 +84,27 @@ def client_name(client: OAuthClientInformationFull) -> str:
 
 
 def _redirect_problem(uri: AnyUrl) -> str | None:
-    scheme = (uri.scheme or "").lower()
+    """None for an address a sign-in may return to: the Claude app's, over https, or this machine's."""
+    scheme, host = (uri.scheme or "").lower(), (uri.host or "").lower()
     if len(str(uri)) > 500 or uri.fragment:
         return "A redirect address must be short and have no # part"
-    if scheme in UNSAFE_SCHEMES:
-        return f"A redirect address cannot start with {scheme}:"
-    if scheme == "http" and (uri.host or "").lower() not in LOOPBACK:
-        return "A redirect address must be https, or http on this machine"
-    return None
+    if uri.username or uri.password:
+        return "A redirect address can't hold a user name"
+    if scheme in ("http", "https") and host in LOOPBACK:
+        return None
+    if scheme == "https" and host in RETURN_HOSTS and uri.port in (None, 443):
+        return None
+    return "A sign-in can only return to the Claude app (claude.ai, claude.com) or to this machine"
 
 
 class JuneOAuth:
     """The SDK's provider interface, backed by ``Connections`` and the proposals."""
 
-    def __init__(self, store: Connections, proposals: Proposals, public_url: str = "") -> None:
+    def __init__(self, store: Connections, proposals: Proposals, public_url: str = "", also: tuple[str, ...] = ()) -> None:
         self.store = store
         self.proposals = proposals
         self.public_url = public_url.rstrip("/")
+        self.addresses = {address.rstrip("/") for address in (public_url, *also) if address}  # each one June is reached at
         self._pending: dict[str, Pending] = {}
         self._codes: dict[str, AuthorizationCode] = {}  # by hash of the code
         self._used: dict[str, str] = {}  # hash of a code already exchanged -> its connection
@@ -130,8 +142,8 @@ class JuneOAuth:
 
     def _is_ours(self, resource: str) -> bool:
         resource = resource.rstrip("/")
-        if self.public_url:
-            return resource == self.public_url + "/mcp"
+        if self.addresses:
+            return resource in {address + "/mcp" for address in self.addresses}
         return urlparse(resource).path == "/mcp"
 
     async def authorize(self, client: OAuthClientInformationFull, params: AuthorizationParams) -> str:
@@ -165,6 +177,7 @@ class JuneOAuth:
             params=params,
             proposal_id="prop_connect_" + secrets.token_hex(4),
             deadline=now + APPROVE_SECONDS,
+            match=match_code(),
         )
 
         async def approve() -> tuple[bool, str]:
@@ -193,6 +206,7 @@ class JuneOAuth:
                 details=[
                     ProposalDetail(id="app", label="App", value=name, editable=False),
                     ProposalDetail(id="returns", label="Returns to", value=where or "the app", editable=False),
+                    ProposalDetail(id="match", label="Code", value=pending.match, editable=False),
                 ],
                 revision=1,
                 can_undo=False,
@@ -208,6 +222,11 @@ class JuneOAuth:
 
     def _waits(self, item: Pending) -> bool:
         return item.code is None and self.proposals.get(item.proposal_id).status in ("waiting", "approved")
+
+    def waiting(self) -> list[Pending]:
+        """Sign-ins the phone has not answered yet."""
+        now = _now()
+        return [item for item in self._pending.values() if item.deadline > now and self._waits(item)]
 
     def pending(self, pending_id: str) -> Pending | None:
         return self._pending.get(pending_id)
@@ -317,12 +336,14 @@ PAGE = """<!doctype html>
   h1 {{ margin: 0 0 12px; font: 400 30px/1.15 "New York", ui-serif, Georgia, serif; }}
   p {{ margin: 0 0 14px; }}
   .status {{ color: #645A51; font-size: 15px; }}
+  .code {{ font: 600 30px/1.2 ui-monospace, Menlo, monospace; letter-spacing: .06em; }}
 </style>
 </head>
 <body>
 <main id="box" class="waiting">
   <h1>Approve in June on your phone</h1>
-  <p>{name} wants to connect to June. Open June and tap Approve.</p>
+  <p>{name} wants to connect to June. Open June, check it shows this code, and tap Approve.</p>
+  <p class="code">{match}</p>
   <p class="status" id="status">Waiting…</p>
   <noscript><p>Turn on JavaScript to finish connecting.</p></noscript>
 </main>
@@ -351,5 +372,5 @@ HEADERS = {
 }
 
 
-def approve_page(name: str) -> str:
-    return PAGE.format(name=html.escape(name), script=_SCRIPT)
+def approve_page(name: str, match: str = "") -> str:
+    return PAGE.format(name=html.escape(name), match=html.escape(match), script=_SCRIPT)
