@@ -52,6 +52,7 @@ ALLOWED = {
     "workroom.py": {"run", "put"},  # the workroom's own command line
     "rooms.py": {"run", "put", "spawn"},  # the rooms' back ends for commands, the browser and tool programs
     "commands.py": {"write_file", "run_command"},  # Commands.run_in_room, which only the gate calls
+    "app_packages/runtime.py": {"run", "put", "spawn", "call_tool"},  # an app's rooms, and AppRuntime.call_tool, which only the gate calls
 }
 
 

@@ -278,6 +278,13 @@ def agent_tool(tools, name: str, arguments: dict, turn: dict) -> Hand:
     return Hand(name, lambda: tools.run(name, arguments, turn))
 
 
+def app_call(runtime, record, manifest, account: str, tool, arguments: dict) -> Hand:
+    """One of an app's tools, in its room (``app_packages/runtime.py``). Returns (what came back, whether it failed)."""
+    return Hand(
+        "use an app's tool", lambda: runtime.call_tool(record, manifest, account, tool, arguments), lambda sent: "failed" if sent[1] else "ok"
+    )
+
+
 def mcp_call(hub, server: str, tool: str, arguments: dict) -> Hand:
     """A tool on another tool server, by its own names. Returns (what came back, whether it failed)."""
     return Hand("call a tool server", lambda: hub.call_tool(server, tool, arguments), lambda sent: "failed" if sent[1] else "ok")

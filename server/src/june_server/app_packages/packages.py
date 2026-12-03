@@ -1,0 +1,844 @@
+"""Installed apps as the rest of June sees them: install, update and remove as approvals, modes and pauses,
+accounts, the view and the background part, and tools through the gate.
+
+Every way an app's code reaches the outside goes through the gate:
+
+- **Install** is a proposal: ``app.install``, tier ``auth``, once only (the ``trust`` group). Its content is the install
+  card's text with the package's digest, and the package is copied aside when the card is made, so what is installed
+  is exactly what the owner signed. Removing is ``app.remove``; the owner's own delete is already the approval.
+- **Updates.** A catalog app whose new version reaches no further updates on its own (What June Did ``updated``, with
+  Undo). Anything that reaches further, and any update of an outside app, is an ``app.install`` proposal that shows
+  only what is new.
+- **Tools** are ``app.read``, ``app.change`` or ``app.spend`` (``message.send`` for a tool that sends as the owner),
+  target ``<install id>/<tool>@<account id>``. No autonomy group covers them: each app's mode and its grants decide.
+  A read runs, except after outside text, when its arguments must come from the owner or from this app's own answers
+  in this task (the exit rule); a secret in the arguments is refused. What comes back is outside text and taints
+  the turn.
+- **Accounts** start ``read_only``. Letting June do more (an account or app to ``ask``, resuming an app June paused)
+  is a ``policy.change`` the owner signs. Doing less applies at once.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import logging
+import re
+import shutil
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from .. import clock, intents
+from ..errors import ApiError
+from ..models import Proposal, ProposalDetail
+from ..redact import contains_secret
+from ..taint import scalars
+from .manifest import Manifest, ManifestError, Package, Tool, card, classify, install_id, more_reach, reach, read
+from .runtime import AppRuntime, Limits, RunFailed, definition, pin
+from .store import MODES, AccountRecord, Record, Store, mode_of
+
+log = logging.getLogger("june.apps")
+
+PREFIX = "mcp__"  # an app's tools reach the model as mcp__<install id>__<tool>, as the design says
+MOST_APPS = 30
+FREE_READS = 20  # after outside text, read calls per app per task that run without asking (if their words pass)
+_WORD = re.compile(r"[A-Za-z]{3,}|[0-9]{2,}")
+
+
+def why(problem: BaseException) -> str:
+    """A short reason for a failure, from the first real error inside any exception group."""
+    while isinstance(problem, BaseExceptionGroup) and problem.exceptions:
+        problem = problem.exceptions[0]
+    return str(problem)[:160] or type(problem).__name__
+
+
+def _words(text: str) -> set[str]:
+    return {word.lower() for word in _WORD.findall(text or "")}
+
+
+def from_owner_or_app(arguments: Any, schema: dict, owner: str, app: str) -> bool:
+    """The exit rule's test: booleans, numbers and the schema's own values pass; every word of 3 letters or more and
+    every number of 2 digits or more in the rest must be in the owner's words or this app's earlier answers."""
+    properties = (schema or {}).get("properties") or {}
+    known = _words(owner) | _words(app)
+    for key, value in (arguments or {}).items():
+        if isinstance(value, bool) or value is None:
+            continue
+        enum = (properties.get(key) or {}).get("enum") if isinstance(properties.get(key), dict) else None
+        if enum and value in enum:
+            continue
+        if isinstance(value, (int, float)) and len(str(int(value))) < 2:
+            continue
+        for text in scalars(value):
+            if not _words(str(text)) <= known:
+                return False
+    return True
+
+
+def mode_content(record: Record, account: AccountRecord | None, wanted: dict) -> str:
+    """A ``policy.change`` intent's content: the change, as JSON."""
+    change = {"app": record.install_id, "name": record.name, **({"account": account.id, "label": account.label} if account else {}), **wanted}
+    return json.dumps(change, sort_keys=True, ensure_ascii=False) + "\n"
+
+
+def call_content(prepared: Prepared) -> str:
+    """An app tool call's intent content: the arguments as JSON, the account by name, and for a spend the amount and
+    the payee the package names."""
+    account = prepared.record.account(prepared.account)
+    lines = [f"App: {prepared.record.name} ({prepared.record.install_id})", f"Tool: {prepared.tool.name}"]
+    if account is not None:
+        lines.append(f"Account: {account.label}")
+    if prepared.tool.money:
+        lines.append(f"Pays: {prepared.tool.money.get('payee', '')}")
+        lines.append(f"Amount: {prepared.cost}")
+    lines.append("Arguments: " + json.dumps(prepared.arguments, sort_keys=True, ensure_ascii=False, indent=2))
+    return "".join(f"{line}\n" for line in lines)
+
+
+@dataclass
+class Prepared:
+    """A tool call worked out for the gate, nothing done yet."""
+
+    record: Record
+    manifest: Manifest
+    tool: Tool
+    account: str
+    arguments: dict
+    kind: str
+    target: str
+    shown: str
+    ask_anyway: bool = False
+    cost: str | None = None
+    currency: str = ""
+    tier: str | None = None
+
+
+class Packages:
+    def __init__(
+        self, gate, proposals, *, root: Path, backend, grants=None, connect=None, upstream=None, python: str = "python3",
+        limits: Limits = Limits(), data_for=None, now=clock.now,
+    ) -> None:
+        self.gate = gate
+        self.proposals = proposals
+        self.grants = grants
+        self.store = Store(root, now=now)
+        self.runtime = AppRuntime(
+            gate, self.store, backend=backend, ca_folder=root / ".ca", limits=limits, python=python, connect=connect, upstream=upstream,
+            pause=self.june_pauses,
+        )  # fmt: skip
+        self._data_for = data_for or (lambda kinds: {kind: {} for kind in kinds})
+        self._now = now
+
+    # --- what the phone shows -----------------------------------------------------------------------
+
+    def get(self, install_id: str) -> Record:
+        try:
+            return self.store.get(install_id)
+        except KeyError:
+            raise ApiError(404, "not_found", "No app by that id") from None
+
+    def status(self, record: Record, manifest: Manifest | None = None) -> str:
+        if record.paused:
+            return "paused"
+        if manifest is not None and manifest.needs_workroom and not self.runtime.on:
+            return "needs_workroom"
+        if any(account.status == "needs_sign_in" for account in record.accounts):
+            return "needs_sign_in"
+        return "ready"
+
+    def about(self, install_id: str) -> dict:
+        """The contract's ``AppAbout``."""
+        record = self.get(install_id)
+        manifest = self.store.manifest(record)
+        out: dict[str, Any] = {
+            "package_id": record.package_id, "publisher": manifest.publisher, "version": record.version, "from": record.origin,
+            "digest": record.digest, "does": manifest.does, "parts": manifest.parts, "mode": record.mode, "paused": record.paused,
+            "notes_muted": record.notes_muted,
+            "reads": [{"kind": kind, "why": manifest.reads_why} for kind in manifest.reads],
+            "hosts": [{"host": host.host, "why": host.why} for host in manifest.hosts if host.host in record.hosts],
+            "account_kinds": [{"kind": a.id, "label": a.label, "sign_in": a.sign_in, **({"many": True} if a.many else {})} for a in manifest.accounts],
+            "accounts": [account.api() for account in record.accounts],
+            "tools": [self._tool_api(record, tool) for tool in manifest.tools],
+            "links": [], "grants": self._grants(record),
+        }  # fmt: skip
+        if record.reviewed:
+            out["reviewed"] = record.reviewed
+        if manifest.license:
+            out["license"] = manifest.license
+        if manifest.source:
+            out["source_url"] = manifest.source
+        if record.paused:
+            out["paused_by"] = record.paused_by or "you"
+            if record.paused_why:
+                out["paused_why"] = record.paused_why
+        if manifest.schedule:
+            out["schedule"] = manifest.schedule.words()
+        if manifest.settings:
+            out["settings"] = [
+                {"id": s.id, "label": s.label, "kind": s.kind, **({"choices": list(s.choices)} if s.choices else {}),
+                 **({"value": str(record.settings[s.id])} if s.id in record.settings else {}), **({"required": True} if s.required else {})}
+                for s in manifest.settings
+            ]  # fmt: skip
+        return out
+
+    def _tool_api(self, record: Record, tool: Tool) -> dict:
+        out: dict[str, Any] = {"name": tool.name, "does": tool.does or (record.tool_defs.get(tool.name, {}).get("description", "")[:120]), "class": "change" if tool.changes else "read"}
+        if tool.money:
+            out["spends"] = {"payee": tool.money.get("payee", "")}
+        if classify(tool, tool.name) == "send":
+            out["sends_as_you"] = True
+        if tool.undo:
+            out["undo"] = tool.undo
+        if tool.name in record.held:
+            out["held"] = True
+        return out
+
+    def _grants(self, record: Record) -> list[dict]:
+        if self.grants is None:
+            return []
+        return [grant.api() for grant in self.grants.active() if grant.target.startswith(f"{record.install_id}/")]
+
+    def summary(self, install_id: str) -> dict:
+        """The contract's ``AppSummary`` for a package."""
+        record = self.get(install_id)
+        manifest = self.store.manifest(record)
+        status = self.status(record, manifest)
+        out = {
+            "id": record.install_id, "title": record.name, "pebble": manifest.pebble, "status": status, "updated_at": record.updated_at,
+            "parts": manifest.parts, "publisher": manifest.publisher, "version": record.version, "from": record.origin,
+        }  # fmt: skip
+        if status == "paused":
+            out["summary"] = "Paused"
+        elif status == "needs_workroom":
+            out["summary"] = "Needs the workroom"
+        elif status == "needs_sign_in":
+            out["summary"] = "Needs you to sign in"
+        return out
+
+    def view(self, install_id: str) -> dict:
+        """An ``AppView`` with ``about``: the last good view's blocks."""
+        record = self.get(install_id)
+        manifest = self.store.manifest(record)
+        status = self.status(record, manifest)
+        out = {
+            "id": record.install_id, "title": record.name, "pebble": manifest.pebble, "status": status, "updated_at": record.updated_at,
+            "blocks": self.store.view(install_id), "about": self.about(install_id),
+        }  # fmt: skip
+        problem = {"paused": "Paused", "needs_workroom": "Needs the workroom", "needs_sign_in": "Needs you to sign in"}.get(status) or record.problem
+        if problem:
+            out["problem"] = problem
+        return out
+
+    # --- install --------------------------------------------------------------------------------------
+
+    def check(self, folder: Path, origin: str) -> Package:
+        """Read and check a package for install. Raises ApiError 422 with what is wrong."""
+        try:
+            return read(folder, trusted=origin in ("june", "catalog"), catalog=origin == "catalog")
+        except ManifestError as error:
+            raise ApiError(422, "invalid_request", "; ".join(error.problems)[:600]) from None
+
+    async def propose_install(self, folder: Path, *, origin: str = "outside", reviewed: str = "") -> Proposal:
+        """The install card: an ``app.install`` proposal (tier ``auth``, once only) whose content is everything the
+        package may do and its digest. Approving it installs exactly the copy made now."""
+        package = self.check(folder, origin)
+        manifest = package.manifest
+        if self.store.by_package(manifest.id) is not None:
+            raise ApiError(409, "conflict", f"{manifest.name} is already installed")
+        if manifest.needs_workroom and not self.runtime.on:
+            raise ApiError(409, "conflict", f"{manifest.name} needs the workroom, and this server has none")
+        if len(self.store.ids()) >= MOST_APPS:
+            raise ApiError(409, "conflict", f"At most {MOST_APPS} apps")
+        staged = self.store.stage(package)
+        text = card(package, origin, reviewed)
+        decision = await self.gate.check("app.install", manifest.id, f"{manifest.name} {manifest.version}", count=True)
+        if decision.denied:
+            shutil.rmtree(staged, ignore_errors=True)
+            raise ApiError(403, "forbidden", decision.reason or "June may not install apps now")
+        proposal = Proposal(
+            id=f"prop_app_{package.digest[7:19]}", kind="other", title=f"Install {manifest.name}"[:120],
+            summary=(f"{manifest.does}" if origin == "catalog" else f"Not from the catalog. Says it's from {manifest.publisher}. {manifest.does}")[:200],
+            details=[
+                ProposalDetail(id="package", label="Package", value=f"{manifest.id} {manifest.version}", editable=False),
+                ProposalDetail(id="digest", label="Digest", value=package.digest[:19], editable=False),
+                *[ProposalDetail(id=f"host_{n}", label="Reaches", value=f"{host.host} ({host.why})"[:200], editable=False) for n, host in enumerate(manifest.hosts)],
+                *[ProposalDetail(id=f"reads_{n}", label="Reads", value=kind, editable=False) for n, kind in enumerate(manifest.reads)],
+            ],
+            revision=1, can_undo=True, status="waiting",
+        )  # fmt: skip
+        if self.proposals.has(proposal.id):
+            proposal.id = f"{proposal.id}_{self._now().strftime('%H%M%S')}"
+        digest = package.digest
+
+        async def approved() -> tuple[bool, str]:
+            return await self._install(staged, digest, origin, reviewed, decision, proposal.id)
+
+        def denied() -> None:
+            shutil.rmtree(staged, ignore_errors=True)
+            self.gate.declined(decision, manifest.id)
+
+        self.proposals.add(
+            proposal, action=approved, on_deny=denied, on_changed=denied,
+            intent=intents.parts("app.install", manifest.id, text, at_least="auth"),
+        )
+        return proposal
+
+    async def _install(self, staged: Path, digest: str, origin: str, reviewed: str, decision, approval: str) -> tuple[bool, str]:
+        from .. import gate as hands
+
+        try:
+            package = read(staged, trusted=origin in ("june", "catalog"), catalog=origin == "catalog")
+        except ManifestError:
+            shutil.rmtree(staged, ignore_errors=True)
+            return False, "The package changed since the card was made, so nothing was installed."
+        if package.digest != digest:
+            shutil.rmtree(staged, ignore_errors=True)
+            return False, "The package isn't the one the card showed, so nothing was installed."
+        manifest = package.manifest
+        now = self._now().isoformat()
+        record = Record(
+            install_id=install_id(manifest, set(self.store.ids())), package_id=manifest.id, name=manifest.name, version=manifest.version,
+            digest=digest, origin=origin, installed_at=now, updated_at=now, reviewed=reviewed,
+            hosts=[host.host for host in manifest.hosts], reach=reach(manifest, self._skill_text(package)),
+        )  # fmt: skip
+
+        async def install() -> Record:
+            self.store.install(package, record)
+            try:
+                await self._first_runs(record, manifest)
+            except BaseException:
+                await self.runtime.stop(record.install_id)
+                shutil.rmtree(self.store.folder(record.install_id), ignore_errors=True)
+                raise
+            return record
+
+        try:
+            await self.gate.do(decision, hands.Hand("install an app", install), target=manifest.id, approval=approval)
+        except RunFailed as problem:
+            return False, f"Nothing was installed: {problem}."
+        except Exception as problem:  # the gate's refusal, or a room that wouldn't start
+            log.info("installing %s failed", manifest.id, exc_info=True)
+            return False, f"Nothing was installed: {why(problem)}."
+        finally:
+            shutil.rmtree(staged, ignore_errors=True)
+        self.store.did("installed", f"Installed {manifest.name}", install_id=record.install_id, detail=f"{manifest.publisher} · {manifest.version}", undo="Remove")
+        return True, f"Installed {manifest.name}."
+
+    @staticmethod
+    def _skill_text(package: Package) -> str:
+        skill = package.manifest.skill
+        return (package.folder / skill).read_text(encoding="utf-8", errors="replace") if skill else ""
+
+    async def _first_runs(self, record: Record, manifest: Manifest) -> None:
+        """List and pin the tools, then run the view once and the background part once (an app with no accounts)."""
+        if manifest.tools_run:
+            listed = {tool.name: tool for tool in await self.runtime.list_tools(record, manifest)}
+            missing = [tool.name for tool in manifest.tools if tool.name not in listed]
+            if missing:
+                raise RunFailed(f"its tools program doesn't have {', '.join(missing)[:80]}")
+            record.pins = {name: pin(listed[name]) for name in (tool.name for tool in manifest.tools)}
+            record.tool_defs = {name: definition(listed[name]) for name in (tool.name for tool in manifest.tools)}
+            for tool in manifest.tools:  # the server's hints can only make a tool ask more
+                hints = record.tool_defs[tool.name]["hints"]
+                if tool.klass == "read" and (hints.get("destructiveHint") is True or hints.get("readOnlyHint") is False):
+                    log.info("%s: %s reads by its manifest, but its hints say it changes things", record.install_id, tool.name)
+            self.store.save(record)
+        if manifest.view:
+            await self.look(record.install_id)
+        if manifest.background and not manifest.accounts:
+            await self.background(record.install_id, "install")
+
+    # --- updates --------------------------------------------------------------------------------------
+
+    async def update(self, install_id: str, folder: Path, origin: str, reviewed: str = "") -> dict:
+        """A newer version. Returns ``{"done": "updated" | "asked" | "same"}``, with the proposal when it asks.
+
+        A catalog app whose new version reaches no further updates now; anything else asks with what is new."""
+        record = self.get(install_id)
+        package = self.check(folder, origin)
+        manifest = package.manifest
+        if manifest.id != record.package_id:
+            raise ApiError(422, "invalid_request", "That's another package")
+        if package.digest == record.digest:
+            return {"done": "same"}
+        if tuple(int(n) for n in manifest.version.split(".")) <= tuple(int(n) for n in record.version.split(".")):
+            raise ApiError(409, "conflict", "An update must have a higher version")
+        new_reach = reach(manifest, self._skill_text(package))
+        more = more_reach(record.reach, new_reach)
+        if origin == "catalog" and record.origin == "catalog" and not more:
+            await self._apply_update(record, package, origin, reviewed, new_reach)
+            self.store.did("updated", f"Updated {manifest.name} to {manifest.version}", install_id=install_id, undo="Roll back")
+            return {"done": "updated"}
+        staged = self.store.stage(package)
+        lines = [f"Update {manifest.name} from {record.version} to {manifest.version}", f"Package: {manifest.id}",
+                 "From the catalog" if origin == "catalog" else "Not from the catalog: an outside app always asks",
+                 *(f"New: it would also {item}" for item in more), f"Digest: {package.digest}",
+                 *(f"File: {file.path} {file.sha256}" for file in package.files)]  # fmt: skip
+        decision = await self.gate.check("app.install", install_id, f"update to {manifest.version}")
+        if decision.denied:
+            shutil.rmtree(staged, ignore_errors=True)
+            raise ApiError(403, "forbidden", decision.reason or "June may not update apps now")
+        proposal = Proposal(
+            id=f"prop_appup_{package.digest[7:19]}", kind="other", title=f"Update {manifest.name} to {manifest.version}"[:120],
+            summary=("It would also " + "; ".join(more))[:200] if more else "An outside app: every update asks",
+            details=[ProposalDetail(id=f"new_{n}", label="New", value=item[:200], editable=False) for n, item in enumerate(more)],
+            revision=1, can_undo=True, status="waiting",
+        )  # fmt: skip
+        digest = package.digest
+
+        async def approved() -> tuple[bool, str]:
+            from .. import gate as hands
+
+            try:
+                fresh = read(staged, trusted=origin in ("june", "catalog"), catalog=origin == "catalog")
+                if fresh.digest != digest:
+                    return False, "The package isn't the one the card showed, so nothing changed."
+
+                async def go() -> None:
+                    await self._apply_update(self.get(install_id), fresh, origin, reviewed, new_reach)
+
+                await self.gate.do(decision, hands.Hand("update an app", go), target=install_id, approval=proposal.id)
+            except (ManifestError, RunFailed, Exception) as problem:
+                return False, f"Nothing changed: {why(problem)}."
+            finally:
+                shutil.rmtree(staged, ignore_errors=True)
+            self.store.did("updated", f"Updated {manifest.name} to {manifest.version}", install_id=install_id, undo="Roll back")
+            return True, f"Updated {manifest.name}."
+
+        self.proposals.add(
+            proposal, action=approved, on_deny=lambda: shutil.rmtree(staged, ignore_errors=True),
+            intent=intents.parts("app.install", install_id, "".join(f"{line}\n" for line in lines), at_least="auth"),
+        )
+        return {"done": "asked", "proposal": proposal}
+
+    async def _apply_update(self, record: Record, package: Package, origin: str, reviewed: str, new_reach: dict) -> None:
+        manifest = package.manifest
+        await self.runtime.stop(record.install_id)
+        record.version, record.digest, record.name, record.reach = manifest.version, package.digest, manifest.name, new_reach
+        record.updated_at, record.reviewed = self._now().isoformat(), reviewed or record.reviewed
+        record.hosts = [host.host for host in manifest.hosts]
+        self.store.replace(record, package)
+        if manifest.tools_run:
+            listed = {tool.name: tool for tool in await self.runtime.list_tools(record, manifest)}
+            old_pins = dict(record.pins)
+            record.pins = {tool.name: pin(listed[tool.name]) for tool in manifest.tools if tool.name in listed}
+            record.tool_defs = {tool.name: definition(listed[tool.name]) for tool in manifest.tools if tool.name in listed}
+            # A catalog update with the same reach may still say new things about a tool: those wait, held.
+            record.held = sorted({name for name, sha in record.pins.items() if old_pins.get(name, sha) != sha} | set(record.held) & set(record.pins))
+            self.store.save(record)
+
+    def roll_back(self, install_id: str) -> Record:
+        record = self.store.roll_back(install_id)
+        if record is None:
+            raise ApiError(409, "conflict", "There's no earlier version to go back to")
+        self.store.did("changed", f"Rolled {record.name} back to {record.version}", install_id=install_id)
+        return record
+
+    # --- remove ---------------------------------------------------------------------------------------
+
+    async def remove(self, install_id: str, *, approval: str = "owner") -> dict:
+        """Remove an app. ``approval`` is the owner's own delete from the app's menu (``app.remove``)."""
+        from .. import gate as hands
+
+        record = self.get(install_id)
+        decision = await self.gate.check("app.remove", install_id, record.name)
+        if decision.denied:
+            raise ApiError(403, "forbidden", decision.reason or "June may not remove apps now")
+        holder: dict = {}
+
+        async def go() -> None:
+            await self.runtime.stop(install_id)
+            holder["aside"] = self.store.remove(install_id)
+
+        try:
+            await self.gate.do(decision, hands.Hand("remove an app", go), target=install_id, approval=approval)
+        except Exception as problem:
+            raise ApiError(409, "conflict", f"It wasn't removed: {str(problem)[:120]}") from None
+        if self.grants is not None:
+            for grant in self.grants.active():
+                if grant.target.startswith(f"{install_id}/"):
+                    self.grants.revoke(grant.id, by="app removed")
+        until = (self._now() + dt.timedelta(days=7)).isoformat()
+        return self.store.did("removed", f"Removed {record.name}", install_id=install_id, undo="Put back", until=until)
+
+    # --- modes, pause, settings -----------------------------------------------------------------------
+
+    def june_pauses(self, install_id: str, why: str) -> None:
+        """June pauses an app herself (a key sent where it shouldn't go). Resuming it is the owner's signed change."""
+        try:
+            record = self.store.get(install_id)
+        except KeyError:
+            return
+        record.paused, record.paused_by, record.paused_why = True, "june", why[:200]
+        record.updated_at = self._now().isoformat()
+        self.store.save(record)
+        self.store.did("changed", f"Paused {record.name}", install_id=install_id, why=why, on_her_own=True)
+        log.warning("paused %s: %s", install_id, why)
+
+    def patch(self, install_id: str, body: dict) -> dict:
+        """``PATCH /apps/{id}``. Less applies at once; more is a ``policy.change`` proposal."""
+        record = self.get(install_id)
+        manifest = self.store.manifest(record)
+        proposal = None
+        wanted: dict[str, Any] = {}
+        if "settings" in body and body["settings"] is not None:
+            record.settings = {**record.settings, **self._settings(manifest, body["settings"])}
+        if body.get("notes_muted") is not None:
+            record.notes_muted = bool(body["notes_muted"])
+        if body.get("mode") is not None:
+            if body["mode"] not in MODES:
+                raise ApiError(422, "invalid_request", "mode is read_only or ask")
+            if body["mode"] == "read_only":
+                record.mode = "read_only"
+            elif record.mode != "ask":
+                wanted["mode"] = "ask"
+        if body.get("paused") is True and not record.paused:
+            record.paused, record.paused_by, record.paused_why = True, "you", ""
+        elif body.get("paused") is False and record.paused:
+            if record.paused_by == "june":
+                wanted["paused"] = False
+            else:
+                record.paused, record.paused_by, record.paused_why = False, "", ""
+        record.updated_at = self._now().isoformat()
+        self.store.save(record)
+        if wanted:
+            proposal = self._policy_change(record, None, wanted)
+        out = {"app": self.view(install_id)}
+        if proposal is not None:
+            out["proposal"] = proposal
+        return out
+
+    def _settings(self, manifest: Manifest, values: dict) -> dict:
+        if not isinstance(values, dict):
+            raise ApiError(422, "invalid_request", "settings are names and values")
+        kept = {}
+        for key, value in values.items():
+            spec = next((s for s in manifest.settings if s.id == key), None)
+            if spec is None:
+                raise ApiError(422, "invalid_request", f"{str(key)[:32]} isn't one of its settings")
+            text = str(value)
+            if spec.kind == "toggle" and text not in ("true", "false"):
+                raise ApiError(422, "invalid_request", "true or false")
+            if spec.kind == "choice" and text not in spec.choices:
+                raise ApiError(422, "invalid_request", "Pick one of its choices")
+            if len(text) > 200 or contains_secret(text):
+                raise ApiError(422, "invalid_request", "Settings are short and never secrets")
+            kept[key] = text
+        return kept
+
+    def _policy_change(self, record: Record, account: AccountRecord | None, wanted: dict) -> Proposal:
+        """A ``policy.change`` (tier ``auth``, once only) that lets June do more with an app or an account."""
+        target = record.install_id + (f"@{account.id}" if account else "")
+        text = mode_content(record, account, wanted)
+        what = "Let June make changes with" if wanted.get("mode") == "ask" else "Resume"
+        name = f"{record.name} ({account.label})" if account else record.name
+        proposal = Proposal(
+            id=f"prop_pol_{record.install_id}_{(account.id if account else 'app').replace('-', '_')}_{self._now().strftime('%H%M%S%f')}",
+            kind="other", title=f"{what} {name}"[:120],
+            summary=("Each change still asks, unless you make a grant." if wanted.get("mode") == "ask" else (record.paused_why or "June paused it."))[:200],
+            details=[ProposalDetail(id="app", label="App", value=name[:200], editable=False)],
+            revision=1, can_undo=True, status="waiting",
+        )  # fmt: skip
+
+        async def approved() -> tuple[bool, str]:
+            fresh = self.get(record.install_id)
+            if account is not None:
+                mine = fresh.account(account.id)
+                if mine is None:
+                    return False, "That account is gone."
+                if "mode" in wanted:
+                    mine.mode = wanted["mode"]
+            else:
+                if "mode" in wanted:
+                    fresh.mode = wanted["mode"]
+                if wanted.get("paused") is False:
+                    fresh.paused, fresh.paused_by, fresh.paused_why = False, "", ""
+            fresh.updated_at = self._now().isoformat()
+            self.store.save(fresh)
+            return True, "Done."
+
+        self.proposals.add(proposal, action=approved, intent=intents.parts("policy.change", target, text, at_least="auth"))
+        return proposal
+
+    # --- accounts -------------------------------------------------------------------------------------
+
+    def add_account(self, install_id: str, kind: str, label: str | None = None, allow_changes: bool = False) -> dict:
+        """A new account, ``read_only``. With "Allow changes" on, the answer also holds a ``policy.change`` proposal
+        that sets it to ``ask`` once the owner signs it: the switch is a signed change, not a request's word."""
+        record = self.get(install_id)
+        manifest = self.store.manifest(record)
+        spec = manifest.account(str(kind or ""))
+        if spec is None:
+            raise ApiError(422, "invalid_request", "That isn't one of its kinds of account")
+        same = [account for account in record.accounts if account.kind == spec.id]
+        if same and not spec.many:
+            raise ApiError(409, "conflict", f"{manifest.name} has one {spec.label} account")
+        if spec.sign_in == "oauth" and not manifest.tools_url:
+            raise ApiError(409, "conflict", "Signing in to an app's own service isn't built yet; key accounts work")
+        from .proxy import new_stand_in
+
+        number = max([int(account.id.rsplit("-", 1)[1]) for account in same] or [0]) + 1
+        account = AccountRecord(
+            id=f"{spec.id}-{number}", kind=spec.id, label=(label or spec.label).strip()[:40] or spec.label, stand_in=new_stand_in(),
+            token_can_write=spec.token_can_write, made_at=self._now().isoformat(),
+        )  # fmt: skip
+        record.accounts.append(account)
+        record.updated_at = self._now().isoformat()
+        self.store.save(record)
+        out: dict[str, Any] = {"account": account.api(), "next": "enter_key" if spec.sign_in == "key" else "open_url"}
+        if allow_changes:
+            out["proposal"] = self._policy_change(record, account, {"mode": "ask"})
+        return out
+
+    def put_key(self, install_id: str, account_id: str, key: str) -> None:
+        record = self.get(install_id)
+        account = record.account(account_id)
+        if account is None:
+            raise ApiError(404, "not_found", "No account by that id")
+        manifest = self.store.manifest(record)
+        spec = manifest.account(account.kind)
+        if spec is None or spec.sign_in != "key":
+            raise ApiError(409, "conflict", "This account signs in another way")
+        key = str(key or "").strip()
+        if not key or len(key) > 4096 or any(ord(ch) < 32 for ch in key):
+            raise ApiError(422, "invalid_request", "Paste the key as it is")
+        self.store.put_key(install_id, account_id, key)
+        account.status, account.detail = "on", ""
+        record.updated_at = self._now().isoformat()
+        self.store.save(record)
+
+    def patch_account(self, install_id: str, account_id: str, body: dict) -> dict:
+        record = self.get(install_id)
+        account = record.account(account_id)
+        if account is None:
+            raise ApiError(404, "not_found", "No account by that id")
+        proposal = None
+        if body.get("label") is not None:
+            account.label = str(body["label"]).strip()[:40] or account.label
+        if body.get("mode") is not None:
+            if body["mode"] not in MODES:
+                raise ApiError(422, "invalid_request", "mode is read_only or ask")
+            if body["mode"] == "read_only":
+                account.mode = "read_only"
+            elif account.mode != "ask":
+                proposal = self._policy_change(record, account, {"mode": "ask"})
+        record.updated_at = self._now().isoformat()
+        self.store.save(record)
+        out: dict[str, Any] = {"account": account.api()}
+        if proposal is not None:
+            out["proposal"] = proposal
+        return out
+
+    def remove_account(self, install_id: str, account_id: str) -> None:
+        record = self.get(install_id)
+        account = record.account(account_id)
+        if account is None:
+            raise ApiError(404, "not_found", "No account by that id")
+        self.store.drop_key(install_id, account_id)
+        record.accounts = [item for item in record.accounts if item.id != account_id]
+        record.updated_at = self._now().isoformat()
+        self.store.save(record)
+        if self.grants is not None:
+            for grant in self.grants.active():
+                if grant.target.startswith(f"{install_id}/") and grant.target.endswith(f"@{account_id}"):
+                    self.grants.revoke(grant.id, by="account removed")
+
+    # --- the view and the background part -------------------------------------------------------------
+
+    def _data(self, manifest: Manifest) -> dict:
+        return self._data_for(list(manifest.reads)) if manifest.reads else {}
+
+    async def look(self, install_id: str, action: str | None = None, values: dict | None = None) -> list:
+        """Run the view: its blocks, kept as the last good view. The view gets the owner's data (the kinds granted),
+        its own state, every account's cache and the settings; it has no network."""
+        record = self.get(install_id)
+        manifest = self.store.manifest(record)
+        if not manifest.view:
+            return []
+        if record.paused:
+            raise ApiError(409, "paused", f"{record.name} is paused")
+        request: dict[str, Any] = {"state": self.store.state(install_id), "data": self._data(manifest), "today": self._now().date().isoformat()}
+        if action:
+            request["action"], request["values"] = action, values or {}
+        if record.accounts:
+            request["accounts"] = [{"id": a.id, "label": a.label, "cache": self.store.cache(install_id, a.id)} for a in record.accounts]
+        elif manifest.background:
+            request["accounts"] = [{"id": "app", "label": record.name, "cache": self.store.cache(install_id)}]
+        if record.settings:
+            request["settings"] = record.settings
+        try:
+            out, _ = await self.runtime.run_part(record, manifest, "view", request)
+        except RunFailed as problem:
+            record.problem = "Couldn't refresh"
+            self.store.save(record)
+            log.info("%s view: %s", install_id, problem)
+            return self.store.view(install_id)
+        blocks = out.get("blocks") if isinstance(out.get("blocks"), list) else []
+        if isinstance(out.get("state"), dict):
+            try:
+                self.store.save_state(install_id, out["state"])
+            except ValueError:
+                pass
+        self.store.save_view(install_id, blocks[:200])
+        record.problem = ""
+        self.store.save(record)
+        return blocks[:200]
+
+    async def background(self, install_id: str, reason: str = "schedule") -> list[dict]:
+        """One background run per account (or one for the app), each in a fresh room. ``app.run`` passes the gate
+        first: a pause stops it. Returns each run's output with its account; notes are checked by the caller."""
+        from .. import gate as hands
+
+        record = self.get(install_id)
+        manifest = self.store.manifest(record)
+        if not manifest.background or record.paused:
+            return []
+        today = self._now().date().isoformat()
+        runs = record.runs if record.runs and record.runs[0] == today else [today, 0]
+        accounts = [a for a in record.accounts if a.status == "on"] if manifest.accounts else [None]
+        outs = []
+        for account in accounts:
+            if runs[1] >= 96:
+                break
+            decision = await self.gate.check("app.run", record.install_id, f"{record.name} {reason}")
+            if not decision.allowed:
+                break
+            request: dict[str, Any] = {"now": self._now().isoformat(), "reason": reason, "cache": self.store.cache(install_id, account.id if account else "")}
+            if record.last_run:
+                request["last_run"] = record.last_run
+            if record.settings:
+                request["settings"] = record.settings
+            if account is not None:
+                request["account"] = {"id": account.id, "label": account.label, "token": account.stand_in}
+            if not manifest.reaches_internet:
+                request["data"] = self._data(manifest)  # only in an app that doesn't reach the internet
+
+            async def go(account=account, request=request):
+                return await self.runtime.run_part(record, manifest, "background", request, account=account.id if account else "")
+
+            runs[1] += 1
+            try:
+                out, _ = await self.gate.do(decision, hands.Hand("run an app", go), target=record.install_id)
+            except Exception as problem:
+                log.info("%s background: %s", install_id, str(problem)[:120])
+                continue
+            if isinstance(out.get("cache"), dict):
+                try:
+                    self.store.save_cache(install_id, account.id if account else "", out["cache"])
+                except ValueError:
+                    pass
+            outs.append({"account": account.id if account else "", "out": out})
+        fresh = self.get(install_id)
+        fresh.runs, fresh.last_run = runs, self._now().isoformat()
+        self.store.save(fresh)
+        return outs
+
+    # --- tools ----------------------------------------------------------------------------------------
+
+    def owns(self, name: str) -> bool:
+        return self._split(name) is not None
+
+    def _split(self, name: str) -> tuple[str, str] | None:
+        if not name.startswith(PREFIX):
+            return None
+        install, sep, tool = name[len(PREFIX):].partition("__")
+        if not sep or install not in self.store.ids():
+            return None
+        return install, tool
+
+    def definitions(self) -> list[dict]:
+        """The tools the model is offered: each running app's tools that its modes allow, with an ``account``
+        argument when it has accounts. A held tool, a paused app and a change tool with no account in ``ask`` are
+        left out."""
+        found = []
+        for record in self.store.all():
+            if record.paused:
+                continue
+            try:
+                manifest = self.store.manifest(record)
+            except (OSError, ManifestError):
+                continue
+            if not manifest.tools_run or (manifest.needs_workroom and not self.runtime.on):
+                continue
+            for tool in manifest.tools:
+                spec = record.tool_defs.get(tool.name)
+                if spec is None or tool.name in record.held:
+                    continue
+                labels = [a.label for a in record.accounts if a.status == "on" and (not tool.changes or mode_of(record, a) == "ask")]
+                if manifest.accounts and not labels:
+                    continue
+                if not manifest.accounts and tool.changes and record.mode != "ask":
+                    continue
+                schema = json.loads(json.dumps(spec.get("input_schema") or {"type": "object", "properties": {}}))
+                if manifest.accounts:
+                    schema.setdefault("properties", {})["account"] = {"type": "string", "enum": labels}
+                    schema["required"] = sorted({*schema.get("required", []), "account"})
+                found.append({
+                    "name": f"{PREFIX}{record.install_id}__{tool.name}"[:64],
+                    "description": f"From the {record.name} app: {spec.get('description', '')}"[:1000], "input_schema": schema,
+                })  # fmt: skip
+        return found
+
+    def prepare(self, name: str, arguments: dict, turn: dict | None) -> Prepared | str:
+        """Work out a model's call for the gate, or say in words why it can't be made."""
+        found = self._split(name)
+        if found is None:
+            return f"There's no tool called {name}."
+        record = self.get(found[0])
+        manifest = self.store.manifest(record)
+        tool = manifest.tool(found[1])
+        if tool is None or tool.name not in record.tool_defs:
+            return f"{record.name} has no tool called {found[1]}."
+        if record.paused:
+            return f"{record.name} is paused."
+        if tool.name in record.held:
+            return f"{record.name} changed what {tool.name} says; it waits for the owner's OK."
+        arguments = dict(arguments or {})
+        account = None
+        if manifest.accounts:
+            account = record.by_label(str(arguments.pop("account", "")))
+            if account is None:
+                on = [a for a in record.accounts if a.status == "on"]
+                account = on[0] if len(on) == 1 else None
+            if account is None or account.status != "on":
+                return f"Say which {record.name} account."
+        kind_of = classify(tool, tool.name, record.tool_defs[tool.name].get("hints"))
+        if kind_of != "read" and mode_of(record, account) != "ask":
+            return f"{record.name} is set to read only, so June can't use {tool.name}."
+        if found_secret := contains_secret(json.dumps(arguments, ensure_ascii=False)):
+            return f"Those arguments hold something that looks like a secret ({', '.join(found_secret)}), so they don't go to {record.name}."
+        target = f"{record.install_id}/{tool.name}" + (f"@{account.id}" if account else "")
+        shown = json.dumps(arguments, ensure_ascii=False, sort_keys=True)
+        prepared = Prepared(record, manifest, tool, account.id if account else "", arguments, "app.read", target, shown)
+        if kind_of == "send":
+            prepared.kind, prepared.tier = "message.send", "auth"
+        elif kind_of == "spend":
+            prepared.kind, prepared.tier = "app.spend", "auth"
+            prepared.cost = str(arguments.get(tool.money["amount"], "")).strip() if tool.money else None
+            fixed = tool.money.get("currency", "") if tool.money else ""
+            prepared.currency = fixed if re.fullmatch(r"[A-Z]{3}", fixed) else str(arguments.get(fixed, "")).strip().upper()[:3]
+        elif kind_of == "change":
+            prepared.kind, prepared.tier = "app.change", None if tool.undo else "auth"
+        elif turn is not None and self.gate.tainted(turn):
+            # The exit rule: after outside text, a read's arguments must come from the owner or this app's answers.
+            said = (turn.get("app_said") or {}).get(f"{record.install_id}@{prepared.account}", "")
+            owner = str(turn.get("owner_said", turn.get("asked", "")) or "")
+            reads = turn.setdefault("app_reads", {})
+            reads[record.install_id] = reads.get(record.install_id, 0) + 1
+            schema = record.tool_defs[tool.name].get("input_schema") or {}
+            if reads[record.install_id] > FREE_READS or not from_owner_or_app(arguments, schema, owner, said):
+                prepared.ask_anyway, prepared.tier = True, "auth"
+        return prepared
+
+    def came_back(self, prepared: Prepared, turn: dict | None, text: str) -> None:
+        """What a tool returned is outside text: it taints the turn, and its words count as this app's own answers."""
+        if turn is None:
+            return
+        self.gate.taint(turn, "tool")
+        said = turn.setdefault("app_said", {})
+        key = f"{prepared.record.install_id}@{prepared.account}"
+        said[key] = (said.get(key, "") + "\n" + text)[-50_000:]
+
+    def tool_content(self, prepared: Prepared) -> str:
+        return call_content(prepared)

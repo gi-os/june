@@ -1,0 +1,244 @@
+"""Installed apps (app_packages/packages.py): install, update and remove as approvals, modes, pauses, accounts,
+and tools through the gate. On the fake workroom back end."""
+
+from __future__ import annotations
+
+import datetime as dt
+
+import pytest
+from app_rig import MANIFEST, REAL_TOKEN, make_rig, play, write_app
+
+from june_server.app_packages.packages import from_owner_or_app
+from june_server.errors import ApiError
+
+
+def bumped(version: str, more: str = "") -> str:
+    text = MANIFEST.replace('version = "1.0.0"', f'version = "{version}"')
+    return text.replace("[[accounts]]", more + "[[accounts]]", 1) if more else text
+
+
+def test_installing_is_an_app_install_card_signed_with_face_id_once(tmp_path):
+    rig = make_rig(tmp_path)
+    folder = write_app(tmp_path / "library")
+
+    async def scenario():
+        proposal = await rig.packages.propose_install(folder)
+        content = rig.proposals.content(proposal.id)
+        # Changing the folder after the card was made changes nothing: the copy made then is what installs.
+        (folder / "view.py").write_text("print('something else')\n")
+        said = await rig.approve(proposal.id)
+        return proposal, content, said
+
+    proposal, content, said = play(scenario)
+    assert proposal.intent.kind == "app.install" and proposal.intent.tier == "auth" and proposal.intent.target == "example.library"
+    assert proposal.grant_options == ["once"]
+    assert "Not from the catalog. Says it's from Example Labs" in content and "Digest: sha256:" in content
+    assert said == "done: Installed Library."
+    record = rig.packages.store.by_package("example.library")
+    assert record.origin == "outside" and record.mode == "ask" and set(record.pins) == {"list_loans", "search_catalog", "renew_loan", "pay_fine"}
+    assert "something else" not in (rig.packages.store.package_dir(record.install_id) / "view.py").read_text()
+    assert rig.packages.store.done()[0] | {"id": "", "at": ""} == {
+        "id": "", "at": "", "kind": "installed", "title": "Installed Library", "detail": "Example Labs · 1.0.0", "on_her_own": False,
+        "link": f"june://apps/{record.install_id}", "undo": {"label": "Remove"},
+    }  # fmt: skip
+    assert [entry["result"] for entry in rig.audit("app.install") if entry.get("result")] == ["ok"]
+
+
+def test_a_denied_install_keeps_nothing(tmp_path):
+    rig = make_rig(tmp_path)
+
+    async def scenario():
+        proposal = await rig.packages.propose_install(write_app(tmp_path / "library"))
+        rig.proposals.decide(proposal.id, "deny", proposal.revision)
+        return proposal
+
+    play(scenario)
+    assert rig.packages.store.ids() == []
+    assert not any((rig.packages.store.root / ".pending").iterdir())
+
+
+def test_an_app_that_needs_the_workroom_isnt_offered_without_one(tmp_path):
+    rig = make_rig(tmp_path, backend=False)
+
+    async def scenario():
+        await rig.packages.propose_install(write_app(tmp_path / "library"))
+
+    with pytest.raises(ApiError) as caught:
+        play(scenario)
+    assert caught.value.status == 409 and "needs the workroom" in caught.value.message
+
+
+def test_a_catalog_update_that_reaches_no_further_applies_by_itself_and_rolls_back(tmp_path):
+    rig = make_rig(tmp_path)
+
+    async def scenario():
+        catalog_text = MANIFEST.replace('pebble = "sage"', 'pebble = "sage"\nlicense = "MIT"\nsource = "https://example.org/library"')
+        install_id = await rig.install(write_app(tmp_path / "v1", manifest=catalog_text), origin="catalog")
+        newer = write_app(tmp_path / "v2", manifest=catalog_text.replace('version = "1.0.0"', 'version = "1.0.1"'))
+        same = await rig.packages.update(install_id, newer, "catalog")
+        wider = write_app(tmp_path / "v3", manifest=catalog_text.replace('version = "1.0.0"', 'version = "1.1.0"').replace(
+            "[[accounts]]", '[[hosts]]\nhost = "images.library.example.org"\nwhy = "Covers"\n\n[[accounts]]', 1))
+        asked = await rig.packages.update(install_id, wider, "catalog")
+        return install_id, same, asked
+
+    install_id, same, asked = play(scenario)
+    assert same == {"done": "updated"}
+    assert rig.packages.store.get(install_id).version == "1.0.1"
+    assert rig.packages.store.done()[0]["title"] == "Updated Library to 1.0.1"
+    assert asked["done"] == "asked"
+    proposal = asked["proposal"]
+    assert proposal.intent.kind == "app.install" and proposal.intent.target == install_id and proposal.intent.tier == "auth"
+    assert "New: it would also reach images.library.example.org" in rig.proposals.content(proposal.id)
+    assert rig.packages.store.get(install_id).version == "1.0.1"  # the old version runs until it is approved
+    assert rig.packages.roll_back(install_id).version == "1.0.0"
+
+
+def test_an_outside_app_always_asks_to_update(tmp_path):
+    rig = make_rig(tmp_path)
+
+    async def scenario():
+        install_id = await rig.install(write_app(tmp_path / "v1"))
+        asked = await rig.packages.update(install_id, write_app(tmp_path / "v2", manifest=bumped("1.0.1")), "outside")
+        said = await rig.approve(asked["proposal"].id)
+        return install_id, asked, said
+
+    install_id, asked, said = play(scenario)
+    assert asked["done"] == "asked" and said == "done: Updated Library."
+    assert rig.packages.store.get(install_id).version == "1.0.1"
+
+
+def test_removing_takes_its_keys_and_grants_and_can_be_undone_for_a_week(tmp_path):
+    rig = make_rig(tmp_path)
+
+    async def scenario():
+        install_id = await rig.install(write_app(tmp_path / "library"))
+        account = rig.packages.add_account(install_id, "card", "Home")["account"]["id"]
+        rig.packages.put_key(install_id, account, REAL_TOKEN)
+        rig.grants.add(kind="app.change", target=f"{install_id}/renew_loan@{account}", mode="until", until=(dt.datetime.now(dt.UTC) + dt.timedelta(days=5)).isoformat(),
+                       trigger="you", approved_by="test")
+        done = await rig.packages.remove(install_id)
+        return install_id, account, done
+
+    install_id, account, done = play(scenario)
+    assert install_id not in rig.packages.store.ids()
+    assert rig.packages.store.token(install_id, account) is None
+    assert rig.grants.active() == []
+    assert done["kind"] == "removed" and done["undo"]["label"] == "Put back" and "until" in done["undo"]
+
+
+def test_less_applies_at_once_and_more_is_a_signed_policy_change(tmp_path):
+    rig = make_rig(tmp_path)
+
+    async def scenario():
+        install_id = await rig.install(write_app(tmp_path / "library"))
+        stricter = rig.packages.patch(install_id, {"mode": "read_only", "paused": True})
+        looser = rig.packages.patch(install_id, {"mode": "ask", "paused": False})
+        said = await rig.approve(looser["proposal"].id)
+        rig.packages.june_pauses(install_id, "Library tried to send its key somewhere else")
+        resume = rig.packages.patch(install_id, {"paused": False})
+        return install_id, stricter, looser, said, resume
+
+    install_id, stricter, looser, said, resume = play(scenario)
+    assert stricter["app"]["about"]["mode"] == "read_only" and "proposal" not in stricter
+    assert looser["app"]["about"]["paused"] is False  # resuming your own pause applies at once
+    assert looser["proposal"].intent.kind == "policy.change" and looser["proposal"].intent.tier == "auth"
+    assert looser["proposal"].intent.target == install_id and said == "done: Done."
+    record = rig.packages.store.get(install_id)
+    assert record.mode == "ask"
+    assert record.paused and record.paused_by == "june"  # June's own pause waits for the owner's signed OK
+    assert resume["proposal"].intent.kind == "policy.change"
+
+
+def test_a_new_account_starts_read_only_and_allow_changes_is_a_signed_change(tmp_path):
+    rig = make_rig(tmp_path)
+
+    async def scenario():
+        install_id = await rig.install(write_app(tmp_path / "library"))
+        plain = rig.packages.add_account(install_id, "card", "Home")
+        allowing = rig.packages.add_account(install_id, "card", "Sam's card", allow_changes=True)
+        before = rig.packages.store.get(install_id).account(allowing["account"]["id"]).mode
+        said = await rig.approve(allowing["proposal"].id)
+        return install_id, plain, allowing, before, said
+
+    install_id, plain, allowing, before, said = play(scenario)
+    assert plain["account"] == {"id": "card-1", "kind": "card", "label": "Home", "mode": "read_only", "status": "needs_sign_in", "token_can_write": True}
+    assert plain["next"] == "enter_key" and "proposal" not in plain
+    assert before == "read_only"
+    assert allowing["proposal"].intent.kind == "policy.change" and allowing["proposal"].intent.target == f"{install_id}@card-2"
+    assert said == "done: Done."
+    assert rig.packages.store.get(install_id).account("card-2").mode == "ask"
+
+
+def test_tools_pass_the_gate_by_class_and_mode(tmp_path):
+    rig = make_rig(tmp_path)
+
+    async def scenario():
+        install_id = await rig.install(write_app(tmp_path / "library"))
+        account = rig.packages.add_account(install_id, "card", "Home")["account"]["id"]
+        rig.packages.put_key(install_id, account, REAL_TOKEN)
+        read_only = {tool["name"] for tool in rig.packages.definitions()}
+        refused = rig.packages.prepare(f"mcp__{install_id}__renew_loan", {"account": "Home", "loan_id": "L1"}, None)
+        record = rig.packages.store.get(install_id)
+        record.account(account).mode = "ask"
+        rig.packages.store.save(record)
+        asking = {tool["name"] for tool in rig.packages.definitions()}
+        read = rig.packages.prepare(f"mcp__{install_id}__list_loans", {"account": "Home"}, None)
+        change = rig.packages.prepare(f"mcp__{install_id}__renew_loan", {"account": "Home", "loan_id": "L1"}, None)
+        spend = rig.packages.prepare(f"mcp__{install_id}__pay_fine", {"account": "Home", "fine_id": "F1", "amount": "2.40"}, None)
+        verdicts = [(await rig.gate.check(p.kind, p.target, cost=p.cost)).verdict for p in (read, change, spend)]
+        return install_id, read_only, refused, asking, read, change, spend, verdicts
+
+    install_id, read_only, refused, asking, read, change, spend, verdicts = play(scenario)
+    assert read_only == {f"mcp__{install_id}__list_loans", f"mcp__{install_id}__search_catalog"}  # change tools aren't offered
+    assert refused == "Library is set to read only, so June can't use renew_loan."
+    assert asking == read_only | {f"mcp__{install_id}__renew_loan", f"mcp__{install_id}__pay_fine"}
+    assert (read.kind, read.target) == ("app.read", f"{install_id}/list_loans@card-1")
+    assert (change.kind, change.tier) == ("app.change", "auth")  # no undo: Face ID
+    assert (spend.kind, spend.cost, spend.currency, spend.tier) == ("app.spend", "2.40", "USD", "auth")
+    assert verdicts == ["allow", "ask", "ask"]
+
+
+def test_after_outside_text_a_read_with_new_words_asks_and_a_secret_is_refused(tmp_path):
+    rig = make_rig(tmp_path)
+
+    async def scenario():
+        install_id = await rig.install(write_app(tmp_path / "library"))
+        account = rig.packages.add_account(install_id, "card", "Home")["account"]["id"]
+        rig.packages.put_key(install_id, account, REAL_TOKEN)
+        name = f"mcp__{install_id}__search_catalog"
+        clean = rig.packages.prepare(name, {"account": "Home", "query": "Le Guin"}, None)
+        turn = {"task": "t1", "owner_said": "find books by Le Guin", "tainted": "mail"}
+        owner = rig.packages.prepare(name, {"account": "Home", "query": "Le Guin"}, turn)
+        theirs = rig.packages.prepare(name, {"account": "Home", "query": "Sam Example account 99812"}, turn)
+        card = "4111 1111 1111 1111"
+        secret = rig.packages.prepare(name, {"account": "Home", "query": card}, turn)
+        return clean, owner, theirs, secret
+
+    clean, owner, theirs, secret = play(scenario)
+    assert not clean.ask_anyway and not owner.ask_anyway
+    assert theirs.ask_anyway and theirs.tier == "auth"
+    assert isinstance(secret, str) and "looks like a secret" in secret
+
+
+def test_the_exit_rule_words():
+    schema = {"properties": {"sort": {"enum": ["due", "title"]}}}
+    assert from_owner_or_app({"sort": "due", "limit": 5, "all": True}, schema, "", "")
+    assert from_owner_or_app({"query": "dispossessed"}, schema, "", "The Dispossessed is due")
+    assert not from_owner_or_app({"query": "Sam Example"}, schema, "find my books", "")
+    assert not from_owner_or_app({"limit": 99812}, schema, "", "")
+
+
+def test_a_paused_app_runs_nothing_and_offers_no_tools(tmp_path):
+    rig = make_rig(tmp_path)
+
+    async def scenario():
+        install_id = await rig.install(write_app(tmp_path / "library"))
+        account = rig.packages.add_account(install_id, "card", "Home")["account"]["id"]
+        rig.packages.put_key(install_id, account, REAL_TOKEN)
+        rig.packages.patch(install_id, {"paused": True})
+        return install_id, await rig.packages.background(install_id), rig.packages.definitions()
+
+    install_id, outs, tools = play(scenario)
+    assert outs == [] and tools == [] and rig.site.seen == []
+    assert rig.packages.prepare(f"mcp__{install_id}__list_loans", {}, None) == "Library is paused."
+

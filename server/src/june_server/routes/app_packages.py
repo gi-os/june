@@ -1,0 +1,58 @@
+"""App packages (contract 0.11, "App packages"): modes and pauses, accounts and keys.
+
+Served now, and left out of the OpenAPI schema until contract 0.11 (PR 139) is on main and lists them
+(``tests/test_contract_doc.py`` checks the schema against docs/api.md). Then drop ``include_in_schema``.
+
+``GET /apps``, ``GET /apps/{id}`` and ``DELETE /apps/{id}`` belong to the 0.9 apps (PR 120, not on main yet). Until
+both are on main, a package's view is at ``GET /apps/{id}/about``; when PR 120 lands, its routes hand ids of
+packages to ``state.packages`` (``summary``, ``view``, ``remove``). This router must come before PR 120's in
+``routes/__init__.py``, so ``/apps/catalog`` and ``/apps/install`` aren't taken for an app id.
+"""
+
+from fastapi import APIRouter, Body, Depends, Request, Response
+
+from ..deps import get_state
+from ..errors import ApiError
+from ..state import State
+from .proposals import came_privately
+
+router = APIRouter(tags=["Apps"], include_in_schema=False)
+
+
+@router.get("/apps/{app_id}/about")
+async def about(app_id: str, state: State = Depends(get_state)) -> dict:
+    """A package's ``AppView``, with ``about``."""
+    return state.packages.view(app_id)
+
+
+@router.patch("/apps/{app_id}")
+async def patch_app(app_id: str, body: dict = Body(...), state: State = Depends(get_state)) -> dict:
+    """Mode, pause, notes muted and settings. Less applies at once; more comes back as a ``policy.change`` proposal."""
+    return state.packages.patch(app_id, body)
+
+
+@router.post("/apps/{app_id}/accounts")
+async def add_account(app_id: str, body: dict = Body(...), state: State = Depends(get_state)) -> dict:
+    """A new account, read only. ``allow_changes`` adds a ``policy.change`` proposal that sets it to ask once signed."""
+    return state.packages.add_account(app_id, str(body.get("kind") or ""), body.get("label"), bool(body.get("allow_changes")))
+
+
+@router.put("/apps/{app_id}/accounts/{account_id}/key", status_code=204)
+async def put_key(app_id: str, account_id: str, request: Request, body: dict = Body(...), state: State = Depends(get_state)) -> Response:
+    """The account's key, once. It goes to the key store; no route returns it."""
+    if not came_privately(request):
+        raise ApiError(403, "forbidden", "Send a key over Tailscale, https or this machine")
+    state.packages.put_key(app_id, account_id, str(body.get("key") or ""))
+    return Response(status_code=204)
+
+
+@router.patch("/apps/{app_id}/accounts/{account_id}")
+async def patch_account(app_id: str, account_id: str, body: dict = Body(...), state: State = Depends(get_state)) -> dict:
+    return state.packages.patch_account(app_id, account_id, body)
+
+
+@router.delete("/apps/{app_id}/accounts/{account_id}", status_code=204)
+async def remove_account(app_id: str, account_id: str, state: State = Depends(get_state)) -> Response:
+    """Signs the account out: its key goes, and so do its grants."""
+    state.packages.remove_account(app_id, account_id)
+    return Response(status_code=204)
