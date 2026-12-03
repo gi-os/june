@@ -70,7 +70,7 @@ struct ProposalSheet: View {
             // A new revision has a new intent and digest: fetch and check its content again.
             .task(id: proposal?.intent?.digest) { await loadContent() }
         }
-        .presentationDetents([.medium, .large])
+        .halfSheetDetents()
         .presentationDragIndicator(.visible)
     }
 

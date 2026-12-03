@@ -144,7 +144,7 @@ struct NotificationSettingsSheet: View {
                     ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() }.frame(minHeight: 44) }
                 }
         }
-        .presentationDetents([.medium, .large])
+        .halfSheetDetents()
         .presentationDragIndicator(.visible)
     }
 }
