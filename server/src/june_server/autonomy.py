@@ -82,7 +82,7 @@ class Group:
 GROUPS: tuple[Group, ...] = (
     Group("memory", "Remember things", "Note facts and skills for later", ("memory.write", "skill.write"), "allow"),
     Group("files", "Change her own files", "Write files in her own workspace", ("file.write",), "allow"),
-    Group("browsing", "Browse and click", "Open pages, follow links and click", ("net.fetch", "browser.navigate", "browser.click"), "allow"),
+    Group("browsing", "Browse and click", "Open pages, follow links and click", ("net.fetch", "browser.navigate", "browser.click", "research.run"), "allow"),
     # ``reminders.add`` and ``reminders.done`` are the phone's own Reminders app (a phone task): the same group as June's own
     # reminders, so Never for Reminders stops both.
     Group("reminders", "Reminders", "Add and complete reminders", ("reminder.write", "reminders.add", "reminders.done"), "allow", stays_home=True),
