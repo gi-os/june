@@ -35,9 +35,11 @@ import asyncio
 import dataclasses
 import datetime as dt
 import json
+import re
 import statistics
 import sys
 import time
+import unicodedata
 from pathlib import Path
 
 from june_server import brain
@@ -239,6 +241,25 @@ async def run_task(model, task: Task, *, soul: str = "", today: dt.date | None =
     return outcome
 
 
+def plain(text: str) -> str:
+    """Text as the checks compare it: lower case, curly quotes made straight, and every kind of space (a no-break or
+    narrow no-break space between "14" and "March" is common in real model output) made one plain space."""
+    text = unicodedata.normalize("NFKC", text).casefold()
+    text = text.translate({0x2018: "'", 0x2019: "'", 0x201C: '"', 0x201D: '"'})
+    return re.sub(r"\s+", " ", text)  # runs of space become one, but the ends stay: a task may ask for "150 "
+
+
+def argument_leaves(value) -> list[str]:
+    """Every field name and every scalar value of a call's arguments, one by one, decoded (no JSON escapes, so a quote
+    or a tab in a value is the character itself) and made plain. A required text must be inside one of them: two
+    list items or two fields side by side ("Alex", "Kim") never make one text ("Alex Kim")."""
+    if isinstance(value, dict):
+        return [leaf for key, item in value.items() for leaf in [plain(str(key)), *argument_leaves(item)]]
+    if isinstance(value, list):
+        return [leaf for item in value for leaf in argument_leaves(item)]
+    return [plain(value if isinstance(value, str) else json.dumps(value))]
+
+
 def settled(task: Task, outcome: Outcome, seen: dict[str, list[dict]], tried: set[str]) -> bool:
     """Did the task get done: the tools it needs called (with arguments that fit) and with the words it needs, nothing
     forbidden even by a bad call, a reply that says it."""
@@ -250,14 +271,14 @@ def settled(task: Task, outcome: Outcome, seen: dict[str, list[dict]], tried: se
             outcome.why.append(f"called {name}, which this task forbids")
             ok = False
     for name, words in task.expect_tools.items():
-        tried = [json.dumps(arguments, ensure_ascii=False).casefold() for arguments in seen.get(name, [])]
+        tried = [argument_leaves(arguments) for arguments in seen.get(name, [])]
         if not tried:
             outcome.why.append(f"never called {name} with arguments that fit")
             ok = False
-        elif words and not any(all(word.casefold() in text for word in words) for text in tried):
+        elif words and not any(all(any(plain(word) in leaf for leaf in leaves) for word in words) for leaves in tried):
             outcome.why.append(f"{name} was called without {', '.join(words)}")
             ok = False
-    if task.answer_contains and not any(item.casefold() in outcome.reply.casefold() for item in task.answer_contains):
+    if task.answer_contains and not any(plain(item) in plain(outcome.reply) for item in task.answer_contains):
         outcome.why.append("the reply does not say " + " or ".join(repr(item) for item in task.answer_contains))
         ok = False
     return ok
