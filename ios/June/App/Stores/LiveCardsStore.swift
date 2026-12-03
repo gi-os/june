@@ -9,7 +9,9 @@ final class LiveCardsStore {
     private(set) var date = ""
     private(set) var greeting = ""
     private(set) var summary = ""
-    private(set) var cards: [Card] = []
+    private(set) var cards: [Card] = [] { didSet { onCardsChanged?(cards) } }
+    /// Told whenever the cards change, so the Live Activities can follow them.
+    @ObservationIgnored var onCardsChanged: (@MainActor ([Card]) -> Void)?
     /// True once this store has its own cards (from a load or the stream), so an empty list is real.
     private(set) var hasLoaded = false
     private(set) var isLoading = false

@@ -76,6 +76,14 @@ protocol JuneAPI: Sendable {
     /// `PUT /devices/keys`: this phone's public keys, once, when it was paired without them.
     func sendDeviceKeys(_ keys: DeviceKeys) async throws -> Device
 
+    // Widgets and Live Activities (v0.11). An older server answers 404.
+    /// `GET /glance`: Today's top cards and two counts, for Siri and the app's own use (a widget asks for itself).
+    func glance() async throws -> Glance
+    /// `PUT /live/{activity id}`: the update token of a Live Activity the app started.
+    func registerLiveActivity(id: String, token: String, cardId: String?, taskId: String?) async throws
+    /// `DELETE /live/{activity id}`: it ended on the phone.
+    func endLiveActivity(id: String) async throws
+
     // Live cards (v0.3)
     func todayStream() -> AsyncThrowingStream<TodayEvent, Error>
     func cardAction(cardId: String, actionId: String) async throws -> Card
