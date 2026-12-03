@@ -139,7 +139,6 @@ final class PushActivityUITests: XCTestCase {
         let from = element(app, "quietFrom")
         scrollTo(from, in: app)
         XCTAssertTrue(element(app, "quietTo").exists)
-        let before = from.value as? String
         from.tap()
         // The picker opens as a popover with a wheel for the hour. Move it one hour on.
         let hour = app.pickerWheels.element(boundBy: 0)
@@ -147,14 +146,16 @@ final class PushActivityUITests: XCTestCase {
         let shown = hour.value as? String ?? ""
         let digits = String(shown.prefix { $0.isNumber })
         XCTAssertFalse(digits.isEmpty, "Unexpected hour wheel value \(shown)")
+        let next = String(((Int(digits) ?? 10) % 12) + 1)
         // The wheel reads "10 o'clock" but is set by its bare number.
-        hour.adjust(toPickerWheelValue: String(((Int(digits) ?? 10) % 12) + 1))
+        hour.adjust(toPickerWheelValue: next)
         // Tap away to close the popover.
         let away = [app.otherElements["PopoverDismissRegion"], app.buttons["PopoverDismissRegion"]].first { $0.exists }
         (away ?? app.windows.firstMatch).coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.04)).tap()
-        let changed = NSPredicate(format: "value != %@", before ?? "")
-        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: changed, object: from)], timeout: 10),
-                       .completed, "The start time didn't change")
+        // The row now shows the new hour ("11:00 PM").
+        let moved = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", "\(next):00", "\(next):00")).firstMatch
+        XCTAssertTrue(moved.waitForExistence(timeout: 10), "The start time didn't change to \(next):00")
 
         flip(quiet)
         XCTAssertEqual(quiet.value as? String, "0")
