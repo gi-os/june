@@ -103,6 +103,11 @@ struct MockJuneAPI: JuneAPI {
     static let todayKey = "2026-11-30"
     var history: [Message]? = nil
     var draftState: MockState = .shared
+    /// Connecting a connector opens a sign-in page and waits for it, as a real server does. Off in sample mode, where a
+    /// connector is connected at once; tests of the sign-in turn it on.
+    var signInPages = false
+    /// A sign-in that finishes leaves the connector waiting for the owner's yes, as 0.10 does for a new connector.
+    var waitsForApproval = false
     var pushState: MockPushState = .shared
     /// The sample apps (contract 0.9). Each sample server starts with its own.
     var sampleApps = MockApps()

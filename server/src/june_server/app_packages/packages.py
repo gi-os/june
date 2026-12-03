@@ -1366,7 +1366,7 @@ class Packages:
             return "June is paused."
         if tool.name in record.held:
             self.review_held(record)  # its card is there, even after a restart or an expiry
-            return f"{record.name} changed what {tool.name} says; it waits for the owner's OK."
+            return f"{record.name} changed what {tool.name} says; it waits for their OK."
         arguments = dict(arguments or {})
         account = None
         if manifest.accounts:

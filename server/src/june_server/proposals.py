@@ -95,6 +95,7 @@ class Proposals:
         self._each: dict[str, Decimal] = {}  # the price of one, where a quantity can change
         self._approved: list[tuple[dt.date, Decimal]] = []
         self._jobs: set[asyncio.Task] = set()
+        self._linked: dict[str, str] = {}  # proposal id -> the Desk task awaiting it, for proposals whose intent doesn't name one (a browser step)
         self._parts: dict[str, Parts] = {}  # how to write each proposal's content again (not kept: it is code)
         self._content: dict[str, str] = {}  # the content the current intent's digest covers
         self._approvals: dict[str, dict] = {}  # the approval as saved: device, key, signature, grant
@@ -272,6 +273,16 @@ class Proposals:
         """The Desk task that asked for this proposal, if one did."""
         made = self._parts.get(proposal_id)
         return made.task if made else None
+
+    def link_task(self, proposal_id: str, task_id: str) -> None:
+        """Say which Desk task waits for this proposal, without making it a grant for that task: ``waiting_for_task`` finds it
+        (so stopping the task can let it go) and ``task_of`` is as it was."""
+        if task_id:
+            self._linked[proposal_id] = task_id
+
+    def waiting_for_task(self, task_id: str) -> list[Proposal]:
+        """The proposals still waiting that this Desk task asked for or waits on."""
+        return [p for p in self.all("waiting") if task_id in (self.task_of(p.id), self._linked.get(p.id))]
 
     def approval(self, proposal_id: str) -> dict | None:
         """The approval as saved: the device, the key, the signature and the grant."""

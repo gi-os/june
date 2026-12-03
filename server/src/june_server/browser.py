@@ -149,7 +149,7 @@ _USER_FIELDS = (
     "input[id*=login i]:visible",
 )
 _PASSWORD_FIELD = "input[type=password]:visible"
-PRIVATE_PAGE = "This sign-in tab is private. The owner can use it, or open a fresh page to continue."
+PRIVATE_PAGE = "This sign-in tab is private: only they can use it, from the app. Open a fresh page to continue."
 
 # Where a checkout keeps each card field, best guess first.
 _CARD_FIELDS = {
