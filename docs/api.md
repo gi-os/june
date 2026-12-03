@@ -269,7 +269,7 @@ Place { "id": "plc_…", "name": "Corner Cafe, Brooklyn", "lat": 40.712, "lon": 
 ```
 
 - **One place, one entry.** `name` is the place page's title. `page_id` is that page (`GET /wiki/pages/{id}`, or `open` it), so a tap on the pin opens the page. `id` is stable while the page exists and means nothing else: don't read anything out of it.
-- **Where.** `lat` and `lon` are decimal degrees (WGS 84), exactly as the server holds them. The phone rounds them to three decimals (about 100 m) before it sends them in `data.lat` and `data.lon` of a `photo` or `visit` item (see Setup), and the server keeps them as sent: it never makes them sharper, and never looks anything up. A place whose photos and visits fall in more than one such spot is placed at the spot with the most of them. A place page that has no coordinates (one made from a calendar event, say) isn't listed.
+- **Where.** `lat` and `lon` are decimal degrees (WGS 84), rounded to three decimals (about 100 m). The phone rounds them before it sends them in `data.lat` and `data.lon` of a `photo` or `visit` item (see Setup), and the server rounds again when it answers, in case something sent more. It never makes them sharper and never looks anything up. A place whose photos and visits fall in more than one such spot is placed at the spot with the most of them. A place page that has no coordinates (one made from a calendar event, say) isn't listed.
 - **How many.** `count` is how many photos and visits there are at the place, and `last_seen` is when the newest one was. At most 1000 places come back, the most recently seen first.
 - **Not drawn twice.** A board item whose page is in `places` has `on_map: true`. An app that draws `/map/places` leaves those items out of its boards (a board with none left isn't shown); an app that doesn't, draws them as before. The items stay in `/map` and `count` doesn't change, so an older app sees today's boards.
 - **Coordinates stay home.** `places` goes only to a paired device (a token or a web session, like every route here except pairing). Coordinates are in no page, card, notification, push or `/glance` text, and never go to a cloud model, whatever `cloud` and `never_send` say: `location` in `never_send` also keeps the visits behind them out of what a cloud model reads (see Privacy and model choice).
@@ -1485,7 +1485,7 @@ Research is June looking something up on the open web, apart from everything els
 
 Places on a map.
 
-- **New: `GET /map/places`.** Places with `lat` and `lon` (rounded to three decimals by the phone), `count`, `last_seen` and the place's `page_id`. See Map.
+- **New: `GET /map/places`.** Places with `lat` and `lon` (rounded to three decimals), `count`, `last_seen` and the place's `page_id`. See Map.
 - **New: `on_map` on board items.** `true` on an item whose page is also in `/map/places`, so an app that draws the map doesn't draw it twice. Left out otherwise.
 - **Nothing else changes.** An older app on a 0.12 server shows the boards as it did. An app on an older server gets `404` for `/map/places` and shows the boards.
 
