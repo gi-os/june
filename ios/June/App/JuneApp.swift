@@ -72,6 +72,8 @@ struct JuneApp: App {
                     setupStore.reset(); actions.reset(); liveCards.reset()
                     privacy.reset(); meetings.reset(); money.reset(); apps.reset(); desk.reset(); pinned.reset(); threads.reset(); gate.reset()
                     Task { await threads.load() }
+                    // Settings may be open (pairing from it): ask the new server about its gate and devices again.
+                    Task { await gate.load() }
                 }
                 // A proposal sheet that closes may have resumed June or loosened a setting.
                 .onChange(of: store.proposalRoute) { _, route in
