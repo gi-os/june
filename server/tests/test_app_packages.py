@@ -284,10 +284,18 @@ def test_a_call_checks_the_app_again_just_before_it_runs(tmp_path):
         rig.packages.patch_account(install_id, account, {"mode": "read_only"})  # while its card waits
         after = rig.packages.still(change)
         rig.packages.patch(install_id, {"paused": True})
-        return before, after, rig.packages.still(change)
+        paused = rig.packages.still(change)
+        rig.packages.patch(install_id, {"paused": False})
+        rig.packages.patch_account(install_id, account, {"mode": "read_only"})
+        read = rig.packages.prepare(f"mcp__{install_id}__list_loans", {"account": "Home"}, None)
+        await rig.packages.update(install_id, write_app(tmp_path / "v2", manifest=MANIFEST.replace('version = "1.0.0"', 'version = "1.0.1"')), "outside")
+        waiting = next(p for p in rig.proposals.all() if p.title == "Update Library to 1.0.1")
+        await rig.approve(waiting.id)
+        return before, after, paused, rig.packages.still(read)
 
-    before, after, paused = play(scenario)
+    before, after, paused, updated = play(scenario)
     assert before == "" and after == "Library is set to read only now" and paused == "Library is paused"
+    assert updated == "Library changed since this was asked"  # its code changed while the call waited
 
 
 def test_long_tool_names_and_a_tools_own_account_argument(tmp_path):
