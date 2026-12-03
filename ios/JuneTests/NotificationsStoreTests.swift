@@ -398,6 +398,16 @@ struct PushLinkTests {
         #expect(app.tab == .learned)
     }
 
+    @Test func aTapOnATabClosesTheRemindersAndAppsSheets() {
+        let app = app()
+        app.remindersRoute = true
+        app.appsRoute = AppsRoute(app: nil)
+        app.open(notification: PushPayload(link: "june://today", category: "june.info"))
+        #expect(!app.remindersRoute)
+        #expect(app.appsRoute == nil)
+        #expect(app.tab == .today)
+    }
+
     @Test func aTapOnAProposalClosesSettingsToo() {
         let app = app()
         app.showSettings = true

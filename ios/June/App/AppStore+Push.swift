@@ -83,6 +83,8 @@ extension AppStore {
         activityRoute = false
         notificationSettingsRoute = false
         proposalRoute = nil; moneyRoute = false; browserRoute = false; meetingRoute = nil
+        // The Reminders and Apps sheets too: a notification that goes to a tab would otherwise open it behind them.
+        remindersRoute = false; appsRoute = nil
     }
 
     /// Opens the notification that waited for a wiki page or a draft, once both are closed.
