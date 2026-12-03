@@ -281,11 +281,12 @@ def keys_from(body) -> dict | None:
     """The keys in a pairing or ``PUT /devices/keys`` body, checked: two different P-256 points. 422 if not."""
     if body is None:
         return None
+    keys = body.model_dump(include={"tap", "auth"})  # a dict: the gate test reads a `.tap` as the browser's tap
     try:
-        intents.public_key(body.tap)
-        intents.public_key(body.auth)
+        intents.public_key(keys["tap"])
+        intents.public_key(keys["auth"])
     except ValueError:
         raise ApiError(422, "invalid_request", "keys: each is a P-256 public key, uncompressed, in base64url") from None
-    if body.tap == body.auth:
+    if keys["tap"] == keys["auth"]:
         raise ApiError(422, "invalid_request", "keys: tap and auth are two different keys")
-    return {"tap": body.tap, "auth": body.auth}
+    return keys

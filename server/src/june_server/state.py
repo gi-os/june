@@ -954,17 +954,35 @@ class State:
             if name.startswith("browser_"):
                 return await self._browser_tool(name, args, approver, turn, read_before)
             if name in AGENT_TOOL_NAMES:
-                if name == "search_messages" and not str(args.get("source") or "").strip():
+                search_kind, counts = None, True
+                if name == "search_messages":
+                    # What it can read at all: connected, and not kept home from this model (nor by a kept space).
+                    withheld = frozenset(turn.get("withheld") or ())
+                    can_read = self.inbox.readable(withheld | self.agent_tools._in_kept_spaces(withheld))
+                    wanted = str(args.get("source") or "").strip().lower()
+                    counts = bool(can_read & {wanted} if wanted else can_read)  # nothing to read: the tool says why, using no limit
+                if name == "search_messages" and counts and not str(args.get("source") or "").strip():
                     # No source means mail and Messages. Each is searched only if the gate allows it: one the owner
                     # turned off narrows the search to the other, and the gate checks that one again below.
-                    # Peeked, not checked: the search itself is checked once below, so it counts once.
-                    allowed = [source for source in ("mail", "messages") if self.gate.sentinel.peek(f"{source}.read", name) == "allow"]
-                    if not allowed:
-                        return self._not_done((await self.gate.check("mail.read", name, turn=turn)).reason)
-                    if len(allowed) == 1:
+                    # First the sources it can read at all (connected, not kept home), then the gate on those. Peeked,
+                    # not checked: the search itself is checked once below, so it counts once. A source at its limit
+                    # peeks as deny, so it is left out before anything else is counted.
+                    readable = can_read
+                    allowed = [source for source in ("mail", "messages") if source in readable and self.gate.sentinel.peek(f"{source}.read", name) == "allow"]
+                    if not allowed:  # the gate's own reason, for a source the search could have read
+                        blocked = next(source for source in ("mail", "messages") if source in readable)
+                        return self._not_done((await self.gate.check(f"{blocked}.read", name, turn=turn)).reason)
+                    if len(allowed) < len(readable):  # the gate turned one off: search only the other
                         args = {**args, "source": allowed[0]}
+                    elif allowed == ["messages"]:
+                        search_kind = "messages.read"  # only Messages can be read: it is checked as that
+                    elif len(allowed) == 2 and not (await self.gate.check("messages.read", name, turn=turn)).allowed:
+                        # Both: the search is checked as mail below, and Messages here, so each counts against its
+                        # own limit. Messages past its limit narrows the search to mail.
+                        args = {**args, "source": "mail"}
                 kind, target = hands.agent_kind(name, args)
-                acted = await self.gate.act(kind, target, "", turn, hands.agent_tool(self.agent_tools, name, args, turn))
+                kind = search_kind or kind
+                acted = await self.gate.act(kind, target, "", turn, hands.agent_tool(self.agent_tools, name, args, turn), count=counts)
                 if not acted.ran:
                     return self._held(acted, turn)
                 said, line = acted.value
@@ -1316,7 +1334,10 @@ class State:
         if name == "browser_read":
             return await page(f"read {domain_of(backend.url) or 'the page'}")
         if name == "browser_scroll":
-            await backend.scroll(0, -700 if args.get("direction") == "up" else 700)
+            try:
+                await self.gate.do(decision, hands.scroll(backend, -700 if args.get("direction") == "up" else 700), target=backend.url)
+            except Refused as stop:
+                return self._not_done(str(stop))
             return await page(f"scrolled {domain_of(backend.url) or 'the page'}")
         if name == "browser_back":
             if why_not := await now("browser.navigate", backend.url, hands.back(backend)):

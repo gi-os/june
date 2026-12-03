@@ -111,13 +111,15 @@ def _sync(function: Callable[..., Any], *args: Any, **kwargs: Any) -> Callable[[
 # Local git subcommands in ``commands.SAFE_GIT`` that change the workspace. They run without a card, but
 # they are not reads: a paused June doesn't run them.
 GIT_WRITES = {"add", "commit", "restore", "switch", "checkout", "branch"}
-# Options that put ``git branch`` in list mode, so a word after them is a pattern or a commit, not a new branch.
-# Others (-a, -v, --sort, --color) only shape a listing: with a name after them git can still make a branch, so
-# they count as a listing only when no name follows. -l is left out: older git read it as --create-reflog.
+# ``git branch`` options. Only these are known to leave the branches as they are; any other option, an
+# abbreviation git would accept (--del, --unset-up) or a grouped short flag with another letter (-rd), counts
+# as a change. A name after a listing-only option still makes a branch, unless an option puts it in list mode.
 _BRANCH_LISTS = {"--list", "--show-current", "--contains", "--no-contains", "--merged", "--no-merged", "--points-at"}
-_BRANCH_VALUES = {"--sort", "--format"}  # list options whose value can be the next word
-_BRANCH_CHANGES = {"-d", "-D", "--delete", "-m", "-M", "--move", "-c", "-C", "--copy", "-f", "--force", "-u",
-                   "--set-upstream-to", "--unset-upstream", "--edit-description", "-t", "--track", "--no-track"}
+_BRANCH_READ_LONG = _BRANCH_LISTS | {"--all", "--remotes", "--verbose", "--sort", "--format", "--color", "--no-color",
+                                     "--column", "--no-column", "--abbrev", "--no-abbrev", "--ignore-case", "--omit-empty"}
+_BRANCH_READ_SHORT = set("arvli")  # -a -r -v -l -i, alone or grouped (-av)
+_BRANCH_VALUES = {"--sort", "--format", "--points-at"}  # their value can be the next word, even one starting with -
+_BRANCH_OPTIONAL = {"--contains", "--no-contains", "--merged", "--no-merged"}  # an optional value: never an option
 
 
 def _git_writes(words: list[str]) -> bool:
@@ -125,18 +127,29 @@ def _git_writes(words: list[str]) -> bool:
         return False
     if words[1] != "branch":
         return True
-    options = [word.split("=", 1)[0] for word in words[2:]]
-    if any(option in _BRANCH_CHANGES for option in options):
-        return True
-    if any(option in _BRANCH_LISTS for option in options):
-        return False  # git branch --list <pattern>, --show-current, --contains <commit>: a listing
-    names, rest = [], iter(words[2:])
-    for word in rest:
-        if word in _BRANCH_VALUES:
-            next(rest, None)  # --sort refname: the word after is the option's value, not a branch name
-        elif not word.startswith("-"):
+    names, listing, args, at = [], False, words[2:], 0
+    while at < len(args):
+        word, at = args[at], at + 1
+        if word == "--":
+            names += args[at:]
+            break
+        if word.startswith("--"):
+            option = word.split("=", 1)[0]
+            if option not in _BRANCH_READ_LONG:
+                return True
+            listing = listing or option in _BRANCH_LISTS
+            if "=" in word or at >= len(args):
+                continue
+            if option in _BRANCH_VALUES:
+                at += 1  # --sort refname: the word after is the option's value, not a branch name
+            elif option in _BRANCH_OPTIONAL and not args[at].startswith("-"):
+                at += 1  # --merged main; but in --merged -D x, -D is an option and is checked as one
+        elif word.startswith("-") and len(word) > 1:
+            if any(letter not in _BRANCH_READ_SHORT for letter in word[1:]):
+                return True
+        else:
             names.append(word)
-    return bool(names)  # git branch [-a|-v|…] <name> makes one
+    return bool(names) and not listing  # git branch [-a|-v|…] <name> makes one
 
 
 def safe_kind(line: str) -> str:
@@ -183,6 +196,10 @@ def goto(backend, url: str) -> Hand:
 
 def back(backend) -> Hand:
     return Hand("go back", lambda: backend.back())
+
+
+def scroll(backend, dy: float) -> Hand:
+    return Hand("scroll", lambda: backend.scroll(0, dy))
 
 
 def click(backend, ref: str) -> Hand:
@@ -271,12 +288,13 @@ class Gate:
 
     async def check(
         self, kind: str, target: str = "", detail: str = "", *, turn: dict | None = None, tainted: bool | None = None,
-        cost: Any = None, ask_anyway: bool = False,
+        cost: Any = None, ask_anyway: bool = False, count: bool = True,
     ) -> Decision:
         """The Sentinel's answer. ``ask_anyway`` is the caller's own approval on top of an ``allow``
-        (it can never loosen an ``ask`` or a ``deny``). ``tainted`` overrides what ``turn`` says."""
+        (it can never loosen an ``ask`` or a ``deny``). ``tainted`` overrides what ``turn`` says. ``count=False``
+        for a step that will read or send nothing: it uses no limit."""
         taint = self.tainted(turn) if tainted is None else tainted
-        return await self.sentinel.check(kind, target, detail, cost=cost, tainted=taint, at_least="ask" if ask_anyway else "allow")
+        return await self.sentinel.check(kind, target, detail, cost=cost, tainted=taint, at_least="ask" if ask_anyway else "allow", count=count)
 
     async def do(
         self, decision: Decision, hand: Hand, *, target: str = "", approval: str | None = None, cost: Any = None,
@@ -327,14 +345,14 @@ class Gate:
     async def act(
         self, kind: str, target: str, detail: str, turn: dict | None, hand: Hand, *,
         ask: Callable[[Decision], Awaitable[str | None]] | None = None, tainted: bool | None = None, cost: Any = None,
-        ask_anyway: bool = False,
+        ask_anyway: bool = False, count: bool = True,
     ) -> Acted:
         """Check, get the OK if it needs one, check again, carry out, record.
 
         ``ask`` is the approval the caller has right now (a Desk task's): it shows the owner the action and
         returns a word for the approval, or None for a no. Without it, an action that needs an OK comes back
         ``waiting``, for the caller to put on a card."""
-        decision = await self.check(kind, target, detail, turn=turn, tainted=tainted, cost=cost, ask_anyway=ask_anyway)
+        decision = await self.check(kind, target, detail, turn=turn, tainted=tainted, cost=cost, ask_anyway=ask_anyway, count=count)
         if decision.denied:
             return Acted(decision, why_not=decision.reason)
         approval = None

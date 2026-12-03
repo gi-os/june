@@ -137,7 +137,7 @@ def test_tiers_never_go_below_the_contracts_list():
                  "mcp.connect", "device.add", "policy.change"):
         assert intents.tier_for(kind) == "auth", kind
     assert intents.tier_for("browser.click") == "tap"
-    assert intents.tier_for("command.workspace") == "auth" and intents.tier_for("command.local") == "auth"  # every command kind
+    assert intents.tier_for("command.workspace") == "auth" and intents.tier_for("command.safe") == "auth"  # every command kind
     assert intents.tier_for("browser.click", amount="1.00") == "auth"  # anything that spends
     assert intents.tier_for("browser.click", at_least="tap") == "tap" and intents.tier_for("browser.click", at_least="auth") == "auth"
     assert intents.grant_options("device.add") == ["once"] and intents.grant_options("mcp.call") == ["once", "task", "until"]

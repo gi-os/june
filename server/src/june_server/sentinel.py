@@ -258,6 +258,22 @@ def clean_target(value: Any) -> str:
     return clean_text(text, MOST_TARGET)
 
 
+POLICY_KEYS = {"paused", "profile", "verdicts", "rules", "limits", "daily_spending_cap", "per_purchase_cap"}
+
+
+def known_kind(kind: Any, *, wildcard: bool = False) -> str | None:
+    """``kind`` as the Sentinel names it (lowercase), if it is one it knows, else None. With ``wildcard``, a
+    ``prefix.*`` that covers at least one known kind counts too."""
+    if not isinstance(kind, str):
+        return None
+    text = kind.strip().lower()
+    if wildcard and text.endswith(".*"):
+        prefix = text[:-1]  # "browser."
+        return text if any(name.startswith(prefix) for name in KINDS) else None
+    name = kind_name(text)
+    return name if name in KINDS else None
+
+
 def kind_name(kind: str) -> str:
     name = str(kind or "").strip().lower()
     return name if _KIND_NAME.match(name) else "unknown"
@@ -372,6 +388,8 @@ class Sentinel:
         # Every entry must be read as written. Skipping one could leave June looser than the owner meant
         # ("Deny" for "deny", "paused": true), so an entry that can't be read is a policy that can't be read.
         policy = _Policy()
+        if unknown := sorted(set(raw) - POLICY_KEYS):
+            raise ValueError(f"{', '.join(map(str, unknown))} is not a setting the Sentinel knows")
         paused = raw.get("paused")
         if isinstance(paused, dict):
             policy.paused = paused
@@ -382,16 +400,24 @@ class Sentinel:
             raise ValueError(f"profile must be one of {', '.join(PROFILES)}")
         policy.profile = profile or "default"
         for kind, verdict in table("verdicts", dict).items():
-            if verdict not in ORDER or not isinstance(kind, str) or kind_name(kind) == "unknown":
+            if (name := known_kind(kind)) is None:
+                raise ValueError(f"verdicts: {kind!r} is not a kind of action June knows")
+            if verdict not in ORDER:
                 raise ValueError(f"verdicts: {kind!r} must be allow, ask or deny")
-            policy.verdicts[kind_name(kind)] = verdict
+            policy.verdicts[name] = verdict
         for rule in table("rules", list):
             if not (isinstance(rule, dict) and rule.get("verdict") in ORDER and isinstance(rule.get("kind"), str)):
                 raise ValueError("rules: each needs a kind, a target and a verdict of allow, ask or deny")
-            policy.rules.append({"kind": rule["kind"], "target": str(rule.get("target") or "*"), "verdict": rule["verdict"]})
+            if (name := known_kind(rule["kind"], wildcard=True)) is None:
+                raise ValueError(f"rules: {rule['kind']!r} is not a kind of action June knows")
+            if unknown := sorted(set(rule) - {"kind", "target", "verdict"}):
+                raise ValueError(f"rules: {', '.join(map(str, unknown))} is not part of a rule")
+            policy.rules.append({"kind": name, "target": str(rule.get("target") or "*"), "verdict": rule["verdict"]})
         for kind, spec in table("limits", dict).items():
+            if (name := known_kind(kind)) is None:
+                raise ValueError(f"limits: {kind!r} is not a kind of action June knows")
             try:
-                policy.limits[kind_name(kind)] = (int(spec["max"]), int(spec["per"]))
+                policy.limits[name] = (int(spec["max"]), int(spec["per"]))
             except (KeyError, TypeError, ValueError):
                 raise ValueError(f"limits: {kind!r} needs a whole max and per") from None
         for name, field_name in (("daily_spending_cap", "cap"), ("per_purchase_cap", "per_purchase")):
@@ -488,9 +514,9 @@ class Sentinel:
         """Set one kind to allow, ask or deny. A floor still applies when it is checked."""
         if verdict not in ORDER:
             raise ValueError("verdict must be allow, ask or deny")
-        name = kind_name(kind)
-        if name == "unknown":
-            raise ValueError("not a kind of action")
+        name = known_kind(kind)
+        if name is None:
+            raise ValueError(f"{kind} is not a kind of action June knows")
         with self._lock:
             def edit(current: dict) -> None:
                 verdicts = current.get("verdicts")
@@ -512,6 +538,10 @@ class Sentinel:
         """A rule for targets matching a pattern, such as ``("mcp.call", "docs/*", "allow")``."""
         if verdict not in ORDER:
             raise ValueError("verdict must be allow, ask or deny")
+        name = known_kind(kind, wildcard=True)
+        if name is None:
+            raise ValueError(f"{kind} is not a kind of action June knows")
+        kind = name
         with self._lock:
             def edit(current: dict) -> None:
                 rules = current.get("rules")
@@ -527,6 +557,10 @@ class Sentinel:
     def _decide(self, kind: str, target: str, cost: Any, tainted: bool) -> tuple[Verdict, str, str, Kind]:
         spec = KINDS.get(kind, UNKNOWN)
         policy = self._policy
+        if policy.broken:
+            # The owner's rules can't be read, and some of them may have closed reads (a folder, a mailbox): a pause
+            # would leave reads open, so June does nothing at all until the file is fixed.
+            return "deny", "June's policy file can't be read, so she does nothing, reading included, until it is fixed", "broken", spec
         pause = self._current_pause()
         if pause is not None and not spec.reads:
             why = clean_text(pause.get("reason") or "", 120)
@@ -569,6 +603,11 @@ class Sentinel:
                 return item["verdict"], "rule"
         return said
 
+    def _broken_caps(self) -> list[str]:
+        """The config's caps that aren't amounts and that the policy file doesn't set instead (it wins when it does)."""
+        overridden = {"daily_spending_cap": self._policy.cap is not None, "per_purchase_cap": self._policy.per_purchase is not None}
+        return [name for name in self._bad_caps if not overridden[name]]
+
     def _caps(self) -> tuple[Decimal | None, Decimal | None]:
         """The daily cap and the per-purchase cap: the policy file's, or else the config's."""
         policy = self._policy
@@ -579,8 +618,8 @@ class Sentinel:
     def _spending_problem(self, cost: Any, *, own_only: bool = False) -> str:
         """Why ``cost`` may not be spent, or "". ``own_only`` counts only what this log saw committed:
         at the moment an approved proposal runs, the proposals' total already holds its own cost."""
-        if self._bad_caps:  # a cap the owner wrote that can't be read: nothing is bought, whatever it costs
-            return f"[actions] {self._bad_caps[0]} is not an amount, so June buys nothing until it is fixed"
+        if bad := self._broken_caps():  # a cap the owner wrote that can't be read: nothing is bought, whatever it costs
+            return f"[actions] {bad[0]} is not an amount, so June buys nothing until it is fixed"
         if cost is None or cost == "":
             return ""  # no amount to weigh; the floor already makes it ask
         amount = _money(cost)
@@ -599,14 +638,25 @@ class Sentinel:
         with self._lock:
             self._load_policy()
             cap, per_purchase = self._caps()
-            return not self._bad_caps and cap is not None and per_purchase is not None
+            return not self._broken_caps() and cap is not None and per_purchase is not None
 
     def peek(self, kind: str, target: str = "", *, tainted: bool = False) -> Verdict:
         """What ``check`` would say, without a log line and without counting against a limit: for choosing
-        between actions before one is checked for real."""
+        between actions before one is checked for real. A kind whose limit is reached is ``deny``."""
+        name = kind_name(kind)
         with self._lock:
             self._load_policy()
-            return self._decide(kind_name(kind), str(target or ""), None, tainted)[0]
+            verdict, _reason, _rule, spec = self._decide(name, str(target or ""), None, tainted)
+            return "deny" if verdict != "deny" and self._limit_reached(name, spec) else verdict
+
+    def _limit_reached(self, kind: str, spec: Kind) -> bool:
+        """Whether the next ``kind`` would be past its limit. Counts nothing."""
+        limit = self._policy.limits.get(kind) or spec.limit
+        if not limit:
+            return False
+        most, per = limit
+        since = self._monotonic() - per
+        return sum(1 for moment in self._windows[kind] if moment > since) >= most
 
     def recheck(self, kind: str, target: str = "", *, cost: Any = None, hold: bool = False) -> str:
         """Checked again at the moment an action runs, after its first check (and maybe an approval that
@@ -661,10 +711,11 @@ class Sentinel:
 
     def check_now(
         self, kind: str, target: str = "", detail: str = "", *, cost: Any = None, tainted: bool = False, source: str = "",
-        at_least: Verdict = "allow",
+        at_least: Verdict = "allow", count: bool = True,
     ) -> Decision:
         """``check``, for code that is not async (a worker thread, a command runner). ``at_least`` is the
-        caller's own approval on top: it can make an ``allow`` an ``ask``, never loosen anything."""
+        caller's own approval on top: it can make an ``allow`` an ``ask``, never loosen anything. ``count=False``
+        for a step that will read or send nothing (a search with no source it may read): no limit is used."""
         name = kind_name(kind)
         shown = clean_target(target)
         with self._lock:
@@ -672,7 +723,7 @@ class Sentinel:
             verdict, reason, rule, spec = self._decide(name, str(target or ""), cost, tainted)
             if ORDER.get(at_least, 0) > ORDER[verdict]:
                 verdict, reason, rule = _strictest(verdict, at_least), "This needs your OK", "caller"
-            if verdict != "deny":
+            if verdict != "deny" and count:
                 if problem := self._within_limit(name, spec):
                     verdict, reason, rule = "deny", problem, "limit"
             entry: dict[str, Any] = {"ev": "check", "kind": name if name != "unknown" else clean_text(kind, 40), "target": shown, "verdict": verdict, "rule": rule}
@@ -699,10 +750,10 @@ class Sentinel:
 
     async def check(
         self, kind: str, target: str = "", detail: str = "", *, cost: Any = None, tainted: bool = False, source: str = "",
-        at_least: Verdict = "allow",
+        at_least: Verdict = "allow", count: bool = True,
     ) -> Decision:
         """May June do this? ``allow``, ``ask`` (the owner must approve it) or ``deny``. Logged."""
-        return self.check_now(kind, target, detail, cost=cost, tainted=tainted, source=source, at_least=at_least)
+        return self.check_now(kind, target, detail, cost=cost, tainted=tainted, source=source, at_least=at_least, count=count)
 
     def record(
         self,
