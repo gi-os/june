@@ -481,6 +481,10 @@ class Note:
     # The privacy categories of what its words were made from (a reminder's facts from memory). When set, it is checked
     # again each time it is looked at, against the settings of that moment: it may wait a while before it is sent.
     categories: tuple[str, ...] = ()
+    check: bool = False  # it asks you about a person check: at most PUSHED_CHECKS of these reach you in an hour
+
+
+PUSHED_CHECKS = 3  # person-check pushes an hour, across all sites (issue 410); more wait on the Today card
 
 
 def one_line(text: str | None, most: int) -> str:
@@ -583,6 +587,7 @@ class Notifier:
         self._jobs: list[asyncio.Task] = []
         self._tries: Counter[str] = Counter()
         self._suggested: set[str] = set()
+        self._check_pushes: list[dt.datetime] = []  # when person-check pushes reached you, for PUSHED_CHECKS
         # Reminders (and "done" alerts) the gate held back, such as while June was paused: tried again at each sweep, sent
         # when she goes on, dropped when they are too old to be worth it.
         self._parked: dict[str, tuple[Note, dt.datetime]] = {}
@@ -706,8 +711,7 @@ class Notifier:
         if self.apns is None:
             return
         if state == "needs_you":
-            if not self.state.browser.quiet:
-                self.wake()
+            self.wake()
         else:
             self._forget_later("card_browser")
 
@@ -846,6 +850,7 @@ class Notifier:
             link="june://browser",
             card_id="card_browser",
             private=self.is_private(text=f"{title} {body or ''}"),
+            check=(browser.help or {}).get("reason") == "person_check",
         )
 
     def _approval_shown(self, task, shown: set[str]) -> bool:
@@ -910,11 +915,12 @@ class Notifier:
         notes: list[Note] = []
         waiting = self.state.proposals.all("waiting")
         notes += [self.waiting_note(proposal) for proposal in waiting]
-        if self.state.browser.state == "needs_you" and not self.state.browser.quiet:  # past the hourly ceiling: Today only
+        if self.state.browser.state == "needs_you":
             notes.append(self.browser_note())
         shown = {proposal.id for proposal in waiting}
         for task in self.state.tasks.all():
-            if task.status == "needs_you" and not self._approval_shown(task, shown):
+            # A task waiting for you in the browser is told by the browser's own push, never a second one.
+            if task.status == "needs_you" and not self._approval_shown(task, shown) and task.id not in getattr(self.state, "browser_waits", ()):
                 notes.append(self.task_waiting_note(task))
         for key, (parked, since) in list(self._parked.items()):
             if now - since > (BRAIN_HELD_FOR if key.startswith("brain:") else HELD_FOR) or (parked.expires is not None and parked.expires <= now):
@@ -965,7 +971,16 @@ class Notifier:
             if not devices:
                 self.store.mark(note.key, note.kind)
                 return "no device"
+            if note.check:
+                # At most a few an hour ring your phone, across all sites and whenever they were asked: a page that fakes
+                # checks can't keep calling you. The rest stay on the Today card, and are not sent later.
+                self._check_pushes = [at for at in self._check_pushes if now - at < dt.timedelta(hours=1)]
+                if len(self._check_pushes) >= PUSHED_CHECKS:
+                    self.store.mark(note.key, note.kind)
+                    return "capped"
             result = await self._deliver(note, devices, now)
+            if note.check and result == "sent":
+                self._check_pushes.append(now)  # one for the alert, however many phones it went to
             # A model-box alert is told once (``brain:``), so a quiet hour must not lose it: it is sent when they end.
             # A reminder June set herself, or a "done": sent when she goes on. A reminder from the phone is not parked: it may
             # be changed or done by then, so the sweep builds it again from what the phone says now.

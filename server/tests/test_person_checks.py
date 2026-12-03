@@ -18,8 +18,10 @@ from june_server import person_check
 from june_server import state as state_module
 from june_server.browser import PERSON_CHECK_BODY, PlaywrightBackend, describe_page, help_body, help_title
 from june_server.person_check import Check, cleared, find, invisible, registered_domain, service_of, site_of
-from test_browser import CARD, CONTROLS, SECRET, approve, browsing, call, control, paying, tool, tool_soon, yes  # noqa: F401 (fixture)
+from test_browser import CARD, CONTROLS, SECRET, approve, browsing, call, control, fake_browser, paying, tool, tool_soon, yes  # noqa: F401 (fixture)
 from test_push import at, fake, june as server_of, key, now, phone, push_settings, sweep  # noqa: F401 (fixtures)
+
+pytestmark = pytest.mark.filterwarnings("ignore::pytest.PytestUnraisableExceptionWarning")
 
 SHOP = "https://shop.example/menu"
 TURNSTILE = "https://challenges.cloudflare.com/widget/check"
@@ -42,7 +44,7 @@ def page(**more):
 
 CHECK_PAGE = page(marks=["cloudflare"], frames=[frame(TURNSTILE)], title="One moment", text="Verify you are human by completing the action below.")
 WIDGET = page(**LONG, frames=[frame(RECAPTCHA, y=1400, width=304, height=78)], answers=1, text="Create your account. Name. Email.")
-BLOCKED = page(title="Blocked", text="Sorry, you have been blocked. You are unable to reach this site.")
+BLOCKED = page(title="Blocked", text="Sorry, you have been blocked. You are unable to reach this site. Cloudflare Ray ID: 8f2a1c")
 
 
 # --- what counts as a person check ---
@@ -56,6 +58,14 @@ def test_on_a_short_page_its_words_say_so_even_without_a_frame():
     # A check the frame list missed: its words, on a page with little else, are enough.
     assert find(page(text="Checking your browser before you go on."), SHOP) == Check("page", "shop.example")
     assert find(page(text="Press & Hold to confirm you are a human."), SHOP).kind == "page"
+    assert find(page(text="Press and hold the button. Human verification."), SHOP).kind == "page"
+    assert find(page(text="Sorry, we just need to make sure you're not a robot."), SHOP).kind == "page"
+
+
+def test_instructions_that_sound_like_a_check_are_not_one():
+    for words in ("Press and hold the reset button for ten seconds.", "Enter the characters printed on the back of your card.",
+                  "Complete the security check list before you open the box."):
+        assert find(page(text=words), SHOP) is None, words
 
 
 def test_a_check_in_a_real_page_is_a_widget_until_someone_answers_it():
@@ -92,17 +102,23 @@ def test_a_refusal_of_automated_visitors_is_not_a_check():
     assert find(BLOCKED, SHOP) == Check("refused", "shop.example")
     denied = page(title="Access Denied", text="Access Denied\nYou don't have permission to access this page.\nReference #18.2f3a.1700000000.1a2b3c")
     assert find(denied, SHOP).kind == "refused"
-    assert find(page(text="Automated requests are not allowed here."), SHOP).kind == "refused"
-    assert find(page(text="Request blocked: we think you are a bot."), SHOP).kind == "refused"
-    assert find(page(text="Automated requests\nare not allowed."), SHOP).kind == "refused"  # a line break in between
-    assert find(page(text="We block bots and scrapers."), SHOP).kind == "refused"
-    assert find(page(text="Unusual traffic detected from your network."), SHOP).kind == "refused"
+    for words in ("Automated requests are not allowed here.", "Request blocked: we think you are a bot.",
+                  "Automated requests\nare not allowed.",  # a line break in between
+                  "We block bots and scrapers.", "Automated access to this page is prohibited.",
+                  "Automated requests from your network have been blocked.", "Access denied for automated requests.",
+                  "Bot traffic detected."):
+        assert find(page(text=words), SHOP) == Check("refused", "shop.example"), words
 
 
 def test_automation_words_alone_are_no_refusal():
     for words in ("Automated requests are welcome. See our documentation.", "This page lists the limits for automated requests.",
                   "Our crawlers respect robots.txt. Bots are welcome to read it.", "Crawlers are not blocked on this site.",
-                  "No crawlers detected.", "No unusual traffic detected. All systems normal."):
+                  "No crawlers detected.", "No unusual traffic detected. All systems normal.",
+                  # a refusal that doesn't name automation is the site's own error, not a ban
+                  "Your request was blocked because a required field was missing.",
+                  "Request blocked: your session has expired. Please sign in again.",
+                  "Unusual traffic detected from your network.", "Suspicious activity detected on your account.",
+                  "Sorry, you have been blocked from posting for a day."):
         assert find(page(text=words), SHOP) is None, words
 
 
@@ -493,6 +509,89 @@ def test_nothing_fills_a_password_while_a_person_check_is_open(checking):
     assert fake.logins == [] and SECRET not in json.dumps(done)
 
 
+def test_nothing_fills_a_password_if_a_check_opens_while_it_is_fetched(checking):
+    client, june, fake = checking
+    tool(client, june, "browser_open", url="https://shop.example/login")
+    _, _, _, proposal = tool(client, june, "browser_sign_in")
+    fetch = june.passwords.password
+
+    def slow(account_id, record=None):  # a check shows up on the page while the password manager answers
+        june.browser.help = {"reason": "person_check", "site": "shop.example"}
+        return fetch(account_id, record)
+
+    june.passwords.password = slow
+    done = approve(client, proposal)
+    assert done["status"] == "failed" and "while a person check is open" in done["result"] and fake.logins == []
+
+
+def test_nothing_fills_a_card_if_a_check_opens_while_it_is_fetched(paying):
+    client, june, fake = paying
+    tool(client, june, "browser_open", url="https://shop.example/checkout")
+    _, _, _, proposal = tool(client, june, "browser_pay", ref="e2", amount="42.50", currency="USD", why="Two lamps")
+    fetch = june.passwords.card
+
+    def slow(item_id, record=None):
+        june.browser.help = {"reason": "person_check", "site": "shop.example"}
+        return fetch(item_id, record)
+
+    june.passwords.card = slow
+    done = approve(client, proposal)
+    assert done["status"] == "failed" and "while a person check is open" in done["result"] and fake.cards_filled == []
+
+
+def test_a_desk_task_given_back_an_unanswered_form_stops(checking):
+    client, june, fake = checking
+    tool(client, june, "browser_open", url=SHOP)
+    fake.signals = WIDGET  # a long form with a box to tick
+    pending = tool_soon(client, june, "browser_ask_for_help", yes, note="Tick the box", reason="person_check")
+    try:
+        until(lambda: june.browser.state == "needs_you")
+        client.portal.call(june.browser.your_input, {"type": "hand_back"})  # not ticked
+        result, *_ = pending.result(timeout=5)
+    finally:
+        pending.cancel()
+    assert result.startswith("They handed it back, but shop.example is still checking for a person. Stop")
+
+
+def test_a_desk_hand_off_is_one_alert(phone, fake, now):
+    state, _ = fake_browser(phone)
+    run = state.tasks._new("Book a table for Friday", "local", "test-model")
+    pending = phone.portal.start_task_soon(
+        state._use_tool, call("browser_ask_for_help", note="Enter the code", reason="one_time_code"), "asked", yes,
+        {"run": run, "task": run.task.id},
+    )
+    try:
+        until(lambda: state.browser.state == "needs_you" and run.task.status == "needs_you")
+        sweep(phone)
+        sweep(phone)
+        assert [p.body["aps"]["alert"]["title"] for p in fake.pushes] == ["June needs you in the browser"]  # not a second one for the task
+        phone.portal.call(state.browser.your_input, {"type": "hand_back"})
+        pending.result(timeout=5)
+    finally:
+        pending.cancel()
+
+
+def test_the_ceiling_counts_pushes_that_reach_you(phone, fake, now):
+    browser = server_of(phone).browser
+
+    def ask(number: int) -> None:
+        browser._set("idle", None)
+        until(lambda: not server_of(phone).notifier.store.sent("card_browser"))
+        browser.ask_for_help(f"site{number}.example is checking for a person", "person_check", f"site{number}.example")
+        sweep(phone)
+
+    now["now"] = at(6, 50, day=3)  # quiet hours: the first waits
+    ask(1)
+    assert fake.pushes == []
+    now["now"] = at(7, 0, day=3)
+    sweep(phone)  # quiet hours end: it rings now, and counts from now
+    for number, (hour, minute) in ((2, (7, 10)), (3, (7, 20)), (4, (7, 51)), (5, (8, 1))):
+        now["now"] = at(hour, minute, day=3)
+        ask(number)
+    titles = [p.body["aps"]["alert"]["title"] for p in fake.pushes]
+    assert titles == [f"site{n}.example is checking for a person" for n in (1, 2, 3, 5)]  # 7:51 had three in the hour
+
+
 def test_nothing_fills_a_card_while_a_person_check_is_open(paying):
     client, june, fake = paying
     tool(client, june, "browser_open", url="https://shop.example/checkout")
@@ -612,3 +711,39 @@ def test_the_probe_sees_check_frames_and_marks_in_a_real_browser(tmp_path):
     parts = {element["name"]: element.get("check") for element in read["elements"]}
     assert parts["Audio"] is True and parts["Join"] is False and parts["Email"] is False
     assert parts["Sign in"] is False  # a send button that carries the class of an invisible check is no check
+
+
+PAYMENT_FRAMES = {  # a payment processor's frames, served from here: one with a card field, one with only a button
+    "https://js.stripe.com/card": '<input autocomplete="cc-number" style="width:220px;height:32px">',
+    "https://js.stripe.com/button": "<button style='width:220px;height:40px'>Pay</button>",
+}
+
+
+@pytest.mark.skipif(not _chromium(), reason="Needs Playwright's headless Chromium on this machine")
+@pytest.mark.timeout(120)
+def test_a_pay_button_is_no_card_field_but_a_card_input_is(tmp_path):
+    async def scenario():
+        from playwright.async_api import async_playwright
+
+        async with async_playwright() as playwright:
+            chromium = await playwright.chromium.launch(headless=True)
+            try:
+                context = await chromium.new_context(viewport={"width": 1280, "height": 800})
+
+                async def serve(route):  # no network
+                    await route.fulfill(status=200, content_type="text/html", body=PAYMENT_FRAMES.get(route.request.url, "<p>frame</p>"))
+
+                await context.route("**/*", serve)
+                seen = {}
+                for name, url in (("button", "https://js.stripe.com/button"), ("card", "https://js.stripe.com/card")):
+                    tab = await context.new_page()
+                    await tab.set_content(f'<p>Checkout</p><iframe src="{url}" width="300" height="80"></iframe>', wait_until="load")
+                    backend = PlaywrightBackend(tmp_path)
+                    backend._context, backend._page = context, tab
+                    seen[name] = (await backend.probe()).get("card")
+                    await tab.close()
+                return seen
+            finally:
+                await chromium.close()
+
+    assert asyncio.run(scenario()) == {"button": False, "card": True}
