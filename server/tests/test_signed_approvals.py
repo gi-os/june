@@ -622,7 +622,7 @@ def test_an_outside_apps_sign_in_always_needs_face_id(moved):
     older one before signed only and before any device signs (contract 0.10, Outside apps)."""
     server, old = moved
     redirect = "https://claude.ai/api/mcp/auth_callback"
-    server.app.state.connect.store.open_registration()  # closed unless the owner opens it (`june connections open`)
+    server.app.state.connect.store.open_registration()  # closed unless the owner opens it
     app = server.post("/oauth/register", json={
         "client_name": "Claude", "redirect_uris": [redirect], "grant_types": ["authorization_code", "refresh_token"],
         "response_types": ["code"], "token_endpoint_auth_method": "none",

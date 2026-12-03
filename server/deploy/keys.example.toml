@@ -1,0 +1,39 @@
+# Settings for Keys, the program that holds June's secrets under an account of its own.
+# See server/docs/zones.md. `sh server/deploy/dedicated-user.sh --zones --apply` writes this file to
+# /Library/Application Support/June/keys.toml (root:wheel, 644), with the JUNE_* words filled in: Keys and
+# Core can read it, only root can change it. Nothing in it is a secret.
+
+# Where Keys listens. Its folder lets in only the junecore group (Core's account), and Keys checks the
+# caller's user id on every connection on top of that.
+socket = "/var/june/keys/keys.sock"
+
+# The only accounts that may ask: June's server (Core).
+core_users = ["JUNE_CORE_USER"]
+
+# Keys' own folder (700): secrets/ (the Bitwarden session, API keys), ledger.json, keys.log.
+folder = "JUNE_KEYS_HOME/keys"
+
+# Core's audit log, read-only (a read rule the set-up adds). With it, Keys looks up the gate's record
+# for each fill. Without it, Keys only checks that a record is named and used once.
+audit_log = "JUNE_CORE_DATA/audit.jsonl"
+
+# How long after the gate's check a fill may still happen, in hours.
+record_hours = 24
+
+# Bitwarden's command-line tool.
+bw = "JUNE_BW"
+
+# Keys' own spending caps: the set-up copies the ones under [actions] in June's settings. With either one
+# empty, Keys gives out no card at all. Keys counts every card it hands out today, whether or not the
+# order goes through.
+[card]
+daily_cap = "JUNE_DAILY_CAP"
+per_purchase_cap = "JUNE_PER_PURCHASE_CAP"
+
+# API keys Keys puts on requests for Core. Core sends the request to /forward/<name>/<path> on the socket.
+# The file is in secrets/; host is the only place it goes; paths are the only requests it is put on.
+[api_keys.anthropic]
+file = "anthropic_key"
+host = "api.anthropic.com"
+header = "x-api-key"
+paths = ["/v1/messages", "/v1/models"]
