@@ -68,10 +68,18 @@ enum ImageSize: String, Sendable { case thumb, full }
 struct PairRequest: Codable, Sendable {
     var code: String
     var deviceName: String
+    /// The public halves of this phone's keys (since 0.10). Older servers ignore them.
+    var keys: DeviceKeys?
 }
 
 struct PairResponse: Codable, Sendable {
     var token: String
+    /// Since 0.10. An older server sends only the token, and then it didn't take the keys either.
+    var deviceId: String?
+    var scope: String?
+    /// False while a device that signs has to let this one in, with that `device.add` proposal in `proposalId`.
+    var canApprove: Bool?
+    var proposalId: String?
 }
 
 enum Place: String, LenientEnum, Sendable {
@@ -493,15 +501,19 @@ struct APIErrorBody: Codable, Sendable {
     struct Detail: Codable, Sendable {
         var code: String
         var message: String
+        /// The form field a `422` is about (contract 0.9, Apps).
+        var field: String?
     }
     var error: Detail
 }
 
-enum JuneAPIError: Error, LocalizedError, Sendable {
+enum JuneAPIError: Error, LocalizedError, Sendable, Equatable {
     case notConfigured
     case notPaired
     case insecureAddress
     case server(status: Int, code: String, message: String)
+    /// A `422` that names the form field it is about, so the screen can show the message on that field.
+    case invalid(field: String, message: String)
     case badResponse
 
     /// The server no longer accepts this phone's token.
@@ -517,6 +529,7 @@ enum JuneAPIError: Error, LocalizedError, Sendable {
         case .insecureAddress: "Use https or a Tailscale address."
         case .server(_, _, let message):
             isUnauthorized ? "Pair this phone in Settings." : message
+        case .invalid(_, let message): message
         case .badResponse: "Could not read the response."
         }
     }

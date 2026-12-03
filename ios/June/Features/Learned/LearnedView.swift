@@ -3,6 +3,8 @@ import SwiftUI
 struct LearnedView: View {
     @Environment(AppStore.self) private var store
     @State private var selectedID: String?
+    @State private var headerHeight: CGFloat = 0
+    @State private var topInset: CGFloat = 0
 
     private var nights: [Night] { store.nights }
 
@@ -15,27 +17,25 @@ struct LearnedView: View {
         ZStack {
             PaintingBackground(name: "SettingSun", focus: UnitPoint(x: 0.62, y: 0.5))
             Color.paper.opacity(0.1).ignoresSafeArea().allowsHitTesting(false)
-            LinearGradient(stops: [.init(color: Color.paper.opacity(0.96), location: 0),
-                                   .init(color: Color.paper.opacity(0.9), location: 0.6),
-                                   .init(color: .clear, location: 1)],
-                           startPoint: .top, endPoint: .bottom)
-                .frame(height: 230)
-                .frame(maxHeight: .infinity, alignment: .top)
-                .ignoresSafeArea()
-                .allowsHitTesting(false)
+            EdgeScrim(height: headerHeight)
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     header
-                    nightsRow.padding(.top, 14)
+                        // This page has no toolbar, so on a screen without a status bar on top (the Duo's outer
+                        // screen) nothing keeps the title off the edge.
+                        .padding(.top, max(6, 24 - topInset))
+                        .padding(.bottom, 4)
+                        .readHeight($headerHeight)
+                    nightsRow.padding(.top, 10)
                     if let night = selected { details(night).padding(.top, 10) }
                 }
-                .padding(.top, 6)
             }
-            .contentMargins(.bottom, 32, for: .scrollContent)
+            .contentMargins(.bottom, 56, for: .scrollContent)
             .scrollIndicators(.hidden)
             .scrollEdgeEffectHidden(true, for: .bottom)
         }
+        .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { topInset = $0 }
         .toolbarBackground(.hidden, for: .navigationBar)
         .navigationBarTitleDisplayMode(.inline)
         .task { await store.refreshNights() }
@@ -157,7 +157,7 @@ struct LearnedView: View {
             Label("All of this stays on your devices", systemImage: "lock")
                 .font(.caption)
                 .foregroundStyle(Color.ink3)
-                .padding(.horizontal, 10).padding(.vertical, 4)
+                .padding(.horizontal, 12).padding(.vertical, 6)
                 .background(Color.card, in: Capsule())
                 .frame(maxWidth: .infinity)
                 .padding(.top, 2)

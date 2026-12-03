@@ -197,11 +197,57 @@ final class JuneUITests: XCTestCase {
         let fact = "Moved to the top shelf."
         field.typeText(fact)
         app.buttons["Add"].tap()
+        // Until the save returns, the field still holds the fact, and a vertical field can show it as static text.
+        let cleared = expectation(for: NSPredicate(format: "NOT (value CONTAINS %@)", fact), evaluatedWith: field)
+        wait(for: [cleared], timeout: 10)
         // The new fact goes to the top of the list, which may have scrolled out of view with its rows unbuilt.
         let added = app.staticTexts[fact]
         swipes = 0
         while !added.waitForExistence(timeout: 2) && swipes < 6 { app.swipeDown(); swipes += 1 }
         XCTAssertTrue(added.waitForExistence(timeout: 10), "The new fact didn't show")
+        noErrors(app)
+    }
+
+    /// Asks for a latte in Chat and opens the card June raises.
+    @MainActor
+    private func askForALatte(_ app: XCUIApplication) {
+        let field = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Message June")).firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 15), "No message field")
+        field.tap()
+        field.typeText("Get me a latte")
+        app.buttons["Send"].firstMatch.tap()
+        let card = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Order a latte'")).firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 15), "No card in the reply")
+        card.tap()
+    }
+
+    /// After a card from Chat is approved, June says how it went in Chat by herself, with no relaunch.
+    @MainActor
+    func testAfterYouApproveACardInChatJuneSaysHowItWent() {
+        let app = launch(["-JuneTab", "chat"])
+        askForALatte(app)
+        let approve = app.buttons["Approve"]
+        XCTAssertTrue(approve.waitForExistence(timeout: 10), "The card didn't open")
+        approve.tap()
+        let confirm = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Confirm'")).firstMatch
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5), "No confirm step for a cost")
+        confirm.tap()
+        app.buttons["Done"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["June: Done. Order 1234 placed."].waitForExistence(timeout: 30), "June's follow-up didn't show")
+        noErrors(app)
+    }
+
+    /// After a card from Chat is turned down, June says so in one line.
+    @MainActor
+    func testAfterYouSayNoToACardInChatJuneSaysSoInALine() {
+        let app = launch(["-JuneTab", "chat"])
+        askForALatte(app)
+        let deny = app.buttons["Deny"]
+        XCTAssertTrue(deny.waitForExistence(timeout: 10), "The card didn't open")
+        deny.tap()
+        XCTAssertTrue(app.staticTexts["You said no."].waitForExistence(timeout: 10), "Denying didn't stick")
+        app.buttons["Done"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["June: OK, I won't."].waitForExistence(timeout: 20), "June's one line didn't show")
         noErrors(app)
     }
 

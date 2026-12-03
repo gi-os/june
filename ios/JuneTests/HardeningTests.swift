@@ -91,6 +91,10 @@ struct DeepLinkTests {
         #expect(parse("june://map/board_1") == .screen(.map, detail: "board_1"))
         #expect(parse("june://meetings/mtg_42") == .meeting("mtg_42"))
         #expect(parse("june://browser") == .browser)
+        #expect(parse("june://apps") == .apps(nil))
+        #expect(parse("june://apps/app_budget") == .apps("app_budget"))
+        #expect(parse("june://apps/a%20b") == .apps(nil))      // not an app id: the list
+        #expect(parse("june://apps?x=1") == nil)
         #expect(parse("JUNE://Today") == .screen(.today, detail: nil))
     }
 

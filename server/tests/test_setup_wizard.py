@@ -1084,7 +1084,9 @@ def test_the_doctor_passes_when_everything_works(setup, serve, claude, monkeypat
     lines = script.lines
     assert lines[0].startswith("June ")
     checks_shown = [line for line in lines if line[:3] in ("ok ", "!! ", "-- ") and " Zones " not in line]
-    assert len(checks_shown) == 11 and all(line.startswith("ok ") for line in checks_shown), script.out
+    # Every check is ok, except Push, which is skipped ("--") because this install sets up no APNs key.
+    assert len(checks_shown) == 12, script.out
+    assert [line for line in checks_shown if not line.startswith("ok ")] == [line for line in checks_shown if " Push " in line and line.startswith("-- ")], script.out
     assert "--  Zones        off:" in script.out  # secrets and Messages in the server's own account (zones.md)
     assert "Everything works." in script.out
     assert "Fix:" not in script.out

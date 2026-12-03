@@ -319,9 +319,9 @@ def test_there_is_no_model_at_home_to_ask_for(on_claude):
 
 def test_the_desk_says_which_agents_are_ready(on_claude, both):
     agents = {a["id"]: a["ready"] for a in ok(on_claude.get("/v1/agents"), [contract.AGENT])}
-    assert agents == {"local": False, "local_fast": False, "claude": True, "claude_hard": True}
+    assert agents == {"local": False, "local_fast": False, "claude": True, "claude_hard": True, "research": False}
     agents = {a["id"]: a["ready"] for a in both.get("/v1/agents").json()}
-    assert agents == {"local": True, "local_fast": True, "claude": True, "claude_hard": True}  # a model at home, and a key
+    assert agents == {"local": True, "local_fast": True, "claude": True, "claude_hard": True, "research": False}  # a model at home, and a key
 
 
 def test_a_desk_task_on_claude(on_claude, fake_claude):
@@ -573,7 +573,7 @@ def test_with_a_model_at_home_and_no_key_nothing_changes(real_settings, fake_mod
     client = start(settings)
     try:
         agents = {a["id"]: a["ready"] for a in client.get("/v1/agents").json()}
-        assert agents == {"local": True, "local_fast": True, "claude": False, "claude_hard": False}
+        assert agents == {"local": True, "local_fast": True, "claude": False, "claude_hard": False, "research": False}
         assert ok(client.get("/v1/status"), contract.STATUS)["brain"] == {"where": "local", "model": "test-model"}
         assert ok(client.get("/v1/settings/privacy"), contract.PRIVACY)["cloud"] == "ask"
         assert send(client, text="hey", agent="claude") == [("error", {"code": "unavailable", "message": "The cloud agent isn't set up yet."})]
@@ -749,7 +749,7 @@ def test_check_ins_start_even_when_the_key_is_fixed_later(real_settings, fake_cl
 def test_with_the_cloud_turned_off_the_desk_offers_no_claude(both, fake_claude):
     assert both.patch("/v1/settings/privacy", json={"cloud": "never"}).status_code == 200
     agents = {a["id"]: a["ready"] for a in both.get("/v1/agents").json()}
-    assert agents == {"local": True, "local_fast": True, "claude": False, "claude_hard": False}
+    assert agents == {"local": True, "local_fast": True, "claude": False, "claude_hard": False, "research": False}
     refused = both.post("/v1/tasks", json={"title": "x", "agent_id": "claude", "prompt": "x"})
     assert refused.status_code == 409 and fake_claude.calls == []
     both.patch("/v1/settings/privacy", json={"cloud": "ask"})
@@ -1219,3 +1219,15 @@ def test_work_meetings_stay_off_claude_unless_you_allow_them(on_claude, fake_cla
     assert "This message is about work, so say that." in fake_claude.calls[0].body["system"]
     state.privacy.settings.spaces = [state.privacy.settings.spaces[0].model_copy(update={"cloud": "allowed"})]
     assert "work" not in state.withheld_for(None)
+
+
+def test_ask_june_does_not_carry_the_pinned_texts(on_claude, fake_claude):
+    from test_mcp import pair, said
+
+    june(on_claude).pinned.owner_edit({"instructions": "Answer in French.", "profile": "I live above the bakery on Elm Street."})
+    token = pair(on_claude)
+    fake_claude.replies.append("Maya likes tea.")
+    said(on_claude, token, "ask_june", question="Who is Maya?")
+    prompt = json.dumps(fake_claude.calls[-1].body)
+    # The tool token can't read them (GET /settings/pinned is 403 for it), so what answers it doesn't get them either.
+    assert "Answer in French." not in prompt and "Elm Street" not in prompt

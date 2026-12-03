@@ -3,7 +3,7 @@ import Foundation
 /// A `june://` link, read once and checked. Anything that isn't on this list is dropped, never guessed at.
 ///
 /// - Screens: `june://today`, `days/<yyyy-mm-dd>`, `chat`, `map/<board>`, `learned`, `desk`
-/// - `june://meetings/<id>`, `june://browser`
+/// - `june://meetings/<id>`, `june://browser`, `june://apps` or `june://apps/<id>`
 /// - `june://pair?server=…&code=…` (only from outside the app)
 ///
 /// A link only goes somewhere. It never approves, pays or changes anything; the one that starts a change
@@ -13,6 +13,8 @@ enum DeepLink: Equatable {
     case screen(JuneTab, detail: String?)
     case meeting(String)
     case browser
+    /// The apps June made, or one of them. An id that isn't one opens the list.
+    case apps(String?)
 
     /// Where a link came from. A pairing link from a card is dropped: only someone outside the app can hand one over,
     /// and then the person still has to confirm it.
@@ -37,6 +39,10 @@ enum DeepLink: Equatable {
             guard origin == .outside, parts.isEmpty, let link = PairingLink(url: url) else { return nil }
             return .pair(link)
         }
+        if host == "apps" {
+            guard !hasQuery, comps.fragment == nil else { return nil }
+            return .apps(parts.count == 1 && isAppID(parts[0]) ? parts[0] : nil)
+        }
         // Everything else takes no query and at most one path part.
         guard !hasQuery, parts.count <= 1, comps.fragment == nil else { return nil }
         let detail = parts.first
@@ -58,6 +64,11 @@ enum DeepLink: Equatable {
             }
             return .screen(tab, detail: detail)
         }
+    }
+
+    /// App ids are plain words like `app_budget`: letters, digits, `_` and `-`, up to 64.
+    static func isAppID(_ text: String) -> Bool {
+        !text.isEmpty && text.count <= 64 && text.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-") }
     }
 
     /// Letters, digits, `-`, `_` and `.`, up to 64: what ids, boards and days are made of.

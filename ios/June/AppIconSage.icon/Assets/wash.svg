@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="band" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="1024">
+      <stop offset="0" stop-color="#F0C9A2" stop-opacity="0"/>
+      <stop offset="0.2" stop-color="#F0C9A2" stop-opacity="0.21"/>
+      <stop offset="0.38" stop-color="#F0C9A2" stop-opacity="0.31"/>
+      <stop offset="0.6" stop-color="#F0C9A2" stop-opacity="0.19"/>
+      <stop offset="0.8" stop-color="#F0C9A2" stop-opacity="0.04"/>
+      <stop offset="1" stop-color="#F0C9A2" stop-opacity="0"/>
+    </linearGradient>
+    <radialGradient id="sun" gradientUnits="userSpaceOnUse" cx="530" cy="400" r="540">
+      <stop offset="0" stop-color="#F2C39C" stop-opacity="0.42"/>
+      <stop offset="0.46" stop-color="#F2C39C" stop-opacity="0.31"/>
+      <stop offset="0.61" stop-color="#F2C39C" stop-opacity="0.25"/>
+      <stop offset="0.7" stop-color="#F2C39C" stop-opacity="0.19"/>
+      <stop offset="0.83" stop-color="#F2C39C" stop-opacity="0.09"/>
+      <stop offset="1" stop-color="#F2C39C" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="1024" height="1024" fill="url(#band)"/>
+  <rect width="1024" height="1024" fill="url(#sun)"/>
+</svg>

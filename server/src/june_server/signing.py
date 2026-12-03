@@ -119,6 +119,17 @@ class Moving:
                 raise ApiError(503, "unavailable", "June couldn't save the pairing. Try again.")
             self._undo = (device_id, was)
 
+    def passkey_made(self, device_id: str) -> None:
+        """A browser made its passkey (contract 0.11). If it was the setup's first ``app`` device, signed only turns on
+        now, as it does when a first phone pairs with keys. Raises ``ApiError`` (503) when that can't be written down."""
+        with self._lock:
+            if self._first_app != device_id or self._signed_only:
+                return
+            self._signed_only = True
+            if not self._save():
+                self._signed_only = False
+                raise ApiError(503, "unavailable", "June couldn't save the passkey. Try again.")
+
     def pairing_failed(self, device_id: str) -> None:
         """The device ``app_paired`` was told about wasn't saved after all: put back what was before it."""
         with self._lock:
@@ -164,13 +175,23 @@ class Approval:
     grant_cap: str | None = None
 
 
-def check(proposal: Proposal, body, device: dict | None, devices, *, always_signed: bool = False) -> Approval:
+def check(
+    proposal: Proposal, body, device: dict | None, devices, *, always_signed: bool = False, passkeys=None,
+) -> Approval:
     """Steps 3 and 4 of the contract's check, and the grant (step 5): raise the error that applies, or say
     who approved and how. ``device`` is the calling device's record; ``devices`` the registry.
-    ``always_signed``: no device may approve this unsigned, whatever it was paired with (an outside app's sign-in)."""
+    ``always_signed``: no device may approve this unsigned, whatever it was paired with (an outside app's sign-in).
+    A browser approves with a passkey ``assertion`` instead of a signature (contract 0.11): ``passkeys`` is where to
+    check it (``web.access.Passkeys``), None when this request can't name the web client's origin."""
     intent = proposal.intent
     if intent is None:  # every proposal gets one when it is made; this one predates signed approvals
         raise ApiError(409, "conflict", "This proposal can't be approved any more. Ask again.")
+    if device is not None and device.get("client") == "web":
+        from .web.approve import check_passkey  # late: the web package uses this module
+
+        return check_passkey(proposal, body, device, devices, passkeys)
+    if getattr(body, "assertion", None) is not None:
+        raise ApiError(403, "bad_signature", "Only a browser approves with a passkey.")
     grant = body.grant or "once"
     name = (device or {}).get("device_name") or None
     device_id = (device or {}).get("id")
@@ -232,7 +253,13 @@ def let_in_content(record: dict) -> str:
         f"Name: {record.get('device_name') or ''}",
         f"Scope: {record.get('scope') or 'app'}",
     ]
-    if keys:
+    if record.get("client") == "web":
+        passkey = record.get("passkey") or {}
+        lines.append("Client: web browser")
+        lines.append(f"Passkey: {passkey.get('fingerprint') or 'none'}")
+        if passkey.get("provider"):
+            lines.append(f"Passkey provider: {passkey['provider']}")
+    elif keys:
         lines += [f"Tap key: {intents.fingerprint(keys['tap'])}", f"Auth key: {intents.fingerprint(keys['auth'])}"]
     else:
         lines.append("Keys: none (it approves without a signature until signed only is on)")
@@ -242,9 +269,14 @@ def let_in_content(record: dict) -> str:
 def ask_to_let_in(proposals, devices, record: dict) -> Proposal:
     """A ``device.add`` proposal (tier ``auth``) on the devices that sign. Approving lets the new device approve;
     denying unpairs it."""
+    from .devices import proof  # late: devices imports this module
+
     name = record.get("device_name") or "A new device"
-    keys = record.get("keys")
-    short = intents.fingerprint(keys["auth"])[:8] if keys else ""
+    keys = proof(record)  # its keys, or a browser's passkey fingerprint: letting it in holds only for these
+    if record.get("client") == "web":
+        short = ((record.get("passkey") or {}).get("fingerprint") or "")[:8]
+    else:
+        short = intents.fingerprint(keys["auth"])[:8] if keys else ""
     check = f" Check its key ends in {short} on that device." if short else ""
     proposal = Proposal(
         id=f"prop_dev_{record['id'].removeprefix('dev_')}_{secrets.token_hex(3)}",

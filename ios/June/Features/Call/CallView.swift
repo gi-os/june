@@ -16,6 +16,7 @@ struct CallView: View {
     @State private var uploading = false
     @State private var replyTask: Task<Void, Never>?
     @State private var live: CallController?
+    @State private var footerHeight: CGFloat = 0
     /// Settings > Show call timings: how long each step of the latest answer took.
     @AppStorage("JuneCallTimings") private var showTimings = false
 
@@ -31,10 +32,8 @@ struct CallView: View {
         ZStack {
             PaintingBackground(name: "SettingSun", focus: UnitPoint(x: 0.14, y: 0.5))
             Color(hex: 0x121420, opacity: 0.4).ignoresSafeArea()
-            LinearGradient(colors: [Color(hex: 0x0E1016, opacity: 0.7), .clear], startPoint: .bottom, endPoint: .top)
-                .frame(height: 320)
-                .frame(maxHeight: .infinity, alignment: .bottom)
-                .ignoresSafeArea()
+            // Darker behind the card and the controls, whatever their height.
+            EdgeScrim(edge: .bottom, color: Color(hex: 0x0E1016), outer: 0.7, inner: 0.3, height: footerHeight, fade: 72)
 
             VStack(spacing: 0) {
                 topBar
@@ -50,14 +49,17 @@ struct CallView: View {
                     .padding(.horizontal, 24)
                 }
                 .scrollIndicators(.hidden)
-                if let photo {
-                    photoCard(photo).padding(.horizontal, 20).padding(.bottom, 16)
-                } else if let live {
-                    if let card = live.card { liveCard(card).padding(.horizontal, 20).padding(.bottom, 16) }
-                } else {
-                    wikiCard.padding(.horizontal, 20).padding(.bottom, 16)
+                VStack(spacing: 0) {
+                    if let photo {
+                        photoCard(photo).padding(.horizontal, 20).padding(.bottom, 16)
+                    } else if let live {
+                        if let card = live.card { liveCard(card).padding(.horizontal, 20).padding(.bottom, 16) }
+                    } else {
+                        wikiCard.padding(.horizontal, 20).padding(.bottom, 16)
+                    }
+                    controls.padding(.horizontal, 16).padding(.bottom, 8)
                 }
-                controls.padding(.horizontal, 16).padding(.bottom, 8)
+                .readHeight($footerHeight)
             }
         }
         .foregroundStyle(Color.cream)

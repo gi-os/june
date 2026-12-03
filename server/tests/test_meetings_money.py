@@ -3,10 +3,13 @@
 import datetime as dt
 from decimal import Decimal
 
-import contract
-from helpers import fails, ok, until
+import pytest
 
-TODAY = dt.date.today()
+import contract
+from helpers import RUN_DAY, fails, ok, until
+
+pytestmark = pytest.mark.usefixtures("pinned_day")  # the server's day and TODAY stay the same day, midnight or not
+TODAY = RUN_DAY
 
 
 def days(client, back=40, ahead=20):
