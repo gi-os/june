@@ -216,8 +216,9 @@ class Manifest:
 
     @property
     def needs_workroom(self) -> bool:
-        """Local tools, a background part or hosts run only in the workroom."""
-        return bool(self.tools_run or self.background or self.hosts)
+        """Its code runs only in the workroom: a view, local tools or a background part (and hosts). The design lets a
+        view that reaches nothing run in Seatbelt on macOS; that fallback is the 0.9 apps' (PR 120), not built here."""
+        return bool(self.view or self.tools_run or self.background or self.hosts)
 
     def tool(self, name: str) -> Tool | None:
         return next((tool for tool in self.tools if tool.name == name), None)
@@ -701,6 +702,8 @@ def reach(manifest: Manifest, skill_text: str = "") -> dict:
         "tools_url": manifest.tools_url,
         "queries": sorted(f"{host.host} {query}" for host in manifest.hosts for query in host.queries),
         "accounts": sorted(f"{account.id} {account.sign_in}" for account in manifest.accounts),
+        "keys": sorted(f"{host.account} to {host.host} in {manifest.account(host.account).header[0] if manifest.account(host.account) else '?'}"
+                       for host in manifest.hosts if host.account),
         "scopes": sorted(f"{account.id} {scope}" for account in manifest.accounts for scope in (*account.scopes_read, *account.scopes_write)),
         "tools": sorted(f"{tool.name} {classify(tool, tool.name)}" for tool in manifest.tools),
         "requests": sorted(f"{tool.name} {request}" for tool in manifest.tools for request in tool.requests),
@@ -714,7 +717,7 @@ def more_reach(old: dict, new: dict) -> list[str]:
     """What ``new`` may do that ``old`` may not, in words. Empty: the update reaches no further."""
     said = []
     for key, label in (("kinds", "read"), ("hosts", "reach"), ("queries", "query"), ("accounts", "sign in to"),
-                       ("scopes", "ask for the scope"), ("tools", "use the tool"), ("requests", "make the request"),
+                       ("scopes", "ask for the scope"), ("tools", "use the tool"), ("requests", "make the request"), ("keys", "send the key of"),
                        ("links", "lead June to")):  # fmt: skip
         for item in sorted(set(new.get(key, [])) - set(old.get(key, []))):
             said.append(f"{label} {item}")

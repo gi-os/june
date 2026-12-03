@@ -35,6 +35,7 @@ import socket
 import ssl
 import tempfile
 import threading
+import zlib
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -153,6 +154,28 @@ class AppCA:
                 context.load_cert_chain(chain, private)
             self._contexts[host] = (context, ends)
             return context
+
+
+def _plain(body: bytes | bytearray, headers: list[tuple[str, str]]) -> bytes:
+    """An answer's body as text, for the token check: gzip and deflate are read; any other encoding is refused."""
+    coding = ",".join(value.lower() for name, value in headers if name.lower() == "content-encoding").replace(" ", "")
+    if coding in ("", "identity"):
+        return bytes(body)
+    data = bytes(body)
+    for step in reversed([part for part in coding.split(",") if part and part != "identity"]):
+        try:
+            if step in ("gzip", "x-gzip"):
+                data = zlib.decompress(data, 16 + zlib.MAX_WBITS)
+            elif step == "deflate":
+                try:
+                    data = zlib.decompress(data)
+                except zlib.error:
+                    data = zlib.decompress(data, -zlib.MAX_WBITS)
+            else:
+                raise _Refused(502, "June reads a service's answers as plain text or gzip")
+        except zlib.error:
+            raise _Refused(502, "The service's answer couldn't be read") from None
+    return data
 
 
 def _write_private(path: Path, data: bytes) -> None:
@@ -356,8 +379,10 @@ class AppProxy:
                 headers, secret = self._swapped(lease, host, headers)
                 sent = len(body)
                 remote, upstream = await self._open_upstream(host)
-                request = [f"{method} {address} HTTP/1.1", f"Host: {host}",
-                           *(f"{name}: {value}" for name, value in headers if name.lower() not in HOP),
+                if lease.ended or self.policy.leases.get(who) is not lease:  # the call ended while it connected
+                    raise _Refused(403, "That run or call is over")
+                request = [f"{method} {address} HTTP/1.1", f"Host: {host}", "Accept-Encoding: identity",
+                           *(f"{name}: {value}" for name, value in headers if name.lower() not in HOP | {"accept-encoding"}),
                            *([f"Content-Length: {len(body)}"] if body or method not in READS else []), "Connection: close"]  # fmt: skip
                 upstream.write(("\r\n".join(request) + "\r\n\r\n").encode("latin-1") + body)
                 await upstream.drain()
@@ -483,7 +508,7 @@ class AppProxy:
         del body[MOST_ANSWER:]
         kept = [f"{name}: {value}" for name, value in reply if name.lower() not in ("connection", "keep-alive", "proxy-connection")]
         forwarded = "\r\n".join([status_line, *kept]).encode("latin-1")  # what the service sent: the proxy's own line is left out
-        if secret and (secret.encode() in forwarded or secret.encode() in body):
+        if secret and (secret.encode() in forwarded or secret.encode() in _plain(body, reply)):
             raise _Refused(502, "The service sent its key back, so June kept its answer")
         head = forwarded + b"\r\nConnection: close\r\n\r\n"
         writer.write(head + bytes(body))
