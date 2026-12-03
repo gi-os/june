@@ -791,7 +791,7 @@ def test_the_hands_in_real_rooms_and_the_escape_check_with_each_hand_inside(rig,
     assert said["command"] == (0, "from the server\njune\n200"), said["command"]
     assert (rig.workspace / "made.txt").read_text() == "made\n"
     assert "403" in said["refused"][1] and said["refused"][0] != 0, said["refused"]
-    assert "Example Domain" in said["page"]
+    assert "This domain is for use in documentation examples" in said["page"]
     assert said["tool"] == ("echo: hi (200)", False)
     assert said["slept"][0] == 0
     for label in ("commands", "browser", "tool-echo"):

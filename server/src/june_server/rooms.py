@@ -301,7 +301,7 @@ class RoomWorkspace:
         with contextlib.suppress(FileNotFoundError):
             if not stat.S_ISREG(os.lstat(target).st_mode):
                 return f"{name}: something that isn't a file is there"
-        temporary = folder / f".{parts[-1][:100]}.june-{secrets.token_hex(4)}"
+        temporary = folder / f".june-{secrets.token_hex(6)}.part"
         handle = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
         try:
             os.fchmod(handle, 0o644)
@@ -384,7 +384,10 @@ class RoomWorkspace:
                 if _sha(data) != now[name][2]:
                     kept_back.append(f"{name}: it changed while being copied")
                     return
-                why = await asyncio.to_thread(self._write_host, name, data)
+                try:
+                    why = await asyncio.to_thread(self._write_host, name, data)
+                except OSError as problem:
+                    why = f"{name}: {problem.strerror or type(problem).__name__}"
                 if why:
                     kept_back.append(why)
                 else:
@@ -393,7 +396,11 @@ class RoomWorkspace:
         for name in sorted(changed, key=lambda name: name.count("/")):
             kind = now[name][0]
             if kind == "d" and returnable(name, "d"):
-                if await asyncio.to_thread(self._folder_on_host, PurePosixPath(name).parts) is not None:
+                try:
+                    made = await asyncio.to_thread(self._folder_on_host, PurePosixPath(name).parts)
+                except OSError:
+                    made = None
+                if made is not None:
                     self.host_known[name] = ("d", False, "")
                 else:
                     kept_back.append(f"{name}: a link or a file is in the way")
@@ -403,7 +410,10 @@ class RoomWorkspace:
         for name in sorted(gone, key=lambda name: name.count("/"), reverse=True):
             kind = self.room_known[name][0]
             if returnable(name, kind) and name in self.host_known:
-                await asyncio.to_thread(self._remove_host, name, kind)
+                try:
+                    await asyncio.to_thread(self._remove_host, name, kind)
+                except OSError as problem:
+                    kept_back.append(f"{name} wasn't removed: {problem.strerror or type(problem).__name__}")
                 if not (self.host / name).exists():
                     self.host_known.pop(name, None)
         self.room_known = now
@@ -647,7 +657,11 @@ class Rooms:
                     result = await room.run(["/bin/sh", "-c", line], cwd=where, timeout=timeout, env=env)
                 finally:
                     self.policy.end(activity)
-                missed = await copy.bring_back()
+                try:
+                    missed = await copy.bring_back()
+                except (WorkroomError, OSError) as problem:  # it ran: say so, and what didn't come back
+                    self._workspace = None  # copy it all next time
+                    missed = f"(The workspace didn't come back from the workroom: {problem})"
             finally:
                 self._idle = asyncio.get_running_loop().call_later(IDLE_STOP, self._stop_when_idle)
         if result.timed_out:

@@ -206,7 +206,18 @@ Root in a room has no capabilities (`--cap-drop ALL`), so the check tests what a
 
 ### With the hands inside, on Lima
 
-LIMA_RESULTS
+Run on 2026-12-02: Lima 2.3 on macOS 27, the VM at 4 CPUs, 4 GiB and a 20 GiB disk, Linux 7.3 inside. `JUNE_WORKROOM_REAL=1 JUNE_WORKROOM_BACKEND=lima uv run pytest tests/test_rooms.py -k real -s`, with the real internet through the gate:
+
+| Step | Result | Time |
+|---|---|---|
+| Build `june-workroom:2` (VM start included, base layers cached) | built | 3 min 45 s; 7 s after a change to the runner |
+| A command: `cat notes.txt && id -un && curl https://example.com/ && echo made > made.txt` | `from the server`, `june`, `200`; `made.txt` came back to the server | 1.6 s, room start and workspace copy included |
+| After outside text, `sh send.sh`, whose script sends to a host the line doesn't name | refused: `curl: (56) CONNECT tunnel failed, response 403` | at once |
+| Chromium in the browser room, over its pipe; open https://example.com/ and read it | the page's text | 2.1 s to start, 0.7 s for the page |
+| A tool program in its own room (a small MCP server) that fetches https://example.com/ through the proxy | `echo: hi (200)` | 0.8 s |
+| The escape check as root in each room, with its hand inside (a command running, Chromium running, the tool's program running) | all checks pass in all three rooms, including "the proxy refuses this machine, the home network, link-local and Tailscale" and "the internet is reachable through June's proxy" | about 0.5 s each |
+
+The audit log had a `net.fetch` decision for every request, with "a command: …", "June's browser" and "the echo tool server" as details. The first start of each room took longer (Chromium 8.7 s, the tool 5.9 s, the first command 2.1 s). The older one-room test (`tests/test_workroom.py -k real`) passes with the new image too. The run found one bug the fake back end couldn't: Debian's `/bin/sh` takes only one-digit descriptors, so Chromium's pipe is now moved onto 3 and 4 in Python. The VM was stopped afterwards.
 
 ## The proxy
 

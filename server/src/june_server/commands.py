@@ -241,6 +241,8 @@ class Commands:
             )
         except (WorkroomError, WorkroomUnavailable) as problem:
             return 126, f"The workroom didn't run it: {problem}"
+        except OSError as problem:  # a file in the workspace that couldn't be read to take in
+            return 126, f"The workroom didn't run it: {problem.strerror or type(problem).__name__}"
         if len(output) > MOST_OUTPUT:
             output = "…" + output[-MOST_OUTPUT:]
         return code, output
