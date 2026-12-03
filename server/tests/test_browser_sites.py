@@ -18,7 +18,7 @@ from june_server import state as state_module
 from june_server.app import create_app
 from june_server.config import GpuSettings
 from june_server.person_check import Sites
-from test_browser import browsing, call, fake_browser, tool  # noqa: F401 (fixture)
+from test_browser import browsing, call, fake_browser, tool, yes  # noqa: F401 (fixture)
 from test_local_model import fake_model  # noqa: F401 (fixture)
 from test_person_checks import CHECK_PAGE
 
@@ -30,16 +30,16 @@ def test_a_site_is_kept_as_a_count_and_a_date(tmp_path):
     sites = Sites(path)
     sites.checked("shop.example", DAY)
     sites.checked("shop.example", DAY + dt.timedelta(days=3))
-    assert json.loads(path.read_text()) == {"shop.example": {"checks": 2, "last": "2027-03-11"}}
+    assert json.loads(path.read_text()) == {"shop.example": {"checks": 2, "last": "2027-03-11", "previous": "2027-03-08"}}
     assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
-    assert Sites(path).sites == {"shop.example": (2, DAY + dt.timedelta(days=3))}  # read back after a restart
+    assert Sites(path).sites == {"shop.example": (2, DAY + dt.timedelta(days=3), DAY)}  # read back after a restart
 
 
 def test_only_the_registered_domain_is_kept(tmp_path):
     sites = Sites(tmp_path / "browser" / "sites.json")
     sites.checked("pay.shop.example", DAY)
     sites.checked("a2.shop.example", DAY)
-    assert sites.sites == {"shop.example": (2, DAY)}
+    assert sites.sites == {"shop.example": (2, DAY, DAY)}
     assert stat.S_IMODE(os.stat(tmp_path / "browser").st_mode) == 0o700  # it is browsing history
 
 
@@ -62,13 +62,17 @@ def test_a_site_usually_asks_after_two_checks_in_three_months():
     assert sites.usually("shop.example", DAY + dt.timedelta(days=90)) == (2, DAY)
     assert sites.usually("shop.example", DAY + dt.timedelta(days=91)) is None  # long ago
     assert sites.usually("cafe.example", DAY) is None
+    sites.checked("cafe.example", DAY)
+    sites.checked("cafe.example", DAY + dt.timedelta(days=120))
+    assert sites.usually("cafe.example", DAY + dt.timedelta(days=120)) is None  # one recent check beside an old one
 
 
 def test_a_file_that_isnt_right_is_left_alone(tmp_path):
     path = tmp_path / "browser_sites.json"
     path.write_text(json.dumps({"shop.example": {"checks": 3, "last": "2027-03-08"}, "Not A Site!": {"checks": 1, "last": "x"},
                                 "cafe.example": "three"}))
-    assert Sites(path).sites == {"shop.example": (3, DAY)}
+    assert Sites(path).sites == {"shop.example": (3, DAY, None)}  # from before the day of the check before last was kept
+    assert Sites(path).usually("shop.example", DAY) is None  # not known to be twice in a while: no line until it asks again
     path.write_text("not json")
     assert Sites(path).sites == {}
 
@@ -81,16 +85,23 @@ def test_only_the_most_recent_sites_are_kept(monkeypatch):
     assert sorted(sites.sites) == ["site2.example", "site3.example", "site4.example"]
 
 
-def test_a_request_names_a_site_by_its_domain_or_its_name():
+def test_a_request_names_a_site_by_its_host_or_at_home_by_its_name():
     sites = Sites()
     for _ in range(2):
-        sites.checked("quickbook.example", DAY)
-        sites.checked("ab.example", DAY)
-    assert [found[0] for found in sites.named_in("Book a table on Quickbook for Friday", DAY)] == ["quickbook.example"]
-    assert [found[0] for found in sites.named_in("see quickbook.example/tables", DAY)] == ["quickbook.example"]
-    assert sites.named_in("Read the quickbooking guide", DAY) == []  # not inside another word
-    assert sites.named_in("ab testing", DAY) == []  # a name under four letters only counts as the whole domain
-    hint = person_check.sites_hint(sites.named_in("Book on Quickbook", DAY))
+        for site in ("quickbook.example", "ab.example", "tables.co.uk"):
+            sites.checked(site, DAY)
+
+    def named(text, names=False):
+        return [found[0] for found in sites.named_in(text, DAY, names=names)]
+
+    assert named("see quickbook.example/tables") == ["quickbook.example"]
+    assert named("Open www.tables.co.uk/menu, or book.tables.co.uk") == ["tables.co.uk"]  # any host, by its registered domain
+    assert named("Book a table on Quickbook for Friday") == []  # a cloud model: only a site named as a host
+    assert named("Book a table on Quickbook for Friday", names=True) == ["quickbook.example"]
+    assert named("Book through Tables, please", names=True) == ["tables.co.uk"]  # the name before the suffix, not "co"
+    for text in ("Compare quickbook.example.org and quickbook.io", "Read the quickbooking guide", "ab testing"):
+        assert named(text, names=True) == [], text  # another site that starts the same, or no whole name
+    hint = person_check.sites_hint(sites.named_in("Book on quickbook.example", DAY))
     assert hint == ("Sites in this request that usually check for a person: quickbook.example (2 times, last on 2027-03-08). "
                     "If you'll need one, tell them up front that it may ask for them.")
 
@@ -105,11 +116,31 @@ def test_a_check_counts_for_its_site(checking):
     client, june, fake = checking
     fake.signals = CHECK_PAGE
     tool(client, june, "browser_open", url="https://shop.example/menu")
-    assert june.sites.sites["shop.example"] == (1, clock.today())
+    assert june.sites.sites["shop.example"] == (1, clock.today(), None)
 
 
 class Cloud:
     where = "cloud"
+
+
+def test_arriving_by_any_road_says_so_up_front(checking):
+    client, june, fake = checking
+    for _ in range(2):
+        june.sites.checked("shop.example", clock.today())
+    real_goto = fake.goto
+
+    async def redirected(url):  # a short link that lands on the shop
+        await real_goto("https://shop.example/menu")
+
+    fake.goto = redirected
+    result, *_ = tool(client, june, "browser_open", url="https://short.example/x")
+    assert result.startswith(person_check.usually_note("shop.example", 2, clock.today()))
+    fake.goto = real_goto
+    tool(client, june, "browser_open", url="https://cafe.example/")
+    turn: dict = {}
+    client.portal.call(june._use_tool, call("browser_open", url="https://cafe.example/menu"), "asked", yes, turn)  # it has read a page now
+    result, *_ = client.portal.call(june._use_tool, call("browser_open", url="https://shop.example/book"), "asked", yes, turn)
+    assert result.startswith(person_check.usually_note("shop.example", 2, clock.today()))  # an address that waited for an OK
 
 
 def test_a_cloud_model_hears_of_it_only_for_a_site_they_named(checking):
@@ -160,7 +191,8 @@ def test_a_request_that_names_a_site_that_usually_asks_tells_june(real):
     client.portal.call(say, "What's the weather like?")
     assert "usually check for a person" not in model.calls[-1]["messages"][0]["content"]
     kept = june.settings.server.data_dir / "browser" / "sites.json"  # with the browser's own data: cleared with it
-    assert json.loads(kept.read_text()) == {"quickbook.example": {"checks": 2, "last": clock.today().isoformat()}}
+    today = clock.today().isoformat()
+    assert json.loads(kept.read_text()) == {"quickbook.example": {"checks": 2, "last": today, "previous": today}}
 
 
 # --- june browser: see the list, forget a site, clear it all ---

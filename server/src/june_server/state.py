@@ -215,6 +215,7 @@ CHECK_SETTLE = 5.0  # a whole-page person check gets this long to finish by itse
 CHECK_SETTLE_STEP = 1.0
 # The person check on the page a browser step ends on, whichever helper read the page (``State._read_page``).
 _CHECKS: contextvars.ContextVar[list | None] = contextvars.ContextVar("june_person_checks", default=None)
+_HOME: contextvars.ContextVar[bool] = contextvars.ContextVar("june_browser_home", default=False)  # the step's model is at home
 # Clicks that spend money: these become a purchase card with the cost, so the spending checks apply.
 # What a checkout says after the order button, either way.
 DECLINED = re.compile(
@@ -337,6 +338,7 @@ class State:
         # Sites that checked for a person, and how often (issue 410): a count and a date per registered domain. It is
         # browsing history, so it lives with the browser's own data and is cleared with it.
         self.sites = person_check.Sites(data / "browser" / "sites.json" if self.real else None)
+        self._last_site = ""  # the site June last read a page of: the "usually asks" line comes once per visit
         # Apps and services June can sign in to as you (Notion, say), suggested from what she sees at home.
         self.connectors = Connectors(
             settings, settings.server.data_dir if self.real else None, senders=self._mail_senders, sample_delay=settings.sample_delay,
@@ -1213,7 +1215,7 @@ class State:
             },
             *conversation(history, text),
         ]
-        if request is None and (named := self.sites.named_in(text, clock.today())):
+        if request is None and (named := self.sites.named_in(text, clock.today(), names=getattr(brain, "where", "local") != "cloud")):
             # Their own words name a site that usually checks for a person: June may tell them up front.
             prompt[0]["content"] += "\n\n" + person_check.sites_hint(named)
         if images and brain.where == "cloud" and "photos" not in withheld:
@@ -2199,6 +2201,8 @@ class State:
             return "The browser couldn't start on the home server. Tell them it needs setting up.", None, None, None
         found: list = []  # a person check on the page the step ends on (``_read_page``)
         noticing = _CHECKS.set(found)
+        # Only the model at home hears that a site usually asks; a cloud model, only for a site they named (``think``).
+        at_home = _HOME.set(getattr((turn or {}).get("brain") or self.brain, "where", "local") != "cloud")
         try:
             async with asyncio.timeout(BROWSER_STEP_TIMEOUT) as limit:
                 hold = partial(_waiting_on_them, limit)
@@ -2209,9 +2213,7 @@ class State:
                         async with hold():
                             return await approver(*asked, **more)
 
-                # Only the model at home hears that a site usually asks; a cloud model, only for a site they named.
-                home = getattr((turn or {}).get("brain") or self.brain, "where", "local") != "cloud"
-                result = await self._browse(name, args, backend, patient, read_before, hold, home)
+                result = await self._browse(name, args, backend, patient, read_before, hold)
         except TimeoutError:
             # A page that never lets go (a busy loop): start the browser fresh rather than hang.
             log.warning("A browser step took too long; restarting the browser")
@@ -2223,6 +2225,7 @@ class State:
             return "That browser step didn't work. Read the page again before trying another way.", None, None, None
         finally:
             _CHECKS.reset(noticing)
+            _HOME.reset(at_home)
             self.browser.done()
         # The page is a person check, or the site turns automated visitors away: June stops there (outside the step's
         # time limit, since a Desk task may wait for them now).
@@ -2256,6 +2259,12 @@ class State:
         if check is not None and (found := _CHECKS.get()) is not None:
             found.append(check)
         text = describe_page(await backend.read())
+        site = person_check.site_of(backend.url)
+        if _HOME.get() and site and site != self._last_site and (usual := self.sites.usually(site, clock.today())):
+            # June arrived at a site that usually asks (by any road: a link, an approved address, a redirect): she may say
+            # so up front. Only the model at home hears it.
+            text = person_check.usually_note(site, *usual) + "\n\n" + text
+        self._last_site = site
         if check is not None and check.kind == "widget":
             text = (person_check.answered_note() if check.answered else person_check.widget_note(check)) + "\n\n" + text
         elif check is None:
@@ -2348,7 +2357,7 @@ class State:
         finally:
             self.browser.done()
 
-    async def _browse(self, name: str, args: dict, backend, approver, read_before: bool = False, hold=None, home: bool = False):
+    async def _browse(self, name: str, args: dict, backend, approver, read_before: bool = False, hold=None):
         """One browser step, through the gate. ``read_before`` says the turn had read outside text before it. Every page
         it reads goes through ``_read_page``, so a person check is noticed whichever path the step took."""
         why = str(args.get("why", "")).strip()
@@ -2379,7 +2388,7 @@ class State:
             just another path on the same site can carry what she knows off to someone. A link on the page,
             followed as it is, carries only what the page itself put there, so it goes at once. A site that just
             turned her away, or still checks for a person after their turn, isn't opened again for a while."""
-            site, before = person_check.site_of(url), person_check.site_of(backend.url)
+            site = person_check.site_of(url)
             if held := self.browser.holding_off(site):
                 return person_check.held_note(site, held), None, None, None
             ask = read_before and composed and url != backend.url
@@ -2392,10 +2401,7 @@ class State:
                 await self.gate.do(decision, hands.goto(backend, url), target=url)
             except Refused as stop:
                 return self._not_done(str(stop))
-            text, line, chip, proposal = await page(f"opened {domain_of(url)}")
-            if home and site != before and (usual := self.sites.usually(site, clock.today())):
-                text = person_check.usually_note(site, *usual) + "\n\n" + text  # a site that usually asks: say so up front
-            return text, line, chip, proposal
+            return await page(f"opened {domain_of(url)}")
 
         if name == "browser_open":
             url = web_address(str(args.get("url", "")))
@@ -3648,7 +3654,7 @@ class State:
             "Commands that need their OK pause the task until they decide. When you're done, say how it came out "
             "in a few lines: what you did, what changed, anything you couldn't do. Never call it done before it is."
         )
-        if named := self.sites.named_in(asked if (trigger or "you") == "you" else "", clock.today()):
+        if named := self.sites.named_in(asked if (trigger or "you") == "you" else "", clock.today(), names=getattr(brain, "where", "local") != "cloud"):
             system += "\n\n" + person_check.sites_hint(named)  # a site the owner named for the task usually checks for a person
         messages = [{"role": "system", "content": system}, {"role": "user", "content": asked}]
         tools: list[ToolLine] = []

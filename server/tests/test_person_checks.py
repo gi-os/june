@@ -571,6 +571,27 @@ def test_a_desk_hand_off_is_one_alert(phone, fake, now):
         pending.cancel()
 
 
+def test_four_desk_hand_offs_ring_three_times(phone, fake, now):
+    state, _ = fake_browser(phone)
+    for number in range(4):
+        run = state.tasks._new(f"Task {number}", "local", "test-model")
+        pending = phone.portal.start_task_soon(
+            state._use_tool, call("browser_ask_for_help", note="Tick the box", reason="person_check"), "asked", yes,
+            {"run": run, "task": run.task.id},
+        )
+        try:
+            until(lambda: state.browser.state == "needs_you" and run.task.status == "needs_you")
+            sweep(phone)
+            sweep(phone)
+            phone.portal.call(state.browser.your_input, {"type": "hand_back"})
+            pending.result(timeout=5)
+        finally:
+            pending.cancel()
+        until(lambda: not state.notifier.store.sent("card_browser"))
+    titles = [p.body["aps"]["alert"]["title"] for p in fake.pushes]
+    assert titles == ["June needs you in the browser"] * 3  # no task alert beside them, and the fourth waits on Today
+
+
 def test_the_ceiling_counts_pushes_that_reach_you(phone, fake, now):
     browser = server_of(phone).browser
 

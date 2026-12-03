@@ -48,7 +48,7 @@ def run(argv: list[str], *, say=print, answers=healthy) -> int:
             say("June's browser remembers no site asking for a person check.")
             return 0
         say("Sites that asked for a person check (site, times, last day):")
-        for site, (times, last) in sorted(sites.sites.items(), key=lambda item: item[1][1], reverse=True):
+        for site, (times, last, _) in sorted(sites.sites.items(), key=lambda item: item[1][1], reverse=True):
             say(f"  {site}  {times}  {last.isoformat()}")
         return 0
 

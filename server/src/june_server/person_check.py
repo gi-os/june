@@ -335,6 +335,7 @@ def held_note(site: str, why: str) -> str:
 # --- sites that usually ask ---------------------------------------------------------------------------------------
 
 USUALLY = 2  # checks within ``RECENT_DAYS`` that make a site one that usually asks
+HOSTS = re.compile(r"(?<![\w.-])((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63})(?![\w-]|\.\w)", re.IGNORECASE)
 RECENT_DAYS = 90
 MOST_SITES = 300  # sites remembered at once: the ones that asked longest ago go first
 
@@ -348,14 +349,19 @@ class Sites:
 
     def __init__(self, path: Path | None = None) -> None:
         self.path = path
-        self.sites: dict[str, tuple[int, dt.date]] = {}
+        # site -> (how many times, the last day, the day before that one: None until it asked twice)
+        self.sites: dict[str, tuple[int, dt.date, dt.date | None]] = {}
         if path is not None and path.is_file():
             try:
                 saved = json.loads(path.read_text())
                 for site, entry in saved.items():
                     # Only a registered domain: never a host with more in it, a path or a query.
                     if isinstance(site, str) and site == site_of(f"https://{site}/") and isinstance(entry, dict):
-                        self.sites[site] = (max(int(entry["checks"]), 1), dt.date.fromisoformat(str(entry["last"])))
+                        before = entry.get("previous")
+                        self.sites[site] = (
+                            max(int(entry["checks"]), 1), dt.date.fromisoformat(str(entry["last"])),
+                            dt.date.fromisoformat(str(before)) if before else None,
+                        )  # fmt: skip
             except (OSError, ValueError, KeyError, TypeError, AttributeError) as problem:
                 log.warning("Couldn't read the sites that ask for a person: %s", type(problem).__name__)
 
@@ -364,29 +370,33 @@ class Sites:
         site = site_of(f"https://{site}/") if site else ""
         if not site:
             return
-        times, _ = self.sites.get(site, (0, day))
-        self.sites[site] = (times + 1, day)
+        times, last, _ = self.sites.get(site, (0, None, None))
+        self.sites[site] = (times + 1, day, last)
         if len(self.sites) > MOST_SITES:
             for old in sorted(self.sites, key=lambda name: self.sites[name][1])[: len(self.sites) - MOST_SITES]:
                 del self.sites[old]
         self._save()
 
     def usually(self, site: str, today: dt.date) -> tuple[int, dt.date] | None:
-        """How many times and when last, for a site that checked at least ``USUALLY`` times, the last within ``RECENT_DAYS``."""
-        times, last = self.sites.get(site, (0, today))
-        return (times, last) if times >= USUALLY and (today - last).days <= RECENT_DAYS else None
+        """How many times and when last, for a site that asked at least twice within ``RECENT_DAYS``: its last two checks
+        both fall in them (one recent check beside an old one is no habit)."""
+        times, last, before = self.sites.get(site, (0, today, None))
+        if times < USUALLY or before is None or (today - before).days > RECENT_DAYS:
+            return None
+        return times, last
 
-    def named_in(self, text: str, today: dt.date) -> list[tuple[str, int, dt.date]]:
-        """The sites that usually ask that ``text`` names: by domain (quickbook.example), or by name (Quickbook) when the
-        name is at least four letters."""
+    def named_in(self, text: str, today: dt.date, *, names: bool = False) -> list[tuple[str, int, dt.date]]:
+        """The sites that usually ask that ``text`` names. A host in it counts by its registered domain, the same as the
+        limits, so www.quickbook.co.uk names quickbook.co.uk and quickbook.example.org never names quickbook.example.
+        With ``names`` (the model at home only), a site's own name counts too, as a word of its own that isn't part of a
+        host: "Quickbook" names quickbook.co.uk, "quickbook.io" doesn't."""
+        hosts = {registered_domain(host) for host in HOSTS.findall(text or "")}
         found = []
         for site in sorted(self.sites):
             if (usual := self.usually(site, today)) is None:
                 continue
-            labels = site.split(".")
-            name = labels[-2] if len(labels) >= 2 else labels[0]
-            words = [re.escape(site)] + ([re.escape(name)] if len(name) >= 4 else [])
-            if re.search(r"(?<![\w.-])(?:" + "|".join(words) + r")(?![\w-])", text, re.IGNORECASE):
+            name = site.split(".")[0]
+            if site in hosts or (names and len(name) >= 4 and re.search(rf"(?<![\w.-]){re.escape(name)}(?![\w-]|\.\w)", text or "", re.IGNORECASE)):
                 found.append((site, *usual))
         return found
 
@@ -408,7 +418,10 @@ class Sites:
             part = self.path.with_suffix(".part")
             handle = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
             with os.fdopen(handle, "w") as file:
-                json.dump({site: {"checks": times, "last": last.isoformat()} for site, (times, last) in self.sites.items()}, file)
+                json.dump({
+                    site: {"checks": times, "last": last.isoformat(), **({"previous": before.isoformat()} if before else {})}
+                    for site, (times, last, before) in self.sites.items()
+                }, file)  # fmt: skip
             os.replace(part, self.path)
         except OSError as problem:
             log.warning("Couldn't keep the sites that ask for a person: %s", type(problem).__name__)
