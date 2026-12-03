@@ -523,15 +523,17 @@ final class AppStore {
     }
 
     /// On the spread the right page holds one thing at a time, so the newest pick wins: call this before setting a route.
-    private func clearDetailRoutes() {
-        guard isWide else { return }
+    /// `always` also clears on a phone, where the sheet picker gives older routes priority: Apps and Reminders use it so
+    /// their own link opens at once, even over the other one.
+    private func clearDetailRoutes(always: Bool = false) {
+        guard isWide || always else { return }
         proposalRoute = nil; draftRoute = nil; moneyRoute = false; browserRoute = false; remindersRoute = false; appsRoute = nil; wikiRoute = nil; deskTaskID = nil
     }
 
     /// Shows the apps June made, or one of them: a sheet on the phone, the right page on the spread.
     func openApps(_ id: String? = nil) {
         if showSettings { applyServerAddress() }
-        clearDetailRoutes()
+        clearDetailRoutes(always: true)
         showSettings = false
         appsRoute = AppsRoute(app: id)
     }
@@ -552,7 +554,7 @@ final class AppStore {
     /// Shows the Reminders screen: a sheet on the phone, the right page on the spread. Settings closes first.
     func openReminders() {
         if showSettings { applyServerAddress() }
-        clearDetailRoutes()
+        clearDetailRoutes(always: true)
         showSettings = false
         remindersRoute = true
     }
