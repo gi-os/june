@@ -5,6 +5,7 @@ import dataclasses
 import datetime as dt
 import json
 import threading
+import time
 
 import pytest
 
@@ -429,6 +430,7 @@ def test_it_asks_only_once(home, fake_model):
         ("what do you think of the blue one?", "the blue one, it looks calmer than the other one to me"),  # an opinion asked for
         ("remind me to call the landlord at 9", "sure, I'll remind you at 9 tomorrow about the landlord"),  # an instruction
         ("if I leave at 7:40 and the drive is 2 hours 35, when do I get there?", "about 10:15, if the roads are clear"),  # working out
+        ("what is 12 times 4?", "48, that's 12 times 4"),  # a sum it sets itself
         ("is the router ok?", "didn't check the router logs: which router do you mean?"),  # says what it didn't check
     ],
 )
@@ -436,6 +438,51 @@ def test_no_lookup_is_asked_for_where_none_is_needed(home, fake_model, text, ans
     fake_model.replies.append(answer)
     done(send(home, text=text, agent="local"))
     assert len(fake_model.calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("text", "a_fact"),
+    [
+        # Numbers in a link, its label or its address, are what it points at, never inputs to a sum.
+        ("when does [the Route 12 timetable, stop 4](https://transit.example/route-12) leave?", True),
+        ("when does the bus at https://transit.example/route/12/stop/4 leave?", True),
+        ("what's [12 times 4](https://calc.example/q)?", True),
+        # Two numbers alone are not a sum, and a phone number or a date isn't one either.
+        ("is the 5:40 train on platform 3?", True),
+        ("how much did I spend on the 3rd and 4th?", True),
+        ("is 555-0100 the landlord's number?", True),
+        ("is the dentist on 5/12?", True),
+        # Numbers joined by a sum word or sign, or an "if" that gives its own numbers: working out.
+        ("what is 12 times 4?", False),
+        ("what's 15% of 80?", False),
+        ("what's 2024 - 1989?", False),
+        ("how much is 3 + 4 + 5?", False),
+        ("if I leave at 7:40 and the drive is 2 hours 35, when do I get there?", False),
+    ],
+)
+def test_only_a_sum_the_message_sets_itself_is_working_out(text, a_fact):
+    assert hustle.asks_for_facts(text) is a_fact
+
+
+@pytest.mark.parametrize(
+    "long",
+    ["1" * 200_000, "[a](" * 50_000, " " * 200_000, "1," * 100_000, "and also " * 20_000],
+    ids=["digits", "links", "spaces", "commas", "asks"],
+)
+def test_a_long_message_never_holds_up_the_server(long):
+    """The checks run on the event loop: each reads a long message once (before, a run of digits or spaces was
+    read again from every position, minutes for a message this size)."""
+    started = time.perf_counter()
+    hustle.asks_for_facts(f"what is {long}?")
+    hustle.states_facts(long)
+    brain.rounds_for(long)
+    assert time.perf_counter() - started < 2
+
+
+def test_a_question_with_two_numbers_still_gets_a_lookup(home, fake_model):
+    fake_model.replies += ["yes, the 5:40 leaves from platform 3.", looked_up(query="train"), "don't have the timetable, I looked. which line?"]
+    done(send(home, text="is the 5:40 train on platform 3?", agent="local"))
+    assert fake_model.calls[1]["messages"][-1] == {"role": "user", "content": hustle.LOOK_FIRST}
 
 
 def test_a_page_recalled_up_front_counts_as_looking(home, fake_model):

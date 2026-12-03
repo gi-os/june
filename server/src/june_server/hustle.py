@@ -102,7 +102,8 @@ _ASKS = re.compile(
 _NUMBER = re.compile(r"\d+(?:[.,:]\d+)?")
 # Links, read as taint.py reads them: a Markdown link ends at its closing parenthesis, a bare one at a space, a
 # bracket or a quote.
-_MARKDOWN_LINK = re.compile(r"\[([^\]\n]{0,300})\]\(\s*[^)\s]+\s*\)")
+# An address stops at a bracket, so one link can never run on into the next: each search is short whatever the message.
+_MARKDOWN_LINK = re.compile(r"\[([^\]\n]{0,300})\]\(\s*[^()\[\]\s]+\s*\)")
 _BARE_LINK = re.compile(r"(?:\bhttps?://|\bwww\.|\bmailto:)[^\s<>()\[\]{}\"'`]+", re.IGNORECASE)
 
 
@@ -120,15 +121,36 @@ _HONEST = re.compile(
 )
 
 
+# Working something out from numbers the message sets itself: numbers joined by a sum word or sign ("12 times 4",
+# "15% of 80", "2024 - 1989"; a dash, a slash or an x only with spaces, so a phone number or a date isn't a sum),
+# or an "if" that gives its own numbers ("if I leave at 7:40 and the drive is 2 hours 35, when do I get there?").
+# Two numbers alone are not a sum: "is the 5:40 train on platform 3?" asks for a fact.
+_N = r"\d+(?:[.,]\d+)?"
+# A sum's first number starts where a run of digits starts, so a long run is read once, not once per digit.
+_SUM = re.compile(
+    rf"(?<!\d){_N}\s*(?:[+*×÷^]|%\s*(?:of|off)\b)\s*{_N}"
+    rf"|(?<!\d){_N}\s+(?:[-/x]|plus|minus|times|divided by|multiplied by|to the power of|percent (?:of|off))\s+{_N}",
+    re.IGNORECASE,
+)
+_SUPPOSE = re.compile(r"^\W*(?:if|say|suppose|supposing|assuming|let's say)\b", re.IGNORECASE)
+
+
+def _works_out(text: str) -> bool:
+    """Whether a message works something out from its own numbers. Its own words only: a link, its label as well as
+    its address, is what it points at, so a number in one is never an input."""
+    words = _BARE_LINK.sub(" ", _MARKDOWN_LINK.sub(" ", text))
+    return bool(_SUM.search(words)) or (bool(_SUPPOSE.search(words)) and len(_NUMBER.findall(words)) >= 2)
+
+
 def asks_for_facts(text: str) -> bool:
     """Whether a message asks for facts: a question or a "look up", not small talk, an opinion asked for, an
-    instruction to do something, or a question over numbers it gives itself (that is working out, not a fact)."""
+    instruction to do something, or working something out from numbers it sets itself (``_works_out``)."""
     text = (text or "").strip()
     if not text or _OPINION.search(text) or _DOING.search(text):
         return False
     if _SMALL_TALK.search(text) and len(text.split()) <= 6:
         return False
-    if len(_NUMBER.findall(_claims(text))) >= 2:
+    if _works_out(text):
         return False
     return bool(_ASKS.search(text))
 
