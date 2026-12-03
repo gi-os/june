@@ -89,6 +89,8 @@ struct MapView: View {
         }
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
+                Button { store.openApps() } label: { Image(systemName: "square.grid.2x2") }
+                    .accessibilityLabel("Apps")
                 Button { query = "" } label: { Image(systemName: "arrow.up.left.and.arrow.down.right") }
                     .accessibilityLabel("Show everything")
                 Button { searchRoute = SearchRoute(query: query.trimmingCharacters(in: .whitespacesAndNewlines)) } label: {
