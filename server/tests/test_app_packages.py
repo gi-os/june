@@ -594,3 +594,28 @@ def test_a_view_run_doesnt_undo_what_changed_while_it_ran(tmp_path):
 
     install_id = play(scenario)
     assert rig.packages.store.get(install_id).held == []
+
+
+def test_an_account_of_a_kind_only_the_failed_update_had_goes_with_it(tmp_path):
+    rig = make_rig(tmp_path)
+    business = bumped("1.0.1").replace("[view]", '[[accounts]]\nid = "business"\nlabel = "Business card"\nsign_in = "key"\n\n[view]', 1)
+
+    async def scenario():
+        install_id = await rig.install(write_app(tmp_path / "v1"))
+        checking = rig.packages._after_update
+
+        async def owner_adds_then_it_fails(record, manifest):
+            added = rig.packages.add_account(install_id, "business", "Work")["account"]["id"]  # only 1.0.1 has this kind
+            rig.packages.put_key(install_id, added, REAL_TOKEN)
+            raise RuntimeError("its tools didn't start")
+
+        rig.packages._after_update = owner_adds_then_it_fails
+        asked = await rig.packages.update(install_id, write_app(tmp_path / "v2", manifest=business), "outside")
+        said = await rig.approve(asked["proposal"].id)
+        rig.packages._after_update = checking
+        return install_id, said
+
+    install_id, said = play(scenario)
+    record = rig.packages.store.get(install_id)
+    assert said.startswith("failed: Nothing changed") and record.version == "1.0.0"
+    assert record.accounts == [] and rig.packages.store.token(install_id, "business-1") is None
