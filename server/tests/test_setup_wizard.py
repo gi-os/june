@@ -222,6 +222,7 @@ class Script:
             lan_address=lambda: PHONE,
             fetch_soul=lambda: "You are June.\n",
             which=lambda name: None,
+            processes=lambda: "",  # no cloudflared running, whatever this machine runs
         )
         values.update(more)
         return Tools(**values)
@@ -592,6 +593,14 @@ def test_switching_from_a_model_to_claude_keeps_the_model_settings(setup, runnin
     assert any(line.startswith("Pick one [2]") for line in script.lines)  # the model on the network was the default
 
 
+WIDE = """tunnel: home
+ingress:
+  - hostname: june.example.test
+    service: http://localhost:8787
+  - service: http_status:404
+"""
+
+
 # --- how the phone reaches June ---------------------------------------------------------------------------
 
 
@@ -668,22 +677,52 @@ def test_a_tailscale_that_is_signed_out_is_explained(setup, running_june, claude
     assert "Tailscale is not signed in." in script.out
 
 
-def test_cloudflare_tunnel_sets_the_address_and_turns_off_the_docs(setup, running_june, claude, monkeypatch):
+def test_cloudflare_tunnel_is_for_the_claude_app_and_carries_only_its_paths(setup, running_june, claude, monkeypatch):
     monkeypatch.setattr(wizard, "healthy", lambda address, timeout=3.0: True)
-    # phone access (Cloudflare), an address that is not https, then a good one, no background
-    script = Script(["", "", "", "3", "http://june.example.test", "June.Example.test/", "n"], [KEY])
+    # phone access (tunnel for the app), no Tailscale so the home network, an address that is not https, a good one, no background
+    script = Script(["", "", "", "3", "", "http://june.example.test", "June.Example.test/", "n"], [KEY])
     run_wizard(setup, script, FakeService())
     server = setup.toml()["server"]
-    assert server["public_url"] == "https://june.example.test"
-    assert server["host"] == "127.0.0.1" and server["docs"] is False
+    assert server["connect_url"] == "https://june.example.test" and server["docs"] is False
+    assert "public_url" not in server and server["host"] == "0.0.0.0"  # the phone stays on the home network
     assert "Enter an address that starts with https://." in script.out
     assert "cloudflared is not installed here." in script.out
+    written = setup.config.parent / "cloudflared.yml"
+    assert oct(written.stat().st_mode & 0o777) == "0o600"
+    text = written.read_text()
+    routes = [line.strip() for line in text.splitlines() if line.strip().startswith(("- hostname", "path", "service", "- service"))]
+    assert routes == [
+        "- hostname: june.example.test",
+        "path: '^/(mcp/?|oauth/.*|\\.well-known/oauth-.*)$'",
+        f"service: http://127.0.0.1:{running_june.port}",
+        "- service: http_status:404",
+    ]
+
+
+def test_the_tunnel_route_lets_through_only_what_the_claude_app_needs():
+    import re
+
+    from june_server.tunnel import CONNECT_PATHS
+
+    route = re.compile(CONNECT_PATHS)
+    for path in ("/mcp", "/mcp/", "/oauth/register", "/oauth/approve/abc/status", "/.well-known/oauth-authorization-server", "/.well-known/oauth-protected-resource/mcp"):
+        assert route.search(path), path
+    for path in ("/v1/pair", "/v1/chat/messages", "/pair", "/healthz", "/connect/mail", "/connectors/callback", "/docs", "/mcpx", "/x/mcp", "/.well-known/other"):
+        assert not route.search(path), path
+
+
+def test_picking_another_way_drops_the_claude_app_s_tunnel(setup, running_june, claude, monkeypatch):
+    monkeypatch.setattr(wizard, "healthy", lambda address, timeout=3.0: True)
+    setup.seed(f'[server]\nport = {running_june.port}\nconnect_url = "https://june.example.test"\n')
+    script = Script(["", "", "", "1", "n"], [KEY])
+    run_wizard(setup, script, FakeService())
+    assert "connect_url" not in setup.toml()["server"]
 
 
 def test_an_address_that_does_not_answer_yet_is_checked_again_once_june_runs(setup, running_june, claude, monkeypatch):
     answers = iter([False, True])
     monkeypatch.setattr(wizard, "healthy", lambda address, timeout=3.0: next(answers) if address.startswith("https://") else True)
-    script = Script(["", "", "", "3", "https://june.example.test", ""], [KEY])
+    script = Script(["", "", "", "2", "https://june.example.test", ""], [KEY])  # Tailscale, its address typed by hand
     setup.pair_when_asked(script)
     run_wizard(setup, script, FakeService())
     assert "does not answer yet. That is normal until June is running." in script.out
@@ -693,9 +732,92 @@ def test_an_address_that_does_not_answer_yet_is_checked_again_once_june_runs(set
 def test_the_phone_step_defaults_to_what_is_already_set(setup, running_june, claude, monkeypatch):
     monkeypatch.setattr(wizard, "healthy", lambda address, timeout=3.0: True)
     setup.seed(f'[server]\nport = {running_june.port}\npublic_url = "https://june.example.test"\nhost = "127.0.0.1"\n')
-    script = Script(["", "", "", "", "", "n"], [KEY])  # Enter keeps the tunnel (3), and its address
+    script = Script(["", "", "", "", "", "", "n"], [KEY])  # Enter keeps the tunnel (3), the home network, and its address
     run_wizard(setup, script, FakeService())
     assert any(line.startswith("Pick one [3]") for line in script.lines)
+    # A tunnel the phone used to go through becomes the Claude app's, and the phone moves off it.
+    server = setup.toml()["server"]
+    assert server["connect_url"] == "https://june.example.test" and "public_url" not in server
+    # Said plainly, with the order: pair the phone on its new address first, then narrow the tunnel.
+    assert "Your phone uses https://june.example.test today." in script.out
+    assert "pair the phone again with the home network (step 6 shows the link) before you change the tunnel." in script.out
+    assert "Pair your phone again: it used https://june.example.test, which will carry only the Claude app." in script.out
+
+
+def test_a_cloudflared_already_running_is_told_what_to_add_to_its_own_config(setup, running_june, claude, monkeypatch, tmp_path):
+    from june_server.tunnel import restart_hint
+
+    monkeypatch.setattr(wizard, "healthy", lambda address, timeout=3.0: True)
+    config = tmp_path / "home" / ".cloudflared" / "config.yml"
+    config.parent.mkdir(parents=True)
+    config.write_text(WIDE)
+    ps = f"/usr/sbin/syslogd\n/opt/homebrew/bin/cloudflared --config {config} tunnel run home\n"
+    script = Script(["", "", "", "3", "", "https://june.example.test", "n"], [KEY])
+    run_wizard(setup, script, FakeService(), processes=lambda: ps)
+    assert f"cloudflared runs here with {config}, which sends all of june.example.test to June." in script.out
+    assert "    path: '^/(mcp/?|oauth/.*|\\.well-known/oauth-.*)$'" in script.lines
+    assert f"Then {restart_hint()}." in script.out
+    assert "And end its ingress list with:" not in script.out  # it has its catch-all already
+    assert not (setup.config.parent / "cloudflared.yml").exists()  # its own file is the one that counts
+    assert config.read_text() == WIDE  # and June leaves it to the owner
+    assert setup.toml()["server"]["connect_url"] == "https://june.example.test"
+
+
+def test_a_cloudflared_whose_routes_are_in_the_dashboard_is_told_the_path(setup, running_june, claude, monkeypatch):
+    monkeypatch.setattr(wizard, "healthy", lambda address, timeout=3.0: True)
+    ps = "/opt/homebrew/bin/cloudflared tunnel run --token not-a-real-token\n"
+    script = Script(["", "", "", "3", "", "https://june.example.test", "n"], [KEY])
+    run_wizard(setup, script, FakeService(), processes=lambda: ps)
+    assert "cloudflared runs here with its routes in Cloudflare's dashboard. There, give june.example.test this path" in script.out
+    assert "not-a-real-token" not in script.out
+    assert not (setup.config.parent / "cloudflared.yml").exists()
+
+
+def test_a_running_cloudflared_is_found_from_ps(tmp_path):
+    from june_server.tunnel import Running, running_tunnel
+
+    spaced = tmp_path / "My Files" / "config.yml"
+    assert running_tunnel(f"/opt/homebrew/bin/cloudflared --config {spaced} tunnel run home") == Running(spaced)
+    assert running_tunnel("cloudflared tunnel --config=/etc/cloudflared/config.yml run") == Running(Path("/etc/cloudflared/config.yml"))
+    assert running_tunnel("/usr/local/bin/cloudflared tunnel run --token abc") == Running(None)  # routes in the dashboard
+    default = tmp_path / "dot-cloudflared"
+    default.mkdir()
+    (default / "config.yml").write_text(WIDE)
+    assert running_tunnel("cloudflared tunnel run home", places=(str(tmp_path / "none"), str(default))) == Running(default / "config.yml")
+    assert running_tunnel("cloudflared tunnel run home", places=(str(tmp_path / "none"),)) == Running(None)
+    assert running_tunnel("/usr/bin/python3 cloudflared.py tunnel\n/bin/zsh") is None
+    assert running_tunnel("") is None
+
+
+def test_a_tunnel_config_s_routes_are_read_for_june_s_address():
+    from june_server.tunnel import CONNECT_PATHS, Routes, routes_for
+
+    assert routes_for(WIDE, "june.example.test") == Routes(everything=True, connect=True, catch_all=True)
+    assert routes_for(WIDE, "other.example.test") is None  # no rule names it: this file says nothing about it
+    narrow = f"ingress:\n- hostname: '*.example.test'\n  path: \"{CONNECT_PATHS.replace(chr(92), chr(92) * 2)}\"\n  service: http://127.0.0.1:8787\n  originRequest:\n    noTLSVerify: true\n- service: http_status:404\n"
+    assert routes_for(narrow, "June.Example.test") == Routes(everything=False, connect=True, catch_all=True)
+    # A path that lets /v1 through is as good as none; a rule with no service for this host carries nothing.
+    v1 = WIDE.replace("    service: http://localhost", "    path: ^/(v1|mcp)\n    service: http://localhost")
+    assert routes_for(v1, "june.example.test").everything
+    closed = "ingress:\n  - hostname: june.example.test\n    service: http_status:404\n  - service: http_status:404\n"
+    assert routes_for(closed, "june.example.test") == Routes(everything=False, connect=False, catch_all=True)
+    # Discovery and sign-in without /mcp is not enough for the Claude app.
+    no_mcp = WIDE.replace("    service: http://localhost", "    path: ^/(oauth/.*|\\.well-known/oauth-.*)$\n    service: http://localhost")
+    assert routes_for(no_mcp, "june.example.test") == Routes(everything=False, connect=False, catch_all=True)
+    # The other way round: the Claude app's paths turned away first, and the rest of the address sent to June.
+    phone_only = WIDE.replace("  - hostname: june.example.test\n", "  - hostname: june.example.test\n    path: ^/(mcp|oauth|\\.well-known)\n    service: http_status:404\n  - hostname: june.example.test\n")
+    assert routes_for(phone_only, "june.example.test") == Routes(everything=True, connect=False, catch_all=True)
+    assert routes_for("ingress:\n  - hostname: june.example.test\n    path: '('\n    service: http://x\n", "june.example.test") is None
+
+
+def test_the_restart_hint_names_a_service_only_when_it_finds_one(tmp_path):
+    from june_server.tunnel import restart_hint
+
+    agent = tmp_path / "com.cloudflare.cloudflared.plist"
+    services = [(str(agent), "launchctl kickstart -k gui/$(id -u)/com.cloudflare.cloudflared")]
+    assert restart_hint(services) == "restart the service that runs cloudflared"  # your own launch agent has its own name
+    agent.write_text("<plist/>")
+    assert restart_hint(services) == "restart cloudflared: launchctl kickstart -k gui/$(id -u)/com.cloudflare.cloudflared"
 
 
 # --- the background service and pairing ---------------------------------------------------------------------
@@ -974,6 +1096,110 @@ def test_the_doctor_passes_when_everything_works(setup, serve, claude, monkeypat
     assert "(…1234, claude-haiku-5-5)" in script.out
 
 
+def answers(codes: dict, asked: list | None = None):
+    """A stand-in for ``checks.answer``: the status for each path, None (nothing answers) for any other."""
+
+    def answer(address, path, timeout=5.0):
+        if asked is not None:
+            asked.append((address, path))
+        return codes.get(path)
+
+    return answer
+
+
+WELL_KNOWN = "/.well-known/oauth-protected-resource"
+
+
+def test_a_tunnel_that_carries_all_of_june_fails_with_its_fix(setup, serve, claude, monkeypatch):
+    fake = serve(june_server)
+    good_install(setup, fake, claude, public_url=fake.url, connect_url="https://june.example.test")
+    monkeypatch.setattr(doctor, "answer", answers({"/healthz": 200, WELL_KNOWN: 200}))  # it answers for everything
+    script = Script()
+    assert run_doctor(setup, script, FakeService(installed=True, running=True)) == 1
+    assert "!!  Tunnel" in script.out and "lets the internet reach all of June" in script.out
+    assert "Fix: june setup (option 3), or give the tunnel the path ^/(mcp/?|oauth/.*|\\.well-known/oauth-.*)$" in script.out
+
+
+def test_a_tunnel_that_carries_only_the_claude_app_s_paths_passes(setup, serve, claude, monkeypatch):
+    fake = serve(june_server)
+    good_install(setup, fake, claude, public_url=fake.url, connect_url="https://june.example.test")
+    asked = []
+    monkeypatch.setattr(doctor, "answer", answers({"/healthz": 404, WELL_KNOWN: 200, "/mcp": 401}, asked))  # the ingress turns the rest away
+    script = Script()
+    run_doctor(setup, script, FakeService(installed=True, running=True))
+    assert "ok  Tunnel" in script.out and "carries only what the Claude app needs" in script.out
+    assert ("https://june.example.test", "/healthz") in asked and ("https://june.example.test", "/mcp") in asked  # fetched through the tunnel
+
+
+def test_a_tunnel_without_the_mcp_address_fails(setup, serve, claude, monkeypatch):
+    fake = serve(june_server)
+    good_install(setup, fake, claude, public_url=fake.url, connect_url="https://june.example.test")
+    monkeypatch.setattr(doctor, "answer", answers({"/healthz": 404, WELL_KNOWN: 200, "/mcp": 404}))  # discovery, but no /mcp
+    script = Script()
+    assert run_doctor(setup, script, FakeService(installed=True, running=True)) == 1
+    assert "!!  Tunnel" in script.out and "carries only part of what the Claude app needs (/mcp, /oauth/ and /.well-known/oauth-)" in script.out
+
+
+def test_a_tunnel_cloudflare_will_not_let_this_machine_check_says_so(setup, serve, claude, monkeypatch):
+    fake = serve(june_server)
+    good_install(setup, fake, claude, public_url=fake.url, connect_url="https://june.example.test")
+    monkeypatch.setattr(doctor, "answer", answers({"/healthz": 403, WELL_KNOWN: 403, "/mcp": 403}))  # Cloudflare refuses a server
+    script = Script()
+    run_doctor(setup, script, FakeService(installed=True, running=True))
+    assert "??  Tunnel" in script.out and "could not tell from here whether https://june.example.test lets the internet reach all of June (it answered 403)" in script.out
+    assert "Fix: open https://june.example.test/healthz in a browser." in script.out
+    assert "does not answer" not in script.out  # it is running: don't send the owner to start it
+
+
+def test_a_phone_address_on_a_public_tunnel_is_checked_the_same_way(setup, serve, claude, monkeypatch):
+    fake = serve(june_server)
+    good_install(setup, fake, claude, public_url="https://june.example.test")
+    monkeypatch.setattr(doctor, "healthy", lambda address, timeout=3.0: True)
+    monkeypatch.setattr(doctor, "answer", answers({"/healthz": 200, WELL_KNOWN: 200}))
+    script = Script()
+    assert run_doctor(setup, script, FakeService(installed=True, running=True)) == 1
+    assert "!!  Tunnel" in script.out and "https://june.example.test lets the internet reach all of June" in script.out
+
+
+def test_a_tunnel_that_does_not_answer_says_how_to_start_it(setup, serve, claude, monkeypatch):
+    fake = serve(june_server)
+    good_install(setup, fake, claude, public_url=fake.url, connect_url="https://june.example.test")
+    monkeypatch.setattr(doctor, "answer", answers({"/healthz": 530, WELL_KNOWN: 530}))  # Cloudflare: no tunnel connected
+    script = Script()
+    assert run_doctor(setup, script, FakeService(installed=True, running=True)) == 1
+    assert "does not answer for the Claude app" in script.out and "Fix: cloudflared tunnel --config" in script.out
+
+
+def cloudflared_with(config: Path) -> str:
+    """What ps shows for a cloudflared run as a service with ``config``."""
+    return f"/usr/sbin/syslogd\n/opt/homebrew/bin/cloudflared --config {config} tunnel run home\n"
+
+
+def test_the_running_cloudflared_s_own_config_is_read_without_asking_the_internet(setup, serve, claude, monkeypatch, tmp_path):
+    fake = serve(june_server)
+    good_install(setup, fake, claude, public_url=fake.url, connect_url="https://june.example.test")
+    config = tmp_path / ".cloudflared" / "config.yml"
+    config.parent.mkdir()
+    config.write_text(WIDE)
+    asked = []
+    monkeypatch.setattr(doctor, "answer", answers({"/healthz": 403, WELL_KNOWN: 403, "/mcp": 403}, asked))
+    script = Script()
+    assert run_doctor(setup, script, FakeService(installed=True, running=True), processes=lambda: cloudflared_with(config)) == 1
+    assert f"!!  Tunnel" in script.out and f"{config} sends all of https://june.example.test to June" in script.out
+    assert f"Fix: in {config}, keep one rule for june.example.test, the one that sends it to June, with the line  path: '^/(mcp/?|oauth/.*|\\.well-known/oauth-.*)$'" in script.out
+    assert asked == []  # the file was enough
+    # Narrowed, the same file passes, even though Cloudflare still refuses this machine's fetches.
+    config.write_text(WIDE.replace("    service: http://localhost", "    path: '^/(mcp/?|oauth/.*|\\.well-known/oauth-.*)$'\n    service: http://localhost"))
+    script = Script()
+    run_doctor(setup, script, FakeService(installed=True, running=True), processes=lambda: cloudflared_with(config))
+    assert "ok  Tunnel" in script.out and f"carries only what the Claude app needs ({config})" in script.out
+    # If the address still answers for everything, something other than this file carries it.
+    monkeypatch.setattr(doctor, "answer", answers({"/healthz": 200, WELL_KNOWN: 200}))
+    script = Script()
+    assert run_doctor(setup, script, FakeService(installed=True, running=True), processes=lambda: cloudflared_with(config)) == 1
+    assert f"Fix: {config} has the path, so another route serves june.example.test: look for it in Cloudflare's dashboard" in script.out
+
+
 def test_every_failure_comes_with_its_fix(setup, serve, claude, monkeypatch):
     june_fake = serve(june_server)
     good_install(setup, june_fake, claude, public_url="http://127.0.0.1:9")
@@ -1237,7 +1463,7 @@ def test_connections_use_the_installed_data_folder(tmp_path, monkeypatch, capsys
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
     folders = []
-    monkeypatch.setattr("june_server.connect.admin.Connections", lambda folder: folders.append(folder) or SimpleNamespace(connections=lambda: []))
+    monkeypatch.setattr("june_server.connect.admin.Connections", lambda folder: folders.append(folder) or SimpleNamespace(connections=lambda: [], registration_until=lambda: None))
     monkeypatch.setenv("JUNE_HOME", str(install))
     monkeypatch.chdir(elsewhere)
     june(["connections"])

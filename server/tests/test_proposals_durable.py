@@ -53,7 +53,10 @@ def test_an_approved_proposal_comes_back_failed_and_does_not_run_again(tmp_path)
         first = keeper(tmp_path)
         first.add(make(), action=action)
         first.decide("prop_a", "approve", 1)
-        await asyncio.sleep(0)
+        for _ in range(500):  # the content is checked again first (off the event loop), then the action starts
+            if ran:
+                break
+            await asyncio.sleep(0.01)
         assert ran == [1]
         await first.stop()  # the server goes away mid-way
 

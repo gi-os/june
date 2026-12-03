@@ -363,7 +363,7 @@ def test_a_desk_send_shows_the_whole_text(browsing):
     client, june, fake = browsing
     asked = []
 
-    async def approver(command, why, folder="", explain=None):
+    async def approver(command, why, folder="", explain=None, **more):  # more: the gate kind and target since 0.10
         asked.append(command)
         return "approve"
 
@@ -434,7 +434,7 @@ def test_a_desk_task_asks_its_own_approval(browsing):
     client, june, fake = browsing
     asked = []
 
-    async def approver(command, why, folder="", explain=None):
+    async def approver(command, why, folder="", explain=None, **more):  # more: the gate kind and target since 0.10
         asked.append((command, explain))
         return "deny" if len(asked) == 1 else "approve"
 
@@ -1218,7 +1218,7 @@ def test_a_desk_ok_can_take_longer_than_a_browser_step(browsing, monkeypatch):
     monkeypatch.setattr(state_module, "BROWSER_STEP_TIMEOUT", 0.2)
     tool(client, june, "browser_open", url="https://shop.example")
 
-    async def slow(command, why, folder="", explain=None):
+    async def slow(command, why, folder="", explain=None, **more):
         await asyncio.sleep(0.6)  # reading the card takes them a while
         return "approve"
 
@@ -1268,7 +1268,7 @@ def test_a_desk_ok_shows_where_a_link_goes(browsing):
     client, june, fake = browsing
     asked = []
 
-    async def approver(command, why, folder="", explain=None):
+    async def approver(command, why, folder="", explain=None, **more):  # more: the gate kind and target since 0.10
         asked.append(command)
         return "deny"
 
