@@ -1307,3 +1307,71 @@ def test_a_meeting_service_signed_in_by_an_older_server_is_told_to_sign_in_again
     (folder / "connectors" / "svc_notes.json").write_text(json.dumps({"tokens": {"access_token": "t", "token_type": "Bearer"}}))  # no address kept
     service = Service(MeetingServiceSettings(id="svc_notes", name="Notes", url="https://mcp.notes.example/mcp"), folder, real_settings)
     assert (service.status, service.detail) == ("error", "Sign in again")
+
+
+# --- What June Did and push (PR 119) --------------------------------------------------------------------
+
+
+def what_june_did(client) -> list[dict]:
+    return ok(client.get("/v1/activity"), contract.ACTIVITY_PAGE)["items"]
+
+
+def pushes(client) -> list:
+    """What the notifier is asked to send from now on (nothing leaves the test: there is no APNs key)."""
+    sent: list = []
+    client.app.state.june.notifier.notify = sent.append
+    return sent
+
+
+def test_signing_in_is_said_in_what_june_did_and_can_be_undone(june, acme):
+    sign_in(june, acme)  # the sign-in, then their OK on the card
+    assert [i["title"] for i in what_june_did(june) if "Acme" in i["title"]] == ["Connected Acme"]  # once, not again as the card that finished
+    [item] = [i for i in what_june_did(june) if i["title"] == "Connected Acme"]
+    assert (item["kind"], item["on_her_own"], item["detail"]) == ("connected", False, "Read and add pages")  # you did it, not June
+    assert item["undo"]["label"] == "Disconnect"
+    assert "token" not in json.dumps(item) and "at-" not in json.dumps(item)  # no sign-in goes into a log
+
+    done = ok(june.post(f"/v1/activity/{item['id']}/undo", json={}), contract.ACTIVITY)
+    assert done["undone_at"] and source(june)["status"] == "off"  # Undo signs out, as Setup does
+    assert june.app.state.june.connectors.links() == {}
+
+
+def test_a_sign_in_that_waits_for_their_ok_is_not_said_in_what_june_did_yet(june, acme):
+    sign_in(june, acme, approve=False)
+    assert [i for i in what_june_did(june) if i["kind"] == "connected"] == []  # nothing is connected until they say yes
+
+
+def test_a_sign_in_that_failed_is_not_said_in_what_june_did(june, acme):
+    answer = ok(june.post(f"/v1/sources/{ACME}/connect", json={}), OPEN_URL)
+    back = query_of(acme.page(answer["url"]))
+    june.get("/connectors/callback", params={"code": back["code"], "state": "not-it"})  # not the state June sent
+    assert [i for i in what_june_did(june) if i["kind"] == "connected"] == []
+
+
+def test_a_new_suggestion_is_pushed_once_as_a_suggestion_with_only_the_name(june):
+    sent = pushes(june)
+    say(june, "add this to my Acme")
+    [note] = sent
+    assert (note.kind, note.key, note.link, note.card_id) == ("suggestions", "card_con_acme", f"june://connect/{ACME}", "card_con_acme")
+    assert note.title == "Connect Acme?" and note.body is None  # the reason (it may come from mail) stays in the app
+    say(june, "I keep my trip notes in Acme")  # already open: nothing more to say
+    assert len(sent) == 1
+
+
+def test_a_suggestion_from_mail_is_pushed_as_one_that_comes_from_mail(june):
+    sent = pushes(june)
+    state = june.app.state.june
+    write_mail(june, addr("hello", "acme.example"), 3)
+    state.connectors._looked = None
+    state.connectors.look()
+    [note] = sent
+    assert note.categories == (ACME, "mail")  # so it is checked against what is kept home each time it is looked at
+
+
+def test_a_connector_kept_home_is_pushed_as_the_generic_words(june):
+    sent = pushes(june)
+    keep_home(june, ACME)
+    say(june, "add this to my Acme")
+    [note] = sent
+    assert june.app.state.june.notifier.is_private(categories=note.categories, text=note.title)  # no name goes through Apple
+
