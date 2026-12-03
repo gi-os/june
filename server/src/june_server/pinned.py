@@ -111,10 +111,14 @@ _CALL_ME = re.compile(
     re.IGNORECASE | re.MULTILINE,
 )
 _NAME_IS = re.compile(rf"^[^\w\n]*(?:my name is|my name's|name:)[ \t]*{_REST}", re.IGNORECASE | re.MULTILINE)
-# Words that end a name: "Sam for short", "Gio from now on", "Ana if you like", "Gio please".
+# Words that end a name ("Sam for short", "Gio from now on", "Gio please"), and as the first word mean "call me" is
+# about a phone call, not a name ("For urgent issues, call me directly", "call me back tomorrow").
 _NOT_A_NAME = {
     "but", "and", "or", "though", "although", "please", "not", "instead", "from", "now", "here", "there", "too",
     "for", "if", "when", "at", "in", "on", "to", "by", "with", "as", "is", "since", "because", "unless", "ok", "okay",
+    "directly", "back", "anytime", "tomorrow", "today", "tonight", "later", "soon", "first", "again", "sometime",
+    "whenever", "asap", "immediately", "right", "up", "out", "over", "maybe", "after", "before", "about", "only",
+    "anyway", "once", "twice", "anymore",
 }
 
 
@@ -125,12 +129,28 @@ def _name_word(word: str) -> bool:
     )
 
 
+def _bare(word: str) -> tuple[str, bool]:
+    """A word without the punctuation around it, in any script ("美咲。", "「Sam」", "Gio!"), and whether a mark closed it."""
+    def mark(char: str) -> bool:
+        return unicodedata.category(char)[0] in "PS" and char not in "'’-"
+
+    start, end = 0, len(word)
+    while start < end and mark(word[start]):
+        start += 1
+    while end > start and mark(word[end - 1]):
+        end -= 1
+    return word[start:end], end < len(word)
+
+
 def _name(words: str) -> str:
     kept: list[str] = []
-    for word in words.split():
+    for raw in words.split():
+        word, closed = _bare(raw)
         if len(kept) == 3 or word.lower() in _NOT_A_NAME or not _name_word(word):
             break
         kept.append(word)
+        if closed:  # "Call me 美咲。 I work nights": the name ends at its mark
+            break
     return " ".join(kept)
 
 

@@ -69,6 +69,10 @@ def test_a_call_has_no_tools_so_it_offers_no_profile_line():
         ("Call me Sam for short", "Sam"),
         ("My name is Ana Lima for the record", "Ana Lima"),
         ("Call me Jan van Dijk", "Jan van Dijk"),
+        ("Call me Sam.\nFor urgent issues, call me directly.", "Sam"),  # a phone call, not a name
+        ("call me back tomorrow", ""),
+        ("Call me 美咲。", "美咲"),  # punctuation in any script ends the name
+        ("Call me 「美咲」", "美咲"),
         ("I run on weekday mornings.", ""),
     ],
 )
