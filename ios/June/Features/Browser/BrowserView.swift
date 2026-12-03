@@ -11,6 +11,9 @@ final class BrowserModel {
     private(set) var url = ""
     private(set) var state: BrowserState = .idle
     private(set) var note: String?
+    /// What June asked (why, and of which site), from the server's `help`: there from her asking until you hand the
+    /// browser back, through your first tap. Nil from a server that doesn't send it.
+    private(set) var help: BrowserHelp?
     /// Why the connection gave up, or nil while it is working or trying again.
     private(set) var failure: String?
     private(set) var connected = false
@@ -69,8 +72,8 @@ final class BrowserModel {
 
     /// What the banner above the page says at `date`, or nil when there is nothing to say.
     func banner(at date: Date) -> BrowserBanner? {
-        BrowserBanner.make(state: state, handoff: handoff, handedBackAt: handedBackAt, lastInput: lastInput, now: date,
-                           site: site, idleLimit: idleLimit, warning: min(30, idleLimit / 4))
+        BrowserBanner.make(state: state, handoff: handoff, help: help, handedBackAt: handedBackAt, lastInput: lastInput,
+                           now: date, site: site, idleLimit: idleLimit, warning: min(30, idleLimit / 4))
     }
 
     func start() {
@@ -150,9 +153,10 @@ final class BrowserModel {
         case .page(let url, let title):
             self.url = url
             self.title = title
-        case .state(let state, let note):
+        case .state(let state, let note, let help):
             self.state = state
             self.note = note
+            self.help = help
             switch state {
             case .needsYou:
                 // She stopped (again): what she asks now, and the "carrying on" line is over.
@@ -254,6 +258,8 @@ private struct BrowserContent: View {
     @State private var pinchStart: BrowserViewport?
     /// Where the last tap landed, in page pixels: the field being typed in, as far as the app can tell.
     @State private var lastTap: CGPoint?
+    /// How many times the server has said the check is gone.
+    @State private var doneCount = 0
     @State private var dragAccum = CGSize.zero
     /// Where the finger that is moving the page came down, as a pixel of the page.
     @State private var dragAnchor: CGPoint?
@@ -280,6 +286,12 @@ private struct BrowserContent: View {
         }
         .sensoryFeedback(.success, trigger: model.handBacks)
         .onChange(of: model.handBacks) { AccessibilityNotification.Announcement("June is carrying on").post() }
+        .sensoryFeedback(.success, trigger: doneCount)
+        .onChange(of: model.help?.done == true) { _, done in
+            guard done else { return }
+            doneCount += 1
+            AccessibilityNotification.Announcement("The check looks done").post()
+        }
         .onChange(of: model.url) { _, new in
             lastTap = nil
             hasPendingAddressUpdate = addressFocused
@@ -670,11 +682,22 @@ private struct BrowserBannerView: View {
         VStack(alignment: .leading, spacing: 6) {
             row { heading; button }
             if showsSite, let site = banner.site { BrowserSiteLine(site: site) }
-            if let note = banner.note, !note.isEmpty {
-                Text(note)
+            if let message = banner.message {
+                Text(message)
                     .font(.subheadline).foregroundStyle(Color.ink)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("browserNote")
+            }
+            if let detail = banner.detail {
+                Text(detail)
+                    .font(.footnote).foregroundStyle(Color.ink2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("browserNoteDetail")
+            }
+            if let done = banner.doneLine {
+                Label(done, systemImage: "checkmark.circle.fill")
+                    .font(.subheadline.weight(.medium)).foregroundStyle(Color.sageText)
+                    .accessibilityIdentifier("browserDone")
             }
             if let line = banner.idleLine {
                 Text(line)

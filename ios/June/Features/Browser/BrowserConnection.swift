@@ -10,12 +10,30 @@ enum BrowserState: String, LenientEnum, Sendable {
     static var fallback: BrowserState { .idle }
 }
 
+/// Why June needs you in the browser (`help.reason`). A value this app doesn't know reads as `other`.
+enum BrowserHelpReason: String, LenientEnum, Sendable {
+    case personCheck = "person_check", oneTimeCode = "one_time_code", signIn = "sign_in", payment, other
+    static var fallback: BrowserHelpReason { .other }
+}
+
+/// What June asked, while she waits for you and while you have the browser (new in 0.13). A server that doesn't send
+/// it is an older one: the app words the request from `note` alone, as before.
+struct BrowserHelp: Codable, Sendable, Equatable {
+    var reason: BrowserHelpReason
+    /// The host of the page June was on, without `www.`. Absent on a blank page.
+    var site: String?
+    /// The check is gone (the page moved on, or its answer field is filled): time to give the browser back. It can go
+    /// away again if the check comes back, and it never changes who has the browser.
+    var done: Bool?
+}
+
 /// `GET /browser`.
 struct BrowserStatus: Codable, Sendable, Equatable {
     var state: BrowserState
     var url: String?
     var title: String?
     var note: String?
+    var help: BrowserHelp?
 }
 
 /// Messages from the server.
@@ -23,7 +41,7 @@ enum BrowserDown: Sendable, Equatable {
     /// A JPEG of the page and its size in pixels.
     case frame(image: Data, width: Int, height: Int)
     case page(url: String, title: String)
-    case state(BrowserState, note: String?)
+    case state(BrowserState, note: String?, help: BrowserHelp? = nil)
 }
 
 enum BrowserKey: String, Sendable, CaseIterable {
@@ -58,7 +76,7 @@ enum BrowserCodec {
                 .page(url: $0.url ?? "", title: $0.title ?? "")
             }
         case "state":
-            return (try? decoder.decode(StateMessage.self, from: data)).map { .state($0.state, note: $0.note) }
+            return (try? decoder.decode(StateMessage.self, from: data)).map { .state($0.state, note: $0.note, help: $0.help) }
         default:
             return nil
         }
@@ -82,7 +100,7 @@ enum BrowserCodec {
     private struct Head: Decodable { let type: String }
     private struct FrameMessage: Decodable { let image: String; let width: Int; let height: Int }
     private struct PageMessage: Decodable { let url: String?; let title: String? }
-    private struct StateMessage: Decodable { let state: BrowserState; let note: String? }
+    private struct StateMessage: Decodable { let state: BrowserState; let note: String?; let help: BrowserHelp? }
 }
 
 /// Where taps land: the picture is drawn aspect-fit inside its view, so there can be bars on two sides.
