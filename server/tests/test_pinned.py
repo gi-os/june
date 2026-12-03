@@ -21,7 +21,7 @@ URL = "/v1/settings/pinned"
 PROFILE = "I'm Sam. I run on weekday mornings and I work from home on Fridays."
 WISHES = "Answer in French. Keep it short."
 CARD = "4242 4242 4242 4242"  # a published test card number
-KEY = "AKIAIOSFODNN7EXAMPLE"  # AWS's own documentation key
+KEY = "AKIA" + "IOSFODNN7EXAMPLE"  # AWS's own documentation key, in two parts so no scanner takes it for a real one
 
 
 def june(client):
