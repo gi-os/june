@@ -354,7 +354,10 @@ class State:
             reader=self.inbox,
             offer_style=not self.on_claude,
         )
-        self.meetings = Meetings(settings.sample_delay, sample=not self.real)
+        self.meetings = Meetings(
+            settings.sample_delay, sample=not self.real, settings=settings.meetings, state=self,
+            folder=settings.server.data_dir / "meetings" if self.real else None,
+        )
         # Today, the day pages and the map from your own data (real servers only).
         self.life = Life(self)
         # What you taught June today: counted here, shown per night as `signals`.
@@ -394,6 +397,7 @@ class State:
         """Begin the scripted background work. Needs a running event loop."""
         self.tasks.start()
         self.services.start()
+        self.meetings.start()
         if self.real:
             self.inbox.start()
         self.checkins.start()
