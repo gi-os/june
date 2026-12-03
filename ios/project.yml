@@ -27,6 +27,8 @@ targets:
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         # The icon is June/AppIcon.icon, an Icon Composer file: layers, with light, dark, tinted and clear looks.
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        # The icons you can pick in Settings: copies with another pebble color, made by Scripts/alternate-icons.py.
+        ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: AppIconOchre AppIconSage AppIconMist AppIconLilac
         ENABLE_PREVIEWS: YES
         SUPPORTS_MACCATALYST: NO
         SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: YES
