@@ -771,6 +771,13 @@ class ProposalDecision(Body):
     grant_cap: str | None = Field(default=None, max_length=40)
 
 
+class DraftSaved(Model):
+    """A copy of an email draft is in the owner's own Drafts folder (contract 0.11)."""
+
+    folder: str
+    at: IsoTime
+
+
 class Draft(Model):
     id: str
     kind: Literal["email", "message", "post", "note"]
@@ -779,6 +786,8 @@ class Draft(Model):
     text: str
     updated_at: IsoTime
     style_note: str | None = None
+    saved: DraftSaved | None = None  # kept with the draft
+    can_send: bool | None = None  # set when it is shown (``State.styled_draft``), never kept
     style_thread: str = Field(default="", exclude=True)
     style_place: str = Field(default="", exclude=True)
 

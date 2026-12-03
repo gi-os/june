@@ -273,6 +273,16 @@ def fill_card(backend, card: dict, origin: str) -> Hand:
     return Hand("fill the card", lambda: backend.fill_card(card, origin), str)
 
 
+def draft_to_mail(writer, draft_id: str, to: list[str], subject: str, text: str, *, account: str | None = None, replace=None) -> Hand:
+    """Put an email draft in the owner's Drafts folder (``inbox/drafts_folder.py``). Returns the ``Copy`` that was made."""
+    return Hand("save a draft", lambda: asyncio.to_thread(writer.file_draft, draft_id, to, subject, text, account=account, replace=replace), lambda copy: "ok")
+
+
+def draft_taken_back(writer, copy) -> Hand:
+    """Take a copy June made out of the Drafts folder. Returns whether it was still there."""
+    return Hand("remove a draft", lambda: asyncio.to_thread(writer.take_back, copy), lambda gone: "ok" if gone else "already gone")
+
+
 def agent_tool(tools, name: str, arguments: dict, turn: dict) -> Hand:
     """One of the agent tools (mail, calendar, drafts, things for later). Returns (what to tell the model, line)."""
     return Hand(name, lambda: tools.run(name, arguments, turn))

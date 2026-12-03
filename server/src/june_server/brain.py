@@ -344,6 +344,7 @@ AGENT_TOOLS = [
             "subject": {"type": "string", "description": "For an email"},
             "text": {"type": "string", "description": "The words, as they would write them"},
             "id": {"type": "string", "description": "A draft you made earlier, to change it"},
+            "save_to_mail": {"type": "boolean", "description": "Also put an email draft in the Drafts folder of their mail app, where they can send it themselves"},
         },
         ["text"],
     ),

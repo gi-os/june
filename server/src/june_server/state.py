@@ -109,6 +109,8 @@ from .gate import ACTING, Acting, Gate, JunePaused, Refused, acting
 from .grants import Grants
 from .importer import Importer, clean, clean_fact
 from .inbox import Inbox
+from .inbox.drafts_folder import Copy, ImapDrafts
+from .inbox.imap import MailError
 from .life import Life
 from .mcp_client import McpHub, McpUnavailable
 from .passwords import GateRecord, PasswordsUnavailable, open_vault
@@ -321,6 +323,7 @@ class State:
             path=settings.server.data_dir / "drafts.json" if self.real else None,
             on_evicted=lambda draft_id: self.today.remove(f"{DRAFT_CARD}{draft_id}"),  # a draft put away takes its card with it
             sends=not self.real,  # nothing delivers on a real server yet: approving a send says "Not sent", never "Sent"
+            mail_on=self._mail_on,
         )
         if not self.real:
             for draft in sample_life.drafts():
@@ -346,6 +349,7 @@ class State:
         self.privacy.on_change = self.services.drop_unkept
         # Mail and Messages, read for real on a home server (see inbox/).
         self.inbox = Inbox(self)
+        self.mail_drafts = ImapDrafts(self.inbox.accounts)  # the owner's Drafts folder (a test puts a fake here)
         self.onboarding = Onboarding(
             settings,
             uploads,
@@ -477,7 +481,48 @@ class State:
 
     def styled_draft(self, draft: Draft) -> Draft:
         note = self.style.note(draft.to or (), thread=draft.style_thread, place=draft.style_place)
-        return draft.model_copy(update={"style_note": note})
+        # Whether Send works for it now: an email only while sending mail is switched on (Autonomy).
+        return draft.model_copy(update={"style_note": note, "can_send": self._mail_on() if draft.kind == "email" else True})
+
+    def _mail_on(self) -> bool:
+        """Whether sending mail is switched on. A server with no autonomy settings attached (a test's own Sentinel) has no switch."""
+        autonomy = self.gate.sentinel.autonomy
+        return autonomy is None or autonomy.send_mail
+
+    async def save_to_mail(self, draft_id: str, turn: dict | None = None, *, owner: bool = False, undo: bool = False) -> tuple[Draft, str]:
+        """Put an email draft in the owner's own Drafts folder, or (``undo``) take its copy out. Returns the draft and
+        a word for the model or the log. Through the gate as ``mail.draft``: the owner's own tap is enough
+        (``owner``), and June on her own follows the Save drafts group and the taint rule. Raises ``ApiError``: 422 for
+        anything but an email, 409 when the gate holds it, 503 when the mailbox can't be reached."""
+        draft = self.drafts.get(draft_id)
+        if draft.kind != "email":
+            raise ApiError(422, "invalid_request", "Only an email can go in your Drafts folder")
+        copy = self.drafts.copy_of(draft_id)
+        target = ", ".join(draft.to or [])
+        if undo:
+            if copy is None:
+                return draft, "There is no copy in the Drafts folder."
+            hand = hands.draft_taken_back(self.mail_drafts, Copy(**copy))
+        else:
+            hand = hands.draft_to_mail(self.mail_drafts, draft.id, draft.to or [], draft.subject or "", draft.text, replace=Copy(**copy) if copy else None)
+
+        async def tap(decision) -> str | None:
+            return "tap"  # the owner pressed Save: that is the approval
+
+
+        try:
+            acted = await self.gate.act("mail.draft", target, "undo" if undo else "", turn, hand, ask=tap if owner else None, says=[target, draft.subject or "", draft.text])
+        except MailError as problem:
+            raise ApiError(503, "unavailable", str(problem)) from None
+        if acted.waiting:
+            return draft, "That needs their OK first, so it waits: tell them what you'd save, and do it when they ask."
+        if not acted.ran:
+            code = "paused" if acted.decision.rule == "paused" else "conflict"
+            raise ApiError(409, code, acted.why_not or "Saving drafts isn't allowed right now")
+        if undo:
+            return self.drafts.unsaved(draft_id), "Taken out of the Drafts folder." if acted.value else "It was already gone from the Drafts folder."
+        saved = self.drafts.saved(draft_id, {"account": acted.value.account, "folder": acted.value.folder, "message_id": acted.value.message_id})
+        return saved, "Saved in their Drafts folder, not sent."
 
     # --- feedback ---
 
@@ -1168,6 +1213,8 @@ class State:
                 if not acted.ran:
                     return self._held(acted, turn)
                 said, line = acted.value
+                if name == "draft" and args.get("save_to_mail") and turn is not None and turn.get("draft_id"):
+                    said += " " + await self._save_for_model(turn["draft_id"], turn)
                 return said, line, None, None
             if self.mcp.owns(name):
                 return await self._mcp_tool(name, args, approver, turn)
@@ -1180,6 +1227,14 @@ class State:
         except SkillError as problem:
             return f"Not saved: {problem}", None, None, None
         return f"There's no tool called {name}.", None, None, None
+
+    async def _save_for_model(self, draft_id: str, turn: dict) -> str:
+        """June asked for her draft to go in the owner's Drafts folder: what to tell the model about how that went."""
+        try:
+            _, said = await self.save_to_mail(draft_id, turn)
+        except ApiError as problem:
+            return f"It was not saved in their Drafts folder: {problem.message}"
+        return said
 
     # What the model is told when the gate holds a write back because the turn read outside text.
     _WAITS = {

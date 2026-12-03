@@ -39,7 +39,7 @@ from pathlib import Path
 from . import clock, intents
 from .errors import ApiError, not_found
 from .intents import Parts
-from .models import Action, ApprovedBy, Card, Draft, DraftPatch, Money, Proposal, ProposalDetail, ProposalEdit
+from .models import Action, ApprovedBy, Card, Draft, DraftPatch, DraftSaved, Money, Proposal, ProposalDetail, ProposalEdit
 from .signing import Approval
 
 log = logging.getLogger("june.drafts")
@@ -505,8 +505,11 @@ async def _not_sent() -> tuple[bool, str]:
 class Drafts:
     def __init__(
         self, drafts: list[Draft], proposals: Proposals, path: Path | None = None, on_evicted: Callable[[str], None] | None = None,
-        sends: bool = True,
+        sends: bool = True, mail_on: Callable[[], bool] | None = None,
     ) -> None:
+        # Whether sending mail is switched on (Autonomy ``send_mail``). Off, an email can't be sent at all (``409 switched_off``).
+        self.mail_on: Callable[[], bool] = mail_on or (lambda: True)
+        self._copies: dict[str, dict] = {}  # draft id -> where its copy in the owner's Drafts folder is (inbox/drafts_folder.py)
         self.sends = sends  # False on a real server for now: nothing delivers mail or texts yet, so an approval says so
         self._items = {draft.id: draft for draft in drafts}
         self._originals = {draft.id: draft.text for draft in drafts}
@@ -524,6 +527,8 @@ class Drafts:
             saved = json.loads(self._path.read_text(encoding="utf-8"))
             entries, originals = saved["drafts"], saved.get("originals", {})
             self._mine = {i for i in saved.get("mine", []) if isinstance(i, str)}
+            copies = saved.get("copies", {})
+            self._copies = {i: c for i, c in copies.items() if isinstance(i, str) and isinstance(c, dict)} if isinstance(copies, dict) else {}
         except (OSError, ValueError, TypeError, KeyError, AttributeError):
             return  # nothing kept yet, or unreadable: no drafts
         skipped = 0
@@ -552,6 +557,7 @@ class Drafts:
                             "drafts": [draft.model_dump(mode="json") for draft in self._items.values()],
                             "originals": {i: self._originals[i] for i in self._items if i in self._originals},
                             "mine": sorted(self._mine & set(self._items)),
+                            "copies": {i: c for i, c in self._copies.items() if i in self._items},
                         }
                     )
                 )
@@ -598,6 +604,26 @@ class Drafts:
             self._save()
         return draft
 
+    def copy_of(self, draft_id: str) -> dict | None:
+        """Where this draft's copy in the owner's Drafts folder is (``account``, ``folder``, ``message_id``), or None."""
+        return self._copies.get(draft_id)
+
+    def saved(self, draft_id: str, copy: dict) -> Draft:
+        """A copy of this draft is in the Drafts folder now."""
+        draft = self.get(draft_id)
+        self._copies[draft_id] = dict(copy)
+        draft.saved = DraftSaved(folder=str(copy.get("folder") or "Drafts"), at=clock.now())
+        self._save()
+        return draft
+
+    def unsaved(self, draft_id: str) -> Draft:
+        """The copy was taken out of the Drafts folder."""
+        draft = self.get(draft_id)
+        self._copies.pop(draft_id, None)
+        draft.saved = None
+        self._save()
+        return draft
+
     def link(self, draft_id: str, proposal_id: str) -> None:
         """Say that this proposal, already made, is the sending of this draft."""
         self._sending[draft_id] = proposal_id
@@ -636,11 +662,24 @@ class Drafts:
         self._save()
         return draft
 
+    def _send_action(self) -> Callable[[], Awaitable[tuple[bool, str]]]:
+        """What approving the sending of an email does: look at the switch again (it may have been turned off while the
+        card waited), then send, or say plainly that nothing is delivered here yet."""
+
+        async def go() -> tuple[bool, str]:
+            if not self.mail_on():
+                return False, "Not sent. Sending mail was switched off."
+            return await _not_sent() if not self.sends else (True, "Sent")
+
+        return go
+
     def send(self, draft_id: str) -> Proposal:
         """Sending as you always needs approval, so this only proposes it."""
         draft = self.get(draft_id)
         if not draft.text.strip():
             raise invalid("The draft is empty")
+        if draft.kind == "email" and not self.mail_on():
+            raise ApiError(409, "switched_off", "Sending mail is switched off. Save the draft to your Drafts folder and send it from your mail app, or turn it on in Autonomy.")
         waiting = self._sending.get(draft_id)
         if waiting and self._proposals.get(waiting).status == "waiting":
             return self._proposals.get(waiting)
@@ -673,7 +712,7 @@ class Drafts:
                 status="waiting",
             ),
             outcome="Sent",
-            action=None if self.sends else _not_sent,
+            action=self._send_action() if draft.kind == "email" else None if self.sends else _not_sent,
             intent=intents.parts(
                 "message.send" if draft.kind == "message" else "mail.send" if draft.kind == "email" else "other", to, content,
             ),

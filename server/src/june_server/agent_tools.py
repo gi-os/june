@@ -321,6 +321,7 @@ class AgentTools:
                 + "Tell them it's ready to look at."
             )
         who = ", ".join(draft.to or [])
+        turn["draft_id"] = draft.id  # so a save to the Drafts folder, asked for with this call, knows which
         state.today.put(draft_card(draft))
         article = "an" if draft.kind == "email" else "a"
         return f"{said} (id {draft.id})", ToolLine(summary=f"drafted {article} {draft.kind}{f' to {who}' if who else ''}"[:70])

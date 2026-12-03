@@ -38,6 +38,7 @@ TABLE = {
     "browsing": ("Browse and click", ["net.fetch", "browser.navigate", "browser.click"], "allow", None),
     "reminders": ("Reminders", ["reminder.write"], "allow", None),
     "mail_filing": ("File and label mail", ["mail.file"], "ask", None),
+    "drafts": ("Save drafts to your mail", ["mail.draft"], "allow", None),
     "calendar": ("Calendar", ["calendar.write"], "ask", None),
     "apps": ("Make and change her apps", ["app.write"], "ask", None),
     "jobs": ("Plan work for later", ["job.create"], "allow", None),
@@ -94,7 +95,7 @@ def test_the_groups_are_the_contracts_table():
         label, kinds, start, floor = TABLE[item.id]
         assert (item.label, list(item.kinds), item.start) == (label, kinds, start), item.id
         assert (item.floor if item.floor != "allow" else None) == floor, item.id
-    assert {item.id for item in GROUPS if item.stays_home} == {"reminders", "mail_filing"}
+    assert {item.id for item in GROUPS if item.stays_home} == {"reminders", "mail_filing", "drafts"}
 
 
 def test_every_group_starts_where_its_kinds_do_today():
@@ -334,6 +335,7 @@ def test_the_floors_hold_whatever_the_settings_file_says(tmp_path):
     (tmp_path / "autonomy.json").write_text(json.dumps({"groups": {"money": "allow", "sending": "allow", "commands": "allow"}}))
     door = Sentinel(tmp_path)
     door.autonomy = Autonomy(tmp_path / "autonomy.json")
+    door.autonomy.set(send_mail=True)  # sending is its own switch: with it on, the floor is Ask me
     assert [door.check_now(kind, "x").verdict for kind in ("purchase", "mail.send", "command.run")] == ["ask", "ask", "ask"]
     assert door.autonomy.choice("money") == "ask"
 
@@ -414,10 +416,9 @@ def test_spending_is_never_just_do_it_as_a_group(server, phone):
         assert sentinel(server).check_now(kind, "x").verdict == "ask"
 
 
-def test_the_saved_card_and_send_mail_are_not_something_to_turn_on_yet(phone):
-    fails(patch(phone, {"send_mail": True}), 422, "invalid_request")
+def test_the_saved_card_is_not_something_to_turn_on_yet(phone):
     fails(patch(phone, {"money": {"saved_card": True}}), 422, "invalid_request")
-    assert done(patch(phone, {"send_mail": False, "money": {"saved_card": False}}))["autonomy"]["send_mail"] is False
+    assert done(patch(phone, {"money": {"saved_card": False}}))["autonomy"]["money"]["saved_card"] is False
 
 
 # --- signed only --------------------------------------------------------------------------------------------
