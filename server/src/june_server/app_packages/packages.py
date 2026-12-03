@@ -52,8 +52,14 @@ PREFIX = "mcp__"  # an app's tools reach the model as mcp__<install id>__<tool>,
 MOST_APPS = 30
 NOTES_A_DAY = 50  # per app
 HIGH_PUSHES_A_DAY = 2  # per app
+NEEDS_SETTINGS = "Needs its settings"  # an app with a required setting, until the owner sets it
 FREE_READS = 20  # after outside text, read calls per app per task that run without asking (if their words pass)
 _WORD = re.compile(r"[A-Za-z]{3,}|[0-9]{2,}")
+
+
+def unset(record: Record, manifest: Manifest) -> list[str]:
+    """The required settings the owner hasn't set yet: until they do, the app's view and background part don't run."""
+    return [setting.id for setting in manifest.settings if setting.required and not str(record.settings.get(setting.id, "")).strip()]
 
 
 def model_name(install_id: str, tool: str) -> str:
@@ -548,7 +554,13 @@ class Packages:
                     log.info("%s: %s reads by its manifest, but its hints say it changes things", record.install_id, tool.name)
             self.store.save(record)
         # Strict: a part that fails its first run fails the install (nothing is kept), where a later refresh keeps the
-        # last good view and a later background run is tried again.
+        # last good view and a later background run is tried again. An app with a required setting can't run until the
+        # owner sets it, which they do after install: its first runs wait, and its view draws once the setting is saved.
+        if unset(record, manifest):
+            if manifest.view or manifest.background:
+                record.problem = NEEDS_SETTINGS
+                self.store.save(record)
+            return
         if manifest.view:
             await self.look(record.install_id, strict=True)
         if manifest.background and not manifest.accounts:
@@ -760,6 +772,8 @@ class Packages:
         wanted: dict[str, Any] = {}
         if "settings" in body and body["settings"] is not None:
             record.settings = {**record.settings, **self._settings(manifest, body["settings"])}
+            if record.problem == NEEDS_SETTINGS and not unset(record, manifest):
+                record.problem = ""  # set now: the view draws (``change``), and the background part runs when it's due
         if body.get("notes_muted") is not None:
             record.notes_muted = bool(body["notes_muted"])
         if body.get("mode") is not None:
@@ -957,13 +971,15 @@ class Packages:
             request["settings"] = record.settings
         try:
             out, _ = await self.runtime.run_part(record, manifest, "view", request)
+            if not isinstance(out.get("blocks"), list):  # an empty list is a view; no list at all is a failed run
+                raise RunFailed("What it printed has no blocks list")
         except RunFailed as problem:
             if strict:
                 raise RunFailed(f"its view didn't run ({str(problem).rstrip('.')[:120]})") from None
             self._view_outcome(install_id, "Couldn't refresh")
             log.info("%s view: %s", install_id, problem)
             return self.store.view(install_id)
-        blocks = out.get("blocks") if isinstance(out.get("blocks"), list) else []
+        blocks = out["blocks"]
         if isinstance(out.get("state"), dict):
             try:
                 self.store.save_state(install_id, out["state"])
@@ -979,7 +995,8 @@ class Packages:
         view and is tried again next time."""
         record = self.get(install_id)
         manifest = self.store.manifest(record)
-        if manifest.view and self.status(record, manifest) not in ("paused", "needs_workroom") and self.store.drawn_with(install_id) != record.settings:
+        if (manifest.view and self.status(record, manifest) not in ("paused", "needs_workroom") and not unset(record, manifest)
+                and self.store.drawn_with(install_id) != record.settings):
             await self.look(install_id)
         return self.view(install_id)
 
@@ -1008,7 +1025,7 @@ class Packages:
 
         record = self.get(install_id)
         manifest = self.store.manifest(record)
-        if not manifest.background or record.paused or self.gate.paused:  # app.run is allowed while paused; runs aren't
+        if not manifest.background or record.paused or self.gate.paused or unset(record, manifest):  # app.run is allowed while paused; runs aren't
             return []
         today = self._now().date().isoformat()
         runs = record.runs if record.runs and record.runs[0] == today else [today, 0]
@@ -1080,10 +1097,10 @@ class Packages:
         outs = await self.background(install_id, reason, strict=strict)
         taken: list[Note] = []
         for run in outs:
-            taken += await self.take_notes(install_id, run["account"], run["out"])
+            taken += await self.take_notes(install_id, run["account"], run["out"], strict=strict)
         return taken
 
-    async def take_notes(self, install_id: str, account: str, out: dict) -> list[Note]:
+    async def take_notes(self, install_id: str, account: str, out: dict, *, strict: bool = False) -> list[Note]:
         record = self.get(install_id)
         manifest = self.store.manifest(record)
         now = self._now()
@@ -1094,6 +1111,8 @@ class Packages:
         try:
             notes = check_notes(out, app_id=install_id, account=account, tools=tools, hosts=set(record.hosts), now=now)
         except NotesError as problem:
+            if strict:  # an install's first run: notes that don't check fail it, as a run that failed does
+                raise RunFailed(f"its background part's notes didn't check ({str(problem).rstrip('.')[:120]})") from None
             record.problem = "Couldn't check"
             self.store.save(record)
             log.info("%s notes: %s", install_id, problem)
