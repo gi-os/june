@@ -143,6 +143,15 @@ class TokenFile:
     def signed_in(self) -> bool:
         return bool(self._read().get("tokens"))
 
+    def kept_without_address(self) -> bool:
+        """Tokens saved before addresses were kept with them (an older server's file). They are used for no endpoint, since
+        nothing says which one they belong to: the service has to be signed in to again, once."""
+        try:
+            saved = json.loads(self.path.read_text())
+        except (OSError, ValueError):
+            return False
+        return bool(self.url and isinstance(saved, dict) and saved.get("tokens") and not saved.get("url"))
+
     def approved(self) -> bool:
         """Whether the owner said yes to June using this sign-in (``mcp.connect``). Kept with the tokens, so it goes when they do."""
         return bool(self._read().get("approved")) and self.signed_in()

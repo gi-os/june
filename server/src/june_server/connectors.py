@@ -142,7 +142,10 @@ class Connector(McpSignIn):
 
     async def begin_sign_in(self) -> ConnectResult:
         self.generation += 1
-        return await super().begin_sign_in()
+        result = await super().begin_sign_in()
+        if self.status == "on" and not self.approved:
+            self.waiting_for_ok()  # the saved tokens still work, but until it is approved none of its tools are June's
+        return result
 
     def _signed_in(self, task: asyncio.Task) -> None:
         super()._signed_in(task)

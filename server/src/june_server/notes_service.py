@@ -216,6 +216,9 @@ class Service(McpSignIn):
         self.turned_off = self.folder / "connectors" / f"{self.settings.id}.off"
         if not self.turned_off.exists() and (self._configured() or self.tokens.signed_in()):
             self.status = "on"
+        elif not self.turned_off.exists() and self.tokens.kept_without_address():
+            # Signed in before the tokens were kept with the address they belong to: one new sign-in, and say so.
+            self.status, self.detail = "error", "Sign in again"
 
     def _configured(self) -> bool:
         """Signed in from the server's config (a headers file) rather than the service's page."""

@@ -1213,7 +1213,8 @@ def test_a_request_goes_to_the_address_that_was_checked(monkeypatch):
 
     from june_server.mcp_signin import PrivateAddress, only_public
 
-    answers = {"auth.acme.example": ["93.184.216.34"], "rebind.acme.example": ["93.184.216.35", ip("10", "1", "2", "3")]}
+    public, other = ip("93", "184", "216", "34"), ip("93", "184", "216", "35")
+    answers = {"auth.acme.example": [public], "rebind.acme.example": [other, ip("10", "1", "2", "3")]}
 
     async def getaddrinfo(host, port, **how):
         return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, port)) for address in answers[host]]
@@ -1224,7 +1225,7 @@ def test_a_request_goes_to_the_address_that_was_checked(monkeypatch):
         asyncio.get_running_loop().getaddrinfo = getaddrinfo  # what the names are answered with
         request = httpx2.Request("GET", "https://auth.acme.example/token")
         await check(request)
-        assert request.url.host == "93.184.216.34" and request.extensions["sni_hostname"] == "auth.acme.example"
+        assert request.url.host == public and request.extensions["sni_hostname"] == "auth.acme.example"
         assert request.headers["host"] == "auth.acme.example"  # the name is still what the service is asked for
         with pytest.raises(PrivateAddress):  # a name with any private answer is refused whole
             await check(httpx2.Request("GET", "https://rebind.acme.example/token"))
@@ -1271,3 +1272,36 @@ def test_signing_out_ends_the_grants_for_its_tools_and_signing_in_again_does_too
     until(lambda: not state.grants.get(grant.id).active)
     assert state.grants.get(other.id).active  # another service's grants are not touched
     assert state.grants.get(grant.id).ended_why == "sign-in changed"
+
+
+def test_retrying_connect_with_tokens_that_were_never_approved_offers_no_tools(real_settings, acme, fake_model):
+    settings = serving(real_settings, acme)
+    first = start(settings)
+    try:
+        sign_in(first, acme, approve=False)  # tokens saved, never approved
+    finally:
+        first.__exit__(None, None, None)
+    second = start(settings)
+    try:
+        assert source(second)["status"] == "off"
+        answer = second.post(f"/v1/sources/{ACME}/connect", json={})  # the saved tokens still work: no sign-in page
+        assert answer.json() == {"next": "done"}
+        assert source(second)["status"] == "connecting" and source(second)["detail"] == "Waiting for your OK"
+        assert second.app.state.june.connectors.links() == {}  # none of its tools reach June
+        decide(second, waiting_ok(second))
+        until(lambda: source(second)["status"] == "on")
+    finally:
+        second.__exit__(None, None, None)
+
+
+def test_a_meeting_service_signed_in_by_an_older_server_is_told_to_sign_in_again(real_settings, tmp_path):
+    import json
+
+    from june_server.config import MeetingServiceSettings
+    from june_server.notes_service import Service
+
+    folder = tmp_path / "data"
+    (folder / "connectors").mkdir(parents=True)
+    (folder / "connectors" / "svc_notes.json").write_text(json.dumps({"tokens": {"access_token": "t", "token_type": "Bearer"}}))  # no address kept
+    service = Service(MeetingServiceSettings(id="svc_notes", name="Notes", url="https://mcp.notes.example/mcp"), folder, real_settings)
+    assert (service.status, service.detail) == ("error", "Sign in again")
