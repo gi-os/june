@@ -525,25 +525,32 @@ class Life:
         A place stands at the spot (the phone's coordinates, rounded to three decimals) most of its photos
         and visits share. One without a spot, a time or a page isn't listed. Newest first. Coordinates are
         read here and nowhere else: they are not in any page, card or prompt (``brain.shielded``)."""
-        found: dict[str, dict] = {}
+        store = self.state.mine.store
+        pages: dict[str, object] = {}  # a name's page, looked up once
+        found: dict[str, dict] = {}  # by page: two names can lead to one page (a merge keeps the old title as an alias)
         for source in PLACED_SOURCES:
             for item in self.state.importer.items(source).values():
                 name = clean(item.get("place"), 80)
                 moment = _moment(item.get("at"))
                 if not name or moment is None:
                     continue
-                here = found.setdefault(name, {"count": 0, "last": moment, "spots": {}})
+                if name not in pages:
+                    page = store.find(name)
+                    pages[name] = page if page is not None and page.kind == "place" else None  # a project of that name is no place
+                page = pages[name]
+                if page is None:
+                    continue
+                here = found.setdefault(page.id, {"page": page, "count": 0, "last": moment, "spots": {}})
                 here["count"] += 1
                 here["last"] = max(here["last"], moment)
                 spot = _spot(item.get("data"))
                 if spot is not None:
                     here["spots"][spot] = here["spots"].get(spot, 0) + 1
-        store = self.state.mine.store
         places = []
-        for name, here in found.items():
-            page = store.find(name) if here["spots"] else None
-            if page is None:
+        for here in found.values():
+            if not here["spots"]:
                 continue
+            page = here["page"]
             lat, lon = max(here["spots"].items(), key=lambda spot: (spot[1], spot[0]))[0]
             places.append(
                 Place(
@@ -556,11 +563,7 @@ class Life:
                     page_id=page.id,
                 )
             )
-        by_page = {}
-        for place in places:  # two names can lead to one page (an alias): keep the one seen last
-            if place.page_id not in by_page or place.last_seen > by_page[place.page_id].last_seen:
-                by_page[place.page_id] = place
-        return sorted(by_page.values(), key=lambda place: (-place.last_seen.timestamp(), place.name))[: self.MOST_PLACES]
+        return sorted(places, key=lambda place: (-place.last_seen.timestamp(), place.name))[: self.MOST_PLACES]
 
 
     # --- June's line for a day ---

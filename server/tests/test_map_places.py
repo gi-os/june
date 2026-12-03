@@ -78,6 +78,35 @@ def test_a_place_needs_a_sensible_spot(real):
     assert [(p["name"], p["lat"], p["lon"]) for p in places(real)] == [("Fine Yard", 10.123, -40.457)]
 
 
+def test_two_names_merged_into_one_page_are_one_place(real):
+    send_items(
+        real,
+        "photos",
+        photo(1, 9, "Harbor Cafe, Seaview"),
+        photo(2, 10, "Harbor Cafe, Seaview"),
+        photo(3, 11, "Harbor Cafe Seaview", NEARBY),
+        photo(4, 12, "Harbor Cafe Seaview", data=None),  # no spot of its own, but it still counts
+    )
+    store = real.app.state.june.mine.store
+    before = {p["name"] for p in places(real)}
+    assert before == {"Harbor Cafe, Seaview", "Harbor Cafe Seaview"}
+    keep, drop = store.find("Harbor Cafe, Seaview"), store.find("Harbor Cafe Seaview")
+    store.merge(keep.id, drop.id)
+    (merged,) = places(real)
+    # All four photos, at the spot most of the ones that have one share.
+    assert (merged["name"], merged["count"], merged["page_id"]) == ("Harbor Cafe, Seaview", 4, keep.id)
+    assert (merged["lat"], merged["lon"]) == (10.123, -40.456)
+
+
+def test_a_page_that_is_not_a_place_is_not_a_pin(real):
+    store = real.app.state.june.mine.store
+    project = store.create("project", "Gull Cliff, Seaview")
+    send_items(real, "location", visit(1, 15, "Gull Cliff, Seaview"))
+    assert places(real) == []
+    board = ok(real.get("/v1/map/boards/bd_project"), contract.BOARD)
+    assert [(i["page_id"], i.get("on_map")) for i in board["items"]] == [(project.id, None)]
+
+
 def test_no_places_on_a_new_server(real):
     assert real.get("/v1/map/places").json() == {"places": []}
 
