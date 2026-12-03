@@ -213,7 +213,9 @@ def check_question(text: str, privacy=None, owner_name: str = "") -> Asked:
       the owner themself (I, my, we, or their name), is left out. Asking about the topic is fine ("a normal resting
       heart rate"); the owner's own data is not ("my heart rate was 45 last night").
     - If nothing is left, it is refused."""
-    said = " ".join(str(text or "").split())[:MOST_QUESTION]
+    said = " ".join(str(text or "").split())
+    if len(said) > MOST_QUESTION:  # cut at the last space before the limit, so no word is cut and none hangs at the end
+        said = said[: MOST_QUESTION + 1].rsplit(" ", 1)[0] if " " in said[: MOST_QUESTION + 1] else said[:MOST_QUESTION]
     if not said:
         return Asked(said, "", "refused", why="There's no question to look up.")
     secrets = contains_secret(said)

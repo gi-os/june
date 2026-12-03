@@ -658,3 +658,21 @@ def test_a_question_with_a_no_break_space_the_owner_typed_runs_as_theirs(tmp_pat
     run = research(state, brain, Web(PAGES, results=[("Heat pumps", HEAT)]), "Comment fonctionne une pompe à chaleur\u00a0?")
     assert run.task.status == "done", steps(run)
     assert [entry["verdict"] for entry in audit(state, "research.run") if entry["ev"] == "check"] == ["allow"]
+
+
+
+@pytest.mark.parametrize(("tail", "cut_at"), [("word heat pumps", "a space"), ("wordiest heat pumps", "inside a word")])
+def test_a_long_question_cut_at_its_limit_is_still_the_owners(tmp_path, tail, cut_at):
+    """A question longer than the limit is cut at the last space before it: never inside a word, never with a space
+    left at its end, so what goes out is still a run of what the owner wrote."""
+    from june_server.research import MOST_QUESTION
+
+    question = "word " * ((MOST_QUESTION - 5) // 5) + tail  # the limit falls on the space after "word", or inside "wordiest"
+    assert (question[MOST_QUESTION - 1] == " ") == (cut_at == "a space")
+    asked = check_question(question, PrivacyStore(1.0))
+    assert len(asked.question) <= MOST_QUESTION and asked.question == asked.question.strip() and question.startswith(asked.question)
+    assert question[len(asked.question)] == " "  # it ends where a word does
+    state = make_state(tmp_path)
+    brain = Scripted(call("search", query="word"), call("open_page", url=HEAT), "It moves heat rather than making it [1].")
+    run = research(state, brain, Web(PAGES, results=[("Heat pumps", HEAT)]), question)
+    assert run.task.status == "done", steps(run)
