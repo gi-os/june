@@ -170,6 +170,15 @@ KINDS: dict[str, Kind] = {
     "mcp.trusted": Kind("allow", escalate=True, limit=(300, HOUR)),
     "mcp.connect": Kind("ask", floor="ask"),
     "secret.read": Kind("ask", floor="ask", limit=(20, HOUR)),
+    # App packages (contract 0.11, docs/app-packages.md). An app's tools follow its mode and grants, never Just do it.
+    # An installed app also uses the 0.9 apps' kinds above: app.read for a tool that reads, app.run for opening it and
+    # its background runs, app.remove for removing it. app_packages refuses an app tool read and a background run
+    # itself while June is paused, applies the exit rule to reads, and counts 96 runs a day per app. Each key is kept
+    # once (tests/test_app_packages.py checks the dict has no key twice).
+    "app.change": Kind("ask", limit=(60, HOUR)),  # an app tool that changes something
+    "app.spend": Kind("ask", floor="ask", spends=True, limit=(10, DAY)),
+    "app.install": Kind("ask", floor="ask", limit=(10, DAY)),  # an install, an update that reaches further, outside code
+    "app.link": Kind("ask", floor="ask", limit=(20, DAY)),  # an app's notes may lead June to a tool
     # June may never change her own rules or settings.
     "config.write": Kind("deny", floor="deny"),
     "sentinel.write": Kind("deny", floor="deny"),

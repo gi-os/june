@@ -38,7 +38,10 @@ final class AccessibilityAuditTests: XCTestCase {
         // is ink on an opaque paper label (about 15:1).
         ("Learned", "Nov 26"), ("Learned", "Nov 27"), ("Learned", "Nov 28"), ("Learned", "Nov 29"), ("Learned", "Tonight"),
         // The system's own "Done" button in a sheet's navigation bar reports partial Dynamic Type support.
-        ("Proposal", "Done"), ("Wiki page", "Done"), ("Reminders", "Done"), ("What June Did", "Done"), ("Notifications", "Done"),
+        ("Proposal", "Done"), ("Wiki page", "Done"), ("Reminders", "Done"), ("Apps list", "Done"), ("Budget app", "Done"), ("What June Did", "Done"), ("Notifications", "Done"),
+        // On wide layouts the Apps list sits on the right page and the audit also reads the Map's header on the left page,
+        // which the Map's own audit leaves out (it only audits inside its list).
+        ("Apps list", "Everything"),
         // The chat's list is anchored at the bottom. The Dynamic Type check makes the text larger and compares the
         // screen before and after; the list moves up under these two lines and they no longer line up (the same
         // styles pass on every other screen).
@@ -220,6 +223,8 @@ final class AccessibilityAuditTests: XCTestCase {
                     if partial, let frame = issue.element?.frame, !frame.isEmpty, !area.contains(frame) { return true }
                     let key = Found(type: issue.auditType.rawValue, label: label)
                     found.insert(key)
+                    // Every run lists what it saw, so an audit that times out later still leaves its findings in the log.
+                    print("A11Y-SEEN | \(screen) | audit \(finished + 1) | \(issue.auditType) | \(issue.compactDescription) | \(label) | \(issue.element?.elementType.rawValue ?? 0) | \(issue.element?.frame ?? .zero)")
                     guard let reports, reports.contains(key) else { return true }
                     print("A11Y-ISSUE | \(screen) | \(issue.auditType) | \(issue.compactDescription) | \(label) | \(issue.element?.elementType.rawValue ?? 0) | \(issue.element?.frame ?? .zero) | \(issue.detailedDescription.prefix(300))")
                     return false
@@ -341,7 +346,8 @@ final class AccessibilityAuditTests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["stat-Spent"].waitForExistence(timeout: 15))
         expandSheet(app)
         ignoresHiddenScreen = true
-        try audit(app, screen: "Budget app", stops: [.start, .end], endMarker: last)
+        // The strip under the navigation bar's glass is left out, as on Days: text there is measured against the blur.
+        try audit(app, screen: "Budget app", stops: [.start, .end], fadedTop: 100, endMarker: last)
     }
 
     @MainActor

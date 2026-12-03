@@ -14,6 +14,10 @@ struct JuneApp: App {
     @State private var notifications: NotificationsStore
     @State private var activity: ActivityStore
     @UIApplicationDelegateAdaptor(PushAppDelegate.self) private var pushDelegate
+    @State private var jobs: JobsStore
+    @State private var pinned: PinnedStore
+    @State private var threads: ThreadsStore
+    @State private var gate: GateStore
     @State private var reminders: RemindersStore
     @Environment(\.scenePhase) private var scenePhase
 
@@ -42,6 +46,17 @@ struct JuneApp: App {
         _notifications = State(initialValue: push)
         _activity = State(initialValue: ActivityStore(app: app))
         PushRouter.shared.attach(app: app, notifications: push)
+        _jobs = State(initialValue: JobsStore(app: app))
+        _pinned = State(initialValue: PinnedStore(app: app))
+        _threads = State(initialValue: ThreadsStore(app: app))
+        let gateStore = GateStore(app: app)
+        // Resuming and a looser setting wait on a signed approval: close Settings, then show its sheet.
+        gateStore.onProposal = { [weak actionsStore, weak app] proposal in
+            actionsStore?.apply(proposal)
+            app?.showSettings = false
+            app?.perform(Action(id: "act_policy_proposal", label: "Approve", kind: .approve, target: proposal.id))
+        }
+        _gate = State(initialValue: gateStore)
         _reminders = State(initialValue: RemindersStore(app: app))
         PhoneTasks.attach(app)
     }
@@ -60,20 +75,33 @@ struct JuneApp: App {
                 .environment(desk)
                 .environment(notifications)
                 .environment(activity)
+                .environment(jobs)
+                .environment(pinned)
+                .environment(threads)
+                .environment(gate)
                 .environment(reminders)
                 .task {
                     store.reload()
                     await PhoneTasks.run()
                 }
+                // Does this server have threads? (Today shows "Ask about this card" only if it does.)
+                .task { await threads.load() }
                 // june://pair links from the server.
                 .onOpenURL { store.open($0) }
                 // A new connection (sample data on or off, another server): forget what the stores hold.
                 .onChange(of: store.apiVersion) {
                     setupStore.reset(); actions.reset(); liveCards.reset()
-                    privacy.reset(); meetings.reset(); money.reset(); apps.reset(); desk.reset(); reminders.reset()
+                    privacy.reset(); meetings.reset(); money.reset(); apps.reset(); desk.reset(); jobs.reset(); pinned.reset(); threads.reset(); gate.reset(); reminders.reset()
                     notifications.reset(); activity.reset()
                     Task { await notifications.refresh() }
                     Task { await PhoneTasks.run() }
+                    Task { await threads.load() }
+                    // Settings may be open (pairing from it): ask the new server about its gate and devices again.
+                    Task { await gate.load() }
+                }
+                // A proposal sheet that closes may have resumed June or loosened a setting.
+                .onChange(of: store.proposalRoute) { _, route in
+                    if route == nil { Task { await gate.refreshAfterApproval() } }
                 }
                 // Each time June comes to the front, send what's new on the phone (at most hourly), do what the server
                 // asked of it, and bring in what June said by herself meanwhile, whichever tab is open. When it goes

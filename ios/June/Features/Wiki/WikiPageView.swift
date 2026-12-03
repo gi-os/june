@@ -365,6 +365,8 @@ struct WikiPageView: View {
         case .task: "checklist"
         case .web: "globe"
         case .meeting: "person.2"
+        case .app: "square.grid.2x2"
+        case .activity: "clock.arrow.circlepath"
         case .other: "link"
         }
     }

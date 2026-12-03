@@ -230,8 +230,13 @@ struct MockJuneAPI: JuneAPI {
 
     // MARK: Chat
 
-    func chatMessages(before: String?, limit: Int) async throws -> [Message] {
+    func chatMessages(before: String?, limit: Int, thread: String?) async throws -> [Message] {
         await pause()
+        if let thread, thread != "main" {
+            let all = MockThreadsState.shared.history(thread)
+            let end = before.flatMap { id in all.firstIndex { $0.id == id } } ?? all.endIndex
+            return Array(all[..<end].suffix(limit))
+        }
         let tue = "2026-11-24", mon = Self.todayKey
         let sample = [
             Message(id: "msg_1", role: .june, text: "So the GPU box runs the model, and the Mac mini goes on the shelf by the router.",
@@ -256,7 +261,12 @@ struct MockJuneAPI: JuneAPI {
         ] + MockState.shared.saidByHerself()
         let messages = history ?? (Self.checkInDemo ? Self.withCheckIn(sample) : sample)
         let end = before.flatMap { id in messages.firstIndex { $0.id == id } } ?? messages.endIndex
-        return Array(messages[..<end].suffix(limit))
+        return messages[..<end].suffix(limit).map { message in
+            var m = message
+            // Only the sample chat has threads; a history a test hands in is returned as it is.
+            if history == nil { m.threads = MockThreadsState.shared.links(forMessage: m.id) }
+            return m
+        }
     }
 
     /// `-JuneCheckIn YES` adds a morning check-in to Today and puts it behind a long conversation,
@@ -282,9 +292,36 @@ struct MockJuneAPI: JuneAPI {
         return earlier + [checkInMessage] + list + later
     }
 
-    func sendMessage(text: String, agent: SendMessageRequest.Agent?, images: [String]) -> AsyncThrowingStream<ChatEvent, Error> {
+    func sendMessage(text: String, agent: SendMessageRequest.Agent?, images: [String], thread: String?) -> AsyncThrowingStream<ChatEvent, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
+                // One reply at a time per thread; a message that arrives meanwhile waits its turn.
+                let lane = thread ?? "main"
+                let mine = "msg_\(UUID().uuidString.prefix(8))"
+                let place = MockThreadsState.shared.enter(lane: lane, id: mine, text: text)
+                if place > 0 {
+                    continuation.yield(.queued(id: mine, position: place))
+                    var last = place
+                    while !Task.isCancelled {
+                        switch MockThreadsState.shared.turn(lane: lane, id: mine) {
+                        case .now: break
+                        case .gone: continuation.finish(); return
+                        case .wait:
+                            if let now = MockThreadsState.shared.position(lane: lane, id: mine), now != last {
+                                last = now
+                                continuation.yield(.queued(id: mine, position: now))
+                            }
+                            try? await Task.sleep(nanoseconds: 100_000_000)
+                            continue
+                        }
+                        break
+                    }
+                }
+                defer { MockThreadsState.shared.finish(lane: lane, id: mine) }
+                if let thread, thread != "main" {
+                    MockThreadsState.shared.keep(Message(id: mine, role: .you, text: text, createdAt: .now, memory: [], tools: [],
+                                                         skills: [], model: nil, thread: thread), in: thread)
+                }
                 let lower = text.lowercased()
                 let searching = lower.contains("search the web")
                 let ordering = lower.contains("latte")
@@ -320,6 +357,11 @@ struct MockJuneAPI: JuneAPI {
                 continuation.yield(.tool("read your notes"))
                 for (i, word) in reply.split(separator: " ").enumerated() {
                     if Task.isCancelled { break }
+                    // A steer note is read before the next step, and shows in the reply.
+                    for note in MockThreadsState.shared.takeNotes(lane: lane) {
+                        continuation.yield(.steer(note))
+                        reply += " (You asked: \(note.text).)"
+                    }
                     continuation.yield(.delta(i == 0 ? String(word) : " " + word))
                     try? await Task.sleep(nanoseconds: 60_000_000)
                 }
@@ -335,6 +377,10 @@ struct MockJuneAPI: JuneAPI {
                 message.where = cloud ? .cloud : .local
                 message.sources = sources
                 message.proposals = proposals
+                if let thread, thread != "main" {
+                    message.thread = thread
+                    MockThreadsState.shared.keep(message, in: thread)
+                }
                 continuation.yield(.done(message))
                 continuation.finish()
             }

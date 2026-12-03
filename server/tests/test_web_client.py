@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import dataclasses
+import datetime as dt
 import hashlib
 import json
 import re
@@ -419,7 +420,7 @@ def test_an_answer_over_other_bytes_is_bad_signature(server):
         fails(approve(browser, "prop_latte", sign={**seen["intent"], **changed}), 403, "bad_signature")
     # The grant is in the bytes too: an answer for "once" doesn't cover "until".
     assertion = browser.passkey.get(challenge_for(seen["intent"]))
-    body = {"decision": "approve", "revision": seen["revision"], "grant": "until", "grant_until": "2026-12-03T09:00:00-05:00",
+    body = {"decision": "approve", "revision": seen["revision"], "grant": "until", "grant_until": (dt.datetime.now().astimezone() + dt.timedelta(hours=6)).isoformat(timespec="seconds"),
             "signed_with": "auth", "assertion": assertion}
     fails(browser.post("/v1/proposals/prop_latte", body), 403, "bad_signature")
 

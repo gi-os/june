@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import json
+import secrets
 from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
 
@@ -18,10 +19,12 @@ import logging
 
 from . import clock
 from .errors import ApiError, not_found
-from .models import Message, Task, ToolLine, dump
+from .models import Message, Steer, Task, ToolLine, dump
 
 log = logging.getLogger("june.desk")
 TERMINAL = {"done", "failed"}
+STEERABLE = {"working", "needs_you"}
+MOST_STEERS = 5  # notes waiting at once (contract 0.11)
 KEEP_ALIVE_SECONDS = 15.0
 POLL_SECONDS = 1.0  # how often a quiet stream checks whether the server is stopping
 
@@ -40,8 +43,15 @@ class TaskRun:
         # Makes each approval a proposal (contract 0.10): adds its proposal_id before the event goes out.
         self.on_approval: Callable[[TaskRun, dict], None] | None = None
         self.tick = asyncio.Event()
+        self.steers: list[Steer] = []  # the owner's notes the agent hasn't read yet
 
     def emit(self, name: str, data: dict, when: dt.datetime | None = None) -> None:
+        if name == "status" and data.get("status") in TERMINAL and self.steers:
+            # The task ended before the agent read them: they're missed, and say so before the task's last word.
+            notes, self.steers = self.steers, []
+            for note in notes:
+                note.status = "missed"
+                self.emit("steer", dump(note), when)
         self.events.append((name, data))
         self.task.updated_at = when or clock.now()
         if name == "status":
@@ -62,6 +72,36 @@ class TaskRun:
                 log.warning("Couldn't save %s: %s", self.task.id, problem)
         tick, self.tick = self.tick, asyncio.Event()
         tick.set()
+
+    # --- steer notes (contract 0.11): the owner's words to the task while it works ---
+
+    def steer(self, text: str) -> Steer:
+        """A note for the agent, read before its next round as the owner's own words. It answers no approval: a task
+        that waits on one keeps waiting."""
+        if self.task.status not in STEERABLE:
+            raise ApiError(409, "conflict", "This task isn't working. Start a new one, or send a message instead.")
+        if len(self.steers) >= MOST_STEERS:
+            raise ApiError(409, "conflict", f"{MOST_STEERS} notes are already waiting for this task.")
+        note = Steer(id=f"stn_{secrets.token_hex(8)}", text=text.strip(), status="waiting", at=clock.now())
+        self.steers.append(note)
+        self.emit("steer", dump(note))
+        return note
+
+    def read_steers(self) -> list[str]:
+        """The notes waiting, in order, marked read. The task loop calls it before each round."""
+        notes, self.steers = self.steers, []
+        for note in notes:
+            note.status = "read"
+            self.emit("steer", dump(note))
+        return [note.text for note in notes]
+
+    def _waiting_steers(self) -> list[Steer]:
+        """The notes still waiting, from the event log (after a restart)."""
+        latest: dict[str, dict] = {}
+        for name, data in self.events:
+            if name == "steer" and isinstance(data, dict) and data.get("id"):
+                latest[data["id"]] = data
+        return [Steer.model_validate(data) for data in latest.values() if data.get("status") == "waiting"]
 
     async def ask(self, approval: dict) -> str:
         """Pause for your decision on an approval: needs_you until it comes, then working again."""
@@ -147,6 +187,7 @@ class TaskStore:
             self._runs[run.task.id] = run
             self._count = max(self._count, int(run.task.id.removeprefix("task_")))
             run.on_change = self._save
+            run.steers = run._waiting_steers()
             if run.task.status not in TERMINAL:
                 # Whatever it was doing stopped with the server; say so rather than hang.
                 run.emit("message", _message(run, "this stopped when june restarted. start it again if you still need it", []))
