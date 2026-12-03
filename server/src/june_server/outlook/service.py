@@ -113,16 +113,29 @@ class Outlook:
         self._now, self._wall = now, wall
         self._pending: _Pending | None = None
         self._lock: asyncio.Lock | None = None
+        self._signing: asyncio.Lock | None = None  # callbacks are taken one at a time, each against the account saved then
         self.generation = 0  # which sign-in this is: an old OK can't act on a new one
         self._outs = 0  # sign-outs so far: an answer from Microsoft that arrives after one is dropped, never saved
         saved = self._saved()
+        moved = self._move_out(saved)
         self.status: str = "on" if saved is not None and saved.approved and self.blocked is None else "off"
         self.detail: str | None = None if self.status == "on" else self.blocked
+        if self.status == "on" and (moved or (self.keys is None and not saved.refresh_token)):
+            self.status, self.detail = "error", SIGN_IN_AGAIN  # its tokens are where June no longer looks: sign in once more
         # Set by the State.
         self.gate = None  # reaching Microsoft for a sign-in passes the gate (``mcp.signin``)
         self.ask_to_connect: Callable[[Outlook], None] = lambda outlook: None  # the ``mcp.connect`` OK
         self.keep_home: Callable[[str], None] = lambda category: None  # puts a category in never_send
         self.sign_in_changed: Callable[[str, str], None] = lambda connector_id, account_id: None
+
+    def _move_out(self, saved: Saved | None) -> bool:
+        """Keys was turned on after a sign-in made without it: the tokens in this file go now, so Core holds none. The pin,
+        the OK and the label stay, and signing the same account in again puts the tokens in Keys. Says whether it did."""
+        if saved is None or self.keys is None or not (saved.refresh_token or saved.access_token):
+            return False
+        self.vault.update(refresh_token="", access_token="", expires_at=0.0)
+        log.info("%s: Keys is on, so the tokens kept here were deleted", ID)
+        return True
 
     @property
     def transport(self):
@@ -186,6 +199,7 @@ class Outlook:
         owner removes June in their work account's My Apps. June never signs them out anywhere else."""
         # All in one step on the event loop, with no wait: a token answer that comes back after this sees ``_outs`` moved
         # and saves nothing, so the file can't come back.
+        saved = self._saved()
         self.generation += 1
         self._outs += 1
         self._pending = None
@@ -195,11 +209,12 @@ class Outlook:
         self.sign_in_changed(ID, "main")
         log.info("%s signed out", ID)
         if self.keys is not None:
-            await self._clear_keys()
+            # This sign-in's tokens in Keys (all of them when nothing was saved here): a newer sign-in's are never touched.
+            await self._clear_keys(saved.sign_in if saved is not None else None)
 
-    async def _clear_keys(self) -> None:
+    async def _clear_keys(self, sign_in: str | None) -> None:
         try:
-            await asyncio.to_thread(self.keys.outlook_clear)
+            await asyncio.to_thread(self.keys.outlook_clear, sign_in)
         except KeysError:
             log.warning("%s: Keys didn't answer, so it may still hold the tokens", ID)
             raise ApiError(503, "unavailable", "Couldn't reach June's keys to remove Outlook's tokens. Disconnect again.") from None
@@ -283,25 +298,29 @@ class Outlook:
             self._failed("Sign-in was cancelled, or needs an admin's approval")
             log.info("%s sign-in didn't finish", ID)
             return True
-        outs = self._outs
-        saved = self._saved()
-        pin = (saved.tenant, saved.user) if saved is not None else None
-        try:
-            granted = await self._trade(pending, code, pin)
-        except MicrosoftError as problem:
-            if self._outs == outs:
-                words = REFUSED.get(problem.code) if problem.kind == "refused" else None
-                self._failed(words or f"{NAME} didn't let June in", problem.code or problem.kind)
-            return True
-        if self._outs != outs:
-            log.info("%s was disconnected while its sign-in finished: nothing kept", ID)
-            if self.keys is not None:
-                await self._clear_keys()  # Keys saved the answer after the sign-out's clear: clear it again
-            return True
-        self._signed_in(granted)
+        if self._signing is None:
+            self._signing = asyncio.Lock()
+        async with self._signing:  # one callback at a time: each is checked against the account saved when its turn comes
+            outs = self._outs
+            saved = self._saved()
+            pin = (saved.tenant, saved.user) if saved is not None else None
+            sign_in = Vault.new_sign_in()
+            try:
+                granted = await self._trade(pending, code, pin, sign_in)
+            except MicrosoftError as problem:
+                if self._outs == outs:
+                    words = REFUSED.get(problem.code) if problem.kind == "refused" else None
+                    self._failed(words or f"{NAME} didn't let June in", problem.code or problem.kind)
+                return True
+            if self._outs != outs:
+                log.info("%s was disconnected while its sign-in finished: nothing kept", ID)
+                if self.keys is not None:
+                    await self._clear_keys(sign_in)  # Keys saved this answer after the sign-out's clear: only these tokens go
+                return True
+            self._signed_in(granted, sign_in)
         return True
 
-    async def _trade(self, pending: _Pending, code: str, pin: tuple[str, str] | None) -> Granted:
+    async def _trade(self, pending: _Pending, code: str, pin: tuple[str, str] | None, sign_in: str) -> Granted:
         """Trade the code for tokens, here or in Keys, and check the answer is this account's. With Keys the tokens stay
         there and what comes back has none."""
         if self.keys is None:
@@ -311,7 +330,7 @@ class Outlook:
             return found
         try:
             who = await asyncio.to_thread(
-                self.keys.outlook_trade, self.cfg.client_id, pending.tenant, code, pending.challenge.verifier, self.cfg.tenant, pin,
+                self.keys.outlook_trade, self.cfg.client_id, pending.tenant, code, pending.challenge.verifier, self.cfg.tenant, pin, sign_in,
             )
         except KeysError as problem:
             raise MicrosoftError(problem.kind or "later", problem.code or "keys") from None
@@ -320,13 +339,16 @@ class Outlook:
             raise MicrosoftError("refused", "who")
         return Granted(access_token="", refresh_token="", expires_in=0.0, scopes=GRAPH_SCOPES, tenant=tenant, user=user, id_token=True)
 
-    def _signed_in(self, granted: Granted) -> None:
+    def _signed_in(self, granted: Granted, sign_in: str) -> None:
         saved = self._saved()
+        if saved is not None and (saved.tenant, saved.user) != (granted.tenant, granted.user):
+            self._failed(REFUSED["account"], "refused:account")  # never saved under another account's OK
+            return
         fresh = saved is None
-        approved = saved is not None and saved.approved
+        approved = saved is not None and saved.approved  # an OK is for one account: the same tenant and user, checked above
         self.vault.save(Saved(
             refresh_token=granted.refresh_token, access_token=granted.access_token, expires_at=self._wall() + granted.expires_in,
-            tenant=granted.tenant, user=granted.user, sign_in=Vault.new_sign_in(), approved=approved,
+            tenant=granted.tenant, user=granted.user, sign_in=sign_in, approved=approved,
             label=saved.label if saved is not None else "",
         ))
         self.generation += 1

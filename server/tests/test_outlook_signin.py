@@ -545,6 +545,36 @@ def test_nothing_is_read_before_the_ok_or_after_a_disconnect(real_settings, ms, 
     assert ms.graph == []
 
 
+def test_an_ok_is_for_one_account_whatever_order_the_callbacks_land_in(real_settings, ms, tmp_path):
+    outlook = Outlook(outlook_settings(real_settings), tmp_path, transport=ms.transport)
+
+    async def go():
+        first = ms.sign_in((await outlook.connect("dev-a")).url)
+        held, ms.hold, ms.waiting = asyncio.Event(), None, asyncio.Event()
+        ms.hold = held
+        one = asyncio.create_task(outlook.take_code(first["state"], first["code"], None, "dev-a"))
+        await ms.waiting.wait()  # the first code is at Microsoft
+        ms.user = OTHER_USER  # a second sign-in, as someone else, comes back while the first is still out
+        second = ms.sign_in((await outlook.connect("dev-b")).url)
+        later = ms.hold = asyncio.Event()
+        two = asyncio.create_task(outlook.take_code(second["state"], second["code"], None, "dev-b"))
+        held.set()
+        await one
+        await outlook.approve()  # the owner says yes to the first account
+        later.set()
+        await two
+
+    asyncio.run(go())
+    saved = outlook.vault.load()
+    assert (saved.user, saved.approved, outlook.status) == (subject(USER), True, "on")
+
+
+def test_turning_keys_off_after_a_sign_in_through_keys_asks_to_sign_in_again(real_settings, ms, tmp_path, account):
+    account.vault.update(refresh_token="", access_token="", expires_at=0.0)  # as a record made while Keys held the tokens
+    again = Outlook(outlook_settings(real_settings), tmp_path, transport=ms.transport)
+    assert (again.status, again.detail, again.approved) == ("error", SIGN_IN_AGAIN, True)
+
+
 def test_the_user_is_pinned_by_sub_since_june_doesnt_ask_for_profile(account, ms):
     assert "profile" not in SCOPES and "profile" not in ms.authorized[-1]["scope"].split()  # so Microsoft sends no oid
     assert account.vault.load().user == subject(USER)

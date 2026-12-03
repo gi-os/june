@@ -75,11 +75,13 @@ class KeysClient:
 
     # --- Outlook (june_keys.outlook): Keys holds the tokens, Core never sees them ---
 
-    def outlook_trade(self, client_id: str, authority: str | None, code: str, verifier: str, tenant: str, pin: tuple[str, str] | None) -> dict:
-        """Hand Keys a sign-in's code and PKCE verifier. Answers the tenant and user it signed in as."""
+    def outlook_trade(
+        self, client_id: str, authority: str | None, code: str, verifier: str, tenant: str, pin: tuple[str, str] | None, sign_in: str,
+    ) -> dict:
+        """Hand Keys a sign-in's code and PKCE verifier, with Core's id for the sign-in. Answers the tenant and user it signed in as."""
         value, _ = self._ask("POST", "/outlook/trade", {
             "client_id": client_id, "authority": authority or "", "code": code, "verifier": verifier, "tenant": tenant,
-            "pin": list(pin) if pin else None,
+            "pin": list(pin) if pin else None, "sign_in": sign_in,
         })
         return value if isinstance(value, dict) else {}
 
@@ -87,8 +89,10 @@ class KeysClient:
         """That Keys has a working token (refreshed if it had to be). Never the token."""
         self._ask("POST", "/outlook/check", {})
 
-    def outlook_clear(self) -> None:
-        self._ask("POST", "/outlook/clear", {})
+    def outlook_clear(self, sign_in: str | None = None) -> bool:
+        """Delete the tokens Keys holds, or only one sign-in's. Says whether any went."""
+        value, _ = self._ask("POST", "/outlook/clear", {} if sign_in is None else {"sign_in": sign_in})
+        return bool(isinstance(value, dict) and value.get("cleared"))
 
     def outlook_get(self, target: str, headers: dict | None = None, most: int = 8_000_000) -> tuple[int, dict, bytes]:
         """One Graph read through Keys: (status, the answer's headers, at most ``most`` bytes of its body)."""

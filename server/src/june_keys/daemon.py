@@ -460,8 +460,7 @@ class KeysHandler(wire.Handler):
                 self.keys.outlook.token()
                 answer = {"ok": True}  # never the token
             else:
-                self.keys.outlook.clear()
-                answer = {"ok": True}
+                answer = {"ok": True, "cleared": self.keys.outlook.clear(body)}
         except MicrosoftError as problem:
             self.keys.log.write(uid, op, f"refused: {problem.kind}", code=problem.code)
             self.send_json(OUTLOOK_STATUS.get(problem.kind, 503), {"error": "Microsoft didn't let June in.", "kind": problem.kind, "code": problem.code})

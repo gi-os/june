@@ -6,8 +6,9 @@ in its own ``secrets/outlook.json``. From then on Core asks Keys for Graph reads
 Keys puts the token on, refreshing it when it has less than five minutes left.
 
 One lock covers trading, refreshing and clearing, so a disconnect that comes while Microsoft answers is done after the
-answer is saved, never before: the tokens can't come back once cleared. Core sends a clear again when it learns that a
-trade finished after its sign-out.
+answer is saved, never before: the tokens can't come back once cleared. Each trade carries the sign-in id Core gave it,
+and a clear can name one: then only that sign-in's tokens go, so a late clean-up for an old sign-in never deletes a
+newer one. A trade never replaces another account's tokens: that account has to be cleared first.
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ from .microsoft import MicrosoftError, code_form, post_token, refresh_form, refu
 
 REFRESH_BEFORE = 300.0
 _ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+_SIGN_IN = re.compile(r"[0-9a-f]{16}")
 
 
 class OutlookTokens:
@@ -52,10 +54,13 @@ class OutlookTokens:
 
     def trade(self, body: dict) -> dict:
         """Trade a sign-in's code. ``body``: ``client_id``, ``authority`` (a tenant id, or empty for the first sign-in),
-        ``code``, ``verifier``, and what the answer must match: ``tenant`` (the config's) and ``pin`` ([tenant, user])."""
+        ``code``, ``verifier``, ``sign_in`` (Core's id for this sign-in), and what the answer must match: ``tenant``
+        (the config's) and ``pin`` ([tenant, user]). The account whose tokens Keys holds now must match too."""
         client_id, authority = str(body.get("client_id") or "").lower(), str(body.get("authority") or "").lower()
         code, verifier = body.get("code"), body.get("verifier")
-        tenant, pin = str(body.get("tenant") or "").lower(), body.get("pin")
+        tenant, pin, sign_in = str(body.get("tenant") or "").lower(), body.get("pin"), str(body.get("sign_in") or "")
+        if not _SIGN_IN.fullmatch(sign_in):
+            raise MicrosoftError("refused", "request")
         if not _ID.fullmatch(client_id) or (authority and not _ID.fullmatch(authority)) or (tenant and not _ID.fullmatch(tenant)):
             raise MicrosoftError("refused", "request")
         if not isinstance(code, str) or not code or len(code) > 4096 or not isinstance(verifier, str) or not 43 <= len(verifier) <= 128:
@@ -66,15 +71,24 @@ class OutlookTokens:
             found = post_token(code_form(client_id, code, verifier), authority or None, self.connect)
             if why := refuses(found, client_id, tenant=tenant, pin=tuple(pin) if pin else None, first=True):
                 raise MicrosoftError("refused", why)
+            held = self._load()
+            if held is not None and (held.get("tenant"), held.get("user")) != (found.tenant, found.user):
+                raise MicrosoftError("refused", "account")  # another account's tokens are here: never replaced, only cleared
             self._save({
                 "client_id": client_id, "refresh_token": found.refresh_token, "access_token": found.access_token,
-                "expires_at": self._now() + found.expires_in, "tenant": found.tenant, "user": found.user,
+                "expires_at": self._now() + found.expires_in, "tenant": found.tenant, "user": found.user, "sign_in": sign_in,
             })
         return {"tenant": found.tenant, "user": found.user}
 
-    def clear(self) -> None:
+    def clear(self, body: dict | None = None) -> bool:
+        """Delete the tokens: all of them, or with ``sign_in`` in ``body`` only that sign-in's. Says whether it deleted any."""
+        wanted = (body or {}).get("sign_in")
         with self._lock:
+            held = self._load()
+            if held is None or (wanted is not None and held.get("sign_in") != wanted):
+                return False
             self.path.unlink(missing_ok=True)
+            return True
 
     def token(self, fresh: bool = False) -> str:
         """A working access token for Graph, refreshed when it has less than five minutes left (or ``fresh``: Graph

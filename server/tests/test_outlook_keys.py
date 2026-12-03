@@ -140,7 +140,7 @@ def signed_in_keys(keys, ms) -> None:
 
     challenge = Challenge.new()
     back = ms.sign_in(authorize_url(CLIENT_ID, None, "s" * 43, challenge))
-    keys.client.outlook_trade(CLIENT_ID, None, back["code"], challenge.verifier, "", None)
+    keys.client.outlook_trade(CLIENT_ID, None, back["code"], challenge.verifier, "", None, "0123456789abcdef")
 
 
 def test_keys_refreshes_an_old_token_once_at_the_pinned_tenant_and_keeps_the_rotated_one(keys, ms):
@@ -209,6 +209,85 @@ def test_keys_logs_what_happened_and_nothing_that_names_the_account(keys, ms):
         assert secret not in written
     ops = [entry["op"] for entry in keys.log()]
     assert "outlook/trade" in ops and "outlook/graph" in ops
+
+
+def test_a_clear_for_one_sign_in_leaves_another(keys, ms):
+    signed_in_keys(keys, ms)
+    assert keys.client.outlook_clear("fedcba9876543210") is False and keys_file(keys).exists()
+    assert keys.client.outlook_clear("0123456789abcdef") is True and not keys_file(keys).exists()
+
+
+def test_keys_never_replaces_another_accounts_tokens(keys, ms):
+    signed_in_keys(keys, ms)
+    before = keys_file(keys).read_text()
+    ms.user = OTHER_USER
+    with pytest.raises(KeysError) as said:
+        signed_in_keys(keys, ms)  # no pin from Core: Keys still knows whose tokens it holds
+    assert (said.value.kind, said.value.code) == ("refused", "account") and keys_file(keys).read_text() == before
+
+
+def test_a_late_clean_up_never_deletes_a_newer_sign_ins_tokens(real_settings, keys, ms, tmp_path):
+    outlook = Outlook(settings_for(real_settings, keys), tmp_path, keys=KeysClient(keys.keys.cfg.socket, timeout=20))
+
+    async def go():
+        first = ms.sign_in((await outlook.connect("dev-a")).url)
+        held = ms.gate = threading.Event()
+        late = asyncio.create_task(outlook.take_code(first["state"], first["code"], None, "dev-a"))
+        await asyncio.to_thread(ms.parked.wait, 10)  # Keys is trading the first code, holding its lock
+        out = asyncio.create_task(outlook.disconnect(False))
+        await asyncio.sleep(0.1)
+        second = ms.sign_in((await outlook.connect("dev-b")).url)  # the owner signs in again from another phone
+        replacement = asyncio.create_task(outlook.take_code(second["state"], second["code"], None, "dev-b"))
+        await asyncio.sleep(0.1)
+        ms.gate = None
+        held.set()
+        await asyncio.gather(late, out, replacement)
+
+    asyncio.run(go())
+    saved = outlook.vault.load()
+    assert saved is not None and outlook.status == "connecting"
+    assert json.loads(keys_file(keys).read_text())["sign_in"] == saved.sign_in  # the replacement's tokens, still there
+
+
+def test_an_ok_never_moves_to_another_account_through_keys(real_settings, keys, ms, tmp_path):
+    outlook = Outlook(settings_for(real_settings, keys), tmp_path, keys=KeysClient(keys.keys.cfg.socket, timeout=20))
+
+    async def go():
+        first = ms.sign_in((await outlook.connect("dev-a")).url)
+        second_url = None
+        held = ms.gate = threading.Event()
+        one = asyncio.create_task(outlook.take_code(first["state"], first["code"], None, "dev-a"))
+        await asyncio.to_thread(ms.parked.wait, 10)
+        second_url = (await outlook.connect("dev-b")).url
+        ms.user = OTHER_USER
+        second = ms.sign_in(second_url)
+        later = ms.gate = threading.Event()
+        ms.parked.clear()
+        two = asyncio.create_task(outlook.take_code(second["state"], second["code"], None, "dev-b"))
+        held.set()
+        await one
+        await outlook.approve()  # the owner says yes to the first account
+        later.set()
+        await two
+
+    asyncio.run(go())
+    saved = outlook.vault.load()
+    assert (saved.user, saved.approved) == (subject(USER), True)
+    assert json.loads(keys_file(keys).read_text())["user"] == subject(USER)
+
+
+def test_tokens_made_before_keys_was_on_leave_core(real_settings, keys, ms, tmp_path):
+    settings = settings_for(real_settings, keys)
+    here = Outlook(settings, tmp_path, transport=ms.transport)
+    back = ms.sign_in(asyncio.run(here.connect("dev-a")).url)
+    asyncio.run(here.take_code(back["state"], back["code"], None, "dev-a"))
+    asyncio.run(here.approve())
+    here.set_label("Day job")
+    assert here.vault.load().refresh_token
+    zoned = Outlook(settings, tmp_path, keys=KeysClient(keys.keys.cfg.socket))
+    saved = zoned.vault.load()
+    assert (saved.refresh_token, saved.access_token) == ("", "") and not any(token in (tmp_path / "secrets" / "outlook.json").read_text() for token in ms.issued)
+    assert (saved.approved, saved.label, zoned.status, zoned.detail) == (True, "Day job", "error", SIGN_IN_AGAIN)
 
 
 def test_graph_paths():
