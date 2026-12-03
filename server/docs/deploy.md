@@ -115,10 +115,10 @@ Without a security key, use a normal key and give it a passphrase:
 ssh-keygen -t ed25519 -f ~/.ssh/june_release -C "june releases"
 ```
 
-**2. Put the public key in an allowed-signers file on the home server.** One line: a name, `namespaces="git"`, then the whole contents of `~/.ssh/june_release.pub`.
+**2. Put the public key in an allowed-signers file on the home server.** One line: a name, `namespaces="git,june-catalog"`, then the whole contents of `~/.ssh/june_release.pub`. `git` is for the release tags; `june-catalog` lets the same key sign the app catalog's index (`server/catalog/`), which the server checks against this file too.
 
 ```
-june-releases namespaces="git" ssh-ed25519 AAAA...
+june-releases namespaces="git,june-catalog" ssh-ed25519 AAAA...
 ```
 
 The file and the folder it is in must belong to root, or to another user, and not be writable by the account June runs as. If June's account can rewrite the file, it can allow any key. On a Mac:

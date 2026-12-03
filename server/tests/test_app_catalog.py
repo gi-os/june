@@ -24,7 +24,7 @@ def test_every_catalog_entry_matches_its_folder_and_runs_on_its_samples():
         package = read(CHECKOUT / entry.path, trusted=True, catalog=True)
         assert package.digest == entry.digest, f"{entry.id}: run june app check {entry.path} --catalog and put its digest in index.toml"
         said: list[str] = []
-        assert kit.check(CHECKOUT / entry.path, catalog=True, say=said.append) == 0, "\n".join(said)
+        assert kit.check(CHECKOUT / entry.path, catalog=True, here=True, say=said.append) == 0, "\n".join(said)
 
 
 class Signer:
@@ -35,7 +35,7 @@ class Signer:
         self.key = folder / "release"
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "release", "-f", str(self.key)], check=True)
         self.signers = folder / "allowed_signers"
-        self.signers.write_text(f'release namespaces="june-catalog" {(folder / "release.pub").read_text().strip()}\n')
+        self.signers.write_text(f'release namespaces="git,june-catalog" {(folder / "release.pub").read_text().strip()}\n')  # as deploy.md says
 
     def sign(self, catalog: Path) -> None:
         (catalog / "index.toml.sig").unlink(missing_ok=True)
@@ -63,7 +63,7 @@ def test_the_catalog_counts_only_when_signed_and_never_goes_back(tmp_path):
     assert reader.load().problem == "The catalog's signature doesn't match index.toml"
     other = Signer(tmp_path / "other")
     other.sign(catalog)
-    assert reader.load().problem == "The catalog's signature isn't from an allowed signer"
+    assert reader.load().problem == "The catalog's signature isn't from an allowed signer for june-catalog"
     (catalog / "index.toml.sig").unlink()
     assert reader.load().problem == "The catalog isn't signed"
 
@@ -130,3 +130,11 @@ def test_an_unsigned_catalog_lists_nothing(tmp_path):
     assert rig.packages.catalog_entries() == []
     assert rig.packages.catalog_index().problem in ("The catalog isn't signed", "ssh-keygen isn't installed, so the catalog's signature can't be checked")
 
+
+
+@needs_ssh_keygen
+def test_a_release_key_allowed_only_for_tags_doesnt_sign_the_catalog(tmp_path):
+    catalog, signer = signed_copy(tmp_path)
+    tags_only = tmp_path / "tags_only"
+    tags_only.write_text(signer.signers.read_text().replace('namespaces="git,june-catalog"', 'namespaces="git"'))
+    assert Catalog(catalog, tmp_path / "serial", signers=tags_only).load().problem.startswith("The release key isn't allowed to sign the catalog")

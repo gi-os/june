@@ -248,3 +248,16 @@ def test_a_service_that_echoes_the_token_never_hands_it_to_the_app(tmp_path):
     sent, _ = play(scenario)
     assert REAL_TOKEN not in sent and sent == "failed: 502"
     assert rig.site.seen and rig.site.seen[0].headers["authorization"] == f"Bearer {REAL_TOKEN}"
+
+
+def test_a_service_that_echoes_the_token_gzipped_is_caught_too(tmp_path):
+    rig = make_rig(tmp_path)
+    rig.site.echo = "gzip"
+
+    async def scenario():
+        install_id, account = await signed_in(rig, write_app(tmp_path / "library"))
+        return await call(rig, install_id, "list_loans", {"account": "Home"})
+
+    sent, _ = play(scenario)
+    assert sent == "failed: 502"
+    assert rig.site.seen[0].headers.get("accept-encoding") == "identity"

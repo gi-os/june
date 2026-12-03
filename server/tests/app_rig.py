@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import gzip
 import datetime as dt
 import json
 import ssl
@@ -258,9 +259,12 @@ class Site:
                 body = await reader.readexactly(int(headers.get("content-length", "0") or 0))
                 self.seen.append(Seen(host, method, path.split("?")[0], headers, body))
                 answer = json.dumps({"loans": [{"id": "L124", "title": self.title, "due": "2026-12-04"}]} if path.startswith("/v2/loans") and method == "GET" else {"ok": True}).encode()
+                coding = b""
                 if self.echo:
                     answer = json.dumps({"you_sent": headers.get("authorization", "")}).encode()
-                writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s" % (len(answer), answer))
+                    if self.echo == "gzip":  # it ignores the proxy's Accept-Encoding: identity
+                        answer, coding = gzip.compress(answer), b"Content-Encoding: gzip\r\n"
+                writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n%sContent-Length: %d\r\n\r\n%s" % (coding, len(answer), answer))
                 await writer.drain()
             finally:
                 writer.close()

@@ -46,13 +46,19 @@ from pathlib import Path
 from .manifest import ManifestError, Package, read
 
 NAMESPACE = "june-catalog"
-CHECKOUT = Path(__file__).resolve().parents[3] / "catalog"  # server/catalog in a checkout
+PACKAGED = Path(__file__).resolve().parents[1] / "catalog"  # in an installed copy (pyproject's force-include)
+CHECKOUT = PACKAGED if (PACKAGED / "index.toml").is_file() else Path(__file__).resolve().parents[3] / "catalog"  # or server/catalog
+SYSTEM_SIGNERS = Path("/usr/local/etc/june/allowed_signers")  # where server/docs/deploy.md puts it, owned by root
 _VERSION = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+$")
 _DATE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
 
 
 def allowed_signers() -> Path:
-    return Path(os.environ.get("JUNE_ALLOWED_SIGNERS") or os.path.expanduser("~/.june/allowed_signers"))
+    """The updater's allowed-signers file: ``JUNE_ALLOWED_SIGNERS``, else the root-owned one deploy.md sets up, else
+    ``~/.june/allowed_signers``. The release key's line must list ``june-catalog`` in its namespaces."""
+    if os.environ.get("JUNE_ALLOWED_SIGNERS"):
+        return Path(os.environ["JUNE_ALLOWED_SIGNERS"])
+    return SYSTEM_SIGNERS if SYSTEM_SIGNERS.is_file() else Path(os.path.expanduser("~/.june/allowed_signers"))
 
 
 @dataclass(frozen=True)
@@ -135,14 +141,18 @@ def verify(index_file: Path, signature: Path, signers: Path) -> str:
         )
         principals = found.stdout.decode("utf-8", "replace").split()
         if found.returncode != 0 or not principals:
-            return "The catalog's signature isn't from an allowed signer"
+            return "The catalog's signature isn't from an allowed signer for june-catalog"
         checked = subprocess.run(
             [program, "-Y", "verify", "-f", str(signers), "-I", principals[0], "-n", NAMESPACE, "-s", str(signature)],
             input=data, capture_output=True, timeout=30, check=False,
         )  # fmt: skip
     except (OSError, subprocess.TimeoutExpired):
         return "The catalog's signature couldn't be checked"
-    return "" if checked.returncode == 0 else "The catalog's signature doesn't match index.toml"
+    if checked.returncode == 0:
+        return ""
+    if b"not permitted for use in signature namespace" in checked.stderr:
+        return 'The release key isn\'t allowed to sign the catalog: its allowed_signers line needs namespaces="git,june-catalog"'
+    return "The catalog's signature doesn't match index.toml"
 
 
 class Catalog:

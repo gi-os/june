@@ -34,6 +34,7 @@ from .truffle import TruffleError, import_truffle
 
 GUIDE = Path(__file__).with_name("guide.md")  # written into a new package as AGENTS.md, for a coding agent
 NOT_FENCED = "Not fenced: there is no workroom here, so this runs as a plain program on this machine. Use sample data only."
+NOT_RUN = "Not run: there is no workroom here. Pass --run-here to run it as a plain program on this machine, only for code you trust."
 _ADDRESS = re.compile(r"""https?://([A-Za-z0-9.-]+)""")
 
 
@@ -185,7 +186,8 @@ def _backend():
 
 
 async def dry_run(folder: Path, part: str, *, tool: str = "", arguments: dict | None = None, action: str | None = None,
-                  values: dict | None = None, say: Callable[[str], None] = print, backend=None, now=None, catalog: bool = False) -> dict:  # fmt: skip
+                  values: dict | None = None, say: Callable[[str], None] = print, backend=None, now=None, catalog: bool = False,
+                  here: bool = False) -> dict:  # fmt: skip
     """Run one part of the package in ``folder`` against its samples, with the real app proxy. Returns
     ``{"out": ..., "requests": [...]}``; raises SystemExit with what went wrong."""
     from .. import gate as hands
@@ -202,10 +204,12 @@ async def dry_run(folder: Path, part: str, *, tool: str = "", arguments: dict | 
     except ManifestError as problem:
         raise SystemExit("june app: " + "; ".join(problem.problems)) from None
     m = package.manifest
-    fenced = True
+    fenced = backend is None or getattr(backend, "name", "") != "fake"
     if backend is None:
         backend, fenced = _backend()
     if not fenced:
+        if not here:
+            raise SystemExit(f"june app: {NOT_RUN}")
         say(NOT_FENCED)
     scratch = Path(tempfile.mkdtemp(prefix="june-app-run-"))
     data = _sample(folder, "data.json", {})
@@ -217,7 +221,7 @@ async def dry_run(folder: Path, part: str, *, tool: str = "", arguments: dict | 
     sentinel = Sentinel(scratch / "data")
     gate = Gate(sentinel)
     packages = Packages(
-        gate, Proposals(0, None, None), root=scratch / "packages", backend=backend, python=sys.executable,
+        gate, Proposals(0, None, None), root=scratch / "packages", backend=backend, python="python3" if fenced else sys.executable,
         data_for=lambda kinds: {kind: data.get(kind, {}) for kind in kinds}, **({"now": now} if now else {}),
     )  # fmt: skip
     site = Recorded(recorded_lines, packages.runtime.ca.context_for)
@@ -272,7 +276,7 @@ async def dry_run(folder: Path, part: str, *, tool: str = "", arguments: dict | 
 # --- check ---------------------------------------------------------------------------------------------
 
 
-def check(folder: Path, *, catalog: bool = False, run: bool = True, say: Callable[[str], None] = print) -> int:
+def check(folder: Path, *, catalog: bool = False, run: bool = True, here: bool = False, say: Callable[[str], None] = print) -> int:
     """Everything an install checks, short of installing. 0 only when clean."""
     problems: list[str] = []
     try:
@@ -300,7 +304,7 @@ def check(folder: Path, *, catalog: bool = False, run: bool = True, say: Callabl
     if run:
         for part in [p for p in ("view", "background") if p in m.parts]:
             try:
-                out = asyncio.run(dry_run(folder, part, say=lambda line: None, catalog=catalog))
+                out = asyncio.run(dry_run(folder, part, say=say, catalog=catalog, here=here))
                 say(f"✓ {part} ran on the samples")
                 bad = [line for line in out.get("requests", []) if line[3] >= 400]
                 for host, method, path, status in bad:
@@ -398,6 +402,7 @@ def run(argv: list[str], say: Callable[[str], None] = print) -> int:
     checked.add_argument("folder", type=Path)
     checked.add_argument("--catalog", action="store_true", help="check it as a catalog app")
     checked.add_argument("--no-run", action="store_true", help="don't run it on the samples")
+    checked.add_argument("--run-here", action="store_true", help="with no workroom, run it as a plain program here (only code you trust)")
     ran = commands.add_parser("run", help="run one part on the samples")
     ran.add_argument("folder", type=Path)
     ran.add_argument("part", nargs="?", default="view", choices=("view", "background", "tool"))
@@ -405,6 +410,7 @@ def run(argv: list[str], say: Callable[[str], None] = print) -> int:
     ran.add_argument("--args", default="{}", help="the tool's arguments, as JSON")
     ran.add_argument("--action", default=None)
     ran.add_argument("--values", default="{}")
+    ran.add_argument("--run-here", action="store_true", help="with no workroom, run it as a plain program here (only code you trust)")
     handed = commands.add_parser("install", help="hand it to the running June")
     handed.add_argument("folder", type=Path)
     logged = commands.add_parser("logs", help="each run and call")
@@ -421,7 +427,7 @@ def run(argv: list[str], say: Callable[[str], None] = print) -> int:
         say(f"Made {args.folder}: {', '.join(written)}. Next: june app check {args.folder}")
         return 0
     if args.command == "check":
-        return check(args.folder, catalog=args.catalog, run=not args.no_run, say=say)
+        return check(args.folder, catalog=args.catalog, run=not args.no_run, here=args.run_here, say=say)
     if args.command == "run":
         try:
             arguments, values = json.loads(args.args), json.loads(args.values)
@@ -432,7 +438,8 @@ def run(argv: list[str], say: Callable[[str], None] = print) -> int:
             say("june app run: say which tool: june app run <dir> tool NAME")
             return 2
         try:
-            out = asyncio.run(dry_run(args.folder, args.part, tool=args.tool, arguments=arguments, action=args.action, values=values, say=say))
+            out = asyncio.run(dry_run(args.folder, args.part, tool=args.tool, arguments=arguments, action=args.action, values=values, say=say,
+                                      here=args.run_here))  # fmt: skip
         except SystemExit as stopped:
             say(str(stopped.code))
             return 1

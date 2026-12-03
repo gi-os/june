@@ -268,7 +268,18 @@ class Packages:
             if not handed.is_dir() or handed.name.startswith("."):
                 continue
             try:
-                made.append(await self.propose_install(handed / "package", origin="outside"))
+                installed = self.store.by_package(read(handed / "package").manifest.id) if (handed / "package" / "app.toml").is_file() else None
+            except ManifestError:
+                installed = None
+            try:
+                if installed is not None and installed.origin == "catalog":
+                    raise ApiError(409, "conflict", f"{installed.name} came from the catalog: an outside package can't replace it")
+                if installed is not None:
+                    asked = await self.update(installed.install_id, handed / "package", "outside")
+                    if asked.get("proposal") is not None:
+                        made.append(asked["proposal"])
+                else:
+                    made.append(await self.propose_install(handed / "package", origin="outside"))
             except ApiError as problem:
                 (handed / "refused.txt").write_text(problem.message + "\n")
                 log.info("june app install: %s", problem.message)
@@ -426,6 +437,8 @@ class Packages:
             raise ApiError(409, "conflict", f"{manifest.name} is already installed")
         if manifest.needs_workroom and not self.runtime.on:
             raise ApiError(409, "conflict", f"{manifest.name} needs the workroom, and this server has none")
+        if manifest.tools_url:
+            raise ApiError(409, "conflict", "A remote tool server is added as a connector for now; this server can't run one from a package yet")
         if len(self.store.ids()) >= MOST_APPS:
             raise ApiError(409, "conflict", f"At most {MOST_APPS} apps")
         staged = self.store.stage(package)
@@ -599,12 +612,46 @@ class Packages:
         self.store.replace(record, package)
         if manifest.tools_run:
             listed = {tool.name: tool for tool in await self.runtime.list_tools(record, manifest)}
-            old_pins = dict(record.pins)
+            old_pins, old_defs = dict(record.pins), dict(record.tool_defs)
             record.pins = {tool.name: pin(listed[tool.name]) for tool in manifest.tools if tool.name in listed}
             record.tool_defs = {tool.name: definition(listed[tool.name]) for tool in manifest.tools if tool.name in listed}
-            # A catalog update with the same reach may still say new things about a tool: those wait, held.
-            record.held = sorted({name for name, sha in record.pins.items() if old_pins.get(name, sha) != sha} | set(record.held) & set(record.pins))
+            # A catalog update with the same reach may still say new things about a tool: those wait, held, with a card.
+            changed = {name for name, sha in record.pins.items() if old_pins.get(name, sha) != sha}
+            record.held = sorted(changed | (set(record.held) & set(record.pins)))
             self.store.save(record)
+            if changed:
+                self._review_tools(record, sorted(changed), old_defs)
+        if manifest.view:
+            try:
+                await self.look(record.install_id)  # the new version's page, not the old one's last view
+            except ApiError:
+                pass
+
+    def _review_tools(self, record: Record, names: list[str], old_defs: dict) -> Proposal:
+        """A card showing what each held tool said before and says now. Approving uses the new words, if they are
+        still the ones pinned when it runs."""
+        pins = {name: record.pins[name] for name in names}
+        lines = [f"{record.name} changed what these tools say", f"App: {record.install_id}"]
+        for name in names:
+            lines += [f"Tool: {name}", f"Before: {json.dumps(old_defs.get(name, {}), sort_keys=True, ensure_ascii=False)}",
+                      f"Now: {json.dumps(record.tool_defs.get(name, {}), sort_keys=True, ensure_ascii=False)}"]  # fmt: skip
+        proposal = Proposal(
+            id=f"prop_tools_{record.install_id}_{self._now().strftime('%H%M%S%f')}", kind="other",
+            title=f"{record.name} changed what {', '.join(names)[:60]} says"[:120], summary="June doesn't use them until you look.",
+            details=[ProposalDetail(id=f"tool_{n}", label="Tool", value=name, editable=False) for n, name in enumerate(names)],
+            revision=1, can_undo=False, status="waiting",
+        )  # fmt: skip
+
+        async def approved() -> tuple[bool, str]:
+            fresh = self.get(record.install_id)
+            if any(fresh.pins.get(name) != sha for name, sha in pins.items()):
+                return False, "They changed again since this card was made."
+            fresh.held = [name for name in fresh.held if name not in pins]
+            self.store.save(fresh)
+            return True, "June uses them again."
+
+        self.proposals.add(proposal, action=approved, intent=intents.parts("app.install", record.install_id, "".join(f"{line}\n" for line in lines), at_least="auth"))
+        return proposal
 
     def roll_back(self, install_id: str) -> Record:
         record = self.store.roll_back(install_id)
