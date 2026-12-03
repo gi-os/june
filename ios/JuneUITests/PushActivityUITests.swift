@@ -156,9 +156,10 @@ final class PushActivityUITests: XCTestCase {
         let next = String(((Int(digits) ?? 10) % 12) + 1)
         // The wheel reads "10 o'clock" but is set by its bare number.
         hour.adjust(toPickerWheelValue: next)
-        // Tap away to close the popover.
-        let away = [app.otherElements["PopoverDismissRegion"], app.buttons["PopoverDismissRegion"]].first { $0.exists }
-        (away ?? app.windows.firstMatch).coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.04)).tap()
+        // Tap the title of the screen, outside the popover, to close it, and wait until the wheel is gone.
+        app.navigationBars["Notifications"].staticTexts["Notifications"].tap()
+        if !hour.waitForNonExistence(timeout: 5) { from.tap() }
+        XCTAssertTrue(hour.waitForNonExistence(timeout: 5), "The time popover didn't close")
         // The row now shows the new hour ("11:00 PM").
         let moved = app.descendants(matching: .any)
             .matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", "\(next):00", "\(next):00")).firstMatch
