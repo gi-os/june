@@ -246,11 +246,11 @@ def check_question(text: str, privacy=None, owner_name: str = "") -> Asked:
 
 
 def _leaving(said: str, question: str, outcome: str, left: tuple = (), why: str = "") -> Asked:
-    """What leaves, scanned for secrets itself: the scan of the whole text reads only so far, and leaving sentences out
-    can bring text from past that point into the question. Each sentence is scanned on its own, so two that a left-out
-    sentence kept apart don't make a code out of a cue in one and a number in the other (the whole text's scan already
-    caught any that were close in what the owner wrote)."""
-    if secrets := sorted({kind for part in _SENTENCES.split(question) for kind in contains_secret(part)}):
+    """What leaves, scanned for secrets itself, as it leaves: the scan of the whole text reads only so far, and leaving
+    a sentence out brings its neighbours together, so a cue in one (a sign-in link, a code) can now name what is in the
+    other. Anything that looks like a secret in what leaves refuses it, even where it only looks like one now that
+    they are neighbours: it fails closed."""
+    if secrets := contains_secret(question):
         words = sorted({SECRET_WORDS.get(kind, "a secret") for kind in secrets})
         return Asked(said, "", "refused", tuple(secrets), f"I didn't look this up: it has what looks like {_listed(words)}, and that never leaves home.")
     return Asked(said, question, outcome, left, why)

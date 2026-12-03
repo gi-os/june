@@ -704,9 +704,23 @@ def test_what_leaves_is_scanned_for_secrets_itself():
 
 
 
-def test_leaving_a_sentence_out_doesnt_make_a_code_of_its_neighbours():
-    question = ("How do I reset the pairing code? I need this for my heart monitor because its display is hard to read "
-                "during workouts and I want to see my readings on a bigger screen. Does the model 123456 receiver support this?")
+LINK = "https://t.example/c/Zx8Qp2Lm7Rt4Vw9Kd3Hs6Jb1"
+CLINIC = ("My heart rate was 45 at the clinic this week and my doctor wants me to wear a monitor during every workout for "
+          "a month, which I find uncomfortable and expensive.")
+
+
+def test_what_leaves_is_scanned_as_it_leaves_so_a_cue_next_door_counts():
+    """Leaving a private sentence out brings its neighbours together. What leaves is scanned as it leaves: a sign-in
+    cue now next to an opaque link makes the link a secret, and the question doesn't go."""
+    question = f"What does a sign-in link like this one do? {CLINIC} Should I open {LINK} now?"
     asked = check_question(question, PrivacyStore(1.0))
-    assert asked.outcome == "reworded" and asked.left_out == ("health",)
-    assert asked.question == "How do I reset the pairing code? Does the model 123456 receiver support this?"
+    assert asked.outcome == "refused" and LINK not in asked.question and "login_link" in asked.left_out
+
+
+def test_it_fails_closed_when_neighbours_only_look_like_a_secret():
+    """The other side of scanning what leaves: a cue and a number that a left-out sentence kept apart can look like a
+    code once they are neighbours, and the question is refused rather than risk it. The owner can ask again without the
+    private sentence."""
+    question = f"How do I reset the pairing code? {CLINIC} Does the model 123456 receiver support this?"
+    asked = check_question(question, PrivacyStore(1.0))
+    assert asked.outcome == "refused" and asked.question == ""
