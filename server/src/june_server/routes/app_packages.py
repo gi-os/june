@@ -1,7 +1,7 @@
 """App packages (contract 0.11, "App packages"): the catalog, installing, modes and pauses, accounts and keys.
 
-Served now, and left out of the OpenAPI schema until contract 0.11 (PR 139) is on main and lists them
-(``tests/test_contract_doc.py`` checks the schema against docs/api.md). Then drop ``include_in_schema``.
+In the OpenAPI schema, as contract 0.11 lists them (``tests/test_contract_doc.py`` checks the schema against
+docs/api.md).
 
 ``GET /apps``, ``GET /apps/{id}``, its ``refresh`` and ``actions``, and ``DELETE /apps/{id}`` are the 0.9 apps'
 routes (``routes/apps.py``), which hand a package's id to ``state.packages``. This router must come before
@@ -15,7 +15,7 @@ from ..errors import ApiError
 from ..state import State
 from .proposals import came_privately
 
-router = APIRouter(tags=["Apps"], include_in_schema=False)
+router = APIRouter(tags=["Apps"])
 
 
 @router.get("/apps/catalog")

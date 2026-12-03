@@ -76,20 +76,6 @@ ARRIVING_IN_OTHER_PULL_REQUESTS |= {
     ("POST", "/oauth/callback"),
     # Drafts folder (PR 212).
     ("POST", "/drafts/{}/save"),
-    # App packages: the catalog and installing (PR 214).
-    ("GET", "/apps/catalog"),
-    ("POST", "/apps/install"),
-    # App packages: settings and accounts (PR 199).
-    ("PATCH", "/apps/{}"),
-    ("POST", "/apps/{}/accounts"),
-    ("PATCH", "/apps/{}/accounts/{}"),
-    ("DELETE", "/apps/{}/accounts/{}"),
-    ("PUT", "/apps/{}/accounts/{}/key"),
-    # App packages: notes and links (PR 223).
-    ("GET", "/apps/{}/notes"),
-    ("GET", "/apps/{}/links"),
-    ("POST", "/apps/{}/links"),
-    ("DELETE", "/apps/{}/links/{}"),
     # A package proposal's files (no pull request yet).
     ("GET", "/proposals/{}/files"),
     ("GET", "/proposals/{}/files/{}"),
