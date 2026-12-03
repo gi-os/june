@@ -261,3 +261,15 @@ def test_a_service_that_echoes_the_token_gzipped_is_caught_too(tmp_path):
     sent, _ = play(scenario)
     assert sent == "failed: 502"
     assert rig.site.seen[0].headers.get("accept-encoding") == "identity"
+
+
+def test_the_token_check_reads_a_chunked_answer_and_refuses_an_encoded_one():
+    from june_server.app_packages.proxy import _payload, _Refused
+
+    token = "real-token-split-across-chunks"
+    chunked = b"6\r\nreal-t\r\n18\r\noken-split-across-chunks\r\n0\r\n\r\n"
+    assert token.encode() in _payload(chunked, [("Transfer-Encoding", "chunked")], "GET")
+    assert _payload(b"", [("Content-Encoding", "gzip")], "HEAD") == b""
+    assert _payload(b"plain", [], "GET") == b"plain"
+    with pytest.raises(_Refused):
+        _payload(b"\x1f\x8b...", [("Content-Encoding", "gzip")], "GET")
