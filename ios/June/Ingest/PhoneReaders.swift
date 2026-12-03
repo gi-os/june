@@ -102,7 +102,7 @@ enum CalendarReader {
             ]
             if let calendar = event.calendar?.title { data["calendar"] = .string(calendar) }
             let people = (event.attendees ?? []).compactMap { $0.isCurrentUser ? nil : $0.name }
-            return IngestItem(id: "event:\(event.calendarItemIdentifier):\(event.startDate.timeIntervalSince1970)",
+            return IngestItem(id: EventID.ingestKey(id: event.calendarItemIdentifier, start: event.startDate),
                               kind: .event, at: event.startDate, title: event.title, text: event.notes,
                               place: event.location, people: people.isEmpty ? nil : people, imageId: nil, data: data)
         }
