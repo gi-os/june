@@ -26,13 +26,14 @@ are offered before you approve: code a model wrote waits for your OK like any ot
 from __future__ import annotations
 
 import asyncio
+import datetime as dt
 import json
 import logging
 import secrets
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import clock
+from . import clock, stream
 from . import gate as hands
 from .app_tools import lines_of, reads_text
 from .activity import Undo
@@ -252,23 +253,35 @@ class AppSuggestions:
     def _show(self, proposal: Proposal, meta: Meta, action, why: str) -> None:
         """The card first, so Today doesn't also show the generic "waiting on you" one, then the proposal it belongs to."""
         self.apps.mark(meta.id, proposal.id, why)
-        self.state.today.put(
-            Card(
-                id="card_app_" + meta.id.removeprefix("app_"),
-                kind="other",
-                tag="New app" if meta.status == "suggested" else "Change",
-                pebble=meta.pebble,
-                title=proposal.title,
-                body=why or None,
-                actions=[
-                    Action(id="act_look_app", label="Look", kind="link", target=f"june://apps/{meta.id}"),
-                    Action(id="act_keep_app", label="Keep" if meta.status == "suggested" else "Approve", kind="approve", target=proposal.id),
-                ],
-                proposal_id=proposal.id,
-                sources=[],
-                created_at=clock.now(),
-            )
+        offered = meta.status == "suggested"
+        look = Action(id="act_look_app", label="Look", kind="link", target=f"june://apps/{meta.id}")
+        keep = Action(id="act_keep_app", label="Keep" if offered else "Approve", kind="approve", target=proposal.id)
+        # In the stream (contract 0.11): it rests on its own details, Keep is the approve action on its proposal, and
+        # Not now takes the offer back. If the stream holds it back (quiet hours, three already there) the card comes
+        # when it can; if it can't be raised at all the old card goes up as it did.
+        reads = " ".join(f"{d.label} {d.value}" for d in proposal.details)
+        self.state.today.remove("card_app_" + meta.id.removeprefix("app_"))  # one from before a restart points at a proposal that is gone
+        raised = self.state.stream.offer(
+            from_="suggestion", id="card_app_" + meta.id.removeprefix("app_"), title=proposal.title, body=why or None,
+            evidence=[stream.evidence("note", "app-offer:" + meta.id, f"{meta.title} app", f"{proposal.title} {why or ''} {reads}", outside=False)],
+            kind_key=f"suggestion:{meta.title.lower()}", subject=meta.id, offer=keep, actions=[look], tag="New app" if offered else "Change",
+            pebble=meta.pebble, app={"id": meta.id, "title": meta.title, "pebble": meta.pebble}, stale_at=clock.now() + dt.timedelta(days=30),
         )
+        if not raised.raised:
+            self.state.today.put(
+                Card(
+                    id="card_app_" + meta.id.removeprefix("app_"),
+                    kind="other",
+                    tag="New app" if offered else "Change",
+                    pebble=meta.pebble,
+                    title=proposal.title,
+                    body=why or None,
+                    actions=[look, keep],
+                    proposal_id=proposal.id,
+                    sources=[],
+                    created_at=clock.now(),
+                )
+            )
         self.state.notifier.suggested(proposal.id)  # her push comes under suggestions, not needs_you
         self.state.proposals.add(proposal, action=action)
 
@@ -326,6 +339,7 @@ class AppSuggestions:
         """A proposal made here changed. Once it's decided its card goes, and a denied offer takes its app with it."""
         if not self.owns(proposal.id) or proposal.status in ("waiting", "approved"):
             return
+        self.state.stream.proposal_decided(proposal)  # taking the offer is Keep
         card = next((card for card in self.state.today.cards.values() if card.proposal_id == proposal.id), None)
         if card is not None:
             self.state.today.remove(card.id)
