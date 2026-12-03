@@ -38,7 +38,7 @@ final class AccessibilityAuditTests: XCTestCase {
         // is ink on an opaque paper label (about 15:1).
         ("Learned", "Nov 26"), ("Learned", "Nov 27"), ("Learned", "Nov 28"), ("Learned", "Nov 29"), ("Learned", "Tonight"),
         // The system's own "Done" button in a sheet's navigation bar reports partial Dynamic Type support.
-        ("Proposal", "Done"), ("Wiki page", "Done"),
+        ("Proposal", "Done"), ("Wiki page", "Done"), ("Apps list", "Done"), ("Budget app", "Done"),
         // The chat's list is anchored at the bottom. The Dynamic Type check makes the text larger and compares the
         // screen before and after; the list moves up under these two lines and they no longer line up (the same
         // styles pass on every other screen).

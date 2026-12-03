@@ -103,11 +103,22 @@ extension Tone {
 
 private struct AppStatsView: View {
     let items: [Block.Stat]
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    /// Side by side while the text is small enough for the tiles to share a row, one under another beyond that.
+    /// (The size decides, not `ViewThatFits`: the accessibility audit can't scale text inside it.)
+    private var sideBySide: Bool {
+        switch items.count {
+        case 1: true
+        case 2: typeSize <= .xLarge
+        default: typeSize <= .large
+        }
+    }
 
     var body: some View {
-        // Side by side when they fit, one under another at large text sizes.
-        ViewThatFits(in: .horizontal) {
+        if sideBySide {
             HStack(alignment: .top, spacing: 10) { tiles }.fixedSize(horizontal: false, vertical: true)
+        } else {
             VStack(spacing: 10) { tiles }
         }
     }
@@ -120,8 +131,6 @@ private struct AppStatsView: View {
                     Text(item.value)
                         .serif(24, relativeTo: .title2)
                         .foregroundStyle(item.tone == nil || item.tone == .neutral ? Color.ink : item.tone!.text)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.7)
                     if let detail = item.detail {
                         Text(detail).font(.caption).foregroundStyle(Color.ink2)
                     }
@@ -144,6 +153,7 @@ private struct AppProgressView: View {
     let maxValue: Double
     let detail: String?
     let tone: Tone
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private var fraction: Double {
         guard maxValue > 0, value.isFinite, maxValue.isFinite else { return 0 }
@@ -152,9 +162,10 @@ private struct AppProgressView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .firstTextBaseline) { title; Spacer(minLength: 8); note }
+            if typeSize.isAccessibilitySize {
                 VStack(alignment: .leading, spacing: 2) { title; note }
+            } else {
+                HStack(alignment: .firstTextBaseline) { title; Spacer(minLength: 8); note }
             }
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
@@ -300,10 +311,12 @@ private struct AppTableView: View {
 private struct AppButtonsView: View {
     let items: [Block.ButtonItem]
     let context: AppContext
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
+        if items.count <= 2, typeSize <= .xLarge {
             HStack(spacing: 10) { buttons }
+        } else {
             VStack(spacing: 10) { buttons }
         }
     }
