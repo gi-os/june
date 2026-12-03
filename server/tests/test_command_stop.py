@@ -191,3 +191,28 @@ def test_a_timed_out_command_that_printed_bad_text_still_says_it_timed_out(rig, 
     monkeypatch.setattr(commands, "TIMEOUT_SECONDS", 1)
     code, output = rig.run("printf 'a\\377b'; sleep 60", shell=True)
     assert code == 124 and "stopped after 1 s" in output
+
+
+def test_stopping_the_server_ends_a_command_that_is_running(rig, settings):
+    """A command is in a session of its own, so nothing ends it with the server unless the server does: stopping the server
+    in the middle of one leaves nothing behind."""
+    from fastapi.testclient import TestClient
+
+    from june_server.app import create_app
+
+    stop = StopHandle()
+    thread, out = run_in_thread(rig, "sleep 60 & echo $! > child; echo $$ > pid; wait", stop)
+    child, pid = int(wait_for(rig.workspace / "child")), int(wait_for(rig.workspace / "pid"))
+    with TestClient(create_app(settings), client=("127.0.0.1", 50000)):
+        pass  # the server starts, then stops (its shutdown ends what is running)
+    thread.join(10)
+    assert not thread.is_alive()
+    assert not alive(pid) and not alive(child)
+
+
+def test_a_command_that_ended_is_not_kept_for_the_shutdown(rig):
+    from june_server import commands
+
+    rig.run("true", shell=True)
+    assert not commands._RUNNING
+    assert commands.stop_all() == 0

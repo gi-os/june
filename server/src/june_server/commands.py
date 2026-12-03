@@ -68,6 +68,9 @@ def end_group(child: subprocess.Popen, grace: float = GRACE_SECONDS) -> None:
     """End a command and everything it started: ``child`` leads its own process group (``start_new_session``), so the whole
     group is sent SIGTERM, then, if any of it is still there after ``grace`` seconds, SIGKILL. A program that starts itself
     in a session of its own (``setsid``) is outside the group and is not reached."""
+    # Safe only while ``child`` has not been collected: once ``communicate`` or ``wait`` has reaped the leader, its number is
+    # free and the system may give it to another group. The calls after ``communicate`` below run when a stop came just as
+    # the command ended, so the window is a few microseconds and a miss only signals a group that is already gone.
     try:
         os.killpg(child.pid, signal.SIGTERM)
     except (ProcessLookupError, PermissionError):
@@ -81,6 +84,26 @@ def end_group(child: subprocess.Popen, grace: float = GRACE_SECONDS) -> None:
         os.killpg(child.pid, signal.SIGKILL)
     with contextlib.suppress(subprocess.TimeoutExpired):
         child.wait(timeout=5)
+
+
+# The commands running now, in their own sessions. A command in its own session is not in the server's process group, so
+# nothing ends it when the server does (launchd ends the server's group, not theirs): the server ends each one itself
+# when it stops (``stop_all``, from ``State.stop``).
+_RUNNING: set[subprocess.Popen] = set()
+_RUNNING_LOCK = threading.Lock()
+
+
+def stop_all(grace: float = GRACE_SECONDS) -> int:
+    """End every command that is running, each with its group: the server is stopping. How many there were. A server that
+    is killed outright cannot run this."""
+    with _RUNNING_LOCK:
+        found = list(_RUNNING)
+    threads = [threading.Thread(target=end_group, args=(child, grace)) for child in found]
+    for thread in threads:  # together, so a stop with several running takes one grace time, not several
+        thread.start()
+    for thread in threads:
+        thread.join()
+    return len(found)
 
 
 # The stop handle of the command the caller is running now. ``gate.command`` sets it around the worker thread (a thread started
@@ -377,6 +400,8 @@ class Commands:
             if private_temp is not None:
                 shutil.rmtree(private_temp, ignore_errors=True)
             return 127, str(problem)
+        with _RUNNING_LOCK:
+            _RUNNING.add(child)
         stop = stop or CURRENT_STOP.get()
         if stop is not None:
             stop.attach(child)
@@ -390,6 +415,8 @@ class Commands:
             if stop is not None and stop.stopped:
                 end_group(child, 0)  # the leader may have gone with children left: they go too
         finally:
+            with _RUNNING_LOCK:
+                _RUNNING.discard(child)
             if private_temp is not None:
                 shutil.rmtree(private_temp, ignore_errors=True)
         output = ((out or b"") + (err or b"")).decode("utf-8", "replace").strip()
