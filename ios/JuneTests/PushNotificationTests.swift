@@ -286,10 +286,12 @@ struct PushActionRunnerTests {
     }
 
     @Test func runsAgainstTheSampleServer() async throws {
-        // prop_email: nothing to pay, revision 1. prop_latte: costs money.
+        // The sample server signs approvals (contract 0.10), so its proposals carry an intent and Approve opens the app
+        // for them; prop_latte costs money as well. Nothing is sent for either.
         let api = MockJuneAPI()
         let free = PushPayload(proposalId: "prop_email", revision: 1)
-        #expect(await PushActionRunner(api: api).run(.approve, payload: free) == .done)
+        #expect(await PushActionRunner(api: api).run(.approve, payload: free) == .needsApp)
+        #expect(try await api.proposal(id: "prop_email").status == .waiting)
         let costly = PushPayload(proposalId: "prop_latte", revision: 1)
         #expect(await PushActionRunner(api: api).run(.approve, payload: costly) == .needsApp)
         #expect(try await api.proposal(id: "prop_latte").status == .waiting)
