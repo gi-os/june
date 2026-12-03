@@ -116,7 +116,6 @@ struct AppPageView: View {
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .accessibilityIdentifier("app-offer")
     }
 
     @ViewBuilder private func offerButtons(_ view: AppView) -> some View {
