@@ -28,6 +28,9 @@ card, is logged with the grant's id and rule ``grant``, and counts against the g
 outside text, a grant covers an action only when what it sends (``says``) is all in the owner's own words: a hostile
 page can't get its own text typed or posted under a grant made for that site or tool.
 
+Research (``research.py``, contract 0.11): a research task's turn has ``agent`` ``research``. The gate refuses it every
+kind outside ``RESEARCH_MAY`` (reading the open web), whatever the owner's settings say.
+
 Taint (``taint.py``): a turn is tainted once outside text is in front of its model. ``Gate.taint(turn, source)``
 marks it, whatever the source: ``page``, ``tool``, ``command``, ``mail``, ``messages``, ``calendar`` or ``file``
 for what a tool read in this turn, and ``earlier``, ``memory``, ``skill``, ``checkin`` or ``schedule`` for what the
@@ -100,6 +103,14 @@ def agent_kind(name: str, args: dict) -> tuple[str, str]:
     return TOOL_KINDS.get(name, ("unknown",))[0], name
 # A tool from another tool server: ``mcp.trusted`` when the owner set it to run at once in the config.
 MCP_KINDS = ("mcp.call", "mcp.trusted")
+
+# What a research task may do (contract 0.11, Research): read the open web. Every other kind is refused for it,
+# whatever the autonomy settings say: no sign-ins, secrets, money, mail, messages, connectors, apps, memory, files,
+# commands, reminders, calendar, jobs, and no research of its own.
+RESEARCH_MAY = frozenset({
+    "research.run", "net.fetch", "browser.navigate", "browser.click", "browser.read", "browser.search", "browser.type",
+    "browser.submit", "browser.download",
+})  # fmt: skip
 
 # What marks a turn as having read text from outside. ``tainted`` is the gate's own; the others are
 # the flags older code (and open branches) set, counted too so a merge cannot drop one.
@@ -278,6 +289,39 @@ def type_marked(backend, pin: str, text: str, submit: bool) -> Hand:
     return Hand("type", lambda: backend.type_marked(pin, text, submit), lambda done: "ok" if done else "page changed")
 
 
+def issue_card(cards, proposal_id: str, amount: str, currency: str, merchant: str, origin: str) -> Hand:
+    """A one-time card for one approved purchase (``cards.py``). Returns its record and the stand-in for its number."""
+    return Hand("make a one-time card", lambda: cards.issue(proposal_id, amount, currency, merchant, origin), lambda made: f"card ending {made[0].last4}")
+
+
+def fill_one_time_card(backend, vault, stand_in: str, origin: str) -> Hand:
+    """A one-time card into the checkout: the vault gives the number for the stand-in once, only on the origin the
+    owner approved, at the moment it is typed in. It goes nowhere else (never the log), and is dropped after."""
+
+    async def go() -> str:
+        details = vault.redeem(stand_in, origin)
+        if details is None:
+            return "gone"
+        try:
+            return await backend.fill_card(details, origin)
+        finally:
+            details.clear()
+
+    return Hand("fill the card", go, str)
+
+
+def open_card_and_press(cards, card_id: str, backend, pin: str) -> Hand:
+    """A one-time card is opened for its charge only now, when the gate has already held the cost (``Gate.do`` runs
+    the caps first), and the order button is pressed. Until this moment nothing can charge it. Returns whether it was
+    pressed."""
+
+    async def go() -> bool:
+        await cards.open(card_id)
+        return await backend.click_marked(pin)
+
+    return Hand("press the order button", go, lambda done: "ok" if done else "page changed")
+
+
 def fill_login(backend, username: str, password: str, approved_url: str) -> Hand:
     """The password goes from the password manager into the page, and nowhere else (never the log)."""
     return Hand("sign in", lambda: backend.fill_login(username, password, approved_url), str)
@@ -331,6 +375,16 @@ def mcp_call(hub, server: str, tool: str, arguments: dict, session: int | None =
     """A tool on another tool server, by its own names. Returns (what came back, whether it failed). ``session`` is a
     connector's sign-in the OK was for: after you sign in again (perhaps as someone else), it doesn't run."""
     return Hand("call a tool server", lambda: hub.call_tool(server, tool, arguments, session), lambda sent: "failed" if sent[1] else "ok")
+
+
+def research(browse: Callable[[], Awaitable[Any]]) -> Hand:
+    """A research run (``research.py``): reads the open web in a room of its own and returns its report."""
+    return Hand("look it up", browse, str)
+
+
+def read_page(reader, url: str) -> Hand:
+    """One page read for a research run, in its own room. Returns the page."""
+    return Hand("read a page", lambda: reader.read(url), lambda page: "ok" if getattr(page, "read", False) else "not read")
 
 
 # --- the gate -----------------------------------------------------------------------------------
@@ -410,6 +464,13 @@ class Gate:
         when ``says`` is left out."""
         taint = self.tainted(turn) if tainted is None else tainted
         who = acting(turn)
+        if turn is not None and turn.get("agent") == "research" and kind not in RESEARCH_MAY:
+            # Contract 0.11: a research task only reads the open web. Refused whatever the settings say.
+            refused = await self.sentinel.check(
+                kind, target, "a research task, which only reads the open web", tainted=taint, at_least="deny",
+                trigger=who.trigger, source=who.source, task=who.task, count=False,
+            )
+            return dataclasses.replace(refused, reason="A research task only reads the open web.")
         lookup = None
         if self.grants is not None:
 

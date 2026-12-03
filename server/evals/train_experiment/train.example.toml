@@ -1,0 +1,30 @@
+# Copy this outside the repository, fill it in, and run:
+#   uv run python evals/train_experiment train --config train.toml
+# Every key shown has a default; only [data] set and [out] dir must be given.
+
+[model]
+backend = "mlx"                          # "mlx" (Mac, 64 GB or more), "peft" (Linux with AMD ROCm, not yet confirmed), "stub"
+base = "Qwen/Qwen3-4B-Instruct-2507"     # must be a model server/docs/models.md lists
+# train_model = "mlx-community/Qwen3-4B-Instruct-2507-4bit"   # what the trainer loads, if not `base` (4-bit means QLoRA)
+# llama_cpp = "~/code/llama.cpp"         # a llama.cpp checkout: the add-on is then converted to GGUF too
+
+[data]
+set = "SET-FOLDER"                       # from `build-set`: it holds train.jsonl, valid.jsonl, manifest.json
+
+[lora]
+rank = 16
+alpha = 32                               # the add-on's strength is alpha / rank (here 2)
+dropout = 0.0
+layers = 16                              # mlx only: how many of the last layers get an add-on
+
+[train]
+seed = 1234
+iters = 300                              # mlx
+epochs = 2                               # peft
+batch_size = 2
+learning_rate = 1e-4
+max_seq_length = 1024
+grad_checkpoint = true
+
+[out]
+dir = "ADDON-FOLDER"                     # a new folder: nothing in it is ever replaced
