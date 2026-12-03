@@ -85,7 +85,7 @@ def clock(value, path):
 
 ERROR_CODES = ("unauthorized", "invalid_code", "forbidden", "not_found", "method_not_allowed", "conflict", "invalid_request", "expired", "unavailable",
                # Contract 0.10 (PR 124), served ahead of the doc.
-               "wrong_scope", "signature_required", "bad_signature", "over_limit", "paused")
+               "wrong_scope", "signature_required", "bad_signature", "over_limit", "paused", "switched_off")
 
 
 def code(value, path):
@@ -587,6 +587,8 @@ DRAFT = {
     "text": text,
     "updated_at": iso_time,
     "style_note": Opt(text),
+    "saved": Opt({"folder": text, "at": iso_time}),  # 0.11: a copy is in the Drafts folder
+    "can_send": Opt(boolean),  # 0.11: whether Send works for this draft now
 }
 PRIVACY = {
     "cloud": OneOf("never", "ask", "allowed"),

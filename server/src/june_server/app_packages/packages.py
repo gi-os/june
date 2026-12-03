@@ -696,6 +696,10 @@ class Packages:
         )  # fmt: skip
 
         async def approved() -> tuple[bool, str]:
+            # The same check an install passes: Never for new apps (Autonomy) holds the changed tools held, even for a card made before.
+            decision = await self.gate.check("app.install", record.install_id, f"changed tools of {record.name}")
+            if decision.denied:
+                return False, decision.reason or "June may not use changed apps now"
             fresh = self.get(record.install_id)
             if any(fresh.pins.get(name) != sha for name, sha in pins.items()):
                 return False, "They changed again since this card was made."

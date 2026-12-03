@@ -938,7 +938,7 @@ def test_the_privacy_store_keeps_connector_ids_in_order(tmp_path):
     assert store.settings.never_send == ["mail", "con_a", "con_b"]
     assert PrivacyStore(1.0, path=tmp_path / "privacy.json", connector_ids=("con_a", "con_b")).settings.never_send == ["mail", "con_a", "con_b"]
     (tmp_path / "privacy.json").write_text(json.dumps({"cloud": "ask", "never_send": ["mail", "shoes"], "remembered": []}))
-    assert PrivacyStore(1.0, path=tmp_path / "privacy.json").settings.never_send == ["messages", "health", "money", "location"]  # unreadable: the careful defaults
+    assert PrivacyStore(1.0, path=tmp_path / "privacy.json").settings.never_send == ["mail", "messages", "health", "money", "location"]  # unreadable: the careful defaults (mail joined them in 0.11)
 
 
 # --- what a review of this change found -----------------------------------------------------------
@@ -1497,3 +1497,19 @@ def test_a_sign_in_again_after_the_service_turned_it_down_has_an_undo_of_its_own
     assert ok(june.post(f"/v1/activity/{again['id']}/undo", json={}), contract.ACTIVITY)["undone_at"]
     assert source(june)["status"] == "off"
     assert first["id"] != again["id"]
+
+
+def test_a_side_thread_can_be_opened_from_a_suggested_connector_on_the_sample_server(client):
+    card = next(c for c in ok(client.get("/v1/today"), contract.TODAY)["cards"] if c["id"] == "card_con_todoist")
+    thread = ok(client.post("/v1/chat/threads", json={"from": {"kind": "card", "id": card["id"]}}), contract.THREAD)
+    shown = next(c for c in ok(client.get("/v1/today"), contract.TODAY)["cards"] if c["id"] == card["id"])
+    assert shown["thread_id"] == thread["id"]  # and Today shows it on the card
+    again = ok(client.post("/v1/chat/threads", json={"from": {"kind": "card", "id": card["id"]}}), contract.THREAD)
+    assert again["id"] == thread["id"]
+
+
+def test_a_side_thread_can_be_opened_from_a_suggested_connector_on_a_real_server(june):
+    say(june, "add this to my Acme")
+    thread = ok(june.post("/v1/chat/threads", json={"from": {"kind": "card", "id": "card_con_acme"}}), contract.THREAD)
+    shown = next(c for c in ok(june.get("/v1/today"), contract.TODAY)["cards"] if c["id"] == "card_con_acme")
+    assert shown["thread_id"] == thread["id"]

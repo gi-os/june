@@ -82,7 +82,7 @@ def test_what_i_can_do_is_offered_and_answers_from_live_state(home, fake_model):
     assert "run at once: " in text and "cat" in text and "an approval card" in text
     assert f"the GPU box: {fake_model.url}" in text  # the model at home may know the address
     assert "folders: june/" in text
-    assert "never sent to the cloud: messages, health, money, location, and recordings" in text
+    assert "never sent to the cloud: mail, messages, health, money, location, and recordings" in text  # mail is in the default now (autonomy and budgets)
     assert "Tool servers:\n- none set up" in text
 
 
@@ -576,7 +576,9 @@ def test_claude_is_told_no_counts_details_or_what_stays_home(home, monkeypatch):
     monkeypatch.setattr(state.onboarding, "setup", lambda: SimpleNamespace(sources=sources))
     at_home = capabilities.summary(state, {"brain": state.local_brain}, [])
     assert "- Mail: on, 812 items (mail.example.com is slow)" in at_home and "- Messages: on, 40 items" in at_home
-    in_cloud = capabilities.summary(state, {"withheld": state.withheld_for(state.cloud_brain())}, [])
+    by_default = capabilities.summary(state, {"withheld": state.withheld_for(state.cloud_brain())}, [])
+    assert "- Mail: kept home from the cloud" in by_default  # mail is in the default never-send now
+    in_cloud = capabilities.summary(state, {"withheld": frozenset({"messages"})}, [])  # a mailbox the owner lets Claude see
     assert "- Mail: on\n" in in_cloud and "812" not in in_cloud and "example.com" not in in_cloud
     assert "- Messages: kept home from the cloud" in in_cloud and "40" not in in_cloud
 

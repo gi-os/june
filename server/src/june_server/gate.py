@@ -76,7 +76,7 @@ TOOL_KINDS: dict[str, tuple[str, ...]] = {
     "read_message": ("mail.read", "messages.read"),
     "calendar": ("calendar.read",),
     "draft": ("draft.write",),
-    "remind_me": ("job.create",),
+    "remind_me": ("reminder.write",),  # the Reminders group in Autonomy; schedule_task is Plan work for later (job.create)
     "schedule_task": ("job.create",),
     "scheduled": ("memory.read", "job.cancel"),
     # app_tools.py: the small apps June makes (apps.py). Making, changing and removing one always ask.
@@ -99,7 +99,7 @@ def agent_kind(name: str, args: dict) -> tuple[str, str]:
         cancel = str(args.get("cancel") or "").strip()
         return ("job.cancel", cancel) if cancel else ("memory.read", name)
     if name in ("remind_me", "schedule_task"):
-        return "job.create", str(args.get("title") or args.get("text") or "")[:80]
+        return ("reminder.write" if name == "remind_me" else "job.create"), str(args.get("title") or args.get("text") or "")[:80]
     if name == "add_to_reminders":
         items = args.get("items")
         first = items[0] if isinstance(items, list) and items else ""
@@ -363,6 +363,16 @@ def fill_login(backend, username: str, password: str, approved_url: str) -> Hand
 def fill_card(backend, card: dict, origin: str) -> Hand:
     """The card goes from the password manager into the checkout, and nowhere else (never the log)."""
     return Hand("fill the card", lambda: backend.fill_card(card, origin), str)
+
+
+def draft_to_mail(writer, draft_id: str, to: list[str], subject: str, text: str, *, account: str | None = None, replace=None) -> Hand:
+    """Put an email draft in the owner's Drafts folder (``inbox/drafts_folder.py``). Returns the ``Copy`` that was made."""
+    return Hand("save a draft", lambda: asyncio.to_thread(writer.file_draft, draft_id, to, subject, text, account=account, replace=replace), lambda copy: "ok")
+
+
+def draft_taken_back(writer, copy) -> Hand:
+    """Take a copy June made out of the Drafts folder. Returns ``removed``, ``gone`` or ``changed`` (see ``ImapDrafts.remove_copy``)."""
+    return Hand("remove a draft", lambda: asyncio.to_thread(writer.remove_copy, copy), lambda said: "ok" if said == "removed" else said)
 
 
 def reminders_added(gate, tools, reminders: list[dict]) -> Hand:

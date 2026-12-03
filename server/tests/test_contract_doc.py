@@ -79,13 +79,6 @@ ARRIVING_IN_OTHER_PULL_REQUESTS |= {
     # A package proposal's files (no pull request yet).
     ("GET", "/proposals/{}/files"),
     ("GET", "/proposals/{}/files/{}"),
-    # Jobs (PR 209).
-    ("GET", "/jobs"),
-    ("GET", "/jobs/{}"),
-    ("PATCH", "/jobs/{}"),
-    ("DELETE", "/jobs/{}"),
-    ("POST", "/jobs/{}/run"),
-    ("GET", "/jobs/{}/runs"),
     # Siri, widgets and Live Activities (no pull request yet).
     ("GET", "/glance"),
     ("PUT", "/live/{}"),
