@@ -113,6 +113,9 @@ KINDS: dict[str, Kind] = {
     "skill.write": Kind("allow", escalate=True, limit=(20, HOUR)),
     "memory.write": Kind("allow", escalate=True, limit=(300, HOUR)),
     "skill.install": Kind("ask", floor="ask"),  # a skill from outside, not one June wrote
+    # A change to the owner's pinned profile or instructions from anyone but the owner's own app. Always asks, once,
+    # whatever the settings say, and no grant covers it: it steers every later prompt.
+    "pinned.write": Kind("ask", floor="ask", limit=(30, HOUR)),
     # Something that will run later, unattended: a reminder, a scheduled Desk task (whose own steps still pass
     # the gate when it runs). Allowed, as June does it today; agent_tools.py refuses it after outside text.
     "job.create": Kind("allow", limit=(60, HOUR)),  # above the schedule's own cap of 20 waiting (schedule.MOST_BY_JUNE)

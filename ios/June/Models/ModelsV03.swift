@@ -349,6 +349,15 @@ struct Proposal: Codable, Hashable, Identifiable, Sendable {
     var image: ImageRef?
     var status: Status
     var result: String?
+    /// Since 0.10: which key must sign (see `ProposalCheck.tier`).
+    var tier: ApprovalTier?
+    /// Since 0.10: exactly what it will do, which the phone signs. Without it (an older server), approving works the 0.9 way.
+    var intent: Intent?
+    /// The grants the server offers under Approve. Left out: once.
+    var grantOptions: [ApprovalGrant]?
+    /// June raised it after the task read outside text: it can't be approved from a notification.
+    var readOutside: Bool?
+    var approvedBy: ApprovedBy?
 
     init(id: String, kind: Kind, title: String, summary: String, details: [Detail] = [], revision: Int? = nil,
          cost: Money? = nil,
@@ -375,6 +384,12 @@ struct Proposal: Codable, Hashable, Identifiable, Sendable {
         image = try c.decodeIfPresent(ImageRef.self, forKey: .image)
         status = try c.decodeIfPresent(Status.self, forKey: .status) ?? .waiting
         result = try c.decodeIfPresent(String.self, forKey: .result)
+        // Contract 0.10. A value of the wrong type is left out; an intent is always kept, even one this app can't sign.
+        tier = try? c.decodeIfPresent(ApprovalTier.self, forKey: .tier)
+        intent = try? c.decodeIfPresent(Intent.self, forKey: .intent)
+        grantOptions = (try? c.decodeIfPresent([String].self, forKey: .grantOptions))?.compactMap(ApprovalGrant.init(rawValue:))
+        readOutside = try? c.decodeIfPresent(Bool.self, forKey: .readOutside)
+        approvedBy = try? c.decodeIfPresent(ApprovedBy.self, forKey: .approvedBy)
     }
 }
 
@@ -386,6 +401,11 @@ struct ProposalDecisionRequest: Codable, Sendable {
     var decision: Decision
     /// The revision you saw. Left out when the server doesn't send one.
     var revision: Int?
+    /// Since 0.10, for a proposal with an intent: the signature (`r ‖ s`, base64url), the key that made it, and the grant.
+    var signature: String?
+    var signedWith: ApprovalTier?
+    var grant: ApprovalGrant?
+    var grantUntil: String?
 }
 
 /// One change in `PATCH /proposals/{id}`.

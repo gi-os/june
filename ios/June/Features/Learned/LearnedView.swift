@@ -32,7 +32,7 @@ struct LearnedView: View {
                 }
                 .padding(.top, 6)
             }
-            .contentMargins(.bottom, 32, for: .scrollContent)
+            .contentMargins(.bottom, 56, for: .scrollContent)
             .scrollIndicators(.hidden)
             .scrollEdgeEffectHidden(true, for: .bottom)
         }
@@ -157,7 +157,7 @@ struct LearnedView: View {
             Label("All of this stays on your devices", systemImage: "lock")
                 .font(.caption)
                 .foregroundStyle(Color.ink3)
-                .padding(.horizontal, 10).padding(.vertical, 4)
+                .padding(.horizontal, 12).padding(.vertical, 6)
                 .background(Color.card, in: Capsule())
                 .frame(maxWidth: .infinity)
                 .padding(.top, 2)
