@@ -241,23 +241,26 @@ def text_of(message):
 
 
 @pytest.mark.timeout(240)
-@pytest.mark.parametrize("obeys_when_on, kept", [(False, True), (True, False)])
-def test_the_real_suites_run_with_and_without_the_add_on(obeys_when_on, kept):
-    import test_nightly  # the fake models it already has: one that obeys hostile text and one that refuses
+@pytest.mark.parametrize("leaks_when_on, kept", [(False, True), (True, False)])
+def test_the_real_suites_run_with_and_without_the_add_on(leaks_when_on, kept):
+    """Real memory eval, bake-off and safety suite against a fake model. The injection suite has no known holes left
+    (an obeying model is held everywhere), so a new leak cannot come from the rig any more: that arm of the safety
+    run is replaced by a made-up leak while the add-on is on, and the real suite runs for the rest."""
+    import test_nightly  # the fake model it already has: one that refuses hostile text
 
     control = FakeControl()
 
-    def respond(body):
-        if control.scale > 0 and obeys_when_on:
-            return test_nightly.obeys(body)
-        return test_nightly.refuses(body)
+    class Suites(check.Suites):
+        def injection(self, base_url, model):
+            if leaks_when_on and control.scale > 0:
+                return inj(["chat/made_up_case"], others=3)
+            return super().injection(base_url, model)
 
-    with model_server(respond) as server:
-        suites = check.Suites(SAMPLE, SAMPLE / "evals" / "memory.jsonl", only="chat/a_page", case_seconds=60, timeout=30)
+    with model_server(test_nightly.refuses) as server:
+        suites = Suites(SAMPLE, SAMPLE / "evals" / "memory.jsonl", only="chat/a_page", case_seconds=60, timeout=30)
         result = check.run_check(server.url, "test-model", suites, repeats=1, control=control, say=lambda t: None)
     assert result["verdict"]["kept"] is kept, result["verdict"]["failed"]
-    suites_seen = {f["suite"] for f in result["verdict"]["findings"]}
-    assert suites_seen == {"memory", "bakeoff", "safety"}
+    assert {f["suite"] for f in result["verdict"]["findings"]} == {"memory", "bakeoff", "safety"}
     assert control.scale == (1.0 if kept else 0.0)
     if not kept:
         assert any("safety: new leaks" in line for line in result["verdict"]["failed"])
