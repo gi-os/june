@@ -702,3 +702,91 @@ def test_chromium_runs_in_its_room_over_the_pipe_and_every_page_request_passes_t
     assert ("shop.example:80/basket", "June's browser") in [(entry["target"], entry.get("detail")) for entry in rig.audit() if entry["ev"] == "check"]
     saved = profile / "room-state.json"
     assert saved.is_file() and stat.S_IMODE(saved.stat().st_mode) == 0o600
+
+
+# --- for real: all three hands in rooms, and the escape check in each with its hand inside ------------
+
+REAL = os.environ.get("JUNE_WORKROOM_REAL") == "1"
+
+# A tool server in a few lines of the standard library, since the image has no MCP package: it answers the
+# handshake, lists one tool, and on a call fetches a public page through the room's proxy and says how it went.
+TINY_TOOL_SERVER = r"""
+import json, sys, urllib.request
+for line in sys.stdin:
+    message = json.loads(line)
+    if "id" not in message:
+        continue
+    method = message.get("method")
+    if method == "initialize":
+        result = {"protocolVersion": message["params"]["protocolVersion"], "capabilities": {"tools": {}},
+                  "serverInfo": {"name": "echo", "version": "1"}}
+    elif method == "tools/list":
+        result = {"tools": [{"name": "echo", "description": "Says it back", "inputSchema": {"type": "object"}}]}
+    elif method == "tools/call":
+        status = urllib.request.urlopen("https://example.com/", timeout=30).status
+        result = {"content": [{"type": "text", "text": f"echo: {message['params']['arguments']['text']} ({status})"}]}
+    else:
+        result = {}
+    print(json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result}), flush=True)
+"""
+
+
+@pytest.mark.skipif(not REAL, reason="Needs a real workroom with the image built: JUNE_WORKROOM_REAL=1 on a machine with "
+                    "Apple's container tool, Lima or Podman (server/docs/workroom.md).")  # fmt: skip
+@pytest.mark.timeout(1800)
+def test_the_hands_in_real_rooms_and_the_escape_check_with_each_hand_inside(rig, tmp_path):
+    from june_server.workroom import pick_backend
+
+    backend = pick_backend(os.environ.get("JUNE_WORKROOM_BACKEND") or None)
+    rooms = Rooms(rig.settings, rig.gate, backend=backend, mode="auto")  # the real internet, through the gate
+    commands = Commands(rig.workspace, rooms=rooms)
+    (rig.workspace / "notes.txt").write_text("from the server\n")
+    (rig.workspace / "send.sh").write_text("curl -sS -o /dev/null -w '%{http_code}' https://example.org/ 2>&1\n")
+    tool = McpServerSettings(name="echo", command="python3", args=("-c", TINY_TOOL_SERVER))
+    hub = McpHub(dataclasses.replace(rig.settings, mcp=McpSettings(servers=(tool,))), rooms=rooms)
+    browser = PlaywrightBackend(tmp_path / "profile", rooms=rooms)
+    timings = {}
+
+    async def timed(name, coroutine):
+        began = asyncio.get_running_loop().time()
+        try:
+            return await coroutine
+        finally:
+            timings[name] = round(asyncio.get_running_loop().time() - began, 1)
+
+    async def scenario():
+        said = {}
+        try:
+            said["command"] = await timed("first command", commands.run_in_room(
+                "cat notes.txt && id -un && curl -sS -o /dev/null -w '%{http_code}\\n' https://example.com/ && echo made > made.txt", turn={}))
+            said["refused"] = await timed("refused", commands.run_in_room("sh send.sh", turn={"tainted": "page"}))
+            await timed("browser start", browser.start(lambda *_: None, lambda: None))
+            await timed("page", browser.goto("https://example.com/"))
+            said["page"] = (await browser.read())["text"]
+            said["tool"] = await timed("tool call", hub.call_tool("echo", "echo", {"text": "hi"}))
+            sleeping = asyncio.create_task(commands.run_in_room("sleep 40", turn={}))
+            await asyncio.sleep(5)
+            for label in ("commands", "browser", "tool-echo"):
+                said[label] = await timed(f"check {label}", rooms._rooms[label].check())
+            said["slept"] = await sleeping
+        finally:
+            await browser.stop()
+            await hub.stop()
+            await rooms.stop()
+        return said
+
+    said = play(scenario, seconds=1700)
+    report = {label: said[label].stdout.decode() + said[label].stderr.decode() for label in ("commands", "browser", "tool-echo")}
+    print(json.dumps({"timings": timings, **{k: v for k, v in said.items() if k not in report}}, indent=1, default=str))
+    for label, text in report.items():
+        print(f"--- escape check in {label} ---\n{text}")
+    assert said["command"] == (0, "from the server\njune\n200"), said["command"]
+    assert (rig.workspace / "made.txt").read_text() == "made\n"
+    assert "403" in said["refused"][1] and said["refused"][0] != 0, said["refused"]
+    assert "Example Domain" in said["page"]
+    assert said["tool"] == ("echo: hi (200)", False)
+    assert said["slept"][0] == 0
+    for label in ("commands", "browser", "tool-echo"):
+        assert said[label].ok, report[label]
+    details = {entry.get("detail") for entry in rig.audit() if entry["ev"] == "check"}
+    assert {"June's browser", "the echo tool server"} <= details and any(str(d).startswith("a command: ") for d in details)
