@@ -47,7 +47,7 @@ What an action's `target` means, by `kind`:
 | DELETE | `/pair` | (auth: the token to revoke) | `204`. The token stops working at once. The app calls this from "Forget this phone" before deleting its own copy |
 | GET | `/status` | | `{ "version", "contract": "0.11"?, "brain": { "where": "local|cloud", "model" }, "machines": [Machine], "models": [Model] }` (both types in The box) |
 
-`version` is the server's own version. `contract` (new in 0.10) is the version of this document it follows. `client` (new in 0.11) is `ios` unless the body says otherwise; a browser pairs with `web` and gets a cookie instead of a `token` (see Web client).
+`version` is the server's own version. `contract` (new in 0.10) is the version of this document it follows. It doesn't promise that every route in that version is built yet: a route the server doesn't serve answers `404`, and the app treats that as "not on this server" and hides that feature (see Moving to 0.11). `client` (new in 0.11) is `ios` unless the body says otherwise; a browser pairs with `web` and gets a cookie instead of a `token` (see Web client).
 
 **When pairing is open** (since 0.11; the routes don't change). Pairing is closed unless you open it on the server: `june pair`, or the last step of `june setup`, opens a ten-minute window and shows the code. The window closes when a device pairs, when the ten minutes are up, or when `june pair` stops. Outside a window `POST /pair` answers `401 invalid_code`, with a `message` that says pairing is closed. Five wrong codes from one address pause that address: a minute at first, doubling each time, up to an hour. Twenty wrong codes in all close the window, and you open a new one. The server never shows a new code by itself. Pairing needs Tailscale, `https` or this machine (since 0.10).
 
@@ -1485,6 +1485,7 @@ The version where June works alongside you and acts for you: side threads, apps 
 - **New: the box.** `/status` says which machine is `asleep` and what to do, and each model's `role` and `speed`.
 - **New: Siri, widgets and Live Activities.** `GET /glance`, `/live/{activity id}`, `live_start_token`, and `june://call`.
 - **Changed:** pairing is closed unless you open a window, with per-address pauses and no new code shown (the text under Pairing and status was out of date). Gate kinds `app.*`, `calendar.write` content, `mail.draft`, `pinned.write`, `job.change` and `research.run`; `policy.change` targets an app or connector too. Autonomy groups `drafts`, `stays_home`, `send_mail` and `money.saved_card`. `never_send` takes app ids. `SourceRef` kinds `app` and `activity`. Activity kinds `installed`, `updated` and `paid`. New error code `switched_off`. More `june://` links.
+- **Clarified:** `contract` in `/status` names the version a server follows, not a promise that every route in it is built. A route it doesn't serve yet answers `404`, and the app hides that feature.
 - **Moving over:** see Moving to 0.11.
 
 ### 0.10
