@@ -40,7 +40,7 @@ struct ConnectorRow: View {
     }
 
     private var connectTitle: String {
-        failed || source.status == .connecting ? "Try Again" : "Connect"
+        failed || source.status == .connecting ? "Try again" : "Connect"
     }
 
     var body: some View {
@@ -61,7 +61,7 @@ struct ConnectorRow: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("connector_\(source.id)")
         .alert("Sign in again?", isPresented: $confirmingSignInAgain) {
-            Button("Sign In Again", role: .destructive) { Task { await setup.connectAndRun(source, signInAgain: true) } }
+            Button("Sign in again", role: .destructive) { Task { await setup.connectAndRun(source, signInAgain: true) } }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("\(source.name) is waiting for your OK on Today. Signing in again replaces that.")
@@ -106,7 +106,7 @@ struct ConnectorRow: View {
         if source.isWaitingForApproval {
             // Signed in and waiting for your OK: a new sign-in would make that approval useless, so it asks first. If the
             // approval is gone (it ran out), this and Disconnect are the way out.
-            textButton("Sign In Again", label: "Sign In Again \(source.name)") { confirmingSignInAgain = true }
+            textButton("Sign in again", label: "Sign in again \(source.name)") { confirmingSignInAgain = true }
         } else if source.status != .on || failed {
             Button {
                 Task { await setup.connectAndRun(source) }
@@ -173,7 +173,7 @@ struct MoreToConnectScreen: View {
                 .padding(16)
             }
             .background(Color.paper)
-            .navigationTitle("More to Connect")
+            .navigationTitle("More to connect")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }

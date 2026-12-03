@@ -151,7 +151,7 @@ struct ProposalSheet: View {
         if p.intent != nil { fullContent(p) }
 
         if !p.canUndo && p.status == .waiting {
-            Label("Can't be undone", systemImage: "exclamationmark.triangle")
+            Label("Cannot be undone", systemImage: "exclamationmark.triangle")
                 .font(.footnote.weight(.medium)).foregroundStyle(Color.clayText)
                 .background(Color.paper)
         }
@@ -324,7 +324,7 @@ struct ProposalSheet: View {
     @ViewBuilder
     private func statusAndButtons(_ p: Proposal) -> some View {
         if expired(p) {
-            statusLine("clock.badge.xmark", "This expired.", tint: .ink2)
+            statusLine("clock.badge.xmark", "Expired", tint: .ink2)
         } else {
             switch p.status {
             case .waiting:
@@ -336,7 +336,7 @@ struct ProposalSheet: View {
                 } else {
                     VStack(spacing: 10) {
                         if actions.waitingToBeLetIn, p.intent != nil {
-                            Text("This phone can't approve yet. Allow it on a device you already use.")
+                            Text("This phone cannot approve yet. Allow it on a device you already use.")
                                 .font(.footnote).foregroundStyle(Color.ink2)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
@@ -359,11 +359,11 @@ struct ProposalSheet: View {
             case .done:
                 statusLine("checkmark.circle.fill", p.result ?? "Done", tint: .sageText)
             case .failed:
-                statusLine("xmark.octagon.fill", p.result ?? "Could not finish this.", tint: .clayText)
+                statusLine("xmark.octagon.fill", p.result ?? "Could not finish", tint: .clayText)
             case .denied:
-                statusLine("hand.raised.fill", "You said no.", tint: .ink2)
+                statusLine("hand.raised.fill", "Denied", tint: .ink2)
             case .expired:
-                statusLine("clock.badge.xmark", "This expired.", tint: .ink2)
+                statusLine("clock.badge.xmark", "Expired", tint: .ink2)
             }
         }
     }

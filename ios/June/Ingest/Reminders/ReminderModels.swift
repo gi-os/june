@@ -159,7 +159,7 @@ enum ReminderStoreError: LocalizedError, Equatable {
     var errorDescription: String? {
         switch self {
         case .denied: "Reminders access is off."
-        case .readOnly(let list): "The \(list) list can't be changed."
+        case .readOnly(let list): "The \(list) list cannot be changed."
         case .noList: "Could not find a list for the reminder."
         case .failed(let text): text
         }

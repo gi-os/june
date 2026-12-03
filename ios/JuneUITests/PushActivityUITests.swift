@@ -92,7 +92,7 @@ final class PushActivityUITests: XCTestCase {
         XCTAssertTrue(late.waitForExistence(timeout: 10))
         scrollTo(late, in: app)
         late.tap()
-        XCTAssertTrue(app.staticTexts["Can't undo this anymore"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["This can no longer be undone."].waitForExistence(timeout: 10))
         XCTAssertFalse(late.exists)
         XCTAssertFalse(more.exists, "Show more should be gone after the last page")
 

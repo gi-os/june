@@ -61,7 +61,7 @@ struct AppPageView: View {
             try? await Task.sleep(for: .seconds(3.5))
             if !Task.isCancelled { withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { notice = nil } }
         }
-        .alert("Delete App?", isPresented: $confirmingDelete) {
+        .alert("Delete app?", isPresented: $confirmingDelete) {
             Button("Cancel", role: .cancel) {}
             Button("Delete", role: .destructive) { Task { await delete() } }
         } message: {
@@ -124,7 +124,7 @@ struct AppPageView: View {
         Button { Task { await answer(keep: true) } } label: { Text("Keep").frame(maxWidth: .infinity, minHeight: 44) }
             .buttonStyle(PillButtonStyle(fill: .ink, foreground: .cream, height: 48))
             .accessibilityIdentifier("app-keep")
-        Button { Task { await answer(keep: false) } } label: { Text("Not Now").frame(maxWidth: .infinity, minHeight: 44) }
+        Button { Task { await answer(keep: false) } } label: { Text("Not now").frame(maxWidth: .infinity, minHeight: 44) }
             .buttonStyle(PillButtonStyle(fill: .card, foreground: .ink, height: 48))
             .accessibilityIdentifier("app-notnow")
     }
@@ -143,7 +143,7 @@ struct AppPageView: View {
         } description: {
             Text(apps.loadErrors[appID] ?? "Try again in a moment.")
         } actions: {
-            Button("Try Again") { Task { await apps.load(appID) } }
+            Button("Try again") { Task { await apps.load(appID) } }
                 .buttonStyle(PillButtonStyle(height: 44))
         }
         .padding(.top, 40)
@@ -152,7 +152,7 @@ struct AppPageView: View {
     private var menu: some View {
         Menu {
             Button { Task { await apps.refresh(appID) } } label: { Label("Refresh", systemImage: "arrow.clockwise") }
-            Button(role: .destructive) { confirmingDelete = true } label: { Label("Delete App", systemImage: "trash") }
+            Button(role: .destructive) { confirmingDelete = true } label: { Label("Delete app", systemImage: "trash") }
         } label: {
             Image(systemName: "ellipsis.circle").frame(minWidth: 44, minHeight: 44)
         }

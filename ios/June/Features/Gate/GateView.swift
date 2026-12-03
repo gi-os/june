@@ -75,7 +75,7 @@ struct GateView: View {
             }
         } footer: {
             Text(current.paused
-                 ? "June won't act until you resume. Chat and reading still work."
+                 ? "June will not act until you resume. Chat and reading still work."
                  : "Pausing stops June at once. Resuming asks for Face ID.")
         }
     }

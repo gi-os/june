@@ -95,7 +95,7 @@ struct SourcesList: View {
         PaperCard {
             Button { showingMore = true } label: {
                 HStack(spacing: 8) {
-                    Text("More to Connect").font(.body.weight(.medium)).foregroundStyle(Color.ink)
+                    Text("More to connect").font(.body.weight(.medium)).foregroundStyle(Color.ink)
                     Spacer(minLength: 8)
                     Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Color.ink2)
                         .accessibilityHidden(true)
@@ -114,7 +114,7 @@ private struct SourceRow: View {
     @Environment(SetupStore.self) private var setup
     let source: Source
 
-    private var comingLater: Bool { source.id == "health" }
+    private var comingLater: Bool { source.isComingLater }
     private var busy: Bool { setup.busy.contains(source.id) }
     private var note: String? { setup.notes[source.id] }
 
@@ -195,7 +195,7 @@ private struct SourceRow: View {
 
     private var detailLine: String? {
         var parts: [String] = []
-        if let detail = source.detail { parts.append(detail) }
+        if let detail = source.detail, !source.isNotBuiltYet { parts.append(detail) }
         if let items = source.items { parts.append("\(items.formatted(.number.locale(Locale(identifier: "en_US")))) items") }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
