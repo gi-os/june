@@ -114,7 +114,7 @@ UNGROUPED = {
     "app.spend": "an app tool that spends: always asks (a floor), and the money caps apply",
     "job.change": "pause, resume or move a job; jobs.py asks anyway when the job acts",
     "app.link": "an app's notes lead June to a tool: always asks (a floor)",
-    "mcp.signin": "starting a connector's own sign-in (a page the owner opens and finishes themselves): limited, and the connector is the owner's own step",
+    "mcp.signin": "starting a connector's sign-in and checking it still lets June in: the service's own address only; limited, paused, and a rule can turn it off for one service",
     "pinned.write": "the owner's profile and instructions: always asks, and belongs to no group (the contract)",
     "push.send": "a notification to the owner's own phone (rate limited): nothing leaves their devices, and putting it in a group would ask about every one",
     "config.write": "never: denied", "sentinel.write": "never: denied", "policy.change": "never: denied", "device.add": "never: denied",
