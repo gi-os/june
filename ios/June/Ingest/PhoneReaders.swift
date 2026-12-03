@@ -112,27 +112,19 @@ enum CalendarReader {
 // MARK: Reminders
 
 enum RemindersReader {
+    /// Asks for full access (June reads and writes reminders) and reads through the one shared EventKit store.
     static func read() async throws -> [IngestItem] {
-        let store = EKEventStore()
-        let granted = (try? await store.requestFullAccessToReminders()) ?? false
-        guard granted else { throw PhoneReadError.denied("Reminders") }
-        let cutoff = PhoneReaders.since()
-        let predicate = store.predicateForReminders(in: nil)
-        return await withCheckedContinuation { (continuation: CheckedContinuation<[IngestItem], Never>) in
-            store.fetchReminders(matching: predicate) { reminders in
-                let items: [IngestItem] = (reminders ?? []).compactMap { reminder in
-                    let due = reminder.dueDateComponents?.date
-                    let at = due ?? reminder.lastModifiedDate ?? reminder.creationDate ?? .now
-                    // Open reminders always count; finished ones only when recent.
-                    if reminder.isCompleted && at < cutoff { return nil }
-                    return IngestItem(id: "reminder:\(reminder.calendarItemIdentifier)", kind: .reminder, at: at,
-                                      title: reminder.title, text: reminder.notes, place: nil, people: nil, imageId: nil,
-                                      // `due` says `at` is a real due date (otherwise it's when the reminder was last changed).
-                                      data: due == nil ? ["done": .bool(reminder.isCompleted)]
-                                                       : ["done": .bool(reminder.isCompleted), "due": .bool(true)])
-                }
-                continuation.resume(returning: items)
-            }
+        let store = EventKitReminderStore.shared
+        guard await store.requestAccess() else { throw PhoneReadError.denied("Reminders") }
+        return try await items(from: store)
+    }
+
+    /// Open reminders always count; finished ones only when recent. `at` is the due date, or when it last changed.
+    static func items(from store: any ReminderStore, since cutoff: Date = PhoneReaders.since()) async throws -> [IngestItem] {
+        try await store.allReminders().compactMap { reminder in
+            let item = reminder.ingestItem()
+            if reminder.isCompleted, (item.at ?? reminder.changedAt) < cutoff { return nil }
+            return item
         }
     }
 }
