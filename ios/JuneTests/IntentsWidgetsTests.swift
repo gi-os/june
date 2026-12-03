@@ -62,6 +62,10 @@ struct GlanceFetchTests {
             _ = try await GlanceFetch.fetch(connection: .init(server: "http://\(ip(192, 168, 1, 20)):8787", token: "t"), session: session())
         }
         await #expect(throws: GlanceFetch.Failure.badAddress) { _ = try await GlanceFetch.fetch(connection: .init(server: "http://\(unsafe)", token: "t"), session: session()) }
+        // Plain http over Tailscale is the app's to use; a widget in the background can't tell Tailscale is on.
+        await #expect(throws: GlanceFetch.Failure.badAddress) {
+            _ = try await GlanceFetch.fetch(connection: .init(server: "http://\(ip(100, 64, 0, 1)):8787", token: "t"), session: session())
+        }
         #expect(GlanceStubProtocol.seen(host: unsafe) == nil)
     }
 }

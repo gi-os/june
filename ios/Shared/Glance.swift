@@ -49,11 +49,12 @@ struct Glance: Decodable, Equatable, Sendable {
 enum GlanceFetch {
     enum Failure: Error, Equatable { case noConnection, badAddress, notAvailable, badAnswer }
 
-    /// Asks the home server for the glance with the device token. Plain `http` goes only where the app would send it.
+    /// Asks the home server for the glance with the device token. Plain `http` goes only to this phone itself: a widget
+    /// fetches in the background and can't tell that Tailscale is on.
     static func fetch(connection: SharedConnection?, session: URLSession = .shared, timeout: TimeInterval = 10) async throws -> Glance {
         guard let connection else { throw Failure.noConnection }
         guard var base = URL(string: connection.server), let scheme = base.scheme?.lowercased(), let host = base.host(), !host.isEmpty,
-              scheme == "https" || (scheme == "http" && PrivatePush.allowsPlainHTTP(host: host)) else { throw Failure.badAddress }
+              scheme == "https" || (scheme == "http" && PrivatePush.allowsBackgroundPlainHTTP(host: host)) else { throw Failure.badAddress }
         base.append(path: "v1/glance")
         var request = URLRequest(url: base, timeoutInterval: timeout)
         request.setValue("Bearer \(connection.token)", forHTTPHeaderField: "Authorization")
