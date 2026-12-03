@@ -26,7 +26,7 @@ def iso(moment: dt.datetime) -> str:
 IsoTime = Annotated[dt.datetime, PlainSerializer(iso, return_type=str)]
 
 Pebble = Literal["clay", "ochre", "sage", "mist", "lilac"]
-SourceKind = Literal["mail", "chat", "calendar", "note", "photo", "message", "file", "task", "web", "meeting"]
+SourceKind = Literal["mail", "chat", "calendar", "note", "photo", "message", "file", "task", "web", "meeting", "app", "activity"]
 ActionKind = Literal["open", "draft", "run", "link", "approve", "server"]
 CardKind = Literal[
     "home_lab", "promise", "overnight", "reminder", "people", "travel", "money", "other"
@@ -392,6 +392,23 @@ class Status(Model):
 # --- Today ------------------------------------------------------------------
 
 
+StreamFrom = Literal["check_in", "recap", "suggestion", "app", "follow_up", "overnight", "job"]
+StreamPriority = Literal["low", "normal", "high"]
+
+
+class StreamInfo(Model):
+    """A card June brought up herself (contract 0.11, "The stream"). ``checked`` says every name, number and date in
+    its words is in its sources; when it is false the app draws no action but Keep and Not now."""
+
+    from_: StreamFrom = Field(alias="from")
+    priority: StreamPriority = "normal"
+    checked: bool
+    app: dict | None = None
+    note_id: str | None = None
+    job_id: str | None = None
+    kept: bool | None = None
+
+
 class Card(Model):
     id: str
     kind: CardKind
@@ -404,6 +421,7 @@ class Card(Model):
     view: CardView | None = None
     proposal_id: str | None = None
     sources: list[SourceRef]
+    stream: StreamInfo | None = None
     created_at: IsoTime
     thread_id: str | None = None  # the side thread opened from it (contract 0.11)
 

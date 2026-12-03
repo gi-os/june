@@ -116,6 +116,7 @@ from . import capabilities
 from .hustle import Watch
 from .brain_watch import BrainWatch
 from .checkins import Checkins
+from .stream import Stream
 from .claude import RAW, ClaudeBrain, prepared_image
 from .commands import Commands, list_files, read_file
 from .gate import ACTING, Acting, Gate, JunePaused, Refused, acting
@@ -135,6 +136,7 @@ from .redact import fence
 from .sentinel import Sentinel
 from .push import Notifier
 from .memory.pagefile import Source as PageSource
+from .jobs import Jobs
 from .schedule import Schedule
 from .skills import SkillError, SkillStore
 from .taint import LinkFilter, Outside, pages_outside, said_by_owner
@@ -424,6 +426,7 @@ class State:
         self._asking_brain = None  # and the model that was answering
         self._asking_withheld = None  # and what was kept home from it
         # June looks at your day by herself and speaks up when it's worth it (real servers with a model).
+        self.stream = Stream(self)  # everything she brings up herself, with Keep and Not now (before check-ins: they feed it)
         self.checkins = Checkins(self)
         # And keeps working while nobody is using the model: tidying memory, getting ready for the day.
         self.worker = Worker(self)
@@ -439,6 +442,7 @@ class State:
         self.tasks.on_status = self._task_status
         # What June is asked to do later (reminders, tasks), and the tools that reach mail, Messages, the calendar and drafts.
         self.schedule = Schedule(self)
+        self.jobs = Jobs(self)  # the list of what she does on her own: owner, budget, runs, the gate (jobs.py)
         self.agent_tools = AgentTools(self)
         # Side threads, what waits its turn in each, and steer notes (contract 0.11, threads.py). Main is ``messages``.
         self.chat = Chat(self, settings.server.data_dir if self.real else None)
