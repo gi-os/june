@@ -1,15 +1,19 @@
 """The live view while you have June's browser (issue 410): your finger pressed, moved and let go, and frames paced
 for a phone. Slider and drag puzzles need press, move and release; the frames needed a cap."""
 
+import ast
 import asyncio
 import glob
 import os
 import time
+from pathlib import Path
 
 import pytest
 
+import june_server
 from helpers import until
 from june_server import browser as browser_module
+from june_server.brain import TOOLS
 from june_server.browser import FRAME_GAP_PRESSED, PlaywrightBackend, Viewer
 from test_browser import FakeBackend, tool
 
@@ -102,6 +106,57 @@ def test_a_finger_left_down_is_let_go_when_the_view_closes(live):
     until(lambda: fingers(fake)[-1:] == [("pointer", "up", 10.0, 10.0)])
 
 
+def test_closing_another_view_leaves_your_finger_down(live):
+    client, june, fake = live
+    with client.websocket_connect("/v1/browser/live") as yours:
+        yours.receive_json()
+        yours.receive_json()
+        with client.websocket_connect("/v1/browser/live"):  # a second phone looking on
+            until(lambda: len(june.browser._viewers) == 2)
+            yours.send_json(pointer("down", 10, 10))
+            until(lambda: fingers(fake)[-1:] == [("pointer", "down", 10.0, 10.0)])
+        until(lambda: len(june.browser._viewers) == 1)
+        assert fingers(fake)[-1:] == [("pointer", "down", 10.0, 10.0)]  # the other view closed: yours is still down
+    until(lambda: fingers(fake)[-1:] == [("pointer", "up", 10.0, 10.0)])  # yours closed: let go
+
+
+def test_june_lets_go_of_a_finger_left_down_when_she_takes_the_browser_back(live, monkeypatch):
+    client, june, fake = live
+    monkeypatch.setattr(browser_module, "LET_GO_AFTER", 60.0)
+    client.portal.call(june.browser.your_input, pointer("down", 10, 10))
+    june.browser._yours_since -= browser_module.YOURS_FOR + 1  # two minutes without a word: June may use it again
+    client.portal.call(june.browser.use)
+    assert fingers(fake)[-1] == ("pointer", "up", 10.0, 10.0) and june.browser.state == "working"
+
+
+SOURCE = Path(june_server.__file__).parent
+
+
+def callers(name: str) -> set[str]:
+    """Every function in the server's code that calls a method called ``name`` (``<module>`` for top-level code)."""
+    found = set()
+    for path in sorted(SOURCE.rglob("*.py")):
+        tree = ast.parse(path.read_text(), filename=str(path))
+        parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == name:
+                scope = node
+                while scope in parents and not isinstance(scope, ast.FunctionDef | ast.AsyncFunctionDef):
+                    scope = parents[scope]
+                found.add(f"{path.relative_to(SOURCE).as_posix()}:{getattr(scope, 'name', '<module>')}")
+    return found
+
+
+def test_no_tool_june_has_can_press_drag_or_hold():
+    # Only your live view presses or moves the pointer, and anything may let go. A helpful tool that drags a slider
+    # for June would have to change this test.
+    assert callers("pointer") == {"browser.py:_pointer", "browser.py:_let_go"}
+    assert callers("_pointer") == {"browser.py:your_input"}
+    assert callers("your_input") == {"routes/browser.py:live"}  # the live socket, a paired phone's token only
+    names = " ".join(tool.get("function", tool).get("name", "") for tool in TOOLS)
+    assert not any(word in names for word in ("pointer", "press", "drag", "hold", "slide", "swipe"))
+
+
 def test_a_finger_that_goes_quiet_is_let_go(live, monkeypatch):
     client, june, fake = live
     monkeypatch.setattr(browser_module, "LET_GO_AFTER", 0.05)
@@ -129,6 +184,25 @@ def test_frames_are_sharper_while_june_needs_you_or_you_have_it(live):
     client.portal.call(june.browser.your_input, {"type": "tap", "x": 1, "y": 1})  # yours: still sharp
     client.portal.call(june.browser.your_input, {"type": "hand_back"})
     until(lambda: fake.sharp == [True, False])
+
+
+def test_a_slow_viewer_keeps_only_the_newest_state_page_and_frame():
+    async def scenario():
+        viewer = Viewer()
+        viewer.put_nowait({"type": "state", "state": "working"})
+        for n in range(1000):  # a page that changes its address in a loop
+            viewer.put_nowait({"type": "page", "url": f"https://loop.example/{n}", "title": "Loop"})
+            viewer.put_nowait({"type": "frame", "image": str(n)})
+        viewer.put_nowait({"type": "state", "state": "yours"})
+        backlog = viewer.qsize()
+        return backlog, [await viewer.get() for _ in range(3)]
+
+    backlog, got = asyncio.run(scenario())
+    assert backlog == 3
+    assert got == [
+        {"type": "page", "url": "https://loop.example/999", "title": "Loop"}, {"type": "state", "state": "yours"},
+        {"type": "frame", "image": "999"},
+    ]  # fmt: skip
 
 
 def test_a_slow_viewer_gets_every_change_and_only_the_newest_frame():

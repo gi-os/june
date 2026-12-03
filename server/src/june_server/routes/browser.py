@@ -89,7 +89,7 @@ async def live(socket: WebSocket) -> None:
             except ValueError:
                 continue
             if isinstance(message, dict):
-                await browser.your_input(message)
+                await browser.your_input(message, queue)
     except (WebSocketDisconnect, RuntimeError):
         pass
     finally:

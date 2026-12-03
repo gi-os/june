@@ -26,7 +26,6 @@ between runs. A password or a card still goes from here into the page (``fill_lo
 from __future__ import annotations
 
 import asyncio
-import collections
 import contextlib
 import json
 import logging
@@ -914,11 +913,12 @@ def web_address(url: str) -> str | None:
 
 
 class Viewer:
-    """One live view's messages: every state and page message, in order, and only the newest frame. A slow phone never
-    builds a backlog of old frames, and the last frame of a burst is never the one it misses."""
+    """One live view's messages: the newest state, the newest page and the newest frame. Each is a snapshot, so a slow
+    phone never builds a backlog, not even from a page that changes its address in a loop, and the last one of a burst
+    is never the one it misses. State and page come in the order they last changed, the frame after them."""
 
     def __init__(self) -> None:
-        self._messages: collections.deque = collections.deque()
+        self._messages: dict[str, dict] = {}  # by type, in the order each last changed
         self._frame: dict | None = None
         self._ready = asyncio.Event()
 
@@ -926,13 +926,15 @@ class Viewer:
         if message.get("type") == "frame":
             self._frame = message
         else:
-            self._messages.append(message)
+            kind = str(message.get("type"))
+            self._messages.pop(kind, None)
+            self._messages[kind] = message
         self._ready.set()
 
     async def get(self) -> dict:
         while True:
             if self._messages:
-                return self._messages.popleft()
+                return self._messages.pop(next(iter(self._messages)))
             if self._frame is not None:
                 frame, self._frame = self._frame, None
                 return frame
@@ -960,6 +962,7 @@ class JuneBrowser:
         self._yours_later: asyncio.TimerHandle | None = None
         self._handbacks = 0  # goes up each time you give the browser back
         self._pressed: tuple[float, float] | None = None  # where your finger is down, if it is (``pointer``)
+        self._presser: Viewer | None = None  # the live view that pressed it
         self._last_move = float("-inf")  # when the last move went through (``MOVE_GAP``)
         self._let_go_later: asyncio.TimerHandle | None = None
         self._sharp = False  # frames are sharper while June needs you or you have the browser
@@ -1097,13 +1100,15 @@ class JuneBrowser:
 
     async def unwatch(self, queue: Viewer) -> None:
         self._viewers.discard(queue)
-        await self._let_go()  # a finger still down on a view that closed
+        if self._pressed is not None and queue is self._presser:
+            await self._let_go()  # a finger still down on the view that closed (another phone's stays down)
         if not self._viewers and self._backend:
             with contextlib.suppress(Exception):
                 await self._backend.watch(False)
 
-    async def your_input(self, message: dict) -> None:
-        """Input from you in the live view. It makes the browser yours until you hand it back."""
+    async def your_input(self, message: dict, viewer: Viewer | None = None) -> None:
+        """Input from you in the live view (``viewer``, the view it came from). It makes the browser yours until you hand
+        it back. Only this and letting go move the pointer: none of June's tools can press, drag or hold."""
         kind = message.get("type")
         if kind == "hand_back":
             await self._let_go()
@@ -1129,7 +1134,7 @@ class JuneBrowser:
         self._yours_later = asyncio.get_running_loop().call_later(YOURS_FOR + 0.05, self._is_yours)
         try:
             if kind == "pointer":
-                await self._pointer(backend, str(phase), float(message["x"]), float(message["y"]))
+                await self._pointer(backend, str(phase), float(message["x"]), float(message["y"]), viewer)
             elif kind == "tap":
                 await self._let_go()
                 await backend.tap(float(message["x"]), float(message["y"]))
@@ -1155,16 +1160,16 @@ class JuneBrowser:
         except Exception as problem:  # a page that won't load or an element gone: keep the view alive
             log.info("Browser input %s didn't go through: %s", kind, problem)
 
-    async def _pointer(self, backend: Backend, phase: str, x: float, y: float) -> None:
+    async def _pointer(self, backend: Backend, phase: str, x: float, y: float, viewer: Viewer | None = None) -> None:
         """Press, move or let go where your finger is, in frame pixels. A second press lets go of the first, and an up
         with no press only moves."""
         if phase == "down":
             await self._let_go()
             await backend.pointer("down", x, y)
-            self._pressed = (x, y)
+            self._pressed, self._presser = (x, y), viewer
             backend.pace(True)
         elif phase == "up" and self._pressed is not None:
-            self._pressed = None
+            self._pressed, self._presser = None, None
             backend.pace(False)
             await backend.pointer("up", x, y)
         else:
@@ -1180,8 +1185,9 @@ class JuneBrowser:
             self._let_go_later = asyncio.get_running_loop().call_later(LET_GO_AFTER, lambda: asyncio.ensure_future(self._let_go()))
 
     async def _let_go(self) -> None:
-        """Let go of a finger still down: on hand-back, a tap, a view that closed, or ``LET_GO_AFTER`` with no word."""
-        pressed, self._pressed = self._pressed, None
+        """Let go of a finger still down: on hand-back, a tap, the view that pressed closing, ``LET_GO_AFTER`` with no
+        word, or June taking the browser back."""
+        pressed, self._pressed, self._presser = self._pressed, None, None
         if self._let_go_later:
             self._let_go_later.cancel()
             self._let_go_later = None
@@ -1202,6 +1208,7 @@ class JuneBrowser:
             self._idle_later.cancel()
             self._idle_later = None
         backend = await self._ready()
+        await self._let_go()  # a second line: June never works the page with your finger still down
         self._set("working")
         return backend
 
