@@ -77,15 +77,33 @@ struct SettingsView: View {
 
                 if store.isPaired || store.useSampleData, gate.available != false {
                     Section {
-                        NavigationLink {
-                            GateView()
-                        } label: {
-                            LabeledContent("June's gate", value: gate.gate.map { $0.paused ? "Paused" : "" } ?? "")
+                        if store.addressIsApplied {
+                            NavigationLink {
+                                GateView()
+                            } label: {
+                                LabeledContent("June's gate", value: gate.gate.map { $0.paused ? "Paused" : "" } ?? "")
+                            }
+                            .frame(minHeight: 44)
+                            .accessibilityIdentifier("openGate")
+                        } else {
+                            LabeledContent("June's gate", value: "").foregroundStyle(Color.ink3).frame(minHeight: 44)
                         }
-                        .frame(minHeight: 44)
-                        .accessibilityIdentifier("openGate")
                     } footer: {
-                        Text("Pause June, see your devices, and choose what she does on her own.")
+                        Text(store.addressIsApplied ? "Pause June, see your devices, and choose what she does on her own."
+                                                    : "Press return on the address to use it, then open this.")
+                    }
+                } else if store.isPaired, gate.available == false, gate.devicesAvailable == true {
+                    // A server with devices and no gate: the devices are still here to see and unpair.
+                    Section {
+                        if store.addressIsApplied {
+                            NavigationLink("Devices") { DevicesView() }
+                                .frame(minHeight: 44)
+                                .accessibilityIdentifier("openDevices")
+                        } else {
+                            LabeledContent("Devices", value: "").foregroundStyle(Color.ink3).frame(minHeight: 44)
+                        }
+                    } footer: {
+                        Text(store.addressIsApplied ? "Phones and apps that can use June." : "Press return on the address to use it, then open this.")
                     }
                 }
 

@@ -10,6 +10,8 @@ final class GateStore {
     private(set) var autonomy: Autonomy?
     /// Nil until the first answer. False when the server is older than 0.10 and has no gate: the screens hide.
     private(set) var available: Bool?
+    /// Whether the server lists devices. Separate from the gate: a server can have one and not the other.
+    private(set) var devicesAvailable: Bool?
     private(set) var isLoading = false
     /// What is being changed right now: `pause`, `resume`, a device id or a group id.
     private(set) var working: Set<String> = []
@@ -24,7 +26,7 @@ final class GateStore {
     init(api: any JuneAPI) { resolveAPI = { api } }
 
     func reset() {
-        gate = nil; devices = []; autonomy = nil; available = nil; working = []; errorMessage = nil; generation += 1
+        gate = nil; devices = []; autonomy = nil; available = nil; devicesAvailable = nil; working = []; errorMessage = nil; generation += 1
     }
 
     private func client() throws -> any JuneAPI {
@@ -58,7 +60,12 @@ final class GateStore {
             errorMessage = nil
         } catch {
             guard mine == generation else { return }
-            if Self.isNotFound(error) { available = false; return }
+            if Self.isNotFound(error) {
+                // No gate here, but devices may be: ask for them on their own.
+                available = false
+                await loadDevices()
+                return
+            }
             fail(error)
             return
         }
@@ -72,7 +79,10 @@ final class GateStore {
             let list = try await client().devices()
             guard mine == generation else { return }
             devices = list
-        } catch { if !Self.isNotFound(error) { fail(error) } }
+            devicesAvailable = true
+        } catch {
+            if Self.isNotFound(error) { if mine == generation { devicesAvailable = false } } else { fail(error) }
+        }
     }
 
     func loadAutonomy() async {

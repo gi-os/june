@@ -307,6 +307,78 @@ BROWSER_TOOLS = [
 TOOLS += BROWSER_TOOLS
 BROWSER_TOOL_NAMES = {tool["function"]["name"] for tool in BROWSER_TOOLS}
 
+# Apps: small programs June makes for the phone (contract 0.9). Making, changing and removing one asks first.
+APP_TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "make_app",
+            "description": (
+                "Make a small app for their phone (a budget, a tracker, a list). You write one Python file, standard "
+                "library only. It runs in a sandbox with no network and no files: it reads one JSON object on stdin, "
+                "{state, data, today, action, values}, and prints {blocks, state, summary, message}. `data` holds only "
+                "the kinds in `reads`; `state` is the app's own saved data, and what you print as `state` is kept for "
+                "next time. Blocks are heading, text, stats, progress, list, table, chart, form, buttons and divider: "
+                "follow the make-an-app skill for their shapes. Handle empty data. This puts an approval card in the "
+                "chat and the app is made when they approve: call it directly, never ask in your text first. You never "
+                "see what the app shows."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string", "description": "A short name, like Budget"},
+                    "pebble": {"type": "string", "enum": ["clay", "ochre", "sage", "mist", "lilac"]},
+                    "reads": {
+                        "type": "array",
+                        "items": {"type": "string", "enum": ["money"]},
+                        "description": "The data it may read. money: accounts and transactions. Empty for none.",
+                    },
+                    "description": {"type": "string", "description": "One line for the approval card: what the app does"},
+                    "code": {"type": "string", "description": "The whole program"},
+                },
+                "required": ["title", "pebble", "description", "code"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "change_app",
+            "description": (
+                "Replace the code of one of their apps (its id is from list_apps, and list_apps with that id shows its "
+                "code). The saved data stays. Asks for their OK like make_app; if the new code doesn't run, the old one stays."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "id": {"type": "string"},
+                    "description": {"type": "string", "description": "One line for the approval card: what changes"},
+                    "code": {"type": "string", "description": "The whole new program"},
+                },
+                "required": ["id", "description", "code"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_apps",
+            "description": "List their apps (id, title, what each reads). With an id, show that app's code.",
+            "parameters": {"type": "object", "properties": {"id": {"type": "string"}}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "remove_app",
+            "description": "Remove one of their apps and what it saved. Asks for their OK first.",
+            "parameters": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]},
+        },
+    },
+]
+TOOLS += APP_TOOLS
+APP_TOOL_NAMES = {tool["function"]["name"] for tool in APP_TOOLS}
+
 
 def _tool(name: str, description: str, properties: dict, required: list[str] | None = None) -> dict:
     parameters: dict = {"type": "object", "properties": properties}

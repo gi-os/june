@@ -282,6 +282,10 @@ final class AppStore {
     /// The server the client actually talks to (not an edit in Settings that isn't applied yet).
     var activeServer: String { appliedServerURL }
 
+    /// True when the address in Settings' field is the one the app is using (or sample data is on, which has no address).
+    /// Anything that acts on the server (the gate, devices) waits until it is, so it never acts on the one that was typed over.
+    var addressIsApplied: Bool { useSampleData || isActiveServer }
+
     /// Applies an edited server address. Settings calls this on submit and whenever it closes,
     /// including a swipe down, so the screen never shows one server while talking to another.
     /// Also rebuilds when the active server's token changed (a Pair or Forget while editing).

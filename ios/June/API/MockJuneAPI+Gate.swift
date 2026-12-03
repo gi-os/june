@@ -103,9 +103,14 @@ final class MockGateState: @unchecked Sendable {
     // MARK: Proposals
 
     /// The proposal that resuming waits on (the one already waiting, if there is one).
-    func resumeProposal() -> Proposal {
+    func resumeProposal(now: Date = .now) -> Proposal {
         if let existing = locked({ pending.first { if case .resume = $0.value { true } else { false } }?.key }),
-           let p = MockState.shared.proposal(existing), p.status == .waiting { return p }
+           let p = MockState.shared.proposal(existing) {
+            if p.status == .waiting, (p.expiresAt ?? .distantFuture) > now { return p }
+            // It was decided or has expired: it is not offered again, and a fresh one is made.
+            _ = MockState.shared.updateProposal(existing) { if $0.status == .waiting { $0.status = .expired } }
+            locked { pending[existing] = nil }
+        }
         let p = makeProposal(title: "Let June act again", summary: "June has been paused. This lets her carry on.",
                              lines: [("Gate", "Resume")], pending: .resume)
         return p
