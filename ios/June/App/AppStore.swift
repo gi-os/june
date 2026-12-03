@@ -80,7 +80,7 @@ final class AppStore {
     var browserRoute = false
     /// The apps June made, showing as a sheet or on the right page. `-JuneApp app_budget` opens one on launch.
     var appsRoute: AppsRoute?
-    let launchAppID = UserDefaults.standard.string(forKey: "JuneApp")
+    let launchAppID = LaunchFlags.string("JuneApp")
     /// The Desk task showing on the right page.
     var deskTaskID: String?
     /// True while the window is wide enough for the two-page spread. RootView keeps this up to date;
@@ -113,6 +113,9 @@ final class AppStore {
     private(set) var isPaired = false
     var pairingNote: String?
     private var confirmingConsent = false
+    /// Why "Always for this" didn't go (no passcode, or Face ID failed). The consent sheet shows it. Nil when the person
+    /// cancelled themselves.
+    var consentAuthMessage: String?
     /// What is wrong with the address in the field, if anything. Nil for an empty field.
     var serverAddressProblem: ServerAddress.Problem? {
         let text = serverURL.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -209,10 +212,10 @@ final class AppStore {
     init(defaults: UserDefaults = .standard, sampleAPI: MockJuneAPI = MockJuneAPI()) {
         self.defaults = defaults
         self.sampleAPI = sampleAPI
-        let sample = defaults.object(forKey: Keys.sample) as? Bool ?? true
+        let sample = defaults.savedObject(forKey: Keys.sample) as? Bool ?? true
         useSampleData = sample
-        serverURL = defaults.string(forKey: Keys.server) ?? ""
-        showWelcome = sample && !defaults.bool(forKey: Keys.welcomed)
+        serverURL = defaults.savedObject(forKey: Keys.server) as? String ?? ""
+        showWelcome = sample && !defaults.savedBool(forKey: Keys.welcomed)
         if launchSearch != nil { tab = .map }
         Keychain.remove(Keys.legacyToken)   // single-slot token from the first builds
         refreshPairing()
@@ -840,7 +843,7 @@ final class AppStore {
                 case .tool(let summary): update { $0.tools.append(.init(summary: summary)) }
                 case .skill(let name, let kind): update { $0.skills.append(.init(name: name, event: kind)) }
                 case .proposal(let proposal): update { $0.proposals = ($0.proposals ?? []) + [proposal] }
-                case .consent(let consent): pendingConsent = consent
+                case .consent(let consent): consentAuthMessage = nil; pendingConsent = consent
                 case .done(let final):
                     if let i = messages.firstIndex(where: { $0.id == pending }) { messages[i] = final }
                 case .error(_, let message):
@@ -866,6 +869,7 @@ final class AppStore {
     /// Answers the cloud question from the chat stream; the stream carries on with the answer.
     func answerConsent(allow: Bool, remember: Bool = false) {
         guard let consent = pendingConsent, let api, !confirmingConsent else { return }
+        consentAuthMessage = nil
         Task {
             // "Always for this" is a standing rule, so it asks for Face ID first. A one-time answer is a tap in chat.
             if allow, remember {
@@ -873,7 +877,7 @@ final class AppStore {
                 let result = await DeviceAuth.confirm("Always send this to the cloud")
                 confirmingConsent = false
                 guard result == .confirmed else {
-                    if let message = result.message { errorMessage = message }
+                    consentAuthMessage = result.message
                     return   // the question stays up
                 }
             }

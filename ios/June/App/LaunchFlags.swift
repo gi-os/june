@@ -28,3 +28,32 @@ enum LaunchFlags {
         #endif
     }
 }
+
+extension UserDefaults {
+    /// A value the app saved itself. A Release build ignores launch arguments here (they would otherwise win over what is
+    /// saved, as `-serverURL` or `-JuneWelcomed` do in the UI tests); a Debug build reads as usual.
+    func savedObject(forKey key: String) -> Any? {
+        #if DEBUG
+        return object(forKey: key)
+        #else
+        if self === UserDefaults.standard, let id = Bundle.main.bundleIdentifier {
+            return persistentDomain(forName: id)?[key]
+        }
+        return object(forKey: key)
+        #endif
+    }
+
+    /// `savedObject` as a Bool, the way `bool(forKey:)` reads it (a string like "YES" counts).
+    func savedBool(forKey key: String) -> Bool {
+        #if DEBUG
+        return bool(forKey: key)
+        #else
+        switch savedObject(forKey: key) {
+        case let value as Bool: return value
+        case let value as NSNumber: return value.boolValue
+        case let value as String: return ["1", "true", "yes"].contains(value.lowercased())
+        default: return false
+        }
+        #endif
+    }
+}
