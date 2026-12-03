@@ -16,7 +16,9 @@ What it follows from the API:
 * A refusal asks the API for a server-side fallback.
 
 The key is held by the SDK client and nowhere else. It is never logged, and it is
-removed from every error text before one leaves this module.
+removed from every error text before one leaves this module. With Keys on (``server/docs/zones.md``)
+this process never has it: the key is a ``HeldKey``, the requests go to Keys on its socket, and Keys
+puts the key on them on their way to the API.
 """
 
 from __future__ import annotations
@@ -29,10 +31,12 @@ import re
 from collections.abc import AsyncIterator
 
 import anthropic
+import httpx2
 from PIL import Image, ImageOps
 
 from .brain import ModelError
 from .voice import Hit, explain
+from .zones import HeldKey
 
 log = logging.getLogger("june.claude")
 
@@ -298,10 +302,16 @@ class ClaudeBrain:
         self.effort = effort  # a call or a check-in is "low", a hard task "high"
         self.think = think
         self._key = api_key
-        self._client = anthropic.AsyncAnthropic(api_key=api_key, base_url=base_url, timeout=timeout, max_retries=2)
-        # A proxy or another server in front of the API may refuse the newer fields: only the
-        # official address gets them unless a caller says so.
-        official = self._client.base_url.host == OFFICIAL_HOST
+        if isinstance(api_key, HeldKey):
+            # Keys holds the key: the requests go to Keys on its socket, and it sends them on to the API.
+            through = httpx2.AsyncClient(transport=httpx2.AsyncHTTPTransport(uds=str(api_key.socket)), timeout=timeout)
+            self._client = anthropic.AsyncAnthropic(api_key=str(api_key), base_url=api_key.base_url, http_client=through, timeout=timeout, max_retries=2)
+            official = base_url is None
+        else:
+            self._client = anthropic.AsyncAnthropic(api_key=api_key, base_url=base_url, timeout=timeout, max_retries=2)
+            # A proxy or another server in front of the API may refuse the newer fields: only the
+            # official address gets them unless a caller says so.
+            official = self._client.base_url.host == OFFICIAL_HOST
         self.eager_tools = official if eager_tools is None else eager_tools
         self.fallbacks = official if fallbacks is None else fallbacks
 

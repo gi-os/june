@@ -7,7 +7,17 @@ byte. ``render(parse(text)) == text`` for every file this module writes.
 
 A fact line, with its optional parts in this order::
 
-    - **2026-11-24** Needs Ethernet. ![Back](img:img_1) [note: Lab notes](src:src_1) (you) ^fact_8c1d
+    - **2026-11-24** Needs Ethernet. ![Back](img:img_1) [note: Lab notes](src:src_1) {outside} {tags: money} ^fact_8c1d
+
+A fact you set ends in ``(you)`` instead of an origin, since it is always yours. The origin says where a
+June fact came from: ``{yours}`` (you said it in chat), ``{your data}`` (your own calendar, reminders,
+photos) or ``{outside}`` (someone else's words: mail you got, a text, a web page, a tool, Claude). A line
+written before June kept track has none, and counts as outside ("from before"). ``{outside, kept}`` is a
+fact you looked at in the review list and kept.
+
+``{tags: health, money}`` says what the fact is about (health, money, location; see ``categories.py``), and
+``{tags: none}`` that it was looked at and is about none of them. A line with no tags part has not been decided
+yet, which is every line written before tags existed.
 
 Because the optional parts are read from the end of the line, the words of a
 fact may not themselves end in something that looks like one of them.
@@ -25,6 +35,10 @@ KINDS = ("person", "device", "project", "place")
 FOLDERS = {"person": "people", "device": "devices", "project": "projects", "place": "places"}
 SOURCE_KINDS = ("mail", "chat", "calendar", "note", "photo", "message", "file", "task", "web", "meeting")
 WRITERS = ("june", "you")
+CATEGORIES = ("health", "money", "location")  # as in categories.py, which imports nothing from here
+# Where a fact came from (contract 0.10). None, on a fact written before June kept track, counts as outside.
+ORIGINS = ("yours", "your_data", "outside")
+_ORIGIN_WORDS = {"yours": "yours", "your_data": "your data", "outside": "outside"}
 
 
 class PageFormatError(ValueError):
@@ -56,6 +70,13 @@ class Fact:
     set_by: str = "june"
     source: Source | None = None
     image: Image | None = None
+    origin: str | None = None  # one of ORIGINS; None: written before June kept track ("from before")
+    kept: bool = False  # you looked at it in the review list and kept it
+    categories: list[str] | None = None  # health, money, location; [] is none of them, None is not decided yet
+
+    def __post_init__(self) -> None:
+        if self.set_by == "you":
+            self.origin = "yours"  # what you set is yours, whoever first said it
 
 
 @dataclass
@@ -76,12 +97,17 @@ class Page:
     updated: dt.datetime
     summary: str = ""
     summary_by: str = "june"
+    summary_origin: str | None = None  # where a summary June wrote came from, as for a fact
     aliases: list[str] = field(default_factory=list)
     images: list[str] = field(default_factory=list)
     merged_from: list[str] = field(default_factory=list)
     facts: list[Fact] = field(default_factory=list)
     history: list[Past] = field(default_factory=list)
     links: list[str] = field(default_factory=list)  # titles under "## Links"
+
+    def __post_init__(self) -> None:
+        if self.summary_by == "you":
+            self.summary_origin = "yours"
 
     def linked_titles(self) -> list[str]:
         """Every page this one links to: in its text first, then under Links."""
@@ -100,13 +126,21 @@ _LABEL = r"((?:\\.|[^\]\\])*)"  # link text; a ] or \ inside it is written \] or
 
 _FACT_ID = re.compile(rf" \^(fact_{_ID})$")
 _YOU = re.compile(r" \(you\)$")
+_TAGS = re.compile(r" \{tags: (none|(?:health|money|location)(?:, (?:health|money|location))*)\}$")
+_TAGS_INLINE = re.compile(r" \{tags: [^}\n]*\}( \^fact_[A-Za-z0-9_]+)$")
+_ORIGIN = re.compile(r" \{(yours|your data|outside)(, kept)?\}$")
 _SOURCE = re.compile(rf" \[({'|'.join(SOURCE_KINDS)}): {_LABEL}\]\(src:(src_{_ID})\)$")
 _IMAGE = re.compile(rf" !\[{_LABEL}\]\(img:(img_{_ID})\)$")
 _REPLACED = re.compile(rf" → \^(fact_{_ID})$")
 _DATED = re.compile(r"^- \*\*(\d{4}-\d{2}-\d{2})\*\* (.*)$")
 _LINK_LINE = re.compile(r"^- \[\[([^\[\]\n]+)\]\]$")
-_HEADER_KEYS = ("id", "kind", "title", "aliases", "created", "updated", "summary_by", "images", "merged_from")
+_HEADER_KEYS = ("id", "kind", "title", "aliases", "created", "updated", "summary_by", "summary_origin", "images", "merged_from")
 _LISTS = ("aliases", "images", "merged_from")
+
+
+def strip_tags(line: str) -> str:
+    """A page line without the tags part of a fact (for telling a change that only tagged a fact from one that edited it)."""
+    return _TAGS_INLINE.sub(r"\1", line)
 
 
 def _escape(label: str) -> str:
@@ -138,6 +172,10 @@ def check(page: Page) -> None:
         raise PageFormatError(f"kind must be one of {', '.join(KINDS)}")
     if page.summary_by not in WRITERS:
         raise PageFormatError("summary_by must be june or you")
+    if page.summary_origin is not None and page.summary_origin not in ORIGINS:
+        raise PageFormatError(f"summary_origin must be one of {', '.join(ORIGINS)}")
+    if page.summary_by == "you" and page.summary_origin != "yours":
+        raise PageFormatError("A summary you wrote is yours")
     if page.updated.tzinfo is None:
         raise PageFormatError("updated needs a time zone")
     for name in (page.title, *page.aliases, *page.links):
@@ -150,10 +188,25 @@ def check(page: Page) -> None:
         one_line("A fact", fact.text)
         if fact.set_by not in WRITERS:
             raise PageFormatError("set_by must be june or you")
+        if fact.origin is not None and fact.origin not in ORIGINS:
+            raise PageFormatError(f"A fact's origin must be one of {', '.join(ORIGINS)}")
+        if fact.set_by == "you" and fact.origin != "yours":
+            raise PageFormatError("A fact you set is yours")
+        if fact.categories is not None and (
+            not set(fact.categories) <= set(CATEGORIES) or len(set(fact.categories)) != len(fact.categories)
+        ):
+            raise PageFormatError(f"A fact's categories must be from {', '.join(CATEGORIES)}")
+        if fact.kept and fact.origin is None and fact.set_by != "you":
+            raise PageFormatError("Only a fact with an origin can be marked kept")
         if fact.source and fact.source.kind not in SOURCE_KINDS:
             raise PageFormatError(f"Unknown kind of source: {fact.source.kind!r}")
         tail = " " + fact.text
-        if _YOU.search(tail) or _SOURCE.search(tail) or _IMAGE.search(tail) or _FACT_ID.search(tail):
+        # An origin or tags part is read only from the very end of a line, before the id. Words that end like one are
+        # fine whenever something else is written after them (a source, an image, "(you)", the fact's own origin or
+        # tags), as on pages written before origins existed.
+        last = fact.set_by == "june" and fact.origin is None and fact.source is None and fact.image is None
+        bare = last and fact.categories is None
+        if _YOU.search(tail) or (last and _ORIGIN.search(tail)) or (bare and _TAGS.search(tail)) or _SOURCE.search(tail) or _IMAGE.search(tail) or _FACT_ID.search(tail):
             raise PageFormatError(f"A fact cannot end in something that reads as its own label: {fact.text!r}")
         if fact.source:
             one_line("A source title", fact.source.title)
@@ -176,6 +229,10 @@ def _fact_line(fact: Fact) -> str:
         line += f" [{fact.source.kind}: {_escape(fact.source.title)}](src:{fact.source.id})"
     if fact.set_by == "you":
         line += " (you)"
+    elif fact.origin:
+        line += " {" + _ORIGIN_WORDS[fact.origin] + (", kept" if fact.kept else "") + "}"
+    if fact.categories is not None:
+        line += " {tags: " + (", ".join(fact.categories) or "none") + "}"
     return f"{line} ^{fact.id}"
 
 
@@ -190,6 +247,8 @@ def render(page: Page) -> str:
         "created": page.created.isoformat(),
         "updated": page.updated.replace(microsecond=0).isoformat(),
         "summary_by": page.summary_by,
+        # Only for a summary June wrote: yours is yours. Left out of pages written before 0.10.
+        "summary_origin": page.summary_origin if page.summary and page.summary_by != "you" else None,
         "images": page.images,
         "merged_from": page.merged_from,
     }
@@ -200,6 +259,9 @@ def render(page: Page) -> str:
             if value or key == "aliases":
                 # A JSON list is also a YAML one, and survives commas and quotes in a name.
                 lines.append(f"{key}: {json.dumps(value, ensure_ascii=False)}")
+        elif key == "summary_origin":
+            if value:
+                lines.append(f"{key}: {value}")
         else:
             lines.append(f"{key}: {value}")
     lines += ["---", "", f"# {page.title}", ""]
@@ -248,8 +310,14 @@ def _fact(line: str, number: int) -> Fact:
         raise PageFormatError("a fact line looks like `- **2026-11-24** Words. ^fact_id`", number)
     fact = Fact(id=found.group(1), date=_date(dated.group(1), number), text="")
     rest = rest[: found.start()]
+    if found := _TAGS.search(rest):
+        fact.categories = [] if found.group(1) == "none" else found.group(1).split(", ")
+        rest = rest[: found.start()]
     if _YOU.search(rest):
-        fact.set_by, rest = "you", rest[: _YOU.search(rest).start()]
+        fact.set_by, fact.origin, rest = "you", "yours", rest[: _YOU.search(rest).start()]
+    elif found := _ORIGIN.search(rest):
+        words = {word: origin for origin, word in _ORIGIN_WORDS.items()}
+        fact.origin, fact.kept, rest = words[found.group(1)], bool(found.group(2)), rest[: found.start()]
     found = _SOURCE.search(rest)
     if found:
         fact.source = Source(kind=found.group(1), title=_unescape(found.group(2)), id=found.group(3))
@@ -294,6 +362,7 @@ def parse(text: str) -> Page:
         created=_date(header["created"], end),
         updated=updated,
         summary_by=header["summary_by"],
+        summary_origin=header.get("summary_origin"),
         aliases=header.get("aliases", []),
         images=header.get("images", []),
         merged_from=header.get("merged_from", []),

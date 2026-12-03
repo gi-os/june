@@ -36,6 +36,9 @@ class ServerSettings:
     # `tailscale serve`. Set it and the server prints a pairing link to open
     # on the phone (contract 0.3.2).
     public_url: str = ""
+    # The https address the Claude app uses for June's MCP server, through a tunnel that carries
+    # only /mcp, /oauth/ and /.well-known/ (never the phone's /v1). Empty: public_url is used.
+    connect_url: str = ""
     # The interactive API docs at /docs and the schema at /openapi.json. Turn them
     # off when the server can be reached from the internet (a tunnel, say).
     docs: bool = True
@@ -101,6 +104,11 @@ class ActionSettings:
     # The most that approvals may spend in one day, as a decimal string in
     # the currency of the costs. Empty means no cap.
     daily_spending_cap: str = ""
+    # The most one purchase may cost, the same way. Empty means no cap.
+    per_purchase_cap: str = ""
+    # Whether June may put a card saved in the password manager into a checkout. Off, she
+    # hands checkout to you in the browser. On, she still needs both caps above.
+    pay_with_saved_card: bool = False
 
 
 @dataclass(frozen=True)
@@ -262,6 +270,26 @@ def _quiet_hours(value) -> str:
         raise ValueError(f'[worker] quiet_hours looks like "23:00-07:00", not {text!r}') from None
 
 
+WORKROOM_USE = ("auto", "never", "always")
+
+
+@dataclass(frozen=True)
+class WorkroomSettings:
+    # Where June's hands run (server/docs/workroom.md). "auto": in a workroom when this machine has one, else as
+    # before. "never": as before. "always": in a workroom, and nothing at all without one.
+    use: str = "auto"
+    backend: str = ""  # "container", "lima" or "podman"; empty: the first one installed
+    tools_on_server: tuple[str, ...] = ()  # tool servers (MCP over stdio) whose program still starts on the server
+
+    def __post_init__(self) -> None:
+        if self.use not in WORKROOM_USE:
+            raise ValueError(f'[workroom] use is "auto", "never" or "always", not {self.use!r}')
+        if self.backend not in ("", "container", "lima", "podman"):
+            raise ValueError(f'[workroom] backend is "container", "lima", "podman" or empty, not {self.backend!r}')
+        if not all(isinstance(name, str) for name in self.tools_on_server):
+            raise ValueError("[workroom] tools_on_server is a list of tool server names")
+
+
 @dataclass(frozen=True)
 class Settings:
     server: ServerSettings = field(default_factory=ServerSettings)
@@ -276,6 +304,7 @@ class Settings:
     meeting_services: tuple[MeetingServiceSettings, ...] = ()
     checkins: CheckinSettings = field(default_factory=CheckinSettings)
     worker: WorkerSettings = field(default_factory=WorkerSettings)
+    workroom: WorkroomSettings = field(default_factory=WorkroomSettings)
 
     # Not from the file: set by the command line, the environment or tests.
     pair_code: str | None = None  # fixed pairing code; None means a random one
@@ -320,6 +349,13 @@ def _provider(value) -> str:
     return text
 
 
+def _switch(value) -> bool:
+    """A true/false setting. Only TOML's own true counts: a string such as "false" must never switch it on."""
+    if not isinstance(value, bool):
+        raise ValueError("this setting must be true or false, without quotes")
+    return value
+
+
 def _section(cls, table: dict, **converters):
     """Build a settings dataclass from a TOML table, ignoring unknown keys."""
     known = {name for name in cls.__dataclass_fields__}
@@ -352,7 +388,7 @@ def load_settings(path: Path | None = None) -> Settings:
         claude=_section(ClaudeSettings, raw.get("claude", {}), api_key_env=str, api_key_file=str),
         mcp=_mcp(raw.get("mcp", {})),
         privacy=_section(PrivacySettings, raw.get("privacy", {})),
-        actions=_section(ActionSettings, raw.get("actions", {}), daily_spending_cap=str),
+        actions=_section(ActionSettings, raw.get("actions", {}), daily_spending_cap=str, per_purchase_cap=str, pay_with_saved_card=_switch),
         meeting_services=tuple(
             _section(MeetingServiceSettings, table, list_args=tuple) for table in raw.get("meeting_services", [])
         ),
@@ -367,6 +403,7 @@ def load_settings(path: Path | None = None) -> Settings:
             end=_time_of_day,
         ),
         worker=_section(WorkerSettings, raw.get("worker", {}), quiet_hours=_quiet_hours, cloud_daily_tokens=int),
+        workroom=_section(WorkroomSettings, raw.get("workroom", {}), use=str, backend=str, tools_on_server=tuple),
         source=path,
     )
 
@@ -415,7 +452,14 @@ def claude_key(settings: Settings) -> str | None:
 
     None when there is no key. Raises ``KeyFileError`` when the key file is named but can't be
     used: missing, empty, or readable by other people. The key is never logged and never in an
-    error message, and neither is the path (only the file's name)."""
+    error message, and neither is the path (only the file's name).
+
+    With Keys on (``[zones]``, see ``zones.py``) the answer is a ``HeldKey``: a stand-in that names the key
+    Keys holds, never the key itself."""
+    from .zones import held_claude_key
+
+    if (held := held_claude_key(settings)) is not None:
+        return held
     path = claude_key_file(settings)
     if path is not None:
         key = private_text(path, "Claude key file", KeyFileError).strip()
