@@ -396,6 +396,11 @@ def app_call(runtime, record, manifest, account: str, tool, arguments: dict) -> 
     )
 
 
+def app_view(packages, install_id: str, action: str | None = None, values: dict | None = None) -> Hand:
+    """An installed package's view, in its room (``app_packages/packages.py``, ``look``). Returns its blocks."""
+    return Hand("run an app's view", lambda: packages.look(install_id, action, values))
+
+
 def push(apns, token: str, environment: str, payload: dict | Callable[[], dict], **how) -> Hand:
     """One push to one of the owner's phones, through Apple (``push.Apns.send``). Returns a ``push.Delivery``.
 

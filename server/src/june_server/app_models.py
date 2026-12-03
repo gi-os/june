@@ -359,7 +359,8 @@ def money_of(value: str) -> Decimal | None:
 # --- what the routes send ------------------------------------------------------------------------
 
 
-AppStatus = Literal["ready", "suggested"]
+# 0.11 adds the last four, for installed packages (``app_packages``): see Packages.status.
+AppStatus = Literal["ready", "suggested", "needs_sign_in", "paused", "withdrawn", "needs_workroom"]
 
 
 class AppSummary(Model):
@@ -371,6 +372,11 @@ class AppSummary(Model):
     why: str | None = None  # one line: why June made it, or what she wants to change
     proposal_id: str | None = None  # the proposal that keeps it (or makes the change) when you approve
     updated_at: IsoTime
+    # 0.11, an installed package's (Packages.summary); a 0.9 app leaves them out.
+    parts: list[str] | None = None
+    publisher: str | None = None
+    version: str | None = None
+    from_: Literal["june", "catalog", "outside"] | None = Field(default=None, alias="from")
 
 
 class AppView(Model):
@@ -383,6 +389,7 @@ class AppView(Model):
     problem: str | None = None  # the app couldn't run: these blocks are the last good ones
     why: str | None = None
     proposal_id: str | None = None
+    about: dict | None = None  # 0.11: an installed package's AppAbout (Packages.about); a 0.9 app has none
 
 
 class ActionResult(Model):

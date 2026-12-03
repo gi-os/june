@@ -94,6 +94,11 @@ App rooms get their own, which reads inside https:
   what is new. A lower version is refused.
 - **Remove** is `app.remove`. The owner's own delete is the approval. Its rooms stop, its keys are deleted, its grants
   end, and the folder waits in `.removed/` for 7 days.
+- **Through the 0.9 routes.** `GET /apps` lists installed packages beside the apps June made, most recently updated
+  first, each with `parts`, `publisher`, `version` and `from`. `GET /apps/{id}`, `refresh` and `actions` run a
+  package's view as `app.run` (like a 0.9 app, also while June is paused) and answer with `about`. A paused package,
+  one without a view, or one that needs a workroom this server lacks shows its last good view without running; a
+  paused one's actions are `409`. `DELETE /apps/{id}` is the remove above.
 
 ## Modes, pauses and accounts
 
@@ -266,12 +271,9 @@ gate.
 - A package's own Python dependencies (`pyproject.toml` with `uv.lock`) aren't installed in its room. Its code may use
   the standard library and what the workroom image has. The image has no `mcp` package yet, so a local tools part
   runs on a back end only once the image gains it.
-- Data kinds: only the names are handed in. `State.app_data` (the 0.9 apps') builds `money`, but isn't handed to
-  `Packages` yet.
+- Data kinds other than `money` are handed in empty. `money` comes from `State.app_data`, the same numbers a 0.9 app
+  and `GET /money` see.
 - The install card's switches (links, settings) as editable proposal details; settings are set with `PATCH` after
   install for now.
 - Re-listing tools every ten minutes to hold changed descriptions: descriptions are pinned at install and checked
   again at each update.
-- `GET /apps`, `GET /apps/{id}` and `DELETE /apps/{id}` for packages: those routes are the 0.9 apps' (`routes/apps.py`)
-  and don't know packages yet. A package's view is at `GET /apps/{id}/about`, and `Packages.summary`, `view` and
-  `remove` are what those routes should call for ids under `packages/`.

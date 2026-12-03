@@ -20,8 +20,8 @@ if request.get("action") == "add":
     if title and when:
         dates.append({"title": title, "date": when.isoformat()})
         message = f"Added {title}"
-elif str(request.get("action", "")).startswith("remove:"):
-    number = request["action"].split(":", 1)[1]
+elif str(request.get("action", "")).startswith("remove-"):
+    number = request["action"].split("-", 1)[1]
     dates = [item for n, item in enumerate(dates) if str(n) != number]
     message = "Removed"
 
@@ -31,7 +31,7 @@ for number, item in enumerate(dates):
     left = (dt.date.fromisoformat(item["date"]) - today).days
     words = "today" if left == 0 else (f"{left} days" if left > 1 else ("tomorrow" if left == 1 else f"{-left} days ago"))
     items.append({"title": item["title"], "detail": item["date"], "value": words, "tone": "warn" if 0 <= left <= 3 else "neutral",
-                  "action_id": f"remove:{number}"})
+                  "action_id": f"remove-{number}"})
 blocks = [
     {"type": "heading", "text": "Countdown"},
     {"type": "list", "items": items, "empty": "Nothing to count down to yet"},
