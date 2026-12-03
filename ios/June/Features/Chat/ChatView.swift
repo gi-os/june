@@ -431,8 +431,8 @@ private struct MessageView: View {
 
     @ViewBuilder private var row: some View {
         switch message.role {
-        case .you where queued != nil && !message.text.isEmpty:
-            if let queued { QueuedMessageBubble(text: message.text, info: queued) }
+        case .you where queued != nil:
+            if let queued { QueuedMessageBubble(text: message.text, info: queued) { imageGrid(alignment: .trailing) } }
         case .you:
             VStack(alignment: .trailing, spacing: 4) {
                 imageGrid(alignment: .trailing)

@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import UIKit
 @testable import June
 
 private func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
@@ -428,6 +429,27 @@ enum SharedThreadsState {
             #expect(chat.messages.filter { $0.role == .june }.count == 3)         // the seed's and one for each
         }
 
+        @Test func takingBackOneOfTwoIdenticalMessagesLeavesTheOther() async {
+            let chat = makeStore()
+            await chat.load()
+            let hold = LaneHold("thr_sample")
+            chat.send("Any updates?")
+            for _ in 0..<400 where chat.waiting.isEmpty { try? await Task.sleep(nanoseconds: 25_000_000) }
+            chat.send("Any updates?")
+            for _ in 0..<400 where chat.waiting.count < 2 { try? await Task.sleep(nanoseconds: 25_000_000) }
+            let older = try? #require(chat.waiting.first { $0.position == 1 })
+            let newer = try? #require(chat.waiting.first { $0.position == 2 })
+            #expect(older?.local != nil && newer?.local != nil && older?.local != newer?.local)
+            await chat.cancel(older!)
+            // The older one is gone, found by its own bubble: the newer one still waits and still has its bubble (and its Take back).
+            #expect(!chat.messages.contains { $0.id == older?.local })
+            #expect(chat.messages.contains { $0.id == newer?.local })
+            #expect(chat.waiting.contains { $0.id == newer?.id && $0.local == newer?.local })
+            hold.release()
+            await settle(chat)
+            #expect(chat.messages.filter { $0.role == .you && $0.text == "Any updates?" }.count == 1)
+        }
+
         @Test func aWithdrawnMessageStaysGoneAfterAReload() async {
             let chat = makeStore()
             await chat.load()
@@ -553,6 +575,29 @@ enum SharedThreadsState {
             // Out of the line they are normal messages in the same place, and the replies show.
             #expect(app.queuedPositions.isEmpty && app.queuedInfo(for: first) == nil && app.queuedInfo(for: second) == nil)
             #expect(app.messages.filter { $0.role == .june && !$0.text.isEmpty }.count == 2)
+        }
+
+        @Test func aWaitingPhotoShowsItsPlaceAndTakeBackWithOrWithoutWords() async throws {
+            let app = makeApp()
+            app.chatQueueing = true
+            let hold = LaneHold("main")
+            let photo = try #require(UIImage(systemName: "photo")?.jpegData(compressionQuality: 0.5) ?? UIImage(systemName: "photo")?.pngData())
+            #expect(app.submit("", photos: [photo]))                       // a photo and no words
+            for _ in 0..<400 where app.queuedPositions.isEmpty { try? await Task.sleep(nanoseconds: 25_000_000) }
+            #expect(app.submit("Here is the other one", photos: [photo]))   // a photo with a caption
+            for _ in 0..<400 where app.queuedPositions.count < 2 { try? await Task.sleep(nanoseconds: 25_000_000) }
+            let photoOnly = try #require(app.messages.first { $0.role == .you && $0.text.isEmpty && $0.images?.isEmpty == false })
+            let captioned = try #require(app.messages.first { $0.role == .you && $0.text == "Here is the other one" })
+            // Both carry the wait (so the screen can draw the photos with it), and both have a Take back.
+            #expect(app.queuedInfo(for: photoOnly)?.position == 1)
+            #expect(app.queuedInfo(for: captioned)?.position == 2)
+            #expect(QueueText.speech(text: "", position: 1) == "Queued photo. Next in line.")
+            // The empty replies they made are hidden, so Take back is on the messages and nowhere else.
+            let placeholders = app.messages.filter { $0.role == .june && $0.text.isEmpty && app.queuedPositions[$0.id] != nil }
+            #expect(placeholders.count == 2 && placeholders.allSatisfy { app.hidesQueuedPlaceholder($0) })
+            hold.release()
+            await settle(app)
+            #expect(app.queuedPositions.isEmpty)
         }
 
         @Test func aTakeBackAfterJuneStartedSaysSo() async throws {

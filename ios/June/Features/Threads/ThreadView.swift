@@ -103,7 +103,7 @@ struct ThreadView: View {
             if let item = chat.waiting.first(where: { $0.local == message.id }) {
                 QueuedMessageBubble(text: message.text,
                                     info: QueuedInfo(position: item.position, isFirst: item.position == chat.waiting.map(\.position).min(),
-                                                     onTakeBack: { Task { await chat.cancel(item) } }))
+                                                     onTakeBack: { Task { await chat.cancel(item) } })) { EmptyView() }
             }
         case .you:
             Text(message.text)

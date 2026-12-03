@@ -12,7 +12,8 @@ enum QueueText {
 
     /// What VoiceOver says for the bubble.
     static func speech(text: String, position: Int) -> String {
-        "Queued message: \(text). \(position <= 1 ? "Next in line" : "\(ordinal(position)) in line")."
+        let what = text.isEmpty ? "Queued photo" : "Queued message: \(text)"
+        return "\(what). \(position <= 1 ? "Next in line" : "\(ordinal(position)) in line")."
     }
 
     static func ordinal(_ n: Int) -> String {
@@ -35,9 +36,11 @@ struct QueuedInfo: Equatable {
 
 /// A message you sent while June was still answering: lighter than a sent one, with a clock and its place in line, and
 /// "Take back" under it. It turns into a normal bubble in the same place the moment it goes out.
-struct QueuedMessageBubble: View {
+struct QueuedMessageBubble<Photos: View>: View {
     let text: String
     let info: QueuedInfo
+    /// The photos sent with it (they open as they do on a sent message).
+    @ViewBuilder var photos: () -> Photos
     @Environment(\.dynamicTypeSize) private var typeSize
 
     private var shape: UnevenRoundedRectangle {
@@ -47,14 +50,23 @@ struct QueuedMessageBubble: View {
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 2) {
-            Text(text)
-                .font(.subheadline)
-                .foregroundStyle(Color.ink2)
-                .padding(.horizontal, 14).padding(.vertical, 10)
-                .background(Color.chip.opacity(0.35), in: shape)
-                .overlay(shape.strokeBorder(Color.ink3.opacity(0.7), style: StrokeStyle(lineWidth: 1.2, dash: [5, 3])))
-                .accessibilityLabel(QueueText.speech(text: text, position: info.position))
-                .accessibilityIdentifier("queuedBubble")
+            photos()
+            if !text.isEmpty {
+                Text(text)
+                    .font(.subheadline)
+                    .foregroundStyle(Color.ink2)
+                    .padding(.horizontal, 14).padding(.vertical, 10)
+                    .background(Color.chip.opacity(0.35), in: shape)
+                    .overlay(shape.strokeBorder(Color.ink3.opacity(0.7), style: StrokeStyle(lineWidth: 1.2, dash: [5, 3])))
+                    .accessibilityLabel(QueueText.speech(text: text, position: info.position))
+                    .accessibilityIdentifier("queuedBubble")
+            } else {
+                // A photo with no words: the line under it says what waits.
+                Color.clear.frame(height: 0)
+                    .accessibilityElement()
+                    .accessibilityLabel(QueueText.speech(text: "", position: info.position))
+                    .accessibilityIdentifier("queuedBubble")
+            }
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) { status; takeBack }
                 VStack(alignment: .trailing, spacing: 0) { status; takeBack }

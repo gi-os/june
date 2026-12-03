@@ -229,9 +229,9 @@ final class ThreadChatStore {
             try await client().cancelQueued(id: item.id)
             waiting.removeAll { $0.id == item.id }
             // The message is neither sent nor kept: its bubble goes too.
-            // Its bubble may already have taken the id the stream gave it (when the stream closed first), or still have its own.
-            if let i = messages.lastIndex(where: { $0.id == item.id }) { messages.remove(at: i) }
-            else if let i = messages.lastIndex(where: { $0.role == .you && $0.text == item.text && $0.id.hasPrefix("local_") }) { messages.remove(at: i) }
+            // Its bubble is found by id, never by words (two messages can say the same): the one it was made with, or the id the
+            // stream gave it if the stream closed first.
+            messages.removeAll { $0.id == item.id || (item.local != nil && $0.id == item.local) }
             errorMessage = nil
         } catch {
             if case JuneAPIError.server(_, let code, _) = error, code == "conflict" {
