@@ -74,7 +74,34 @@ READ_ONLY = {
     "search_memory", "read_file", "list_files", "read_skill", "what_i_can_do", "search_messages", "read_message",
     "calendar", "browser_open", "browser_read", "browser_scroll", "browser_back",
 }  # fmt: skip
-_GIT_WRITES = {"add", "commit", "restore", "switch", "checkout", "branch"}
+_GIT_WRITES = {"add", "commit", "restore", "switch", "checkout"}
+# ``git branch`` only lists, unless it is given a name or one of these.
+_BRANCH_WRITES = {"-d", "-D", "-m", "-M", "-c", "-C", "-f", "-u", "--delete", "--move", "--copy", "--force",
+                  "--set-upstream-to", "--unset-upstream", "--edit-description", "--track", "--no-track"}  # fmt: skip
+_BRANCH_LISTS = {"-l", "--list"}  # with these, a word after them is a pattern to list, not a new branch
+_BRANCH_VALUES = {"--contains", "--no-contains", "--merged", "--no-merged", "--points-at", "--sort", "--format"}  # fmt: skip
+
+
+def _git_writes(words: list[str]) -> bool:
+    """Whether one ``git ...`` line (already a safe one) writes: add, commit, a switch, or a branch made or changed."""
+    if words[:1] != ["git"] or len(words) < 2:
+        return False
+    sub, rest = words[1], words[2:]
+    if sub in _GIT_WRITES:
+        return True
+    if sub != "branch":
+        return False
+    if any(word.split("=", 1)[0] in _BRANCH_WRITES for word in rest):
+        return True
+    if _BRANCH_LISTS & set(rest):
+        return False
+    names, words = [], iter(rest)
+    for word in words:
+        if word in _BRANCH_VALUES:
+            next(words, None)  # the commit or pattern it takes
+        elif not word.startswith("-"):
+            names.append(word)
+    return bool(names)  # a name makes a branch
 
 # --- does a message ask for facts, and does a reply state them -------------------------------------------
 
@@ -143,8 +170,9 @@ def failed(state, name: str, args: dict | None, result: str, line: ToolLine | No
     - read_file and list_files: the path leaves the workspace or isn't there (looked at on disk);
     - run_command: June's own "exit N" line with N not 0, or her refusal before running anything;
     - a tool server that said it failed (its tool line says "tried");
-    - any other tool of June's own: her own words for a refusal. A browser page or a tool server's text is never
-      read as a failure."""
+    - any other tool of June's own: her own words for a refusal, and no tool line (a tool that worked always has
+      one, so a skill whose steps start with "Say which" is a good read). A browser page or a tool server's text
+      is never read as a failure."""
     result = result or ""
     if args is None or result == f"There's no tool called {name}.":
         return True
@@ -157,7 +185,12 @@ def failed(state, name: str, args: dict | None, result: str, line: ToolLine | No
         return True
     if name.startswith(("browser_", "mcp__")):
         return False
-    return bool(_JUNE_SAYS_NO.match(result))
+    return line is None and bool(_JUNE_SAYS_NO.match(result))
+
+
+def rejected(name: str, args: dict | None, result: str) -> bool:
+    """A call turned away before anything ran: arguments that weren't JSON, or a tool that doesn't exist."""
+    return args is None or (result or "") == f"There's no tool called {name}."
 
 
 def changes(state, name: str, args: dict | None) -> bool:
@@ -171,7 +204,7 @@ def changes(state, name: str, args: dict | None) -> bool:
         command = str((args or {}).get("command", "")).strip()
         if not command or not state.commands.is_safe(command):
             return True  # an approval card, or something that ran: either way, not Claude's to do again
-        return any(part.split()[:1] == ["git"] and part.split()[1:2] and part.split()[1] in _GIT_WRITES for part in state.commands.parts(command))
+        return any(_git_writes(part.split()) for part in state.commands.parts(command))
     return True
 
 
@@ -296,7 +329,8 @@ class Watch:
         self.used += 1
         name = (call.get("function") or {}).get("name", "")
         args = _arguments(call)
-        self.changed = self.changed or changes(self.state, name, args)
+        if not rejected(name, args, result):  # a call turned away ran nothing, so it changed nothing
+            self.changed = self.changed or changes(self.state, name, args)
         if (result or "").startswith(_GATE_SAID_NO):
             return result
         if not failed(self.state, name, args, result, line):

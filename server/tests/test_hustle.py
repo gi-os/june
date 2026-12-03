@@ -463,3 +463,42 @@ def test_a_policy_file_that_cant_be_read_stops_what_i_can_do_with_the_reason(hom
     assert all(t.startswith("That didn't happen: June's policy file can't be read") for t in told)
     assert all("second time" not in t for t in told)  # the gate's no is not a failure to try around
     assert "sources" not in reply  # nothing was read, so nothing is cited
+
+
+# --- review fixes, second round -------------------------------------------------------------------
+
+
+def test_a_call_turned_away_changed_nothing(home, fake_model, fake_claude):
+    cloud(home, "allowed")
+    bad = {"tool_calls": [{"id": f"call_b{n}", "type": "function", "function": {"name": "save_skill", "arguments": "{not json"}} for n in (1, 2)]}
+    fake_model.replies += [bad, BROKEN, BROKEN]
+    fake_claude.replies += [claude_tool("search_memory", query="skills"), "saved nothing yet: tell me the steps again?"]
+    reply = done(send(home, text="learn how I like the weekly review done", agent="auto"))
+    assert reply["where"] == "cloud"  # the bad calls ran nothing, so Claude may still take over
+
+
+@pytest.mark.parametrize(
+    ("command", "writes"),
+    [
+        ("git branch", False), ("git branch -a", False), ("git branch -v", False), ("git branch --list fix-1", False), ("git branch --list fix-*", True),
+        ("git branch --contains main", False), ("git branch new-idea", True), ("git branch -d old-idea", True),
+        ("git branch -m old new", True), ("git status && git branch", False), ("git switch main", True),
+    ],
+)
+def test_listing_branches_is_a_read(home, command, writes):
+    assert hustle.changes(june(home), "run_command", {"command": command}) is writes
+
+
+def test_a_skill_whose_steps_start_like_a_refusal_is_a_good_read(home, fake_model, fake_claude):
+    from june_server.models import ToolLine
+
+    state = june(home)
+    for name, steps in (("gpu-check", "Say which models the GPU box has loaded."), ("service-check", "Say which services are running.")):
+        state.skills.save(name=name, description=f"When they say {name.replace('-', ' ')}", instructions=steps)
+    watch = hustle.Watch(state, state.local_brain, "check things")
+    for name, steps in (("gpu-check", "Say which models the GPU box has loaded."), ("service-check", "Say which services are running.")):
+        said = watch.saw(tool_call("read_skill", {"name": name}), steps, ToolLine(summary=f"followed {name}"))
+        assert said == steps
+    assert not watch.failures and watch.helper is None
+    missing = watch.saw(tool_call("read_skill", {"name": "nope"}), "No skill by that name. You have: gpu-check.")
+    assert watch.failures["read_skill"] == 1 and missing.startswith("No skill")
