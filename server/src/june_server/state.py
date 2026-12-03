@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import datetime as dt
+import functools
 import hashlib
 import json
 import logging
@@ -331,8 +332,6 @@ class State:
             path=settings.server.data_dir / "privacy.json" if self.real else None,
             spaces_file=settings.server.data_dir / "spaces.json",
         )
-        # Research (contract 0.11): the open web, read in a room of its own by a model that holds nothing of yours.
-        self.research = Research(self.gate, self.rooms, self.tasks, self.privacy, settings)
         self.services = MeetingServices(
             settings.meeting_services,
             settings.server.data_dir,
@@ -2436,6 +2435,12 @@ class State:
                 where=getattr(researcher, "where", "local"), ready=researcher is not None and self.research.ready(),
             ),
         ]
+
+    @functools.cached_property
+    def research(self) -> Research:
+        """Research (contract 0.11, research.py): the open web, read in a room of its own by a model that holds
+        nothing of yours. Made when first asked for."""
+        return Research(self.gate, self.rooms, self.tasks, self.privacy, self.settings)
 
     def research_brain(self) -> LocalModel | ClaudeBrain | None:
         """The brain a research task thinks with: June's own (the model at home, or Claude on a server that runs on

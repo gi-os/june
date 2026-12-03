@@ -284,16 +284,6 @@ def fill_card(backend, card: dict, origin: str) -> Hand:
     return Hand("fill the card", lambda: backend.fill_card(card, origin), str)
 
 
-def research(browse: Callable[[], Awaitable[Any]]) -> Hand:
-    """A research run (``research.py``): reads the open web in a room of its own and returns its report."""
-    return Hand("look it up", browse, str)
-
-
-def read_page(reader, url: str) -> Hand:
-    """One page read for a research run, in its own room. Returns the page."""
-    return Hand("read a page", lambda: reader.read(url), lambda page: "ok" if getattr(page, "read", False) else "not read")
-
-
 def agent_tool(tools, name: str, arguments: dict, turn: dict) -> Hand:
     """One of the agent tools (mail, calendar, drafts, things for later). Returns (what to tell the model, line)."""
     return Hand(name, lambda: tools.run(name, arguments, turn))
@@ -302,6 +292,16 @@ def agent_tool(tools, name: str, arguments: dict, turn: dict) -> Hand:
 def mcp_call(hub, server: str, tool: str, arguments: dict) -> Hand:
     """A tool on another tool server, by its own names. Returns (what came back, whether it failed)."""
     return Hand("call a tool server", lambda: hub.call_tool(server, tool, arguments), lambda sent: "failed" if sent[1] else "ok")
+
+
+def research(browse: Callable[[], Awaitable[Any]]) -> Hand:
+    """A research run (``research.py``): reads the open web in a room of its own and returns its report."""
+    return Hand("look it up", browse, str)
+
+
+def read_page(reader, url: str) -> Hand:
+    """One page read for a research run, in its own room. Returns the page."""
+    return Hand("read a page", lambda: reader.read(url), lambda page: "ok" if getattr(page, "read", False) else "not read")
 
 
 # --- the gate -----------------------------------------------------------------------------------
