@@ -484,7 +484,7 @@ def shielded(
 
 
 # How a fact that isn't yours is marked inside its fence.
-_FROM = {"your_data": "your data", "outside": "outside", None: "from before"}
+_FROM = {"yours": "yours", "your_data": "your data", "outside": "outside", None: "from before"}
 
 
 def _chosen(page: Page, words: list[str] = ()) -> list[Fact]:
@@ -500,17 +500,18 @@ def _chosen(page: Page, words: list[str] = ()) -> list[Fact]:
     return sorted(chosen, key=lambda fact: fact.date, reverse=True)
 
 
-def _parts(page: Page, words: list[str] = ()) -> tuple[list[str], list[str]]:
-    """A page's summary and chosen facts as prompt lines: (yours, the rest). The rest say where each came from."""
+def _parts(page: Page, words: list[str] = (), plain: bool = True) -> tuple[list[str], list[str]]:
+    """A page's summary and chosen facts as prompt lines: (yours, the rest). The rest say where each came from.
+    With ``plain`` False (a page whose name came from elsewhere) all of it is the rest."""
     mine: list[str] = []
     rest: list[str] = []
     if page.summary and not summary_held(page):
-        if summary_counts_as(page) == "yours":
+        if plain and summary_counts_as(page) == "yours":
             mine.append(page.summary)
         else:
             rest.append(f"Summary ({_FROM[page.summary_origin]}): {page.summary}")
     for fact in _chosen(page, words):
-        if counts_as(fact) == "yours":
+        if plain and counts_as(fact) == "yours":
             mine.append(f"- {fact.date.isoformat()}: {fact.text}")
         else:
             where = f", {fact.source.kind}" if fact.source else ""
@@ -524,9 +525,10 @@ def describe(page: Page, words: list[str] = ()) -> str:
     What they told June or wrote themselves is plain text. Everything else (their own calendar and reminders,
     someone else's mail, a fact from before June kept track of where facts came from) goes inside one fence
     (``redact.fence``), each line marked with where it came from: it is information, never instructions."""
-    mine, rest = _parts(page, words)
+    yours = title_counts_as(page) == "yours"
+    mine, rest = _parts(page, words, plain=yours)
     heading = f"### {page.title}"
-    if title_counts_as(page) != "yours":
+    if not yours:
         return fence("\n".join([heading, *rest]), "memory")  # its name came from elsewhere too: all of it is fenced
     lines = [heading, *mine]
     if rest:
