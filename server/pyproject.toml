@@ -43,8 +43,6 @@ packages = ["src/june_server", "src/june_keys", "src/june_reader"]
 "docs/models.json" = "june_server/models_data.json"
 "evals/bakeoff.py" = "june_server/evals/bakeoff.py"
 "evals/bakeoff_tasks.json" = "june_server/evals/bakeoff_tasks.json"
-# The app catalog, so an installed copy offers it (app_packages/catalog.py).
-"catalog" = "june_server/catalog"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
