@@ -6,6 +6,43 @@ What changed in June, newest first. A release is a signed tag `vX.Y.Z` (see [doc
 
 Nothing yet.
 
+## 0.7.0 (2026-12-03)
+
+Server 0.7.0, API contract 0.12.
+
+### Added
+
+- **June knows who she is talking to.** She talks to you as "you" and no longer calls you "the owner" or speaks of you in the third person, in chat, on cards and on calls. What she calls you is `[you] name` in the server's config. A check on her replies catches the slip before you see it.
+- **Places on a map.** `GET /map/places` lists your places with coordinates rounded to about 100 m, for a real map in the app's Map tab. Places are one page each, with a count, and `june places plan`, `apply` and `undo` tidy the pages you already have: `plan` only shows what would change, and `apply` is yours to run. The coordinates stay home and never go to a cloud model.
+- **Autonomy settings and budgets.** Ask me, Just do it or Never for each kind of action, with money caps; letting June do more comes back as a proposal you sign.
+- **Mail drafts and sending.** A draft can go into your mail's own Drafts folder, and sending mail is its own switch, off unless you turn it on.
+- **Connectors.** More than one account per connector, read only until you allow changes, and sign-in with a metadata document ([docs/connectors.md](docs/connectors.md)).
+- **Outlook, sign-in only.** A work Microsoft 365 account can be signed in to, read only, on Microsoft's own page. It is off until the server's config has a client id, and this release reads nothing from it yet.
+- **The stream fills itself.** The evening recap, overnight notes, app offers, jobs and notes from apps arrive as stream cards ([server/docs/stream.md](server/docs/stream.md)). A running task can be stopped with its job, and a run lists what it did.
+- **Apps.** App packages are handed the earlier apps' data, the earlier apps routes serve installed packages, and an approved app read gives June its whole answer ([server/docs/app-packages.md](server/docs/app-packages.md)).
+- **App.** The map in the Map tab, notifications and What June Did, calendar changes done on the phone, a guided first run at home, connectors in Setup, a message that waits for June shows it plainly, and June on a Mac through Mac Catalyst. These reach a phone with a new build of the app, not with this release.
+
+### Security
+
+- **Your own words, as you wrote them.** After outside text, a tool call runs without a card only when what it sends is a run of what you wrote, exactly as you wrote it. So a card now appears when June rearranges or rewords you. Research searches keep a word check of their own, because research is given nothing of yours but the question.
+- **A mail's sender is read the same on every Python.** The From header is read as it was sent: one mailbox, or no sender. A header built to look like someone you know gives the real address or none. This closes the known limit in 0.6.0.
+- **Approve and Deny from a notification check first.** The app reads the proposal and acts only if it is still waiting, has the title the notification showed, and has not changed.
+- **Mail joins the default never-send list.**
+- **Facts are checked before June states them.** A lookup is skipped only for a sum the message sets itself.
+- **Outlook's sign-in** asks for six read-only permissions and no more, refuses any other tenant or account once one is pinned, keeps its tokens with June's other secrets, and puts the account on the never-send list before you are asked to approve it.
+- An Undo that arrives while the phone is adding a reminder still takes it away.
+
+### Known limits
+
+- Push sends nothing until the server has a push key. The app can't fetch a private notification's words yet, so a private push shows only "June has something for you".
+- A home server tests a release with its own Python before it installs it. CI tests on Python 3.12; this release also passes on 3.14.2, which is what a Mac with Homebrew may have today. A newer Python can behave differently, so pin one if you want the two to match.
+- macOS gives the updater and the server 256 open files unless told otherwise. The test suite raises its own limit; the updater and the server's launchd file do not yet.
+- After outside text, every read through an app package asks first. A shorter path for follow-up reads is not in this release.
+
+### Contract
+
+- API contract 0.12, with the changes in the list at the end of [docs/api.md](docs/api.md). 0.12: places on a map (`GET /map/places`, and `on_map` on board items). An older app on this server shows the boards as before. Some routes of 0.10 and 0.11 are still not served (the gate's pause, resume and log routes, and Siri, widgets and Live Activities among them): they answer `404`, and the app hides the feature.
+
 ## 0.6.0 (2026-12-03)
 
 Server 0.6.0, API contract 0.11. The first release made the way [docs/releases.md](docs/releases.md) describes.
