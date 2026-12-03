@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import datetime as dt
+import functools
 import hashlib
 import json
 import logging
@@ -51,6 +52,9 @@ from .models import (
     ToolLine,
     Change,
     iso,
+    Payment,
+    PaymentCard,
+    PaymentReceipt,
     ProposalDetail,
     Agent,
     Task,
@@ -106,6 +110,8 @@ from .checkins import Checkins
 from .claude import RAW, ClaudeBrain, prepared_image
 from .commands import Commands, list_files, read_file
 from .gate import ACTING, Acting, Gate, JunePaused, Refused, acting
+from . import cards as one_time
+from .cards import CardError
 from .grants import Grants
 from .importer import Importer, clean, clean_fact
 from .inbox import Inbox
@@ -113,6 +119,8 @@ from .life import REMINDER_DONE, Life
 from .phone import PhoneTasks
 from .mcp_client import McpHub, McpUnavailable
 from .passwords import GateRecord, PasswordsUnavailable, open_vault
+from .research import AGENT as RESEARCH
+from .research import Research
 from .rooms import Rooms
 from .redact import fence
 from .sentinel import Sentinel
@@ -244,6 +252,9 @@ class State:
         self.gate = Gate(sentinel or Sentinel.from_settings(settings, external_spent=lambda: self.proposals.spent_today()))
         # Where June's hands run: the workroom when there is one (rooms.py), with the gate as its only way out.
         self.rooms = Rooms(settings, self.gate)
+        # One-time cards (contract 0.11, Buying): with a card service set up, each approved purchase gets its own.
+        self.cards = one_time.from_settings(settings, on_change=self._card_changed)
+        self.cards.on_extra = self._charged_more
         # A config file means a real home server: your data or nothing, never sample data.
         self.real = settings.source is not None
         for ref in sample.IMAGES.values():
@@ -412,6 +423,7 @@ class State:
         if self.real:
             self.inbox.start()
         self.checkins.start()
+        self.cards.start()  # one-time cards: their charges are looked at until each is closed
         self.schedule.start()
         self.worker.start()
         self.brain_watch.start()
@@ -437,6 +449,7 @@ class State:
         await self.tasks.stop()
         await self.today.stop()
         await self.proposals.stop()
+        await self.cards.stop()
         await self.meetings.stop()
         await self.services.stop()
         await self.browser.stop()
@@ -1619,8 +1632,8 @@ class State:
 
     async def _browser_tool(self, name: str, args: dict, approver=None, turn: dict | None = None, read_before: bool = False):
         """One of June's browser tools. In chat a risky step becomes an approval card; in a Desk task, an approval."""
-        if name == "browser_pay" and not self.settings.actions.pay_with_saved_card:
-            # June doesn't put a card into a checkout ([actions] pay_with_saved_card): checkout is theirs.
+        if name == "browser_pay" and not self.settings.actions.pay_with_saved_card and not self.cards.ready():
+            # June doesn't put a card into a checkout ([actions] pay_with_saved_card, and no one-time cards): checkout is theirs.
             amount, currency = str(args.get("amount", "")).strip(), str(args.get("currency", "")).strip().upper()
             total = f" ({amount} {currency})" if re.fullmatch(r"\d{1,7}(?:\.\d{1,2})?", amount) and re.fullmatch(r"[A-Z]{3}", currency) else ""
             said, line, chip, proposal = await self._browser_tool(
@@ -2096,7 +2109,12 @@ class State:
         filling the card and pressing the button; June's model never sees the card itself.
 
         Only with ``[actions] pay_with_saved_card`` on (else checkout is handed to them, in ``_browser_tool``),
-        and only with both caps set: the gate holds the cost to them."""
+        and only with both caps set: the gate holds the cost to them.
+
+        With a card service set up (``[cards]``) a one-time card is the default (``_pay_once``); the saved card is
+        used only when June names one and it is switched on."""
+        if self.cards.ready() and not (str(args.get("card", "")).strip() and self.settings.actions.pay_with_saved_card):
+            return await self._pay_once(backend, args, approver, hold)
         if not self.settings.actions.pay_with_saved_card:
             return "June doesn't pay with a saved card. Ask them to check out in the browser.", None, None, None
         if not self.gate.sentinel.caps_set():
@@ -2218,6 +2236,169 @@ class State:
             None,
             proposal,
         )
+
+    async def _pay_once(self, backend, args: dict, approver, hold=None):
+        """Place an order with a one-time card (``cards.py``, contract 0.11 Buying). The card is made only once they
+        approve, for this total, closed after the charge or an hour unused. One approval, with the cost and what pays,
+        covers making the card, filling it in and pressing the button. June's model never sees the card: the number
+        goes from the card service into the checkout through a stand-in, and only its last four digits are kept."""
+        issuer = self.cards.issuer
+        ref = str(args.get("ref", "")).strip()
+        info = await backend.element(ref)
+        if info is None:
+            return f"There's no {ref or 'ref'} on this page now. Read it again for fresh refs.", None, None, None
+        label = info.get("name") or ref
+        amount, currency = str(args.get("amount", "")).strip(), str(args.get("currency", "")).strip().upper()
+        if not re.fullmatch(r"\d{1,7}(?:\.\d{1,2})?", amount) or not re.fullmatch(r"[A-Z]{3}", currency):
+            return "Read the total on the page, and give it as amount (like 42.50) and currency (like USD).", None, None, None
+        if not self.cards.takes(currency):
+            return f"Their one-time cards are in {issuer.currency} only. Ask them to check out in the browser.", None, None, None
+        url, domain, origin = backend.url, domain_of(backend.url), origin_of(backend.url)
+        if not origin.startswith("https://"):
+            return "That page isn't https, so no card can go in. Don't pay here.", None, None, None
+        shown = f"One-time card from {issuer.name}, up to {amount} {currency}, for {domain}"
+        decision = await self.gate.check("browser.checkout", url, f"Buy on {domain} with a one-time card", cost=amount)
+        if decision.denied:
+            return self._not_done(decision.reason)
+        pin = await backend.mark(ref)
+        if pin is None:
+            return "That's gone from the page. Read it again for fresh refs.", None, None, None
+        fingerprint = await backend.marked_print(pin)
+
+        async def pay(approval: str) -> tuple[bool, str]:
+            browser = await self.browser.approved()
+            if browser.url != url or await browser.marked_print(pin) != fingerprint:
+                return False, "The page changed, so nothing was paid. Ask June again."
+            if not shows_total(await browser.all_text(), amount, currency):
+                return False, f"The total on the page isn't {amount} {currency} anymore, so nothing was paid. Ask June again."
+            if why_not := self.gate.sentinel.recheck("browser.checkout", url, cost=amount):  # before a card is even made
+                return False, why_not
+            try:
+                card, stand_in = await self.gate.do(
+                    decision, hands.issue_card(self.cards, approval, amount, currency, domain, origin), target=url, approval=approval,
+                    cost=amount, spends=False,
+                )
+            except Refused as stop:
+                return False, str(stop)
+            except CardError as problem:
+                return False, f"{str(problem).rstrip('.')}. Nothing was paid: check out in the browser."
+            placed, why = False, "The order wasn't placed."
+            try:
+                try:
+                    outcome = await self.gate.do(
+                        decision, hands.fill_one_time_card(browser, self.cards.vault, stand_in, origin), target=url, approval=approval,
+                        cost=amount, spends=False,
+                    )
+                except Refused as stop:
+                    why = str(stop)
+                    return False, why
+                except Exception as problem:
+                    log.warning("A one-time card fill failed: %s", type(problem).__name__)  # never its words: they can quote the card
+                    outcome = "failed"
+                if outcome == "unsafe":
+                    why = f"The checkout on {domain} would send the card somewhere else, so June didn't put it in."
+                elif outcome == "moved":
+                    why = f"The page left {origin}, so June didn't put the card in."
+                elif outcome != "filled":
+                    why = "June couldn't find the card fields. Finish it in the browser."
+                elif await browser.marked_print(pin) != fingerprint:
+                    why = "The page changed after the card went in, so June didn't place the order. Check the browser."
+                elif not shows_total(await browser.all_text(), amount, currency):
+                    why = f"The total changed after the card went in, so June didn't place the order. It's no longer {amount} {currency}."
+                else:
+                    try:  # the step that spends: the gate checks the caps once more and holds the cost, then the card opens
+                        placed = bool(await self.gate.do(
+                            decision, hands.open_card_and_press(self.cards, card.id, browser, pin), target=url, approval=approval, cost=amount,
+                        ))  # fmt: skip
+                    except Refused as stop:
+                        why = f"The card went in, but June didn't place the order: {str(stop).rstrip('.')}. Check the browser."
+                    except CardError as problem:
+                        why = f"{str(problem).rstrip('.')}, so June didn't place the order. Check the browser."
+                    except Exception:
+                        placed = False
+                    if not placed and why == "The order wasn't placed.":
+                        why = "The card went in, but the order button didn't work. Finish it in the browser."
+                if not placed:
+                    return False, why
+            finally:
+                if not placed:
+                    await self.cards.cancel(card.id, why, stand_in)  # closed now: nothing can charge it
+            self.cards.placed(card.id)
+            await browser.settle()
+            after = await browser.all_text()
+            await self.cards.check(card.id)  # the charge, if the card service has it already
+            card = self.cards.get(card.id)
+            if card.status == "declined":
+                return False, f"{domain} asked for more than the {amount} {currency} you approved, so the card declined it. June closed the card."
+            if DECLINED.search(after):
+                await self.cards.cancel(card.id, "the shop said the card was declined")
+                return False, f"{domain} didn't take the one-time card ending {card.last4}. June closed it. Look at the page in the browser."
+            if browser.url == url and not CONFIRMED.search(after):
+                return True, f"Pressed \u201c{label[:60]}\u201d on {domain} with a one-time card ending {card.last4}, but the shop hasn't confirmed the order yet. Check the page before trying again."
+            return True, f"Placed the order on {domain} with a one-time card ending {card.last4}. Look for the confirmation."
+
+        details = [
+            ProposalDetail(id="page", label="Page", value=url[:300], editable=False),
+            ProposalDetail(id="button", label="Button", value=label[:120], editable=False),
+        ]
+        cost = Money(amount=amount, currency=currency)
+        in_task = approver is not None
+        proposal = self._browser_proposal(
+            f"Buy on {domain}", str(args.get("why", "")).strip() or "June wants to place this order", details, pay,
+            cost=cost, pays_from=shown, carry_on=not in_task, expires_in=BROWSER_HELP_WAIT if in_task else None,
+            intent=(decision.kind, domain, origin_of(url)),
+        )
+        proposal.payment = Payment(method="one_time_card", merchant=domain, limit=cost, issuer=issuer.name)
+        self.proposals.announce(proposal)
+        if in_task:
+            self._june_says(f"A Desk task needs your OK to spend {amount} {currency}.", proposals=[proposal])
+            async with hold() if hold else contextlib.nullcontext():
+                outcome = await self._wait_for_proposal(proposal.id, BROWSER_HELP_WAIT)
+            if outcome == "unknown":
+                return "They approved it, but it hasn't finished. Stop, and say in your summary to check the browser.", None, None, None
+            if outcome != "done":
+                return f"It didn't happen ({outcome}). Stop, and say so in your summary.", ToolLine(summary=f"didn't buy on {domain}"), None, None
+            return describe_page(await backend.read()), ToolLine(summary=f"bought on {domain}"), None, None
+        return (
+            "Waiting for their OK on the card in this chat (with Face ID). When they approve, a one-time card is made "
+            "for this total, the order is placed, and you'll carry on from there.",
+            ToolLine(summary=f"asked to buy on {domain}"),
+            None,
+            proposal,
+        )
+
+    def _card_changed(self, card) -> None:
+        """A one-time card's status or charge changed: its proposal says so (``payment``), and a charge that differs
+        from what was approved is a card on Today."""
+        if self.proposals.has(card.proposal_id):
+            proposal = self.proposals.get(card.proposal_id)
+            currency = card.currency
+            proposal.payment = Payment(
+                method="one_time_card", merchant=card.merchant, limit=Money(amount=card.approved, currency=currency), issuer=card.issuer,
+                card=PaymentCard(last4=card.last4, status=card.status, closes_at=dt.datetime.fromisoformat(card.closes_at)),
+                charged=Money(amount=card.charged, currency=currency) if card.charged else None,
+                receipt=PaymentReceipt(status=card.receipt, total=Money(amount=card.charged, currency=currency) if card.charged else None),
+            )
+            if card.status == "declined" and proposal.status == "done":
+                # The card service declined the charge after the order looked placed: the purchase didn't happen.
+                why = card.why or "the card service declined the charge"
+                proposal.status, proposal.result = "failed", f"{why[0].upper()}{why[1:200]}. June closed the card."
+            self.proposals.announce(proposal)
+        if card.receipt == "differs":
+            self.today.put(Card(
+                id=f"card_{card.id}", kind="money", tag="Purchase", pebble="clay",
+                title=(card.why.split("; ")[0] or f"The charge at {card.merchant} isn't what you approved")[:120],
+                body=f"June closed the one-time card ending {card.last4}. Check the order and your statement.",
+                actions=[Action(id="act_open_proposal", label="Show me", kind="approve", target=card.proposal_id)] if self.proposals.has(card.proposal_id) else [],
+                sources=[], created_at=clock.now(),
+            ))  # fmt: skip
+        else:  # it settled at what was approved, or was taken back: an earlier warning is no longer true
+            self.today.remove(f"card_{card.id}")
+
+    def _charged_more(self, card, extra) -> None:
+        """A shop charged more than the approved total (a limit the card service rounded up): the extra counts toward
+        today's spending too."""
+        self.gate.sentinel.record("browser.checkout", card.merchant, "charged more than approved", spent=str(extra))
 
     def _browser_proposal(
         self, title: str, summary: str, details: list, action, cost=None, carry_on: bool = True, expires_in: float | None = None,
@@ -2594,15 +2775,49 @@ class State:
         local = bool(gpu.base_url) and not self.on_claude
         # With the cloud turned off in your privacy settings a Claude agent isn't offered. (A Claude server has no other model.)
         cloud = self.claude_brain(claude.default_model) is not None and (self.on_claude or self.privacy.settings.cloud != "never")
+        researcher = self.research_brain()
         return [
             Agent(id="local", name="June", model=gpu.main_model, where="local", ready=local),
             Agent(id="local_fast", name="June (fast)", model=gpu.fast_model, where="local", ready=local and bool(gpu.fast_model)),
             Agent(id="claude", name="Claude", model=claude.default_model, where="cloud", ready=cloud),
             Agent(id="claude_hard", name="Claude (hard tasks)", model=claude.hard_model, where="cloud", ready=cloud),
+            Agent(
+                id=RESEARCH, name="Research", model=getattr(researcher, "model", None) or gpu.main_model,
+                where=getattr(researcher, "where", "local"), ready=researcher is not None and self.research.ready(),
+            ),
         ]
+
+    @functools.cached_property
+    def research(self) -> Research:
+        """Research (contract 0.11, research.py): the open web, read in a room of its own by a model that holds
+        nothing of yours. Made when first asked for."""
+        return Research(self.gate, self.rooms, self.tasks, self.privacy, self.settings)
+
+    def research_brain(self) -> LocalModel | ClaudeBrain | None:
+        """The brain a research task thinks with: June's own (the model at home, or Claude on a server that runs on
+        Claude). Without a model at home it uses Claude only when your privacy settings let questions go to the cloud,
+        and then a question about what stays home doesn't run (``Research.start``)."""
+        if self.on_claude:
+            return self.brain
+        if self.settings.gpu.base_url and self._local is not None:
+            return self._local
+        return self.cloud_brain() if self.privacy.settings.cloud == "allowed" else None
 
     def start_task(self, title: str, agent: Agent, prompt: str, *, trigger: str = "you", source: str = "") -> Task:
         """A Desk task. ``trigger`` and ``source`` say what started it (you, or a ``schedule`` and its job), for grants."""
+        if agent.id == RESEARCH:
+            # Its own loop (research.py): no wiki, no profile, no tools but the open web. The question is the owner's
+            # own words unless a job wrote it.
+            brain = self.research_brain()
+            if brain is None or not self.research.ready():
+                raise ApiError(409, "conflict", f"{agent.name} is not ready")
+            was = self.withheld_for(brain)  # what a cloud model was kept from when it started: stricter since stops it
+            task = self.research.start(
+                title, prompt, brain, trigger=trigger, source=source, owner_said=prompt if (trigger or "you") == "you" else "",
+                still=lambda: "Your privacy settings changed, so this stopped." if self._tightened(brain, was) else "",
+            )
+            self.worker.task_started(task.id, agent.id, title, prompt, trigger=trigger, source=source)
+            return task
         if agent.id == "local":
             brain = self.brain
         elif agent.id == "claude":
