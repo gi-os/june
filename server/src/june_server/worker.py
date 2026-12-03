@@ -1539,14 +1539,18 @@ class Worker:
 
     # --- 5. Desk tasks the model let down ---
 
-    def task_started(self, task_id: str, agent_id: str, title: str, prompt: str) -> None:
-        """A Desk task began (`State.start_task`). Its prompt is kept, for starting it again if the model fails."""
+    def task_started(self, task_id: str, agent_id: str, title: str, prompt: str, *, trigger: str = "you", source: str = "") -> None:
+        """A Desk task began (`State.start_task`). Its prompt is kept, for starting it again if the model fails, with
+        what started it (``trigger``, ``source``): a scheduled run started again is still the schedule's, for grants
+        and for the outside text its job carries."""
         self.interrupt()
         if not self.state.real:
             return
         with self._kept_lock:
             tasks = self.kept.setdefault("tasks", {})
             tasks[task_id] = {"agent": agent_id, "title": title[:200], "prompt": prompt[:4000]}
+            if trigger and trigger != "you":
+                tasks[task_id] |= {"trigger": trigger, "source": source}
             while len(tasks) > MOST_TASKS_KEPT:
                 del tasks[next(iter(tasks))]
             self._save()
@@ -1573,7 +1577,7 @@ class Worker:
             with self._kept_lock:
                 kept["retried"] = True
                 self._save()
-            again = state.start_task(kept["title"], agent, kept["prompt"])
+            again = state.start_task(kept["title"], agent, kept["prompt"], trigger=kept.get("trigger") or "you", source=kept.get("source") or "")
             with self._kept_lock:
                 if again.id in self.kept.get("tasks", {}):
                     self.kept["tasks"][again.id]["retried"] = True  # once only

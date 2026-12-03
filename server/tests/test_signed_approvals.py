@@ -734,32 +734,54 @@ def test_a_grant_is_signed_checked_and_handed_to_the_grants_store(server):
     phone = pair(server, "iPhone", Phone())
     grants = server.app.state.june.grants = FakeGrants()
     until = (clock.now() + dt.timedelta(days=2)).replace(microsecond=0).isoformat()
-    seen = phone.proposal("prop_table")
+    seen = phone.proposal("prop_latte")
     # Signed as once, sent as until: widened on the way, so refused.
-    fails(phone.post("/v1/proposals/prop_table", {
-        "decision": "approve", "revision": 1, "signature": phone.phone.sign(seen["intent"], key="tap"), "signed_with": "tap",
-        "grant": "until", "grant_until": until,
+    fails(phone.post("/v1/proposals/prop_latte", {
+        "decision": "approve", "revision": 1, "signature": phone.phone.sign(seen["intent"], key="auth"), "signed_with": "auth",
+        "grant": "until", "grant_until": until, "grant_cap": "20.00",
     }), 403, "bad_signature")
-    fails(phone.approve("prop_table", key="tap", grant="until"), 422, "invalid_request")  # until needs grant_until
-    approved = ok(phone.approve("prop_table", key="tap", grant="until", grant_until=until), contract.PROPOSAL)
-    assert approved["status"] == "approved"
-    made = grants.made[0]
-    assert (made["kind"], made["target"], made["mode"], made["proposal_id"]) == (seen["intent"]["kind"], seen["intent"]["target"], "until", "prop_table")
-    assert made["until"] == dt.datetime.fromisoformat(until) and made["approved_by"].signed_with == "tap"
-    assert server.app.state.june.proposals.approval("prop_table")["grant_until"] == until
-    # Money needs a cap, and a new device only ever once.
-    fails(phone.approve("prop_latte", grant="task"), 422, "invalid_request")
+    fails(phone.approve("prop_latte", grant="until", grant_cap="20.00"), 422, "invalid_request")  # until needs grant_until
+    fails(phone.approve("prop_latte", grant="task"), 422, "invalid_request")  # money needs a cap
+    # Only once: a new device, and a kind the gate never asks about (a booking), so a grant on it could never be used.
     newcomer = pair(server, "iPad", Phone())
     fails(phone.approve(newcomer.paired["proposal_id"], grant="task"), 422, "invalid_request")
-    assert len(grants.made) == 1
-
-
-def test_without_a_grants_store_a_grant_is_only_recorded(server):
-    phone = pair(server, "iPhone", Phone())
-    assert getattr(server.app.state.june, "grants", None) is None
-    approved = ok(phone.approve("prop_latte", grant="task", grant_cap="20.00"), contract.PROPOSAL)
+    fails(phone.approve("prop_table", key="tap", grant="until", grant_until=until), 422, "invalid_request")
+    assert grants.made == []
+    approved = ok(phone.approve("prop_latte", grant="until", grant_until=until, grant_cap="20.00"), contract.PROPOSAL)
     assert approved["status"] == "approved"
-    assert server.app.state.june.proposals.approval("prop_latte")["grant_cap"] == "20.00"
+    [made] = grants.made
+    assert (made["kind"], made["target"], made["mode"], made["proposal_id"]) == (seen["intent"]["kind"], seen["intent"]["target"], "until", "prop_latte")
+    assert made["until"] == dt.datetime.fromisoformat(until) and made["approved_by"].signed_with == "auth"
+    assert (made["cap"].amount, made["cap"].currency) == ("20.00", seen["intent"]["currency"])
+    assert server.app.state.june.proposals.approval("prop_latte")["grant_until"] == until
+
+
+def test_an_approval_with_a_grant_makes_one_in_the_grants_store(settings):
+    """The real store: a signed grant on the latte is kept, listed on ``GET /grants`` and ended by ``DELETE``.
+    Commands are approved once at a time: their card offers nothing more, and a grant on one is refused."""
+    settings.server.data_dir.mkdir(parents=True, exist_ok=True)
+    (settings.server.data_dir / "sentinel.json").write_text(json.dumps({"just_do_it_cap": "40"}))  # grants may spend
+    with TestClient(create_app(settings), client=("127.0.0.1", 50000)) as server:
+        phone = pair(server, "iPhone", Phone())
+        store = server.app.state.june.grants
+        until = (clock.now() + dt.timedelta(days=2)).replace(microsecond=0).isoformat()
+        seen = phone.proposal("prop_latte")
+        assert seen["grant_options"] == ["once", "task", "until"]
+        ok(phone.approve("prop_latte", grant="until", grant_until=until, grant_cap="20.00"), contract.PROPOSAL)
+        [made] = store.active()
+        assert (made.kind, made.target, made.scope, made.proposal_id) == ("purchase", seen["intent"]["target"], "until", "prop_latte")
+        assert (made.cap, made.device_id, made.signed_with) == ("20.00", phone.id, "auth")
+        assert dt.datetime.fromisoformat(made.expires_at) == dt.datetime.fromisoformat(until)
+        listed = phone.get("/v1/grants")
+        assert listed.status_code == 200 and [(grant["id"], grant["proposal_id"]) for grant in listed.json()] == [(made.id, "prop_latte")]
+        assert phone.delete(f"/v1/grants/{made.id}").status_code == 204
+        assert store.active() == []
+
+        _, approval = waiting_approval(phone)
+        command = phone.proposal(approval["proposal_id"])
+        assert command["intent"]["kind"] == "command.run" and command["grant_options"] == ["once"]
+        fails(phone.approve(command["id"], grant="task"), 422, "invalid_request")
+        assert store.active() == []
 
 
 # --- Desk approvals are proposals -----------------------------------------------------------------------------
