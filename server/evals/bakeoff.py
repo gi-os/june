@@ -203,7 +203,8 @@ class FakeTools:
 async def run_task(model, task: Task, *, soul: str = "", today: dt.date | None = None) -> Outcome:
     today = today or dt.date.today()
     offered = [tool for tool in brain.TOOLS if task.tools is None or tool["function"]["name"] in task.tools]
-    system = brain.system_prompt(soul, today, [], message=task.prompt, skills=[])
+    # A task's prompt stands for the owner's own message, so it gets what chat gives it (a long one, its list of asks).
+    system = brain.system_prompt(soul, today, [], message=task.prompt, skills=[], their_words=True)
     messages = [{"role": "system", "content": system}, *brain.conversation([], task.prompt)]
     outcome = Outcome(task.id, False)
     fake = FakeTools(task)

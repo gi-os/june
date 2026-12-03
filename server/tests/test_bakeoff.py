@@ -1,5 +1,6 @@
 """The model bake-off (server/evals/bakeoff.py), against a fake model server."""
 
+import datetime as dt
 import json
 import sys
 from pathlib import Path
@@ -317,6 +318,18 @@ def test_a_reply_that_does_not_say_where_it_came_from_fails_the_task(tmp_path):
     with model_server(lambda body: "df says it's 88% full.") as server:
         report = bakeoff.asyncio.run(bakeoff.run(args_for(server.url, path, tmp_path / "o.json", "m")))
     assert report["models"][0]["tasks"][0]["finished"]
+
+
+def test_the_ramble_task_gets_the_prompt_chat_sends(tmp_path):
+    """A task's prompt is the owner's own message: a long one gets its list of asks, as in chat (their_words)."""
+    ramble = next(task for task in bakeoff.load_tasks(bakeoff.HERE / "hustle_tasks.json") if task.id == "hustle-ramble")
+    path = tmp_path / "t.json"
+    path.write_text(json.dumps([{"id": ramble.id, "prompt": ramble.prompt, "max_rounds": 1}]))
+    with model_server(lambda body: "on it.") as server:
+        bakeoff.asyncio.run(bakeoff.run(args_for(server.url, path, tmp_path / "o.json", "m")))
+        system = server.requests[0]["messages"][0]["content"]
+    assert system == brain.system_prompt("", dt.date(2026, 12, 2), [], message=ramble.prompt, skills=[], their_words=True)
+    assert "## This message asks for several things" in system and "can you draft a reply to Dana" in system
 
 
 def test_two_hustle_tasks_require_a_source():
