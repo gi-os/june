@@ -80,6 +80,7 @@ from .brain import (
     HISTORY_TURNS,
     SCHEDULED,
     ModelError,
+    SettingsChanged,
     TOOLS,
     LocalModel,
     conversation,
@@ -865,6 +866,8 @@ class State:
 
     def model_down(self, brain, problem: Exception) -> str:
         """What the app is told when the model can't answer."""
+        if isinstance(problem, SettingsChanged):
+            return str(problem)
         if getattr(brain, "where", "local") == "cloud":
             return str(problem) or "Could not reach Claude."  # short, plain, and never holds the key
         return "Could not reach the model on the GPU box."
@@ -1067,7 +1070,7 @@ class State:
             # Asked again before each cloud call and each tool, not once at the start. Carrying on after a card, also
             # against what was kept home when it was asked (``was``): the turn may have waited for another to end.
             if self._tightened(brain, withheld) or (was is not None and self._tightened(brain, was)):
-                raise ModelError("Your privacy settings changed, so this stopped.")
+                raise SettingsChanged()
 
         # Sources, and a stuck turn at home handed to Claude: only for `auto` (hand_off), never after outside content.
         watch = Watch(self, brain, text, images, recalled=len(memory), may_hand_off=hand_off and not (outside or fetched))
@@ -1142,6 +1145,8 @@ class State:
             def handed_notes(kept=frozenset()) -> list[str]:
                 nonlocal carried
                 ahead, carried = carried, []
+                if ahead and self.privacy.hand_off_blocked("\n\n".join(ahead)):
+                    raise SettingsChanged()  # stricter since the hand-off was allowed: Claude never sees them
                 return [*ahead, *(notes(kept) if notes else ())]
 
             async for event in watch.hand_off(partial(inspect.unwrap(type(self).think), self, acting=who, thread=thread, notes=handed_notes)):

@@ -57,7 +57,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from . import clock
-from .brain import WATCHES, ModelError
+from .brain import WATCHES, ModelError, SettingsChanged
 from .models import Action, Card, Message, ToolLine
 from .probe import look_at
 from .threads import MAIN, late_answer_id
@@ -445,6 +445,8 @@ class BrainWatch:
         acted = asked is not None and asked.id in self._acted
         if asked is not None:
             self._acted.pop(asked.id, None)
+        if isinstance(problem, SettingsChanged):
+            return str(problem)  # not the box: nothing to answer later
         if self.watches(brain) and (isinstance(problem, NoBox) or not await self.look_now(quick=True)):
             if acted:
                 return f"The model box stopped answering in the middle of this, at {said(clock.now())}. Some of it may be done: ask again when it's back."

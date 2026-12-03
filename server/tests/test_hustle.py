@@ -272,8 +272,8 @@ def test_a_side_thread_that_keeps_its_turns_home_never_hands_one_to_claude(home,
 
 
 
-def stuck_after_a_note(client, fake_model, note: str) -> dict:
-    """A turn on `auto` that reads a steer note between its rounds, then comes out garbled twice."""
+def stuck_after_a_note(client, fake_model, note: str) -> list:
+    """A turn on `auto` that reads a steer note between its rounds, then comes out garbled twice: its events."""
     fake_model.replies += [{"tool_calls": [tool_call("list_files", {})], "content": "", "slow": 0.3}, BROKEN, BROKEN]
     ended: dict = {}
     asking = threading.Thread(target=lambda: ended.update(events=send(client, text="find the lease document", agent="auto")), daemon=True)
@@ -281,22 +281,38 @@ def stuck_after_a_note(client, fake_model, note: str) -> dict:
     until(lambda: fake_model.calls)
     assert client.post("/v1/chat/steer", json={"text": note}).status_code == 200
     asking.join(30)
-    return done(ended["events"])
+    return ended["events"]
 
 
 def test_a_note_read_at_home_goes_to_claude_with_the_turn(home, fake_model, fake_claude):
     cloud(home, "allowed")
     fake_claude.replies.append("it's in the archive.")
-    reply = stuck_after_a_note(home, fake_model, "only check the archive")
+    reply = done(stuck_after_a_note(home, fake_model, "only check the archive"))
     assert reply["where"] == "cloud" and reply["text"].startswith(hustle.HANDED)
     assert "only check the archive" in str(fake_claude.calls[0].body)
 
 
 def test_a_note_that_stays_home_keeps_the_turn_home(home, fake_model, fake_claude):
     cloud(home, "allowed")
-    reply = stuck_after_a_note(home, fake_model, "and how much money is left in the bank account")
+    reply = done(stuck_after_a_note(home, fake_model, "and how much money is left in the bank account"))
     assert reply["where"] == "local"
     assert reply["text"].startswith("hm, that came out garbled, and Claude can't step in: it's about money")
+    assert fake_claude.calls == []
+
+
+def test_a_note_is_checked_again_when_claude_starts(home, fake_model, fake_claude, monkeypatch):
+    cloud(home, "allowed")
+    allowed = hustle.Watch._hand_off
+
+    def then_stricter(watch) -> bool:
+        took = allowed(watch)
+        if took:
+            watch.state.privacy.settings.cloud = "ask"  # changed just after the hand-off was allowed
+        return took
+
+    monkeypatch.setattr(hustle.Watch, "_hand_off", then_stricter)
+    events = stuck_after_a_note(home, fake_model, "only check the archive")
+    assert events[-1] == ("error", {"code": "unavailable", "message": "Your privacy settings changed, so this stopped."})
     assert fake_claude.calls == []
 
 # --- rounds and rambles ---------------------------------------------------------------------------
