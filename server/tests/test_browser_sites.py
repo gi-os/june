@@ -12,7 +12,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from conftest import PAIR_CODE
-from june_server import clock, person_check
+from june_server import browser_admin, clock, person_check
+from june_server.cli import june as june_command
 from june_server import state as state_module
 from june_server.app import create_app
 from june_server.config import GpuSettings
@@ -160,3 +161,46 @@ def test_a_request_that_names_a_site_that_usually_asks_tells_june(real):
     assert "usually check for a person" not in model.calls[-1]["messages"][0]["content"]
     kept = june.settings.server.data_dir / "browser" / "sites.json"  # with the browser's own data: cleared with it
     assert json.loads(kept.read_text()) == {"quickbook.example": {"checks": 2, "last": clock.today().isoformat()}}
+
+
+# --- june browser: see the list, forget a site, clear it all ---
+
+
+def admin(tmp_path, *argv, running=False):
+    config = tmp_path / "june.local.toml"
+    config.write_text(f'[server]\ndata_dir = "{tmp_path / "data"}"\n')
+    said: list[str] = []
+    code = browser_admin.run([*argv, "--config", str(config)], say=said.append, answers=lambda address, timeout: running)
+    return code, said
+
+
+def test_june_browser_lists_forgets_and_clears(tmp_path):
+    path = tmp_path / "data" / "browser" / "sites.json"
+    sites = Sites(path)
+    for site, day in (("shop.example", DAY), ("shop.example", DAY), ("cafe.example", DAY + dt.timedelta(days=1))):
+        sites.checked(site, day)
+    assert admin(tmp_path, "sites") == (0, [
+        "Sites that asked for a person check (site, times, last day):", "  cafe.example  1  2027-03-09", "  shop.example  2  2027-03-08",
+    ])  # fmt: skip
+    assert admin(tmp_path, "forget", "www.shop.example") == (0, ["Forgot shop.example."])
+    assert list(Sites(path).sites) == ["cafe.example"]
+    assert admin(tmp_path, "forget", "nowhere.example") == (0, ["June's browser remembers nothing about nowhere.example."])
+    assert admin(tmp_path, "forget")[0] == 2  # which one?
+    assert admin(tmp_path, "clear")[0] == 0 and Sites(path).sites == {}
+    assert admin(tmp_path, "sites") == (0, ["June's browser remembers no site asking for a person check."])
+
+
+def test_june_browser_changes_nothing_while_june_runs(tmp_path):
+    path = tmp_path / "data" / "browser" / "sites.json"
+    Sites(path).checked("shop.example", DAY)
+    for argv in (("forget", "shop.example"), ("clear",)):
+        code, said = admin(tmp_path, *argv, running=True)
+        assert code == 1 and said[0].startswith("June is running")  # she would write it back from memory
+    assert list(Sites(path).sites) == ["shop.example"]
+    assert admin(tmp_path, "sites", running=True)[0] == 0  # looking is fine
+
+
+def test_june_browser_is_a_command():
+    with pytest.raises(SystemExit) as stopped:
+        june_command(["browser", "--help"])
+    assert stopped.value.code == 0

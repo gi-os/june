@@ -42,6 +42,7 @@ USAGE = """june: set up and run June, your home AI.
   june logs              follow June's log
   june trace             follow what June's loop does, step by step
   june install-browser   download the browser June uses
+  june browser           the sites June's browser remembers asking for a person check (forget <site>, clear)
   june uninstall         remove the background service (your data stays)
   june serve             run the server in this window
   june check             look at the config and the home machines
@@ -201,7 +202,7 @@ def june(argv: list[str] | None = None) -> None:
         return main(argv)
     if argv[0] == "serve":
         return main(argv[1:])
-    if argv[0] in SUBCOMMANDS or argv[0] in ("check", "connections", "memory", "app"):
+    if argv[0] in SUBCOMMANDS or argv[0] in ("check", "connections", "memory", "app", "browser"):
         return main(argv)
     print(f"june: {argv[0]!r} is not a command.\n\n{USAGE}", end="", file=sys.stderr)
     raise SystemExit(2)
@@ -224,6 +225,12 @@ def main(argv: list[str] | None = None) -> None:
 
         code = memory(argv[1:])
         if code:
+            raise SystemExit(code)
+        return None
+    if argv[:1] == ["browser"]:
+        from .browser_admin import run as browser_admin
+
+        if code := browser_admin(argv[1:]):
             raise SystemExit(code)
         return None
     if argv[:1] == ["app"]:
