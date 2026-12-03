@@ -121,7 +121,16 @@ final class AppStore {
     var messages: [Message] = []
     /// Your messages that didn't get a reply. Chat shows "Not sent" and Try again under them.
     var failedMessageIDs: Set<String> = []
-    var isSending = false
+    /// How many sends are in flight. More than one only when the server lets messages wait (`chatQueueing`).
+    private(set) var sendingCount = 0
+    var isSending: Bool { sendingCount > 0 }
+    /// True once the server has answered `/chat/threads`: it has the queue and steer too (contract 0.11), so a message
+    /// sent while June works waits its turn instead of being refused here.
+    var chatQueueing = false
+    /// Where each waiting reply stands, by the id of its placeholder bubble: 1 is next.
+    private(set) var queuedPositions: [String: Int] = [:]
+    /// Notes sent to June while she works in main, with their status.
+    private(set) var steerNotes: [Steer] = []
     var agent: SendMessageRequest.Agent = .auto
     /// Where June's default model runs, from `/status`. Nil until known, and on servers older than 0.7 (at home).
     var brain: ServerStatus.Brain?
@@ -409,7 +418,7 @@ final class AppStore {
     private func loadAll() async {
         let version = apiVersion
         // Clear first, so data from the previous source (sample data or another server) never lingers.
-        today = nil; setup = nil; brain = nil; needsSetup = false; setupDismissed = false; pendingConsent = nil; messages = []; chatSeenUpTo = nil; boards = []; nights = []; dayPages = [:]; agents = []; openBoardID = nil
+        today = nil; setup = nil; brain = nil; needsSetup = false; setupDismissed = false; pendingConsent = nil; chatQueueing = false; steerNotes = []; queuedPositions = [:]; messages = []; chatSeenUpTo = nil; boards = []; nights = []; dayPages = [:]; agents = []; openBoardID = nil
         failedMessageIDs = []
         unsentPhotos = [:]
         guard let api else {
@@ -756,7 +765,7 @@ final class AppStore {
     @discardableResult
     func submit(_ text: String, photos: [Data] = []) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty || !photos.isEmpty, !isSending else { return false }
+        guard !trimmed.isEmpty || !photos.isEmpty, !isSending || chatQueueing else { return false }
         guard let api else {
             errorMessage = JuneAPIError.notConfigured.localizedDescription
             return false
@@ -771,15 +780,16 @@ final class AppStore {
     }
 
     private func start(_ text: String, images: [ImageRef], api: any JuneAPI) -> Bool {
-        isSending = true
+        sendingCount += 1
         chatFocusID = nil
+        steerNotes.removeAll { $0.status != .waiting }
         Task { await send(text, images: images, api: api) }
         return true
     }
 
     /// Sends a failed message again, with its text and photos.
     func retry(_ id: String) {
-        guard !isSending, let api, let i = messages.firstIndex(where: { $0.id == id }) else { return }
+        guard !isSending || chatQueueing, let api, let i = messages.firstIndex(where: { $0.id == id }) else { return }
         let text = messages[i].text
         let images = messages[i].images ?? []
         messages.remove(at: i)
@@ -788,7 +798,7 @@ final class AppStore {
     }
 
     private func send(_ trimmed: String, images: [ImageRef], api: any JuneAPI) async {
-        defer { isSending = false }
+        defer { sendingCount -= 1 }
         let mine = "local_\(UUID().uuidString)"
         var failed = false
         messages.append(Message(id: mine, role: .you, text: trimmed, createdAt: .now,
@@ -822,7 +832,11 @@ final class AppStore {
         do {
             for try await event in api.sendMessage(text: trimmed, agent: agent, images: uploaded.map(\.id)) {
                 switch event {
-                case .delta(let piece): update { $0.text += piece }
+                case .queued(_, let position): queuedPositions[pending] = position
+                case .steer(let note): upsertSteer(note)
+                case .delta(let piece):
+                    queuedPositions[pending] = nil
+                    update { $0.text += piece }
                 case .memory(let ref): update { $0.memory.append(ref) }
                 case .tool(let summary): update { $0.tools.append(.init(summary: summary)) }
                 case .skill(let name, let kind): update { $0.skills.append(.init(name: name, event: kind)) }
@@ -839,6 +853,7 @@ final class AppStore {
             if !error.isCancellation { failed = true }
             fail(error)
         }
+        queuedPositions[pending] = nil
         if let i = messages.firstIndex(where: { $0.id == pending }) {
             if messages[i].text.isEmpty {
                 messages.remove(at: i)
@@ -848,6 +863,28 @@ final class AppStore {
             }
         }
         if failed { failedMessageIDs.insert(mine) }
+    }
+
+    // MARK: Steer
+
+    private func upsertSteer(_ note: Steer) {
+        if let i = steerNotes.firstIndex(where: { $0.id == note.id }) { steerNotes[i] = note } else { steerNotes.append(note) }
+    }
+
+    /// A word to June while she writes a reply in main (contract 0.11, Steer). Without a reply in progress the server
+    /// says to send a message instead. Returns whether it went.
+    @discardableResult
+    func steer(_ text: String) async -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let api else { return false }
+        guard trimmed.count <= SteerLimits.longest else { errorMessage = "That note is too long."; return false }
+        do {
+            upsertSteer(try await api.steer(text: trimmed, thread: nil))
+            return true
+        } catch {
+            errorMessage = ThreadChatStore.steerMessage(error)
+            return false
+        }
     }
 
     /// Answers the cloud question from the chat stream; the stream carries on with the answer.

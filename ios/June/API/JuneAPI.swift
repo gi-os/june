@@ -22,8 +22,27 @@ protocol JuneAPI: Sendable {
     func days(from: String, to: String) async throws -> [DaySummary]
 
     // Chat
-    func chatMessages(before: String?, limit: Int) async throws -> [Message]
-    func sendMessage(text: String, agent: SendMessageRequest.Agent?, images: [String]) -> AsyncThrowingStream<ChatEvent, Error>
+    /// `thread` is a side thread's id; nil is main.
+    func chatMessages(before: String?, limit: Int, thread: String?) async throws -> [Message]
+    func sendMessage(text: String, agent: SendMessageRequest.Agent?, images: [String], thread: String?) -> AsyncThrowingStream<ChatEvent, Error>
+
+    // Threads, queue and steer (v0.11). An older server answers 404 for these.
+    /// `GET /chat/threads`, most recently active first. Main isn't listed.
+    func threads(archived: Bool) async throws -> [ChatThread]
+    /// `POST /chat/threads`: the thread for a message or a card (the same one when asked again).
+    func createThread(from: ChatThread.From) async throws -> ChatThread
+    /// `PATCH /chat/threads/{id}`: rename or archive.
+    func patchThread(id: String, title: String?, archived: Bool?) async throws -> ChatThread
+    /// `GET /chat/queue`: whether June is working in a thread (nil: main), and what waits.
+    func chatQueue(thread: String?) async throws -> ChatQueue
+    /// `DELETE /chat/queue/{id}`: takes a waiting message back before its turn.
+    func cancelQueued(id: String) async throws
+    /// `GET /chat/messages/{id}/reply`: June's reply to one of your messages, picked up again.
+    func replyStream(messageID: String) -> AsyncThrowingStream<ChatEvent, Error>
+    /// `POST /chat/steer`: a word to June while she works in a thread (nil: main).
+    func steer(text: String, thread: String?) async throws -> Steer
+    /// `POST /tasks/{id}/steer`: the same for a Desk task that is working.
+    func steerTask(id: String, text: String) async throws -> Steer
 
     // Wiki
     func wikiPages(query: String?, limit: Int) async throws -> [WikiPageSummary]
@@ -76,6 +95,12 @@ protocol JuneAPI: Sendable {
     /// `PUT /devices/keys`: this phone's public keys, once, when it was paired without them.
     func sendDeviceKeys(_ keys: DeviceKeys) async throws -> Device
 
+    // Profile and instructions (v0.11). An older server answers 404.
+    /// `GET /settings/pinned`.
+    func pinned() async throws -> Pinned
+    /// `PATCH /settings/pinned` from this app applies at once. Text over its limit, or that looks like a secret, is a 422.
+    func patchPinned(_ patch: PinnedPatch) async throws -> Pinned
+
     // Live cards (v0.3)
     func todayStream() -> AsyncThrowingStream<TodayEvent, Error>
     func cardAction(cardId: String, actionId: String) async throws -> Card
@@ -114,4 +139,14 @@ protocol JuneAPI: Sendable {
     /// `POST /apps/{id}/actions/{action_id}`. A bad form value is `JuneAPIError.invalid` with the field's name.
     func runAppAction(appId: String, actionId: String, values: [String: String]?) async throws -> ActionResult
     func deleteApp(id: String) async throws
+}
+
+extension JuneAPI {
+    func chatMessages(before: String?, limit: Int) async throws -> [Message] {
+        try await chatMessages(before: before, limit: limit, thread: nil)
+    }
+
+    func sendMessage(text: String, agent: SendMessageRequest.Agent?, images: [String]) -> AsyncThrowingStream<ChatEvent, Error> {
+        sendMessage(text: text, agent: agent, images: images, thread: nil)
+    }
 }

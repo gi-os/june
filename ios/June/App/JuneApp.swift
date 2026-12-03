@@ -11,6 +11,8 @@ struct JuneApp: App {
     @State private var money: MoneyStore
     @State private var apps: AppsStore
     @State private var desk: DeskStore
+    @State private var pinned: PinnedStore
+    @State private var threads: ThreadsStore
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
@@ -32,6 +34,8 @@ struct JuneApp: App {
         }
         _apps = State(initialValue: appsStore)
         _desk = State(initialValue: DeskStore(app: app))
+        _pinned = State(initialValue: PinnedStore(app: app))
+        _threads = State(initialValue: ThreadsStore(app: app))
     }
 
     var body: some Scene {
@@ -46,13 +50,15 @@ struct JuneApp: App {
                 .environment(money)
                 .environment(apps)
                 .environment(desk)
+                .environment(pinned)
+                .environment(threads)
                 .task { store.reload() }
                 // june://pair links from the server.
                 .onOpenURL { store.open($0) }
                 // A new connection (sample data on or off, another server): forget what the stores hold.
                 .onChange(of: store.apiVersion) {
                     setupStore.reset(); actions.reset(); liveCards.reset()
-                    privacy.reset(); meetings.reset(); money.reset(); apps.reset(); desk.reset()
+                    privacy.reset(); meetings.reset(); money.reset(); apps.reset(); desk.reset(); pinned.reset(); threads.reset()
                 }
                 // Each time June comes to the front, send what's new on the phone (at most hourly), and bring in
                 // what June said by herself meanwhile, whichever tab is open.

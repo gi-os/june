@@ -3,6 +3,7 @@ import SwiftUI
 struct SettingsView: View {
     @Environment(AppStore.self) private var store
     @Environment(PrivacyStore.self) private var privacy
+    @Environment(PinnedStore.self) private var pinned
     @Environment(\.dismiss) private var dismiss
     @State private var code = ""
     @AppStorage("JuneCallTimings") private var showCallTimings = false
@@ -44,6 +45,16 @@ struct SettingsView: View {
                 }
 
                 ConnectSection()
+
+                if pinned.available != false {
+                    Section {
+                        NavigationLink("Profile and instructions") { PinnedView() }
+                            .frame(minHeight: 44)
+                            .accessibilityIdentifier("openPinned")
+                    } footer: {
+                        Text("Two short texts June always has in view.")
+                    }
+                }
 
                 Section {
                     NavigationLink("Sources") { SourcesScreen() }
@@ -183,6 +194,7 @@ struct SettingsView: View {
             }
         }
         .task { await privacy.load() }
+        .task { await pinned.load() }
         // Runs for Done and for a swipe down alike.
         .onDisappear {
             store.applyServerAddress()
