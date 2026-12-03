@@ -282,7 +282,29 @@ final class AccessibilityAuditTests: XCTestCase {
     @MainActor func testToday() throws { let app = launch(["-JuneTab", "today"]); waitForTabs(app); try audit(app, screen: "Today", stops: [.start, .end]) }
     @MainActor func testDays() throws { let app = launch(["-JuneTab", "days"]); waitForTabs(app); try audit(app, screen: "Days", stops: [.start, .end], fadedTop: 40) }
     @MainActor func testChat() throws { let app = launch(["-JuneTab", "chat"]); waitForTabs(app); try audit(app, screen: "Chat", stops: [.end], fadedTop: 56) }
-    @MainActor func testMap() throws { let app = launch(["-JuneTab", "map"]); waitForTabs(app); try audit(app, screen: "Map", stops: [.start, .end]) }
+    /// The board, behind the switch (sample mode has places, so the map opens first).
+    @MainActor func testMap() throws {
+        let app = launch(["-JuneTab", "map"])
+        waitForTabs(app)
+        let board = app.buttons["Board"].firstMatch
+        XCTAssertTrue(board.waitForExistence(timeout: 15), "No Board switch")
+        board.tap()
+        try audit(app, screen: "Map", stops: [.start, .end])
+    }
+
+    /// The map of places: the header with its switch, and the map with its pins.
+    @MainActor func testMapPlaces() throws {
+        let app = launch(["-JuneTab", "map"])
+        XCTAssertTrue(app.descendants(matching: .any)["places-map"].waitForExistence(timeout: 15), "No map")
+        try audit(app, screen: "Places map")
+    }
+
+    /// A tapped place: its card with the count and the way to its page (opened by a launch argument, as a pin tap depends on the zoom).
+    @MainActor func testPlaceCard() throws {
+        let app = launch(["-JuneTab", "map", "-JunePlace", "plc_market"])
+        XCTAssertTrue(app.descendants(matching: .any)["place-card"].waitForExistence(timeout: 15), "No place card")
+        try audit(app, screen: "Place card")
+    }
     @MainActor func testLearned() throws {
         let app = launch(["-JuneTab", "learned"])
         waitForTabs(app)

@@ -169,6 +169,8 @@ final class AppStore {
     var agents: [Agent] = []
     /// The board the Map draws in full. Nil means the first board.
     var openBoardID: String?
+    /// How many links to a board have been followed. The Map tab shows the board, not the places, when it goes up.
+    private(set) var boardLinkCount = 0
     var boards: [Board] = []
     var nights: [Night] = []
     var undone: Set<String> = []
@@ -664,7 +666,7 @@ final class AppStore {
         case .screen(let tab, let detail):
             self.tab = tab
             if tab == .days, let detail { selectedDay = detail }
-            if tab == .map, let detail { openBoardID = detail }
+            if tab == .map, let detail { openBoardID = detail; boardLinkCount += 1 }
         }
     }
 
