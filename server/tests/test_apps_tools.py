@@ -582,3 +582,19 @@ def test_putting_an_app_back_passes_the_gate_like_running_it(home, fake_model):
     state.gate.sentinel.add_rule("app.run", meta.id, "deny")  # the owner turned running this app off
     fails(home.post(f"/v1/activity/{entry['id']}/undo", json={}), 409, "conflict")
     assert apps.code(meta.id) == newer  # it didn't run
+
+
+def test_june_making_or_changing_an_apps_code_is_one_kind_app_write(home, fake_model):
+    # The contract's Autonomy table has one row, "Make and change her apps". `app.change` is what an installed app's
+    # tool does in 0.11 (a grant may cover that), so June rewriting an app's code must never pass the gate as it.
+    from june_server import gate, sentinel
+
+    assert gate.TOOL_KINDS["make_app"] == gate.TOOL_KINDS["change_app"] == ("app.write",)
+    assert sentinel.KINDS["app.write"].floor == "ask" and sentinel.KINDS["app.write"].default == "ask"
+    state = home.app.state.june
+    meta, _ = state.apps.create("Echo", "mist", ECHO, [])
+    state.gate.sentinel.add_rule("app.write", "*", "deny")  # the owner turns June's app-writing off
+    for tool, args in (("make_app", MAKE), ("change_app", {"id": meta.id, "description": "x", "code": ECHO.replace("runs:", "ran:")})):
+        events, told = asked(home, fake_model, tool, **args)
+        assert "proposal" not in dict(events) and not told.startswith(("It waits", "Waiting"))  # refused, not asked
+    assert [m.title for m in apps_of(home).all()] == ["Echo"] and apps_of(home).code(meta.id) == ECHO

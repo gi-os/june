@@ -1,6 +1,6 @@
 """June's tools for apps: ``make_app``, ``change_app``, ``list_apps`` and ``remove_app`` (the definitions are in ``brain.py``).
 
-Every tool passes the gate (``gate.py``): ``app.make``, ``app.change`` and ``app.remove`` always ask, so
+Every tool passes the gate (``gate.py``): ``app.write`` (making or changing one of her own apps) and ``app.remove`` always ask, so
 making, changing or removing an app waits for the owner's approval like a command does: an approval card
 in chat, or an approval that pauses a Desk task (``State._keep_after_ok``). The card shows what the app
 reads, a line about what it does and its size, not the whole program: the program runs in the sandbox,
@@ -133,7 +133,7 @@ async def _make(state, apps: Apps, args: dict, approver, cloud: bool, turn: dict
         ProposalDetail(id="code", label="Code", value=f"{lines_of(code)} lines of Python", editable=False),
         ProposalDetail(id="runs", label="Runs", value=RUNS, editable=False),
     ]
-    return await _acted(state, "app.make", title, why, turn, hand, [title, why, code], f"Make the app {title}", details, approver, done)
+    return await _acted(state, "app.write", title, why, turn, hand, [title, why, code], f"Make the app {title}", details, approver, done)
 
 
 async def _change(state, apps: Apps, args: dict, approver, cloud: bool, turn: dict):
@@ -170,7 +170,7 @@ async def _change(state, apps: Apps, args: dict, approver, cloud: bool, turn: di
         ProposalDetail(id="code", label="Code", value=f"{before} lines become {lines_of(code)} lines of Python", editable=False),
         ProposalDetail(id="runs", label="Runs", value=RUNS, editable=False),
     ]
-    return await _acted(state, "app.change", meta.id, why, turn, hand, [meta.id, why, code], f"Change the app {meta.title}", details, approver, done)
+    return await _acted(state, "app.write", meta.id, why, turn, hand, [meta.id, why, code], f"Change the app {meta.title}", details, approver, done)
 
 
 async def _remove(state, apps: Apps, args: dict, approver, cloud: bool, turn: dict):

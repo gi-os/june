@@ -154,8 +154,7 @@ KINDS: dict[str, Kind] = {
     # The small apps June makes (apps.py). They run in a sandbox with no network, but what they show is the owner's
     # own numbers, and code that ran once is code that stays: making, changing and removing one asks, always.
     "app.read": Kind("allow", reads=True),  # the list of apps, and the code of one
-    "app.make": Kind("ask", floor="ask", limit=(10, HOUR)),
-    "app.change": Kind("ask", floor="ask", limit=(20, HOUR)),
+    "app.write": Kind("ask", floor="ask", limit=(20, HOUR)),  # June makes or changes one of her own apps (not an installed app's tool: that is app.change in 0.11)
     "app.remove": Kind("ask", floor="ask", limit=(10, HOUR)),
     # An app June offers on her own (app_suggestions.py): one that ships with the server, shown but not kept until
     # the owner approves it. Not while June is paused, and not more than a few a day.

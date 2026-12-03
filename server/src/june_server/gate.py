@@ -80,8 +80,8 @@ TOOL_KINDS: dict[str, tuple[str, ...]] = {
     "scheduled": ("memory.read", "job.cancel"),
     # app_tools.py: the small apps June makes (apps.py). Making, changing and removing one always ask.
     "list_apps": ("app.read",),
-    "make_app": ("app.make",),
-    "change_app": ("app.change",),
+    "make_app": ("app.write",),  # June makes or changes one of her own apps: one kind, as in the contract's Autonomy table
+    "change_app": ("app.write",),
     "remove_app": ("app.remove",),
     "add_to_reminders": ("reminders.add",),
     "complete_reminder": ("reminders.done",),
