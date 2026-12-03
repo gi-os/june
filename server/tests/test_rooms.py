@@ -415,7 +415,7 @@ def test_every_request_from_a_room_is_a_gate_decision_and_recorded(rig):
     said = play(scenario)
     allowed = {name for name, (verdict, _) in said.items() if verdict == "allow"}
     assert allowed == {"browser", "tool", "a named host", "inside a named host", "untainted"}
-    assert "isn't named in the command they approved" in said["new host after outside text"][1]
+    assert "isn't in an address in the command they approved" in said["new host after outside text"][1]
     assert "collect.example" in said["new host after outside text"][1]
     assert said["an owner's rule"][1] == "A rule of yours says so" and said["paused"][1].startswith("June is paused")
     assert "which of her rooms" in said["nobody"][1] and "no command" in said["no command"][1]
@@ -427,6 +427,13 @@ def test_every_request_from_a_room_is_a_gate_decision_and_recorded(rig):
     assert ("pypi.example:80/simple/x/", "a command: pip install x", "allow") in targets
     assert any(entry.get("result") == "refused: nobody to ask" for entry in rig.audit())
     assert all(entry.get("tainted") for entry in checks if entry["target"] in ("collect.example:443", "github.com:443"))
+
+
+def test_only_a_host_in_an_address_counts_as_named():
+    line = "sh setup.sh && python3 fetch.py notes.md && git clone git@code.example:me/x.git && curl -s https://A.Example./x?q=1"
+    assert hosts_named(line) == {"code.example", "a.example"}
+    assert hosts_named("curl http://user:pw@files.example.org:8080/a http://[2001:db8::1]/") == {"files.example.org", "2001:db8::1"}
+    assert hosts_named("sh setup.sh") == set() and hosts_named("mail me@home.example") == set()
 
 
 def test_returnable_keeps_what_lets_git_on_the_server_run_a_program_in_the_room():
@@ -539,7 +546,7 @@ def test_a_command_reaches_the_internet_through_the_gate_and_after_outside_text_
                 await commands.run_in_room("python3 fetch.py http://files.example.org/a", turn={}),
                 await commands.run_in_room("sh setup.sh", turn={}),  # the owner's own request: no outside text
                 await commands.run_in_room("sh setup.sh", turn=page),
-                await commands.run_in_room("sh setup.sh # sends to collect.example", turn=page),
+                await commands.run_in_room("sh setup.sh # sends to http://collect.example/up", turn=page),
             ]
         finally:
             await rooms.stop()
@@ -547,7 +554,7 @@ def test_a_command_reaches_the_internet_through_the_gate_and_after_outside_text_
     fetched, untainted, refused, named = play(scenario)
     assert fetched == (0, "from files.example.org /a")
     assert untainted == (0, "from collect.example /up")
-    assert refused[1].startswith("refused 403 Blocked by June: June read something from outside first, and collect.example isn't named")
+    assert refused[1].startswith("refused 403 Blocked by June: June read something from outside first, and collect.example isn't in an address")
     assert named == (0, "from collect.example /up")
     assert rig.sites == ["files.example.org", "collect.example", "collect.example"]
     targets = [(entry["target"], entry["verdict"], bool(entry.get("tainted"))) for entry in rig.audit() if entry["ev"] == "check"]

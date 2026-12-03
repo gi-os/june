@@ -67,12 +67,24 @@ def mode_of(settings) -> str:
     return said if said in MODES else settings.workroom.use
 
 
-_HOSTISH = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+")
+# A host inside an address: scheme://[user@]host, or git's user@host:path.
+_ADDRESS = re.compile(
+    r"[A-Za-z][A-Za-z0-9+.-]*://(?:[^\s/@?#]*@)?(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)"
+    r"|(?<![\w.@-])[A-Za-z0-9._-]+@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+):"
+)
 
 
 def hosts_named(text: str) -> frozenset[str]:
-    """Every word in ``text`` that could be a host name (``github.com``, ``files.example.org``), in lower case."""
-    return frozenset(found.lower() for found in _HOSTISH.findall(text or ""))
+    """The hosts ``text`` names in an address (``https://github.com/x``, ``git@github.com:x``), in lower case.
+
+    Only in an address: a bare word like ``setup.sh`` or ``notes.md`` is a file to the owner who reads the card,
+    and also a domain anyone can buy."""
+    found = set()
+    for url_host, git_host in _ADDRESS.findall(text or ""):
+        host = (url_host or git_host).strip("[]").lower().rstrip(".")
+        if host:
+            found.add(host)
+    return frozenset(found)
 
 
 # --- the gate as the proxy's policy -------------------------------------------------------------
@@ -106,8 +118,10 @@ class GatePolicy:
 
     - Kind ``net.fetch``, target ``host:port`` (and the path, for plain http). The owner's rules for ``net.fetch``
       apply to every room; a pause stops them all.
+    - Every request is recorded, and counts against no limit: the action that started it did (``command.run``,
+      ``mcp.call``, ``browser.navigate``).
     - The browser: what June does with it already passed the gate (``browser.navigate``, typing, clicks); what a page
-      loads by itself is recorded and counts against no limit.
+      loads by itself is recorded.
     - A tool program: the call that hands it June's words passed the gate (``mcp.call``); its traffic is recorded.
     - A command: after outside text, a host its line doesn't name is refused. There is nobody to ask in the middle
       of a command, so the refusal says what to do: ask the owner for a command that names the host.
@@ -138,9 +152,9 @@ class GatePolicy:
             activity = Activity(who, _detail(who))
         tainted = self.gate.tainted(activity.turn)
         new = activity.escalates and tainted and not activity.knows(host)
-        decision = await self.gate.check(
-            "net.fetch", target, activity.detail, tainted=tainted, ask_anyway=new, count=who != BROWSER
-        )
+        # Recorded, but counted against no limit: the action that started it was (command.run, mcp.call,
+        # browser.navigate), and one npm install makes hundreds of requests.
+        decision = await self.gate.check("net.fetch", target, activity.detail, tainted=tainted, ask_anyway=new, count=False)
         if decision.allowed:
             return Verdict.ALLOW, ""
         if decision.denied:
@@ -148,8 +162,8 @@ class GatePolicy:
         self.gate.sentinel.record("net.fetch", target, "refused: nobody to ask", ref=decision.id)
         if new:
             return Verdict.DENY, (
-                f"June read something from outside first, and {host} isn't named in the command they approved. "
-                "Ask them to approve a command that names it"
+                f"June read something from outside first, and {host} isn't in an address in the command they approved. "
+                f"Ask them to approve a command that names it, like https://{host}/"
             )
         return Verdict.DENY, decision.reason or "This needs their OK"
 
@@ -358,7 +372,7 @@ class RoomWorkspace:
         scanned = await self.room.scan(INSIDE)
         now: dict[str, Entry] = {}
         for name, kind, _size, mode, digest in scanned:
-            now[name] = (kind, bool(mode & 0o100), digest)
+            now[name] = (kind, kind == "f" and bool(mode & 0o100), digest)
         changed = [name for name, entry in now.items() if self.room_known.get(name) != entry]
         gone = [name for name in self.room_known if name not in now]
         kept_back: list[str] = []

@@ -82,20 +82,20 @@ What the owner sees: their workspace folder on the server, as it was after the l
 
 Limits: 100,000 files and 64 MB a file. A command that would need more gets a plain error and doesn't run.
 
-**The network.** A command reaches the internet through the room's proxy, and each request is a gate decision. This gives approved commands back the network they lost when the command sandbox landed, under the gate's eye. After outside text in the turn (a page, a tool's answer, a command's output, and later every source PR 150 adds), a command may reach only the hosts its line names, and their subdomains: the owner saw those on the card. Any other host is refused, and the command prints why:
+**The network.** A command reaches the internet through the room's proxy, and each request is a gate decision. This gives approved commands back the network they lost when the command sandbox landed, under the gate's eye. After outside text in the turn (a page, a tool's answer, a command's output, and later every source PR 150 adds), a command may reach only the hosts its line names in an address (`https://github.com/…`, `git@github.com:…`), and their subdomains: the owner saw those on the card. A bare word doesn't count: `setup.sh` is a file to the owner reading the card, and also a domain anyone can buy. Any other host is refused, and the command prints why:
 
 ```
 curl: (56) CONNECT tunnel failed, response 403
 ```
 
-with `Blocked by June: June read something from outside first, and collect.example isn't named in the command they approved. Ask them to approve a command that names it` in the proxy's answer, which June reads and passes on. Nobody can be asked in the middle of a command (a card can't wait inside a 60-second command), so this is a no, not a card. The hook for asking is there (`Activity.allowed`); nothing fills it yet.
+with `Blocked by June: June read something from outside first, and collect.example isn't in an address in the command they approved. Ask them to approve a command that names it, like https://collect.example/` in the proxy's answer, which June reads and passes on. Nobody can be asked in the middle of a command (a card can't wait inside a 60-second command), so this is a no, not a card. The hook for asking is there (`Activity.allowed`); nothing fills it yet.
 
 ## The browser
 
 Chromium runs in the `browser` room. It is started there on its debugging pipe (`--remote-debugging-pipe`, file descriptors 3 and 4), not on a port, so nothing else in the room and no page can reach its debugging channel. The runner carries the pipe over the channel; on the server, `CdpBridge` turns it into a WebSocket on loopback, at a random path only the core knows, which Playwright joins with `connect_over_cdp`. Everything June does in the browser (open, read, click, type, scroll, the owner's live view) is the same code as before, and every one of those still passes the gate in `gate.py`.
 
 - Every request a page makes goes through the room's proxy, loopback included (`--proxy-bypass-list=<-loopback>`), which refuses anything that isn't a public address. A page never gets a route to the home network, to the server, or to the room's own debugging pipe.
-- Each request is a gate decision (`net.fetch`, detail "June's browser"), recorded, and counted against no limit: what June does with a page already passed the gate as `browser.navigate`, `browser.type` and the rest, and a page loads dozens of things by itself.
+- Each request is a gate decision (`net.fetch`, detail "June's browser"), recorded. What June does with a page already passed the gate as `browser.navigate`, `browser.type` and the rest.
 - Sign-ins last between runs: when the browser stops, its cookies and site storage are saved to `<data>/browser/room-state.json` (owner-only), and loaded into a fresh room next time. The old profile folder isn't used while the room is on.
 - **A password and a card still cross the core's memory.** At the last moment, after the owner's approval, the core fetches them from the password manager and types them into the page in the room through the debugging pipe. On the way they are in the core's memory, on the pipe, and in the room's runner and Chromium, which is where a page that holds them is anyway. When the Keys daemon (PR 152) can type them itself, the core won't need to hold them.
 - **Chromium's own sandbox is off in the room** (`--no-sandbox`). It needs user namespaces, which a room with no capabilities doesn't give. A page that breaks Chromium's renderer gets the browser room, which holds the browser's cookies for as long as it runs and nothing else: no workspace, no tool programs, no secrets, no network but the proxy. On the server, Chromium kept its own sandbox, but a renderer that broke out of it was on the server.
@@ -114,10 +114,11 @@ The proxy's policy is `GatePolicy` (`rooms.py`):
 
 - Every request from a room, and from a tool server's door, is `Gate.check("net.fetch", target, detail)`. The target is `host:port`, and for plain http `host:port/path` (never the query). The detail says which hand: a command's line, "June's browser", "the notes tool server".
 - It is written to the audit log like any other decision, with `tainted` when the turn had read outside text. A refusal that nobody could be asked about is recorded as `refused: nobody to ask`.
+- It counts against no limit: the action that started it already did (`command.run`, `mcp.call`, `browser.navigate`), and one `npm install` makes hundreds of requests.
 - The owner's rules apply to every room: `june sentinel rule net.fetch '*.tracker.example*' deny` blocks a host for commands, the browser and tools alike. A pause stops every room's traffic.
 - A read counts as a way out: a `GET` with what June knows in its address sends it as surely as a `POST`. So the taint rule above applies to every request a command makes, not just to uploads.
 - Inside https the proxy sees only the host and port. A site can serve another site's name inside TLS (domain fronting). Reading inside https is the stand-in's job, below.
-- Grants: `Gate.check` is where PR 150's grants turn an `ask` into an `allow`, so once it lands a grant for `net.fetch` on a host covers it here with no change. Until then, a command that needs a host after outside text names it.
+- Grants: `Gate.check` is where PR 150's grants turn an `ask` into an `allow`, so once it lands a grant for `net.fetch` on a host covers it here with no change. Until then, a command that needs a host after outside text names it in an address.
 
 ## Tokens: the stand-in (designed, not built)
 
