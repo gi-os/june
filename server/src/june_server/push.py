@@ -235,6 +235,11 @@ class PushStore:
             self._devices[_owner(bearer)] = {"token": token, "environment": environment, "fetches": fetches}
             self._save()
 
+    def registered(self, bearer: str) -> bool:
+        """Whether the device with this bearer token has a push registration."""
+        with self._lock:
+            return _owner(bearer) in self._devices
+
     def unregister(self, bearer: str) -> None:
         """Forget a device's token: it asked to stop, or it was unpaired."""
         with self._lock:
@@ -504,14 +509,20 @@ def plain_payload(note: Note) -> dict:
 def payload_for(note: Note, *, private: bool = False, notification_id: str | None = None) -> dict:
     """What goes to Apple. Plain: the title and line (or the generic words, for what stays home), as ``plain_payload`` says.
     Private (``NotificationSettings.private``): no words at all. The alert says "June has something for you" and the
-    ``june`` object has the same ids and revision, with ``notification_id`` for a phone that fetches the words from
-    home (and ``mutable-content`` so its notification extension may put them in). Apple sees ids and a revision number,
-    nothing else, so the link in it is the Today screen: the real one comes with the fetched words."""
+    ``june`` object has the same ids, with ``notification_id`` for a phone that fetches the words from home (and
+    ``mutable-content`` so its notification extension may put them in). Apple sees ids, nothing else, so the link in it
+    is the Today screen, and the category only opens the app: the real link, category and revision come with the
+    fetched words."""
     plain = plain_payload(note)
     if not private:
         return plain
-    aps = {"alert": {"title": GENERIC_TITLE}, "sound": "default", "category": plain["aps"]["category"], "thread-id": note.kind}
-    june = {**plain["june"], "link": "june://today"}
+    # Nothing here may be approved without being read: the push opens the app (never Approve and Deny under a notification
+    # that says nothing), and has no revision. The real category and the revision are in the fetched words, for the
+    # extension to set once it has them.
+    category = CATEGORY_OPEN if plain["aps"]["category"] == CATEGORY_APPROVE else plain["aps"]["category"]
+    aps = {"alert": {"title": GENERIC_TITLE}, "sound": "default", "category": category, "thread-id": note.kind}
+    june = {key: value for key, value in plain["june"].items() if key != "revision"}
+    june["link"] = "june://today"
     if notification_id:
         aps["mutable-content"] = 1
         june["notification_id"] = notification_id
@@ -533,7 +544,13 @@ class Words:
     def put(self, notification_id: str, plain: dict) -> None:
         alert, june = plain["aps"]["alert"], dict(plain["june"])
         june["notification_id"] = notification_id
-        words = {"id": notification_id, "title": alert["title"], **({"body": alert["body"]} if alert.get("body") else {}), "june": june}
+        words = {
+            "id": notification_id,
+            "title": alert["title"],
+            **({"body": alert["body"]} if alert.get("body") else {}),
+            "category": plain["aps"]["category"],  # the extension sets it with the words: Approve and Deny only once they can be read
+            "june": june,
+        }
         with self._lock:
             now = clock.now()
             self._items = {key: item for key, item in self._items.items() if item[0] > now}
@@ -627,6 +644,10 @@ class Notifier:
         if self.apns is None or self._loop is None:
             return
         self._loop.call_soon_threadsafe(self._queue.put_nowait, note)
+
+    def may_fetch(self, bearer: str | None) -> bool:
+        """Who may fetch the words of a private push: a paired device that has a push registration, and nobody else."""
+        return bool(bearer) and self.store.registered(bearer) and self.paired(_owner(bearer))
 
     def wake(self) -> None:
         if self._loop is not None:

@@ -37,8 +37,10 @@ def change_notification_settings(body: NotificationPatch, state: State = Depends
 # Not in the schema until the 0.10 text is on main (docs/api.md, "Private notifications"): the words of a private push,
 # for the phone's notification extension. Kept at home for 24 hours.
 @router.get("/notifications/{notification_id}", include_in_schema=False)
-def notification_words(notification_id: str, state: State = Depends(get_state)) -> dict:
-    found = state.notifier.words.get(notification_id)
+def notification_words(notification_id: str, request: Request, state: State = Depends(get_state)) -> dict:
+    # Only a paired device with a push registration (the phone these words were sent for): anything else is a 404, whatever
+    # token it came with.
+    found = state.notifier.words.get(notification_id) if state.notifier.may_fetch(bearer_token(request.headers.get("authorization"))) else None
     if found is None:
         raise not_found("Notification")
     return found

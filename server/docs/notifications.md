@@ -83,25 +83,32 @@ says which mode push is in.
 With `private` on, for every kind (needs_you, reminders, done, suggestions, recap, the browser, a Desk task, the model box):
 
 ```json
-{"aps": {"alert": {"title": "June has something for you"}, "sound": "default", "category": "june.needs_you",
+{"aps": {"alert": {"title": "June has something for you"}, "sound": "default", "category": "june.needs_you.cost",
          "thread-id": "needs_you", "mutable-content": 1},
- "june": {"link": "june://today", "card_id": "card_…", "proposal_id": "prop_…", "revision": 2, "notification_id": "ntf_…"}}
+ "june": {"link": "june://today", "card_id": "card_…", "proposal_id": "prop_…", "notification_id": "ntf_…"}}
 ```
 
-- No title words, no line, no body. Apple sees ids and a revision number, nothing else. The link is the Today screen; the real
-  link comes with the fetched words. The category is the one the note would have had, so the notification extension can keep
-  Approve and Deny when it fetched the words and the proposal can be approved from a notification (a tap-tier one).
-- The phone's notification extension fetches the words: `GET /v1/notifications/{notification_id}` (the device's bearer
-  token) returns `{"id", "title", "body"?, "june": {…, "notification_id"}}`. Those are the words the push would have carried
-  with `private` off, so the same rules apply: what stays home (Money, a `never_send` source, a kept space, a Desk
-  approval) comes back as "June has something for you" with no body. `june.revision` is in them too, for Approve.
+- No title words, no line, no body, and **no `revision`**. Apple sees ids, nothing else. The link is the Today screen; the
+  real link, category and revision come with the fetched words.
+- **Nothing can be approved without being read.** A push that has an Approve and Deny category carries the open-the-app
+  category (`june.needs_you.cost`) instead, and no revision, so Approve and Deny never sit under a notification that says
+  nothing: not on a phone that can't fetch (every app build before the extension), and not when a fetch fails (away from
+  home, a restart, past 24 hours). Reminders, done and the recap keep `june.info`. The extension sets the real category and
+  the revision from the fetched words, once it can show what is being approved. (This changes the first 0.10 text, which
+  kept the real category and the revision in the push. The contract is amended to match.)
+- The phone's notification extension fetches the words: `GET /v1/notifications/{notification_id}` (the device token)
+  returns `{"id", "title", "body"?, "category", "june": {…, "revision"?, "notification_id", "link"}}`. Those are the words
+  the push would have carried with `private` off, so the same rules apply: what stays home (Money, a `never_send` source,
+  a kept space, a Desk approval) comes back as "June has something for you" with no body. `category` is the one to set
+  (`june.needs_you` for a tap-tier proposal), and `june.revision` is what Approve sends.
   **They are kept at home in memory only, for 24 hours** (a restart forgets them, and the phone keeps the plain alert),
-  at most 500 at a time, and are never written to disk. An unknown or expired id is `404`. The route is not in the OpenAPI
-  schema until the 0.10 text is on main.
+  at most 500 at a time, and are never written to disk. Only a **paired device that has a push registration** may fetch
+  them: anything else, including a device that never registered or stopped push, gets `404`, as does an unknown or expired
+  id. The route is not in the OpenAPI schema until the 0.10 text is on main.
 - `fetches: true` in `PUT /v1/devices/push` says the app has such an extension. A device that didn't send it gets the
-  plain alert with no words and no `notification_id`, and nothing is kept for it.
+  plain alert with no words and no `notification_id` (and the same open-the-app category), and nothing is kept for it.
 - The extension needs the device token to fetch (share it with the app in the Keychain). If it can't reach the server in
-  time, the plain alert stays, and Approve on it opens the app.
+  time, the plain alert stays and opens the app.
 - Not built here: `read_outside` on proposals and pushes (a proposal raised after outside text can't be approved from a
   notification), which comes with the proposals' side of 0.10.
 

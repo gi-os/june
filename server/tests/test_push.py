@@ -986,9 +986,9 @@ def test_a_private_push_has_no_words_and_the_phone_fetches_them_from_home(push_s
         notification_id = sent.body["june"]["notification_id"]
         # Exactly this, and nothing else: ids and a revision number, no words, and the Today screen as the link.
         assert sent.body == {
-            "aps": {"alert": {"title": "June has something for you"}, "sound": "default", "category": push.CATEGORY_APPROVE, "thread-id": "needs_you", "mutable-content": 1},
-            "june": {"link": "june://today", "card_id": sent.body["june"]["card_id"], "proposal_id": "prop_a", "revision": 1, "notification_id": notification_id},
-        }
+            "aps": {"alert": {"title": "June has something for you"}, "sound": "default", "category": push.CATEGORY_OPEN, "thread-id": "needs_you", "mutable-content": 1},
+            "june": {"link": "june://today", "card_id": sent.body["june"]["card_id"], "proposal_id": "prop_a", "notification_id": notification_id},
+        }  # an ordinary tap-tier proposal, and still no Approve and no revision under a notification that says nothing
         assert notification_id.startswith("ntf_")
         assert not any(word.encode() in sent.raw for word in ("Moonshot", "Four files", "12 MB"))
         # The extension fetches the words, with the payload's revision in them for Approve.
@@ -998,6 +998,7 @@ def test_a_private_push_has_no_words_and_the_phone_fetches_them_from_home(push_s
             "id": notification_id,
             "title": "Move the Moonshot files",
             "body": "Four files, 12 MB",
+            "category": push.CATEGORY_APPROVE,  # the extension sets this and keeps the revision once it has the words
             "june": {"link": "june://today", "card_id": sent.body["june"]["card_id"], "proposal_id": "prop_a", "revision": 1, "notification_id": notification_id},
         }
         assert words_of(client, "ntf_nobody").status_code == 404
@@ -1027,8 +1028,8 @@ def test_a_phone_that_cannot_fetch_gets_the_plain_alert_with_no_words_and_no_id(
         waiting(client, "prop_a", "Move the Moonshot files", kind="calendar", can_undo=True)
         sweep(client)
         sent = fake.pushes[0].body
-        assert sent["aps"] == {"alert": {"title": "June has something for you"}, "sound": "default", "category": push.CATEGORY_APPROVE, "thread-id": "needs_you"}
-        assert "notification_id" not in sent["june"] and "Moonshot" not in json.dumps(sent)
+        assert sent["aps"] == {"alert": {"title": "June has something for you"}, "sound": "default", "category": push.CATEGORY_OPEN, "thread-id": "needs_you"}
+        assert "notification_id" not in sent["june"] and "revision" not in sent["june"] and "Moonshot" not in json.dumps(sent)  # nothing to approve, blind
         assert client.app.state.june.notifier.words._items == {}  # nothing is kept for a phone that won't fetch it
     finally:
         client.__exit__(None, None, None)
@@ -1092,8 +1093,10 @@ def test_private_mode_sends_none_of_the_words_for_any_kind_and_home_has_them(pus
                 assert word.encode() not in sent.raw, (label, word)
             fetched = words_of(client, sent.body["june"]["notification_id"]).json()
             assert fetched["title"] != "" and fetched["june"]["notification_id"] == sent.body["june"]["notification_id"], label
+            assert "revision" not in sent.body["june"], label  # only the words carry it
+            assert sent.body["aps"]["category"] != push.CATEGORY_APPROVE, label
             if note.revision is not None:
-                assert sent.body["june"]["revision"] == note.revision == fetched["june"]["revision"], label
+                assert fetched["june"]["revision"] == note.revision and fetched["category"] == push.CATEGORY_APPROVE, label
     finally:
         client.__exit__(None, None, None)
 
@@ -1132,3 +1135,35 @@ def test_doctor_says_which_mode_push_is_in(push_settings):
     client = start(push_settings, token=None)  # private off
     client.__exit__(None, None, None)
     assert "carry their titles and lines" in Doctor(None, None, push_settings).push().text
+
+
+def test_only_a_paired_device_with_a_push_registration_fetches_the_words(push_settings, fake, now):
+    first = private_phone(push_settings)
+    second = TestClient(first.app, client=("127.0.0.1", 50000))
+    other = second.post("/v1/pair", json={"code": PAIR_CODE, "device_name": "No push"}).json()["token"]
+    second.headers["Authorization"] = f"Bearer {other}"
+    try:
+        waiting(first)
+        sweep(first)
+        notification_id = fake.pushes[0].body["june"]["notification_id"]
+        assert words_of(first, notification_id).status_code == 200
+        # Paired, but it never registered for push: it is not the phone these words were sent for.
+        assert second.get(f"/v1/notifications/{notification_id}").status_code == 404
+        # A phone that stopped push can't fetch either.
+        empty(first.delete("/v1/devices/push"))
+        assert words_of(first, notification_id).status_code == 404
+    finally:
+        first.__exit__(None, None, None)
+
+
+def test_a_phone_that_cannot_fetch_cannot_approve_from_the_lock_screen_either(push_settings, fake, now):
+    client = private_phone(push_settings, fetches=False)
+    try:
+        waiting(client, "prop_a", "Move the files", kind="calendar", can_undo=True)
+        sweep(client)
+        sent = fake.pushes[0].body
+        assert sent["aps"]["category"] == push.CATEGORY_OPEN and "revision" not in sent["june"]
+        # And one the fetch failed for (a restart forgot the words): the same alert, with the same open category.
+        assert client.app.state.june.notifier.words.get(sent["june"].get("notification_id", "ntf_none")) is None
+    finally:
+        client.__exit__(None, None, None)
