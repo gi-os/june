@@ -239,6 +239,7 @@ class Watch:
         self.failures: Counter[str] = Counter()
         self.changed = False  # something in this turn changed something, or may have
         self.helper = None  # Claude, once it takes the turn
+        self.notes: list[str] = []  # steer notes this turn read (threads.py): they go to Claude with it, or keep it home
         self.blocked: str | None = None  # why Claude couldn't, once that was asked
         self._looked_again = False
         # Only a turn on the model at home, on your own words: a turn that carries on from a tool server's
@@ -300,7 +301,7 @@ class Watch:
     def _hand_off(self) -> bool:
         if not self._may or self.helper is not None:
             return self.helper is not None
-        self.helper, self.blocked = helper(self.state, self.text, len(self.images or []))
+        self.helper, self.blocked = helper(self.state, "\n\n".join([self.text, *self.notes]), len(self.images or []))
         if self.helper is not None and self.changed:
             self.helper, self.blocked = None, CHANGED  # Claude would do it all again
         if self.helper is None:
