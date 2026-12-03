@@ -433,3 +433,16 @@ def test_a_queued_note_repeated_with_a_link_in_it_leaves_no_old_entry_to_overwri
     state(real).stream.release(now["now"])
     (again,) = [c for c in real.get("/v1/today").json()["cards"] if c["id"] == "card_ntf_1"]
     assert again["body"] == "Renew it at library.example.org now"  # a release doesn't bring the old words back
+
+
+def test_a_kept_note_turned_away_on_a_repeat_stays_kept_and_a_later_repeat_updates_it(real, now):
+    now["now"] = at(10)
+    raise_note(real, a_note())
+    (card,) = stream_cards(real, "app")
+    press(real, card["id"], "act_keep")
+    raise_note(real, a_note(items=[], text="Dune is due Dec 5, said with nothing to rest on"))  # turned away: no sources
+    (same,) = stream_cards(real, "app")
+    assert same["body"] == "Dune is due Dec 5" and same["stream"]["kept"] is True  # left exactly as it was
+    raise_note(real, a_note(text="Dune is due Dec 5, one day left"))  # a grounded repeat
+    (again,) = stream_cards(real, "app")
+    assert again["body"] == "Dune is due Dec 5, one day left" and again["stream"]["kept"] is True and again["id"] == card["id"]
