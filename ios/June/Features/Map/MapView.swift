@@ -134,6 +134,7 @@ struct MapView: View {
                 Text("Map").serif(36, relativeTo: .largeTitle).accessibilityAddTraits(.isHeader)
                 Text(shownMode == .map
                      ? PlacesText.summary(places.places.count)
+                     : store.boardsLoaded && boards.isEmpty ? "Nothing on the map yet. Boards and places appear as June learns your life."
                      : "Everything · \(CountText.count(boards.count, "board")) · \(CountText.items(boards.reduce(0) { $0 + $1.count }))")
                     .font(.footnote).foregroundStyle(Color.ink3)
                 if places.available != true, let message = places.errorMessage {

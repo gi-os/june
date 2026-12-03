@@ -246,7 +246,7 @@ struct MeetingView: View {
             case .denied:
                 Text("Microphone is off for June. Turn it on in Settings.").font(.footnote).foregroundStyle(Color.ink2)
             case .failed:
-                Text("Could not record.").font(.footnote).foregroundStyle(Color.ink2)
+                Text("Could not record. Try again.").font(.footnote).foregroundStyle(Color.ink2)
             default: EmptyView()
             }
             if let error = meetings.errorMessage {

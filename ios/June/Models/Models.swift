@@ -540,6 +540,9 @@ enum JuneAPIError: Error, LocalizedError, Sendable, Equatable {
     case invalid(field: String, message: String)
     case badResponse
 
+    /// What a person reads when the server's answer cannot be understood.
+    static let unreadableAnswer = "Could not read the server's answer. Update June on this phone, or try again."
+
     /// The server no longer accepts this phone's token.
     var isUnauthorized: Bool {
         if case .server(_, let code, _) = self { return code == "unauthorized" }
@@ -554,7 +557,7 @@ enum JuneAPIError: Error, LocalizedError, Sendable, Equatable {
         case .server(_, _, let message):
             isUnauthorized ? "Pair this phone in Settings." : message
         case .invalid(_, let message): message
-        case .badResponse: "Could not read the response."
+        case .badResponse: Self.unreadableAnswer
         }
     }
 }

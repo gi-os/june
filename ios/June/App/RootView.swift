@@ -127,8 +127,10 @@ struct RootView: View {
                 .environment(\.windowHeight, geo.size.height + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom)
         }
         .background(Color.paper.ignoresSafeArea())
-        .alert("Tasks open in Desk on iPad and Mac.", isPresented: Bindable(store).showDeskNotice) {
+        .alert("Open this on iPad or Mac", isPresented: Bindable(store).showDeskNotice) {
             Button("OK", role: .cancel) {}
+        } message: {
+            Text("Tasks open in the Desk, which is on iPad and Mac.")
         }
         // A Today card's Connect that did not end connected.
         .alert("Could not connect", isPresented: Binding(get: { setupStore.linkFailure != nil },

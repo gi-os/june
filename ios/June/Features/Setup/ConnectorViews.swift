@@ -178,7 +178,7 @@ struct MoreToConnectScreen: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
             }
-            .alert("Could not finish", isPresented: Binding(get: { setup.errorMessage != nil },
+            .alert(setup.errorTitle ?? "Could not finish", isPresented: Binding(get: { setup.errorMessage != nil },
                                                             set: { if !$0 { setup.errorMessage = nil } })) {
                 Button("OK", role: .cancel) {}
             } message: { Text(setup.errorMessage ?? "") }

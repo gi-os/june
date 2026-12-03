@@ -73,7 +73,7 @@ struct WikiPageView: View {
         .alert("Could not save", isPresented: Binding(get: { notice != nil }, set: { if !$0 { notice = nil } })) {
             Button("OK", role: .cancel) {}
         } message: {
-            if let notice { Text(notice) }
+            if let notice { Text(ErrorText.askingToTryAgain(notice)) }
         }
     }
 
