@@ -78,6 +78,10 @@ def test_a_call_has_no_tools_so_it_offers_no_profile_line():
         ("Call me Sam（Lee）", "Sam"),
         ("Call me Anne-Marie", "Anne-Marie"),  # a hyphen or an apostrophe inside a word stays
         ("Call me O'Neil", "O'Neil"),
+        ("Call me María\u00a0José", "María José"),  # a no-break space inside a name is a space
+        ("Call me 山田\u3000花子", "山田 花子"),  # an ideographic space too
+        ("call me\u00a0Gio", "Gio"),
+        ("Call me Sam\nAnd I like tea", "Sam"),  # a line break still ends it
         ("I run on weekday mornings.", ""),
     ],
 )

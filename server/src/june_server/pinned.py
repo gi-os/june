@@ -107,10 +107,10 @@ def fenced(field: str, text: str) -> str:
 # after "but", "please", "just" (not "my dog will call me out"), or else "My name is Sam" / "Name: Sam" on a line.
 _REST = r"([^\n.,;:!?()\[\]\"“”]{1,80})"  # the words after it, up to the end of the clause
 _CALL_ME = re.compile(
-    rf"(?:^|(?<=[.!?;,])|\b(?:but|please|just|so|and)\b)[^\w\n]*(?:please\s+)?(?:call me|i go by)[ \t]+{_REST}",
+    rf"(?:^|(?<=[.!?;,])|\b(?:but|please|just|so|and)\b)[^\w\n]*(?:please\s+)?(?:call me|i go by)[^\S\n]+{_REST}",
     re.IGNORECASE | re.MULTILINE,
 )
-_NAME_IS = re.compile(rf"^[^\w\n]*(?:my name is|my name's|name:)[ \t]*{_REST}", re.IGNORECASE | re.MULTILINE)
+_NAME_IS = re.compile(rf"^[^\w\n]*(?:my name is|my name's|name:)[^\S\n]*{_REST}", re.IGNORECASE | re.MULTILINE)
 # Words that end a name ("Sam for short", "Gio from now on", "Gio please"), and as the first word mean "call me" is
 # about a phone call, not a name ("For urgent issues, call me directly", "call me back tomorrow").
 _NOT_A_NAME = {
@@ -130,10 +130,11 @@ def _name_word(word: str) -> bool:
 
 
 def _name(rest: str) -> str:
-    """The name at the start of ``rest``: the run of letters, combining marks and spaces before the first other
-    character, so punctuation in any script ends it ("Sam —nice to meet you", "美咲。", "Sam（Lee）"), after any
-    opening marks ("「美咲」"). An apostrophe or hyphen inside a word stays ("O'Neil", "Anne-Marie"). Up to three
-    words, and a word that only follows a name ("for short", "please") ends it."""
+    """The name at the start of ``rest``: the run of letters, combining marks and spaces (any but a line break, so a
+    no-break or an ideographic space too) before the first other character, so punctuation in any script ends it
+    ("Sam —nice to meet you", "美咲。", "Sam（Lee）"), after any opening marks ("「美咲」"). An apostrophe or hyphen
+    inside a word stays ("O'Neil", "Anne-Marie"). Up to three words, and a word that only follows a name ("for short",
+    "please") ends it."""
     def letter(char: str) -> bool:
         return unicodedata.category(char)[0] in "LM"
 
@@ -142,7 +143,7 @@ def _name(rest: str) -> str:
     while start < len(rest) and not letter(rest[start]) and unicodedata.category(rest[start])[0] in "PS":
         start += 1
     end = start
-    while end < len(rest) and (letter(rest[end]) or rest[end] in " \t'’-"):
+    while end < len(rest) and (letter(rest[end]) or rest[end] in "'’-" or (rest[end].isspace() and rest[end] != "\n")):
         end += 1
     kept: list[str] = []
     for word in rest[start:end].split():
