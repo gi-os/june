@@ -1,0 +1,117 @@
+import SwiftUI
+
+/// What June will do on her own, and when (contract 0.11, Jobs).
+struct JobsView: View {
+    @Environment(JobsStore.self) private var jobs
+
+    var body: some View {
+        List {
+            if jobs.jobs.isEmpty, !jobs.isLoading {
+                Text("Nothing scheduled.").foregroundStyle(Color.ink3)
+            }
+            ForEach(jobs.jobs) { job in
+                NavigationLink {
+                    JobDetailView(jobID: job.id)
+                } label: {
+                    row(job)
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(JobText.spoken(job))
+                .accessibilityIdentifier("job-\(job.id)")
+            }
+            if let message = jobs.errorMessage {
+                Text(message).foregroundStyle(Color.clayText).accessibilityIdentifier("jobsError")
+            }
+        }
+        .navigationTitle("Jobs")
+        .navigationBarTitleDisplayMode(.inline)
+        .task { await jobs.load() }
+        .refreshable { await jobs.load() }
+    }
+
+    private func row(_ job: Job) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(job.title).font(.body.weight(.semibold)).foregroundStyle(Color.ink)
+            Text(job.when).font(.subheadline).foregroundStyle(Color.ink3)
+            Text(JobText.next(job)).font(.footnote).foregroundStyle(job.paused ? Color.ochreText : Color.ink3)
+            if let last = job.last {
+                Text(JobText.runLine(last)).font(.footnote).foregroundStyle(last.result == .failed ? Color.clayText : Color.ink3)
+                    .lineLimit(2)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(minHeight: 44)
+    }
+}
+
+/// One job: how it ran lately, and Pause, Run now and Delete.
+struct JobDetailView: View {
+    let jobID: String
+    @Environment(JobsStore.self) private var jobs
+    @Environment(\.dismiss) private var dismiss
+    @State private var confirmingDelete = false
+
+    private var job: Job? { jobs.jobs.first { $0.id == jobID } }
+
+    var body: some View {
+        Form {
+            if let job {
+                Section {
+                    LabeledContent("Runs", value: job.when)
+                    LabeledContent("Next", value: JobText.next(job))
+                    LabeledContent("What it may do", value: JobText.acts(job))
+                    if let grants = job.grantIds, !grants.isEmpty {
+                        LabeledContent("Grants", value: grants.count == 1 ? "1 grant" : "\(grants.count) grants")
+                    }
+                    if let prompt = job.prompt, !prompt.isEmpty { LabeledContent("Does", value: prompt) }
+                } header: {
+                    Text(JobText.kind(job))
+                }
+                Section {
+                    Button(job.paused ? "Resume" : "Pause") { Task { await jobs.setPaused(!job.paused, for: job) } }
+                        .frame(minHeight: 44)
+                        .disabled(jobs.working.contains(job.id))
+                        .accessibilityIdentifier("pauseJob")
+                    Button("Run now") { Task { await jobs.runNow(job) } }
+                        .frame(minHeight: 44)
+                        .disabled(jobs.working.contains(job.id) || job.running == true)
+                        .accessibilityIdentifier("runJob")
+                    if JobsStore.canDelete(job) {
+                        Button("Delete", role: .destructive) { confirmingDelete = true }
+                            .frame(minHeight: 44)
+                            .disabled(jobs.working.contains(job.id))
+                            .accessibilityIdentifier("deleteJob")
+                    }
+                } footer: {
+                    if !JobsStore.canDelete(job) { Text("This one can only be paused. You can remove an app or turn off the nightly work where it is set up.") }
+                }
+                Section("Recent runs") {
+                    let list = jobs.runs[job.id] ?? []
+                    if list.isEmpty { Text("No runs yet.").foregroundStyle(Color.ink3) }
+                    ForEach(list) { run in
+                        Text(JobText.runLine(run)).font(.subheadline)
+                            .foregroundStyle(run.result == .failed ? Color.clayText : Color.ink)
+                            .frame(minHeight: 44, alignment: .leading)
+                    }
+                }
+            } else {
+                Text("This job is gone.").foregroundStyle(Color.ink3)
+            }
+            if let message = jobs.errorMessage {
+                Section { Text(message).foregroundStyle(Color.clayText) }
+            }
+        }
+        .navigationTitle(job?.title ?? "Job")
+        .navigationBarTitleDisplayMode(.inline)
+        .task { if let job { await jobs.loadRuns(job) } }
+        .confirmationDialog("Delete this job?", isPresented: $confirmingDelete, titleVisibility: .visible) {
+            Button("Delete", role: .destructive) {
+                guard let job else { return }
+                Task { await jobs.delete(job); dismiss() }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("It stops running, and its grants end.")
+        }
+    }
+}

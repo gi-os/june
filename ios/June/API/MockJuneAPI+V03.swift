@@ -47,6 +47,16 @@ final class MockState: @unchecked Sendable {
         }
     }
 
+    /// Keep and Not now, the two choices on every stream card.
+    static let streamChoices = [Action(id: StreamAction.keep, label: "Keep", kind: .server, target: ""),
+                                Action(id: StreamAction.notNow, label: "Not now", kind: .server, target: "")]
+
+    /// Adds a card made after the seeds (tests).
+    func adoptCard(_ card: Card) { locked { if !cards.contains(where: { $0.id == card.id }) { cards.append(card) } } }
+
+    /// Not now takes the card off Today for good (June doesn't bring up the same thing for 90 days).
+    func removeCard(_ id: String) { locked { cards.removeAll { $0.id == id } } }
+
     /// Moves the sample order one step; nil once it is ready.
     func advanceOrder() -> Card? {
         locked {
@@ -315,12 +325,16 @@ final class MockState: @unchecked Sendable {
         let meetingSource = SourceRef(kind: .meeting, id: work.id, title: work.title, at: work.startsAt, url: work.service?.url)
         let meetingAction = Action(id: "act_work_meeting", label: "Open meeting", kind: .link, target: "june://meetings/\(work.id)")
         let workCards = [
+            // A follow-up June brought up herself, checked against its source: Keep and Not now.
             Card(id: "card_work_owed", kind: .promise, tag: "Promise", pebble: .clay,
                  title: "You owe Robin the quote by Friday.", body: nil,
-                 actions: [meetingAction], sources: [meetingSource], createdAt: created),
+                 actions: [meetingAction] + MockState.streamChoices, sources: [meetingSource], createdAt: created,
+                 stream: StreamInfo(from: .followUp, priority: .normal, checked: true)),
+            // One she couldn't check: the app says so and draws only Keep and Not now.
             Card(id: "card_work_decisions", kind: .other, tag: "Decisions", pebble: .sage,
                  title: "Project check-in decisions", body: work.notes?.decisions.joined(separator: "\n"),
-                 actions: [meetingAction], sources: [meetingSource], createdAt: created)
+                 actions: [meetingAction] + MockState.streamChoices, sources: [meetingSource], createdAt: created,
+                 stream: StreamInfo(from: .overnight, priority: .low, checked: false))
         ]
         let checkIn = MockJuneAPI.checkInMessage
         let checkIns = MockJuneAPI.checkInDemo ? [
@@ -477,6 +491,7 @@ extension MockJuneAPI {
             p.status = decision == .approve ? .approved : .denied
         }
         guard let updated else { throw Self.notFound }
+        if decision == .approve { MockJobsState.shared.approved(id) }   // a job change takes effect
         let fromChat = MockState.shared.wasRaisedInChat(id)
         if decision == .approve {
             // The answer comes back at once; the outcome arrives later as a `proposal` event on the Today stream.
@@ -540,6 +555,12 @@ extension MockJuneAPI {
         await wait(150)
         let card = MockState.shared.updateCard(cardId) { card in
             switch actionId {
+            case StreamAction.keep:
+                // Nothing to accept: the card stays until you remove it, and drops its Keep.
+                card.stream?.kept = true
+                card.actions.removeAll { $0.id == StreamAction.keep }
+            case StreamAction.notNow:
+                break   // removed below
             case "act_photos_drop":
                 card.title = "Dropped the duplicate"
                 card.actions = []
@@ -563,6 +584,7 @@ extension MockJuneAPI {
             }
         }
         guard let card else { throw Self.notFound }
+        if actionId == StreamAction.notNow { MockState.shared.removeCard(cardId) }
         return card
     }
 

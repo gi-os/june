@@ -3,6 +3,7 @@ import SwiftUI
 struct SettingsView: View {
     @Environment(AppStore.self) private var store
     @Environment(PrivacyStore.self) private var privacy
+    @Environment(JobsStore.self) private var jobs
     @Environment(\.dismiss) private var dismiss
     @State private var code = ""
     @AppStorage("JuneCallTimings") private var showCallTimings = false
@@ -44,6 +45,16 @@ struct SettingsView: View {
                 }
 
                 ConnectSection()
+
+                if jobs.available != false {
+                    Section {
+                        NavigationLink("Jobs") { JobsView() }
+                            .frame(minHeight: 44)
+                            .accessibilityIdentifier("openJobs")
+                    } footer: {
+                        Text("What June does on her own, and when.")
+                    }
+                }
 
                 Section {
                     NavigationLink("Sources") { SourcesScreen() }
@@ -183,6 +194,7 @@ struct SettingsView: View {
             }
         }
         .task { await privacy.load() }
+        .task { await jobs.load() }
         // Runs for Done and for a swipe down alike.
         .onDisappear {
             store.applyServerAddress()

@@ -25,7 +25,7 @@ enum Pebble: String, LenientEnum, Sendable, CaseIterable {
 
 struct SourceRef: Codable, Hashable, Sendable {
     enum Kind: String, LenientEnum, Sendable {
-        case mail, chat, calendar, note, photo, message, file, task, web, meeting, other
+        case mail, chat, calendar, note, photo, message, file, task, web, meeting, app, activity, other
         static var fallback: Kind { .other }
     }
     var kind: Kind
@@ -134,6 +134,8 @@ struct Card: Codable, Hashable, Identifiable, Sendable {
     var view: CardView?
     /// The proposal this card asks you to approve.
     var proposalId: String?
+    /// Set on a card June brought up herself (contract 0.11, The stream): Keep and Not now, and what it rests on.
+    var stream: StreamInfo?
 }
 
 struct TodayResponse: Codable, Sendable {
