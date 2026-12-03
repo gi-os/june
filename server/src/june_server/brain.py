@@ -829,6 +829,38 @@ def fitting_skills(skills: Iterable, text: str, limit: int = 2) -> list:
     return [skill for _, skill in sorted(scored, key=lambda pair: -pair[0])[:limit]]
 
 
+def who_you_are_texting(name: str = "", on_call: bool = False) -> str:
+    """Who June is talking to, said once and plainly at the top of a prompt. The rest of what she reads (her notes,
+    the pinned texts, tool results, the server's own notes) speaks of that person as "they", and a local model mirrors
+    that wording back unless it is told who "they" is. The same with or without tools, so the start of the prompt
+    stays the same from turn to turn; how to change the name is with the tools (``CALL_ME``)."""
+    name = name.strip()
+    if on_call:  # a call's prompt is read before every first word, so it gets the rule in one line
+        return f"You're on a call with {name or 'the person you work for'}{', the person you work for' if name else ''}. Say \"you\" to them, never \"they\" or \"the owner\" about them."
+    if name:
+        first = f"You're texting with {name}. {name} is the person you work for, and the one reading your replies."
+    else:
+        first = (
+            "You're texting with the person you work for, the one reading your replies. You don't know their name "
+            "yet. Don't make one up; leave it out."
+        )
+    rest = (
+        " Wherever your notes, their instructions and profile, tool results or the server's notes say \"they\", "
+        "\"them\" or \"the owner\" about the person you work for, that is this same person. Talk to them as "
+        "\"you\". Never call them \"the owner\" or \"the user\", and never talk about them in the third person"
+        + (", by name or otherwise." if name else ".")
+    )
+    return first + rest
+
+
+# With tools: a new name goes through their profile, as a card they approve. Nothing reads it back out yet: the
+# model sees the profile, so "Call me ..." there is enough for it.
+CALL_ME = (
+    "## What you call them\n\nTo change what you call them, offer it for their profile with suggest_pinned "
+    "(\"Call me ...\"), and if their profile says what to call them, use that."
+)
+
+
 def system_prompt(
     soul: str,
     today: dt.date,
@@ -839,20 +871,17 @@ def system_prompt(
     withheld: Iterable[str] = (),
     touched: Iterable[str] = (),
     their_words: bool = False,
+    on_call: bool = False,
 ) -> str:
     """``their_words``: ``message`` is only what the owner wrote, so its asks may be listed back (a turn that
     carries on after a card or a tool server holds outside text, which never goes into this prompt unfenced)."""
     parts = [soul.strip()] if soul.strip() else []
-    who = (
-        f"You're texting with {name.strip()}."
-        if name.strip()
-        else "You don't know their name yet. Don't make one up; leave it out."
-    )
+    who = who_you_are_texting(name, on_call=on_call)
     honest = (
         "Facts about their life, people, devices and plans come only from your notes below, your memory tools "
         "or this conversation. If you still don't have it after looking, say so in a few words (\"don't have that one\"). Never fill a gap with a guess."
     )
-    parts.append(f"## Right now\n\nToday is {today:%A, %B} {today.day}, {today.year}. {who}\n\n{honest}")
+    parts.append(f"## Right now\n\n{who}\n\nToday is {today:%A, %B} {today.day}, {today.year}.\n\n{honest}")
     parts.append(FENCED)
     words = meaningful_words(message)
     described = [describe(page, words) for page in pages]
@@ -893,6 +922,7 @@ def system_prompt(
         parts.append(SKILL_GUIDE.format(listing=listing or "You have none yet."))
         # A turn with tools: how to keep going when something is missing, and how to take a list of asks.
         parts.append(WORK_THE_PROBLEM)
+        parts.append(CALL_ME)
         if their_words and (asks := several_asks(message)):
             parts.append(RAMBLE_GUIDE.format(asks="\n".join(f"{n}. {ask[:200]}" for n, ask in enumerate(asks[:8], 1))))
     return "\n\n".join(parts)
