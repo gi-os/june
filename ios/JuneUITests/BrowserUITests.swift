@@ -104,7 +104,11 @@ final class BrowserUITests: XCTestCase {
         let app = launch()
         app.buttons["Settings"].firstMatch.tap()
         let row = app.buttons["openBrowser"]
-        XCTAssertTrue(row.waitForExistence(timeout: 10), "No browser row in Settings")
+        // The row sits below the fold, and the list only builds it once it scrolls near.
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 10), "Settings didn't open")
+        let list = app.collectionViews.firstMatch
+        for _ in 0..<10 where !row.isHittable { list.swipeUp() }
+        XCTAssertTrue(row.isHittable, "No browser row in Settings")
         row.tap()
         XCTAssertTrue(app.images["browserFrame"].firstMatch.waitForExistence(timeout: 10), "Settings didn't open the browser")
         XCTAssertTrue(app.staticTexts["browserState"].waitForLabel("June needs you", timeout: 10))
