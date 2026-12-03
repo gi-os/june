@@ -107,16 +107,23 @@ struct NotificationSettingsView: View {
                 .frame(minHeight: 44)
                 .accessibilityIdentifier("quietHours")
             if let quiet = settings.quiet {
-                DatePicker("From", selection: Binding(get: { QuietTime.date(quiet.from) },
-                                                      set: { notifications.setQuiet(from: QuietTime.text($0)) }),
-                           displayedComponents: .hourAndMinute)
-                    .frame(minHeight: 44)
-                    .accessibilityIdentifier("quietFrom")
-                DatePicker("To", selection: Binding(get: { QuietTime.date(quiet.to) },
-                                                    set: { notifications.setQuiet(to: QuietTime.text($0)) }),
-                           displayedComponents: .hourAndMinute)
-                    .frame(minHeight: 44)
-                    .accessibilityIdentifier("quietTo")
+                // The words are our own text, so they follow Dynamic Type; the picker keeps "From" for VoiceOver.
+                LabeledContent("From") {
+                    DatePicker("From", selection: Binding(get: { QuietTime.date(quiet.from) },
+                                                          set: { notifications.setQuiet(from: QuietTime.text($0)) }),
+                               displayedComponents: .hourAndMinute)
+                        .labelsHidden()
+                        .accessibilityIdentifier("quietFrom")
+                }
+                .frame(minHeight: 44)
+                LabeledContent("To") {
+                    DatePicker("To", selection: Binding(get: { QuietTime.date(quiet.to) },
+                                                        set: { notifications.setQuiet(to: QuietTime.text($0)) }),
+                               displayedComponents: .hourAndMinute)
+                        .labelsHidden()
+                        .accessibilityIdentifier("quietTo")
+                }
+                .frame(minHeight: 44)
             }
         } footer: {
             Text("During quiet hours only reminders come through. Things that need you wait until they end.")

@@ -135,8 +135,9 @@ final class PushActivityUITests: XCTestCase {
         let quiet = app.switches["quietHours"]
         scrollTo(quiet, in: app)
         XCTAssertEqual(quiet.value as? String, "1")
+        // The rows under the switch aren't built until the list scrolls to them.
         let from = element(app, "quietFrom")
-        XCTAssertTrue(from.waitForExistence(timeout: 5), "No start time:\n\(app.debugDescription)")
+        scrollTo(from, in: app)
         XCTAssertTrue(element(app, "quietTo").exists)
         let before = from.value as? String
         from.tap()
@@ -159,7 +160,7 @@ final class PushActivityUITests: XCTestCase {
         XCTAssertFalse(element(app, "quietFrom").exists)
         flip(quiet)
         XCTAssertEqual(quiet.value as? String, "1")
-        XCTAssertTrue(element(app, "quietFrom").waitForExistence(timeout: 5))
+        scrollTo(element(app, "quietFrom"), in: app)
     }
 
     @MainActor

@@ -45,6 +45,9 @@ final class AccessibilityAuditTests: XCTestCase {
         ("Chat", "New skill"), ("Chat", "Today"),
         // Ink on paper (about 8:1) under the top tab bar's glass on wide layouts; the same style passes on the phone.
         ("Proposal", "ready at 8:10"),
+        // The day names at the top of What June Did sit right under the nav bar's glass on iPad; they are ink (about 14:1)
+        // on paper, the same style as the headers that pass on the phone.
+        ("What June Did", "Today"), ("What June Did", "Yesterday"),
         // On wide layouts the left page's last card sits under the ask bar's glass when the audit measures it.
         ("Proposal", "Ticket"),
     ]

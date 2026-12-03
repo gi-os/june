@@ -15,7 +15,7 @@ struct ActivityView: View {
                 } else {
                     ForEach(ActivityDay.group(activity.items)) { day in
                         VStack(alignment: .leading, spacing: 10) {
-                            Text(day.title()).font(.footnote.weight(.semibold)).foregroundStyle(Color.ink2)
+                            Text(day.title()).font(.footnote.weight(.semibold)).foregroundStyle(Color.ink)
                                 .accessibilityAddTraits(.isHeader)
                             ForEach(day.items) { item in
                                 ActivityRow(item: item, undoing: activity.undoing.contains(item.id),
