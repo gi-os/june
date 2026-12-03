@@ -273,6 +273,27 @@ def fill_card(backend, card: dict, origin: str) -> Hand:
     return Hand("fill the card", lambda: backend.fill_card(card, origin), str)
 
 
+def issue_card(cards, proposal_id: str, amount: str, currency: str, merchant: str, origin: str) -> Hand:
+    """A one-time card for one approved purchase (``cards.py``). Returns its record and the stand-in for its number."""
+    return Hand("make a one-time card", lambda: cards.issue(proposal_id, amount, currency, merchant, origin), lambda made: f"card ending {made[0].last4}")
+
+
+def fill_one_time_card(backend, vault, stand_in: str, origin: str) -> Hand:
+    """A one-time card into the checkout: the vault gives the number for the stand-in once, only on the origin the
+    owner approved, at the moment it is typed in. It goes nowhere else (never the log), and is dropped after."""
+
+    async def go() -> str:
+        details = vault.redeem(stand_in, origin)
+        if details is None:
+            return "gone"
+        try:
+            return await backend.fill_card(details, origin)
+        finally:
+            details.clear()
+
+    return Hand("fill the card", go, str)
+
+
 def agent_tool(tools, name: str, arguments: dict, turn: dict) -> Hand:
     """One of the agent tools (mail, calendar, drafts, things for later). Returns (what to tell the model, line)."""
     return Hand(name, lambda: tools.run(name, arguments, turn))
