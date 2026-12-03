@@ -54,9 +54,8 @@ MOST_APPS = 30
 NOTES_A_DAY = 50  # per app
 HIGH_PUSHES_A_DAY = 2  # per app
 FREE_READS = 20  # after outside text, read calls per app per task that run without asking (if their words pass)
-# The exit rule's words: runs of letters or digits in any script, of any length, compared after NFKC and case folding
-# (so full-width and look-alike compatibility forms are the same word). Between them only a few plain separators.
-_TOKEN = re.compile(r"[^\W_]+")
+# The exit rule's words: runs of letters or digits in any script, of any length, with their attached marks, compared
+# after NFKC and case folding (so full-width forms are the same word). Between them only a few plain separators.
 SEPARATORS = frozenset(" .,:;'\"!?()-/&+#_")
 MOST_BETWEEN = 3  # separators between two words: a short run, so they can't spell anything out themselves
 
@@ -95,17 +94,41 @@ def _fold(word: str) -> str:
     return unicodedata.normalize("NFKC", word.casefold())
 
 
+def _split(text: str) -> tuple[list[str], list[str]]:
+    """The words of ``text`` (runs of letters and digits, with the marks attached to them: some accented capitals
+    have no single letter until case folding) and what stands between them. A mark with no letter before it is
+    between words, where it is refused."""
+    words: list[str] = []
+    between: list[str] = []
+    word = gap = ""
+    for char in _plain(text):
+        if char.isalnum() or (word and unicodedata.category(char).startswith("M")):
+            if not word:
+                between.append(gap)
+                gap = ""
+            word += char
+        else:
+            if word:
+                words.append(word)
+                word = ""
+            gap += char
+    if word:
+        words.append(word)
+    between.append(gap)
+    return words, between
+
+
 def _words(text: str) -> set[str]:
-    return {_fold(word) for word in _TOKEN.findall(_plain(text))}
+    return {_fold(word) for word in _split(text)[0]}
 
 
 def _only_known(text: str, known: set[str]) -> bool:
     """Every word in ``text`` is known, whatever its script or length, and what is between the words is a short run
     of plain separators: no letter, digit, mark, symbol or other character of any script is left unread."""
-    plain = _plain(text)
-    if any(_fold(word) not in known for word in _TOKEN.findall(plain)):
+    words, between = _split(text)
+    if any(_fold(word) not in known for word in words):
         return False
-    return all(len(between) <= MOST_BETWEEN and set(between) <= SEPARATORS for between in _TOKEN.split(plain))
+    return all(len(gap) <= MOST_BETWEEN and set(gap) <= SEPARATORS for gap in between)
 
 
 def from_owner_or_app(arguments: Any, schema: dict, owner: str, app: str) -> bool:
