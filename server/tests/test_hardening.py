@@ -2,6 +2,7 @@
 
 import os
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -194,6 +195,13 @@ def test_settings_that_matter_for_a_reachable_server(tmp_path):
         assert levels(found, text) == {"warn"}, text
 
 
+def test_the_claude_app_s_address_counts_as_a_public_one(tmp_path):
+    loose = Settings(server=ServerSettings(data_dir=tmp_path, connect_url="http://june.example.org", docs=True), actions=ActionSettings(daily_spending_cap="50"))
+    found = h.check_settings(loose)
+    assert levels(found, "connect_url is plain http") == {"fail"}
+    assert levels(found, "documentation pages") == {"warn"}
+
+
 def test_a_laptop_with_no_public_address_only_gets_the_spending_warning(tmp_path):
     found = h.check_settings(Settings(server=ServerSettings(data_dir=tmp_path)))
     assert [item.what for item in found] == ["There is no daily spending cap."]
@@ -235,3 +243,14 @@ def test_check_all_runs_every_part(data, tmp_path):
     found = h.check_all(settings)
     assert levels(found, "Only you can open") == {"ok"}
     assert levels(found, "spending cap") == {"warn"}
+
+
+def test_a_relative_config_path_is_checked_like_the_absolute_one(tmp_path, monkeypatch):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    (tmp_path / ".gitignore").write_text("*.local.toml\n")
+    (tmp_path / "config").mkdir()
+    config = tmp_path / "config" / "june.local.toml"
+    config.write_text("x")
+    monkeypatch.chdir(tmp_path)
+    assert h._git_ignores(config) is True
+    assert h._git_ignores(Path("config/june.local.toml")) is True

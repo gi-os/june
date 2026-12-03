@@ -15,16 +15,23 @@ deleted.
 What a skill may hold is checked before it's saved: a short name, a one-line
 description, instructions of a sane length, and nothing that looks like a
 key, a password or a private key.
+
+Each skill says where it came from in its front matter (``origin``, as for a
+wiki fact). One June saves with ``save_skill`` is ``yours``: the gate holds
+that tool back once a turn has read anything from outside, so its steps come
+from your chat. The skills that came with June count as yours too. A skill
+saved before June kept track has no origin, and counts as outside.
 """
 
 from __future__ import annotations
 
 import os
+import hashlib
 import re
 import shutil
 import subprocess
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,47}$")
@@ -34,6 +41,7 @@ BUNDLED = Path(__file__).parent / "bundled_skills"
 MOST_DESCRIPTION = 300
 MOST_INSTRUCTIONS = 20_000
 ARCHIVE = ".archive"
+ORIGINS = ("yours", "your_data", "outside")
 
 # Things a skill must never hold. Checked on every save.
 _SECRETS = [
@@ -53,10 +61,12 @@ class Skill:
     name: str
     description: str
     instructions: str
+    origin: str | None = None  # one of ORIGINS; None: saved before June kept track ("from before")
 
 
 def render(skill: Skill) -> str:
-    return f"---\nname: {skill.name}\ndescription: {skill.description}\n---\n\n{skill.instructions.strip()}\n"
+    origin = f"origin: {skill.origin}\n" if skill.origin else ""
+    return f"---\nname: {skill.name}\ndescription: {skill.description}\n{origin}---\n\n{skill.instructions.strip()}\n"
 
 
 def parse(text: str) -> Skill | None:
@@ -68,7 +78,8 @@ def parse(text: str) -> Skill | None:
     )
     if not head.get("name") or not head.get("description"):
         return None
-    return Skill(name=head["name"], description=head["description"], instructions=match.group(2).strip())
+    origin = head.get("origin") if head.get("origin") in ORIGINS else None
+    return Skill(name=head["name"], description=head["description"], instructions=match.group(2).strip(), origin=origin)
 
 
 class SkillStore:
@@ -125,25 +136,33 @@ class SkillStore:
         return found
 
     def shipped(self) -> dict[str, Skill]:
-        """The skills that came with June, as they shipped."""
-        return self._read(self.bundled)
+        """The skills that came with June, as they shipped. They are part of June, so they count as yours."""
+        return {name: replace(skill, origin=skill.origin or "yours") for name, skill in self._read(self.bundled).items()}
 
     def all(self) -> list[Skill]:
         """Every skill in use, by name: the bundled ones, then June's own (which win). Read
         from disk each time, so a change counts at once."""
-        skills = {**self._read(self.bundled), **self._read(self.root)}
+        skills = {**self.shipped(), **self._read(self.root)}
         return [skills[name] for name in sorted(skills)]
 
     def get(self, name: str) -> Skill | None:
         path = self._path(name)
         if path.is_file():
             return parse(path.read_text(encoding="utf-8"))
-        return self._read(self.bundled).get(name)
+        return self.shipped().get(name)
+
+    def fingerprint(self, name: str) -> str | None:
+        """A hash of June's own file for a skill, exactly as it is on disk (None when there is none), to tell
+        later whether it was changed. Read as bytes: ``get`` turns CRLF into LF."""
+        try:
+            return hashlib.sha256(self._path(name).read_bytes()).hexdigest()
+        except OSError:
+            return None
 
     # --- writing ---
 
     @staticmethod
-    def check(name: str, description: str, instructions: str) -> Skill:
+    def check(name: str, description: str, instructions: str, origin: str | None = "yours") -> Skill:
         name, description, instructions = name.strip().lower(), " ".join(description.split()), instructions.strip()
         if not NAME.match(name):
             raise SkillError("name: lowercase letters, digits and dashes, up to 48, like weekly-review")
@@ -154,20 +173,32 @@ class SkillStore:
         for what, pattern in _SECRETS:
             if pattern.search(description) or pattern.search(instructions):
                 raise SkillError(f"this looks like it holds {what}. Skills never keep secrets; leave it out")
-        return Skill(name=name, description=description, instructions=instructions)
+        if origin is not None and origin not in ORIGINS:
+            raise SkillError(f"origin: one of {', '.join(ORIGINS)}")
+        return Skill(name=name, description=description, instructions=instructions, origin=origin)
 
-    def save(self, name: str, description: str, instructions: str) -> tuple[Skill, bool, str]:
-        """Write a skill, new or changed. Returns it, whether it's new, and the commit to undo."""
-        skill = self.check(name, description, instructions)
+    def save(self, name: str, description: str, instructions: str, origin: str | None = "yours") -> tuple[Skill, bool, str]:
+        """Write a skill, new or changed. Returns it, whether it's new, and the commit to undo.
+
+        ``origin`` is ``yours`` for June's own ``save_skill`` (see the module's notes). Anything that brings a
+        skill in from elsewhere says ``outside``."""
+        skill, new, commit, _ = self.save_noting(name, description, instructions, origin)
+        return skill, new, commit
+
+    def save_noting(self, name: str, description: str, instructions: str, origin: str | None = "yours") -> tuple[Skill, bool, str, bool]:
+        """Like ``save``, and says whether it changed anything, decided under the write lock (the same words again
+        change nothing, and then the commit is the one that was already there). What shows a change, and offers to
+        undo it, goes by this, not by what the skill looked like earlier."""
+        skill = self.check(name, description, instructions, origin)
         with self._lock:
             path = self._path(skill.name)
             new = not path.is_file()
             if not new and self.get(skill.name) == skill:
-                return skill, False, self._git("rev-parse", "HEAD").strip()
+                return skill, False, self._git("rev-parse", "HEAD").strip(), False
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(render(skill), encoding="utf-8")
             commit = self._commit(f"{'New' if new else 'Change'} skill: {skill.name}")
-            return skill, new, commit
+            return skill, new, commit, True
 
     def archive(self, name: str) -> bool:
         """Put a skill away. It stops being used, and its folder moves to .archive/."""

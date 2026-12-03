@@ -35,6 +35,7 @@ Moon = Literal["new", "waxing", "full", "waning"]
 Role = Literal["you", "june"]
 SkillEvent = Literal["new", "used"]
 SetBy = Literal["june", "you"]
+Origin = Literal["yours", "your_data", "outside"]  # where a wiki fact came from (0.10)
 ItemStatus = Literal["ok", "warn"]
 ChangeKind = Literal["habit", "style", "skill", "model", "wiki"]
 UndoLabel = Literal["Undo", "Remove", "Roll back"]
@@ -121,6 +122,63 @@ class ProposalDetail(Model):
     editable: bool  # only these can be changed with PATCH before you decide
 
 
+Tier = Literal["tap", "auth"]
+Grant = Literal["once", "task", "until"]
+
+
+class Intent(Model):
+    """Exactly what a proposal will do, as the phone signs it (contract 0.10). Made by the server, never taken
+    from the app. ``expires_at`` is kept as the text that was signed."""
+
+    v: int
+    proposal_id: str
+    revision: int
+    kind: str  # the gate's name for the action, e.g. mail.send
+    tier: Tier
+    target: str
+    origin: str | None = None
+    amount: str | None = None
+    currency: str | None = None
+    digest: str  # SHA-256 hex of GET /proposals/{id}/content
+    expires_at: str
+    nonce: str
+    trigger: Literal["you", "schedule", "app"] | None = None  # left out: you
+    source: str | None = None
+
+
+class ApprovedBy(Model):
+    """Who approved a proposal, and with which of the device's keys (``none``: a device without keys, approving unsigned)."""
+
+    device_id: str | None = None
+    name: str | None = None
+    signed_with: Literal["tap", "auth", "none"] = "none"
+    at: IsoTime
+
+
+class PaymentCard(Model):
+    last4: str
+    status: Literal["ready", "used", "closed", "declined"]
+    closes_at: IsoTime
+
+
+class PaymentReceipt(Model):
+    status: Literal["waiting", "matched", "differs", "none"]
+    total: Money | None = None
+    source: SourceRef | None = None
+
+
+class Payment(Model):
+    """What pays for a purchase (contract 0.11, Buying)."""
+
+    method: Literal["one_time_card", "by_hand", "saved_card"]
+    merchant: str
+    limit: Money | None = None
+    issuer: str | None = None
+    card: PaymentCard | None = None
+    charged: Money | None = None
+    receipt: PaymentReceipt | None = None
+
+
 class Proposal(Model):
     id: str
     kind: ProposalKind
@@ -135,6 +193,11 @@ class Proposal(Model):
     image: ImageRef | None = None
     status: ProposalStatus
     result: str | None = None
+    tier: Tier | None = None
+    intent: Intent | None = None
+    grant_options: list[Grant] | None = None
+    approved_by: ApprovedBy | None = None
+    payment: Payment | None = None  # contract 0.11: a purchase with a one-time card says what pays and what was charged
 
 
 # --- Card views: what a live card shows beyond text ---------------------------
@@ -213,25 +276,104 @@ CardView = Annotated[
 # --- Pairing and status -----------------------------------------------------
 
 
+Scope = Literal["app", "mcp", "read"]
+
+
+class DeviceKeys(Body):
+    """A device's two public keys: the uncompressed P-256 point, base64url (87 characters)."""
+
+    tap: str = Field(min_length=87, max_length=87, pattern=r"^[A-Za-z0-9_-]+$")
+    auth: str = Field(min_length=87, max_length=87, pattern=r"^[A-Za-z0-9_-]+$")
+
+
+Client = Literal["ios", "web"]
+
+
 class PairBody(Body):
     code: str = Field(min_length=1, max_length=32)
     device_name: str = Field(min_length=1, max_length=100)
+    scope: Scope = "app"
+    keys: DeviceKeys | None = None
+    client: Client = "ios"  # a browser pairs with "web" and gets a cookie, not a token (contract 0.11)
 
 
 class PairResult(Model):
-    token: str
+    token: str | None = None  # left out for a browser: it gets the session cookie instead
+    device_id: str
+    scope: Scope
+    can_approve: bool
+    proposal_id: str | None = None  # the device.add proposal it waits on
+
+
+class DevicePasskey(Model):
+    """A web device's passkey, as the app shows it: its fingerprint and, when its AAGUID says, where it lives."""
+
+    fingerprint: str
+    provider: str | None = None
+
+
+class Device(Model):
+    id: str
+    name: str
+    scope: Scope
+    paired_at: IsoTime
+    last_seen_at: IsoTime | None = None
+    signs: bool
+    can_approve: bool
+    this_device: bool | None = None
+    proposal_id: str | None = None
+    client: Client | None = None  # left out: ios (contract 0.11)
+    passkey: DevicePasskey | None = None
+
+
+_B64 = r"^[A-Za-z0-9_-]+$"
+
+
+class Assertion(Body):
+    """A passkey's answer to ``navigator.credentials.get()``, each part in base64url (contract 0.11, Web client)."""
+
+    credential_id: str = Field(min_length=1, max_length=1400, pattern=_B64)
+    authenticator_data: str = Field(min_length=1, max_length=4096, pattern=_B64)
+    client_data_json: str = Field(min_length=1, max_length=4096, pattern=_B64)
+    signature: str = Field(min_length=1, max_length=1400, pattern=_B64)
+
+
+class PasskeyBody(Body):
+    credential: dict  # RegistrationResponseJSON, checked by web/webauthn.py
+
+
+class SessionBody(Body):
+    assertion: Assertion
 
 
 class Machine(Model):
     role: MachineRole
     online: bool
     detail: str
+    # Set only while the machine is quiet and the server thinks it is asleep, not broken (contract 0.11, The box).
+    asleep: bool | None = None
+    since: str | None = None  # when it stopped answering: the last time it did
+    fix: str | None = None  # one plain line on what to do about it
+
+
+ModelRole = Literal["main", "fast", "reader"]
+
+
+class ModelSpeed(Model):
+    """How a model did on June's own tool tasks over the last ``days`` days (contract 0.11, The box)."""
+
+    first_word_s: float
+    tasks_done: int
+    tasks_tried: int
+    days: int
 
 
 class ModelInfo(Model):
     id: str
     where: Where
     ready: bool
+    role: ModelRole | None = None  # what June uses the model for
+    speed: ModelSpeed | None = None  # left out until the model has tried 10 tasks
 
 
 class Brain(Model):
@@ -241,6 +383,7 @@ class Brain(Model):
 
 class Status(Model):
     version: str
+    contract: str | None = None  # the version of docs/api.md the server follows (new in 0.10)
     brain: Brain
     machines: list[Machine]
     models: list[ModelInfo]
@@ -340,6 +483,7 @@ class Message(Model):
     created_at: IsoTime
     where: Where | None = None  # where June's answer ran
     sources: list[SourceRef] | None = None
+    report: bool | None = None  # a research task's report (contract 0.11): outside text, with its sources
     proposals: list[Proposal] | None = None
     images: list[ImageRef] | None = None
     memory: list[MemoryRef]
@@ -378,6 +522,7 @@ class Fact(Model):
     image: ImageRef | None = None
     source: SourceRef | None = None
     set_by: SetBy
+    origin: Origin | None = None  # left out for a fact from before June kept track
 
 
 class HistoryItem(Model):
@@ -464,6 +609,27 @@ class Change(Model):
     kind: ChangeKind
     text: str
     undo_label: UndoLabel
+
+
+# --- Profile and instructions (0.11) ----------------------------------------
+
+
+class PinnedText(Model):
+    text: str
+    max: int
+    origin: Origin = "yours"  # always: they change only by the owner's hand
+    updated_at: IsoTime | None = None
+
+
+class Pinned(Model):
+    profile: PinnedText
+    instructions: PinnedText
+    proposals: list[Proposal] | None = None  # the pinned.write proposals waiting
+
+
+class PinnedPatch(Body):
+    profile: str | None = None
+    instructions: str | None = None
 
 
 class Score(Model):
@@ -623,6 +789,33 @@ class IngestItem(Body):
     data: dict | None = None
 
 
+# --- On the phone (contract 0.9) -------------------------------------------
+
+Priority = Literal["none", "low", "medium", "high"]
+
+
+class PhoneReminder(Model):
+    title: str
+    list: str | None = None  # a Reminders list by name; without it the default list
+    due: str | None = None  # "2026-12-03", or "2026-12-03T09:00:00-05:00"
+    notes: str | None = None
+    priority: Priority | None = None
+    external_id: str | None = None  # the reminder's identifier on the phone (reminder_done, reminder_remove)
+
+
+class PhoneTask(Model):
+    id: str
+    kind: Literal["reminder_add", "reminder_done", "reminder_remove"]
+    created_at: IsoTime
+    reminder: PhoneReminder
+
+
+class PhoneTaskReport(Body):
+    status: Literal["done", "failed"]
+    external_id: str | None = Field(default=None, max_length=200)
+    error: str | None = Field(default=None, max_length=500)
+
+
 class IngestBody(Body):
     source: PhoneSource
     # Each item is checked on its own, so one bad item does not sink the batch.
@@ -678,6 +871,12 @@ class ProposalEdits(Body):
 class ProposalDecision(Body):
     decision: Literal["approve", "deny"]
     revision: int  # the revision you were looking at
+    signature: str | None = Field(default=None, max_length=200)  # r | s over the signed bytes, base64url
+    signed_with: Tier | None = None
+    grant: Grant | None = None  # left out: once
+    grant_until: str | None = Field(default=None, max_length=40)  # kept as sent: it is in the signed bytes
+    grant_cap: str | None = Field(default=None, max_length=40)
+    assertion: Assertion | None = None  # a web device's passkey, in place of signature (contract 0.11)
 
 
 class Draft(Model):
@@ -769,17 +968,58 @@ class Owed(Model):
     to: str | None = None
 
 
+class NoteItem(Model):
+    """One thing in the notes, with where in the recording it was said (new in 0.11)."""
+
+    kind: Literal["decision", "action", "owed", "point"]
+    text: str
+    at_s: int | None = None  # seconds from the start of the recording
+    who: str | None = None
+    quote: str | None = None
+
+
 class Notes(Model):
     summary: str
     decisions: list[str]
     action_items: list[str]
     owed: list[Owed] | None = None
+    items: list[NoteItem] | None = None
 
 
 class MeetingService(Model):
     source_id: str
     name: str
     url: str | None = None
+
+
+class MeetingProgress(Model):
+    """Where a recording is on its way to notes (new in 0.11)."""
+
+    stage: Literal["uploading", "transcribing", "writing", "done", "failed"]
+    percent: int | None = None
+    detail: str | None = None
+
+
+class Upload(Model):
+    """A recording sent in parts (new in 0.11)."""
+
+    id: str
+    part_size: int
+    parts: list[int]  # the numbers of the parts that arrived
+    bytes: int
+    expires_at: IsoTime
+
+
+class TranscriptSegment(Model):
+    at_s: int
+    until_s: int
+    who: str | None = None
+    text: str
+
+
+class Transcript(Model):
+    meeting_id: str
+    segments: list[TranscriptSegment]
 
 
 class Meeting(Model):
@@ -794,6 +1034,21 @@ class Meeting(Model):
     recording: Literal["none", "processing", "done"]
     space: Literal["work"] | None = None
     service: MeetingService | None = None
+    progress: MeetingProgress | None = None
+
+
+class NewMeeting(Body):
+    title: str | None = None
+    starts_at: dt.datetime | None = None
+
+
+class UploadStart(Body):
+    content_type: str
+
+
+class UploadDone(Body):
+    parts: int
+    sha256: str
 
 
 # --- Money (read-only) --------------------------------------------------------

@@ -1,13 +1,15 @@
 [project]
 name = "june-server"
-version = "0.5.0"
+version = "0.6.0"
 description = "June's backend: API, wiki memory, data import, nightly jobs"
 readme = "README.md"
+license = "Apache-2.0"
 requires-python = ">=3.12"
 dependencies = [
     "anthropic>=2.16.0",
+    "cryptography>=44",
     "fastapi>=0.115",
-    "httpx2>=2",
+    "httpx2[http2]>=2",
     "mcp>=2.3.0",
     "pillow>=11",
     "pillow-heif>=0.20",
@@ -20,6 +22,8 @@ dependencies = [
 [project.scripts]
 june = "june_server.cli:june"
 june-server = "june_server.cli:main"
+june-keys = "june_keys.daemon:main"
+june-reader = "june_reader.messages:main"
 
 [dependency-groups]
 dev = [
@@ -32,7 +36,13 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/june_server"]
+packages = ["src/june_server", "src/june_keys", "src/june_reader"]
+
+# `june models` works from an installed copy, so the model list and the bake-off travel inside the package.
+[tool.hatch.build.targets.wheel.force-include]
+"docs/models.json" = "june_server/models_data.json"
+"evals/bakeoff.py" = "june_server/evals/bakeoff.py"
+"evals/bakeoff_tasks.json" = "june_server/evals/bakeoff_tasks.json"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

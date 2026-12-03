@@ -12,7 +12,7 @@ import json
 import re
 from pathlib import Path
 
-VERSION = "0.8"
+VERSION = "0.9"
 
 API_DOC = Path(__file__).resolve().parents[2] / "docs" / "api.md"
 
@@ -83,7 +83,9 @@ def clock(value, path):
     assert isinstance(value, str) and _CLOCK.match(value), f"{path}: expected HH:MM, got {value!r}"
 
 
-ERROR_CODES = ("unauthorized", "invalid_code", "forbidden", "not_found", "method_not_allowed", "conflict", "invalid_request", "unavailable")
+ERROR_CODES = ("unauthorized", "invalid_code", "forbidden", "not_found", "method_not_allowed", "conflict", "invalid_request", "expired", "unavailable",
+               # Contract 0.10 (PR 124), served ahead of the doc.
+               "wrong_scope", "signature_required", "bad_signature", "over_limit", "paused")
 
 
 def code(value, path):
@@ -95,7 +97,7 @@ def size(value, path):
     assert value > 0, f"{path}: expected a size in pixels, got {value!r}"
 
 
-_SCREEN = re.compile(r"^june://(today|days|chat|map|learned|days/\d{4}-\d{2}-\d{2}|map/[^/]+|meetings/mtg_[^/]+)$")
+_SCREEN = re.compile(r"^june://(today|days|chat|map|learned|activity|settings/notifications|days/\d{4}-\d{2}-\d{2}|map/[^/]+|meetings/mtg_[^/]+)$")
 
 
 def action(value, path):
@@ -170,13 +172,34 @@ def check(value, spec, path: str = "$") -> None:
         spec(value, path)
 
 
+# --- notifications and What June did (0.9) ------------------------------------
+
+NOTIFICATION_SETTINGS = {
+    "on": boolean,
+    "kinds": {"needs_you": boolean, "reminders": boolean, "done": boolean, "suggestions": boolean, "recap": boolean},
+    "quiet": Opt({"from": clock, "to": clock}),
+}
+ACTIVITY = {
+    "id": prefixed("atv_"),
+    "at": iso_time,
+    "kind": OneOf("made", "changed", "removed", "sent", "filed", "scheduled", "connected", "remembered", "ran", "bought", "other"),
+    "title": text,
+    "detail": Opt(text),
+    "why": Opt(text),
+    "on_her_own": boolean,
+    "link": Opt(text),
+    "undo": Opt({"label": text, "until": Opt(iso_time)}),
+    "undone_at": Opt(iso_time),
+}
+ACTIVITY_PAGE = {"items": [ACTIVITY], "more": Opt(boolean)}
+
 # --- shared types -----------------------------------------------------------
 
 PEBBLE = OneOf("clay", "ochre", "sage", "mist", "lilac")
 
 SOURCE_REF = {
     "kind": OneOf("mail", "chat", "calendar", "note", "photo", "message", "file", "task", "web", "meeting"),
-    "id": prefixed("src_"),
+    "id": ident,  # "src_…", except a reminder card's (kind "task"): the reminder's own id on the phone, its external_id
     "title": text,
     "at": iso_time,
     "url": Opt(https),
@@ -191,6 +214,20 @@ _ACTION = {
 }
 ACTION = action
 
+PHONE_TASK = {
+    "id": prefixed("ptk_"),
+    "kind": OneOf("reminder_add", "reminder_done", "reminder_remove"),
+    "created_at": iso_time,
+    "reminder": {
+        "title": text,
+        "list": Opt(text),
+        "due": Opt(text),  # "2026-12-03", or "2026-12-03T09:00:00-05:00"
+        "notes": Opt(text),
+        "priority": Opt(OneOf("none", "low", "medium", "high")),
+        "external_id": Opt(ident),
+    },
+}
+
 MONEY = {"amount": decimal, "currency": currency}
 TRANSACTION = {
     "id": ident,
@@ -201,6 +238,20 @@ TRANSACTION = {
     "category": Opt(text),
 }
 BALANCE_POINT = {"date": date, "balance": MONEY}
+
+def digest_hex(value, path):
+    assert isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value), f"{path}: not a SHA-256 in hex: {value!r}"
+
+
+def base64url(value, path):
+    assert isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_-]+", value), f"{path}: not base64url: {value!r}"
+
+
+INTENT = {
+    "v": size, "proposal_id": prefixed("prop_"), "revision": size, "kind": text, "tier": OneOf("tap", "auth"),
+    "target": text, "origin": Opt(text), "amount": Opt(decimal), "currency": Opt(currency), "digest": digest_hex,
+    "expires_at": iso_time, "nonce": base64url, "trigger": Opt(OneOf("you", "schedule", "app")), "source": Opt(text),
+}
 
 PROPOSAL = {
     "id": prefixed("prop_"),
@@ -216,6 +267,12 @@ PROPOSAL = {
     "image": Opt(IMAGE_REF),
     "status": OneOf("waiting", "approved", "denied", "done", "failed", "expired"),
     "result": Opt(text),
+    # Contract 0.10 (PR 124), served ahead of the doc.
+    "tier": Opt(OneOf("tap", "auth")),
+    "intent": Opt(INTENT),
+    "grant_options": Opt([OneOf("once", "task", "until")]),
+    "read_outside": Opt(boolean),
+    "approved_by": Opt({"device_id": Opt(ident), "name": Opt(text), "signed_with": OneOf("tap", "auth", "none"), "at": iso_time}),
 }
 
 _VIEWS = {
@@ -260,12 +317,34 @@ ERROR = {"error": {"code": code, "message": text}}
 
 # --- pairing and status -----------------------------------------------------
 
-PAIR = {"token": ident}
+PAIR = {"token": ident, "device_id": prefixed("dev_"), "scope": OneOf("app", "mcp", "read"), "can_approve": boolean, "proposal_id": Opt(prefixed("prop_"))}
+DEVICE = {
+    "id": prefixed("dev_"), "name": text, "scope": OneOf("app", "mcp", "read"), "paired_at": iso_time, "last_seen_at": Opt(iso_time),
+    "signs": boolean, "can_approve": boolean, "this_device": Opt(boolean), "proposal_id": Opt(prefixed("prop_")),
+}
 STATUS = {
     "version": text,
+    "contract": Opt(text),  # new in 0.10
     "brain": {"where": OneOf("local", "cloud"), "model": text},
-    "machines": [{"role": OneOf("gpu", "server", "mac"), "online": boolean, "detail": text}],
-    "models": [{"id": ident, "where": OneOf("local", "cloud"), "ready": boolean}],
+    "machines": [
+        {
+            "role": OneOf("gpu", "server", "mac"),
+            "online": boolean,
+            "detail": text,
+            "asleep": Opt(boolean),
+            "since": Opt(iso_time),
+            "fix": Opt(text),
+        }
+    ],
+    "models": [
+        {
+            "id": ident,
+            "where": OneOf("local", "cloud"),
+            "ready": boolean,
+            "role": Opt(OneOf("main", "fast", "reader")),
+            "speed": Opt({"first_word_s": number, "tasks_done": size, "tasks_tried": size, "days": size}),
+        }
+    ],
 }
 
 # --- today ------------------------------------------------------------------
@@ -350,6 +429,7 @@ PAGE = {
             "image": Opt(IMAGE_REF),
             "source": Opt(SOURCE_REF),
             "set_by": OneOf("june", "you"),
+            "origin": Opt(OneOf("yours", "your_data", "outside")),  # 0.10, optional
         }
     ],
     "history": [{"date": date, "text": text, "replaced_by": Opt(ident)}],
@@ -416,7 +496,7 @@ TASK = {"id": ident, "title": text, "agent_id": ident, "status": TASK_STATUS, "u
 TASK_EVENTS = {
     "step": {"summary": text},
     "message": MESSAGE,
-    "approval": {"id": ident, "title": text, "command": text, "explain": text},
+    "approval": {"id": ident, "title": text, "command": text, "explain": text, "proposal_id": Opt(prefixed("prop_"))},
     "change": {"label": text, "before": text, "after": text},
     "status": {"status": TASK_STATUS},
 }
@@ -489,10 +569,24 @@ MEETING = {
         "decisions": [text],
         "action_items": [text],
         "owed": Opt([{"text": text, "due": Opt(date), "to": Opt(text)}]),
+        # since 0.11
+        "items": Opt([{
+            "kind": OneOf("decision", "action", "owed", "point"),
+            "text": text,
+            "at_s": Opt(integer),
+            "who": Opt(text),
+            "quote": Opt(text),
+        }]),
     }),
     "recording": OneOf("none", "processing", "done"),
     "space": Opt(OneOf("work")),
     "service": Opt({"source_id": prefixed("svc_"), "name": text, "url": Opt(https)}),
+    "progress": Opt({"stage": OneOf("uploading", "transcribing", "writing", "done", "failed"), "percent": Opt(integer), "detail": Opt(text)}),
+}
+UPLOAD = {"id": prefixed("upl_"), "part_size": integer, "parts": [integer], "bytes": integer, "expires_at": iso_time}
+TRANSCRIPT = {
+    "meeting_id": prefixed("mtg_"),
+    "segments": [{"at_s": integer, "until_s": integer, "who": Opt(text), "text": text}],
 }
 ACCOUNT = {
     "id": ident,
@@ -535,6 +629,13 @@ def documented_endpoints() -> set[tuple[str, str]]:
         if "WebSocket" not in rest:  # a socket is listed with the routes, but isn't one
             found.add((method, normal_path(path)))
     return found
+
+
+# Routes from contract 0.10 (PR 124, docs/contract-0.10) that the server serves before that version of
+# docs/api.md lands. Remove each once the doc lists it.
+AHEAD_OF_DOC = {
+    ("GET", "/devices"), ("PUT", "/devices/keys"), ("DELETE", "/devices/{}"), ("GET", "/proposals/{}/content"),
+}
 
 
 def documented_sockets() -> set[str]:

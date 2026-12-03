@@ -59,6 +59,16 @@ def parse_stamp(text: str) -> dt.datetime:
     return dt.datetime.fromisoformat(text)
 
 
+def short_id(key: str) -> str:
+    """A short name for a thread, for a model to quote back (the thread's own key can be a long message id)."""
+    return ("mail_" if key.startswith("mail:") else "chat_") + hashlib.sha256(key.encode()).hexdigest()[:10]
+
+
+def _like(word: str) -> str:
+    """``word`` as a LIKE pattern that matches it anywhere, with ``%`` and ``_`` taken literally (ESCAPE '\\')."""
+    return "%" + word.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+
+
 @dataclass
 class Entry:
     """One mail or text, as the readers hand it over."""
@@ -73,7 +83,7 @@ class Entry:
     sender: str  # a name to show
     me: bool
     flag: str = "person"  # person | auto | bulk | group
-    addr: str = ""  # who it came from, for bulk mail
+    addr: str = ""  # the other side's address: who it came from, or (mail you wrote) who it went to
     idate: str = ""  # mail: the date part of the server's INTERNALDATE, the day its searches go by
     people: list[str] = field(default_factory=list)  # everyone else in it, by name
     body: str = ""
@@ -134,6 +144,18 @@ class InboxStore:
     def note_wrote_to(self, addresses: list[str]) -> None:
         with self._lock, self._db:
             self._db.executemany("INSERT OR IGNORE INTO wrote_to VALUES (?)", [(a.lower(),) for a in addresses if a])
+
+    def first_time(self, key: str) -> bool:
+        """Whether a mail thread is from someone you have never written to: none of its senders, and none of the
+        people you wrote to in it, is in the list of people you have written to."""
+        with self._lock:
+            rows = self._db.execute("SELECT me, addr FROM messages WHERE thread = ?", (key,)).fetchall()
+            wrote = {a for (a,) in self._db.execute("SELECT addr FROM wrote_to")}
+        if not rows:
+            return False
+        # A sender's address is taken whole (a quoted address can hold a comma); only the ones you wrote to are a list.
+        names = [a.strip() for me, addr in rows for a in (addr.split(",") if me else [addr])]
+        return not any(a.lower() in wrote for a in names)
 
     # --- taking in and dropping ---
 
@@ -269,6 +291,68 @@ class InboxStore:
             args += kinds
         with self._lock:
             return [self._thread(row) for row in self._db.execute(sql + " ORDER BY last_at DESC", args)]
+
+    def find(
+        self,
+        words: list[str],
+        person: str = "",
+        sources: set[str] | None = None,
+        since: dt.datetime | None = None,
+        before: dt.datetime | None = None,
+        limit: int = 8,
+    ) -> list[Thread]:
+        """Threads that hold every word (in the title, the people, a message still kept, or what June noted of it),
+        written by or with ``person``, with a message between ``since`` and ``before``. Newest first."""
+        sql, args = "SELECT t.* FROM threads t WHERE 1 = 1", []
+        if sources is not None:
+            if not sources:
+                return []
+            sql += f" AND t.source IN ({','.join('?' * len(sources))})"
+            args += sorted(sources)
+        for word in words:
+            pattern = _like(word)
+            sql += (
+                " AND (t.title LIKE ? ESCAPE '\\' OR t.people LIKE ? ESCAPE '\\' OR EXISTS"
+                " (SELECT 1 FROM messages m WHERE m.thread = t.key AND (m.body LIKE ? ESCAPE '\\' OR m.title LIKE ? ESCAPE '\\'))"
+                " OR EXISTS (SELECT 1 FROM json_tree(t.verdict) j WHERE j.key IN ('fact', 'about', 'what', 'to') AND j.atom LIKE ? ESCAPE '\\'))"
+            )
+            args += [pattern] * 5
+        if person:
+            pattern = _like(person)
+            sql += (
+                " AND (t.title LIKE ? ESCAPE '\\' OR t.people LIKE ? ESCAPE '\\' OR t.last_sender LIKE ? ESCAPE '\\' OR EXISTS"
+                " (SELECT 1 FROM messages m WHERE m.thread = t.key AND (m.sender LIKE ? ESCAPE '\\' OR m.addr LIKE ? ESCAPE '\\')))"
+            )
+            args += [pattern] * 5
+        if since is not None or before is not None:
+            sql += " AND EXISTS (SELECT 1 FROM messages m WHERE m.thread = t.key"
+            if since is not None:
+                sql += " AND m.at >= ?"
+                args.append(stamp(since))
+            if before is not None:
+                sql += " AND m.at < ?"
+                args.append(stamp(before))
+            sql += ")"
+        with self._lock:
+            return [self._thread(row) for row in self._db.execute(sql + " ORDER BY t.last_at DESC LIMIT ?", [*args, limit])]
+
+    def thread_for(self, name: str) -> Thread | None:
+        """The thread a ``short_id`` names."""
+        with self._lock:
+            keys = [k for (k,) in self._db.execute("SELECT key FROM threads")]
+        key = next((k for k in keys if short_id(k) == name), None)
+        return self.thread(key) if key else None
+
+    def messages_of(self, key: str) -> list[dict]:
+        """Every message of a thread that is still kept, oldest first, with where it came from (for reading it again)."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT id, account, folder, at, sender, me, body FROM messages WHERE thread = ? ORDER BY at, id", (key,)
+            ).fetchall()
+        return [
+            {"id": i, "account": a, "folder": f, "at": parse_stamp(at), "sender": s, "me": bool(m), "body": b}
+            for i, a, f, at, s, m, b in rows
+        ]
 
     def threads_for_cards(self, since: dt.datetime) -> list[Thread]:
         """Threads that can matter to Today: recent ones, and any that has something coming up or promised."""

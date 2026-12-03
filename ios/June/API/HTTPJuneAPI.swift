@@ -92,7 +92,11 @@ struct HTTPJuneAPI: JuneAPI {
     private func failure(status: Int, data: Data) -> JuneAPIError {
         let error: JuneAPIError
         if let body = try? JuneCoding.makeDecoder().decode(APIErrorBody.self, from: data) {
-            error = .server(status: status, code: body.error.code, message: body.error.message)
+            if status == 422, let field = body.error.field, !field.isEmpty {
+                error = .invalid(field: field, message: body.error.message)
+            } else {
+                error = .server(status: status, code: body.error.code, message: body.error.message)
+            }
         } else {
             error = .server(status: status, code: "http_\(status)", message: "Request failed")
         }
@@ -153,9 +157,10 @@ struct HTTPJuneAPI: JuneAPI {
 
     // MARK: Pairing and status
 
-    func pair(code: String, deviceName: String) async throws -> String {
-        let req = try makeRequest("POST", "pair", body: PairRequest(code: code, deviceName: deviceName), authorized: false)
-        return try await send(PairResponse.self, req).token
+    func pair(code: String, deviceName: String, keys: DeviceKeys?) async throws -> PairResponse {
+        let req = try makeRequest("POST", "pair", body: PairRequest(code: code, deviceName: deviceName, keys: keys),
+                                  authorized: false)
+        return try await send(PairResponse.self, req)
     }
 
     func revokeDevice() async throws {
@@ -422,6 +427,24 @@ struct HTTPJuneAPI: JuneAPI {
                                                   body: ProposalDecisionRequest(decision: decision, revision: revision)))
     }
 
+    // MARK: Signed approvals
+
+    func proposalContent(id: String) async throws -> Data {
+        var req = try makeRequest("GET", "proposals/\(id)/content")
+        req.cachePolicy = .reloadIgnoringLocalCacheData   // an old copy would never match a new digest
+        let (data, response) = try await session.data(for: req)
+        try check(response, data: data)
+        return data
+    }
+
+    func decideProposal(id: String, request: ProposalDecisionRequest) async throws -> Proposal {
+        try await send(Proposal.self, makeRequest("POST", "proposals/\(id)", body: request))
+    }
+
+    func sendDeviceKeys(_ keys: DeviceKeys) async throws -> Device {
+        try await send(Device.self, makeRequest("PUT", "devices/keys", body: keys))
+    }
+
     // MARK: Live cards
 
     func todayStream() -> AsyncThrowingStream<TodayEvent, Error> {
@@ -511,6 +534,32 @@ struct HTTPJuneAPI: JuneAPI {
 
     func money() async throws -> MoneyResponse {
         try await send(MoneyResponse.self, makeRequest("GET", "money"))
+    }
+
+    // MARK: Apps
+
+    func apps() async throws -> [AppSummary] {
+        try await send([AppSummary].self, makeRequest("GET", "apps"))
+    }
+
+    func app(id: String) async throws -> AppView {
+        try await send(AppView.self, makeRequest("GET", "apps/\(id)"))
+    }
+
+    func refreshApp(id: String) async throws -> AppView {
+        try await send(AppView.self, makeRequest("POST", "apps/\(id)/refresh"))
+    }
+
+    func runAppAction(appId: String, actionId: String, values: [String: String]?) async throws -> ActionResult {
+        var req = try makeRequest("POST", "apps/\(appId)/actions/\(actionId)")
+        // Field ids go as they are: the shared encoder would rewrite the keys of `values` to snake_case.
+        req.httpBody = try JSONEncoder().encode(AppActionRequest(values: values))
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        return try await send(ActionResult.self, req)
+    }
+
+    func deleteApp(id: String) async throws {
+        try await sendEmpty(makeRequest("DELETE", "apps/\(id)"))   // 204
     }
 
     // MARK: Browser

@@ -21,8 +21,10 @@ import pytest
 import dataclasses
 
 from conftest import PAIR_CODE
+from june_server import devices
+from june_server.devices import Devices
 from fake_anthropic import fake_claude  # noqa: F401 (fixture)
-from june_server import checks, doctor, home, tomlwrite, wizard
+from june_server import checks, control, doctor, home, tomlwrite, wizard
 from june_server.checks import Tools, Verdict
 from june_server.config import CheckinSettings, WorkerSettings, claude_key, load_settings
 from test_chat import send
@@ -220,6 +222,7 @@ class Script:
             lan_address=lambda: PHONE,
             fetch_soul=lambda: "You are June.\n",
             which=lambda name: None,
+            processes=lambda: "",  # no cloudflared running, whatever this machine runs
         )
         values.update(more)
         return Tools(**values)
@@ -259,6 +262,12 @@ def setup(tmp_path):
     return Setup(tmp_path)
 
 
+@pytest.fixture(autouse=True)
+def known_code(monkeypatch):
+    """Every pairing window `june pair` opens gets this code, so the output can be checked."""
+    monkeypatch.setattr("june_server.devices._new_code", lambda: PAIR_CODE)
+
+
 @pytest.fixture
 def running_june(serve, setup):
     """A fake June answering /healthz, and a config that points at it."""
@@ -283,7 +292,6 @@ def no_secret(text, *keys):
 
 
 def test_first_run_with_claude_ends_with_a_paired_phone(setup, running_june, claude):
-    setup.pairing_code()
     script, service = Script(FIRST_RUN, [KEY]), FakeService()
     setup.pair_when_asked(script)
 
@@ -331,7 +339,6 @@ def test_the_key_is_read_without_echo(setup, running_june, claude):
     """The key goes through the hidden prompt, never the visible one."""
     script = Script(FIRST_RUN, [KEY])
     setup.pair_when_asked(script)
-    setup.pairing_code()
     run_wizard(setup, script, FakeService())
     assert any("API key" in line and line.endswith("(hidden): ") for line in script.lines)
     assert KEY not in script.answers  # nothing visible was left to type
@@ -339,7 +346,6 @@ def test_the_key_is_read_without_echo(setup, running_june, claude):
 
 
 def test_a_second_run_keeps_everything(setup, running_june, claude):
-    setup.pairing_code()
     first = Script(FIRST_RUN, [KEY])
     setup.pair_when_asked(first)
     run_wizard(setup, first, FakeService())
@@ -390,7 +396,6 @@ anything = [1, 2]
 """
     )
     original = setup.config.read_text()
-    setup.pairing_code()
     script = Script(FIRST_RUN, [KEY])
     setup.pair_when_asked(script)
     run_wizard(setup, script, FakeService())
@@ -407,7 +412,6 @@ anything = [1, 2]
 
 
 def test_the_config_loads_in_the_server(setup, running_june, claude):
-    setup.pairing_code()
     script = Script(FIRST_RUN, [KEY])
     setup.pair_when_asked(script)
     run_wizard(setup, script, FakeService())
@@ -498,7 +502,6 @@ def test_an_empty_key_file_setting_from_the_example_config_is_filled_in(setup, r
 
 def test_a_wrong_key_is_not_saved_and_a_right_one_can_follow(setup, running_june, claude):
     bad = "test-" + "key-nope0000"
-    setup.pairing_code()
     # data, name, brain, then "yes" to try again, phone access, background
     script = Script(["", "", "", "y", "", ""], [bad, KEY])
     setup.pair_when_asked(script)
@@ -547,9 +550,8 @@ def test_each_kind_of_api_problem_gets_a_short_name(serve, monkeypatch):
 
 def test_first_run_with_a_model_on_the_network(setup, running_june, serve):
     models = serve(model_server)
-    setup.pairing_code()
-    # data, name, brain (2), address, main model (2), fast model (3), phone access, background
-    script = Script(["", "", "2", f"{models.url}/v1", "2", "3", "", ""])
+    # data, name, brain (2), runtime (llama.cpp), address, main model (2), fast model (3), phone access, background
+    script = Script(["", "", "2", "", f"{models.url}/v1", "2", "3", "", ""])
     setup.pair_when_asked(script)
     run_wizard(setup, script, FakeService())
 
@@ -567,14 +569,14 @@ def test_first_run_with_a_model_on_the_network(setup, running_june, serve):
 def test_the_address_can_be_typed_loosely(setup, running_june, serve):
     models = serve(model_server)
     host_and_port = models.url.removeprefix("http://")
-    script = Script(["", "", "2", host_and_port, "", "", "", "n"])  # no scheme, no /v1; the defaults for both models
+    script = Script(["", "", "2", "", host_and_port, "1", "", "", "n"])  # no scheme, no /v1; the first model, then the same one for fast
     run_wizard(setup, script, FakeService())
     gpu = setup.toml()["machines"]["gpu"]
     assert gpu == {"base_url": f"{models.url}/v1", "main_model": "alpha-70b", "fast_model": "alpha-70b"}
 
 
 def test_a_model_server_that_does_not_answer(setup, running_june):
-    script = Script(["", "", "2", "http://127.0.0.1:9/v1", "n", "", "n"])  # address, no retry, phone access, no background
+    script = Script(["", "", "2", "", "http://127.0.0.1:9/v1", "n", "", "n"])  # runtime, address, no retry, phone access, no background
     run_wizard(setup, script, FakeService())
     assert "Could not reach the model server at http://127.0.0.1:9/v1." in script.out
     assert "machines" not in setup.toml() and "brain" not in setup.toml()
@@ -589,6 +591,14 @@ def test_switching_from_a_model_to_claude_keeps_the_model_settings(setup, runnin
     assert config["brain"] == {"provider": "claude"}
     assert config["machines"]["gpu"]["main_model"] == "beta-8b"
     assert any(line.startswith("Pick one [2]") for line in script.lines)  # the model on the network was the default
+
+
+WIDE = """tunnel: home
+ingress:
+  - hostname: june.example.test
+    service: http://localhost:8787
+  - service: http_status:404
+"""
 
 
 # --- how the phone reaches June ---------------------------------------------------------------------------
@@ -608,7 +618,6 @@ def test_tailscale_sets_the_public_address_and_turns_on_serve(setup, running_jun
     monkeypatch.setattr(wizard, "healthy", lambda address, timeout=3.0: address == running_june.url or address.endswith("example-tailnet.test"))
     calls = []
     which = lambda name: "/usr/bin/tailscale" if name == "tailscale" else None  # noqa: E731
-    setup.pairing_code()
     # data, name, brain, phone access (Tailscale), run serve, background
     script = Script(["", "", "", "2", "", ""], [KEY])
     setup.pair_when_asked(script)
@@ -668,24 +677,53 @@ def test_a_tailscale_that_is_signed_out_is_explained(setup, running_june, claude
     assert "Tailscale is not signed in." in script.out
 
 
-def test_cloudflare_tunnel_sets_the_address_and_turns_off_the_docs(setup, running_june, claude, monkeypatch):
+def test_cloudflare_tunnel_is_for_the_claude_app_and_carries_only_its_paths(setup, running_june, claude, monkeypatch):
     monkeypatch.setattr(wizard, "healthy", lambda address, timeout=3.0: True)
-    # phone access (Cloudflare), an address that is not https, then a good one, no background
-    script = Script(["", "", "", "3", "http://june.example.test", "June.Example.test/", "n"], [KEY])
+    # phone access (tunnel for the app), no Tailscale so the home network, an address that is not https, a good one, no background
+    script = Script(["", "", "", "3", "", "http://june.example.test", "June.Example.test/", "n"], [KEY])
     run_wizard(setup, script, FakeService())
     server = setup.toml()["server"]
-    assert server["public_url"] == "https://june.example.test"
-    assert server["host"] == "127.0.0.1" and server["docs"] is False
+    assert server["connect_url"] == "https://june.example.test" and server["docs"] is False
+    assert "public_url" not in server and server["host"] == "0.0.0.0"  # the phone stays on the home network
     assert "Enter an address that starts with https://." in script.out
     assert "cloudflared is not installed here." in script.out
+    written = setup.config.parent / "cloudflared.yml"
+    assert oct(written.stat().st_mode & 0o777) == "0o600"
+    text = written.read_text()
+    routes = [line.strip() for line in text.splitlines() if line.strip().startswith(("- hostname", "path", "service", "- service"))]
+    assert routes == [
+        "- hostname: june.example.test",
+        "path: '^/(mcp/?|oauth/.*|\\.well-known/oauth-.*)$'",
+        f"service: http://127.0.0.1:{running_june.port}",
+        "- service: http_status:404",
+    ]
+
+
+def test_the_tunnel_route_lets_through_only_what_the_claude_app_needs():
+    import re
+
+    from june_server.tunnel import CONNECT_PATHS
+
+    route = re.compile(CONNECT_PATHS)
+    for path in ("/mcp", "/mcp/", "/oauth/register", "/oauth/approve/abc/status", "/.well-known/oauth-authorization-server", "/.well-known/oauth-protected-resource/mcp"):
+        assert route.search(path), path
+    for path in ("/v1/pair", "/v1/chat/messages", "/pair", "/healthz", "/connect/mail", "/connectors/callback", "/docs", "/mcpx", "/x/mcp", "/.well-known/other"):
+        assert not route.search(path), path
+
+
+def test_picking_another_way_drops_the_claude_app_s_tunnel(setup, running_june, claude, monkeypatch):
+    monkeypatch.setattr(wizard, "healthy", lambda address, timeout=3.0: True)
+    setup.seed(f'[server]\nport = {running_june.port}\nconnect_url = "https://june.example.test"\n')
+    script = Script(["", "", "", "1", "n"], [KEY])
+    run_wizard(setup, script, FakeService())
+    assert "connect_url" not in setup.toml()["server"]
 
 
 def test_an_address_that_does_not_answer_yet_is_checked_again_once_june_runs(setup, running_june, claude, monkeypatch):
     answers = iter([False, True])
     monkeypatch.setattr(wizard, "healthy", lambda address, timeout=3.0: next(answers) if address.startswith("https://") else True)
-    script = Script(["", "", "", "3", "https://june.example.test", ""], [KEY])
+    script = Script(["", "", "", "2", "https://june.example.test", ""], [KEY])  # Tailscale, its address typed by hand
     setup.pair_when_asked(script)
-    setup.pairing_code()
     run_wizard(setup, script, FakeService())
     assert "does not answer yet. That is normal until June is running." in script.out
     assert "https://june.example.test answers." in script.out
@@ -694,19 +732,104 @@ def test_an_address_that_does_not_answer_yet_is_checked_again_once_june_runs(set
 def test_the_phone_step_defaults_to_what_is_already_set(setup, running_june, claude, monkeypatch):
     monkeypatch.setattr(wizard, "healthy", lambda address, timeout=3.0: True)
     setup.seed(f'[server]\nport = {running_june.port}\npublic_url = "https://june.example.test"\nhost = "127.0.0.1"\n')
-    script = Script(["", "", "", "", "", "n"], [KEY])  # Enter keeps the tunnel (3), and its address
+    script = Script(["", "", "", "", "", "", "n"], [KEY])  # Enter keeps the tunnel (3), the home network, and its address
     run_wizard(setup, script, FakeService())
     assert any(line.startswith("Pick one [3]") for line in script.lines)
+    # A tunnel the phone used to go through becomes the Claude app's, and the phone moves off it.
+    server = setup.toml()["server"]
+    assert server["connect_url"] == "https://june.example.test" and "public_url" not in server
+    # Said plainly, with the order: pair the phone on its new address first, then narrow the tunnel.
+    assert "Your phone uses https://june.example.test today." in script.out
+    assert "pair the phone again with the home network (step 6 shows the link) before you change the tunnel." in script.out
+    assert "Pair your phone again: it used https://june.example.test, which will carry only the Claude app." in script.out
+
+
+def test_a_cloudflared_already_running_is_told_what_to_add_to_its_own_config(setup, running_june, claude, monkeypatch, tmp_path):
+    from june_server.tunnel import restart_hint
+
+    monkeypatch.setattr(wizard, "healthy", lambda address, timeout=3.0: True)
+    config = tmp_path / "home" / ".cloudflared" / "config.yml"
+    config.parent.mkdir(parents=True)
+    config.write_text(WIDE)
+    ps = f"/usr/sbin/syslogd\n/opt/homebrew/bin/cloudflared --config {config} tunnel run home\n"
+    script = Script(["", "", "", "3", "", "https://june.example.test", "n"], [KEY])
+    run_wizard(setup, script, FakeService(), processes=lambda: ps)
+    assert f"cloudflared runs here with {config}, which sends all of june.example.test to June." in script.out
+    assert "    path: '^/(mcp/?|oauth/.*|\\.well-known/oauth-.*)$'" in script.lines
+    assert f"Then {restart_hint()}." in script.out
+    assert "And end its ingress list with:" not in script.out  # it has its catch-all already
+    assert not (setup.config.parent / "cloudflared.yml").exists()  # its own file is the one that counts
+    assert config.read_text() == WIDE  # and June leaves it to the owner
+    assert setup.toml()["server"]["connect_url"] == "https://june.example.test"
+
+
+def test_a_cloudflared_whose_routes_are_in_the_dashboard_is_told_the_path(setup, running_june, claude, monkeypatch):
+    monkeypatch.setattr(wizard, "healthy", lambda address, timeout=3.0: True)
+    ps = "/opt/homebrew/bin/cloudflared tunnel run --token not-a-real-token\n"
+    script = Script(["", "", "", "3", "", "https://june.example.test", "n"], [KEY])
+    run_wizard(setup, script, FakeService(), processes=lambda: ps)
+    assert "cloudflared runs here with its routes in Cloudflare's dashboard. There, give june.example.test this path" in script.out
+    assert "not-a-real-token" not in script.out
+    assert not (setup.config.parent / "cloudflared.yml").exists()
+
+
+def test_a_running_cloudflared_is_found_from_ps(tmp_path):
+    from june_server.tunnel import Running, running_tunnel
+
+    spaced = tmp_path / "My Files" / "config.yml"
+    assert running_tunnel(f"/opt/homebrew/bin/cloudflared --config {spaced} tunnel run home") == Running(spaced)
+    assert running_tunnel("cloudflared tunnel --config=/etc/cloudflared/config.yml run") == Running(Path("/etc/cloudflared/config.yml"))
+    assert running_tunnel("/usr/local/bin/cloudflared tunnel run --token abc") == Running(None)  # routes in the dashboard
+    default = tmp_path / "dot-cloudflared"
+    default.mkdir()
+    (default / "config.yml").write_text(WIDE)
+    assert running_tunnel("cloudflared tunnel run home", places=(str(tmp_path / "none"), str(default))) == Running(default / "config.yml")
+    assert running_tunnel("cloudflared tunnel run home", places=(str(tmp_path / "none"),)) == Running(None)
+    assert running_tunnel("/usr/bin/python3 cloudflared.py tunnel\n/bin/zsh") is None
+    assert running_tunnel("") is None
+
+
+def test_a_tunnel_config_s_routes_are_read_for_june_s_address():
+    from june_server.tunnel import CONNECT_PATHS, Routes, routes_for
+
+    assert routes_for(WIDE, "june.example.test") == Routes(everything=True, connect=True, catch_all=True)
+    assert routes_for(WIDE, "other.example.test") is None  # no rule names it: this file says nothing about it
+    narrow = f"ingress:\n- hostname: '*.example.test'\n  path: \"{CONNECT_PATHS.replace(chr(92), chr(92) * 2)}\"\n  service: http://127.0.0.1:8787\n  originRequest:\n    noTLSVerify: true\n- service: http_status:404\n"
+    assert routes_for(narrow, "June.Example.test") == Routes(everything=False, connect=True, catch_all=True)
+    # A path that lets /v1 through is as good as none; a rule with no service for this host carries nothing.
+    v1 = WIDE.replace("    service: http://localhost", "    path: ^/(v1|mcp)\n    service: http://localhost")
+    assert routes_for(v1, "june.example.test").everything
+    closed = "ingress:\n  - hostname: june.example.test\n    service: http_status:404\n  - service: http_status:404\n"
+    assert routes_for(closed, "june.example.test") == Routes(everything=False, connect=False, catch_all=True)
+    # Discovery and sign-in without /mcp is not enough for the Claude app.
+    no_mcp = WIDE.replace("    service: http://localhost", "    path: ^/(oauth/.*|\\.well-known/oauth-.*)$\n    service: http://localhost")
+    assert routes_for(no_mcp, "june.example.test") == Routes(everything=False, connect=False, catch_all=True)
+    # The other way round: the Claude app's paths turned away first, and the rest of the address sent to June.
+    phone_only = WIDE.replace("  - hostname: june.example.test\n", "  - hostname: june.example.test\n    path: ^/(mcp|oauth|\\.well-known)\n    service: http_status:404\n  - hostname: june.example.test\n")
+    assert routes_for(phone_only, "june.example.test") == Routes(everything=True, connect=False, catch_all=True)
+    assert routes_for("ingress:\n  - hostname: june.example.test\n    path: '('\n    service: http://x\n", "june.example.test") is None
+
+
+def test_the_restart_hint_names_a_service_only_when_it_finds_one(tmp_path):
+    from june_server.tunnel import restart_hint
+
+    agent = tmp_path / "com.cloudflare.cloudflared.plist"
+    services = [(str(agent), "launchctl kickstart -k gui/$(id -u)/com.cloudflare.cloudflared")]
+    assert restart_hint(services) == "restart the service that runs cloudflared"  # your own launch agent has its own name
+    agent.write_text("<plist/>")
+    assert restart_hint(services) == "restart cloudflared: launchctl kickstart -k gui/$(id -u)/com.cloudflare.cloudflared"
 
 
 # --- the background service and pairing ---------------------------------------------------------------------
 
 
-def test_without_a_background_service_it_says_how_to_start(setup, running_june, claude):
+def test_without_a_background_service_it_says_how_to_start(setup, running_june, claude, monkeypatch):
+    monkeypatch.setattr(wizard, "healthy", lambda address, timeout=3.0: False)  # nothing is serving
     script = Script(["", "", "", "", "n"], [KEY])
     run_wizard(setup, script, FakeService())
     assert "Start it any time with: june serve" in script.out
-    assert "June is not running, so there is no pairing code yet." in script.out
+    assert "June is not running, so a phone can't pair yet." in script.out
+    assert not (setup.data / "pairing.json").exists() and not (setup.data / home.PAIRING_CODE_FILE).exists()
     assert "You can pair later with: june pair" in script.out
 
 
@@ -714,7 +837,9 @@ def test_in_docker_there_is_no_background_step(setup, running_june, claude):
     script = Script(["", "", "", ""], [KEY])  # data, name, brain, phone access
     run_wizard(setup, script, None, container=True)
     assert "In Docker, compose keeps June running: docker compose up -d" in script.out
-    assert "June is not running, so there is no pairing code yet." in script.out
+    # June is started after this one-off container ends, so pairing is left for after that, not waited for.
+    assert "docker compose run --rm june june pair" in script.out and script.slept == 0
+    assert not (setup.data / "pairing.json").exists()
 
 
 def test_a_service_that_does_not_start_is_reported(setup, running_june, claude):
@@ -724,11 +849,12 @@ def test_a_service_that_does_not_start_is_reported(setup, running_june, claude):
 
 
 def test_waiting_for_the_phone_can_be_stopped_and_can_time_out(setup, running_june, claude, monkeypatch):
-    setup.pairing_code()
     script = Script(FIRST_RUN, [KEY])
     script.on_sleep = lambda count: (_ for _ in ()).throw(KeyboardInterrupt())
     run_wizard(setup, script, FakeService())
     assert "Stopped waiting." in script.out and "You can pair later with: june pair" in script.out
+    # The code is not left on disk after the command stops.
+    assert not (setup.data / "pairing.json").exists() and not (setup.data / home.PAIRING_CODE_FILE).exists()
 
     monkeypatch.setattr(wizard, "WAIT_SECONDS", 3)
     script = Script(["", "", "", "", ""], [""])
@@ -737,8 +863,8 @@ def test_waiting_for_the_phone_can_be_stopped_and_can_time_out(setup, running_ju
     assert script.slept == 3
 
 
-def test_a_new_pairing_code_is_shown_again(setup, running_june, claude):
-    setup.pairing_code("111111")
+def test_a_new_pairing_code_is_shown_again(setup, running_june, claude, monkeypatch):
+    monkeypatch.setattr("june_server.devices._new_code", lambda: "111111")
     script = Script(FIRST_RUN, [KEY])
 
     def change(count):
@@ -795,7 +921,6 @@ def test_the_cli_reads_the_key_with_getpass(setup, running_june, claude, monkeyp
     # The real keyboard functions (input and getpass), and a fake service and clock.
     monkeypatch.setattr(wizard, "real_tools", lambda: Tools(service=FakeService(), sleep=lambda seconds: None, lan_address=lambda: PHONE, fetch_soul=lambda: "x"))
     monkeypatch.setattr(wizard, "WAIT_SECONDS", 1)
-    setup.pairing_code()
     june(["setup", "--config", str(setup.config)])
     out = capsys.readouterr()
     assert secret_prompts == ["Paste your API key (hidden): "]
@@ -936,6 +1061,13 @@ def no_browser_unless_a_test_wants_one(monkeypatch):
     monkeypatch.setattr(doctor, "playwright_present", lambda: False)
 
 
+@pytest.fixture(autouse=True)
+def the_same_machine_every_time(monkeypatch):
+    """The doctor's sandbox and disk checks look at the machine running the tests: fix what they find."""
+    monkeypatch.setattr(doctor.sandbox, "backend", lambda: "seatbelt")
+    monkeypatch.setattr(doctor.hardening, "check_all", lambda settings, fix=False: [doctor.hardening.Finding("ok", "stubbed")])
+
+
 def run_doctor(setup, script, service=None, **more):
     more.setdefault("which", lambda name: "/usr/bin/bw" if name == "bw" else None)
     return doctor.run(["--config", str(setup.config)], script.tools(service, **more))
@@ -951,8 +1083,11 @@ def test_the_doctor_passes_when_everything_works(setup, serve, claude, monkeypat
 
     lines = script.lines
     assert lines[0].startswith("June ")
-    checks_shown = [line for line in lines if line[:3] in ("ok ", "!! ", "-- ")]
-    assert len(checks_shown) == 9 and all(line.startswith("ok ") for line in checks_shown), script.out
+    checks_shown = [line for line in lines if line[:3] in ("ok ", "!! ", "-- ") and " Zones " not in line]
+    # Every check is ok, except Push, which is skipped ("--") because this install sets up no APNs key.
+    assert len(checks_shown) == 12, script.out
+    assert [line for line in checks_shown if not line.startswith("ok ")] == [line for line in checks_shown if " Push " in line and line.startswith("-- ")], script.out
+    assert "--  Zones        off:" in script.out  # secrets and Messages in the server's own account (zones.md)
     assert "Everything works." in script.out
     assert "Fix:" not in script.out
     # The brain check was one token to the fast model.
@@ -961,6 +1096,110 @@ def test_the_doctor_passes_when_everything_works(setup, serve, claude, monkeypat
     assert call.body["max_tokens"] == 1 and call.body["model"] == "claude-haiku-5-5"
     no_secret(script.out, KEY)
     assert "(…1234, claude-haiku-5-5)" in script.out
+
+
+def answers(codes: dict, asked: list | None = None):
+    """A stand-in for ``checks.answer``: the status for each path, None (nothing answers) for any other."""
+
+    def answer(address, path, timeout=5.0):
+        if asked is not None:
+            asked.append((address, path))
+        return codes.get(path)
+
+    return answer
+
+
+WELL_KNOWN = "/.well-known/oauth-protected-resource"
+
+
+def test_a_tunnel_that_carries_all_of_june_fails_with_its_fix(setup, serve, claude, monkeypatch):
+    fake = serve(june_server)
+    good_install(setup, fake, claude, public_url=fake.url, connect_url="https://june.example.test")
+    monkeypatch.setattr(doctor, "answer", answers({"/healthz": 200, WELL_KNOWN: 200}))  # it answers for everything
+    script = Script()
+    assert run_doctor(setup, script, FakeService(installed=True, running=True)) == 1
+    assert "!!  Tunnel" in script.out and "lets the internet reach all of June" in script.out
+    assert "Fix: june setup (option 3), or give the tunnel the path ^/(mcp/?|oauth/.*|\\.well-known/oauth-.*)$" in script.out
+
+
+def test_a_tunnel_that_carries_only_the_claude_app_s_paths_passes(setup, serve, claude, monkeypatch):
+    fake = serve(june_server)
+    good_install(setup, fake, claude, public_url=fake.url, connect_url="https://june.example.test")
+    asked = []
+    monkeypatch.setattr(doctor, "answer", answers({"/healthz": 404, WELL_KNOWN: 200, "/mcp": 401}, asked))  # the ingress turns the rest away
+    script = Script()
+    run_doctor(setup, script, FakeService(installed=True, running=True))
+    assert "ok  Tunnel" in script.out and "carries only what the Claude app needs" in script.out
+    assert ("https://june.example.test", "/healthz") in asked and ("https://june.example.test", "/mcp") in asked  # fetched through the tunnel
+
+
+def test_a_tunnel_without_the_mcp_address_fails(setup, serve, claude, monkeypatch):
+    fake = serve(june_server)
+    good_install(setup, fake, claude, public_url=fake.url, connect_url="https://june.example.test")
+    monkeypatch.setattr(doctor, "answer", answers({"/healthz": 404, WELL_KNOWN: 200, "/mcp": 404}))  # discovery, but no /mcp
+    script = Script()
+    assert run_doctor(setup, script, FakeService(installed=True, running=True)) == 1
+    assert "!!  Tunnel" in script.out and "carries only part of what the Claude app needs (/mcp, /oauth/ and /.well-known/oauth-)" in script.out
+
+
+def test_a_tunnel_cloudflare_will_not_let_this_machine_check_says_so(setup, serve, claude, monkeypatch):
+    fake = serve(june_server)
+    good_install(setup, fake, claude, public_url=fake.url, connect_url="https://june.example.test")
+    monkeypatch.setattr(doctor, "answer", answers({"/healthz": 403, WELL_KNOWN: 403, "/mcp": 403}))  # Cloudflare refuses a server
+    script = Script()
+    run_doctor(setup, script, FakeService(installed=True, running=True))
+    assert "??  Tunnel" in script.out and "could not tell from here whether https://june.example.test lets the internet reach all of June (it answered 403)" in script.out
+    assert "Fix: open https://june.example.test/healthz in a browser." in script.out
+    assert "does not answer" not in script.out  # it is running: don't send the owner to start it
+
+
+def test_a_phone_address_on_a_public_tunnel_is_checked_the_same_way(setup, serve, claude, monkeypatch):
+    fake = serve(june_server)
+    good_install(setup, fake, claude, public_url="https://june.example.test")
+    monkeypatch.setattr(doctor, "healthy", lambda address, timeout=3.0: True)
+    monkeypatch.setattr(doctor, "answer", answers({"/healthz": 200, WELL_KNOWN: 200}))
+    script = Script()
+    assert run_doctor(setup, script, FakeService(installed=True, running=True)) == 1
+    assert "!!  Tunnel" in script.out and "https://june.example.test lets the internet reach all of June" in script.out
+
+
+def test_a_tunnel_that_does_not_answer_says_how_to_start_it(setup, serve, claude, monkeypatch):
+    fake = serve(june_server)
+    good_install(setup, fake, claude, public_url=fake.url, connect_url="https://june.example.test")
+    monkeypatch.setattr(doctor, "answer", answers({"/healthz": 530, WELL_KNOWN: 530}))  # Cloudflare: no tunnel connected
+    script = Script()
+    assert run_doctor(setup, script, FakeService(installed=True, running=True)) == 1
+    assert "does not answer for the Claude app" in script.out and "Fix: cloudflared tunnel --config" in script.out
+
+
+def cloudflared_with(config: Path) -> str:
+    """What ps shows for a cloudflared run as a service with ``config``."""
+    return f"/usr/sbin/syslogd\n/opt/homebrew/bin/cloudflared --config {config} tunnel run home\n"
+
+
+def test_the_running_cloudflared_s_own_config_is_read_without_asking_the_internet(setup, serve, claude, monkeypatch, tmp_path):
+    fake = serve(june_server)
+    good_install(setup, fake, claude, public_url=fake.url, connect_url="https://june.example.test")
+    config = tmp_path / ".cloudflared" / "config.yml"
+    config.parent.mkdir()
+    config.write_text(WIDE)
+    asked = []
+    monkeypatch.setattr(doctor, "answer", answers({"/healthz": 403, WELL_KNOWN: 403, "/mcp": 403}, asked))
+    script = Script()
+    assert run_doctor(setup, script, FakeService(installed=True, running=True), processes=lambda: cloudflared_with(config)) == 1
+    assert f"!!  Tunnel" in script.out and f"{config} sends all of https://june.example.test to June" in script.out
+    assert f"Fix: in {config}, keep one rule for june.example.test, the one that sends it to June, with the line  path: '^/(mcp/?|oauth/.*|\\.well-known/oauth-.*)$'" in script.out
+    assert asked == []  # the file was enough
+    # Narrowed, the same file passes, even though Cloudflare still refuses this machine's fetches.
+    config.write_text(WIDE.replace("    service: http://localhost", "    path: '^/(mcp/?|oauth/.*|\\.well-known/oauth-.*)$'\n    service: http://localhost"))
+    script = Script()
+    run_doctor(setup, script, FakeService(installed=True, running=True), processes=lambda: cloudflared_with(config))
+    assert "ok  Tunnel" in script.out and f"carries only what the Claude app needs ({config})" in script.out
+    # If the address still answers for everything, something other than this file carries it.
+    monkeypatch.setattr(doctor, "answer", answers({"/healthz": 200, WELL_KNOWN: 200}))
+    script = Script()
+    assert run_doctor(setup, script, FakeService(installed=True, running=True), processes=lambda: cloudflared_with(config)) == 1
+    assert f"Fix: {config} has the path, so another route serves june.example.test: look for it in Cloudflare's dashboard" in script.out
 
 
 def test_every_failure_comes_with_its_fix(setup, serve, claude, monkeypatch):
@@ -1142,7 +1381,6 @@ def test_start_stop_restart_status_uninstall(setup, running_june, capsys):
 def test_pair_shows_the_link_for_a_running_june(setup, running_june):
     from june_server import control
 
-    setup.pairing_code()
     script = Script()
     setup.pair_when_asked(script, name="Alex's phone")
     assert control.run("pair", ["--config", str(setup.config)], script.tools(FakeService())) == 0
@@ -1161,20 +1399,32 @@ def test_install_browser_without_playwright_says_so(monkeypatch):
 # --- the server side of pairing ----------------------------------------------------------------------------------------
 
 
-def test_the_server_keeps_the_pairing_code_in_a_private_file_while_it_runs(tmp_path, monkeypatch):
+def test_the_server_never_prints_a_pairing_code_and_clears_an_old_one(tmp_path, monkeypatch, capsys):
     config = tmp_path / "june.toml"
     config.write_text(f'[server]\ndata_dir = "{tmp_path / "data"}"\n')
-    code_file = tmp_path / "data" / "secrets" / "pairing_code"
+    data = tmp_path / "data"
+    old = devices.open_window(data, seconds=60, epoch=lambda: 1.0)  # a window that ran out long ago
+    code_file = data / "secrets" / "pairing_code"
+    assert code_file.read_text().strip() == old.code
     seen = {}
 
     def run(self):
-        seen["code"] = code_file.read_text().strip()
-        seen["mode"] = stat.S_IMODE(code_file.stat().st_mode)
+        seen["code_file"] = code_file.exists()
 
     monkeypatch.setattr("june_server.cli.Server.run", run)
-    main(["--config", str(config), "--pair-code", PAIR_CODE])
-    assert seen == {"code": PAIR_CODE, "mode": 0o600}
-    assert not code_file.exists()  # gone when the server stops
+    main(["--config", str(config)])
+    out = capsys.readouterr()
+    assert seen == {"code_file": False} and not (data / "pairing.json").exists()
+    assert old.code not in out.out + out.err
+    assert "Pairing is closed" in out.out and "june pair" in out.out
+
+
+def test_a_window_keeps_its_code_in_private_files(tmp_path):
+    window = devices.open_window(tmp_path / "data")
+    for name in ("pairing.json", "secrets/pairing_code"):
+        assert stat.S_IMODE((tmp_path / "data" / name).stat().st_mode) == 0o600
+    assert (tmp_path / "data" / "secrets" / "pairing_code").read_text().strip() == window.code
+    assert window.code not in (tmp_path / "data" / "pairing.json").read_text()  # only a hash of it
 
 
 def test_a_server_started_by_hand_finds_the_installed_settings(tmp_path, monkeypatch, capsys):
@@ -1215,7 +1465,7 @@ def test_connections_use_the_installed_data_folder(tmp_path, monkeypatch, capsys
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
     folders = []
-    monkeypatch.setattr("june_server.connect.admin.Connections", lambda folder: folders.append(folder) or SimpleNamespace(connections=lambda: []))
+    monkeypatch.setattr("june_server.connect.admin.Connections", lambda folder: folders.append(folder) or SimpleNamespace(connections=lambda: [], registration_until=lambda: None))
     monkeypatch.setenv("JUNE_HOME", str(install))
     monkeypatch.chdir(elsewhere)
     june(["connections"])
@@ -1322,3 +1572,407 @@ def test_the_docs_show_the_install_line_and_link_to_the_setup_guide():
     assert "docs/setup.md" in readme
     deploy = (REPO / "server" / "docs" / "deploy.md").read_text()
     assert "docker compose run --rm june june setup" in deploy
+
+
+def test_the_doctor_prints_each_hardening_finding_with_its_fix(setup, serve, claude, monkeypatch):
+    from june_server.hardening import Finding
+
+    june_fake = serve(june_server)
+    good_install(setup, june_fake, claude)
+    findings = [
+        Finding("fail", "Other accounts on this Mac can open June's data folder.", "~/.june", "chmod 700 ~/.june"),
+        Finding("warn", "There is no daily spending cap.", fix="Set daily_spending_cap."),
+        Finding("ok", "The disk is encrypted (FileVault)."),
+    ]
+    monkeypatch.setattr(doctor.hardening, "check_all", lambda settings, fix=False: findings)
+    script = Script()
+    assert run_doctor(setup, script, FakeService(installed=True, running=True)) == 1  # the fail counts, the warn does not
+    assert "!!  Hardening    Other accounts on this Mac can open June's data folder. (~/.june)" in script.out
+    assert "Fix: chmod 700 ~/.june" in script.out
+    assert "??  Hardening    There is no daily spending cap." in script.out
+    assert "ok  Hardening    1 check passed" in script.out
+    assert "1 thing to fix" in script.out
+
+
+def test_the_doctor_warns_when_the_sandbox_is_off_and_still_passes(setup, serve, claude, monkeypatch):
+    june_fake = serve(june_server)
+    good_install(setup, june_fake, claude)
+    monkeypatch.setenv(doctor.sandbox.OFF_VARIABLE, "off")
+    script = Script()
+    assert run_doctor(setup, script, FakeService(installed=True, running=True)) == 0
+    assert "??  Sandbox      JUNE_COMMAND_SANDBOX=off, so commands June runs are not sandboxed" in script.out
+    assert "Fix: unset JUNE_COMMAND_SANDBOX" in script.out
+
+
+# --- june pair, without a link, without settings, and in the right folder ------------------------------------------------
+
+
+def test_pairing_on_a_machine_that_listens_only_on_itself_shows_the_code_alone(setup, running_june, monkeypatch):
+    setup.seed(f'[server]\nhost = "127.0.0.1"\nport = {running_june.port}\n')
+    script = Script()
+    setup.pair_when_asked(script)
+    assert control.run("pair", ["--config", str(setup.config)], script.tools()) == 0
+    assert f"Code: {PAIR_CODE}" in script.out and "no link for a phone" in script.out
+    assert "june://" not in script.out and "Paired: Test phone." in script.out
+
+
+def test_pairing_without_any_settings_uses_the_default_folder(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("JUNE_HOME", str(tmp_path / "nowhere"))
+    monkeypatch.delenv("JUNE_CONFIG", raising=False)
+    monkeypatch.setattr(wizard, "healthy", lambda address, timeout=3.0: True)
+    script = Script()
+
+    def pair(count):
+        if count == 1:
+            # The server, started here with the defaults, accepts the code that was shown.
+            Devices(tmp_path / "data").pair(PAIR_CODE, "Laptop", "here")
+
+    script.on_sleep = pair
+    monkeypatch.setattr(wizard, "devices_in", lambda folder: {} if not script.slept else json.loads((folder / "devices.json").read_text()))
+    assert control.run("pair", [], script.tools()) == 0
+    assert "No settings found" in script.out and f"Code: {PAIR_CODE}" in script.out
+    assert (tmp_path / "data" / "devices.json").is_file()
+
+
+def test_commands_use_the_configured_folder_unless_told_otherwise(tmp_path, monkeypatch):
+    """A relative data_dir is the folder with config/ in it. A folder that merely exists in the current directory
+    is never taken for the server's: it could belong to another installation. --data-dir says so explicitly."""
+    root = tmp_path / "repo"
+    (root / "config").mkdir(parents=True)
+    (root / "config" / "june.local.toml").write_text('[server]\ndata_dir = "data"\n')
+    (root / "server" / "data").mkdir(parents=True)
+    (root / "server" / "data" / "devices.json").write_text(json.dumps({"ab" * 32: {"device_name": "Other phone"}}))
+    monkeypatch.chdir(root / "server")
+    view = home.load_view(root / "config" / "june.local.toml")
+    assert devices.data_folder(view) == root / "data"  # missing, but still the configured one
+    assert devices.data_folder(view, Path("data")) == root / "server" / "data"
+    lines = []
+    config = str(root / "config" / "june.local.toml")
+    control.run("devices", ["--config", config], Tools(say=lines.append))
+    assert "Other phone" not in "\n".join(lines) and "No phones are paired" in "\n".join(lines)
+    control.run("devices", ["--config", config, "--data-dir", "data"], Tools(say=lines.append))
+    assert "Other phone" in "\n".join(lines)
+
+
+# --- the model runtime: llama.cpp, Lemonade, LM Studio or another server -----------------------------------
+#
+# Each fake below answers the way its program does, quirks included. Nothing here starts a real runtime.
+
+
+def models_answer(ids, **row):
+    return 200, {"object": "list", "data": [{"id": name, "object": "model", **row} for name in ids]}
+
+
+def llamacpp_server(ids=("gpt-oss-20b",), loading=0):
+    """llama-server: answers 503 while it loads, names the model by its file path unless started with --alias,
+    and sends the list under both ``models`` and ``data``."""
+    state = {"loading": loading}
+
+    def answer(method, path, headers, body):
+        if path != "/v1/models":
+            return 404, {}
+        if state["loading"]:
+            state["loading"] -= 1
+            return 503, {"error": {"code": 503, "message": "Loading model", "type": "unavailable_error"}}
+        listed = [{"id": name, "model": name, "object": "model", "owned_by": "llamacpp"} for name in ids]
+        return 200, {"object": "list", "models": listed, "data": listed}
+
+    return answer
+
+
+def lemonade_server(ids=("Qwen3-30B-A3B-GGUF", "nomic-embed-text-v1-GGUF")):
+    """Lemonade: lists only what has been downloaded, each with labels, and its embedding models too."""
+
+    def answer(method, path, headers, body):
+        if path not in ("/v1/models", "/api/v1/models"):
+            return 404, {}
+        rows = [{"id": name, "object": "model", "owned_by": "lemonade", "downloaded": True, "labels": ["embeddings"] if "embed" in name else ["tool-calling"]} for name in ids]
+        return 200, {"object": "list", "data": rows}
+
+    return answer
+
+
+def lmstudio_server(ids=("gpt-oss-20b", "qwen3-30b-a3b", "text-embedding-nomic-embed-text-v1.5")):
+    """LM Studio: lists the models on disk, embedding models included."""
+
+    def answer(method, path, headers, body):
+        return models_answer(ids, owned_by="organization_owner") if path == "/v1/models" else (404, {})
+
+    return answer
+
+
+def keyed_server(method, path, headers, body):
+    return 401, {"error": {"message": "Invalid API Key", "type": "authentication_error"}}
+
+
+real_looks_like_ryzen_ai = wizard.looks_like_ryzen_ai
+
+
+@pytest.fixture(autouse=True)
+def no_ryzen_ai(monkeypatch):
+    """Whether Lemonade is offered must never depend on the machine that runs the tests."""
+    monkeypatch.setattr(wizard, "looks_like_ryzen_ai", lambda *args: False)
+
+
+def lemonade_at(monkeypatch, url):
+    monkeypatch.setattr(wizard, "LEMONADE", dataclasses.replace(wizard.LEMONADE, url=url))
+
+
+def run_runtime_step(setup, *answers, secrets=()):
+    """Choose a local model server, answer the runtime questions, then skip phone access and the service."""
+    script = Script(["", "", "2", *answers, "", "n"], secrets)
+    run_wizard(setup, script, FakeService())
+    return script
+
+
+def test_llamacpp_is_the_default_and_its_address_is_the_one_in_the_docs(setup, running_june, serve):
+    script = run_runtime_step(setup, "", "", "n")  # the runtime, the default address, no retry
+    assert "1. llama.cpp (llama-server). Open source. The default." in script.out
+    assert [line for line in script.lines if line.startswith("Pick one")][1] == "Pick one [1]: "  # the runtime question
+    assert any(line.startswith("Model server address [http://localhost:9931/v1]") for line in script.lines)
+
+
+def test_llamacpp_one_model_is_used_for_both_jobs_and_nothing_is_downloaded(setup, running_june, serve):
+    server = serve(llamacpp_server(["gpt-oss-20b"]))
+    script = run_runtime_step(setup, "1", f"{server.url}/v1", "", "")
+    gpu = setup.toml()["machines"]["gpu"]
+    assert gpu == {"base_url": f"{server.url}/v1", "main_model": "gpt-oss-20b", "fast_model": "gpt-oss-20b"}
+    assert "llama-server serves one model. June uses it for both jobs." in script.out
+    assert [(r.method, r.path) for r in server.requests] == [("GET", "/v1/models")]  # it only looks
+
+
+def test_llamacpp_model_named_by_file_path_gets_a_hint(setup, running_june, serve):
+    server = serve(llamacpp_server(["../models/gpt-oss-20b-mxfp4.gguf"]))
+    script = run_runtime_step(setup, "1", f"{server.url}/v1", "", "")
+    assert setup.toml()["machines"]["gpu"]["main_model"] == "../models/gpt-oss-20b-mxfp4.gguf"
+    assert "The name is a file path. Start llama-server with --alias NAME for a shorter one." in script.out
+
+
+def test_llamacpp_still_loading_is_not_taken_for_down(setup, running_june, serve):
+    server = serve(llamacpp_server(["gpt-oss-20b"], loading=1))
+    script = run_runtime_step(setup, "1", f"{server.url}/v1", "y", "", "", "")  # the first look gets a 503; try again
+    assert "It answers but is still loading its model. Wait until it is ready, then try again." in script.out
+    assert setup.toml()["machines"]["gpu"]["main_model"] == "gpt-oss-20b"
+
+
+def test_llamacpp_router_mode_lists_several_models(setup, running_june, serve):
+    server = serve(llamacpp_server(["ggml-org/gpt-oss-20b-GGUF:MXFP4", "Qwen/Qwen3-30B-A3B-GGUF:Q4_K_M"]))
+    script = run_runtime_step(setup, "1", f"{server.url}/v1", "1", "2")
+    assert "Found 2 models:" in script.out and "llama-server serves one model" not in script.out
+    gpu = setup.toml()["machines"]["gpu"]
+    assert (gpu["main_model"], gpu["fast_model"]) == ("ggml-org/gpt-oss-20b-GGUF:MXFP4", "Qwen/Qwen3-30B-A3B-GGUF:Q4_K_M")
+
+
+def test_nothing_answering_says_what_to_start_and_how(setup, running_june):
+    script = run_runtime_step(setup, "1", "http://127.0.0.1:9/v1", "n")
+    lines = script.lines
+    first = lines.index("Could not reach the model server at http://127.0.0.1:9/v1.")
+    assert lines[first + 1].startswith("Start the server first, for example: llama-server -hf ")
+    assert "--jinja" in lines[first + 1]
+    assert lines[first + 2] == "The settings June needs are in server/docs/models.md."
+    assert lines[first + 3].startswith("Try again?")  # two lines, then the question
+    assert "machines" not in setup.toml()
+
+
+def test_each_runtime_says_its_own_start_line(setup, running_june):
+    script = run_runtime_step(setup, "2", "http://127.0.0.1:9/v1", "n")  # no Lemonade here, so 2 is LM Studio
+    assert "Start the LM Studio server first, for example: lms server start" in script.out
+    script = run_runtime_step(setup, "3", "http://127.0.0.1:9/v1", "n")
+    assert "Ollama is http://localhost:11434/v1." in script.out and "llama-server -hf" not in script.out
+
+
+def test_a_server_that_wants_an_api_key_is_explained(setup, running_june, serve):
+    server = serve(keyed_server)
+    script = run_runtime_step(setup, "1", f"{server.url}/v1", "n")
+    assert "It asks for an API key, and June does not send one to the model server yet. Start it without one." in script.out
+    assert "machines" not in setup.toml()
+
+
+def test_lemonade_is_not_offered_without_a_ryzen_ai_machine_or_an_answer(setup, running_june):
+    script = run_runtime_step(setup, "2", "http://127.0.0.1:9/v1", "n")
+    assert "made by AMD" not in script.out and "2. Lemonade" not in script.out
+    assert "2. LM Studio. Free to use, but not open source." in script.out
+
+
+def test_lemonade_is_offered_on_a_ryzen_ai_machine(setup, running_june, monkeypatch):
+    monkeypatch.setattr(wizard, "looks_like_ryzen_ai", lambda *args: True)
+    script = run_runtime_step(setup, "2", "http://127.0.0.1:9/v1", "n")
+    assert "2. Lemonade. Open source, made by AMD for Ryzen AI machines." in script.out
+    assert "3. LM Studio." in script.out
+    assert any(line.startswith("Model server address [http://localhost:13305/v1]") for line in script.lines)
+    assert "Lemonade runs as a service on this machine. Check it with: lemonade status" in script.out
+
+
+def test_ryzen_ai_is_read_from_the_processor_name(tmp_path):
+    cpuinfo = tmp_path / "cpuinfo"
+    cpuinfo.write_text("processor\t: 0\nmodel name\t: AMD RYZEN AI MAX+ 395 w/ Radeon 8060S\n")
+    assert real_looks_like_ryzen_ai(cpuinfo)
+    cpuinfo.write_text("processor\t: 0\nmodel name\t: AMD Ryzen 7 7840U w/ Radeon 780M\nflags\t: ryzen ai\n")
+    assert not real_looks_like_ryzen_ai(cpuinfo)  # only the processor name counts
+    assert not real_looks_like_ryzen_ai(tmp_path / "missing")  # a Mac, or anything without /proc
+
+
+def test_lemonade_is_offered_when_its_address_answers(setup, running_june, serve, monkeypatch):
+    server = serve(lemonade_server())
+    lemonade_at(monkeypatch, f"{server.url}/v1")
+    script = run_runtime_step(setup, "2", "", "", "")  # Lemonade, its address, then the models
+    assert "2. Lemonade." in script.out
+    assert setup.toml()["machines"]["gpu"]["base_url"] == f"{server.url}/v1"
+
+
+def test_lemonade_lists_downloaded_models_and_leaves_out_embedding_models(setup, running_june, serve, monkeypatch):
+    server = serve(lemonade_server(["Qwen3-30B-A3B-GGUF", "gpt-oss-20b-GGUF", "nomic-embed-text-v1-GGUF"]))
+    lemonade_at(monkeypatch, f"{server.url}/v1")
+    script = run_runtime_step(setup, "2", "", "2", "1")
+    assert "Found 2 models:" in script.out and "nomic" not in script.out
+    gpu = setup.toml()["machines"]["gpu"]
+    assert (gpu["main_model"], gpu["fast_model"]) == ("gpt-oss-20b-GGUF", "Qwen3-30B-A3B-GGUF")
+
+
+def test_lemonade_with_nothing_downloaded_says_how_to_get_a_model(setup, running_june, serve, monkeypatch):
+    server = serve(lemonade_server([]))
+    lemonade_at(monkeypatch, f"{server.url}/v1")
+    script = run_runtime_step(setup, "2", "", "my-model", "")
+    assert "The server answers but lists no models." in script.out
+    assert "Lemonade lists only models it has downloaded. Run lemonade pull with a model name, then run setup again." in script.out
+    assert setup.toml()["machines"]["gpu"]["main_model"] == "my-model"  # an id can still be typed
+
+
+def test_lmstudio_still_works_and_says_nothing_about_which_models_are_embeddings(setup, running_june, serve, monkeypatch):
+    server = serve(lmstudio_server())
+    monkeypatch.setattr(wizard, "LMSTUDIO", dataclasses.replace(wizard.LMSTUDIO, url=f"{server.url}/v1"))
+    script = run_runtime_step(setup, "2", "", "1", "2")
+    assert "Found 3 models:" in script.out  # LM Studio does not label them, so nothing is guessed from the names
+    gpu = setup.toml()["machines"]["gpu"]
+    assert gpu == {"base_url": f"{server.url}/v1", "main_model": "gpt-oss-20b", "fast_model": "qwen3-30b-a3b"}
+
+
+def test_another_server_is_taken_at_the_address_typed(setup, running_june, serve):
+    server = serve(lmstudio_server(["llama3.2:3b"]))
+    script = run_runtime_step(setup, "3", f"{server.url}/v1", "", "")
+    assert setup.toml()["machines"]["gpu"]["base_url"] == f"{server.url}/v1"
+    assert any(line.startswith("Model server address:") for line in script.lines)  # no default address for "another"
+
+
+def test_a_second_run_defaults_to_the_runtime_of_the_saved_address(setup, running_june, serve, monkeypatch):
+    server = serve(lemonade_server())
+    lemonade_at(monkeypatch, f"{server.url}/v1")
+    setup.seed(f'[server]\nport = {running_june.port}\n[brain]\nprovider = "local"\n[machines.gpu]\nbase_url = "{server.url}/v1"\nmain_model = "Qwen3-30B-A3B-GGUF"\nfast_model = "Qwen3-30B-A3B-GGUF"\n')
+    script = run_runtime_step(setup, "", "", "", "")  # keep the runtime, the address and both models
+    assert any(line.startswith("Pick one [2]") for line in script.lines)  # Lemonade, found again by its port
+    assert any(line.startswith(f"Model server address [{server.url}/v1]") for line in script.lines)
+    gpu = setup.toml()["machines"]["gpu"]
+    assert gpu == {"base_url": f"{server.url}/v1", "main_model": "Qwen3-30B-A3B-GGUF", "fast_model": "Qwen3-30B-A3B-GGUF"}
+
+
+def test_the_saved_address_is_not_offered_for_a_different_runtime(setup, running_june, monkeypatch):
+    setup.seed(f'[server]\nport = {running_june.port}\n[brain]\nprovider = "local"\n[machines.gpu]\nbase_url = "http://localhost:1234/v1"\n')
+    script = run_runtime_step(setup, "1", "n")  # LM Studio was set; llama.cpp is picked, so its own address shows
+    assert any(line.startswith("Model server address [http://localhost:9931/v1]") for line in script.lines)
+
+
+def test_another_server_needs_an_address_typed(setup, running_june):
+    script = run_runtime_step(setup, "3", "", "http://127.0.0.1:9/v1", "n")  # nothing typed, asked again, then no retry
+    assert "Type the address, like http://localhost:11434/v1." in script.out
+    assert "http:///" not in script.out
+
+
+def test_runtimes_are_told_apart_by_port():
+    assert wizard.runtime_of("http://localhost:9931/v1") is wizard.LLAMACPP
+    assert wizard.runtime_of("http://box.example.test:13305/v1") is wizard.LEMONADE
+    assert wizard.runtime_of("http://localhost:1234/v1") is wizard.LMSTUDIO
+    assert wizard.runtime_of("http://localhost:11434/v1") is wizard.OTHER
+    assert wizard.runtime_of("") is wizard.OTHER
+
+
+def test_the_probe_names_how_a_server_answered(serve):
+    from june_server.probe import look_at, models_at
+
+    up = look_at(f"{serve(llamacpp_server(['m'])).url}/v1")
+    assert (up.state, up.models) == ("up", ["m"])
+    assert look_at(f"{serve(llamacpp_server(['m'], loading=1)).url}/v1").state == "loading"
+    assert look_at(f"{serve(keyed_server).url}/v1").state == "needs key"
+    assert look_at("http://127.0.0.1:9/v1").state == "down" and models_at("http://127.0.0.1:9/v1") is None
+    assert look_at("ftp://example.test/v1").state == "down"
+    only_models = serve(lambda method, path, headers, body: (200, {"models": [{"model": "a"}, {"name": "b"}]}))
+    assert look_at(f"{only_models.url}/v1").models == ["a", "b"]  # a list under "models" only
+    not_a_list = serve(lambda method, path, headers, body: (200, {"error": "nope"}))
+    assert look_at(f"{not_a_list.url}/v1").state == "down"
+
+
+def test_a_chat_alias_that_says_embed_is_kept(setup, running_june, serve):
+    """Names are the owner's: only a label from the server itself takes a model out of the list."""
+    server = serve(llamacpp_server(["embedded-assistant", "gpt-oss-20b"]))
+    setup.seed(f'[server]\nport = {running_june.port}\n[brain]\nprovider = "local"\n[machines.gpu]\nbase_url = "{server.url}/v1"\nmain_model = "embedded-assistant"\nfast_model = "gpt-oss-20b"\n')
+    script = run_runtime_step(setup, "", "", "", "")  # keep the runtime, the address and both models
+    assert "Found 2 models:" in script.out
+    gpu = setup.toml()["machines"]["gpu"]
+    assert (gpu["main_model"], gpu["fast_model"]) == ("embedded-assistant", "gpt-oss-20b")
+
+
+def test_a_server_that_says_a_model_cannot_chat_is_believed(serve):
+    from june_server.probe import look_at
+
+    def answer(method, path, headers, body):
+        rows = [
+            {"id": "chatty", "architecture": {"output_modalities": ["text"]}},
+            {"id": "vectors", "architecture": {"output_modalities": ["embedding"]}},
+            {"id": "ranker", "labels": ["reranking"]},
+            {"id": "plain"},
+        ]
+        return 200, {"data": rows}
+
+    seen = look_at(f"{serve(answer).url}/v1")
+    assert seen.not_chat == ("vectors", "ranker")
+    assert wizard.worth_picking(seen) == ["chatty", "plain"]
+    only_embeddings = look_at(f"{serve(lambda *args: (200, {'data': [{'id': 'v', 'labels': ['embeddings']}]})).url}/v1")
+    assert wizard.worth_picking(only_embeddings) == ["v"]  # never an empty list for a server that has models
+
+
+def test_a_saved_address_with_a_bad_port_can_be_replaced(setup, running_june, serve):
+    server = serve(llamacpp_server(["gpt-oss-20b"]))
+    setup.seed(f'[server]\nport = {running_june.port}\n[brain]\nprovider = "local"\n[machines.gpu]\nbase_url = "http://box.example.test:12x/v1"\nmain_model = "gpt-oss-20b"\n')
+    assert wizard.runtime_of("http://box.example.test:12x/v1") is wizard.OTHER
+    script = run_runtime_step(setup, "1", f"{server.url}/v1", "", "")
+    assert setup.toml()["machines"]["gpu"]["base_url"] == f"{server.url}/v1"
+    assert any(line.startswith("Model server address [http://localhost:9931/v1]") for line in script.lines)
+
+
+def test_an_address_with_a_bad_port_is_a_server_that_does_not_answer():
+    from june_server.probe import look_at
+
+    assert look_at("http://127.0.0.1:12x/v1").state == "down"
+    assert look_at("http://127.0.0.1:99999/v1").state == "down"
+
+
+def test_nothing_is_picked_for_you_among_several_models(setup, running_june, serve):
+    """LM Studio does not say which models are embeddings. With an embedding model first and no saved choice,
+    Enter must not save it."""
+    server = serve(lmstudio_server(["text-embedding-nomic-embed-text-v1.5", "gpt-oss-20b"]))
+    script = run_runtime_step(setup, "2", f"{server.url}/v1", "", "2", "")  # Enter on the main model is refused, 2 is taken, fast follows it
+    assert "Pick a chat model. The list may include models that cannot chat, such as embedding models." in script.out
+    assert "Pick a number from 1 to 2, or an id from the list." in script.out
+    assert any(line.startswith("Main model, number or id: ") for line in script.lines)  # no default shown
+    assert any(line.startswith("Fast model, number or id [2]: ") for line in script.lines)  # the fast one follows the main
+    gpu = setup.toml()["machines"]["gpu"]
+    assert (gpu["main_model"], gpu["fast_model"]) == ("gpt-oss-20b", "gpt-oss-20b")
+
+
+def test_a_saved_model_that_the_server_no_longer_lists_is_not_kept_silently(setup, running_june, serve):
+    server = serve(lmstudio_server(["alpha", "beta"]))
+    setup.seed(f'[server]\nport = {running_june.port}\n[brain]\nprovider = "local"\n[machines.gpu]\nbase_url = "{server.url}/v1"\nmain_model = "gone"\nfast_model = "gone"\n')
+    script = run_runtime_step(setup, "", "", "2", "")  # the saved address is another server's: keep it, then pick 2
+    assert any(line.startswith("Main model, number or id: ") for line in script.lines)
+
+
+def test_odd_model_metadata_does_not_hide_the_server(serve):
+    from june_server.probe import look_at
+
+    rows = [
+        {"id": "a", "architecture": "llama", "labels": [{"name": "x"}]},
+        {"id": "b", "architecture": None, "labels": "vision"},
+        {"id": "c", "labels": ["embeddings"]},
+    ]
+    seen = look_at(f"{serve(lambda *args: (200, {'data': rows})).url}/v1")
+    assert (seen.state, seen.models, seen.not_chat) == ("up", ["a", "b", "c"], ("c",))

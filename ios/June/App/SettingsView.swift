@@ -5,6 +5,7 @@ struct SettingsView: View {
     @Environment(PrivacyStore.self) private var privacy
     @Environment(\.dismiss) private var dismiss
     @State private var code = ""
+    @AppStorage("JuneCallTimings") private var showCallTimings = false
 
     var body: some View {
         @Bindable var store = store
@@ -118,6 +119,13 @@ struct SettingsView: View {
                 }
 
                 Section {
+                    Toggle("Show call timings", isOn: $showCallTimings)
+                        .tint(.clay)
+                } footer: {
+                    Text("Shows how long each step of June’s answer takes during a call.")
+                }
+
+                Section {
                     TextField("Server address", text: $store.serverURL, prompt: Text("http://june.your-tailnet.ts.net:8787"))
                         .keyboardType(.URL)
                         .textContentType(.URL)
@@ -161,6 +169,8 @@ struct SettingsView: View {
                         Text(store.isPaired ? "This phone is paired." : "Enter the code your server shows.")
                     }
                 }
+
+                AppIconSection()
 
                 AboutSection()
             }

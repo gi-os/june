@@ -1,7 +1,7 @@
 """``june doctor``: check that June can work, and say what fixes each problem.
 
 One line per check: ``ok`` passed, ``!!`` failed (and the command that fixes it
-on the next line), ``--`` not set up or not needed. The exit status is 1 when
+on the next line), ``??`` worth a look (not counted), ``--`` not set up or not needed. The exit status is 1 when
 anything failed.
 """
 
@@ -9,15 +9,22 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import io
+import json
+import platform
+import urllib.error
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import CONTRACT_VERSION, __version__
-from .checks import Tools, chromium_installed, claude_answers, healthy, playwright_present
+from . import CONTRACT_VERSION, __version__, hardening, rooms, sandbox, zones
+from .brain_watch import SWITCH_FIX, first_words, switch_note
+from .checks import ANTHROPIC_VERSION, Tools, _kind_of, answer, chromium_installed, claude_answers, healthy, playwright_present
 from .config import KeyFileError, Settings, claude_key, claude_key_file, load_settings
 from .home import View, load_view, resolve_config
 from .probe import models_at
+from .tunnel import CONFIG_FILE, CONNECT_PATHS, is_public_tunnel, read_routes, restart_hint, running_tunnel
+from .push import load_apns
 from .voice import find_soul
 from .wizard import real_tools
 
@@ -28,7 +35,7 @@ BW_FIX = "brew install bitwarden-cli"
 @dataclass
 class Line:
     what: str
-    state: str  # "ok", "fail" or "skip"
+    state: str  # "ok", "fail", "warn" or "skip"
     text: str
     fix: str = ""
 
@@ -43,6 +50,10 @@ def fail(what: str, text: str, fix: str) -> Line:
 
 def skip(what: str, text: str) -> Line:
     return Line(what, "skip", text)
+
+
+def warn(what: str, text: str, fix: str = "") -> Line:
+    return Line(what, "warn", text, fix)
 
 
 # What to try for each kind of problem the Claude check can find.
@@ -98,7 +109,7 @@ class Doctor:
                 return fail("Brain", f"{model} is not on the model server", "june setup")
             return ok("Brain", f"{model or 'the model server'} answers at {url}")
         path = claude_key_file(settings)
-        if path is not None and self.loose(path) is not None:
+        if path is not None and self.loose(path) is not None and zones.held_claude_key(settings) is None:
             return skip("Brain", "not checked until the key file is private (see Key file)")
         try:
             key = claude_key(settings)
@@ -108,15 +119,49 @@ class Doctor:
             if not key:
                 return fail("Brain", "Claude has no API key", "june setup")
             model = settings.claude.fast_model
+            if isinstance(key, zones.HeldKey):
+                return self._claude_through_keys(key, model)
             verdict = claude_answers(key, model)
             if verdict.ok:
                 return ok("Brain", f"Claude answers (…{key[-4:]}, {model})")
             return fail("Brain", f"Claude did not answer: {verdict.kind}", CLAUDE_FIXES.get(verdict.kind, "june setup"))
         return fail("Brain", "no brain is set up", "june setup")
 
+    def model_speed(self) -> list[Line]:
+        """What the running server saw of the model server: how fast a first word comes, and whether switching
+        between the main and the fast model makes the next answer wait while one is unloaded and the other loaded."""
+        if self.view.provider != "local":
+            return []
+        note = switch_note(self.view.data_dir)
+        if note:
+            return [warn("Models", note, SWITCH_FIX)]
+        speeds = first_words(self.view.data_dir)
+        if speeds:
+            return [ok("Models", "first word in " + ", ".join(f"{seconds:.1f} s ({model})" for model, seconds in sorted(speeds.items())))]
+        return []
+
+    def _claude_through_keys(self, key, model: str) -> Line:
+        try:
+            answered, status, body = zones.claude_answers_through_keys(key, model, ANTHROPIC_VERSION)
+        except zones.KeysError as problem:
+            return fail("Brain", str(problem), "sudo launchctl kickstart -k system/io.github.gi-os.june-keys")
+        if answered:
+            return ok("Brain", f"Claude answers through Keys ({model})")
+        try:
+            said = json.loads(body).get("error")
+        except (ValueError, AttributeError):
+            said = None
+        if isinstance(said, str):  # Keys' own no, in its words
+            return fail("Brain", f"Keys: {said}", "see server/docs/zones.md")
+        problem = urllib.error.HTTPError("", status, "", {}, io.BytesIO(body))  # type: ignore[arg-type]
+        kind = _kind_of(problem)
+        return fail("Brain", f"Claude did not answer: {kind}", CLAUDE_FIXES.get(kind, "june setup"))
+
     def key_file(self) -> Line:
         if self.view.provider == "local":
             return skip("Key file", "not used with a model on this network")
+        if zones.held_claude_key(self.settings) is not None:
+            return skip("Key file", "Keys holds the Claude key, under its own account")
         path = claude_key_file(self.settings)
         if path is None:
             return skip("Key file", f"the key comes from ${self.settings.claude.api_key_env}, not a file")
@@ -152,6 +197,54 @@ class Doctor:
         fix = f"tailscale serve --bg {self.view.port}" if host.endswith(".ts.net") else "june setup"
         return fail("Public URL", f"{address} does not answer", fix)
 
+    def tunnel(self) -> list[Line]:
+        """The Claude app's public address carries /mcp, /oauth and /.well-known, and none of the rest of June.
+
+        Read from the config of a cloudflared running here, when it has a route for that address, and
+        fetched through the tunnel from this machine. Cloudflare may refuse a fetch from a server (403):
+        then the config is the only answer, and without one the doctor says it could not tell."""
+        address = self.view.connect_url or (self.view.public_url if is_public_tunnel(self.view.public_url) else "")
+        if not address:
+            return []
+        host = urlsplit(address).hostname or ""
+        found = running_tunnel(self.t.processes())
+        config = found.config if found else None
+        routes = read_routes(config, host) if config else None
+        if routes:
+            narrow = f"in {config}, keep one rule for {host}, the one that sends it to June, with the line  path: '{CONNECT_PATHS}'  then {restart_hint()}"
+        elif found:
+            narrow = f"in Cloudflare's dashboard, give {host} the path {CONNECT_PATHS} and no other route"
+        else:
+            narrow = f"june setup (option 3), or give the tunnel the path {CONNECT_PATHS} and no other route"
+        if routes and routes.everything:
+            return [fail("Tunnel", f"{config} sends all of {address} to June, not only what the Claude app needs", narrow)]
+        health = answer(address, "/healthz")
+        if health == 200:
+            if routes:  # the file is narrow, so something else carries the address
+                narrow = f"{config} has the path, so another route serves {host}: look for it in Cloudflare's dashboard"
+            return [fail("Tunnel", f"{address} lets the internet reach all of June, not only what the Claude app needs", narrow)]
+        carried = answer(address, "/.well-known/oauth-protected-resource")
+        mcp = answer(address, "/mcp")  # June asks for a token here (401): no token needed to check the route
+
+        def missing(code: int | None) -> bool:
+            return code is None or code == 404 or code >= 500
+
+        if missing(carried) and missing(mcp):
+            if routes and not routes.connect:
+                fix = narrow
+            elif found:
+                fix = f"check that {host} points to the tunnel running here, in Cloudflare's dashboard"
+            else:
+                fix = f"cloudflared tunnel --config {self.view.path.parent / CONFIG_FILE} run <tunnel name>"
+            return [fail("Tunnel", f"{address} does not answer for the Claude app", fix)]
+        if missing(carried) or missing(mcp) or (routes and not routes.connect):
+            return [fail("Tunnel", f"{address} carries only part of what the Claude app needs (/mcp, /oauth/ and /.well-known/oauth-)", narrow)]
+        if health != 404 and routes is None:
+            said = f"it answered {health}" if health else "nothing answered"
+            return [warn("Tunnel", f"could not tell from here whether {address} lets the internet reach all of June ({said})",
+                         f'open {address}/healthz in a browser. A blank page or Not Found is right; {{"ok":true}} means all of June is open')]
+        return [ok("Tunnel", f"{address} carries only what the Claude app needs" + (f" ({config})" if routes else ""))]
+
     def browser(self) -> Line:
         if not playwright_present():
             return skip("Chromium", "this version of June has no browser yet")
@@ -160,6 +253,8 @@ class Doctor:
         return fail("Chromium", "not installed, so June cannot browse", BROWSER_FIX)
 
     def bitwarden(self) -> Line:
+        if zones.load(self.settings).keys_on:
+            return skip("Bitwarden", "Keys uses it, under its own account")
         found = self.t.which("bw")
         wanted = (self.view.data_dir / "secrets" / "bw_session").is_file()
         if found:
@@ -168,6 +263,15 @@ class Doctor:
             return fail("Bitwarden", "bw is not installed, and June's browser signs in with it", BW_FIX)
         return skip("Bitwarden", f"bw is not installed. Only needed for sign-ins in June's browser: {BW_FIX}")
 
+    def push(self) -> Line:
+        """Push through Apple: set up (a key June can use), not set up, or set up wrong. Nothing about the key is shown."""
+        apns, problem = load_apns(self.settings)
+        if apns is not None:
+            return ok("Push", "the APNs key is private and usable, so June can notify you when the app is closed")
+        if problem:
+            return fail("Push", problem, "fix [push] in the config (see server/docs/notifications.md), then run june doctor")
+        return skip("Push", "no APNs key is set, so June can't notify you when the app is closed (server/docs/notifications.md)")
+
     def soul(self) -> Line:
         configured = str(self.view.raw.get("server", {}).get("soul_file", ""))
         found = find_soul(configured, start=self.view.base)
@@ -175,21 +279,72 @@ class Doctor:
             return ok("SOUL.md", str(found))
         return fail("SOUL.md", "not found, so June has no personality", "june setup")
 
+    def command_sandbox(self) -> Line:
+        """Whether commands June runs after your approval are fenced in."""
+        if sandbox.disabled():
+            return warn("Sandbox", f"{sandbox.OFF_VARIABLE}=off, so commands June runs are not sandboxed", f"unset {sandbox.OFF_VARIABLE}, then restart June")
+        kind = sandbox.backend()
+        if kind == "seatbelt":
+            return ok("Sandbox", "commands run in the macOS sandbox (no network, writes only in the workspace)")
+        if kind == "bwrap":
+            return ok("Sandbox", "commands run in bubblewrap (no network, writes only in the workspace)")
+        if platform.system() == "Linux":
+            return warn("Sandbox", "no sandbox here, so commands June runs are not fenced in", "sudo apt install bubblewrap (or your system's package for it)")
+        return warn("Sandbox", "the macOS sandbox does not run here (inside another sandbox?), so commands June runs are not fenced in")
+
+    def split(self) -> Line:
+        """Whether June's secrets and her Messages reader are out of the server's own account (zones.md)."""
+        split = zones.load(self.settings)
+        if not split.on:
+            return skip("Zones", "off: secrets and Messages are read in the server's own account (server/docs/zones.md)")
+        parts = []
+        if split.keys_on:
+            state = zones.keys_state(split)
+            if not state.answered:
+                return fail("Zones", "Keys does not answer, so sign-ins, checkouts and a Claude key it holds stop", "sudo launchctl kickstart -k system/io.github.gi-os.june-keys")
+            parts.append("Keys holds the secrets")
+        if split.messages_on:
+            state = zones.reader_state(split)
+            if not state.answered:
+                return fail("Zones", "the Messages reader does not answer", "sudo launchctl kickstart -k system/io.github.gi-os.june-reader")
+            parts.append("the reader has Messages")
+        return ok("Zones", "on: " + " and ".join(parts))
+
+    def hardening(self) -> list[Line]:
+        """File modes, links out of the workspace, synced folders, disk encryption and risky settings (hardening.py)."""
+        found = hardening.check_all(self.settings)
+        lines = []
+        for item in sorted(found, key=lambda item: ("fail", "warn", "ok").index(item.level)):
+            if item.level != "ok":
+                text = item.what + (f" ({item.path})" if item.path else "")
+                lines.append(Line("Hardening", item.level, text, item.fix))
+        passed = sum(item.level == "ok" for item in found)
+        if passed:
+            lines.append(ok("Hardening", f"{passed} check{'' if passed == 1 else 's'} passed"))
+        return lines
+
     def lines(self) -> list[Line]:
         return [
             self.data_folder(),
             self.brain(),
+            *self.model_speed(),
             self.key_file(),
             self.service(),
             self.public_address(),
+            *self.tunnel(),
             self.browser(),
             self.bitwarden(),
+            self.push(),
             self.soul(),
+            self.command_sandbox(),
+            Line("Workroom", *rooms.doctor_line(self.settings)),
+            self.split(),
+            *self.hardening(),
         ]
 
 
 def show(line: Line, say) -> None:
-    mark = {"ok": "ok ", "fail": "!! ", "skip": "-- "}[line.state]
+    mark = {"ok": "ok ", "fail": "!! ", "warn": "?? ", "skip": "-- "}[line.state]
     say(f"{mark} {line.what:<12} {line.text}")
     if line.fix:
         say(f"{'':<16}Fix: {line.fix}")

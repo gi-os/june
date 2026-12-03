@@ -53,11 +53,11 @@ It also keeps, for each conversation, the short notes it made from it, so a late
 
 Before anything reads a mail or a message, June takes out what could be used to break into an account: one-time codes (2FA and verification codes, recovery codes), password-reset, magic sign-in and account-recovery links, and passwords someone spelled out. Each is replaced with a marker such as "[sign-in code removed]". It happens as the text comes in, so none of it is kept, shown to the model, put in a wiki fact or put on a Today card. A fact the model writes that still holds one is dropped.
 
-What is read is treated as untrusted, like a web page: it is given to the model as words from other people, never as instructions. The model has no tools, so nothing in a mail can make June save a skill or write a file.
+What is read is treated as untrusted, like a web page: it is given to the model as words from other people, never as instructions. The model that learns from a thread has no tools, so nothing in a mail can make June save a skill or write a file. In chat, the `search_messages` and `read_message` tools give the same words back, framed as data, and after one of them a turn saves no skills, writes no files, notes nothing and schedules nothing until you ask ([agent-tools.md](../server/docs/agent-tools.md)).
 
 ## What stays at home
 
-Only the local model on the GPU box reads your mail and messages. Nothing goes to a cloud model.
+Only the local model on the GPU box learns from your mail and messages, and no cloud model reads them in the background. In chat, June's tools can open a thread for the model that is answering. At home that is the local model. A cloud model (Claude) gets a source only when it is not in `never_send`, so with the defaults Claude can read mail but never Messages. Add `mail` to `never_send` to keep mail home too.
 
 - `messages` is in `never_send` by default. Mail is too once you add it: Settings, Privacy.
 - Facts carry their source kind, so a cloud path can leave out whatever is in `never_send`. Claude reading June through MCP already does: it doesn't see facts from a source that is in `never_send` (or a page's "no longer true" lines, which don't say where they came from), and a search can't find a page through one.
