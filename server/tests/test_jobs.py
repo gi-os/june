@@ -574,3 +574,81 @@ def test_a_named_claude_task_made_before_the_key_works_keeps_claudes_exclusions(
     make(client, kind="task", title="Cloud sweep", when_text="2026-12-02 09:00", agent="claude")
     item = state.schedule.items[0]
     assert item.where == "cloud" and "recordings" in item.kept  # so it isn't read as a privacy change once the key works
+
+
+# --- stopping a run that is going, and what a run did ---
+
+
+def start_a_task_run(client, monkeypatch, *, ask=False):
+    """A task job whose run is a real Desk task that is still going (it waits on something), started as the scheduler does."""
+    from types import SimpleNamespace
+
+    state = june(client)
+    job = make(client, kind="task", title="Sweep", when_text="2026-12-02 09:00", repeat="daily").json()["job"]
+    item = state.schedule.items[0]
+    started = []
+
+    async def work(run):
+        started.append(run.task.id)
+        if ask:
+            await run.ask({"id": "apr_1", "title": "Run it", "command": "x", "explain": "y"})
+        await asyncio.sleep(60)
+
+    task = state.tasks.create_real("Sweep", "local", "m", work)
+    state.jobs.ran(item, "running", task_id=task.id)
+    return state, job, item, task
+
+
+def test_stopping_a_job_stops_the_task_it_is_running(client, monkeypatch):
+    async def go():
+        state, job, item, task = start_a_task_run(client, monkeypatch)
+        await asyncio.sleep(0.05)
+        assert state.tasks.get(task.id).task.status == "working"
+        await state.jobs.stop(job["id"])
+        assert state.tasks.get(task.id).task.status == "failed"
+        assert [r["result"] for r in state.jobs.runs_of(job["id"])["items"]] == ["failed"]
+        assert state.jobs.runs_of(job["id"])["items"][0]["summary"] == "Stopped with its job"
+
+    asyncio.run(go())
+
+
+def test_the_cancel_task_call_is_false_when_nothing_is_going(client):
+    state = june(client)
+    assert state.tasks.cancel("task_nope") is False
+
+
+def test_removing_a_job_stops_its_task_and_lets_go_of_the_approval_it_waits_for(client, monkeypatch):
+    from june_server import intents
+    from june_server.models import Proposal
+
+    async def go():
+        state, job, item, task = start_a_task_run(client, monkeypatch, ask=True)
+        await asyncio.sleep(0.05)
+        state.proposals.add(Proposal(id="prop_desk", kind="other", title="Run it", summary="x", details=[], revision=1, can_undo=False, status="waiting"),
+                            intent=intents.parts("other", "x", "c", task=task.id))
+        assert state.tasks.get(task.id).task.status == "needs_you"
+        await state.jobs.remove(job["id"])
+        assert state.tasks.get(task.id).task.status == "failed"
+        assert state.proposals.get("prop_desk").status == "expired"
+
+    asyncio.run(go())
+
+
+def test_a_run_of_a_task_lists_what_the_task_did_in_what_june_did(client):
+    state = june(client)
+    job = make(client, kind="task", title="Sweep", when_text="2026-12-02 09:00", repeat="daily").json()["job"]
+    item = state.schedule.items[0]
+    state.jobs.ran(item, "done", "ok", task_id="task_0001")
+    assert "activity_ids" not in client.get(f"/v1/jobs/{job['id']}").json()["last"]
+    atv = state.activity.record("ran", "Finished the task Sweep", key="task:task_0001")
+    assert client.get(f"/v1/jobs/{job['id']}").json()["last"]["activity_ids"] == [atv]
+
+
+def test_approving_a_job_proposal_writes_one_entry_not_two(client):
+    state = june(client)
+    turn = owner_turn()
+    Gate.taint(turn, "mail")
+    made = run(client, state.jobs.create(Spec("reminder", "Call Sam", "2026-12-03 09:00"), by="june", turn=turn))
+    assert approve(client, made.proposal.id)["status"] == "done"
+    scheduled = [e for e in did(client) if "Call Sam" in e["title"] or e["kind"] == "scheduled"]
+    assert len(scheduled) == 1 and scheduled[0]["undo"]["label"] == "Cancel"  # the one with Undo, and no generic one beside it
