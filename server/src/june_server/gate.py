@@ -281,6 +281,39 @@ def type_marked(backend, pin: str, text: str, submit: bool) -> Hand:
     return Hand("type", lambda: backend.type_marked(pin, text, submit), lambda done: "ok" if done else "page changed")
 
 
+def issue_card(cards, proposal_id: str, amount: str, currency: str, merchant: str, origin: str) -> Hand:
+    """A one-time card for one approved purchase (``cards.py``). Returns its record and the stand-in for its number."""
+    return Hand("make a one-time card", lambda: cards.issue(proposal_id, amount, currency, merchant, origin), lambda made: f"card ending {made[0].last4}")
+
+
+def fill_one_time_card(backend, vault, stand_in: str, origin: str) -> Hand:
+    """A one-time card into the checkout: the vault gives the number for the stand-in once, only on the origin the
+    owner approved, at the moment it is typed in. It goes nowhere else (never the log), and is dropped after."""
+
+    async def go() -> str:
+        details = vault.redeem(stand_in, origin)
+        if details is None:
+            return "gone"
+        try:
+            return await backend.fill_card(details, origin)
+        finally:
+            details.clear()
+
+    return Hand("fill the card", go, str)
+
+
+def open_card_and_press(cards, card_id: str, backend, pin: str) -> Hand:
+    """A one-time card is opened for its charge only now, when the gate has already held the cost (``Gate.do`` runs
+    the caps first), and the order button is pressed. Until this moment nothing can charge it. Returns whether it was
+    pressed."""
+
+    async def go() -> bool:
+        await cards.open(card_id)
+        return await backend.click_marked(pin)
+
+    return Hand("press the order button", go, lambda done: "ok" if done else "page changed")
+
+
 def fill_login(backend, username: str, password: str, approved_url: str) -> Hand:
     """The password goes from the password manager into the page, and nowhere else (never the log)."""
     return Hand("sign in", lambda: backend.fill_login(username, password, approved_url), str)

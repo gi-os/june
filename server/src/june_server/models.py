@@ -155,6 +155,30 @@ class ApprovedBy(Model):
     at: IsoTime
 
 
+class PaymentCard(Model):
+    last4: str
+    status: Literal["ready", "used", "closed", "declined"]
+    closes_at: IsoTime
+
+
+class PaymentReceipt(Model):
+    status: Literal["waiting", "matched", "differs", "none"]
+    total: Money | None = None
+    source: SourceRef | None = None
+
+
+class Payment(Model):
+    """What pays for a purchase (contract 0.11, Buying)."""
+
+    method: Literal["one_time_card", "by_hand", "saved_card"]
+    merchant: str
+    limit: Money | None = None
+    issuer: str | None = None
+    card: PaymentCard | None = None
+    charged: Money | None = None
+    receipt: PaymentReceipt | None = None
+
+
 class Proposal(Model):
     id: str
     kind: ProposalKind
@@ -173,6 +197,7 @@ class Proposal(Model):
     intent: Intent | None = None
     grant_options: list[Grant] | None = None
     approved_by: ApprovedBy | None = None
+    payment: Payment | None = None  # contract 0.11: a purchase with a one-time card says what pays and what was charged
 
 
 # --- Card views: what a live card shows beyond text ---------------------------
