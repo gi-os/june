@@ -2,6 +2,16 @@ import Foundation
 
 /// One async method per endpoint in docs/api.md. The phone-task routes (`GET /phone/tasks` and
 /// `POST /phone/tasks/{id}`) are declared by `PhoneTaskServer`, which this protocol includes.
+extension JuneAPI {
+    /// A calendar ingest record with `deleted: true` for each key (contract 0.3, `/ingest`).
+    func retireCalendarEvents(keys: [String]) async {
+        guard !keys.isEmpty else { return }
+        let items = keys.map { IngestItem(id: $0, kind: .event, at: nil, deleted: true, title: nil, text: nil, place: nil,
+                                          people: nil, imageId: nil, data: nil) }
+        _ = try? await ingest(source: .calendar, items: items)
+    }
+}
+
 protocol JuneAPI: PhoneTaskServer {
     // Pairing and status
     /// `POST /pair`, with this phone's public keys when it has them (since 0.10).

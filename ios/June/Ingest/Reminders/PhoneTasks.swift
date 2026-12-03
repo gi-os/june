@@ -93,6 +93,8 @@ actor PhoneTaskRunner {
     private let ledger: PhoneTaskLedger
     private var running: Task<PhoneTaskOutcome, Never>?
     private var again = false
+    /// Ingest ids of calendar items a task just moved or removed: the server's schedule still holds them under the old key.
+    private var retired: [String] = []
 
     init(reminders: any ReminderStore, ledger: PhoneTaskLedger, calendar: any CalendarStore = MemoryCalendarStore()) {
         self.reminders = reminders
@@ -176,6 +178,11 @@ actor PhoneTaskRunner {
             }
             ledger.record(task.id, kind: task.kind, report: report)
             _ = try? await server.reportPhoneTask(id: task.id, report: report)
+            if !retired.isEmpty {
+                let keys = retired
+                retired = []
+                await server.retireCalendarEvents(keys: keys)
+            }
             count(report, into: &outcome, changed: task.kind != .unknown, calendar: task.kind.isCalendar)
         }
         return outcome
@@ -232,14 +239,18 @@ actor PhoneTaskRunner {
                 guard let current = try await calendar.event(id: id) else { return fail(CalendarStoreError.notFound.report) }
                 return PhoneTaskReport(status: .done, externalId: current.id)
             }
+            let before = try await calendar.event(id: id)
             guard let updated = try await calendar.change(id: id, change) else { return fail(CalendarStoreError.notFound.report) }
+            // The ingest id has the start in it: a move gives the event a new one, and the old one has to go.
+            if let before, before.start != updated.start { retired.append(EventID.ingestKey(id: before.id, start: before.start)) }
             return PhoneTaskReport(status: .done, externalId: updated.id)
         }
     }
 
     private func removeEvent(_ event: PhoneTask.Event?) async throws -> PhoneTaskReport {
         guard let id = event?.externalId, !id.isEmpty else { return fail("The task has no event.") }
-        _ = try await calendar.remove(id: id)   // already gone is fine
+        let before = try await calendar.event(id: id)
+        if try await calendar.remove(id: id), let before { retired.append(EventID.ingestKey(id: before.id, start: before.start)) }   // already gone is fine
         return PhoneTaskReport(status: .done, externalId: EventID.normalize(id))
     }
 

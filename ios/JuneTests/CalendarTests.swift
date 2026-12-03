@@ -7,8 +7,11 @@ private final class CalendarFakeServer: PhoneTaskServer, @unchecked Sendable {
     private let lock = NSLock()
     private var queue: [PhoneTask]
     private var log: [(id: String, report: PhoneTaskReport)] = []
+    private var retired: [String] = []
 
     init(_ tasks: [PhoneTask]) { queue = tasks }
+    var retiredKeys: [String] { lock.withLock { retired } }
+    func retireCalendarEvents(keys: [String]) async { lock.withLock { retired += keys } }
     var reports: [(id: String, report: PhoneTaskReport)] { lock.withLock { log } }
     func phoneTasks() async throws -> [PhoneTask] { lock.withLock { queue } }
     func reportPhoneTask(id: String, report: PhoneTaskReport) async throws {
@@ -210,6 +213,31 @@ struct CalendarWriteTests {
         #expect(server.reports.first { $0.id == "ptk_2" }?.report.status == .done)          // that occurrence isn't there: nothing to remove
         #expect(server.reports.first { $0.id == "ptk_3" }?.report.status == .done)
         #expect(await calendar.allEvents().map(\.title) == ["Yoga, new room"])               // the one named changed; nothing else was touched
+    }
+
+    @Test func aMovedOrRemovedEventRetiresItsOldIngestKeyOnly() async throws {
+        let calendar = MemoryCalendarStore()
+        let start = Date(timeIntervalSince1970: 1_796_400_000)
+        func event(_ id: String) -> CalendarEvent {
+            CalendarEvent(id: id, title: id, start: start, end: start.addingTimeInterval(3600), allDay: false, calendar: "Home", location: nil,
+                          notes: nil, url: nil, alerts: [], hasGuests: false, calendarWritable: true)
+        }
+        await calendar.seed(event("MOVE")); await calendar.seed(event("RENAME")); await calendar.seed(event("GONE"))
+        let server = CalendarFakeServer([
+            eventTask("ptk_1", .eventChange, .init(startsAt: "2026-12-04T13:00:00-05:00", endsAt: "2026-12-04T14:00:00-05:00", externalId: "MOVE")),
+            eventTask("ptk_2", .eventChange, .init(title: "Renamed", externalId: "RENAME")),        // same start: same key, nothing to retire
+            eventTask("ptk_3", .eventRemove, .init(externalId: "GONE")),
+            eventTask("ptk_4", .eventRemove, .init(externalId: "GONE")),                              // already gone: nothing to retire again
+        ])
+        _ = await runner(calendar).run(server: server)
+        #expect(server.retiredKeys == [EventID.ingestKey(id: "MOVE", start: start), EventID.ingestKey(id: "GONE", start: start)])
+    }
+
+    @Test func theIngestKeyIsTheOneTheReaderWrites() {
+        let start = Date(timeIntervalSince1970: 1_796_400_000)
+        #expect(EventID.ingestKey(id: "ABC", start: start) == "event:ABC:1796400000.0")
+        let parsed = EventID.parse(EventID.ingestKey(id: "ABC", start: start))
+        #expect(parsed.id == "ABC" && parsed.occurrence == start)
     }
 
     @Test func aOneOffEventMovedSinceIngestIsStillFoundByItsIdentifier() async throws {

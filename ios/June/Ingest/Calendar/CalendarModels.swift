@@ -100,6 +100,9 @@ enum EventID {
         return Parsed(id: String(rest), occurrence: nil)
     }
 
+    /// The id `/ingest` gives an occurrence: the identifier and its start, to the second as the reader writes it.
+    static func ingestKey(id: String, start: Date) -> String { "event:\(id):\(start.timeIntervalSince1970)" }
+
     /// Just the identifier.
     static func normalize(_ id: String) -> String { parse(id).id }
 

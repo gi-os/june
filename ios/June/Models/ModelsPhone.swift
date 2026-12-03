@@ -53,6 +53,13 @@ protocol PhoneTaskServer: Sendable {
     func phoneTasks() async throws -> [PhoneTask]
     /// `POST /phone/tasks/{id}`. Reporting the same task twice is a no-op on the server.
     func reportPhoneTask(id: String, report: PhoneTaskReport) async throws
+    /// Tells the server these calendar items (the ids `/ingest` gave them) are gone from the phone, so its schedule drops
+    /// them. Best effort: nothing says it failed. A server with no such route, or a fake, does nothing.
+    func retireCalendarEvents(keys: [String]) async
+}
+
+extension PhoneTaskServer {
+    func retireCalendarEvents(keys: [String]) async {}
 }
 
 /// Decodes a list and drops the entries it can't read, so one new kind of task can't hide the others.
