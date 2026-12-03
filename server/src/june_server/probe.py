@@ -247,6 +247,21 @@ class Probes:
         url = self._settings.gpu.base_url
         return self._look("gpu", lambda: look_at(url)) if url else None
 
+    def _gpu(self, seen: Seen | None) -> Machine:
+        """The model server as status shows it."""
+        served = seen.models if seen else None
+        if not self._settings.gpu.base_url:
+            return Machine(role="gpu", online=False, detail="Not set up in the config")
+        if served is None:
+            return self._machine("gpu", False, "The model server does not answer", bool(seen and seen.quiet))
+        return self._machine("gpu", True, f"{len(served)} model{'' if len(served) == 1 else 's'} ready", False)
+
+    def saw_gpu(self, seen: Seen) -> Machine:
+        """What the brain watch just saw of the model server (it looks every minute, with the app open or not), taken
+        in as if status had looked. So ``since`` is the box's real last answer, and the watch's card has this fix."""
+        self._seen["gpu"] = (time.monotonic(), seen)
+        return self._gpu(seen)
+
     def gpu_models(self) -> list[str] | None:
         """What the GPU box serves; None if it is not set up or does not answer."""
         seen = self._gpu_seen()
@@ -271,12 +286,7 @@ class Probes:
         settings = self._settings
         seen = self._gpu_seen()
         served = seen.models if seen else None
-        if not settings.gpu.base_url:
-            gpu = Machine(role="gpu", online=False, detail="Not set up in the config")
-        elif served is None:
-            gpu = self._machine("gpu", False, "The model server does not answer", seen.quiet)
-        else:
-            gpu = self._machine("gpu", True, f"{len(served)} model{'' if len(served) == 1 else 's'} ready", False)
+        gpu = self._gpu(seen)
         reached = self._mac_reach()
         if not settings.mac.ssh_host:
             mac = Machine(role="mac", online=False, detail="Not set up in the config")
