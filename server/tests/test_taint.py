@@ -556,3 +556,12 @@ def test_a_words_vowel_signs_are_part_of_its_spelling():
     assert said_by_owner({"q": "दिल्ली"}, owner)  # one word, cut where a query ends
     assert not said_by_owner({"q": "दिल्ली मुंबई"}, owner)  # a word they didn't write
     assert not said_by_owner({"q": "ि दिल्ली"}, owner)  # a vowel sign with no letter before it
+
+
+
+def test_a_keycap_is_presentation_not_spelling():
+    owner = "Compare train routes 1\ufe0f\u20e3 and 2\ufe0f\u20e3 in Boston"
+    assert said_by_owner({"q": "train routes 1 Boston"}, owner)  # the plain number
+    assert said_by_owner({"q": "routes 1\ufe0f\u20e3 and 2\ufe0f\u20e3 in Boston"}, owner)  # the keycaps as they typed them
+    assert not said_by_owner({"q": "train routes 3 Boston"}, owner)  # a number they didn't write
+    assert not said_by_owner({"q": "train\u20e3 routes"}, owner)  # a keycap moved onto a word

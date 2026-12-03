@@ -416,13 +416,14 @@ def said_by_owner(arguments: Any, words: str) -> bool:
 
 def _scan(text: str) -> tuple[list[str], list[str]]:
     """The words of ``text`` and what stands between them (one more than the words, as ``re.split`` gives). A word is
-    letters, digits and ``_@.:/+-``, with the marks that follow them: a vowel sign or an accent is part of its word's
-    spelling (Python's ``\\w`` leaves many of them out). A mark with no letter before it stands between words."""
+    letters, digits and ``_@.:/+-``, with the spelling marks that follow them: a vowel sign or an accent is part of its
+    word's spelling (Python's ``\\w`` leaves many of them out). Presentation marks (a variation selector, an
+    enclosing keycap) and a mark with no letter before it stand between words."""
     words: list[str] = []
     gaps: list[str] = []
     word = gap = ""
     for char in text:
-        if char.isalnum() or char in "_@.:/+-" or (word and unicodedata.category(char).startswith("M")):
+        if char.isalnum() or char in "_@.:/+-" or (word and _spelling_mark(char)):
             if not word:
                 gaps.append(gap)
                 gap = ""
@@ -438,6 +439,13 @@ def _scan(text: str) -> tuple[list[str], list[str]]:
     else:
         gaps.append(gap)
     return words, gaps
+
+
+def _spelling_mark(char: str) -> bool:
+    """A mark that is part of a word's spelling: non-spacing or spacing combining, but not a variation selector (which
+    only picks how a character is drawn, as in an emoji) nor an enclosing mark (a keycap, a circle)."""
+    code = ord(char)
+    return unicodedata.category(char) in ("Mn", "Mc") and not (0xFE00 <= code <= 0xFE0F or 0xE0100 <= code <= 0xE01EF)
 
 
 def _pieces(text: str, typed: set[str]) -> list[str]:
