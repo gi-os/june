@@ -426,6 +426,7 @@ class Group:
     title: str
     at: dt.datetime | None = None
     context: str = ""  # other things that day, for the model to link with
+    plain: bool = False  # a group of photos with nothing on the calendar that was read before: only its old reading goes
 
     @property
     def text(self) -> str:
@@ -1015,6 +1016,17 @@ class Worker:
                 events = life._events_on(group.day)[:4]
                 if events:
                     group.context = "Same day, on the calendar:\n" + "\n".join(f"- {_event_line(item, moment)}" for moment, item in events)
+        if source == "photos":
+            # A group of photos at a place on a day says only how many, which the place's page already counts
+            # (the importer's fact, and the map). A model reads it only when the calendar has something to add.
+            # One that was read before (when the calendar had something) stays in the list as ``plain``, so what
+            # that reading found goes now that nothing is there to say it.
+            read_before = {i for entry in (self.kept.get("seen") or {}).values() for i in entry.get("members", ())}
+            for group in found:
+                if with_context and not group.context and read_before & set(group.ids):
+                    group.plain = True  # only when the calendar could be read: with it withheld, no context says nothing
+            gone += [item_id for group in found if not group.context and not group.plain for item_id in group.ids]
+            found = [group for group in found if group.context or group.plain]
         return found, gone
 
     async def _import(self) -> str | None:
@@ -1031,6 +1043,13 @@ class Worker:
             stale: list[str] = []
             for group in found:
                 seen = (self.kept.get("seen") or {}).get(group.key)
+                if group.plain:
+                    stale += group.ids  # what the calendar made of these photos is gone: no model is asked, the reading goes
+                    done += group.ids
+                    with self._kept_lock:
+                        (self.kept.get("seen") or {}).pop(group.key, None)
+                        self._save()
+                    continue
                 if seen is not None and seen.get("rev") == group.rev:
                     done += group.ids  # read before, and nothing it was given has changed: its facts are still there
                     continue

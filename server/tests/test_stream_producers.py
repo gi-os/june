@@ -299,3 +299,150 @@ def test_kept_recaps_never_push_a_due_reminder_or_what_is_coming_off_todays_firs
     assert any(c["tag"] == "Coming up" for c in cards[:3])
     assert [c.get("stream", {}).get("kept") for c in cards[:2]] != [True, True]  # kept recaps come last
     assert all(c.get("stream", {}).get("kept") for c in cards[-3:])  # and are what is left at the end
+
+
+# --- notes from apps ---
+
+
+def a_note(**more):
+    from june_server.app_packages.notes import Item, Note
+
+    when = at(10).isoformat()
+    fields = dict(
+        id="ntf_1", app_id="app_00000001", key="due-1", text="Dune is due Dec 5", priority="normal", account="a1",
+        items=[Item("book:1", "Dune", {"due": "2026-12-05"})], at=when, expires_at=(at(10) + dt.timedelta(days=7)).isoformat(),
+        links=[{"label": "Renew", "url": "https://api.library.example.org/renew"}],
+    )
+    fields.update(more)
+    return Note(**fields)
+
+
+class Rec:
+    install_id, name = "app_00000001", "Library"
+
+
+def raise_note(client, note, rec=Rec):
+    from june_server.app_packages.hooks import StateHooks
+
+    state(client).packages.notebook(rec.install_id).add([note], at(10))
+    StateHooks(state(client)).card(rec, note.text, note)
+
+
+def test_a_note_from_an_app_is_a_stream_card_that_speaks_as_the_app(real, now):
+    now["now"] = at(10)
+    raise_note(real, a_note(priority="high"))
+    (card,) = stream_cards(real, "app")
+    assert card["tag"] == "Library" and card["title"] == "Library" and card["body"] == "Dune is due Dec 5"
+    assert card["stream"]["priority"] == "high" and card["stream"]["checked"] is True  # the note's own push rules decide what notifies
+    assert card["stream"]["app"]["id"] == "app_00000001" and card["stream"]["note_id"] == "ntf_1"
+    assert [(s["kind"], s["title"]) for s in card["sources"]] == [("app", "Dune")]
+    assert [(a["id"], a["kind"], a["target"]) for a in card["actions"]] == [
+        ("act_link_0", "link", "https://api.library.example.org/renew"), ("act_keep", "server", ""), ("act_not_now", "server", "")
+    ]  # its link, as the notes check let it through; nothing that runs
+
+
+def test_a_note_that_could_not_be_checked_says_so_and_has_no_link(real, now):
+    now["now"] = at(10)
+    raise_note(real, a_note(checked=False))
+    (card,) = stream_cards(real, "app")
+    assert card["stream"]["checked"] is False and [a["id"] for a in card["actions"]] == ["act_keep", "act_not_now"]
+
+
+def test_a_note_with_no_items_has_no_source_and_no_card(real, now):
+    now["now"] = at(10)
+    raise_note(real, a_note(items=[]))
+    assert stream_cards(real, "app") == []
+
+
+def test_keep_and_not_now_on_a_note_are_the_notes_status_and_a_repeat_stays_away(real, now):
+    now["now"] = at(10)
+    raise_note(real, a_note())
+    (card,) = stream_cards(real, "app")
+    assert press(real, card["id"], "act_keep").json()["stream"]["kept"] is True
+    assert state(real).packages.notebook(Rec.install_id).get("ntf_1", at(10)).status == "kept"
+    assert press(real, card["id"], "act_not_now").status_code == 200
+    assert state(real).packages.notebook(Rec.install_id).get("ntf_1", at(10)).status == "not_now"
+    assert stream_cards(real, "app") == []
+    raise_note(real, a_note(id="ntf_2", text="Dune is due Dec 5 again"))  # the same note key, a day on: Not now said so
+    assert stream_cards(real, "app") == []
+
+
+def test_a_repeat_of_a_note_replaces_its_card(real, now):
+    now["now"] = at(10)
+    raise_note(real, a_note())
+    raise_note(real, a_note(text="Dune is due Dec 5, one day left"))
+    (card,) = stream_cards(real, "app")
+    assert card["body"] == "Dune is due Dec 5, one day left"
+
+
+def test_two_different_notes_of_one_app_both_reach_today(real, now):
+    now["now"] = at(10)
+    raise_note(real, a_note())
+    raise_note(real, a_note(id="ntf_2", key="due-2", text="Emma is due Dec 7", items=[__import__("june_server.app_packages.notes", fromlist=["Item"]).Item("book:2", "Emma", {"due": "2026-12-07"})]))
+    assert sorted(c["body"] for c in stream_cards(real, "app")) == ["Dune is due Dec 5", "Emma is due Dec 7"]  # the app's name is no way to tell them apart
+
+
+def test_a_kept_note_that_repeats_is_updated_in_place_and_stays_kept(real, now, monkeypatch):
+    now["now"] = at(10)
+    raise_note(real, a_note())
+    (card,) = stream_cards(real, "app")
+    press(real, card["id"], "act_keep")
+    monkeypatch.setattr(Stream, "_in_hours", lambda self, moment: False)  # quiet hours: a new card would wait
+    raise_note(real, a_note(text="Dune is due Dec 5, one day left"))
+    (again,) = stream_cards(real, "app")
+    assert again["id"] == card["id"] and again["body"] == "Dune is due Dec 5, one day left" and again["stream"]["kept"] is True
+    assert state(real).stream.queue == []
+
+
+def test_not_now_on_a_note_holds_only_that_note_of_that_app_and_account(real, now):
+    now["now"] = at(10)
+    raise_note(real, a_note())
+    (card,) = stream_cards(real, "app")
+    press(real, card["id"], "act_not_now")
+
+    class Other:
+        install_id, name = "app_00000002", "Money"
+
+    raise_note(real, a_note(id="ntf_4", app_id="app_00000002", text="Dune is due Dec 5, said by another app"), Other)
+    assert [c["tag"] for c in stream_cards(real, "app")] == ["Money"]  # another app is not held (the first app is, for a day)
+    now["now"] = at(10, day=4)  # the day's hold on that app is over; the 90 days on that one note are not
+    raise_note(real, a_note(id="ntf_2", key="due_1", text="Dune is due Dec 5 too"))  # another key: due_1 is not due-1
+    raise_note(real, a_note(id="ntf_3", account="a2", text="Dune is due Dec 5 on the other account"))
+    raise_note(real, a_note(id="ntf_5", text="Dune is due Dec 5 once more"))  # the held note itself
+    assert sorted(c["id"] for c in stream_cards(real, "app")) == ["card_ntf_2", "card_ntf_3", "card_ntf_4"]
+
+
+def test_a_repeat_the_stream_turns_away_takes_the_old_card_with_it(real, now, monkeypatch):
+    now["now"] = at(10)
+    raise_note(real, a_note())
+    assert len(stream_cards(real, "app")) == 1
+    raise_note(real, a_note(items=[], text="Dune is due Dec 5, still"))  # now it names nothing it rests on
+    assert stream_cards(real, "app") == []  # the old card isn't left standing for words that can't be shown
+
+
+def test_a_queued_note_repeated_with_a_link_in_it_leaves_no_old_entry_to_overwrite_the_plain_card(real, now, monkeypatch):
+    now["now"] = at(10)
+    monkeypatch.setattr(Stream, "_in_hours", lambda self, moment: False)
+    raise_note(real, a_note())
+    assert len(state(real).stream.queue) == 1
+    monkeypatch.setattr(Stream, "_in_hours", lambda self, moment: True)
+    raise_note(real, a_note(text="Renew it at library.example.org now"))  # a link in the words: the old plain card goes up
+    assert state(real).stream.queue == [] and "card_ntf_1" not in state(real).stream.items
+    (card,) = [c for c in real.get("/v1/today").json()["cards"] if c["id"] == "card_ntf_1"]
+    assert card["body"] == "Renew it at library.example.org now" and "stream" not in card
+    state(real).stream.release(now["now"])
+    (again,) = [c for c in real.get("/v1/today").json()["cards"] if c["id"] == "card_ntf_1"]
+    assert again["body"] == "Renew it at library.example.org now"  # a release doesn't bring the old words back
+
+
+def test_a_kept_note_turned_away_on_a_repeat_stays_kept_and_a_later_repeat_updates_it(real, now):
+    now["now"] = at(10)
+    raise_note(real, a_note())
+    (card,) = stream_cards(real, "app")
+    press(real, card["id"], "act_keep")
+    raise_note(real, a_note(items=[], text="Dune is due Dec 5, said with nothing to rest on"))  # turned away: no sources
+    (same,) = stream_cards(real, "app")
+    assert same["body"] == "Dune is due Dec 5" and same["stream"]["kept"] is True  # left exactly as it was
+    raise_note(real, a_note(text="Dune is due Dec 5, one day left"))  # a grounded repeat
+    (again,) = stream_cards(real, "app")
+    assert again["body"] == "Dune is due Dec 5, one day left" and again["stream"]["kept"] is True and again["id"] == card["id"]

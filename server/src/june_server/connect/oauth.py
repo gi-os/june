@@ -260,7 +260,7 @@ class JuneOAuth:
             self.proposals.expire(pending.proposal_id)
             proposal = self.proposals.get(pending.proposal_id)
         status = "denied" if proposal.status == "denied" else "expired"
-        said = "The owner said no" if status == "denied" else "No answer in time"
+        said = "You said no" if status == "denied" else "No answer in time"
         return status, construct_redirect_uri(
             str(params.redirect_uri), error="access_denied", error_description=said, state=params.state
         )

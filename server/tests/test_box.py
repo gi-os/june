@@ -274,7 +274,7 @@ def test_a_full_test_gives_the_status_a_speed(config, tmp_path):
         assert command(config(fake.url), "test", "--full", "gpt-oss-20b")[0] == 0
     found = probe.speeds(tmp_path / "data", clock.today())
     speed = found["gpt-oss-20b"]
-    assert speed.tasks_tried == 13 and speed.days == probe.SPEED_DAYS and speed.first_word_s >= 0
+    assert speed.tasks_tried == 14 and speed.days == probe.SPEED_DAYS and speed.first_word_s >= 0  # the bake-off's tasks, talk-to-you included
     assert "mystery-7b" not in found
     # the quick set alone (5 tasks) is not enough to show a speed
     quick = tmp_path / "other"

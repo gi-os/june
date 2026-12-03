@@ -240,6 +240,11 @@ class ActivityLog:
 
     # --- reading ---
 
+    def id_for(self, key: str) -> str | None:
+        """The id of the item written with this ``key`` (see ``record``), if there is one."""
+        with self._lock:
+            return next((item["id"] for item in self._items if item.get("key") == key), None)
+
     def _undoable(self, item: dict, now: dt.datetime) -> bool:
         undo = item.get("undo")
         if not undo or item.get("undone_at") or undo.get("how") not in self._handlers:
