@@ -91,7 +91,7 @@ OAuth on the tunnel: registration is open on purpose. Limit it further by allowi
 
 **Missing:**
 - The Claude Code device token is a full app token (see [stolen token](#2-a-stolen-phone-or-token)). Scope it.
-- MCP reads ignore `privacy.never_send` and `cloud: never`.
+- MCP reads from a server in `[[mcp.servers]]` ignore `privacy.never_send` and `cloud: never`. A connector's tools follow them (its id can go in `never_send`; see [connectors.md](connectors.md)).
 - For the MCP *client*: an allow-list of servers, each added by the owner (`mcp.connect` always asks); tool descriptions hashed at approval and re-approved when they change (tool poisoning, "rug pull"); no server gets another's secrets; no stdio server runs outside the sandbox. Done: results are fenced and redacted, and each call passes the gate as `mcp.call` (asks), or `mcp.trusted` for a tool the owner set to run at once.
 - A skill from outside (`skill.install`) always asks, and shows its full text.
 
@@ -177,6 +177,7 @@ sentinel.record("command.run", command, "ok", ref=decision.id, approval="prop_7"
 | `_pay`, any click with a price | `browser.checkout`, with `cost` | Only with `pay_with_saved_card`, and both caps set; otherwise checkout goes to the owner |
 | `browser_ask_for_help` | `owner.ask` | |
 | `_mcp_tool`, `_mcp_run` | `mcp.call`, or `mcp.trusted` for a tool the owner set to run at once | Results are redacted, fenced, and taint the turn. Once the turn is tainted, even a trusted tool asks, and so does one whose arguments hold words the owner didn't say |
+| Connectors (`connectors.py`): `_mcp_tool`, `_mcp_run` | `mcp.call` target `con_x/tool`; a tool that only reads by its name is `mcp.trusted`, anything else `mcp.call` (and every call with `approve = "all"`) | The same two kinds as any tool server; the sign-in number is checked again inside the call, so an OK doesn't run on another sign-in. The call goes through the workroom's proxy when there is one |
 | agent tools (`agent_tools.py`): `search_messages`, `read_message`, `calendar` | `mail.read`, `messages.read`, `calendar.read` | Reading mail, Messages or the calendar taints the turn |
 | agent tools: `draft` | `draft.write` | A draft only the owner can send |
 | agent tools: `add_to_reminders`, `complete_reminder` (phone tasks) | `reminders.add`, `reminders.done` | Allowed: they are the owner's own Reminders, and an add is shown in What June Did with an Undo. After outside text read in the turn it asks, on a card that shows every item and its notes; the Done button on a Today card is the owner's own tap and passes the gate as that |
@@ -186,7 +187,7 @@ sentinel.record("command.run", command, "ok", ref=decision.id, approval="prop_7"
 | `worker._ask`, `checkins._run` | `model.background` | Before each unattended model call |
 | `_work_on` (Desk) | none of its own | Stops at its next step while paused |
 
-Not wired yet (other people's files): `proposals.py` `_do` and `routes/proposals.py` `decide` (`record(..., approval=id, by=device name)`); `connect/tools.py` `remember`, `tell_june` (`memory.write`, tainted, source `mcp`); `mcp.connect`; downloads and uploads (`browser.download`, `browser.upload`); `schedule.py` starting a Desk task (`model.background`; a paused June stops it at its first step); mail and Messages sends (`mail.send`, `message.send`).
+Not wired yet (other people's files): `proposals.py` `_do` and `routes/proposals.py` `decide` (`record(..., approval=id, by=device name)`); `connect/tools.py` `remember`, `tell_june` (`memory.write`, tainted, source `mcp`); `mcp.connect` (a connector's sign-in, target the connector id: the first request to a service); downloads and uploads (`browser.download`, `browser.upload`); `schedule.py` starting a Desk task (`model.background`; a paused June stops it at its first step); mail and Messages sends (`mail.send`, `message.send`).
 
 ### Contract change needed (to draft)
 
