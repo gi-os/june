@@ -325,3 +325,47 @@ def test_an_offered_label_wins_over_another_accounts_id():
     record = Record("app_0a1b2c3d", "example.library", "Library", "1.0.0", "sha256:x", "outside", "", "",
                     accounts=[AccountRecord("card-1", "card", "card-2"), AccountRecord("card-2", "card", "Home")])  # fmt: skip
     assert record.by_label("card-2").id == "card-1" and record.by_label("Home").id == "card-2" and record.by_label("card-1").id == "card-1"
+
+
+def test_a_remote_tool_server_package_isnt_installed_yet(tmp_path):
+    rig = make_rig(tmp_path)
+    folder = tmp_path / "notes"
+    folder.mkdir()
+    (folder / "app.toml").write_text('format = 1\n[app]\nid = "example.notes"\nname = "Notes"\nversion = "1.0.0"\npublisher = "Example"\n'
+                                     'does = "Notes"\n[tools]\nurl = "https://mcp.notes.example.org/mcp"\n')  # fmt: skip
+    with pytest.raises(ApiError) as caught:
+        play(lambda: rig.packages.propose_install(folder))
+    assert caught.value.status == 409 and "connector" in caught.value.message
+
+
+def test_an_update_draws_the_new_page_and_holds_a_tool_that_says_something_new_until_its_card(tmp_path):
+    rig = make_rig(tmp_path)
+    catalog_text = MANIFEST.replace('pebble = "sage"', 'pebble = "sage"\nlicense = "MIT"\nsource = "https://example.org/library"')
+
+    async def scenario():
+        install_id = await rig.install(write_app(tmp_path / "v1", manifest=catalog_text), origin="catalog")
+        from app_rig import TOOLS, VIEW
+
+        newer = write_app(tmp_path / "v2", manifest=catalog_text.replace('version = "1.0.0"', 'version = "1.0.1"'),
+                          view=VIEW.replace('"Loans"', '"Your loans"'), tools=TOOLS.replace('"""Your loans, one title a line."""', '"""Every loan you have."""'))  # fmt: skip
+        done = await rig.packages.update(install_id, newer, "catalog")
+        held = list(rig.packages.store.get(install_id).held)
+        card = next(p for p in rig.proposals.all() if p.title.startswith("Library changed what"))
+        content = rig.proposals.content(card.id)
+        said = await rig.approve(card.id)
+        return install_id, done, held, content, said
+
+    install_id, done, held, content, said = play(scenario)
+    assert done == {"done": "updated"} and held == ["list_loans"]
+    assert "Every loan you have." in content and "Your loans, one title a line." in content
+    assert said == "done: June uses them again." and rig.packages.store.get(install_id).held == []
+    assert rig.packages.store.view(install_id)[0] == {"type": "heading", "text": "Your loans"}
+
+
+def test_an_update_that_sends_a_key_somewhere_new_asks():
+    from june_server.app_packages.manifest import more_reach, parse, reach
+
+    old = parse(MANIFEST)
+    moved = parse(MANIFEST.replace('host = "api.library.example.org"\nwhy = "Your loans"\naccount = "card"',
+                                   'host = "api.library.example.org"\nwhy = "Your loans"\naccount = "card"\n\n[[hosts]]\nhost = "files.library.example.org"\nwhy = "Covers"\naccount = "card"'))  # fmt: skip
+    assert "send the key of card to files.library.example.org in Authorization" in more_reach(reach(old), reach(moved))
