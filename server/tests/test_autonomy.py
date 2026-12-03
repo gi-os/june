@@ -49,7 +49,7 @@ TABLE = {
     "sending": ("Send as you", ["mail.send", "message.send"], "ask", "ask"),
     "money": ("Spend money", ["purchase", "payment", "browser.checkout"], "ask", "ask"),
     "signins": ("Sign in to sites", ["browser.signin", "secret.read"], "ask", "ask"),
-    "trust": ("New connectors, skills and apps", ["mcp.connect", "skill.install"], "ask", "ask"),
+    "trust": ("New connectors, skills and apps", ["mcp.connect", "skill.install", "app.install"], "ask", "ask"),  # the contract names the group "and apps"; app.install is the kind that installs one (it came with 0.11 after the table)
 }
 
 
@@ -112,7 +112,6 @@ UNGROUPED = {
     "app.remove": "removing one of her apps: always asks (a floor), and the contract's Make and change her apps group is app.write only",
     "app.suggest": "an app June offers on her own: shown, not kept until the owner approves it; limited and paused",
     "app.change": "an installed app's own tool: asks as its manifest says (contract 0.11), not a setting of June's",
-    "app.install": "an install, or an update that reaches further: always asks (a floor)",
     "app.spend": "an app tool that spends: always asks (a floor), and the money caps apply",
     "job.change": "pause, resume or move a job; jobs.py asks anyway when the job acts",
     "app.link": "an app's notes lead June to a tool: always asks (a floor)",
@@ -625,3 +624,12 @@ def test_an_explicit_rule_that_asks_is_not_taken_for_the_groups_ask_me(tmp_path)
 
     assert ask("cdn.example") == "allow"  # the group's Ask me: the page was asked about
     assert ask("login.bank.example") == "deny"  # a rule of the owner's about this address asks, and nobody can answer here
+
+
+def test_never_for_new_connectors_skills_and_apps_refuses_an_app_install_and_ask_still_asks(tmp_path):
+    door = Sentinel(tmp_path)
+    door.autonomy = Autonomy(tmp_path / "autonomy.json")
+    assert door.check_now("app.install", "notes").verdict == "ask"
+    door.autonomy.set({"trust": "deny"})
+    stopped = door.check_now("app.install", "notes")
+    assert (stopped.verdict, stopped.rule) == ("deny", "setting")
