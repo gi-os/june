@@ -47,10 +47,14 @@ final class ThreadChatStore {
             // message that has since been recorded (same words, no server id yet) gives way to it, one for one.
             var merged = messages
             var fresh: [Message] = []
+            // A bubble older than this page can't be one of its messages: an older question with the same words stays.
+            let pageStart = page.map(\.createdAt).min()?.addingTimeInterval(-120) ?? .distantPast
             for message in page {
                 if let i = merged.firstIndex(where: { $0.id == message.id }) { merged[i] = message; continue }
+                // The newest bubble with those words is the one that was just sent.
                 if message.role == .you,
-                   let i = merged.firstIndex(where: { $0.id.hasPrefix("local_") && $0.role == .you && $0.text == message.text }) {
+                   let i = merged.lastIndex(where: { $0.id.hasPrefix("local_") && $0.role == .you && $0.text == message.text
+                                                     && $0.createdAt >= pageStart }) {
                     merged.remove(at: i)
                 }
                 fresh.append(message)
@@ -213,7 +217,9 @@ final class ThreadChatStore {
             try await client().cancelQueued(id: item.id)
             waiting.removeAll { $0.id == item.id }
             // The message is neither sent nor kept: its bubble goes too.
-            if let i = messages.lastIndex(where: { $0.role == .you && $0.text == item.text && $0.id.hasPrefix("local_") }) { messages.remove(at: i) }
+            // Its bubble may already have taken the id the stream gave it (when the stream closed first), or still have its own.
+            if let i = messages.lastIndex(where: { $0.id == item.id }) { messages.remove(at: i) }
+            else if let i = messages.lastIndex(where: { $0.role == .you && $0.text == item.text && $0.id.hasPrefix("local_") }) { messages.remove(at: i) }
             errorMessage = nil
         } catch {
             if case JuneAPIError.server(_, let code, _) = error, code == "conflict" {
