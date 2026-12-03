@@ -61,7 +61,6 @@ from .notes_service import MeetingServices
 from .onboarding import Onboarding
 from .privacy import PrivacyStore
 from .proposals import DRAFT_CARD, Drafts, Proposals
-from .redact import fence
 from .style import SOURCES as STYLE_SOURCES, GPUStyleModel, StyleModel, Writing, WritingStyle
 from .tasks import TaskStore
 from .today import TodayCards
@@ -1271,7 +1270,6 @@ class State:
                         async with hold():
                             return await approver(*asked, **more)
 
-                read_before = read_before or bool((turn or {}).get("fetched"))  # a tool's or a command's answer counts too
                 return await self._browse(name, args, backend, patient, read_before, hold)
         except TimeoutError:
             # A page that never lets go (a busy loop): start the browser fresh rather than hang.
