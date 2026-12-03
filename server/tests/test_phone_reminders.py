@@ -695,3 +695,25 @@ def test_a_failed_tick_off_does_not_reopen_what_the_phone_has_since_said_is_done
     send_items(phone, "reminders", {"id": "r1", "kind": "reminder", "at": local(8), "title": "Pay rent", "data": {"due": True, "done": True}})  # the phone's own word
     report(phone, task["id"], "failed", error="Too late")
     assert state.importer.items("reminders")["r1"]["data"]["done"] is True
+
+
+def test_the_words_asked_have_to_come_in_that_order_in_the_title(phone):
+    state = june(phone)
+    send_items(phone, "reminders", {"id": "t1", "kind": "reminder", "title": "Transfer from checking to savings"})
+    assert use(phone, state, "complete_reminder", title="Transfer from savings to checking").startswith("No open reminder matches")
+    assert tasks(phone) == []
+    assert use(phone, state, "complete_reminder", title="transfer checking savings").startswith("Asked their phone to tick off")  # the same order, words left out
+
+
+def test_a_full_queue_makes_room_with_finished_tasks_and_never_drops_one_waiting(phone, monkeypatch):
+    from june_server import phone as phone_module
+
+    state = june(phone)
+    monkeypatch.setattr(phone_module, "MOST_TASKS", 3)
+    use(phone, state, "complete_reminder", title="Pay rent")  # a tick-off that waits for the phone
+    done = []
+    for n in range(3):
+        use(phone, state, "add_to_reminders", items=[{"title": f"Item {n}"}])
+    waiting = {t["reminder"]["title"] for t in tasks(phone)}
+    assert "Pay rent" in waiting  # the oldest of all is still there, and nothing it waits for was dropped
+    assert len(state.phone._tasks) == 4  # all four wait, so none could make room for the others

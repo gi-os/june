@@ -208,7 +208,15 @@ class PhoneTasks:
                 "reminder": reminder, "status": "pending", "key": key,
             }
             self._tasks.append(task)
-            self._tasks = self._tasks[-MOST_TASKS:]
+            over = len(self._tasks) - MOST_TASKS
+            if over > 0:  # the oldest that are over make room, but never one the phone has yet to pick up
+                kept = []
+                for old in self._tasks:
+                    if over > 0 and old["status"] != "pending":
+                        over -= 1
+                        continue
+                    kept.append(old)
+                self._tasks = kept
             self._save()
         self._tell(device)
         return task
