@@ -151,16 +151,25 @@ struct NotificationSettingsSheet: View {
 
 /// The two rows Settings shows: the notification settings, and What June Did.
 struct NotificationsSection: View {
+    @Environment(AppStore.self) private var store
+
     var body: some View {
         Section {
-            NavigationLink("Notifications") { NotificationSettingsView() }
-                .frame(minHeight: 44)
-                .accessibilityIdentifier("openNotifications")
-            NavigationLink("What June Did") { ActivityView() }
-                .frame(minHeight: 44)
-                .accessibilityIdentifier("openActivity")
+            // These screens read and change what the server in use holds, so the typed address has to be the one in use first.
+            if store.addressIsApplied {
+                NavigationLink("Notifications") { NotificationSettingsView() }
+                    .frame(minHeight: 44)
+                    .accessibilityIdentifier("openNotifications")
+                NavigationLink("What June Did") { ActivityView() }
+                    .frame(minHeight: 44)
+                    .accessibilityIdentifier("openActivity")
+            } else {
+                LabeledContent("Notifications", value: "").foregroundStyle(Color.ink3).frame(minHeight: 44)
+                LabeledContent("What June Did", value: "").foregroundStyle(Color.ink3).frame(minHeight: 44)
+            }
         } footer: {
-            Text("Choose what June tells you about, and see what she changed.")
+            Text(store.addressIsApplied ? "Choose what June tells you about, and see what she changed."
+                                        : "Press return on the address to use it, then open these.")
         }
     }
 }
