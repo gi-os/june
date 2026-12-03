@@ -363,27 +363,39 @@ def scalars(value: Any) -> list[str]:
 
 
 _WORD = re.compile(r"[\w@.:/+-]+", re.UNICODE)
-# What may stand between the owner's words: spaces and a few plain separators, a short run at a time. A symbol, an
-# emoji or a mark of any script is something the owner didn't say, so a call holding one asks (as the app exit rule).
+# What may stand between the owner's words: spaces and a few plain separators, or what the owner typed between their
+# own words (their curly quotes, dashes, ellipses), a short run at a time; or a run exactly as the owner typed it. A
+# symbol, an emoji or a mark the owner didn't use is something they didn't say, so a call holding one asks.
 _SEPARATORS = frozenset(" \t\n.,:;'\"!?()-/&+#_")
 _MOST_BETWEEN = 3
 
 
 def said_by_owner(arguments: Any, words: str) -> bool:
     """Whether everything in a tool's arguments is in what the owner asked: each word of each value appears there, and
-    what is between the words is a short run of plain separators. Both sides are read in NFKC (full-width forms are
-    the same words)."""
+    what is between the words is the owner's own punctuation or a short run of plain separators.
+
+    Words are compared in NFKC, but a value is read as it will be sent: a word or a character between words whose NFKC
+    form differs (full-width or another compatibility form) passes only as the owner typed it, or the choice between
+    the two forms could carry something out."""
     def norm(word: str) -> str:
         return word.strip(".:/+-").lower()
 
-    theirs = {norm(word) for word in _WORD.findall(unicodedata.normalize("NFKC", words or ""))}
+    raw = words or ""
+    theirs = {norm(word) for word in _WORD.findall(unicodedata.normalize("NFKC", raw))}
+    typed_words, typed_gaps = set(_WORD.findall(raw)), set(_WORD.split(raw))
+    allowed = _SEPARATORS | {char for gap in typed_gaps for char in gap}
     for text in scalars(arguments):
-        text = unicodedata.normalize("NFKC", text)
         for word in _WORD.findall(text):
-            if norm(word) and norm(word) not in theirs:
+            if unicodedata.normalize("NFKC", word) != word and word not in typed_words:
                 return False
-            if not norm(word) and len(word) > _MOST_BETWEEN:  # a run of dots or dashes is a separator, and short
+            plain = norm(unicodedata.normalize("NFKC", word))
+            if plain and plain not in theirs:
                 return False
-        if any(len(gap) > _MOST_BETWEEN or not set(gap) <= _SEPARATORS for gap in _WORD.split(text)):
-            return False
+            if not plain and len(word) > _MOST_BETWEEN and word not in typed_words:  # a run of dots or dashes is a separator
+                return False
+        for gap in _WORD.split(text):
+            # Read as sent: the plain separators keep their form in NFKC, so a compatibility form between words (a
+            # full-width comma, an ellipsis character) passes only when the owner typed that very character.
+            if gap not in typed_gaps and (len(gap) > _MOST_BETWEEN or not set(gap) <= allowed):
+                return False
     return True

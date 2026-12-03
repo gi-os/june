@@ -314,11 +314,30 @@ OWNER_SAID = "message the shop: see you at 7, and bring the lamp! (the blue one)
 
 
 @pytest.mark.parametrize("text", [
-    "see you at 7, and bring the lamp!", "the blue one (the lamp)", "SEE YOU AT 7", "ｓｅｅ ｙｏｕ",  # full-width: the same words
-    "see you... bring the lamp",
+    "see you at 7, and bring the lamp!", "the blue one (the lamp)", "SEE YOU AT 7", "see you... bring the lamp",
 ])  # fmt: skip
 def test_the_owners_own_words_with_plain_separators_are_theirs(text):
     assert said_by_owner({"body": text}, OWNER_SAID)
+
+
+TYPED = "Look up “a bike’s rear derailleur” — how does it work… and ｗｈｙ"  # curly quotes, an em dash, an ellipsis, full-width
+
+
+def test_the_owners_own_punctuation_and_forms_are_theirs_as_typed():
+    assert said_by_owner({"question": TYPED}, TYPED)  # verbatim
+    assert said_by_owner({"question": "how does a bike’s rear derailleur work…"}, TYPED)  # their own characters, rearranged
+    assert said_by_owner({"query": "ｗｈｙ"}, TYPED)  # a full-width word exactly as they typed it
+
+
+@pytest.mark.parametrize("text", [
+    "see you — bring the lamp",  # an em dash they didn't use
+    "see you’ at 7",  # a curly apostrophe they didn't use
+    "bring the lamp…",  # an ellipsis character they didn't use
+    "ｓｅｅ ｙｏｕ",  # full-width where they typed plain letters: the choice of form could carry something
+    "see\uff0cyou",  # a full-width comma
+])  # fmt: skip
+def test_characters_and_forms_the_owner_didnt_use_ask(text):
+    assert not said_by_owner({"body": text}, OWNER_SAID)
 
 
 @pytest.mark.parametrize("text", [
