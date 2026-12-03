@@ -312,3 +312,106 @@ def test_three_denied_proposals_from_an_apps_notes_pause_its_links(tmp_path):
     install_id = play(scenario)
     assert rig.packages.about(install_id)["links"][0]["paused"] is True
     assert any("its links are paused" in card for card in hooks.cards)
+
+
+def test_a_grant_from_chat_or_another_apps_notes_covers_nothing_here(tmp_path):
+    rig = make_rig(tmp_path)
+    hooks = Hooks()
+    rig.packages.hooks = hooks
+    until = (dt.datetime.now(dt.UTC) + dt.timedelta(days=20)).isoformat()
+
+    async def scenario():
+        install_id, account = await library(rig, tmp_path, [note(act=RENEW)], [ITEM])
+        await link(rig, install_id, f"{install_id}/renew_loan")
+        target = f"{install_id}/renew_loan@{account}"
+        rig.grants.add(kind="app.change", target=target, mode="until", until=until, trigger="you", approved_by="test")  # made in chat
+        rig.grants.add(kind="app.change", target=target, mode="until", until=until, trigger="app", source="app_99999999", approved_by="test")
+        hooks._brain = Brain([(f"note__{install_id}__renew_loan", {"loan_id": "L124", "note": "due-L124"})])
+        await rig.packages.run_background(install_id, "refresh")
+        return install_id
+
+    play(scenario)
+    assert rig.site.writes() == []
+    assert [p.title for p in rig.proposals.all() if p.status == "waiting"] == ["Use renew_loan in Library"]
+
+
+def test_a_note_with_no_act_and_a_link_removed_mid_turn_dont_run(tmp_path):
+    rig = make_rig(tmp_path)
+    hooks = Hooks()
+    rig.packages.hooks = hooks
+    until = (dt.datetime.now(dt.UTC) + dt.timedelta(days=20)).isoformat()
+
+    class Removing(Brain):
+        async def call(self, messages, tools, max_tokens=600):
+            for item in rig.packages.about(self.install_id)["links"]:  # the owner removes the link while the model thinks
+                rig.packages.acting.remove_link(self.install_id, item["id"])
+            return await super().call(messages, tools, max_tokens)
+
+    async def scenario():
+        install_id, account = await library(rig, tmp_path, [note()], [ITEM])  # no act
+        await link(rig, install_id, f"{install_id}/renew_loan")
+        rig.grants.add(kind="app.change", target=f"{install_id}/renew_loan@{account}", mode="until", until=until, trigger="app",
+                       source=install_id, approved_by="test")  # fmt: skip
+        hooks._brain = Brain([(f"note__{install_id}__renew_loan", {"loan_id": "L124", "note": "due-L124"})])
+        await rig.packages.run_background(install_id, "refresh")
+        asked = [p.title for p in rig.proposals.all() if p.status == "waiting"]
+        (rig.packages.store.package_dir(install_id) / "background.py").write_text(background([note("due-2", act=RENEW)], [ITEM]))
+        hooks._brain = Removing([(f"note__{install_id}__renew_loan", {"loan_id": "L124", "note": "due-2"})])
+        hooks._brain.install_id = install_id
+        await rig.packages.run_background(install_id, "refresh")
+        return asked
+
+    asked = play(scenario)
+    assert asked == ["Use renew_loan in Library"]  # no act to match: it asks, grant or not
+    assert rig.site.writes() == []  # the link went before the call was decided
+
+
+def test_links_for_two_accounts_get_their_own_names_and_skipped_runs_keep_their_slot(tmp_path):
+    rig = make_rig(tmp_path)
+
+    async def scenario():
+        install_id = await rig.install(write_app(tmp_path / "library", background=background([note(act=RENEW)], [ITEM])))
+        await rig.packages.background(install_id, "schedule")  # nobody signed in: nothing ran
+        last = rig.packages.store.get(install_id).last_run
+        first = rig.packages.add_account(install_id, "card", "Home")["account"]["id"]
+        second = rig.packages.add_account(install_id, "card", "Sam")["account"]["id"]
+        for account in (first, second):
+            proposal = await rig.packages.acting.propose_link(install_id, f"{install_id}/renew_loan", account)
+            assert (await rig.approve(proposal.id)).startswith("done")
+        record = rig.packages.store.get(install_id)
+        from june_server.app_packages.notes import Note
+
+        notes = [Note("n1", install_id, "k1", "t", "normal", first, [], "", ""), Note("n2", install_id, "k2", "t", "normal", second, [], "", "")]
+        return last, list(rig.packages.acting.offered(record, notes))
+
+    last, names = play(scenario)
+    assert last == "" and len(names) == 2 and len(set(names)) == 2
+
+
+def test_notes_from_the_install_run_are_kept_and_expired_ones_leave_today(tmp_path):
+    rig = make_rig(tmp_path)
+    hooks = Hooks()
+    gone: list = []
+    hooks.uncard = gone.append
+    rig.packages.hooks = hooks
+    folder = tmp_path / "watch"
+    folder.mkdir()
+    (folder / "app.toml").write_text('format = 1\n[app]\nid = "example.watch"\nname = "Watch"\nversion = "1.0.0"\npublisher = "Example"\n'
+                                     'does = "Watches"\n[background]\nfile = "background.py"\nevery = "6h"\n')  # fmt: skip
+    soon = (dt.datetime.now(dt.UTC) + dt.timedelta(hours=1)).isoformat()
+    (folder / "background.py").write_text(background([note(text="The Dispossessed is due.", expires=soon)], [ITEM]))
+
+    async def scenario():
+        install_id = await rig.install(folder)  # its first run hands June a note
+        book = rig.packages.notebook(install_id)
+        kept = book.all(dt.datetime.now(dt.UTC))
+        kept[0].card_id = "card_watch"  # as Today's card has it
+        book.update(kept[0], dt.datetime.now(dt.UTC))
+        later = dt.datetime.now(dt.UTC) + dt.timedelta(hours=2)
+        rig.packages._now = lambda: later
+        rig.packages.expire_cards(install_id)
+        return [n.key for n in kept], rig.packages.notes(install_id)["items"]
+
+    keys, after = play(scenario)
+    assert keys == ["due-L124"]
+    assert gone == ["card_watch"] and after[0]["status"] == "expired" and "card_id" not in after[0]

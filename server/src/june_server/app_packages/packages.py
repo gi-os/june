@@ -313,6 +313,8 @@ class Packages:
                     await self.sync_catalog()
                 await self.take_inbox()
                 await self.run_due()
+                for install_id in self.store.ids():
+                    self.expire_cards(install_id)
             except asyncio.CancelledError:
                 raise
             except Exception:  # the next round tries again
@@ -538,7 +540,7 @@ class Packages:
         if manifest.view:
             await self.look(record.install_id)
         if manifest.background and not manifest.accounts:
-            await self.background(record.install_id, "install")
+            await self.run_background(record.install_id, "install")  # its notes too, checked and kept
 
     # --- updates --------------------------------------------------------------------------------------
 
@@ -935,6 +937,7 @@ class Packages:
         runs = record.runs if record.runs and record.runs[0] == today else [today, 0]
         accounts = [a for a in record.accounts if a.status == "on"] if manifest.accounts else [None]
         outs = []
+        started = False
         for account in accounts:
             if runs[1] >= 96:
                 break
@@ -955,6 +958,7 @@ class Packages:
                 return await self.runtime.run_part(record, manifest, "background", request, account=account.id if account else "")
 
             runs[1] += 1
+            started = True
             try:
                 out, _ = await self.gate.do(decision, hands.Hand("run an app", go), target=record.install_id)
             except Exception as problem:
@@ -967,7 +971,9 @@ class Packages:
                     pass
             outs.append({"account": account.id if account else "", "out": out})
         fresh = self.get(install_id)
-        fresh.runs, fresh.last_run = runs, self._now().isoformat()
+        fresh.runs = runs
+        if started:  # a run that never started (no account signed in, the gate said no) keeps its slot for later
+            fresh.last_run = self._now().isoformat()
         self.store.save(fresh)
         return outs
 
@@ -1013,6 +1019,7 @@ class Packages:
             log.info("%s notes: %s", install_id, problem)
             return []
         book = self.notebook(install_id)
+        self.expire_cards(install_id)
         if len(book.today(now)) + len(notes) > NOTES_A_DAY:
             notes = notes[: max(0, NOTES_A_DAY - len(book.today(now)))]
         fresh_notes = []
@@ -1029,6 +1036,16 @@ class Packages:
         if fresh_notes and links_of(record):
             await self.acting.turn(record, [note for note in fresh_notes if note.status not in ("acted", "asked")])
         return fresh_notes
+
+    def expire_cards(self, install_id: str) -> None:
+        """Take the cards of notes past their ``expires_at`` off Today."""
+        book = self.notebook(install_id)
+        now = self._now()
+        for note in book.all(now):
+            if note.status == "expired" and note.card_id:
+                self.hooks.uncard(note.card_id)
+                note.card_id = ""
+                book.update(note, now)
 
     def push(self, kind: str, text: str, record: Record, note: Note | None) -> None:
         """A notification, kept in ``outbox.jsonl`` for the push sender (PR 119). In quiet hours it waits until they

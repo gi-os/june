@@ -233,6 +233,8 @@ class Acting_:
             except Exception:  # the target went: the link offers nothing
                 continue
             name = f"note__{other.install_id}__{tool.name}"[:64]
+            if name in found:  # the same tool for another account: a name of its own
+                name = f"{name[:57]}__{link.id[-5:]}"
             schema = json.loads(json.dumps(other.tool_defs[tool.name].get("input_schema") or {"type": "object", "properties": {}}))
             properties = schema.setdefault("properties", {})
             properties["note"] = {"type": "string", "enum": sorted({note.key for note in notes}), "description": "The note this is for"}
@@ -298,7 +300,8 @@ class Acting_:
             return self._refused(record, note.key, tool_name, "not linked", rule="link")
         link, other, manifest, tool, kind, schema = spec
         same = other.install_id == record.install_id
-        if link.paused or (link.account and link.account != note.account) or (same and not note.account and record.accounts):
+        current = next((item for item in links_of(fresh) if item.id == link.id), None)  # removed or paused since the turn began
+        if current is None or current.paused or (link.account and link.account != note.account) or (same and not note.account and record.accounts):
             return self._refused(record, note.key, tool.name, "not linked for this note's account", rule="link")
         account = note.account if same else link.to.partition("@")[2]
         target = f"{other.install_id}/{tool.name}" + (f"@{account}" if account else "")
@@ -318,7 +321,7 @@ class Acting_:
             ask = "its arguments aren't from the note"
         elif run.calls.get(note.id, 0) >= 1:
             ask = "one call per note runs without asking"
-        elif same and note.act and (note.act["tool"] != tool.name or note.act.get("arguments", {}) != arguments):
+        elif same and (not note.act or note.act["tool"] != tool.name or note.act.get("arguments", {}) != arguments):
             ask = "it isn't what the note suggested"
         elif run.acted >= ACTED_RUN or packages.acted_today(record.install_id) >= ACTED_APP_DAY or packages.acted_today() >= ACTED_DAY:
             ask = "past today's limit for acting on notes"
