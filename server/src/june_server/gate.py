@@ -78,6 +78,8 @@ TOOL_KINDS: dict[str, tuple[str, ...]] = {
     "remind_me": ("job.create",),
     "schedule_task": ("job.create",),
     "scheduled": ("memory.read", "job.cancel"),
+    "add_to_reminders": ("reminders.add",),
+    "complete_reminder": ("reminders.done",),
     "suggest_pinned": ("pinned.write",),  # June offers a line for their profile or instructions: a card, never a change
 }
 
@@ -92,6 +94,12 @@ def agent_kind(name: str, args: dict) -> tuple[str, str]:
         return ("job.cancel", cancel) if cancel else ("memory.read", name)
     if name in ("remind_me", "schedule_task"):
         return "job.create", str(args.get("title") or args.get("text") or "")[:80]
+    if name == "add_to_reminders":
+        items = args.get("items")
+        first = items[0] if isinstance(items, list) and items else ""
+        return "reminders.add", str(first.get("title") if isinstance(first, dict) else first)
+    if name == "complete_reminder":
+        return "reminders.done", str(args.get("title") or "")
     return TOOL_KINDS.get(name, ("unknown",))[0], name
 # A tool from another tool server: ``mcp.trusted`` when the owner set it to run at once in the config.
 MCP_KINDS = ("mcp.call", "mcp.trusted")
@@ -231,19 +239,36 @@ def command(commands: _commands.Commands, line: str, *, shell: bool, folder: str
     return hand
 
 
-def write_file(workspace, path: str, content: str) -> Hand:
-    return Hand("write a file", _sync(_commands.write_file, workspace, path, content), lambda said: "ok" if said.startswith("Wrote") else "not written")
+def write_file(workspace, path: str, content: str, *, first: Callable[[], Any] | None = None) -> Hand:
+    """``first`` runs just before the write, when it is carried out (an approval can wait a long time): to note what the
+    file said then."""
+
+    def go() -> str:
+        if first is not None:
+            first()
+        return _commands.write_file(workspace, path, content)
+
+    return Hand("write a file", _sync(go), lambda said: "ok" if said.startswith("Wrote") else "not written")
 
 
-def remember(state, about: str, kind: str, fact: str, said: str, *, cloud: bool, origin: str | None = None) -> Hand:
-    """``origin`` ``outside`` for a fact noted after outside text (see ``State.remember``)."""
+def remember(state, about: str, kind: str, fact: str, said: str, *, cloud: bool, origin: str | None = None, asked_for: bool = False) -> Hand:
+    """``origin`` ``outside`` for a fact noted after outside text (see ``State.remember``). ``asked_for``: they asked."""
     more = {"origin": origin} if origin else {}
+    if asked_for:
+        more["asked_for"] = True
     return Hand("note a fact", _sync(state.remember, about, kind, fact, said, cloud=cloud, **more))
 
 
-def save_skill(skills, name: str, description: str, instructions: str) -> Hand:
-    """Returns (skill, new, commit), as ``SkillStore.save`` does."""
-    return Hand("save a skill", _sync(skills.save, name, description, instructions))
+def save_skill(skills, name: str, description: str, instructions: str, *, first: Callable[[], Any] | None = None) -> Hand:
+    """Returns (skill, new, commit, changed), as ``SkillStore.save_noting`` does: ``changed`` is its own word, under its lock,
+    on whether the save changed anything. ``first`` runs just before it is saved, when it is carried out."""
+
+    def go():
+        if first is not None:
+            first()
+        return skills.save_noting(name, description, instructions)
+
+    return Hand("save a skill", _sync(go))
 
 
 def pinned_write(pinned, field: str, text: str, proposal_id: str, was: str) -> Hand:
@@ -324,9 +349,38 @@ def fill_card(backend, card: dict, origin: str) -> Hand:
     return Hand("fill the card", lambda: backend.fill_card(card, origin), str)
 
 
+def reminders_added(gate, tools, reminders: list[dict]) -> Hand:
+    """Add these (already worked out, and shown) to their Reminders app, through the phone. An approval can wait: when it
+    runs, each title is checked again, so a rule made meanwhile for any one of them holds the whole batch."""
+
+    async def go():
+        for reminder in reminders:  # all of them, the one the batch was asked about too
+            decision = await gate.check("reminders.add", reminder["title"], count=False)
+            if decision.denied:
+                raise Refused(decision.reason)
+        return tools.add_to_reminders({}, reminders)
+
+    return Hand("add to Reminders", go)
+
+
+def reminder_ticked(tools, item: dict) -> Hand:
+    """Tick this reminder (already found, and shown) off in their Reminders app, through the phone."""
+    return Hand("tick off a reminder", _sync(tools.complete_reminder, {}, frozenset(), item))
+
+
 def agent_tool(tools, name: str, arguments: dict, turn: dict) -> Hand:
     """One of the agent tools (mail, calendar, drafts, things for later). Returns (what to tell the model, line)."""
     return Hand(name, lambda: tools.run(name, arguments, turn))
+
+
+def push(apns, token: str, environment: str, payload: dict, **how) -> Hand:
+    """One push to one of the owner's phones, through Apple (``push.Apns.send``). Returns a ``push.Delivery``."""
+    return Hand("push", lambda: apns.send(token, environment, payload, **how), lambda sent: "ok" if sent.ok else "failed")
+
+
+def tick_off(state, item_id: str, card=None) -> Hand:
+    """Ask the phone to tick one of their reminders off (``State.reminder_done``). Returns the card, as it is now."""
+    return Hand("tick off a reminder", _sync(state.reminder_done, item_id, card))
 
 
 def mcp_call(hub, server: str, tool: str, arguments: dict) -> Hand:

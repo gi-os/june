@@ -217,6 +217,8 @@ class Devices:
         self._window_seen: str | None = None  # the window the overall count belongs to
         self._off = False  # fixed code only: no pairing until restart
         self._devices: dict[str, dict] = {}
+        # Called with a token when it is revoked, so what is kept for that device (its push token) goes too.
+        self.on_revoke: Callable[[str], None] | None = None
         self._stamp: tuple[int, int] | None = None  # how devices.json looked when it was read
         if self._path.is_file():
             try:
@@ -416,6 +418,32 @@ class Devices:
         with self._changing():
             if self._devices.pop(_digest(token), None) is not None:
                 self._save()
+                if self.on_revoke:
+                    self.on_revoke(token)
+
+    def while_known(self, token: str, work: Callable[[], None]) -> bool:
+        """Run ``work`` only if this device is still paired, with revoking held off meanwhile (here and in other
+        processes). A request that was allowed before the device was unpaired can't finish after it: either it runs
+        before the revoke (which then undoes it, through ``on_revoke``) or it doesn't run. False means the device
+        isn't paired any more."""
+        with self._changing():
+            if _digest(token) not in self._devices:
+                return False
+            work()
+            return True
+
+    def digest_of(self, device_id: str) -> str | None:
+        """A device's key in devices.json (the hash of its token) from its ``dev_…`` id, or None."""
+        with self._lock:
+            self._reload()
+            return next((digest for digest, record in self._devices.items() if record.get("id") == device_id), None)
+
+    def paired(self, owner: str) -> bool:
+        """Whether a device, by the hash of its token (as devices.json keeps it), is still paired. Looks at the file,
+        so a phone removed with ``june devices revoke`` while the server runs counts as gone."""
+        with self._lock:
+            self._reload()
+            return owner in self._devices
 
     def knows(self, token: str) -> bool:
         digest = _digest(token)
@@ -443,6 +471,14 @@ class Devices:
                 self._save()
         except OSError:
             log.warning("Could not save when a device was last seen.")  # best effort: never fail the request
+
+    def key_of(self, token: str) -> str | None:
+        """A paired device's key: the same SHA-256 of its token that devices.json keeps. The token itself is never kept."""
+        key = _digest(token)
+        return key if key in self._devices else None
+
+    def has_key(self, key: str) -> bool:
+        return key in self._devices
 
     def name_of(self, token: str) -> str | None:
         """The name a token's device was paired with."""
