@@ -159,7 +159,7 @@ enum ReminderStoreError: LocalizedError, Equatable {
     var errorDescription: String? {
         switch self {
         case .denied: "Reminders access is off."
-        case .readOnly(let list): "The \(list) list can't be changed."
+        case .readOnly(let list): "The \(list) list cannot be changed."
         case .noList: "Could not find a list for the reminder."
         case .failed(let text): text
         }
@@ -216,7 +216,7 @@ extension Array where Element == ReminderItem {
 /// "Today, 9:00 AM", "Tomorrow", "Mon, Dec 7".
 enum ReminderDueText {
     static func text(_ due: ReminderDue, now: Date = .now, calendar: Calendar = .current) -> String {
-        let locale = Locale(identifier: "en_US")
+        let locale = calendar.locale ?? .autoupdatingCurrent
         let date = due.date(in: calendar)
         let day: String
         if calendar.isDate(date, inSameDayAs: now) {

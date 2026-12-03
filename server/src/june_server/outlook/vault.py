@@ -2,8 +2,8 @@
 
 The folder is 700 and the file 600, written whole (``mcp_signin.write_private``). On the home server ``secrets/`` is
 the folder kept out of backups. A refresh token for a work mailbox is the most valuable thing on that machine, so it
-is never logged, never in a response and never in ``repr``. When Keys is on, the tokens belong to Keys instead, and
-until that is built Outlook can't be connected there at all (``service.KEYS_ON``).
+is never logged, never in a response and never in ``repr``. When Keys is on, the tokens are in Keys instead
+(``june_keys.outlook``), and the two token fields here stay empty.
 
 What is kept besides the tokens: the client id they were given to (tokens for another client are never used), the
 pinned tenant and user (their ids stay in this file), which sign-in this is, and whether the owner approved it.

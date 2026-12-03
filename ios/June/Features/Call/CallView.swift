@@ -43,7 +43,12 @@ struct CallView: View {
                         Text(statusText)
                             .font(.caption.weight(.semibold)).tracking(1)
                             .padding(.top, 4)
-                        if captions { captionBlock.padding(.top, 22) }
+                        if unpaired {
+                            Text("Pair this phone in Settings.")
+                                .serif(24, relativeTo: .title2)
+                                .multilineTextAlignment(.center)
+                                .padding(.top, 22)
+                        } else if captions { captionBlock.padding(.top, 22) }
                         if showTimings, let live { timingReadout(live).padding(.top, 16) }
                     }
                     .padding(.horizontal, 24)
@@ -54,7 +59,7 @@ struct CallView: View {
                         photoCard(photo).padding(.horizontal, 20).padding(.bottom, 16)
                     } else if let live {
                         if let card = live.card { liveCard(card).padding(.horizontal, 20).padding(.bottom, 16) }
-                    } else {
+                    } else if store.useSampleData {
                         wikiCard.padding(.horizontal, 20).padding(.bottom, 16)
                     }
                     controls.padding(.horizontal, 16).padding(.bottom, 8)
@@ -178,8 +183,12 @@ struct CallView: View {
         return !muted
     }
 
+    /// A call is made only with the paired server. With sample data off and no token there is no call, and the sample
+    /// conversation would read as if there were one.
+    private var unpaired: Bool { !store.useSampleData && store.callAPI?.token == nil }
+
     private var statusText: String {
-        guard let live else { return muted ? "MUTED" : "JUNE IS TALKING" }
+        guard let live else { return store.useSampleData ? (muted ? "MUTED" : "JUNE IS TALKING") : "" }
         switch live.phase {
         case .connecting: return "CONNECTING"
         case .ended: return "CALL ENDED"
@@ -196,7 +205,7 @@ struct CallView: View {
     }
 
     @ViewBuilder private var captionBlock: some View {
-        if let live { liveCaptions(live) } else { sampleCaptions }
+        if let live { liveCaptions(live) } else if store.useSampleData { sampleCaptions }
     }
 
     private func liveCaptions(_ live: CallController) -> some View {
