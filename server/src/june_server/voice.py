@@ -20,7 +20,7 @@ import logging
 import os
 import re
 from collections import Counter
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -157,10 +157,23 @@ class Voice:
         self._text = ""
         self._read_at: float | None = None
         self.counts: Counter[str] = Counter()  # checked, hits, rewritten, sent_anyway
+        # The owner's instructions and profile for a prompt, given where it goes (set by State; see ``pinned.Pinned.prompt``).
+        self.pinned: Callable[[Iterable[str] | None], str] | None = None
         if soul is None:
             log.warning("No SOUL.md found. June has no personality to give the models.")
 
-    def system_prompt(self) -> str:
+    def system_prompt(self, withheld: Iterable[str] | None = None) -> str:
+        """The start of a prompt: SOUL.md as it is on disk right now, then the owner's instructions, then their
+        profile (``pinned.py``). The order never changes, so the start stays the same from turn to turn.
+
+        ``withheld`` is what must stay home from the model this prompt goes to: pass it (empty for a model at
+        home). Without it only SOUL.md comes back, so a caller that hasn't said where the prompt goes can never
+        send the owner's own texts to a cloud model."""
+        soul = self._soul_text()
+        pinned = self.pinned(withheld) if self.pinned is not None and withheld is not None else ""
+        return f"{soul.rstrip()}\n\n{pinned}" if soul.strip() and pinned else (pinned or soul)
+
+    def _soul_text(self) -> str:
         """SOUL.md as it is on disk right now. Empty if there is none."""
         if self._soul is None:
             return ""

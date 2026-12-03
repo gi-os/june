@@ -41,6 +41,7 @@ EXECUTOR_METHODS = {
     # The live view's keys and scrolling, on the browser (press and scroll are common words elsewhere: a card's press).
     *((owner, method) for owner in ("backend", "_backend", "browser") for method in ("press", "scroll", "type_text", "tap")),
     ("state", "remember"), ("june", "remember"), ("self", "remember"),
+    ("pinned", "apply"), ("pinned", "owner_edit"),  # the owner's pinned texts: approved by the gate, or by the owner's own app
 }
 # The modules that define an executor may use their own. Keep this list short.
 ALLOWED = {
@@ -49,6 +50,7 @@ ALLOWED = {
     "mcp_client.py": {"call_tool", "call"},  # McpHub.call_tool and Link.call, and the MCP library's own call_tool
     "workroom.py": {"run", "put"},  # the workroom's own command line
     "commands.py": {"write_file"},
+    "routes/pinned.py": {"owner_edit"},  # a PATCH from an app device: the owner's own hand
 }
 
 

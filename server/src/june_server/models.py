@@ -534,6 +534,27 @@ class Change(Model):
     undo_label: UndoLabel
 
 
+# --- Profile and instructions (0.11) ----------------------------------------
+
+
+class PinnedText(Model):
+    text: str
+    max: int
+    origin: Origin = "yours"  # always: they change only by the owner's hand
+    updated_at: IsoTime | None = None
+
+
+class Pinned(Model):
+    profile: PinnedText
+    instructions: PinnedText
+    proposals: list[Proposal] | None = None  # the pinned.write proposals waiting
+
+
+class PinnedPatch(Body):
+    profile: str | None = None
+    instructions: str | None = None
+
+
 class Score(Model):
     before: int
     after: int
