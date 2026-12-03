@@ -18,13 +18,46 @@ from __future__ import annotations
 
 import base64
 import hashlib
-from urllib.parse import quote
+import ipaddress
+from urllib.parse import quote, urlsplit
 
 from fastapi import APIRouter
 from fastapi.responses import HTMLResponse
 
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 WILDCARD = {"", "0.0.0.0", "::"}
+
+# What `june setup` and `june doctor` say when a phone can only reach June over plain http.
+CANT_APPROVE = "Your phone can read June here but can't approve. Use Tailscale or https."
+
+
+def private_address(name: str) -> bool:
+    """Whether a request from this address counts as private to the server: this machine or Tailscale."""
+    from .routes.proposals import TAILSCALE  # late: that module imports the whole app
+
+    try:
+        address = ipaddress.ip_address(name)
+    except ValueError:
+        return False
+    return address.is_loopback or any(address in network for network in TAILSCALE)
+
+
+def plain_http_only(public_url: str, host: str, container: bool = False) -> bool:
+    """Whether a phone reaches June only over plain http, from a network that is not Tailscale.
+
+    It can read June there, and the server refuses its approvals: an approval must come over https, from this
+    machine or over Tailscale (``came_privately`` in routes/proposals.py).
+
+    The phone uses ``public_url`` when there is one, else the home network at ``host``. In a container the
+    config's host says nothing, because compose publishes the port."""
+    if public_url:
+        address = urlsplit(public_url)
+        name = address.hostname or ""
+        # A name under ts.net is a machine on the tailnet: the phone arrives from a Tailscale address.
+        return address.scheme == "http" and not (private_address(name) or name.endswith(".ts.net"))
+    if container or host in WILDCARD:
+        return True
+    return host not in LOOPBACK and not private_address(host)
 
 
 def base_address(public_url: str) -> str:
