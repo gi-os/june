@@ -105,7 +105,7 @@ from .importer import Importer, clean, clean_fact
 from .inbox import Inbox
 from .life import Life
 from .mcp_client import McpHub, McpUnavailable
-from .passwords import Bitwarden, PasswordsUnavailable
+from .passwords import GateRecord, PasswordsUnavailable, open_vault
 from .redact import fence
 from .sentinel import Sentinel
 from .memory.pagefile import Source as PageSource
@@ -325,7 +325,7 @@ class State:
         browser_profile = settings.server.data_dir / "browser"
         self.browser = JuneBrowser(lambda: PlaywrightBackend(browser_profile))
         self.browser.on_change = self._browser_changed
-        self.passwords = Bitwarden(settings.server.data_dir / "secrets" / "bw_session")
+        self.passwords = open_vault(settings)  # Bitwarden here, or Keys under its own account (zones.md)
         self._browser_asks = 0
         self._carrying: set[asyncio.Task] = set()  # chat turns that carry on after an approval
         self._asking = ""  # what they asked for in the turn now using the browser
@@ -1608,7 +1608,7 @@ class State:
             if why_not := self.gate.sentinel.recheck("browser.signin", site):  # before the password is even fetched
                 return False, why_not
             try:
-                password = await asyncio.to_thread(self.passwords.password, account.id)
+                password = await asyncio.to_thread(self.passwords.password, account.id, GateRecord(decision.id, approval, site))
             except PasswordsUnavailable as problem:
                 return False, str(problem)
             try:
@@ -1727,7 +1727,7 @@ class State:
             if why_not := self.gate.sentinel.recheck("browser.checkout", url, cost=amount):  # before the card is even fetched
                 return False, why_not
             try:
-                details = await asyncio.to_thread(self.passwords.card, card.id)
+                details = await asyncio.to_thread(self.passwords.card, card.id, GateRecord(decision.id, approval, origin, amount))
             except PasswordsUnavailable as problem:
                 return False, str(problem)
             try:
