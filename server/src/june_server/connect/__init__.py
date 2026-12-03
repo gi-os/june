@@ -6,6 +6,11 @@ The server is reached through a tunnel, so every request needs a token June know
 - a device token, from pairing a device named "Claude Code" (``claude mcp add ... --header``);
 - an OAuth token, for the Claude app's custom connector, which you approve on your phone.
 
+A new app can only register, and start its first sign-in, while you have opened that with
+``june connections open`` (see ``store``), and only one waits on your phone at a time. The page that
+started a sign-in and its card on the phone show the same code. The address apps use is ``[server] connect_url`` when it
+is set (a tunnel that carries only ``/mcp``, ``/oauth/`` and ``/.well-known/``), else ``public_url``.
+
 The pieces: ``store`` keeps the tokens (hashed), ``oauth`` is the sign-in, ``tools`` is what
 Claude can do, ``learn`` files what Claude writes in your own wiki.
 """
@@ -13,6 +18,7 @@ Claude can do, ``learn`` files what Claude writes in your own wiki.
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from urllib.parse import urlsplit
 
 from mcp.server.auth.handlers.authorize import AuthorizationHandler
 from mcp.server.auth.handlers.register import RegistrationHandler
@@ -34,11 +40,21 @@ from .. import clock
 from ..deps import bearer_token
 from ..pair_page import base_address
 from .learn import Journal, WriteLimit
-from .oauth import GONE, HEADERS, JuneOAuth, approve_page
+from .oauth import GONE, HEADERS, IDLE_CLIENT_SECONDS, JuneOAuth, approve_page
 from .store import SCOPE, Connections
 from .tools import Caller, build_server, caller_var
 
 __all__ = ["Connect"]
+
+CLOSED = "Adding an app to June is closed. On the machine that runs June, run june connections open, then try again."
+CLOSED_PAGE = f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Connect to June</title></head>
+<body style="font: 17px/1.45 -apple-system, system-ui, sans-serif; margin: 32px 16px">
+<p>{CLOSED}</p></body></html>
+"""
+BUSY = "Another app is waiting for approval in June. If it isn't yours, deny it on your phone. Then try again."
+BUSY_PAGE = CLOSED_PAGE.replace(CLOSED, BUSY)
 
 
 def _cors(app: ASGIApp, methods: list[str]) -> ASGIApp:
@@ -80,10 +96,17 @@ class Gate:
 class Connect:
     def __init__(self, settings, state, devices) -> None:
         folder = settings.server.data_dir / "connect"
-        self.public_url = base_address(settings.server.public_url)
+        # The Claude app's address first, then the phone's: a client that came to the phone's address (Claude Code
+        # on the tailnet) is told about that one, and signs in there.
+        self.addresses = list(dict.fromkeys(found for found in map(base_address, (settings.server.connect_url, settings.server.public_url)) if found))
+        self.public_url = self.addresses[0] if self.addresses else ""
         self.devices = devices
         self.store = Connections(folder, now=lambda: clock.now().timestamp())
-        self.provider = JuneOAuth(self.store, state.proposals, self.public_url)
+        # Apps that registered and were never approved go, and refresh tokens from before the shorter lifetime are cut down.
+        self.store.forget_idle_clients(IDLE_CLIENT_SECONDS)
+        self.store.cap_refresh()
+        self.store.as_devices()
+        self.provider = JuneOAuth(self.store, state.proposals, self.public_url, also=tuple(self.addresses[1:]))
         self.limit = WriteLimit()
         self.journal = Journal(state, folder)
         self.server = build_server(state, self.journal, self.limit)
@@ -106,11 +129,13 @@ class Connect:
     # --- who is asking ---
 
     def base(self, scope_or_request: Scope | Request) -> str:
-        """June's address as the caller sees it: ``public_url``, or the address this request came to."""
-        if self.public_url:
-            return self.public_url
+        """June's address as the caller sees it: the configured address this request came to (``connect_url`` or
+        ``public_url``), else the first of them, else the address in the request."""
         scope = scope_or_request.scope if isinstance(scope_or_request, Request) else scope_or_request
         host = Headers(scope=scope).get("host") or "localhost"
+        if self.addresses:
+            name = urlsplit("//" + host).hostname
+            return next((address for address in self.addresses if urlsplit(address).hostname == name), self.addresses[0])
         return f"{scope.get('scheme', 'http')}://{host}"
 
     def caller(self, token: str) -> Caller | None:
@@ -150,7 +175,7 @@ class Connect:
         pending = self.provider.pending(request.path_params["pending_id"])
         if pending is None:
             return HTMLResponse(GONE, status_code=404, headers=HEADERS)
-        return HTMLResponse(approve_page(pending.name), headers=HEADERS)
+        return HTMLResponse(approve_page(pending.name, pending.match), headers=HEADERS)
 
     async def _approve_status(self, request: Request) -> Response:
         pending = self.provider.pending(request.path_params["pending_id"])
@@ -158,6 +183,35 @@ class Connect:
             return JSONResponse({"status": "expired", "redirect": None}, status_code=404, headers={"Cache-Control": "no-store"})
         status, redirect = self.provider.outcome(pending)
         return JSONResponse({"status": status, "redirect": redirect}, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
+
+    # --- adding an app: closed unless you opened it ---
+
+    def _registering(self, handler):
+        """Registration, only while ``june connections open`` has it open."""
+
+        async def gated(request: Request) -> Response:
+            if request.method == "POST" and self.store.registration_until() is None:
+                return JSONResponse({"error": "access_denied", "error_description": CLOSED}, status_code=403, headers={"Cache-Control": "no-store"})
+            return await handler(request)
+
+        return gated
+
+    def _signing_in(self, handler):
+        """A sign-in from an app you never approved (or whose connection you ended) also needs the window open,
+        and waits alone: while one such app waits on your phone, another can't start. Its card and its page show
+        the same code. An app with a connection can sign in again at any time: that is one more approval on your phone."""
+
+        async def gated(request: Request) -> Response:
+            asked = request.query_params if request.method == "GET" else await request.form()  # the form is kept for the handler
+            client_id = str(asked.get("client_id") or "")
+            if client_id and self.store.client(client_id) is not None and not self.store.has_connection(client_id):
+                if self.store.registration_until() is None:
+                    return HTMLResponse(CLOSED_PAGE, status_code=403, headers=HEADERS)
+                if any(item.client_id != client_id and not self.store.has_connection(item.client_id) for item in self.provider.waiting()):
+                    return HTMLResponse(BUSY_PAGE, status_code=409, headers=HEADERS)
+            return await handler(request)
+
+        return gated
 
     async def _revoke(self, request: Request) -> Response:
         """RFC 7009 for public clients: the app says which token to end, and the whole connection ends."""
@@ -185,9 +239,9 @@ class Connect:
             Route("/.well-known/oauth-authorization-server", _cors(request_response(self._authorization_server), get_only), methods=get_only),
             Route("/.well-known/oauth-protected-resource", _cors(request_response(self._protected_resource), get_only), methods=get_only),
             Route("/.well-known/oauth-protected-resource/mcp", _cors(request_response(self._protected_resource), get_only), methods=get_only),
-            Route("/oauth/register", open_to_apps(registering.handle, post_only), methods=post_only),
+            Route("/oauth/register", open_to_apps(self._registering(registering.handle), post_only), methods=post_only),
             # Not for browsers' scripts: an app sends the user's browser here, it doesn't fetch it.
-            Route("/oauth/authorize", _limited(request_response(AuthorizationHandler(provider).handle)), methods=["GET", "POST"]),
+            Route("/oauth/authorize", _limited(request_response(self._signing_in(AuthorizationHandler(provider).handle))), methods=["GET", "POST"]),
             Route("/oauth/token", open_to_apps(TokenHandler(provider, authenticator).handle, post_only), methods=post_only),
             Route("/oauth/revoke", open_to_apps(self._revoke, post_only), methods=post_only),
             Route("/oauth/approve/{pending_id}", self._approve_page, methods=["GET"]),
