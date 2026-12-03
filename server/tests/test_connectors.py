@@ -33,6 +33,7 @@ from june_server.config import (
     McpSettings,
     MeetingServiceSettings,
     Settings,
+    WorkerSettings,
     YouSettings,
     load_settings,
 )
@@ -76,7 +77,8 @@ def serving(real_settings, acme, *more_entries, **changes):
 @pytest.fixture
 def june(real_settings, acme, fake_model):
     settings = serving(
-        real_settings, acme, gpu=GpuSettings(base_url=fake_model.url, main_model="test-model", fast_model="test-fast")
+        real_settings, acme, gpu=GpuSettings(base_url=fake_model.url, main_model="test-model", fast_model="test-fast"),
+        worker=WorkerSettings(enabled=False),  # the background worker asks the same fake model: it must not take a reply meant for the test
     )
     client = start(settings)
     yield client

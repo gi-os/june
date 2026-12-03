@@ -20,20 +20,14 @@ def test_server_and_tests_follow_the_documented_version():
     assert CONTRACT_VERSION == contract.VERSION
 
 
-# Documented in 0.9, and served by other pull requests that are open (Apps, connectors, push notifications and What June
-# Did). Take each one out of this list when its pull request lands, so the test holds the whole contract again.
+# Documented in 0.9, and served by another pull request that is open (Apps). Take each one out of this list when its
+# pull request lands, so the test holds the whole contract again.
 ARRIVING_IN_OTHER_PULL_REQUESTS = {
     ("GET", "/apps"),
     ("GET", "/apps/{}"),
     ("POST", "/apps/{}/refresh"),
     ("POST", "/apps/{}/actions/{}"),
     ("DELETE", "/apps/{}"),
-    ("PUT", "/devices/push"),
-    ("DELETE", "/devices/push"),
-    ("GET", "/notifications"),
-    ("PATCH", "/notifications"),
-    ("GET", "/activity"),
-    ("POST", "/activity/{}/undo"),
 }
 
 

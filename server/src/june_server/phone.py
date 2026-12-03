@@ -202,7 +202,7 @@ class PhoneTasks:
                     None,
                 )
                 if twin is not None:
-                    return twin
+                    return {**twin, "reused": True}  # a copy: the caller can tell it was already waiting
             task = {
                 "id": f"ptk_{secrets.token_hex(6)}", "device": device, "kind": kind, "created_at": now.isoformat(timespec="seconds"),
                 "reminder": reminder, "status": "pending", "key": key,
@@ -250,7 +250,7 @@ class PhoneTasks:
                 if external_id:
                     task["external_id"] = external_id[:200]
                     if task["kind"] == "reminder_add":
-                        self._added[external_id[:200]] = {"title": task["reminder"]["title"], "device": device}
+                        self._added[external_id[:200]] = {"title": task["reminder"]["title"], "device": device, "task": task["id"]}
                         self._owners[external_id[:200]] = device  # and the one that added it is the one that can tick it off
                         for old in list(self._added)[: max(len(self._added) - MOST_ADDED, 0)]:
                             self._added.pop(old)
@@ -297,8 +297,15 @@ class PhoneTasks:
         with self._lock:
             for task_id in ids:
                 task = next((t for t in self._tasks if t["id"] == task_id and t["kind"] == "reminder_add"), None)
-                if task is None or task.get("undone"):
-                    continue  # not an add, or taken back already: once is enough
+                if task is None:
+                    # The task is gone (finished tasks are kept a week): what was added is still known by the id the phone gave it.
+                    external_id, kept = next(((e, a) for e, a in self._added.items() if a.get("task") == task_id), ("", None))
+                    if kept is not None and not kept.get("undone") and self.queue("reminder_remove", {"title": kept["title"], "external_id": external_id}) is not None:
+                        kept["undone"] = True
+                        undone += 1
+                    continue
+                if task.get("undone"):
+                    continue  # taken back already: once is enough
                 if task["status"] == "pending":
                     task["status"], task["finished_at"] = "cancelled", clock.now().isoformat(timespec="seconds")
                     task["undone"] = True
@@ -306,6 +313,8 @@ class PhoneTasks:
                 elif task["status"] == "done" and task.get("external_id"):
                     if self.queue("reminder_remove", {"title": task["reminder"]["title"], "external_id": task["external_id"]}) is not None:
                         task["undone"] = True
+                        if task["external_id"] in self._added:
+                            self._added[task["external_id"]]["undone"] = True
                         undone += 1
             self._save()
         if not undone:
