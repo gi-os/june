@@ -15,7 +15,7 @@ Server 0.7.0, API contract 0.12.
 - **June knows who she is talking to.** She talks to you as "you" and no longer calls you "the owner" or speaks of you in the third person, in chat, on cards and on calls. What she calls you is `[you] name` in the server's config. A check on her replies catches the slip before you see it.
 - **Places on a map.** `GET /map/places` lists your places with coordinates rounded to about 100 m, for a real map in the app's Map tab. Places are one page each, with a count, and `june places plan`, `apply` and `undo` tidy the pages you already have: `plan` only shows what would change, and `apply` is yours to run. The coordinates stay home and never go to a cloud model.
 - **Autonomy settings and budgets.** Ask me, Just do it or Never for each kind of action, with money caps; letting June do more comes back as a proposal you sign.
-- **Mail drafts and sending.** A draft can go into your mail's own Drafts folder, and sending mail is its own switch, off unless you turn it on.
+- **Mail drafts and sending.** A draft can go into your mail's own Drafts folder. By default June does that without asking (she asks after outside text); change it under Autonomy if you want to be asked. Sending mail is its own switch, off unless you turn it on.
 - **Connectors.** More than one account per connector, read only until you allow changes, and sign-in with a metadata document ([docs/connectors.md](docs/connectors.md)).
 - **Outlook, sign-in only.** A work Microsoft 365 account can be signed in to, read only, on Microsoft's own page. It is off until the server's config has a client id, and this release reads nothing from it yet.
 - **The stream fills itself.** The evening recap, overnight notes, app offers, jobs and notes from apps arrive as stream cards ([server/docs/stream.md](server/docs/stream.md)). A running task can be stopped with its job, and a run lists what it did.
@@ -27,10 +27,23 @@ Server 0.7.0, API contract 0.12.
 - **Your own words, as you wrote them.** After outside text, a tool call runs without a card only when what it sends is a run of what you wrote, exactly as you wrote it. So a card now appears when June rearranges or rewords you. Research searches keep a word check of their own, because research is given nothing of yours but the question.
 - **A mail's sender is read the same on every Python.** The From header is read as it was sent: one mailbox, or no sender. A header built to look like someone you know gives the real address or none. This closes the known limit in 0.6.0.
 - **Approve and Deny from a notification check first.** The app reads the proposal and acts only if it is still waiting, has the title the notification showed, and has not changed.
-- **Mail joins the default never-send list.**
+- **Mail is in the never-send list of a new setup.** A server that was already set up keeps the list it has: see "When you update".
 - **Facts are checked before June states them.** A lookup is skipped only for a sum the message sets itself.
 - **Outlook's sign-in** asks for six read-only permissions and no more, refuses any other tenant or account once one is pinned, keeps its tokens with June's other secrets, and puts the account on the never-send list before you are asked to approve it.
 - An Undo that arrives while the phone is adding a reminder still takes it away.
+
+### When you update
+
+What this release does to a server that is already set up, and what it leaves for you:
+
+- **Mail and never-send.** Your never-send list is not changed. If mail is not in it and you want it kept home from cloud models, add Mail under Privacy in the app.
+- **Autonomy.** If the server has a `sentinel.json`, the first start moves its group settings, profile and caps into a new `autonomy.json` and keeps a copy as `sentinel.json.before-autonomy`. A strict profile sets whole groups to "Ask me" there, web lookups and research included. Going back to 0.6.0 after that start does not bring the old settings back by itself: restore the copy first.
+- **Going back.** The updater goes back by itself only when the tests fail before the restart. After the restart there is no automatic way back, so copy the data folder before you update if you want one.
+- **Photo days.** When photos are sent again, the memory worker removes old model readings of photo days that have nothing on the calendar from the wiki. The wiki is a git folder, so the commit can be reverted by hand.
+- **Apps from the catalog** update themselves at start; What June Did has Roll back for each.
+- **Connectors** now ask for the catalog's scopes when a sign-in is refreshed. A service that refuses needs a new sign-in.
+- **Places** change only when you run `june places apply`.
+- A wrong `[actions] currency` in the config stops the server at start; `june doctor` says so.
 
 ### Known limits
 
