@@ -62,7 +62,7 @@ final class MockPushState: @unchecked Sendable {
             }
             if items[index].isUndone { return items[index] }
             guard let undo = items[index].undo, undo.until.map({ $0 > .now }) ?? true else {
-                throw JuneAPIError.server(status: 409, code: "conflict", message: "This can't be undone anymore")
+                throw JuneAPIError.server(status: 409, code: "conflict", message: "This can no longer be undone.")
             }
             items[index].undoneAt = .now
             items[index].undo = nil

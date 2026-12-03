@@ -12,6 +12,7 @@ Use it:
 - ``scan(text)`` when you also want to know what was found (kinds and counts, never values);
 - ``redact_data(value)`` for nested dicts and lists (tool arguments, JSON);
 - ``install_log_redaction()`` once at start-up, so no log line carries a secret;
+- ``install_access_path_only()`` once at start-up, so an access line holds no query string;
 - ``fence(text, source)`` around outside text in a prompt, so it reads as data.
 
 It errs on the side of removing too much: a masked year or order number costs a little,
@@ -38,6 +39,7 @@ __all__ = [
     "Redaction",
     "contains_secret",
     "fence",
+    "install_access_path_only",
     "install_log_redaction",
     "redact",
     "redact_data",
@@ -494,6 +496,31 @@ def install_log_redaction() -> None:
 
     setattr(factory, _installed, True)
     logging.setLogRecordFactory(factory)
+
+
+class AccessPathOnly(logging.Filter):
+    """uvicorn's access line with the path only, never the query string.
+
+    A query can hold a search, a sign-in code and state, or whatever parameter is added next, so none of it goes in
+    the log. It works on the line as the log redaction leaves it (the arguments folded into the message) and on
+    uvicorn's own arguments, when the redaction is not installed."""
+
+    _QUERY = re.compile(r'^(?P<head>.* - "\S+ [^?"]*)\?.*(?P<tail> HTTP/[0-9.]+" \d{3})$', re.DOTALL)
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.args, tuple):
+            if len(record.args) == 5 and isinstance(record.args[2], str):  # client, method, path and query, version, status
+                record.args = (*record.args[:2], record.args[2].split("?", 1)[0], *record.args[3:])
+        elif isinstance(record.msg, str):
+            record.msg = self._QUERY.sub(r"\g<head>\g<tail>", record.msg)
+        return True
+
+
+def install_access_path_only() -> None:
+    """Put ``AccessPathOnly`` on uvicorn's access log. Idempotent."""
+    access = logging.getLogger("uvicorn.access")
+    if not any(isinstance(known, AccessPathOnly) for known in access.filters):
+        access.addFilter(AccessPathOnly())
 
 
 _FENCE_END = re.compile(r"(?i)<<<\s*end[ _-]?untrusted[^>]*>>>")
