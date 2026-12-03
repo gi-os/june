@@ -25,6 +25,13 @@ makes them, two public keys (``tap`` and ``auth``) that sign its approvals. A ne
 can approve at once only if no device signs yet; otherwise it waits until one that does lets it in
 (``signing.py`` makes that ``device.add`` proposal), whether or not it sent keys. A device without keys approves
 unsigned until signed only is on; the rules are in ``signing.py``.
+
+Since contract 0.11 a browser can be a device too (``client`` ``web``). It gets no token: the server makes one and
+throws it away, so only a hash nobody can use is kept, and the browser holds a session cookie instead
+(``web/sessions.py``). Its key is a passkey (``passkey``: the credential id, the COSE public key, the sign count, the
+AAGUID). It never approves unsigned, and approves only once it has a passkey and, if a device that signs was already
+paired, once that device lets it in. A passkey whose sign count went backwards may have been copied: it is
+``stopped`` and approves nothing again.
 """
 
 from __future__ import annotations
@@ -137,9 +144,28 @@ def scope_of(record: dict) -> str:
     return record.get("scope") or "app"
 
 
+def is_web(record: dict | None) -> bool:
+    """Whether this device is a browser (the web client, contract 0.11)."""
+    return bool(record) and record.get("client") == "web"
+
+
 def signs(record: dict | None) -> bool:
-    """Whether the server has this device's keys."""
+    """Whether the server has this device's keys: for a browser, a passkey that wasn't stopped."""
+    if is_web(record):
+        passkey = record.get("passkey") or {}
+        return bool(passkey.get("public_key")) and not passkey.get("stopped")
     return bool(record) and bool((record.get("keys") or {}).get("auth")) and bool((record.get("keys") or {}).get("tap"))
+
+
+def proof(record: dict | None) -> dict | None:
+    """What the owner is shown when a device is let in: its keys, or a browser's passkey fingerprint. Letting it in
+    holds only while this is unchanged."""
+    if not record:
+        return None
+    if is_web(record):
+        passkey = record.get("passkey") or {}
+        return {"passkey": passkey["fingerprint"]} if passkey.get("fingerprint") else None
+    return dict(record["keys"]) if record.get("keys") else None
 
 
 def _public(record: dict) -> dict:
@@ -153,6 +179,8 @@ def _public(record: dict) -> dict:
         "keys": dict(record["keys"]) if record.get("keys") else None,
         "let_in": bool(record.get("let_in", True)),  # a device paired before this field existed was let in
         "waiting_on": record.get("waiting_on"),
+        "client": record.get("client"),  # None: an iPhone (or a program); "web": a browser
+        "passkey": dict(record["passkey"]) if record.get("passkey") else None,
     }
 
 
@@ -320,11 +348,13 @@ class Devices:
 
     def pair(
         self, code: str, device_name: str, address: str = "", *, scope: str = "app", keys: dict | None = None,
+        client: str = "ios",
     ) -> str:
         """Trade the pairing code for a new device token. ``address`` is where the request came from.
 
         ``keys`` are the device's two public keys. An ``app`` device can approve at once only when no device that
-        signs is paired yet; otherwise it waits to be let in (``let_in``), with keys or without."""
+        signs is paired yet; otherwise it waits to be let in (``let_in``), with keys or without. A browser
+        (``client`` ``web``) has no keys: the caller throws its token away and gives it a session instead."""
         with self._changing():
             window = self._open_hash()
             if window is None:
@@ -346,14 +376,16 @@ class Devices:
                 "last_seen": stamp,
                 "scope": scope,
             }
-            if keys:
+            if keys and client != "web":
                 record["keys"] = {"tap": keys["tap"], "auth": keys["auth"]}
+            if client == "web":
+                record["client"] = "web"
             # The pairing code is the proof while no device signs. Once one does, a new app device waits for it to
             # let it in, keys or not: leaving the keys out mustn't skip that step.
             record["let_in"] = scope == "app" and not self._signers()
             if scope == "app":
                 # The first one decides whether signed only starts on. Written first: if it can't be, nothing is paired.
-                self.moving.app_paired(record["id"], signs=bool(keys))
+                self.moving.app_paired(record["id"], signs=bool(record.get("keys")))
             self._devices[_digest(token)] = record
             try:
                 self._save()
@@ -437,7 +469,7 @@ class Devices:
             return False
         if found["scope"] == "mcp":
             return True
-        return found["scope"] == "app" and not found.get("keys") and not self.moving.signed_only
+        return found["scope"] == "app" and not found.get("keys") and not is_web(found) and not self.moving.signed_only
 
     def by_id(self, device_id: str) -> dict | None:
         with self._lock:
@@ -468,6 +500,8 @@ class Devices:
             found = self._devices.get(_digest(token))
             if found is None:
                 raise ApiError(401, "unauthorized", "Missing or unknown device token")
+            if is_web(found):
+                raise ApiError(409, "conflict", "A browser's passkey is its key.")
             if found.get("keys"):
                 raise ApiError(409, "conflict", "This device already has keys. To change them, pair it again.")
             others_sign = bool(self._signers())  # before its own keys are set, or it would count itself
@@ -477,12 +511,13 @@ class Devices:
             return _public(found)
 
     def let_in(self, device_id: str, keys: dict | None = None) -> bool:
-        """A new device may approve now: one of yours that signs said so. ``keys`` are the keys that were shown when
-        it was approved (None: none). False if the device is gone or its keys aren't those any more."""
+        """A new device may approve now: one of yours that signs said so. ``keys`` are what was shown when it was
+        approved (``proof``: its keys, a browser's passkey fingerprint, or None). False if the device is gone or
+        that isn't so any more."""
         with self._changing():
             for record in self._devices.values():
                 if record["id"] == device_id:
-                    if (record.get("keys") or None) != (keys or None):
+                    if proof(record) != (keys or None):
                         return False
                     record["let_in"] = True
                     record.pop("waiting_on", None)
@@ -501,10 +536,89 @@ class Devices:
 
     def can_approve(self, record: dict | None) -> bool:
         """Whether a device can approve now: an ``app`` device that was let in, and either signs or, without keys,
-        while signed only is off."""
+        while signed only is off. A browser never approves unsigned: it needs its passkey."""
         if not record or scope_of(record) != "app" or not record.get("let_in", True):
             return False
+        if is_web(record):
+            return signs(record)
         return signs(record) or self.moving.may_approve_unsigned(record["id"])
+
+    def unsigned_approvers(self) -> int:
+        """How many ``app`` devices can approve without a signature now (the gate's ``unsigned_approvers``).
+        A browser never counts: it approves only with its passkey."""
+        return sum(1 for record in self.records() if self.can_approve(record) and not signs(record) and not is_web(record))
+
+    # -- browsers (contract 0.11, Web client) --
+
+    def _by_id(self, device_id: str) -> dict | None:
+        return next((record for record in self._devices.values() if record["id"] == device_id), None)
+
+    def set_passkey(self, device_id: str, passkey: dict) -> dict:
+        """A browser's one passkey. Like keys sent with ``PUT /devices/keys``: it may approve at once only when no other
+        device signs; otherwise it waits to be let in. A second passkey, or one another browser has, is ``409``."""
+        with self._changing():
+            found = self._by_id(device_id)
+            if found is None or not is_web(found):
+                raise ApiError(401, "unauthorized", "Sign in again")
+            if found.get("passkey"):
+                raise ApiError(409, "conflict", "This browser already has a passkey.")
+            if any((record.get("passkey") or {}).get("credential_id") == passkey["credential_id"] for record in self._devices.values()):
+                raise ApiError(409, "conflict", "That passkey is already in use. Sign in with it instead.")
+            others_sign = bool(self._signers())  # before its own passkey is set, or it would count itself
+            if scope_of(found) == "app":
+                # The first app device on a setup turns signed only on once it can sign (as a phone with keys does).
+                self.moving.passkey_made(device_id)
+            found["passkey"] = dict(passkey)
+            found["let_in"] = scope_of(found) == "app" and not others_sign
+            found.pop("waiting_on", None)
+            self._save()
+            return _public(found)
+
+    def by_passkey(self, credential_id: str) -> dict | None:
+        """The browser this passkey belongs to, if any."""
+        with self._lock:
+            self._reload()
+            found = next(
+                (record for record in self._devices.values()
+                 if is_web(record) and (record.get("passkey") or {}).get("credential_id") == credential_id),
+                None,
+            )
+            return _public(found) if found is not None else None
+
+    def passkey_used(self, device_id: str, count: int) -> bool:
+        """Keep a passkey's new sign count. False, and nothing kept, if it isn't above the one kept (unless both are 0,
+        as synced passkeys send): checked again here, under the lock, so two answers at once can't both pass."""
+        with self._changing():
+            found = self._by_id(device_id)
+            passkey = (found or {}).get("passkey")
+            if not passkey or passkey.get("stopped"):
+                return False
+            stored = int(passkey.get("sign_count") or 0)
+            if (stored != 0 or count != 0) and count <= stored:
+                return False
+            if count != stored:
+                passkey["sign_count"] = count
+                self._save()
+            return True
+
+    def stop_passkey(self, device_id: str) -> dict | None:
+        """This browser's passkey may have been copied: it approves nothing again, and doesn't sign in. Pairing again
+        is the way back. Returns the device, or None if it's gone."""
+        with self._changing():
+            found = self._by_id(device_id)
+            if found is None or not found.get("passkey"):
+                return None
+            found["passkey"]["stopped"] = True
+            self._save()
+            return _public(found)
+
+    def seen_id(self, device_id: str) -> None:
+        """Note that a browser was used (it has no token to look it up by)."""
+        with self._lock:
+            digest = next((key for key, record in self._devices.items() if record["id"] == device_id), None)
+            record = self._devices.get(digest) if digest else None
+        if digest and record is not None:
+            self._seen(digest, record)
 
     def listing(self) -> list[dict]:
         """The paired devices, oldest first: id, name, paired_at and last_seen. Never a token or its hash.

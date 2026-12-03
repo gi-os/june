@@ -13,6 +13,7 @@ import logging
 from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
 
 from ..deps import OUT, bearer_token, get_state, token_is_known
+from ..web import access as web
 from ..models import BrowserStatus
 from ..state import State
 from .proposals import came_privately
@@ -28,6 +29,12 @@ def browser(state: State = Depends(get_state)) -> BrowserStatus:
     return BrowserStatus(**state.browser.status())
 
 
+def _browser_may_watch(socket: WebSocket) -> bool:
+    """A signed-in browser paired as ``app``: a ``read`` one only looks, and this view types into pages."""
+    device = web.web_device(socket)
+    return device is not None and device.get("scope") == "app"
+
+
 TOKEN_CHECK = 10.0  # seconds between checks that this device is still paired
 
 
@@ -38,7 +45,12 @@ async def live(socket: WebSocket) -> None:
         await socket.close(code=1008, reason="The live browser needs Tailscale or a secure connection")
         return
     token = bearer_token(socket.headers.get("authorization"))
-    if not token_is_known(socket, token):
+    if token:
+        known = token_is_known(socket, token)
+    else:
+        # A browser (contract 0.11): its session cookie, from the web client's own page and nowhere else.
+        known = web.from_the_client_socket(socket) and _browser_may_watch(socket)
+    if not known:
         await socket.close(code=1008, reason="Missing or unknown device token")
         return
     await socket.accept()
@@ -46,7 +58,10 @@ async def live(socket: WebSocket) -> None:
 
     def still_paired() -> bool:
         # "Forget this phone" ends a live view that's already open, too.
-        return token_is_known(socket, token)
+        if token:
+            return token_is_known(socket, token)
+        socket.state.web_device = False  # look again: the cookie's device may have been unpaired since
+        return _browser_may_watch(socket)
 
     try:
         queue = await browser.watch()
