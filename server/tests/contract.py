@@ -291,8 +291,25 @@ STATUS = {
     "version": text,
     "contract": Opt(text),  # new in 0.10
     "brain": {"where": OneOf("local", "cloud"), "model": text},
-    "machines": [{"role": OneOf("gpu", "server", "mac"), "online": boolean, "detail": text}],
-    "models": [{"id": ident, "where": OneOf("local", "cloud"), "ready": boolean}],
+    "machines": [
+        {
+            "role": OneOf("gpu", "server", "mac"),
+            "online": boolean,
+            "detail": text,
+            "asleep": Opt(boolean),
+            "since": Opt(iso_time),
+            "fix": Opt(text),
+        }
+    ],
+    "models": [
+        {
+            "id": ident,
+            "where": OneOf("local", "cloud"),
+            "ready": boolean,
+            "role": Opt(OneOf("main", "fast", "reader")),
+            "speed": Opt({"first_word_s": number, "tasks_done": size, "tasks_tried": size, "days": size}),
+        }
+    ],
 }
 
 # --- today ------------------------------------------------------------------
@@ -377,6 +394,7 @@ PAGE = {
             "image": Opt(IMAGE_REF),
             "source": Opt(SOURCE_REF),
             "set_by": OneOf("june", "you"),
+            "origin": Opt(OneOf("yours", "your_data", "outside")),  # 0.10, optional
         }
     ],
     "history": [{"date": date, "text": text, "replaced_by": Opt(ident)}],

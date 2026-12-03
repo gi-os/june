@@ -25,7 +25,7 @@ LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 PAIR_CODE_ENV = "JUNE_PAIR_CODE"
 
 # The commands of `june` (the friendly name for this program), each run by its own module.
-SUBCOMMANDS = ("setup", "doctor", "pair", "devices", "start", "stop", "restart", "status", "logs", "install-browser", "uninstall")
+SUBCOMMANDS = ("setup", "doctor", "pair", "devices", "models", "start", "stop", "restart", "status", "logs", "install-browser", "uninstall")
 
 USAGE = """june: set up and run June, your home AI.
 
@@ -33,6 +33,7 @@ USAGE = """june: set up and run June, your home AI.
   june doctor            check that everything works, and how to fix what does not
   june pair              open pairing for ten minutes and show the link and QR code
   june devices           list the paired phones (june devices revoke <id> removes one)
+  june models            list, choose, test and fetch the models June thinks with
   june start             start June in the background
   june stop              stop June (it starts again at login)
   june restart           restart June, after changing settings
@@ -44,6 +45,7 @@ USAGE = """june: set up and run June, your home AI.
   june serve             run the server in this window
   june check             look at the config and the home machines
   june connections       list the Claude apps signed in to MCP (open lets a new one in, revoke <id> ends one)
+  june memory review     facts from outside that read like an order, to keep or remove
 
 Start with june setup.
 """
@@ -172,6 +174,8 @@ def subcommand(command: str, argv: list[str]) -> None:
         from .wizard import run as run_command_
     elif command == "doctor":
         from .doctor import run as run_command_
+    elif command == "models":
+        from .modelctl import run as run_command_
     else:
         from .control import run as control
 
@@ -193,7 +197,7 @@ def june(argv: list[str] | None = None) -> None:
         return main(argv)
     if argv[0] == "serve":
         return main(argv[1:])
-    if argv[0] in SUBCOMMANDS or argv[0] in ("check", "connections"):
+    if argv[0] in SUBCOMMANDS or argv[0] in ("check", "connections", "memory"):
         return main(argv)
     print(f"june: {argv[0]!r} is not a command.\n\n{USAGE}", end="", file=sys.stderr)
     raise SystemExit(2)
@@ -211,6 +215,13 @@ def main(argv: list[str] | None = None) -> None:
         return check(argv[1:])
     if argv and argv[0] in SUBCOMMANDS:
         return subcommand(argv[0], argv[1:])
+    if argv[:1] == ["memory"]:
+        from .memory.review import run as memory
+
+        code = memory(argv[1:])
+        if code:
+            raise SystemExit(code)
+        return None
     if argv[:1] == ["connections"]:
         from .connect.admin import run as connections
 

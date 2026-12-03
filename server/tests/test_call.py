@@ -1,13 +1,19 @@
 """Calls (contract 0.4): text over a WebSocket, speech on the phone."""
 
 import dataclasses
+import logging
+import re
+import time
 
 import pytest
 
 import contract
 
+from june_server import clock
 from june_server.config import GpuSettings
 from june_server.routes.call import SAMPLE_ANSWER
+from june_server.state import State
+from june_server.voice import CALL_SOUL
 from test_local_model import fake_model  # noqa: F401 (fixture)
 from test_real_server import frozen, real, real_settings, start  # noqa: F401 (fixtures)
 
@@ -136,3 +142,69 @@ def test_an_empty_answer_adds_nothing_to_the_call(real_call, fake_model):
         until_said(socket)
     contents = [m["content"] for m in fake_model.calls[-1]["messages"]]
     assert sum(c.endswith("you there") for c in contents) == 1  # the question once, not twice
+
+
+def test_each_turn_logs_how_long_each_step_took(real_call, fake_model, caplog):
+    fake_model.replies.append("it's at 71 percent.")
+    with caplog.at_level(logging.INFO, logger="june.call"):
+        with real_call.websocket_connect("/v1/call") as socket:
+            socket.receive_json()
+            socket.send_json({"type": "say", "id": "t1", "text": "is training done"})
+            until_said(socket)
+    lines = [r.getMessage() for r in caplog.records if r.name == "june.call" and r.getMessage().startswith("call t1:")]
+    assert len(lines) == 1
+    steps = r"asked \+\d+ ms, first token \+\d+ ms, first words sent \+\d+ ms, said \+\d+\.\d\d s, 4 words, prompt [\d,]+ chars"
+    assert re.fullmatch(r"call t1: " + steps, lines[0]), lines[0]
+    assert "training" not in lines[0]  # what was said never goes in the log
+
+
+def test_a_call_warms_the_model_with_the_first_turns_prompt(real_call, fake_model):
+    """When the call opens, the model reads the start of the prompt, so the first turn finds it cached."""
+    fake_model.replies.append("hey")
+    with real_call.websocket_connect("/v1/call") as socket:
+        socket.receive_json()
+        socket.send_json({"type": "say", "id": "t1", "text": "you there"})
+        until_said(socket)
+    warm, turn = fake_model.calls[-2:]
+    assert warm["max_tokens"] == 1 and not warm["stream"] and warm["model"] == "fast-model"
+    assert warm["messages"][:-1] == turn["messages"][:-1]  # everything but the question is already read
+    assert turn["max_tokens"] > 1 and turn["messages"][-1] == {"role": "user", "content": "you there"}
+
+
+
+def test_background_work_and_check_ins_wait_for_the_whole_call(real_call):
+    """Not only while June answers: between turns too, so nothing else uses the model or pushes the call out of its cache."""
+    june = real_call.app.state.june
+    with real_call.websocket_connect("/v1/call") as socket:
+        socket.receive_json()  # open, and nobody is talking yet
+        assert june.worker._interactive() and june.checkins._skip(clock.now()) == "on a call"
+    for _ in range(100):  # the server sees the hang-up a moment later
+        if not june.worker.calls:
+            break
+        time.sleep(0.02)
+    assert not june.worker._interactive() and june.checkins._skip(clock.now()) != "on a call"
+
+
+def test_a_call_starts_from_a_short_prompt(real_call, fake_model):
+    """Who June is on a call, in a few hundred characters, instead of all of SOUL.md: the model reads it before every first word."""
+    fake_model.replies.append("hey")
+    with real_call.websocket_connect("/v1/call") as socket:
+        socket.receive_json()
+        socket.send_json({"type": "say", "id": "t1", "text": "you there"})
+        until_said(socket)
+    system = fake_model.calls[-1]["messages"][0]["content"]
+    assert system.startswith(CALL_SOUL) and system.endswith(State.CALL_GUIDE)
+    assert len(CALL_SOUL) < 800 and len(system) < 2000
+    assert "## Never like a bot" not in system  # SOUL.md stays with chat
+
+
+def test_a_turn_id_cannot_add_lines_to_the_log(real_call, fake_model, caplog):
+    fake_model.replies.append("hi")
+    with caplog.at_level(logging.INFO, logger="june.call"):
+        with real_call.websocket_connect("/v1/call") as socket:
+            socket.receive_json()
+            socket.send_json({"type": "say", "id": "t1\ncall t9: made up", "text": "hello"})
+            said = next(m for m in until_said(socket) if m["type"] == "said")
+    assert said["turn"] == "t1\ncall t9: made up"  # the phone still gets its own id back
+    lines = [r.getMessage() for r in caplog.records if r.name == "june.call" and r.getMessage().startswith("call t1")]
+    assert len(lines) == 1 and "\n" not in lines[0] and lines[0].startswith("call t1?call?t9?")

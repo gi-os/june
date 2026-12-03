@@ -1,0 +1,104 @@
+{
+  "about": "The models June knows, for `june models` and for docs/models.md. Licenses were read from each model's own Hugging Face card on 2026-12-02. Change this file and the table in models.md together: tests/test_box.py checks that they agree.",
+  "checked": "2026-12-02",
+  "context_tokens": 65536,
+  "overhead_gb": 2,
+  "headroom_gb": 8,
+  "open_licenses": [
+    "Apache-2.0",
+    "MIT"
+  ],
+  "models": [
+    {
+      "id": "gpt-oss-20b",
+      "card": "openai/gpt-oss-20b",
+      "license": "Apache-2.0",
+      "size_gb": 12.1,
+      "kv_kb_per_token": 48,
+      "least_memory_gb": 18,
+      "tools": true,
+      "images": false,
+      "start_rank": 2,
+      "llamacpp": "ggml-org/gpt-oss-20b-GGUF",
+      "lemonade": "ggml-org/gpt-oss-20b-GGUF:MXFP4"
+    },
+    {
+      "id": "gpt-oss-120b",
+      "card": "openai/gpt-oss-120b",
+      "license": "Apache-2.0",
+      "size_gb": 63.4,
+      "kv_kb_per_token": 72,
+      "least_memory_gb": 71,
+      "tools": true,
+      "images": false,
+      "start_rank": 3,
+      "llamacpp": "ggml-org/gpt-oss-120b-GGUF",
+      "lemonade": "ggml-org/gpt-oss-120b-GGUF:MXFP4"
+    },
+    {
+      "id": "qwen3-30b-a3b",
+      "card": "Qwen/Qwen3-30B-A3B",
+      "license": "Apache-2.0",
+      "size_gb": 18.6,
+      "kv_kb_per_token": 96,
+      "least_memory_gb": 28,
+      "tools": true,
+      "images": false,
+      "start_rank": 1,
+      "llamacpp": "Qwen/Qwen3-30B-A3B-GGUF:Q4_K_M",
+      "lemonade": "Qwen/Qwen3-30B-A3B-GGUF:Q4_K_M"
+    },
+    {
+      "id": "qwen3-vl-30b-a3b-instruct",
+      "card": "Qwen/Qwen3-VL-30B-A3B-Instruct",
+      "license": "Apache-2.0",
+      "size_gb": 19.7,
+      "kv_kb_per_token": 96,
+      "least_memory_gb": 29,
+      "tools": null,
+      "images": true,
+      "start_rank": 0,
+      "llamacpp": "Qwen/Qwen3-VL-30B-A3B-Instruct-GGUF:Q4_K_M",
+      "lemonade": "Qwen/Qwen3-VL-30B-A3B-Instruct-GGUF:Q4_K_M"
+    },
+    {
+      "id": "qwen3.5-35b-a3b",
+      "card": "Qwen/Qwen3.5-35B-A3B",
+      "license": "Apache-2.0",
+      "size_gb": null,
+      "kv_kb_per_token": null,
+      "least_memory_gb": null,
+      "tools": true,
+      "images": true,
+      "start_rank": 0,
+      "llamacpp": null,
+      "lemonade": null
+    },
+    {
+      "id": "qwen3-4b-instruct-2507",
+      "card": "Qwen/Qwen3-4B-Instruct-2507",
+      "license": "Apache-2.0",
+      "size_gb": null,
+      "kv_kb_per_token": null,
+      "least_memory_gb": null,
+      "tools": true,
+      "images": false,
+      "start_rank": 0,
+      "llamacpp": null,
+      "lemonade": null
+    },
+    {
+      "id": "mistral-small-3.2-24b-instruct-2506",
+      "card": "mistralai/Mistral-Small-3.2-24B-Instruct-2506",
+      "license": "Apache-2.0",
+      "size_gb": null,
+      "kv_kb_per_token": null,
+      "least_memory_gb": null,
+      "tools": true,
+      "images": true,
+      "start_rank": 0,
+      "llamacpp": null,
+      "lemonade": null
+    }
+  ]
+}

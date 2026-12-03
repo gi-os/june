@@ -140,3 +140,11 @@ transcribe_model = "whisper-1"
 # part_size = 8388608      # bytes in each part of an upload
 # max_megabytes = 1024     # the most one recording may be
 # max_hours = 8            # the longest one recording may go on
+
+[workroom]
+# Where June's hands run: approved commands, her browser and tool programs (server/docs/workroom.md).
+# "auto": in a workroom (a small VM with no secrets) when this machine has one, else as before.
+# "never": as before. "always": only in a workroom; without one June doesn't run them at all.
+use = "auto"
+backend = ""               # "container", "lima" or "podman"; empty means the first one installed
+tools_on_server = []       # tool servers (MCP over stdio) whose program still starts on the server
