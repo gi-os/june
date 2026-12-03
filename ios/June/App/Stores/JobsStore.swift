@@ -138,10 +138,14 @@ enum JobText {
         }
     }
 
-    /// "Paused", "Next in 3 hours", or "Won't run again".
-    static func next(_ job: Job, now: Date = .now) -> String {
+    /// "Paused", "Next in 3 hours", "Running now", or "Won't run again" for a one-time job that is done. Nil when there is
+    /// no next time and the job still repeats: the check-in has none, and its "Runs" line says when.
+    static func next(_ job: Job, now: Date = .now) -> String? {
         if job.paused { return "Paused" }
-        guard let at = job.nextAt else { return job.running == true ? "Running now" : "Won't run again" }
+        guard let at = job.nextAt else {
+            if job.running == true { return "Running now" }
+            return job.repeatEvery == .once ? "Won't run again" : nil
+        }
         return "Next " + relative(at, now: now)
     }
 

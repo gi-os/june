@@ -195,6 +195,11 @@ struct Source: Codable, Hashable, Identifiable, Sendable {
     /// tools until the approval on Today is answered). Starting the sign-in again would make that approval useless.
     static let waitingForApproval = "Waiting for your OK"
     var isWaitingForApproval: Bool { isConnector && status == .connecting && detail == Self.waitingForApproval }
+    /// What the server says for a source it cannot read yet (Notes, Documents). Connecting it fails, so the list offers nothing.
+    static let notBuiltYet = "Not built yet"
+    var isNotBuiltYet: Bool { detail == Self.notBuiltYet }
+    /// The list shows "Coming later" and no Connect button: the server cannot read it yet, or the phone has no reader (Health).
+    var isComingLater: Bool { id == "health" || isNotBuiltYet }
     /// A connected or connecting connector can be disconnected, and so can one that waits for your OK even when it is still a
     /// suggestion: an approval that expired leaves it waiting, and this is the way out.
     var canDisconnect: Bool { (status != .off && !isSuggestion) || isWaitingForApproval }
