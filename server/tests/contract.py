@@ -177,7 +177,7 @@ def check(value, spec, path: str = "$") -> None:
 PEBBLE = OneOf("clay", "ochre", "sage", "mist", "lilac")
 
 SOURCE_REF = {
-    "kind": OneOf("mail", "chat", "calendar", "note", "photo", "message", "file", "task", "web", "meeting"),
+    "kind": OneOf("mail", "chat", "calendar", "note", "photo", "message", "file", "task", "web", "meeting", "app", "activity"),
     "id": prefixed("src_"),
     "title": text,
     "at": iso_time,
@@ -314,6 +314,15 @@ STATUS = {
 
 # --- today ------------------------------------------------------------------
 
+STREAM = {  # new in 0.11 (docs/contract-0.11)
+    "from": OneOf("check_in", "recap", "suggestion", "app", "follow_up", "overnight", "job"),
+    "priority": OneOf("low", "normal", "high"),
+    "checked": boolean,
+    "app": Opt({"id": text, "title": text, "pebble": PEBBLE}),
+    "note_id": Opt(text),
+    "job_id": Opt(text),
+    "kept": Opt(boolean),
+}
 CARD = {
     "id": ident,
     "kind": OneOf("home_lab", "promise", "overnight", "reminder", "people", "travel", "money", "other"),
@@ -326,6 +335,7 @@ CARD = {
     "view": Opt(card_view),
     "proposal_id": Opt(prefixed("prop_")),
     "sources": [SOURCE_REF],
+    "stream": Opt(STREAM),
     "created_at": iso_time,
 }
 TODAY = {"date": date, "greeting": text, "summary": text, "cards": [CARD]}
