@@ -325,12 +325,44 @@ def test_redact_data_goes_through_nested_values():
     assert isinstance(cleaned["items"][4], tuple)
 
 
-def test_very_large_text_is_fast_and_cut():
+def growth(function, text: str, *, tries: int = 5) -> tuple[float, float]:
+    """Seconds for a tenth of the text and for all of it, each the best of a few tries (a busy machine only slows a try, it
+    never speeds one up), so what is measured is how the work grows, not how fast the machine is today."""
+
+    def best(part: str) -> float:
+        found = float("inf")
+        for _ in range(tries):
+            started = time.perf_counter()
+            function(part)
+            found = min(found, time.perf_counter() - started)
+        return found
+
+    return best(text[: len(text) // 10]), best(text)
+
+
+LINEAR_ENOUGH = 40  # ten times the text may take up to 40 times as long (linear is 10, quadratic is 100)
+TINY = 0.002  # a tenth that takes less than this is rounded up to it, so timer noise can't make the ratio huge
+
+
+def grows_about_linearly(tenth: float, whole: float) -> bool:
+    return whole <= max(tenth, TINY) * LINEAR_ENOUGH
+
+
+def test_very_large_text_is_cut_and_grows_about_linearly():
     for text in ("a" * 600_000, "9 " * 300_000, "password: " * 50_000, ("code is 1234 " * 40_000)):
-        started = time.monotonic()
-        cleaned = r.redact(text)
-        assert time.monotonic() - started < 5
-        assert len(cleaned) < 3_000_000
+        assert len(r.redact(text)) < 3_000_000
+        tenth, whole = growth(r.redact, text)
+        assert grows_about_linearly(tenth, whole), f"{len(text)} characters: a tenth took {tenth:.3f}s, all of it {whole:.3f}s"
+        assert whole < 60  # a backstop, however slow the machine: this is not a speed test
+
+
+def test_the_growth_check_fails_a_function_that_rescans_for_every_character():
+    def quadratic(text: str) -> int:
+        return sum(1 for position in range(len(text)) for _ in range(position // 100))  # looks back over the text at each position
+
+    tenth, whole = growth(quadratic, "x" * 60_000, tries=2)
+    assert not grows_about_linearly(tenth, whole)  # about 100 times as long for ten times the text, against a limit of 40
+
 
 
 def test_fence_marks_data_and_cannot_be_closed_from_inside():
