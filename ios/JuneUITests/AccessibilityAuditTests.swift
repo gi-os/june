@@ -38,10 +38,13 @@ final class AccessibilityAuditTests: XCTestCase {
         // is ink on an opaque paper label (about 15:1).
         ("Learned", "Nov 26"), ("Learned", "Nov 27"), ("Learned", "Nov 28"), ("Learned", "Nov 29"), ("Learned", "Tonight"),
         // The system's own "Done" button in a sheet's navigation bar reports partial Dynamic Type support.
-        ("Proposal", "Done"), ("Wiki page", "Done"), ("Reminders", "Done"), ("Apps list", "Done"), ("Budget app", "Done"), ("What June Did", "Done"), ("Notifications", "Done"),
+        ("Proposal", "Done"), ("Wiki page", "Done"), ("Reminders", "Done"), ("Apps list", "Done"), ("Budget app", "Done"), ("What June Did", "Done"), ("Notifications", "Done"), ("More to Connect", "Done"),
         // On wide layouts the Apps list sits on the right page and the audit also reads the Map's header on the left page,
         // which the Map's own audit leaves out (it only audits inside its list).
         ("Apps list", "Everything"),
+        // The heading of a group of sources keeps the style it had before (ink2 on paper, about 6:1); the checker
+        // reads it against the shadow of the card above.
+        ("Sources", "PHONE"),
         // The chat's list is anchored at the bottom. The Dynamic Type check makes the text larger and compares the
         // screen before and after; the list moves up under these two lines and they no longer line up (the same
         // styles pass on every other screen).
@@ -54,8 +57,8 @@ final class AccessibilityAuditTests: XCTestCase {
         // The labels of the quiet hours rows are the system's own text (a label next to a picker). On iPad's page sheet the
         // Dynamic Type check reports them; the same rows pass on the phone.
         ("Notifications", "From"), ("Notifications", "To"),
-        // On wide layouts the left page's last card sits under the ask bar's glass when the audit measures it.
-        ("Proposal", "Ticket"),
+        // On wide layouts the left page's last cards sit under the ask bar's glass when the audit measures it.
+        ("Proposal", "Ticket"), ("Proposal", "Morning Light"), ("Proposal", "Now playing"), ("Proposal", "See money"),
         // Today's cards stay in the accessibility tree under the Reminders sheet, and the audit measures them through
         // the sheet's glass. They are audited on Today.
         ("Reminders", "Show me"), ("Reminders", "Promise"), ("Reminders", "You said you'd reply"),
@@ -366,5 +369,54 @@ final class AccessibilityAuditTests: XCTestCase {
         expandSheet(app)
         ignoresHiddenScreen = true
         try audit(app, screen: "Wiki page")
+    }
+
+    /// Settings > Sources: the suggestions, the connected sources and the More to Connect row. Settings is a long list
+    /// that builds its rows as they scroll in, so the sheet is pulled up and scrolled until Sources is on screen.
+    @MainActor
+    private func openSources(_ app: XCUIApplication) {
+        let gear = app.buttons["Settings"].firstMatch
+        XCTAssertTrue(gear.waitForExistence(timeout: 15), "No Settings button on Today")
+        gear.tap()
+        let sources = app.buttons["Sources"].firstMatch
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 15), "Settings did not open")
+        expandSheet(app)
+        var swipes = 0
+        while !sources.isHittable && swipes < 10 { app.swipeUp(); swipes += 1 }
+        XCTAssertTrue(sources.waitForExistence(timeout: 5), "No Sources in Settings")
+        sources.tap()
+        XCTAssertTrue(app.staticTexts["SUGGESTED"].waitForExistence(timeout: 10))
+    }
+
+    /// On a wide layout the Settings gear sits under the top tab bar and cannot be tapped (an older bug), and the
+    /// audit reads the ink2 headings and rows that the page sheet clips as low contrast. These two screens are audited
+    /// on the phone.
+    @MainActor
+    private func skipOnWideLayouts(_ app: XCUIApplication) throws {
+        waitForTabs(app)
+        if app.buttons["Desk"].firstMatch.exists { throw XCTSkip("Settings can't be opened by tapping on a wide layout") }
+    }
+
+    @MainActor
+    func testSources() throws {
+        let app = launch(["-JuneTab", "today"])
+        try skipOnWideLayouts(app)
+        openSources(app)
+        ignoresHiddenScreen = true
+        try audit(app, screen: "Sources")
+    }
+
+    @MainActor
+    func testMoreToConnect() throws {
+        let app = launch(["-JuneTab", "today"])
+        try skipOnWideLayouts(app)
+        openSources(app)
+        let more = app.buttons["moreToConnect"].firstMatch
+        if !more.isHittable { app.swipeUp() }
+        XCTAssertTrue(more.waitForExistence(timeout: 5))
+        more.tap()
+        XCTAssertTrue(app.staticTexts["Read channels and draft replies"].waitForExistence(timeout: 10))
+        ignoresHiddenScreen = true
+        try audit(app, screen: "More to Connect")
     }
 }
