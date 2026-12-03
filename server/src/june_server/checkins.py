@@ -343,7 +343,7 @@ class Checkins:
         prompt = [
             {
                 "role": "system",
-                "content": system_prompt(state.voice.system_prompt(), clock.today(), [], state.settings.you.name, withheld=withheld)
+                "content": system_prompt(state.voice.system_prompt(withheld), clock.today(), [], state.settings.you.name, withheld=withheld)
                 + "\n\n"
                 + GUIDE,
             },
