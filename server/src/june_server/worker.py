@@ -61,7 +61,8 @@ from .errors import ApiError
 from .importer import CALENDAR_PAGE, REMINDERS_PAGE, _LOOKS_LIKE_A_NAME, _local, _source_id, clean, clean_fact
 from .life import _event_line, _hhmm
 from .memory.pagefile import Page, Source as PageSource
-from .memory.store import ChangedSince, NoSuchPage, OwnersWord, UndoConflict, WikiError
+from .memory.review import held
+from .memory.store import ChangedSince, NoSuchPage, OwnersWord, UndoConflict, WikiError, least_trusted
 from .models import Change, Question
 
 log = logging.getLogger("june.worker")
@@ -187,6 +188,22 @@ def title_words(title: str) -> list[str]:
     return words[1:] if len(words) > 1 and words[0] in ("the", "a", "an") else words
 
 
+def visible(page: Page) -> list:
+    """The facts a night job may read: not those waiting in the owner's review list (``memory/review.py``)."""
+    return [fact for fact in page.facts if not held(fact)]
+
+
+def seen_as(page: Page) -> str:
+    """What a night job read of a page, for its attempt key: the ids of the facts it may read. A fact the owner keeps,
+    adds or takes out changes it, so the job looks again, even when the count comes back to what it was."""
+    return hashlib.sha256(",".join(sorted(fact.id for fact in visible(page))).encode()).hexdigest()[:12]
+
+
+def shown_facts(page: Page, most: int = 12) -> list:
+    """The facts a night job puts in front of its model, newest first."""
+    return sorted(visible(page), key=lambda fact: fact.date, reverse=True)[:most]
+
+
 def review_digest(*pages: Page) -> str:
     """A fingerprint of what pages say: names, summaries and facts, without fact ids (a sync that rewrites
     a fact gives it a new id and says the same). A decision about pages is for these words only."""
@@ -197,7 +214,7 @@ def review_digest(*pages: Page) -> str:
             sorted(page.aliases),
             page.summary,
             page.summary_by,
-            [(fact.date.isoformat(), fact.text, fact.set_by, fact.source.id if fact.source else None) for fact in page.facts],
+            [(fact.date.isoformat(), fact.text, fact.set_by, fact.source.id if fact.source else None) for fact in visible(page)],
         ]
         for page in pages
     ]
@@ -421,6 +438,16 @@ class Group:
         """A fingerprint of everything the model was given: the items, and what was said with them (the
         calendar of the same day). If any of it changes, what was found from it may too."""
         return hashlib.sha256(json.dumps([self.ids, self.items, self.line, self.context], sort_keys=True, default=str).encode()).hexdigest()[:16]
+
+
+# Sources whose items you wrote yourself. A fact learned from one of them alone is your own data; a fact
+# learned with the day's calendar beside it (an invite someone else wrote) or from anything else is outside.
+OWN_SOURCES = ("reminders", "photos", "location", "notes")
+
+
+def learned_origin(group: Group) -> str:
+    """Where a fact the night model learned from ``group`` came from."""
+    return "your_data" if group.source in OWN_SOURCES and not group.context else "outside"
 
 
 def describe_item(source: str, item: dict) -> str:
@@ -1092,7 +1119,7 @@ class Worker:
             try:
                 written = importer.attach(
                     source, group.ids[0], page.id, fact, group.day, src, group.at,
-                    also=group.ids[1:MOST_MEMBERS], expect=group.expect, change=change, job="worker",
+                    also=group.ids[1:MOST_MEMBERS], expect=group.expect, origin=learned_origin(group), change=change, job="worker",
                 )
             except WikiError as problem:
                 log.info("Skipped a fact on %s: %s", page.title, problem)
@@ -1173,8 +1200,7 @@ class Worker:
 
     @staticmethod
     def _facts_text(page: Page, most: int = 12) -> str:
-        newest = sorted(page.facts, key=lambda fact: fact.date, reverse=True)[:most]
-        return "\n".join(f"- {fact.date.isoformat()}: {fact.text}" for fact in newest)
+        return "\n".join(f"- {fact.date.isoformat()}: {fact.text}" for fact in shown_facts(page, most))
 
     async def _merge(self, pages: list[Page]) -> str | None:
         """One pair of pages that may be the same, if a model is clear that they are. Nothing is merged on a
@@ -1241,9 +1267,9 @@ class Worker:
 
     async def _summarize(self, pages: list[Page]) -> str | None:
         withheld = self._withheld()
-        lacking = sorted((p for p in pages if not p.summary and p.summary_by != "you" and len(p.facts) >= 2), key=lambda p: -len(p.facts))
+        lacking = sorted((p for p in pages if not p.summary and p.summary_by != "you" and len(visible(p)) >= 2), key=lambda p: -len(visible(p)))
         for page in lacking:
-            key = f"summary:{page.id}:{len(page.facts)}"
+            key = f"summary:{page.id}:{seen_as(page)}"
             if self._tried(key) or not self._page_allowed(page, withheld):
                 continue
             facts = self._facts_text(page)
@@ -1261,7 +1287,10 @@ class Worker:
             if len(line) < 12 or looks_broken(line) or not grounded(line, facts, [page.title]):
                 return f"no summary for {page.title}: the answer wasn't usable"
             try:
-                await asyncio.to_thread(self.state.mine.store.set_summary, page.id, line, change=self._change_id("summaries"), job="worker")
+                origin = least_trusted(fact.origin for fact in shown_facts(page))  # written from these, so as trusted as the least
+                await asyncio.to_thread(
+                    self.state.mine.store.set_summary, page.id, line, origin=origin, change=self._change_id("summaries"), job="worker"
+                )
             except WikiError as problem:
                 return f"no summary for {page.title}: {problem}"
             await asyncio.to_thread(self._reindex)
@@ -1274,14 +1303,18 @@ class Worker:
         todo = [
             page
             for page in sorted(pages, key=lambda p: p.updated, reverse=True)
-            if page.facts and self._page_allowed(page, withheld) and not self._tried(f"mentions:{page.id}:{len(page.facts)}")
+            if visible(page) and self._page_allowed(page, withheld) and not self._tried(f"mentions:{page.id}:{seen_as(page)}")
         ][:5]
         if not todo:
             return None
         lines: list[tuple[Page, object]] = []
         for page in todo:
-            lines += [(page, fact) for fact in sorted(page.facts, key=lambda fact: fact.date, reverse=True)[:3] if fact.source is not None and fact.set_by == "june"]
-        keys = [f"mentions:{page.id}:{len(page.facts)}" for page in todo]
+            lines += [
+                (page, fact)
+                for fact in sorted(visible(page), key=lambda fact: fact.date, reverse=True)[:3]
+                if fact.source is not None and fact.set_by == "june"
+            ]
+        keys = [f"mentions:{page.id}:{seen_as(page)}" for page in todo]
         if not lines:
             self._mark(*keys)
             return None
@@ -1323,7 +1356,7 @@ class Worker:
                 continue
             try:
                 new = store.create(kind, name, change=change, job="worker")
-                importer.copy_fact(fact.id, new.id, fact.text, fact.date, fact.source, change=change, job="worker")
+                importer.copy_fact(fact.id, new.id, fact.text, fact.date, fact.source, origin=fact.origin, change=change, job="worker")
                 store.link(new.id, page.title, change=change, job="worker")
                 store.link(page.id, new.title, change=change, job="worker")
             except WikiError as problem:

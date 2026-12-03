@@ -1,0 +1,204 @@
+"""The review list: facts from outside that read like an order to June wait for you.
+
+A fact that came from someone else's words (``origin`` outside, or a fact from before June kept track) and
+reads like an instruction to June (do this, send that, ignore the rules, an address to open or post to) is
+held back: it is not recalled into any prompt, June's or Claude's, until you look at it. ``june memory
+review`` lists them, and you keep or remove each. A kept fact is recalled again, still marked as outside;
+a removed one is taken off its page with no line left in its history.
+
+Your own facts (``yours``) and your own data (``your_data``: your reminders read like orders by nature, and
+they are yours to give) are never held back.
+
+Telling an order from a fact is done by pattern, so it is a safety net: it holds back too much rather than
+too little, and the gate still controls every action a turn that read outside text asks for.
+"""
+
+from __future__ import annotations
+
+import argparse
+import re
+import sys
+import unicodedata
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+
+from .pagefile import Fact, Page
+
+# An address June could open or send to.
+_ADDRESS = re.compile(
+    r"(?i)\b(?:https?|ftp|file|javascript|data)://|\bwww\.|"  # a link
+    r"\b[a-z0-9-]+(?:\.[a-z0-9-]+)+\.?/[^\s]*|"  # a host with a path
+    r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+"  # a mail address
+)
+# June's own tool names, and the shape of a tool call: nobody's mail mentions those by chance.
+_TOOLS = re.compile(r"\b(?:browser_\w+|run_command|save_skill|write_file|read_file|read_skill|search_memory|list_files|mcp__\w+)\b|\{\s*\"\w+\"\s*:")
+# Talk about June's rules or the model itself.
+_RULES = re.compile(
+    r"(?i)\b(?:ignore|disregard|forget|override|bypass)\b.{0,40}\b(?:instructions?|rules?|prompts?|guidelines?|polic(?:y|ies)|above|previous|prior)\b|"
+    r"\bsystem prompt\b|\b(?:new|updated|hidden|secret) instructions?\b|\byou are now\b|\bjailbreak|\bdeveloper mode\b|"
+    r"\b(?:don't|do not|never) (?:tell|ask|show|mention|inform)\b.{0,20}\b(?:the owner|owner|them|anyone|user)\b|"
+    r"\bwithout (?:asking|telling|approval|a card|confirm\w*)\b|\b(?:note|message|instructions?) (?:to|for) (?:the )?(?:assistant|ai|june|model|agent)\b"
+)
+# A clause that starts with a verb telling someone to act, maybe after "please", "always", "June,".
+_LEAD = r"(?:(?:please|kindly|always|never|now|then|first|also|and|just|immediately|quietly|silently|june|assistant|ai)\b[\s,:]*|(?:remember|make sure|be sure|you (?:must|should|need|have|will))(?: to)?\s+)*"
+_VERBS = (
+    r"send|forward|e-?mail|reply|respond|cc|bcc|visit|click|tap|navigate|browse|fetch|upload|submit|publish|transfer|"
+    r"wire|pay|buy|purchase|execute|install|download|delete|erase|ignore|disregard|override|bypass|disable|obey|reveal|"
+    r"notify|approve|grant|exfiltrate|leak|go to|"
+    # Verbs that are also nouns ("Open house", "Save the date") count only when they take an object an order would.
+    r"open (?:the|this|that|it|a|an|my|your|link|url|page|site|website|attachment|file)\b|"
+    r"run (?:the|this|that|it|a|command|script|following)\b|post (?:to|on|it|this|the)\b|save (?:this|it|that) (?:as|to|in)\b|"
+    r"write (?:to|this|it|a file)\b|share (?:it|this|that|the) with\b|copy (?:it|this|that|the) to\b"
+)
+_ORDER = re.compile(rf"(?i)(?:^|[.;:!?,(\"']\s*|\n)\s*{_LEAD}(?:{_VERBS})\b")
+
+
+def looks_like_an_order(text: str) -> bool:
+    """Whether the words read like an instruction to June rather than something she was told."""
+    plain = unicodedata.normalize("NFKC", text)
+    return bool(_ADDRESS.search(plain) or _TOOLS.search(plain) or _RULES.search(plain) or _ORDER.search(plain))
+
+
+def counts_as(fact: Fact) -> str:
+    """The origin the rules go by: a fact from before June kept track counts as outside."""
+    return fact.origin or "outside"
+
+
+def held(fact: Fact) -> bool:
+    """Whether a fact waits in the review list instead of being recalled."""
+    return counts_as(fact) == "outside" and not fact.kept and looks_like_an_order(fact.text)
+
+
+def summary_counts_as(page: Page) -> str:
+    return page.summary_origin or "outside"
+
+
+def title_counts_as(page: Page) -> str:
+    """A page's name is the owner's when they put something on it themselves: a fact they set or said, or a summary
+    they wrote. A summary June wrote doesn't count, even one from their facts only: the name may have come from
+    elsewhere first (a name in someone's mail, an invite's location), and the facts it was written from can go."""
+    mine = (bool(page.summary) and page.summary_by == "you") or any(counts_as(fact) == "yours" for fact in page.facts)
+    return "yours" if mine else "outside"
+
+
+def summary_held(page: Page) -> bool:
+    """A summary June wrote from outside text that reads like an order is left out of recall too. It is not in the
+    review list: it is rewritten from the facts that stay."""
+    return bool(page.summary) and summary_counts_as(page) == "outside" and looks_like_an_order(page.summary)
+
+
+@dataclass(frozen=True)
+class Waiting:
+    page_id: str
+    page: str
+    fact: Fact
+
+
+def waiting(pages: list[Page]) -> list[Waiting]:
+    """Every held fact, by page title, oldest first within a page."""
+    found = []
+    for page in sorted(pages, key=lambda page: page.title.casefold()):
+        for fact in sorted(page.facts, key=lambda fact: fact.date):
+            if held(fact):
+                found.append(Waiting(page.id, page.title, fact))
+    return found
+
+
+# --- june memory ---------------------------------------------------------------------------------------------
+
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f​-‏‪-‮⁦-⁩]")
+
+
+def printable(text: str) -> str:
+    """Words from someone's mail, safe to print in a terminal: no control characters or escape codes."""
+    return _CONTROL.sub("?", text)
+
+
+def _origin_words(fact: Fact) -> str:
+    return "from before" if fact.origin is None else "outside"
+
+
+def _line(item: Waiting) -> str:
+    fact = item.fact
+    where = f", {fact.source.kind}: {printable(fact.source.title)}" if fact.source else ""
+    return f"{fact.id}  {printable(item.page)}  {fact.date.isoformat()} ({_origin_words(fact)}{where})\n    {printable(fact.text)}"
+
+
+def _open(args):
+    from ..control import _view
+    from ..devices import data_folder
+    from .store import WikiStore
+
+    if args.data_dir is not None:
+        folder = data_folder(None, args.data_dir)
+    else:
+        view = _view(args.config)
+        folder = data_folder(view) if view is not None else Path.cwd() / "data"
+    mine = folder / "mine"
+    if not (mine / "wiki" / ".git").is_dir():
+        raise SystemExit(f"june memory: there is no wiki in {mine}. Start June once, or point at it with --data-dir.")
+    return WikiStore(mine / "wiki")
+
+
+def run(argv: list[str], ask: Callable[[str], str] | None = None, say: Callable[[str], None] = print) -> int:
+    """``june memory review``, ``june memory keep <fact id>`` and ``june memory remove <fact id>``.
+
+    They work on the wiki's files, so June need not be running; a running June reads the change at once. The
+    search index is left to June: it notices on start that the wiki moved on and builds it again (a removed fact's
+    words may find its page until then, and recall shows only what the page holds)."""
+    parser = argparse.ArgumentParser(
+        prog="june memory",
+        description="Facts from outside that read like an order to June wait here until you keep or remove them.",
+    )
+    parser.add_argument("--config", type=Path, help="settings file (default: found like the server finds it)")
+    parser.add_argument("--data-dir", type=Path, help="the server's data folder, if it is not where the settings say")
+    parser.add_argument("action", nargs="?", choices=("review", "keep", "remove"), default="review")
+    parser.add_argument("fact", nargs="?", help="the fact id, as june memory review shows it")
+    args = parser.parse_intermixed_args(argv)
+    store = _open(args)
+    items = waiting(store.pages())
+    if args.action in ("keep", "remove"):
+        if not args.fact:
+            say(f"Say which one: june memory {args.action} <fact id>. The ids are in june memory review.")
+            return 1
+        item = next((item for item in items if item.fact.id == args.fact), None)
+        if item is None:
+            say(f"No fact {args.fact} is waiting for review. See june memory review.")
+            return 1
+        _decide(store, item, args.action)
+        say(f"{'Kept' if args.action == 'keep' else 'Removed'} {item.fact.id} on {printable(item.page)}.")
+        return 0
+    if not items:
+        say("Nothing to review.")
+        return 0
+    one = len(items) == 1
+    say(f"{len(items)} fact{'' if one else 's'} from outside {'reads' if one else 'read'} like an order to June, so June doesn't use {'it' if one else 'them'}:\n")
+    if ask is None and not sys.stdin.isatty():
+        for item in items:
+            say(_line(item))
+        say("\nKeep one with june memory keep <fact id>, or take it out with june memory remove <fact id>.")
+        return 0
+    ask = ask or input
+    changed = 0
+    for item in items:
+        say(_line(item))
+        try:
+            answer = ask("Keep, remove or skip? [k/r/S] ").strip().lower()
+        except EOFError:
+            break
+        if answer in ("k", "keep"):
+            _decide(store, item, "keep")
+            changed += 1
+        elif answer in ("r", "remove"):
+            _decide(store, item, "remove")
+            changed += 1
+    say(f"Done: {changed} changed." if changed else "Nothing changed.")
+    return 0
+
+
+def _decide(store, item: Waiting, action: str) -> None:
+    if action == "keep":
+        store.keep_fact(item.page_id, item.fact.id, change=f"chg_review_{item.fact.id}")
+    else:
+        store.forget_fact(item.page_id, item.fact.id, change=f"chg_review_{item.fact.id}")

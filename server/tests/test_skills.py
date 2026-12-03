@@ -28,7 +28,7 @@ def test_a_skill_is_a_skill_md_with_its_history(tmp_path):
     skill, new, first = store.save(**WEEKLY)
     assert new and skill.name == "weekly-review"
     text = (tmp_path / "skills" / "weekly-review" / "SKILL.md").read_text()
-    assert text.startswith("---\nname: weekly-review\ndescription: When they ask for a weekly review\n---\n")
+    assert text.startswith("---\nname: weekly-review\ndescription: When they ask for a weekly review\norigin: yours\n---\n")
     assert store.save(**WEEKLY)[1] is False  # the same again changes nothing
     _, new, second = store.save(**{**WEEKLY, "instructions": "Two lines: done, next."})
     assert not new and second != first
