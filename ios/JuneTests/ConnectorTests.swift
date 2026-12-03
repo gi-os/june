@@ -463,7 +463,7 @@ struct ConnectorFlowTests {
         #expect(store.notes["con_notebook"] == "Start the sign-in again")
     }
 
-    @Test func aSignInWaitingForYourOKCannotBeStartedAgain() async throws {
+    @Test func aSignInWaitingForYourOKIsNotStartedAgainBehindTheApproval() async throws {
         let rig = makeStore(signInPages: true, waitsForApproval: true); let store = rig.store; let fake = rig.fake
         defer { withExtendedLifetime(rig) {} }
         fake.endsWith = { [self] url in callback("state=\(FakeSignIn.state(in: url))&code=abc") }
@@ -476,12 +476,45 @@ struct ConnectorFlowTests {
         #expect(waiting.status == .connecting && waiting.isWaitingForApproval)
         #expect(store.failed.isEmpty)
         #expect(fake.opened.count == 1)
-        // Neither the row's Try Again nor a Today card's Connect starts a second sign-in: that would use up the approval.
+        // The row's Try Again is not offered, and a Today card's Connect asks first, so no second sign-in uses up the approval.
         await store.connectAndRun(waiting)
         await store.connectLink("con_notebook")
         #expect(fake.opened.count == 1)
+        #expect(store.waitingLink?.id == "con_notebook")
         #expect(store.linkFailure == nil)
         #expect(store.status(of: "con_notebook") == .connecting)
+    }
+
+    @Test func theOwnerCanSignInAgainOverAWaitingApproval() async throws {
+        let rig = makeStore(signInPages: true, waitsForApproval: true); let store = rig.store; let fake = rig.fake
+        defer { withExtendedLifetime(rig) {} }
+        fake.endsWith = { [self] url in callback("state=\(FakeSignIn.state(in: url))&code=abc") }
+        await store.loadSetup()
+        await store.loadConnectors()
+        let notebook = try #require(store.connectors?.first { $0.id == "con_notebook" })
+        await store.connectAndRun(notebook)
+        // An approval that ran out leaves the connector waiting, so the owner has to be able to start over.
+        let waiting = try #require(store.setup?.sources.first { $0.id == "con_notebook" })
+        await store.connectAndRun(waiting, signInAgain: true)
+        #expect(fake.opened.count == 2)
+        await store.connectLink("con_notebook", signInAgain: true)
+        #expect(fake.opened.count == 3)
+    }
+
+    @Test func aConnectorThatWasDeniedIsNotHeldBackByOlderSetupData() async throws {
+        let rig = makeStore(signInPages: true, waitsForApproval: true); let store = rig.store; let fake = rig.fake
+        defer { withExtendedLifetime(rig) {} }
+        fake.endsWith = { [self] url in callback("state=\(FakeSignIn.state(in: url))&code=abc") }
+        await store.loadSetup()
+        await store.loadConnectors()
+        await store.connectAndRun(try #require(store.connectors?.first { $0.id == "con_notebook" }))
+        #expect(store.setup?.sources.first { $0.id == "con_notebook" }?.isWaitingForApproval == true)
+        // The owner says no on Today: the server signs the connector out. The app's Setup data still says waiting.
+        _ = MockState.shared.updateSource("con_notebook") { $0.status = .off; $0.detail = nil }
+        #expect(store.setup?.sources.first { $0.id == "con_notebook" }?.isWaitingForApproval == true)
+        await store.connectLink("con_notebook")
+        #expect(store.waitingLink == nil)
+        #expect(fake.opened.count == 2)
     }
 
     @Test func onlyAConnectorThatWaitsForYourOKIsWaiting() throws {
@@ -494,6 +527,17 @@ struct ConnectorFlowTests {
         #expect(!unfinished.isWaitingForApproval)   // a sheet that was closed early can start again
         #expect(!other.isWaitingForApproval)
         #expect(!connected.isWaitingForApproval)
+    }
+
+    @Test func aWaitingConnectorCanAlwaysBeDisconnected() throws {
+        func source(_ json: String) throws -> Source { try JuneCoding.makeDecoder().decode(Source.self, from: Data(json.utf8)) }
+        let head = #"{"id":"con_a","kind":"connector","name":"A","where":"server","#
+        // A suggestion that waits for your OK has no other way out when its approval has run out.
+        #expect(try source(head + #""status":"connecting","detail":"Waiting for your OK","suggested":true}"#).canDisconnect)
+        #expect(try source(head + #""status":"on"}"#).canDisconnect)
+        #expect(try source(head + #""status":"connecting"}"#).canDisconnect)
+        #expect(try !source(head + #""status":"off","suggested":true}"#).canDisconnect)
+        #expect(try !source(head + #""status":"connecting","suggested":true}"#).canDisconnect)
     }
 
     @Test func aLinkForOneThatIsConnectedDoesNothing() async {

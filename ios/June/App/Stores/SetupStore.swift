@@ -24,6 +24,8 @@ final class SetupStore {
     private(set) var failed: Set<String> = []
     /// A connect that a link (a Today card) started and that did not work. The root view asks about it.
     var linkFailure: ConnectFailure?
+    /// A Today card's Connect for a connector that is signed in and waits for the owner's OK. The root view asks what to do.
+    var waitingLink: Source?
 
     /// `-JuneSetup YES` opens the setup sheet at launch, even with sample data.
     var forceShow: Bool { LaunchFlags.bool("JuneSetup") }
@@ -39,7 +41,7 @@ final class SetupStore {
 
     func reset() {
         setup = nil; questions = []; profile = []; styleCheck = nil; busy = []; notes = [:]; denied = []; errorMessage = nil
-        connectors = nil; failed = []; linkFailure = nil
+        connectors = nil; failed = []; linkFailure = nil; waitingLink = nil
     }
 
     private func client() throws -> any JuneAPI {
@@ -148,12 +150,12 @@ final class SetupStore {
     }
 
     /// Connects a source and does what the server asks: sign in on the web, read the phone, or point to the Mac.
-    func connectAndRun(_ source: Source) async {
-        // A connector that is signed in and waits for your OK has an approval on Today. Signing in again would make it
-        // useless, so nothing starts.
-        if source.isConnector, source.isWaitingForApproval || setup?.sources.first(where: { $0.id == source.id })?.isWaitingForApproval == true {
-            return
-        }
+    /// `signInAgain`: the owner chose to start over for a connector that waits for their OK (it replaces that approval).
+    /// Without it, a connector that is signed in and waiting is left alone, because a new sign-in would make its approval
+    /// useless. `source` is what the caller just read: a Today link reads the connector fresh first, so a connector that
+    /// was denied (and is off again) is not held back by older Setup data.
+    func connectAndRun(_ source: Source, signInAgain: Bool = false) async {
+        if source.isWaitingForApproval, !signInAgain { return }
         notes[source.id] = nil
         denied.remove(source.id)
         failed.remove(source.id)
@@ -257,7 +259,7 @@ final class SetupStore {
     /// `june://connect/<id>` from a Today card's button: connects that connector from anywhere in the app. Only connectors
     /// (apps June signs in to through their own page). A phone source, such as Contacts or Photos, is never started by a
     /// link: that takes its own switch in Setup. If it does not end connected, asks about it.
-    func connectLink(_ id: String) async {
+    func connectLink(_ id: String, signInAgain: Bool = false) async {
         if setup == nil { await loadSetup(quiet: true) }
         await loadConnectors()
         let source = connectors?.first { $0.id == id && $0.isConnector }
@@ -266,9 +268,11 @@ final class SetupStore {
             errorMessage = nil
             return
         }
-        guard source.status != .on, !source.isWaitingForApproval else { return }
+        guard source.status != .on else { return }
+        // Waiting for the owner's OK: say so and let them choose, instead of signing in again behind an open approval.
+        if source.isWaitingForApproval, !signInAgain { waitingLink = source; return }
         errorMessage = nil
-        await connectAndRun(source)
+        await connectAndRun(source, signInAgain: signInAgain)
         if failed.contains(id) || errorMessage != nil {
             linkFailure = ConnectFailure(id: id, name: source.name, reason: errorMessage)
             errorMessage = nil

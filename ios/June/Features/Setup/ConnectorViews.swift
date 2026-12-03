@@ -25,6 +25,7 @@ struct ConnectorRow: View {
     let source: Source
     var style: Style = .listed
     @State private var confirmingDisconnect = false
+    @State private var confirmingSignInAgain = false
 
     private var busy: Bool { setup.busy.contains(source.id) }
     private var failed: Bool { source.status == .error || setup.failed.contains(source.id) }
@@ -59,6 +60,12 @@ struct ConnectorRow: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("connector_\(source.id)")
+        .alert("Sign in again?", isPresented: $confirmingSignInAgain) {
+            Button("Sign In Again", role: .destructive) { Task { await setup.connectAndRun(source, signInAgain: true) } }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("\(source.name) is waiting for your OK on Today. Signing in again replaces that.")
+        }
         .alert("Disconnect \(source.name)?", isPresented: $confirmingDisconnect) {
             Button("Disconnect", role: .destructive) { Task { await setup.disconnect(source) } }
             Button("Cancel", role: .cancel) {}
@@ -88,7 +95,7 @@ struct ConnectorRow: View {
 
     @ViewBuilder private var buttons: some View {
         // A connected one can only be disconnected. One that is not connected can be connected, or tried again.
-        let canDisconnect = source.status != .off && !source.isSuggestion
+        let canDisconnect = source.canDisconnect
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 10) { connectButton; disconnectButton(canDisconnect) }
             VStack(alignment: .leading, spacing: 4) { connectButton; disconnectButton(canDisconnect) }
@@ -96,8 +103,11 @@ struct ConnectorRow: View {
     }
 
     @ViewBuilder private var connectButton: some View {
-        // Signed in and waiting for your OK: a new sign-in would make that approval useless, so there is no Try Again.
-        if (source.status != .on || failed) && !source.isWaitingForApproval {
+        if source.isWaitingForApproval {
+            // Signed in and waiting for your OK: a new sign-in would make that approval useless, so it asks first. If the
+            // approval is gone (it ran out), this and Disconnect are the way out.
+            textButton("Sign In Again", label: "Sign In Again \(source.name)") { confirmingSignInAgain = true }
+        } else if source.status != .on || failed {
             Button {
                 Task { await setup.connectAndRun(source) }
             } label: {
@@ -114,18 +124,21 @@ struct ConnectorRow: View {
     }
 
     @ViewBuilder private func disconnectButton(_ shown: Bool) -> some View {
-        if shown {
-            Button { confirmingDisconnect = true } label: {
-                Text("Disconnect")
-                    .font(.subheadline)
-                    .foregroundStyle(Color.ink2)
-                    .frame(minHeight: 44)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .disabled(busy)
-            .accessibilityLabel("Disconnect \(source.name)")
+        if shown { textButton("Disconnect", label: "Disconnect \(source.name)") { confirmingDisconnect = true } }
+    }
+
+    /// A quiet text button with a full-size hit area.
+    private func textButton(_ title: String, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.subheadline)
+                .foregroundStyle(Color.ink2)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .disabled(busy)
+        .accessibilityLabel(label)
     }
 }
 

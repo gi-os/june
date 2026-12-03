@@ -134,6 +134,15 @@ struct RootView: View {
         } message: { failure in
             Text(failure.message)
         }
+        // A Today card's Connect for a connector that is signed in and waits for the owner's OK.
+        .alert("Waiting for your OK", isPresented: Binding(get: { setupStore.waitingLink != nil },
+                                                           set: { if !$0 { setupStore.waitingLink = nil } }),
+               presenting: setupStore.waitingLink) { waiting in
+            Button("OK", role: .cancel) {}
+            Button("Sign In Again") { Task { await setupStore.connectLink(waiting.id, signInAgain: true) } }
+        } message: { waiting in
+            Text("\(waiting.name) is signed in. Answer its OK on Today, or sign in again to replace it.")
+        }
         // After pairing, once the person is back on the main screen: one line on why, then the system's question.
         .alert("Turn on notifications?", isPresented: notificationOffer) {
             Button("Turn On") { Task { await notifications.requestPermission() } }

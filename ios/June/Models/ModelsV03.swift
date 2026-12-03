@@ -195,6 +195,9 @@ struct Source: Codable, Hashable, Identifiable, Sendable {
     /// tools until the approval on Today is answered). Starting the sign-in again would make that approval useless.
     static let waitingForApproval = "Waiting for your OK"
     var isWaitingForApproval: Bool { isConnector && status == .connecting && detail == Self.waitingForApproval }
+    /// A connected or connecting connector can be disconnected, and so can one that waits for your OK even when it is still a
+    /// suggestion: an approval that expired leaves it waiting, and this is the way out.
+    var canDisconnect: Bool { (status != .off && !isSuggestion) || isWaitingForApproval }
 }
 
 /// Answer to `POST /sources/{id}/connect`.
