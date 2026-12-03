@@ -11,8 +11,10 @@ PAIR_CODE = "123456"
 
 @pytest.fixture(autouse=True)
 def no_installed_june(tmp_path_factory, monkeypatch):
-    """A machine that has June installed (~/.june) must not change what a test finds."""
+    """A machine that has June installed (~/.june), or a workroom back end (Lima, Podman), must not change what a
+    test finds. A test that wants a workroom builds ``rooms.Rooms`` with the fake back end itself."""
     monkeypatch.setenv("JUNE_HOME", str(tmp_path_factory.mktemp("june-home") / "none"))
+    monkeypatch.setenv("JUNE_WORKROOM", "never")
 
 
 @pytest.fixture
