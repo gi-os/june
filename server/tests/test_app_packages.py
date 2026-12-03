@@ -463,3 +463,59 @@ def test_an_update_whose_tools_dont_start_leaves_the_old_version_in_place(tmp_pa
     assert said.startswith("failed: Nothing changed")
     record = rig.packages.store.get(install_id)
     assert record.version == "1.0.0" and "not python" not in (rig.packages.store.package_dir(install_id) / "tools" / "server.py").read_text()
+
+
+def test_a_failed_update_keeps_both_saved_versions(tmp_path):
+    rig = make_rig(tmp_path)
+    catalog_text = MANIFEST.replace('pebble = "sage"', 'pebble = "sage"\nlicense = "MIT"\nsource = "https://example.org/library"')
+
+    def version(number: str, **parts):
+        return write_app(tmp_path / number, manifest=catalog_text.replace('version = "1.0.0"', f'version = "{number}"'), **parts)
+
+    async def scenario():
+        install_id = await rig.install(version("1.0.0"), origin="catalog")
+        await rig.packages.update(install_id, version("1.0.1"), "catalog")
+        await rig.packages.update(install_id, version("1.0.2"), "catalog")
+        saved = sorted(path.name.split("-", 1)[1] for path in (rig.packages.store.folder(install_id) / "versions").iterdir())
+        try:
+            await rig.packages.update(install_id, version("1.0.3", tools="this is not python\n"), "catalog")
+        except Exception:
+            pass
+        after = sorted(path.name.split("-", 1)[1] for path in (rig.packages.store.folder(install_id) / "versions").iterdir())
+        return install_id, saved, after
+
+    install_id, saved, after = play(scenario)
+    assert saved == ["1.0.0", "1.0.1"] and after == saved  # the broken 1.0.3 cost no saved version
+    assert rig.packages.store.get(install_id).version == "1.0.2"
+
+
+def test_a_tool_list_that_comes_in_pages_is_read_to_the_end(tmp_path, monkeypatch):
+    import mcp.client
+
+    from june_server.app_packages.manifest import parse
+
+    pages = {None: (["list_loans"], "page-2"), "page-2": (["renew_loan"], None)}
+
+    class Paged:
+        def __init__(self, transport, read_timeout_seconds=None):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *problem):
+            return False
+
+        async def list_tools(self, cursor=None):
+            from types import SimpleNamespace
+
+            names, after = pages[cursor]
+            return SimpleNamespace(tools=[SimpleNamespace(name=name) for name in names], next_cursor=after)
+
+    monkeypatch.setattr(mcp.client, "Client", Paged)
+    rig = make_rig(tmp_path)
+    from june_server.app_packages.store import Record
+
+    record = Record("app_0a1b2c3d", "example.library", "Library", "1.0.0", "sha256:x", "outside", "", "")
+    found = play(lambda: rig.packages.runtime.list_tools(record, parse(MANIFEST)))
+    assert [tool.name for tool in found] == ["list_loans", "renew_loan"]

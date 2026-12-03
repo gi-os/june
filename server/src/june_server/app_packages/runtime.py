@@ -49,6 +49,7 @@ LAUNCH = (
 )
 PACKAGE = "pkg"
 MOST_RESULT = 20_000
+MOST_PAGES = 20  # pages of a tool list, at most
 
 
 @dataclass(frozen=True)
@@ -312,7 +313,14 @@ class AppRuntime:
             try:
                 async with asyncio.timeout(self.limits.call_seconds):
                     async with Client(self._program(room, record, manifest, account), read_timeout_seconds=self.limits.call_seconds) as client:
-                        return list((await client.list_tools()).tools)
+                        found, cursor = [], None
+                        for _ in range(MOST_PAGES):  # a long list comes in pages
+                            page = await client.list_tools(cursor=cursor)
+                            found += list(page.tools)
+                            cursor = getattr(page, "next_cursor", None)
+                            if not cursor:
+                                break
+                        return found
             except (TimeoutError, WorkroomError) as problem:
                 raise RunFailed("Its tools didn't answer") from problem
             finally:
