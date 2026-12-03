@@ -348,11 +348,11 @@ struct HTTPJuneAPI: JuneAPI {
     }
 
     /// Desk stream events (docs/api.md, Desk). Events this app doesn't know are skipped.
-    private static func taskEvent(name: String, data: Data, decoder: JSONDecoder) -> TaskEvent? {
+    static func taskEvent(name: String, data: Data, decoder: JSONDecoder) -> TaskEvent? {
         struct Summary: Decodable { var summary: String }
         struct Approval: Decodable { var id: String; var title: String; var command: String?; var explain: String? }
         struct Change: Decodable { var label: String; var before: String?; var after: String? }
-        struct State: Decodable { var status: DeskTask.Status }
+        struct State: Decodable { var status: DeskTask.Status; var waitingFor: String?; var until: Date? }
         switch name {
         case "step": return (try? decoder.decode(Summary.self, from: data)).map { .step($0.summary) }
         case "message": return (try? decoder.decode(Message.self, from: data)).map { .message($0) }
@@ -364,7 +364,8 @@ struct HTTPJuneAPI: JuneAPI {
             return (try? decoder.decode(Change.self, from: data)).map {
                 .change(label: $0.label, before: $0.before ?? "", after: $0.after ?? "")
             }
-        case "status": return (try? decoder.decode(State.self, from: data)).map { .status($0.status) }
+        case "status":
+            return (try? decoder.decode(State.self, from: data)).map { .status($0.status, waitingFor: $0.waitingFor, until: $0.until) }
         default: return nil
         }
     }

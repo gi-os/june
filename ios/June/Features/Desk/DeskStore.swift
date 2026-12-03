@@ -28,6 +28,9 @@ struct TaskThread {
     var items: [ThreadItem] = []
     var changes: [TaskChange] = []
     var status: DeskTask.Status = .working
+    /// What a task in `needs_you` waits for besides an approval (`browser`: for you, in June's browser), and until when.
+    var waitingFor: String?
+    var until: Date?
     /// Answers you gave in this app, by approval id.
     var answers: [String: ApprovalRequest.Decision] = [:]
     var failure: String?
@@ -94,9 +97,19 @@ final class DeskStore {
         } catch { fail(error); return nil }
     }
 
-    private func setStatus(_ id: String, _ status: DeskTask.Status) {
-        if let i = tasks.firstIndex(where: { $0.id == id }) { tasks[i].status = status; tasks[i].updatedAt = .now }
+    private func setStatus(_ id: String, _ status: DeskTask.Status, waitingFor: String? = nil, until: Date? = nil) {
+        // What it waits for only holds while it needs you; the next status after you hand back has neither field.
+        let waiting = status == .needsYou ? waitingFor : nil
+        let stops = status == .needsYou ? until : nil
+        if let i = tasks.firstIndex(where: { $0.id == id }) {
+            tasks[i].status = status
+            tasks[i].waitingFor = waiting
+            tasks[i].until = stops
+            tasks[i].updatedAt = .now
+        }
         threads[id, default: TaskThread()].status = status
+        threads[id, default: TaskThread()].waitingFor = waiting
+        threads[id, default: TaskThread()].until = stops
     }
 
     /// Reads the task's stream from the start (the server replays it) until it ends, the view goes away, or another
@@ -118,7 +131,7 @@ final class DeskStore {
         }
     }
 
-    private func apply(_ event: TaskEvent, to id: String) {
+    func apply(_ event: TaskEvent, to id: String) {
         var t = threads[id] ?? TaskThread()
         t.counter += 1
         switch event {
@@ -129,10 +142,10 @@ final class DeskStore {
             t.items.append(.approval(id: aid, title: title, command: command, explain: explain))
         case .change(let label, let before, let after):
             t.changes.append(TaskChange(id: t.counter, label: label, before: before, after: after))
-        case .status(let status): t.status = status
+        case .status(let status, _, _): t.status = status
         }
         threads[id] = t
-        if case .status(let status) = event { setStatus(id, status) }
+        if case .status(let status, let waitingFor, let until) = event { setStatus(id, status, waitingFor: waitingFor, until: until) }
     }
 
     func decide(taskId: String, approvalId: String, _ decision: ApprovalRequest.Decision) async {

@@ -501,6 +501,11 @@ struct DeskTask: Codable, Hashable, Identifiable, Sendable {
     var agentId: String
     var status: Status
     var updatedAt: Date
+    /// While a task in `needs_you` waits for something other than an approval (new in 0.13): `browser` means for you,
+    /// in June's browser. Other values may come, and a value this app doesn't know reads as a plain `needs_you`.
+    var waitingFor: String?
+    /// When a task that waits for you stops waiting and finishes without you.
+    var until: Date?
 }
 
 struct CreateTaskRequest: Codable, Sendable {
@@ -521,7 +526,7 @@ enum TaskEvent: Sendable {
     case message(Message)
     case approval(id: String, title: String, command: String, explain: String)
     case change(label: String, before: String, after: String)
-    case status(DeskTask.Status)
+    case status(DeskTask.Status, waitingFor: String? = nil, until: Date? = nil)
 }
 
 // MARK: Errors
