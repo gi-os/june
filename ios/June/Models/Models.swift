@@ -526,7 +526,7 @@ enum JuneAPIError: Error, LocalizedError, Sendable, Equatable {
         switch self {
         case .notConfigured: "Add a server address in Settings."
         case .notPaired: "Pair this phone in Settings."
-        case .insecureAddress: "Use https, or a Tailscale or home network address."
+        case .insecureAddress: "Use https or a Tailscale address."
         case .server(_, _, let message):
             isUnauthorized ? "Pair this phone in Settings." : message
         case .invalid(_, let message): message

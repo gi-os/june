@@ -151,6 +151,17 @@ KINDS: dict[str, Kind] = {
     "mail.send": Kind("ask", floor="ask", limit=(20, HOUR)),
     "message.send": Kind("ask", floor="ask", limit=(20, HOUR)),
     "calendar.write": Kind("ask", limit=(30, HOUR)),
+    # The small apps June makes (apps.py). They run in a sandbox with no network, but what they show is the owner's
+    # own numbers, and code that ran once is code that stays: making, changing and removing one asks, always.
+    "app.read": Kind("allow", reads=True),  # the list of apps, and the code of one
+    "app.write": Kind("ask", floor="ask", limit=(20, HOUR)),  # June makes or changes one of her own apps (not an installed app's tool: that is app.change in 0.11)
+    "app.remove": Kind("ask", floor="ask", limit=(10, HOUR)),
+    # An app June offers on her own (app_suggestions.py): one that ships with the server, shown but not kept until
+    # the owner approves it. Not while June is paused, and not more than a few a day.
+    "app.suggest": Kind("allow", limit=(5, DAY)),
+    # Running an app for the owner (opening it, refreshing it, pressing its button): its code runs in the sandbox with no
+    # network and no files of its own, and what it shows is for their screen only. It never reaches a model.
+    "app.run": Kind("allow", reads=True),
     # Other servers and secrets.
     "mcp.call": Kind("ask", escalate=True, limit=(300, HOUR)),  # allowed by the owner, it still asks after outside text
     # A tool the owner set to run at once in the config. Once the turn has read outside text, what June sends it
@@ -159,17 +170,13 @@ KINDS: dict[str, Kind] = {
     "mcp.connect": Kind("ask", floor="ask"),
     "secret.read": Kind("ask", floor="ask", limit=(20, HOUR)),
     # App packages (contract 0.11, docs/app-packages.md). An app's tools follow its mode and grants, never Just do it.
-    # app.read, app.run and app.remove are also the 0.9 apps' kinds (PR 120) and are written exactly as that PR writes
-    # them, so the two agree when both are on main: app_packages refuses an app tool read and a background run itself
-    # while June is paused, applies the exit rule to reads, and counts 96 runs a day per app. Each key is kept once
-    # (tests/test_app_packages.py checks the dict has no key twice).
-    "app.read": Kind("allow", reads=True),  # 0.9: the list of apps and an app's code; 0.11: an app tool that reads
-    "app.change": Kind("ask", limit=(60, HOUR)),  # 0.11: an app tool that changes something
+    # An installed app also uses the 0.9 apps' kinds above: app.read for a tool that reads, app.run for opening it and
+    # its background runs, app.remove for removing it. app_packages refuses an app tool read and a background run
+    # itself while June is paused, applies the exit rule to reads, and counts 96 runs a day per app. Each key is kept
+    # once (tests/test_app_packages.py checks the dict has no key twice).
+    "app.change": Kind("ask", limit=(60, HOUR)),  # an app tool that changes something
     "app.spend": Kind("ask", floor="ask", spends=True, limit=(10, DAY)),
-    "app.run": Kind("allow", reads=True),  # 0.9: opening an app; 0.11: a background run too
     "app.install": Kind("ask", floor="ask", limit=(10, DAY)),  # an install, an update that reaches further, outside code
-    "app.remove": Kind("ask", floor="ask", limit=(10, HOUR)),  # the owner's own delete from the app's menu is the approval
-    "app.write": Kind("ask", floor="ask", limit=(20, HOUR)),  # 0.11: June makes or changes one of her own apps (0.9's app.make, app.change)
     # June may never change her own rules or settings.
     "config.write": Kind("deny", floor="deny"),
     "sentinel.write": Kind("deny", floor="deny"),
