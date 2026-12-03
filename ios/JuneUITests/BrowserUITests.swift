@@ -84,6 +84,32 @@ final class BrowserUITests: XCTestCase {
         XCTAssertTrue(banner.waitForNonExistence(timeout: 15), "The line should go by itself")
     }
 
+    /// A slider check, with no server: press and hold on the handle, drag it across, let go.
+    @MainActor
+    func testHoldAndDragSlidesTheSlider() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-useSampleData", "YES", "-JuneSkipDeviceAuth", "YES", "-JuneWelcomed", "YES",
+                               "-JuneTab", "today", "-serverURL", "", "-JuneNotificationTap", "browser", "-JuneCheck", "slider"]
+        app.launch()
+        let image = app.images["browserFrame"].firstMatch
+        XCTAssertTrue(image.waitForExistence(timeout: 20), "The notification didn't open the browser")
+        XCTAssertEqual(app.staticTexts["browserHint"].label, "To slide something, press and hold, then drag.")
+
+        // Page pixels to the screen: the page fits the element at one scale, centered.
+        let page = image.frame
+        let scale = min(page.width / 1280, page.height / 800)
+        let origin = CGPoint(x: (page.width - 1280 * scale) / 2, y: (page.height - 800 * scale) / 2)
+        func spot(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate {
+            image.coordinate(withNormalizedOffset: CGVector(dx: (origin.x + x * scale) / page.width,
+                                                            dy: (origin.y + y * scale) / page.height))
+        }
+        // The handle starts at the left end of the track (page pixels 384 to 448); the track ends at 904.
+        spot(416, 424).press(forDuration: 0.7, thenDragTo: spot(890, 424))
+        XCTAssertTrue(app.staticTexts["browserTitle"].waitForLabel("Checkout, verified", timeout: 10), "The handle didn't go across")
+        XCTAssertTrue(app.staticTexts["browserDone"].waitForLabel("The check looks done", timeout: 5))
+        XCTAssertTrue(app.staticTexts["browserBannerState"].waitForLabel("You have it", timeout: 5))
+    }
+
     /// Turning the phone must not start the live view over: the connection, what June asked and the page stay.
     @MainActor
     func testTurningThePhoneKeepsWhereYouAre() {

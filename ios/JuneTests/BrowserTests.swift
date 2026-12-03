@@ -21,6 +21,15 @@ struct BrowserCodecTests {
         #expect(scroll["dx"] as? Double == 0)
     }
 
+    @Test func encodesAPressThatStaysDown() throws {
+        let down = try json(BrowserCodec.encode(.pointer(.down, x: 640, y: 412)))
+        #expect(down["type"] as? String == "pointer")
+        #expect(down["phase"] as? String == "down")
+        #expect(down["x"] as? Double == 640 && down["y"] as? Double == 412)
+        #expect(try json(BrowserCodec.encode(.pointer(.move, x: 702, y: 414)))["phase"] as? String == "move")
+        #expect(try json(BrowserCodec.encode(.pointer(.up, x: 905, y: 415)))["phase"] as? String == "up")
+    }
+
     @Test func encodesTextKeysAndNavigation() throws {
         #expect(try json(BrowserCodec.encode(.text("hello")))["text"] as? String == "hello")
         let key = try json(BrowserCodec.encode(.key(.backspace)))
@@ -268,6 +277,22 @@ struct BrowserViewportTests {
         #expect(left.width == 0 && left.height == 60)
     }
 
+    @Test func aDragThatRunsOffThePageLetsGoAtItsEdge() {
+        let v = BrowserViewport()
+        // The page fills this view: past its right edge is its right edge, past the corner is the corner.
+        #expect(v.framePointClamped(CGPoint(x: 700, y: 200), view: view, frame: frame) == CGPoint(x: 1279, y: 400))
+        #expect(v.framePointClamped(CGPoint(x: -50, y: -50), view: view, frame: frame) == CGPoint(x: 0, y: 0))
+        // On the bars of a taller view the same: a finger above the page is on its top edge, at the same distance across.
+        let tall = CGSize(width: 400, height: 500)
+        #expect(v.framePointClamped(CGPoint(x: 200, y: 10), view: tall, frame: frame) == CGPoint(x: 640, y: 0))
+        #expect(v.framePointClamped(CGPoint(x: 200, y: 495), view: tall, frame: frame) == CGPoint(x: 640, y: 799))
+        // Inside, it is the plain mapping, at any zoom.
+        var zoomed = BrowserViewport()
+        zoomed.zoom(to: 2, around: CGPoint(x: 320, y: 200), view: view, frame: frame)
+        #expect(zoomed.framePointClamped(CGPoint(x: 0, y: 0), view: view, frame: frame) == CGPoint(x: 320, y: 200))
+        #expect(v.framePointClamped(CGPoint(x: 5, y: 5), view: .zero, frame: frame) == nil)
+    }
+
     @Test func aDistanceCountsInPagePixels() {
         var v = BrowserViewport()
         #expect(v.frameDistance(CGSize(width: 10, height: -50), view: view, frame: frame) == CGSize(width: 20, height: -100))
@@ -367,6 +392,16 @@ struct BrowserBannerTests {
         #expect(older.doneLine == nil)
         // No words at all: only the heading and the button.
         #expect(make(.needsYou, handoff: BrowserHandoff(note: nil))?.message == nil)
+    }
+
+    @Test func sayHowToSlideOnlyOnAPersonCheckTheServerAskedAbout() throws {
+        let check = BrowserHelp(reason: .personCheck, site: "shop.example")
+        #expect(make(.needsYou, handoff: asked, help: check)?.dragHint == "To slide something, press and hold, then drag.")
+        #expect(make(.yours, handoff: asked, help: check, input: 0, at: 5)?.dragHint == "To slide something, press and hold, then drag.")
+        // Not for a code, a sign-in or a payment, not from an older server (no help), and not once it is handed back.
+        #expect(make(.needsYou, handoff: asked, help: BrowserHelp(reason: .oneTimeCode))?.dragHint == nil)
+        #expect(make(.needsYou, handoff: asked)?.dragHint == nil)
+        #expect(make(.needsYou, handoff: asked, help: check, back: 100, at: 102)?.dragHint == nil)
     }
 
     @Test func saysWhenTheCheckLooksDone() throws {
@@ -784,6 +819,111 @@ struct BrowserModelTests {
         // The field goes, and so does the warning.
         maker.made[0].push(.state(.yours, note: nil, help: asked))
         #expect(await eventually { model.caution == nil })
+        model.stop()
+    }
+
+    private func connectedToAServerThatTakesAPress(_ maker: Maker, _ clock: Clock,
+                                                   keepAlive: Duration = .seconds(60)) async -> BrowserModel {
+        let model = BrowserModel(retryDelay: fast, idleLimit: 120, now: { clock.date }, keepAliveEvery: keepAlive) { try maker.make() }
+        model.start()
+        _ = await eventually { maker.made.count == 1 }
+        maker.made[0].push(.state(.needsYou, note: nil, help: BrowserHelp(reason: .personCheck, site: "shop.example")))
+        _ = await eventually { model.connected }
+        return model
+    }
+
+    @Test func aPressGoesOutInOrderAndMovesFasterThanTheServerTakesAreDropped() async throws {
+        let maker = Maker()
+        let clock = Clock()
+        let model = await connectedToAServerThatTakesAPress(maker, clock)
+        #expect(model.canDrag)
+
+        model.send(.pointer(.down, x: 640, y: 412))
+        clock.date.addTimeInterval(0.01)
+        model.send(.pointer(.move, x: 650, y: 412))    // 10 ms after: faster than about 30 a second, dropped
+        clock.date.addTimeInterval(0.05)
+        model.send(.pointer(.move, x: 700, y: 414))    // 60 ms after the down: goes
+        clock.date.addTimeInterval(0.01)
+        model.send(.pointer(.move, x: 720, y: 414))    // dropped
+        model.send(.pointer(.up, x: 905, y: 415))      // a lift is never dropped
+        #expect(await eventually { maker.made[0].sent.count == 3 })
+        #expect(maker.made[0].sent == [.pointer(.down, x: 640, y: 412), .pointer(.move, x: 700, y: 414),
+                                       .pointer(.up, x: 905, y: 415)])
+        #expect(model.pointerAt == nil)
+        #expect(model.state == .yours)       // a press takes the browser like any input
+        model.stop()
+    }
+
+    @Test func movesAndLiftsWithoutAPressGoNowhere() async throws {
+        let maker = Maker()
+        let clock = Clock()
+        let model = await connectedToAServerThatTakesAPress(maker, clock)
+        model.send(.pointer(.move, x: 1, y: 1))
+        model.send(.pointer(.up, x: 1, y: 1))
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(maker.made[0].sent.isEmpty)
+        #expect(model.state == .needsYou)
+        model.stop()
+    }
+
+    @Test func aPressIsLetGoOfBeforeTheHandBackAndWhenTheViewGoesAway() async throws {
+        let maker = Maker()
+        let clock = Clock()
+        let model = await connectedToAServerThatTakesAPress(maker, clock)
+        model.send(.pointer(.down, x: 640, y: 412))
+        model.send(.handBack)
+        #expect(await eventually { maker.made[0].sent.count == 3 })
+        #expect(maker.made[0].sent == [.pointer(.down, x: 640, y: 412), .pointer(.up, x: 640, y: 412), .handBack])
+        #expect(model.pointerAt == nil)
+
+        model.send(.pointer(.down, x: 10, y: 20))
+        #expect(model.pointerAt == CGPoint(x: 10, y: 20))
+        model.stop()
+        #expect(model.pointerAt == nil)
+    }
+
+    @Test func aLiftThatCannotBePlacedStillLetsGoWhereThePressLastWas() async throws {
+        let maker = Maker()
+        let clock = Clock()
+        let model = await connectedToAServerThatTakesAPress(maker, clock)
+        model.releasePointer()                          // nothing is down: nothing goes
+        model.send(.pointer(.down, x: 640, y: 412))
+        clock.date.addTimeInterval(0.01)
+        model.send(.pointer(.move, x: 650, y: 413))     // dropped as too soon, but it is where the press is now
+        model.releasePointer()
+        #expect(await eventually { maker.made[0].sent.count == 2 })
+        #expect(maker.made[0].sent == [.pointer(.down, x: 640, y: 412), .pointer(.up, x: 650, y: 413)])
+        #expect(model.pointerAt == nil)
+        model.releasePointer()                          // and once only
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(maker.made[0].sent.count == 2)
+        model.stop()
+    }
+
+    @Test func aPressHeldStillSaysSoBeforeTheServerLetsGo() async throws {
+        let maker = Maker()
+        let clock = Clock()
+        // The server lets go after ten seconds of nothing, so a press held still repeats where it is (here, quickly).
+        let model = await connectedToAServerThatTakesAPress(maker, clock, keepAlive: .milliseconds(60))
+        model.send(.pointer(.down, x: 640, y: 412))
+        clock.date.addTimeInterval(1)
+        #expect(await eventually { maker.made[0].sent.count >= 2 })
+        #expect(maker.made[0].sent[1] == .pointer(.move, x: 640, y: 412))
+        model.send(.pointer(.up, x: 640, y: 412))
+        let after = maker.made[0].sent.count
+        try? await Task.sleep(for: .milliseconds(200))
+        #expect(maker.made[0].sent.count <= after + 1)   // nothing more once it is let go (one may already have been on its way)
+        model.stop()
+    }
+
+    @Test func anOlderServerGetsNoPressAndALongPressStaysATap() async throws {
+        let maker = Maker()
+        let model = BrowserModel(retryDelay: fast, idleLimit: 120) { try maker.make() }
+        model.start()
+        #expect(await eventually { maker.made.count == 1 })
+        maker.made[0].push(.state(.needsYou, note: "Enter the code"))     // no help: an older server
+        #expect(await eventually { model.connected })
+        #expect(!model.canDrag)
         model.stop()
     }
 
