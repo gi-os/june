@@ -26,6 +26,7 @@ def messages(
     limit: int = Query(50, ge=1, le=200),
     state: State = Depends(get_state),
 ) -> list[Message]:
+    state.brain_watch.chat_opened()  # load the chat model if the model box last served the other one
     return state.messages_before(before, limit)
 
 
@@ -36,7 +37,7 @@ async def send(body: ChatBody, state: State = Depends(get_state)) -> StreamingRe
     # existed (an older app must never find its messages going to the cloud), or Claude on a
     # server that runs on Claude.
     route = state.privacy.route(body.agent or state.default_agent(), body.text, len(images or []))
-    state.add_your_message(body.text, images)
+    asked = state.add_your_message(body.text, images)
     pause = state.settings.sample_delay
 
     async def may_use_cloud() -> AsyncIterator[str | bool]:
@@ -69,13 +70,18 @@ async def send(body: ChatBody, state: State = Depends(get_state)) -> StreamingRe
                     yield item
         brain = state.cloud_brain() if where == "cloud" else state.local_brain
         if brain is not None:
+            watch = state.brain_watch  # the model box: gone for a while, slow to start, or fine
+            if (gone := await watch.before_turn(asked, brain)) is not None:
+                yield sse.event("error", {"code": "unavailable", "message": gone})
+                return
             # The model, with its tools. Memory, tools and skills are sent as they
             # happen; the reply is checked for bot habits before any of it is sent.
             # Pictures go only to a cloud model, and only the ones picked for this message.
             reply = None
             try:
                 # Only `auto` lets the server choose: a stuck turn at home may then go to Claude (hustle.py).
-                async for kind, value in state.think(body.text, brain, images, hand_off=body.agent == "auto"):
+                thinking = state.think(body.text, brain, images, hand_off=body.agent == "auto")
+                async for kind, value in watch.watching(thinking, brain, asked):
                     if kind == "done":
                         reply = value
                     elif kind == "delta":
@@ -84,7 +90,7 @@ async def send(body: ChatBody, state: State = Depends(get_state)) -> StreamingRe
                         yield sse.event(kind, dump(value))
             except ModelError as problem:
                 log.warning("Chat: %s", problem)
-                yield sse.event("error", {"code": "unavailable", "message": state.model_down(brain, problem)})
+                yield sse.event("error", {"code": "unavailable", "message": await watch.failed_turn(asked, brain, problem)})
                 return
             state.keep(reply)
             yield sse.event("done", dump(reply))  # the checked reply; the app swaps it in

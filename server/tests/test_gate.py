@@ -38,9 +38,12 @@ EXECUTOR_METHODS = {
     ("commands", "run"), ("skills", "save"), ("agent_tools", "run"), ("mcp", "call"), ("hub", "call"),
     ("link", "call"),  # McpHub.call_tool's own way out
     ("room", "run"), ("room", "put"), ("workroom", "run"), ("workroom", "put"),  # the workroom VM's hands
+    ("room", "spawn"), ("workroom", "spawn"),  # a long-lived program in a room: the browser, a tool server's program
+    ("commands", "run_in_room"), ("rooms", "run_command"),  # an approved command, in the workroom
     # The live view's keys and scrolling, on the browser (press and scroll are common words elsewhere: a card's press).
     *((owner, method) for owner in ("backend", "_backend", "browser") for method in ("press", "scroll", "type_text", "tap")),
     ("state", "remember"), ("june", "remember"), ("self", "remember"),
+    ("pinned", "apply"), ("pinned", "owner_edit"),  # the owner's pinned texts: approved by the gate, or by the owner's own app
 }
 # The modules that define an executor may use their own. Keep this list short.
 ALLOWED = {
@@ -48,7 +51,9 @@ ALLOWED = {
     "browser.py": {"goto", "back", "click_marked", "type_marked", "fill_login", "fill_card", "type_text", "tap", "press", "scroll"},  # PlaywrightBackend's own, and the owner's live view
     "mcp_client.py": {"call_tool", "call"},  # McpHub.call_tool and Link.call, and the MCP library's own call_tool
     "workroom.py": {"run", "put"},  # the workroom's own command line
-    "commands.py": {"write_file"},
+    "rooms.py": {"run", "put", "spawn"},  # the rooms' back ends for commands, the browser and tool programs
+    "commands.py": {"write_file", "run_command"},  # Commands.run_in_room, which only the gate calls
+    "routes/pinned.py": {"owner_edit"},  # a PATCH from an app device: the owner's own hand
 }
 
 
@@ -261,8 +266,10 @@ def test_an_approved_purchase_stops_if_june_was_paused_meanwhile(browsing):
     client.portal.call(june._use_tool, call("browser_open", url="https://shop.example/checkout"), "asked", None)
     _, _, _, proposal = client.portal.call(june._use_tool, call("browser_pay", ref="e2", amount="42.50", currency="USD"), "asked", None)
     june.gate.sentinel.pause("hold on", by="terminal")
-    done = approve(client, proposal)
-    assert done["status"] == "failed" and "June is paused" in done["result"]
+    # Since contract 0.10 approving while paused is refused at once (409 paused); Gate.do still checks again at run time.
+    refused = client.post(f"/v1/proposals/{proposal.id}", json={"decision": "approve", "revision": proposal.revision})
+    assert refused.status_code == 409 and refused.json()["error"]["code"] == "paused"
+    assert client.get(f"/v1/proposals/{proposal.id}").json()["status"] == "waiting"
     assert fake.cards_filled == [] and fake.clicked == []
 
 

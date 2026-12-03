@@ -3,6 +3,7 @@ privacy allows it, more rounds, and a long message with several asks taken one b
 
 import dataclasses
 import datetime as dt
+import json
 
 import pytest
 
@@ -141,6 +142,21 @@ def test_a_garbled_reply_goes_to_claude_when_privacy_allows(home, fake_model, fa
     assert BROKEN not in str(fake_claude.calls[0].body)
 
 
+def test_the_hand_off_runs_inside_the_turn_and_frees_the_chat_for_the_next(home, fake_model, fake_claude):
+    """Claude answers inside the turn that holds the chat lock (#156): one traced turn, then the next message runs."""
+    cloud(home, "allowed")
+    fake_model.replies += [BROKEN, BROKEN, "sure, all good."]
+    fake_claude.replies += [claude_tool("search_memory", query="disk"), "the disk is 88% full, mostly the photos folder."]
+    assert done(send(home, text="why is the disk so full", agent="auto"))["where"] == "cloud"
+    assert done(send(home, text="thanks", agent="local"))["text"]
+    june = home.app.state.june
+    steps = [json.loads(line) for line in june.trace.path.read_text().splitlines()]
+    turn = next(step["turn"] for step in steps if step["step"] == "start")
+    first = [step for step in steps if step.get("turn") == turn]
+    assert [step["step"] for step in first if step["step"] in ("start", "end")] == ["start", "end"]
+    assert sum(step["step"] == "round" for step in first) == 3  # the model at home once, then Claude's two rounds
+
+
 @pytest.mark.parametrize(
     ("setting", "text", "why"),
     [
@@ -238,9 +254,11 @@ def test_the_prompt_says_work_the_problem_and_lists_a_ramble():
     plain = brain.system_prompt("", today, [], message="check the disk", skills=[])
     assert "## Work the problem" in plain and "A bare \"I can't\" is never an answer" in plain
     assert "## This message asks for several things" not in plain
-    rambled = brain.system_prompt("", today, [], message=RAMBLE, skills=[])
+    rambled = brain.system_prompt("", today, [], message=RAMBLE, skills=[], their_words=True)
     assert "## This message asks for several things" in rambled
     assert "4. can you draft a reply to Dana" in rambled
+    # Text that carries on after a card or a tool server holds outside words: never listed back unfenced.
+    assert "## This message asks for several things" not in brain.system_prompt("", today, [], message=RAMBLE, skills=[])
     # A call has no tools, so it gets neither.
     assert "## Work the problem" not in brain.system_prompt("", today, [], message=RAMBLE)
 

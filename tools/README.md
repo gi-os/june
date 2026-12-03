@@ -8,12 +8,15 @@ it works when you switch to an older branch. Reinstall to update the copy.
 The hook excludes only tracking refs for a named destination remote.
 Fetch it before pushing if its tracking refs are stale. A new ref pushed
 directly to a URL instead checks its full history. GitHub Actions checks
-the pull request's base-to-head range using the base branch's workflow,
-checker and allowlist. The pull request
-workflow also scans that range for branches that don't trigger the trusted
-workflow, using the proposed checker only when no base copy exists yet.
-It runs the proposed checker's tests separately on GitHub's merge result,
-so branches that predate the checker inherit the base version.
+every pull request's base-to-head range (`privacy-pr-range` in the "Privacy
+checker tests" workflow). It uses the base branch's checker and allowlist,
+and the proposed checker only when no base copy exists yet. The workflow
+file itself is read from the pull request, so a pull request that edits
+`privacy-tests.yml` could weaken the check. That edit shows in the diff, so
+review it. A second workflow that ran from the base branch (`pull_request_target`)
+was removed: GitHub blocks that event on public repositories by default.
+The same workflow also runs the proposed checker's tests on GitHub's merge
+result, so branches that predate the checker inherit the base version.
 
 Run the same check manually with `tools/privacy-check origin/main..HEAD`.
 It checks every commit's author, committer and message, plus added text and

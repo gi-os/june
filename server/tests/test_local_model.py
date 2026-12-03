@@ -33,7 +33,7 @@ def fake_model():
         def do_POST(self):  # noqa: N802 (the name http.server wants)
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             calls.append(body)
-            reply = replies.pop(0) if replies else "ok"
+            reply = replies.pop(0) if replies and body.get("max_tokens") != 1 else "ok"  # a call's warm-up takes none
             if not body.get("stream"):
                 message = {"role": "assistant", "content": reply} if isinstance(reply, str) else {"role": "assistant", "content": "", **reply}
                 payload = json.dumps({"choices": [{"message": message}]}).encode()
@@ -112,7 +112,7 @@ def test_the_prompt_is_soul_today_and_the_conversation(model_chat, fake_model):
     send(model_chat, text="what's for dinner", agent="local")
     request = fake_model.calls[-1]
     assert request["model"] == "test-model" and request["stream"] is True  # streamed, as written
-    assert {tool["function"]["name"] for tool in request["tools"]} == {"search_memory", "remember", "run_command", "read_file", "write_file", "list_files", "read_skill", "save_skill", "what_i_can_do"} | BROWSER_TOOL_NAMES | AGENT_TOOL_NAMES
+    assert {tool["function"]["name"] for tool in request["tools"]} == {"search_memory", "remember", "run_command", "read_file", "write_file", "list_files", "read_skill", "save_skill", "suggest_pinned", "what_i_can_do"} | BROWSER_TOOL_NAMES | AGENT_TOOL_NAMES
     system, *turns = request["messages"]
     assert system["role"] == "system"
     assert "I'm June" in system["content"]  # SOUL.md

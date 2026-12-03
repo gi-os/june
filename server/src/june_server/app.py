@@ -24,8 +24,9 @@ log = logging.getLogger("june.app")
 def create_app(settings: Settings | None = None) -> FastAPI:
     install_log_redaction()  # before anything logs: no log line carries a code, a key or a card number
     settings = settings or load_settings()
-    if settings.server.public_url.strip() and settings.server.docs:
-        # A server with a public address shows no API docs or schema, whatever [server] docs says.
+    if (settings.server.public_url.strip() or settings.server.connect_url.strip()) and settings.server.docs:
+        # A server with a public address (the phone's, or the Claude app's tunnel) shows no API docs or schema,
+        # whatever [server] docs says.
         settings = dataclasses.replace(settings, server=dataclasses.replace(settings.server, docs=False))
     for finding in hardening.check_settings(settings):
         if finding.level != "ok":
@@ -56,6 +57,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # of today's approved costs counts towards the caps as well as the audit log's.
     app.state.sentinel = Sentinel.from_settings(settings, external_spent=lambda: app.state.june.proposals.spent_today())
     app.state.june = State(settings, app.state.uploads, sentinel=app.state.sentinel)
+    app.state.june.brain_watch.status = app.state.probes  # one story about the model box: the watch's looks feed /status
     # June as an MCP server at /mcp (outside /v1), with its own sign-in under /oauth.
     app.state.connect = Connect(settings, app.state.june, app.state.devices)
 

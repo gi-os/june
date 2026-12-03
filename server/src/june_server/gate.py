@@ -6,7 +6,7 @@ limits, pause, taint), turns an ``ask`` into the approval the caller already has
 approval, or a card in chat), checks again at the moment of running, carries the hand out and
 records how it went in the audit log.
 
-Only this module calls the executors: running a command, writing a file, a skill or a fact,
+Only this module calls the executors: running a command, writing a file, a skill, a fact or the pinned profile,
 moving, clicking, typing and filling forms in June's browser, and calling another tool server.
 ``tests/test_gate.py`` fails if any other module calls one of them, or if a tool has no kind.
 
@@ -19,11 +19,25 @@ Use it::
         ...              # and have its action call gate.do(acted.decision, hand, approval=card id)
     else:                # refused, or they said no: acted.why_not says why
         ...
+
+Grants (``grants.py``): when the Sentinel's answer is ``ask``, the gate asks the grants the owner made before it asks
+the owner. A grant covers its kind and target (and origin) for what started the turn: ``turn["trigger"]`` (you,
+schedule, app), ``turn["source"]`` (the job) and ``turn["task"]`` (the Desk task, chat reply or scheduled run). Code
+that has no turn at hand gets them from ``ACTING``, set where a turn starts. An action under a grant runs with no
+card, is logged with the grant's id and rule ``grant``, and counts against the grant's cap and the day's caps. After
+outside text, a grant covers an action only when what it sends (``says``) is all in the owner's own words: a hostile
+page can't get its own text typed or posted under a grant made for that site or tool.
+
+Taint (``taint.py``): a turn is tainted once outside text is in front of its model. ``Gate.taint(turn, source)``
+marks it, whatever the source: ``page``, ``tool``, ``command``, ``mail``, ``messages``, ``calendar`` or ``file``
+for what a tool read in this turn, and ``earlier``, ``memory``, ``skill``, ``checkin`` or ``schedule`` for what the
+turn started with.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import dataclasses
 import shlex
 from collections.abc import Awaitable, Callable
@@ -31,6 +45,7 @@ from typing import Any
 
 from . import commands as _commands
 from .sentinel import KINDS, UNKNOWN, AuditError, Decision, Sentinel
+from .taint import READ_NOW, said_by_owner
 
 # Every tool June's model can call, and the kinds it can pass the gate as. ``tests/test_gate.py``
 # checks that each tool in ``brain.TOOLS`` is here and that each kind is one the Sentinel knows.
@@ -61,6 +76,7 @@ TOOL_KINDS: dict[str, tuple[str, ...]] = {
     "remind_me": ("job.create",),
     "schedule_task": ("job.create",),
     "scheduled": ("memory.read", "job.cancel"),
+    "suggest_pinned": ("pinned.write",),  # June offers a line for their profile or instructions: a card, never a change
 }
 
 
@@ -83,6 +99,28 @@ MCP_KINDS = ("mcp.call", "mcp.trusted")
 TAINT_FLAGS = ("tainted", "browsed", "fetched", "read")
 
 
+@dataclasses.dataclass(frozen=True)
+class Acting:
+    """What the action belongs to: the task (a Desk task, a chat reply, a scheduled run) and what started it."""
+
+    task: str = ""
+    trigger: str = "you"  # you, schedule or app (contract 0.10)
+    source: str = ""  # the job (or later the app) that started it
+    said: str = ""  # what the owner asked in it, in their own words ("" for a job June runs by herself)
+
+
+# Set where a turn starts (``State.think``, ``State._work_on``), for code deep in a turn that has no ``turn`` at hand.
+ACTING: contextvars.ContextVar[Acting] = contextvars.ContextVar("june_acting", default=Acting())
+
+
+def acting(turn: dict | None = None) -> Acting:
+    """What the action in ``turn`` belongs to, or else the turn running now."""
+    if turn and turn.get("task"):
+        said = turn.get("owner_said", turn.get("asked", ""))
+        return Acting(str(turn["task"]), str(turn.get("trigger") or "you"), str(turn.get("source") or ""), str(said or ""))
+    return ACTING.get()
+
+
 class Refused(Exception):
     """The gate stopped a hand at the moment of running. The message says why, in plain words."""
 
@@ -94,12 +132,13 @@ class JunePaused(Exception):
 class Hand:
     """One thing June would do, not done yet. Only ``Gate`` carries it out."""
 
-    __slots__ = ("what", "_go", "_outcome")
+    __slots__ = ("what", "_go", "_outcome", "turn")
 
     def __init__(self, what: str, go: Callable[[], Awaitable[Any]], outcome: Callable[[Any], str] | None = None) -> None:
         self.what = what
         self._go = go
         self._outcome = outcome  # turns what the executor returned into a word for the log
+        self.turn: dict | None = None  # the turn it belongs to, set by ``Gate.act`` (a command in the workroom needs it)
 
 
 def _sync(function: Callable[..., Any], *args: Any, **kwargs: Any) -> Callable[[], Awaitable[Any]]:
@@ -170,25 +209,37 @@ def safe_kind(line: str) -> str:
 
 
 def command(commands: _commands.Commands, line: str, *, shell: bool, folder: str = "") -> Hand:
-    """A command in June's workspace. Returns (exit code, output)."""
-    return Hand(
-        "command",
-        lambda: asyncio.to_thread(commands.run, line, shell=shell, folder=folder),
-        lambda result: f"exit {result[0]}",
-    )
+    """A command in June's workspace: in the workroom when ``commands.where`` says so, else here. Returns (exit code,
+    output). Where is decided when it runs, since a card can wait a long time."""
+
+    async def go() -> tuple[int, str]:
+        if commands.where(line, shell=shell) == "room":
+            return await commands.run_in_room(line, folder=folder, turn=hand.turn)
+        return await asyncio.to_thread(commands.run, line, shell=shell, folder=folder)
+
+    hand = Hand("command", go, lambda result: f"exit {result[0]}")
+    return hand
 
 
 def write_file(workspace, path: str, content: str) -> Hand:
     return Hand("write a file", _sync(_commands.write_file, workspace, path, content), lambda said: "ok" if said.startswith("Wrote") else "not written")
 
 
-def remember(state, about: str, kind: str, fact: str, said: str, *, cloud: bool) -> Hand:
-    return Hand("note a fact", _sync(state.remember, about, kind, fact, said, cloud=cloud))
+def remember(state, about: str, kind: str, fact: str, said: str, *, cloud: bool, origin: str | None = None) -> Hand:
+    """``origin`` ``outside`` for a fact noted after outside text (see ``State.remember``)."""
+    more = {"origin": origin} if origin else {}
+    return Hand("note a fact", _sync(state.remember, about, kind, fact, said, cloud=cloud, **more))
 
 
 def save_skill(skills, name: str, description: str, instructions: str) -> Hand:
     """Returns (skill, new, commit), as ``SkillStore.save`` does."""
     return Hand("save a skill", _sync(skills.save, name, description, instructions))
+
+
+def pinned_write(pinned, field: str, text: str, proposal_id: str, was: str) -> Hand:
+    """An approved change to the owner's profile or instructions (``pinned.py``), from the text ``was`` that the owner
+    saw it change. Returns the change's id."""
+    return Hand(f"change the {field}", _sync(pinned.apply, field, text, proposal_id, was), lambda change: "ok" if change else "not changed")
 
 
 def goto(backend, url: str) -> Hand:
@@ -257,8 +308,9 @@ class Acted:
 
 
 class Gate:
-    def __init__(self, sentinel: Sentinel) -> None:
+    def __init__(self, sentinel: Sentinel, grants=None) -> None:
         self.sentinel = sentinel
+        self.grants = grants  # grants.Grants, or None: nothing is ever granted
 
     @property
     def paused(self) -> bool:
@@ -271,9 +323,24 @@ class Gate:
 
     @staticmethod
     def taint(turn: dict | None, source: str = "outside") -> None:
-        """Mark the turn as having read outside text. ``source`` (page, tool, command) is only for what June says."""
+        """Mark the turn as having outside text in front of its model. ``source`` says where it came from (see the
+        module's notes); it is kept for what June says, and to tell a read in this turn from what it started with."""
         if turn is not None:
             turn["tainted"] = source or "outside"
+            turn.setdefault("sources", set()).add(source or "outside")
+
+    @staticmethod
+    def read_now(turn: dict | None) -> bool:
+        """Whether a tool read outside text in this turn (a page, a tool server, a command, mail, a file), as
+        against outside text the turn started with (an earlier reply, a wiki fact, a skill)."""
+        if not turn:
+            return False
+        if any(turn.get(flag) for flag in ("browsed", "fetched", "read")):
+            return True
+        sources = turn.get("sources") or set()
+        if not sources and isinstance(turn.get("tainted"), str):
+            sources = {turn["tainted"]}
+        return any(source in READ_NOW or source == "outside" for source in sources)
 
     def declined(self, decision: Decision, target: str = "") -> None:
         """The owner said no to an action the caller asked about itself."""
@@ -289,13 +356,31 @@ class Gate:
 
     async def check(
         self, kind: str, target: str = "", detail: str = "", *, turn: dict | None = None, tainted: bool | None = None,
-        cost: Any = None, ask_anyway: bool = False, count: bool = True,
+        cost: Any = None, ask_anyway: bool = False, says: Any = None, count: bool = True,
     ) -> Decision:
         """The Sentinel's answer. ``ask_anyway`` is the caller's own approval on top of an ``allow``
         (it can never loosen an ``ask`` or a ``deny``). ``tainted`` overrides what ``turn`` says. ``count=False``
-        for a step that will read or send nothing: it uses no limit."""
+        for a step that will read or send nothing: it uses no limit.
+
+        An ``ask`` that a grant covers comes back ``allow``, with rule ``grant`` and the grant's id. ``says`` is what
+        the action would send or keep that June wrote (text, arguments, an address she composed; ``""`` for nothing,
+        a click say). After outside text a grant covers it only when all of that is the owner's own words, and never
+        when ``says`` is left out."""
         taint = self.tainted(turn) if tainted is None else tainted
-        return await self.sentinel.check(kind, target, detail, cost=cost, tainted=taint, at_least="ask" if ask_anyway else "allow", count=count)
+        who = acting(turn)
+        lookup = None
+        if self.grants is not None:
+
+            def lookup(name: str, aim: str, amount: Any) -> str | None:
+                if taint and (says is None or not said_by_owner(says, who.said)):
+                    return None  # outside text could have written it: the owner sees it on a card
+                found = self.grants.covering(name, aim, trigger=who.trigger, source=who.source or None, task=who.task or None, cost=amount)
+                return found.id if found is not None else None
+
+        return await self.sentinel.check(
+            kind, target, detail, cost=cost, tainted=taint, at_least="ask" if ask_anyway else "allow", grant=lookup,
+            trigger=who.trigger, source=who.source, task=who.task, count=count,
+        )
 
     async def do(
         self, decision: Decision, hand: Hand, *, target: str = "", approval: str | None = None, cost: Any = None,
@@ -311,8 +396,15 @@ class Gate:
             raise Refused("This needs their OK first.")
         spec = KINDS.get(kind, UNKNOWN)
         spending = spends and spec.spends and cost not in (None, "")
+        grant = decision.grant if not approval else ""
+        if grant and (self.grants is None or not self.grants.still(grant, cost if spending else None, hold=spending)):
+            # Ended since the check (revoked, its task over, its cap spent): it covers nothing now.
+            self.sentinel.record(kind, target, "stopped: the grant ended", ref=decision.id, grant=grant)
+            raise Refused("The grant for this has ended. Ask them again.")
         if why := self.sentinel.recheck(kind, target, cost=cost, hold=spending):
-            self.sentinel.record(kind, target, f"stopped: {why}", ref=decision.id, approval=approval)
+            self.sentinel.record(kind, target, f"stopped: {why}", ref=decision.id, approval=approval, grant=grant)
+            if grant and spending:
+                self.grants.release(grant, cost)
             raise Refused(why)
         if approval and not spec.reads:
             # An approval can wait a long time: the log must still be writable now, or nothing runs.
@@ -322,14 +414,15 @@ class Gate:
                 if spending:
                     self.sentinel.release(cost)
                 raise Refused("June cannot write her log, so she is not acting") from None
+        result = ""
         try:
             try:
                 value = await hand._go()
             except asyncio.CancelledError:
-                self.sentinel.record(kind, target, "cancelled", ref=decision.id, approval=approval)
+                self.sentinel.record(kind, target, "cancelled", ref=decision.id, approval=approval, grant=grant)
                 raise
             except Exception as problem:
-                self.sentinel.record(kind, target, f"failed: {type(problem).__name__}", ref=decision.id, approval=approval)
+                self.sentinel.record(kind, target, f"failed: {type(problem).__name__}", ref=decision.id, approval=approval, grant=grant)
                 raise
             result = "ok"
             if hand._outcome is not None:
@@ -337,23 +430,31 @@ class Gate:
                     result = hand._outcome(value)
                 except Exception:  # the log's word for it must never stop the action
                     result = "ok"
-            self.sentinel.record(kind, target, result, ref=decision.id, approval=approval, spent=cost if spending and result == "ok" else None)
+            self.sentinel.record(
+                kind, target, result, ref=decision.id, approval=approval, spent=cost if spending and result == "ok" else None, grant=grant,
+            )
         finally:
             if spending:
                 self.sentinel.release(cost)  # after it was recorded: counted as spent, or not at all
+            if grant:
+                if result:  # it ran: one more use, and what it spent counts against the grant's cap
+                    self.grants.used(grant, spent=cost if spending and result == "ok" else None)
+                if spending:
+                    self.grants.release(grant, cost)  # after it was counted, as with the day's caps
         return value
 
     async def act(
         self, kind: str, target: str, detail: str, turn: dict | None, hand: Hand, *,
         ask: Callable[[Decision], Awaitable[str | None]] | None = None, tainted: bool | None = None, cost: Any = None,
-        ask_anyway: bool = False, count: bool = True,
+        ask_anyway: bool = False, says: Any = None, count: bool = True,
     ) -> Acted:
         """Check, get the OK if it needs one, check again, carry out, record.
 
         ``ask`` is the approval the caller has right now (a Desk task's): it shows the owner the action and
         returns a word for the approval, or None for a no. Without it, an action that needs an OK comes back
         ``waiting``, for the caller to put on a card."""
-        decision = await self.check(kind, target, detail, turn=turn, tainted=tainted, cost=cost, ask_anyway=ask_anyway, count=count)
+        hand.turn = turn
+        decision = await self.check(kind, target, detail, turn=turn, tainted=tainted, cost=cost, ask_anyway=ask_anyway, says=says, count=count)
         if decision.denied:
             return Acted(decision, why_not=decision.reason)
         approval = None

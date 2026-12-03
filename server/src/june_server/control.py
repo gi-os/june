@@ -6,6 +6,7 @@ import argparse
 import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from .checks import Tools, healthy, playwright_present
 from .config import LOCAL_CONFIG
@@ -75,6 +76,10 @@ def devices_command(argv: list[str], tools: Tools) -> int:
     if not found:
         say("No phones are paired. Run june pair to add one.")
         return 0
+    for item in found:  # an app that signed in over MCP says where its sign-in returns to
+        if item.get("via") == "sign_in":
+            hosts = [urlsplit(origin).hostname or origin for origin in item["returns_to"].split(", ") if origin]
+            item["device_name"] += f" (app, returns to {', '.join(hosts) or 'unknown'})"
     width = max(len(item["device_name"]) for item in found)
     say(f"{'ID':<12} {'NAME':<{max(width, 4)}}  {'PAIRED':<10}  LAST SEEN")
     for item in found:
