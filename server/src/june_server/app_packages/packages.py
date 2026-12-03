@@ -20,6 +20,8 @@ Every way an app's code reaches the outside goes through the gate:
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import datetime as dt
 import json
 import logging
@@ -34,6 +36,7 @@ from ..errors import ApiError
 from ..models import Proposal, ProposalDetail
 from ..redact import contains_secret
 from ..taint import scalars
+from .catalog import Catalog, Index
 from .manifest import Manifest, ManifestError, Package, Tool, card, classify, install_id, more_reach, reach, read
 from .runtime import AppRuntime, Limits, RunFailed, definition, pin
 from .store import MODES, AccountRecord, Record, Store, mode_of
@@ -117,9 +120,10 @@ class Prepared:
 class Packages:
     def __init__(
         self, gate, proposals, *, root: Path, backend, grants=None, connect=None, upstream=None, python: str = "python3",
-        limits: Limits = Limits(), data_for=None, now=clock.now,
+        limits: Limits = Limits(), data_for=None, now=clock.now, catalog: Catalog | None = None,
     ) -> None:
         self.gate = gate
+        self.catalog = catalog
         self.proposals = proposals
         self.grants = grants
         self.store = Store(root, now=now)
@@ -129,6 +133,135 @@ class Packages:
         )  # fmt: skip
         self._data_for = data_for or (lambda kinds: {kind: {} for kind in kinds})
         self._now = now
+        self._task: asyncio.Task | None = None
+
+    # --- the catalog, and packages handed in on the command line ---------------------------------------
+
+    def catalog_index(self) -> Index:
+        return self.catalog.load() if self.catalog is not None else Index(problem="There is no catalog here")
+
+    def catalog_entries(self) -> list[dict]:
+        """The contract's ``CatalogEntry`` for each app the catalog holds now (pulled versions aren't listed). A
+        catalog that fails its checks lists nothing."""
+        index = self.catalog_index()
+        found = []
+        ids = sorted({entry.id for entry in index.entries})
+        for package_id in ids:
+            entry = index.latest(package_id)
+            if entry is None:
+                continue
+            try:
+                package = self.catalog.package(entry)
+            except ManifestError as problem:
+                log.warning("catalog entry %s: %s", package_id, problem)
+                continue
+            m = package.manifest
+            installed = self.store.by_package(m.id)
+            item: dict[str, Any] = {
+                "package_id": m.id, "name": m.name, "publisher": m.publisher, "version": m.version, "does": m.does, "pebble": m.pebble,
+                "reviewed": entry.reviewed, "license": m.license, "source_url": m.source, "parts": m.parts,
+                "reads": [{"kind": kind, "why": m.reads_why} for kind in m.reads], "hosts": [{"host": h.host, "why": h.why} for h in m.hosts],
+                "account_kinds": [{"kind": a.id, "label": a.label, "sign_in": a.sign_in, **({"many": True} if a.many else {})} for a in m.accounts],
+                "tools": [self._tool_api(Record("", "", "", "", "", "", "", ""), tool) for tool in m.tools],
+                "size": package.size, "digest": package.digest,
+            }  # fmt: skip
+            if m.schedule:
+                item["schedule"] = m.schedule.words()
+                if m.schedule.links:
+                    item["links"] = list(m.schedule.links)
+            if installed is not None:
+                item["installed"] = installed.install_id
+            if m.needs_workroom and not self.runtime.on:
+                item["needs_workroom"] = True
+            found.append(item)
+        return found
+
+    async def install_from_catalog(self, package_id: str, version: str | None = None) -> Proposal:
+        """``POST /apps/install``: the install card for a catalog app."""
+        index = self.catalog_index()
+        entry = index.find(str(package_id or ""), version)
+        if entry is None:
+            raise ApiError(404, "not_found", "The catalog has no such app" + (f" ({index.problem})" if index.problem else ""))
+        try:
+            package = self.catalog.package(entry)
+        except ManifestError as problem:
+            raise ApiError(409, "conflict", f"That catalog entry doesn't check: {problem}") from None
+        return await self.propose_install(package.folder, origin="catalog", reviewed=entry.reviewed)
+
+    async def sync_catalog(self) -> list[str]:
+        """Each installed catalog app: a withdrawn version is paused, and a newer version that reaches no further is
+        put in (anything more asks). Returns what happened, in words."""
+        index = self.catalog_index()
+        if index.problem:
+            return []
+        said = []
+        for record in self.store.all():
+            if record.origin != "catalog":
+                continue
+            if (why := index.pulled(record.package_id, record.version)) and not record.paused:
+                self.june_pauses(record.install_id, f"The catalog withdrew {record.name} {record.version}: {why}")
+                said.append(f"paused {record.name}")
+            newest = index.latest(record.package_id)
+            if newest is None or newest.key() <= tuple(int(n) for n in record.version.split(".")):
+                continue
+            try:
+                done = await self.update(record.install_id, self.catalog.package(newest).folder, "catalog", newest.reviewed)
+            except (ApiError, ManifestError) as problem:
+                log.warning("catalog update of %s: %s", record.install_id, problem)
+                continue
+            said.append(f"{done['done']} {record.name}")
+        return said
+
+    def inbox(self) -> Path:
+        """Where ``june app install`` leaves a package for the running server: it makes the install card."""
+        return self.store.root / ".inbox"
+
+    async def take_inbox(self) -> list[Proposal]:
+        """An install card for each package ``june app install`` left. Always an outside app, whatever it says."""
+        made = []
+        folder = self.inbox()
+        for handed in sorted(folder.iterdir()) if folder.is_dir() else []:
+            if not handed.is_dir() or handed.name.startswith("."):
+                continue
+            try:
+                made.append(await self.propose_install(handed / "package", origin="outside"))
+            except ApiError as problem:
+                (handed / "refused.txt").write_text(problem.message + "\n")
+                log.info("june app install: %s", problem.message)
+                aside = folder / ".refused" / handed.name
+                aside.parent.mkdir(parents=True, exist_ok=True)
+                handed.rename(aside)
+                continue
+            shutil.rmtree(handed, ignore_errors=True)
+        return made
+
+    def start(self) -> None:
+        """The catalog's updates once at start and every 6 hours, and the command line's packages every few seconds."""
+        if self._task is None:
+            self._task = asyncio.create_task(self._watch(), name="june-app-packages")
+
+    async def stop(self) -> None:
+        task, self._task = self._task, None
+        if task is not None:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
+        await self.runtime.stop()
+
+    async def _watch(self) -> None:
+        last_sync = -1e9
+        loop = asyncio.get_running_loop()
+        while True:
+            try:
+                if loop.time() - last_sync > 6 * 3600:
+                    last_sync = loop.time()
+                    await self.sync_catalog()
+                await self.take_inbox()
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # the next round tries again
+                log.exception("app packages: a round failed")
+            await asyncio.sleep(5)
 
     # --- what the phone shows -----------------------------------------------------------------------
 

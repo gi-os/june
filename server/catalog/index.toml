@@ -1,0 +1,18 @@
+# The catalog's index. Each release signs it with the release key:
+#   ssh-keygen -Y sign -f <release key> -n june-catalog index.toml
+# which writes index.toml.sig. The serial goes up with every change to this file.
+serial = 1
+
+[[app]]
+id = "june.countdown"
+version = "1.0.0"
+digest = "sha256:edf1838119ade9647ba08490f8596e298b49b5a18ac886517e1e2a8849d0ac8e"
+path = "apps/june.countdown"
+reviewed = "2026-12-03"
+
+[[app]]
+id = "june.spending-watch"
+version = "1.0.0"
+digest = "sha256:90c4bfecf5c849bd76cc8cbde241f8b27ad32405882764907f3bb6e17c8f843b"
+path = "apps/june.spending-watch"
+reviewed = "2026-12-03"

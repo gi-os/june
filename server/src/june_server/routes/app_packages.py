@@ -1,4 +1,4 @@
-"""App packages (contract 0.11, "App packages"): modes and pauses, accounts and keys.
+"""App packages (contract 0.11, "App packages"): the catalog, installing, modes and pauses, accounts and keys.
 
 Served now, and left out of the OpenAPI schema until contract 0.11 (PR 139) is on main and lists them
 (``tests/test_contract_doc.py`` checks the schema against docs/api.md). Then drop ``include_in_schema``.
@@ -17,6 +17,19 @@ from ..state import State
 from .proposals import came_privately
 
 router = APIRouter(tags=["Apps"], include_in_schema=False)
+
+
+@router.get("/apps/catalog")
+async def catalog(state: State = Depends(get_state)) -> list[dict]:
+    """What this release's catalog holds, each with what its install card would show. A catalog whose signature or
+    serial doesn't check lists nothing."""
+    return state.packages.catalog_entries()
+
+
+@router.post("/apps/install")
+async def install(body: dict = Body(...), state: State = Depends(get_state)):
+    """The install card for a catalog app: an ``app.install`` proposal, signed with Face ID."""
+    return await state.packages.install_from_catalog(str(body.get("package_id") or ""), body.get("version"))
 
 
 @router.get("/apps/{app_id}/about")

@@ -109,6 +109,7 @@ from .importer import Importer, clean, clean_fact
 from .inbox import Inbox
 from .life import Life
 from .app_packages import Packages
+from .app_packages.catalog import CHECKOUT as CATALOG, Catalog
 from .mcp_client import McpHub, McpUnavailable
 from .passwords import GateRecord, PasswordsUnavailable, open_vault
 from .rooms import Rooms
@@ -309,7 +310,7 @@ class State:
         # App packages (app_packages/): installed apps, their rooms in the workroom and their tools through the gate.
         self.packages = Packages(
             self.gate, self.proposals, root=settings.server.data_dir / "packages", backend=self.rooms.backend if self.rooms.on else None,
-            grants=self.grants,
+            grants=self.grants, catalog=Catalog(CATALOG if CATALOG.is_dir() else None, settings.server.data_dir / "packages" / ".catalog-serial"),
         )
         self.tasks.on_approval = self._desk_proposal  # each Desk approval is a proposal too
         for run, waiting in self.tasks.unanswered():
@@ -401,6 +402,8 @@ class State:
             self.inbox.start()
         self.checkins.start()
         self.schedule.start()
+        if self.real:
+            self.packages.start()
         self.worker.start()
         if self.real and self.style_model is not None:
             self._style_job = asyncio.create_task(self._style_nights())
@@ -427,7 +430,7 @@ class State:
         await self.services.stop()
         await self.browser.stop()
         await self.mcp.stop()
-        await self.packages.runtime.stop()
+        await self.packages.stop()
         await self.rooms.stop()
         with self._wiki_lock:  # the search indexes are files: let go of them (they open again if something asks)
             wikis, self._wiki, self._mine, self._importer = (self._wiki, self._mine), None, None, None
