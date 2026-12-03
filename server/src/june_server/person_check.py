@@ -73,15 +73,17 @@ CHECK_WORDS = re.compile(
     r"|\bsolve\s+(?:this|the)\s+(?:puzzle|captcha)\b",
     re.IGNORECASE,
 )
-# On a short page with no check: words that say the site turns automated visitors away. Automation alone isn't a
-# refusal ("automated requests are welcome"): it needs a block or a denial next to it.
-_AUTOMATED = r"\b(?:automated\s+(?:access|requests?|queries|traffic|browsing|tools?|programs?)|bots?|robots?|crawlers?|scrapers?)\b"
-_DENIED = r"\b(?:blocked|denied|not\s+(?:allowed|permitted)|prohibited|forbidden|detected)\b"
+# On a short page with no check: words that say the site turns automated visitors away, as a statement ("automated
+# requests are not allowed", "we block bots"). Automation alone isn't one ("automated requests are welcome"), nor is a
+# denial said the other way round ("crawlers are not blocked", "no bots detected").
+_AUTOMATED = r"(?:automated\s+(?:access|requests?|queries|traffic|browsing|tools?|programs?|clients?)|bots?|robots?|crawlers?|scrapers?)"
 REFUSAL_WORDS = re.compile(
     r"\byou(?:'ve|’ve|\s+have)\s+been\s+blocked\b"
     r"|\berror\s+(?:code\s*:?\s*)?1020\b"
-    rf"|{_AUTOMATED}[^.!?\n]{{0,60}}{_DENIED}"
-    rf"|{_DENIED}[^.!?\n]{{0,60}}{_AUTOMATED}"
+    r"|\brequest\s+(?:was\s+|has\s+been\s+)?blocked\b"
+    rf"|(?<!\bno\s)\b{_AUTOMATED}\s+(?:is|are|was|were|has\s+been|have\s+been)\s+(?:blocked|denied|prohibited|forbidden|not\s+(?:allowed|permitted))\b"
+    rf"|\b(?:we|this\s+site|this\s+website)\s+(?:blocks?|do(?:es)?\s+not\s+allow|don['’]t\s+allow)\s+{_AUTOMATED}\b"
+    r"|(?<!\bno\s)\b(?:automated|unusual|suspicious)\s+(?:access|requests?|queries|traffic|activity)\s+(?:was\s+|has\s+been\s+)?detected\b"
     r"|\baccess\s+denied\b.{0,400}\breference\s+#"
     r"|\bincapsula\s+incident\b",
     re.IGNORECASE | re.DOTALL,
@@ -169,11 +171,13 @@ def find(signals: dict | None, url: str = "") -> Check | None:
         return None
     frames = [frame for frame in signals.get("frames") or [] if isinstance(frame, dict) and _shows(frame, width)]
     marks = [mark for mark in signals.get("marks") or [] if mark in MARKS]
-    words = f"{signals.get('title') or ''}\n{signals.get('text') or ''}"
+    # Each on one line: a line break in the page (a <br>) doesn't hide words that belong together.
+    words = " ".join(str(signals.get("title") or "").split()) + "\n" + " ".join(str(signals.get("text") or "").split())
     if frames or marks:
         service = service_of(str(frames[0]["url"])) if frames else MARK_SERVICE.get(marks[0], "")
-        if answers > 0 and filled >= answers:
+        if answers > 0 and filled >= answers and not INTERSTITIAL.intersection(marks):
             # A person did it, and it waits for the form around it to be sent: whatever the page's size, June may go on.
+            # A page that stands in front of a site is done only when it's gone, filled answer or not.
             return Check("widget", site, service or "", True)
         whole = short or bool(INTERSTITIAL.intersection(marks)) or bool(CHECK_WORDS.search(words))
         return Check("page" if whole else "widget", site, service or "")

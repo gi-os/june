@@ -2261,8 +2261,8 @@ class State:
         chat June goes on once they hand it back; a Desk task waits for them, then goes on from the page they left."""
         site = person_check.site_of(self.browser.url)
         if reason == "person_check" and site and self.browser.asked_lately(site):
-            # They handed a check on this site back unsolved a moment ago: no second request, and no second try.
-            self.browser.hold_off(site, "person_check")
+            # They handed a check on this site back unsolved a moment ago: no second request. Their hand-back already holds
+            # the site off; asking again doesn't make that last longer.
             return person_check.still_note(site), None, None, None
         decision = await self.gate.check("owner.ask", "browser", note, turn=turn)
         if not decision.allowed:

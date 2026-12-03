@@ -72,6 +72,11 @@ def test_a_check_someone_answered_is_done_even_on_a_short_form():
     assert answered == Check("widget", "shop.example", "reCAPTCHA", True) and cleared(answered)
 
 
+def test_a_page_in_front_of_a_site_is_done_only_when_it_is_gone():
+    still_there = find({**CHECK_PAGE, "answers": 1, "filled": 1}, SHOP)  # its answer field filled, the page still up
+    assert still_there.kind == "page" and not cleared(still_there)
+
+
 def test_a_check_with_its_words_inside_a_site_layout_is_still_the_page():
     gate = page(**LONG, frames=[frame("https://newassets.hcaptcha.com/captcha/v1/frame", width=303, height=78)],
                 text="Header. Menu. Please verify you are human to continue. Footer.")
@@ -88,11 +93,15 @@ def test_a_refusal_of_automated_visitors_is_not_a_check():
     assert find(denied, SHOP).kind == "refused"
     assert find(page(text="Automated requests are not allowed here."), SHOP).kind == "refused"
     assert find(page(text="Request blocked: we think you are a bot."), SHOP).kind == "refused"
+    assert find(page(text="Automated requests\nare not allowed."), SHOP).kind == "refused"  # a line break in between
+    assert find(page(text="We block bots and scrapers."), SHOP).kind == "refused"
+    assert find(page(text="Unusual traffic detected from your network."), SHOP).kind == "refused"
 
 
 def test_automation_words_alone_are_no_refusal():
     for words in ("Automated requests are welcome. See our documentation.", "This page lists the limits for automated requests.",
-                  "Our crawlers respect robots.txt. Bots are welcome to read it."):
+                  "Our crawlers respect robots.txt. Bots are welcome to read it.", "Crawlers are not blocked on this site.",
+                  "No crawlers detected.", "No unusual traffic detected. All systems normal."):
         assert find(page(text=words), SHOP) is None, words
 
 
@@ -319,6 +328,17 @@ def test_a_check_after_an_approved_address_is_noticed_too(checking):
     finally:
         pending.cancel()
     assert result.startswith("They handed it back. The page now:") and "Address: https://cafe.example/menu" in result
+
+
+def test_asking_again_doesnt_make_the_hold_last_longer(checking, monkeypatch):
+    client, june, fake = checking
+    tool(client, june, "browser_open", url=SHOP)
+    fake.signals = WIDGET
+    tool(client, june, "browser_ask_for_help", note="Tick the box", reason="person_check")
+    client.portal.call(june.browser.your_input, {"type": "hand_back"})  # not ticked: the site is held off from now
+    held = june.browser._holds["shop.example"]
+    tool(client, june, "browser_ask_for_help", note="Tick the box", reason="person_check")
+    assert june.browser._holds["shop.example"] == held
 
 
 def test_after_you_leave_a_check_june_cant_reload_it_or_ask_again(checking):
