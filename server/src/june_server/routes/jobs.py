@@ -1,8 +1,8 @@
 """Jobs (contract 0.11): what June will do on her own, with pause, run now and delete.
 
-Served now, and left out of the OpenAPI schema until contract 0.11 (#139) is on main and lists them
-(tests/test_contract_doc.py checks the schema against docs/api.md). Then drop ``include_in_schema``.
-``POST /jobs`` and ``POST /jobs/{id}/stop`` are not in the contract (a job is made in chat there); they stay hidden.
+In the OpenAPI schema since contract 0.11 lists them (tests/test_contract_doc.py checks the schema against
+docs/api.md). ``POST /jobs`` and ``POST /jobs/{id}/stop`` are not in the contract (a job is made in chat there), so they
+stay out of the schema.
 """
 
 from fastapi import APIRouter, Depends, Response
@@ -13,7 +13,7 @@ from ..jobs import Spec
 from ..models import Body, dump
 from ..state import State
 
-router = APIRouter(tags=["Jobs"], include_in_schema=False)
+router = APIRouter(tags=["Jobs"])
 
 
 class JobPatch(Body):
@@ -48,7 +48,7 @@ def jobs(state: State = Depends(get_state)) -> list[dict]:
     return state.jobs.list()
 
 
-@router.post("/jobs", status_code=201, **OUT)
+@router.post("/jobs", status_code=201, include_in_schema=False, **OUT)
 async def make(body: JobNew, response: Response, state: State = Depends(get_state)) -> dict:
     made = await state.jobs.create(Spec(body.kind, body.title, body.at, body.repeat or "", body.prompt or "", body.budget, body.agent))
     if made.proposal is not None:
@@ -77,7 +77,7 @@ async def run(job_id: str, state: State = Depends(get_state)) -> dict:
     return await state.jobs.run_now(job_id)
 
 
-@router.post("/jobs/{job_id}/stop", **OUT)
+@router.post("/jobs/{job_id}/stop", include_in_schema=False, **OUT)
 async def stop(job_id: str, state: State = Depends(get_state)) -> dict:
     return await state.jobs.stop(job_id)
 
