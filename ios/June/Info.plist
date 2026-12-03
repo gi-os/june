@@ -58,6 +58,8 @@
 	<string>June reads your reminders and sends them to your June server, to keep track of what you promised.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>June turns what you say into text on your phone during calls.</string>
+	<key>NSSupportsLiveActivities</key>
+	<true/>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

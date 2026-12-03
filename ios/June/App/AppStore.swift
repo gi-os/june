@@ -118,6 +118,8 @@ final class AppStore {
     private var appliedToken: String?
     private(set) var isPaired = false
     var pairingNote: String?
+    /// `june://call` (the Control Center control, Shortcuts, a card): Chat opens the call screen and clears this.
+    var callRequested = false
     /// True when the connection is saved where the notification extension can read it (contract 0.10, Private notifications).
     var canFetchPrivateNotifications = false
     var isPairing = false
@@ -349,6 +351,7 @@ final class AppStore {
             return
         }
         if url.host()?.lowercased() == "browser" { openBrowser(); return }
+        if url.host()?.lowercased() == "call" { openCall(); return }
         if url.host()?.lowercased() == "apps" { openLink(url.absoluteString); return }
         pairingNote = nil
         showWelcome = false
@@ -542,6 +545,14 @@ final class AppStore {
         !text.isEmpty && text.count <= 64 && text.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-") }
     }
 
+    /// Opens the call screen on the Chat tab.
+    func openCall() {
+        if showSettings { applyServerAddress() }
+        showSettings = false
+        tab = .chat
+        callRequested = true
+    }
+
     /// Shows June's browser: a sheet on the phone, the right page on the spread. Settings closes first.
     func openBrowser() {
         if showSettings { applyServerAddress() }
@@ -561,6 +572,7 @@ final class AppStore {
         case "june":
             guard let screen = url.host()?.lowercased() else { return }
             if screen == "browser" { openBrowser(); return }
+            if screen == "call" { openCall(); return }
             let rest = url.pathComponents.filter { $0 != "/" }.first
             if screen == "activity" { openActivity(); return }
             if screen == "settings" { openSettings(rest); return }

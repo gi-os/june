@@ -63,6 +63,11 @@ struct ChatView: View {
         .toolbarBackground(.hidden, for: .navigationBar)
         .navigationBarTitleDisplayMode(.inline)
         .fullScreenCover(isPresented: $showCall) { CallView() }
+        // `june://call`: from the Control Center control, Shortcuts or a link.
+        .onChange(of: store.callRequested) { _, requested in
+            if requested { showCall = true; store.callRequested = false }
+        }
+        .task { if store.callRequested { showCall = true; store.callRequested = false } }
         .photoSources($sources, maxCount: max(1, 4 - photos.count)) { added in
             photos = Array((photos + added.map(PendingPhoto.init)).prefix(4))
         }

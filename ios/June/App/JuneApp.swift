@@ -11,6 +11,7 @@ struct JuneApp: App {
     @State private var money: MoneyStore
     @State private var apps: AppsStore
     @State private var desk: DeskStore
+    @State private var liveActivities: LiveActivityStore
     @State private var notifications: NotificationsStore
     @State private var activity: ActivityStore
     @UIApplicationDelegateAdaptor(PushAppDelegate.self) private var pushDelegate
@@ -23,6 +24,8 @@ struct JuneApp: App {
         let actionsStore = ActionsStore(app: app)
         _actions = State(initialValue: actionsStore)
         let cards = LiveCardsStore(app: app)
+        let liveActivities = LiveActivityStore(host: ActivityKitHost(), resolveAPI: { [weak app] in app?.api })
+        _liveActivities = State(initialValue: liveActivities)
         cards.onProposal = { [weak actionsStore] proposal in actionsStore?.apply(proposal) }
         _liveCards = State(initialValue: cards)
         _privacy = State(initialValue: PrivacyStore(app: app))
@@ -34,7 +37,15 @@ struct JuneApp: App {
             app?.perform(Action(id: "act_app_proposal", label: "Approve", kind: .approve, target: proposal.id))
         }
         _apps = State(initialValue: appsStore)
-        _desk = State(initialValue: DeskStore(app: app))
+        let deskStore = DeskStore(app: app)
+        _desk = State(initialValue: deskStore)
+        // Live Activities follow the order cards on Today and the Desk tasks that are working (contract 0.11).
+        cards.onCardsChanged = { [weak liveActivities, weak deskStore] cards in
+            Task { await liveActivities?.sync(cards: cards, tasks: deskStore?.tasks ?? []) }
+        }
+        deskStore.onTasksChanged = { [weak liveActivities, weak cards] tasks in
+            Task { await liveActivities?.sync(cards: cards?.cards ?? [], tasks: tasks) }
+        }
         let push = NotificationsStore(app: app)
         _notifications = State(initialValue: push)
         _activity = State(initialValue: ActivityStore(app: app))
@@ -61,7 +72,7 @@ struct JuneApp: App {
                 // A new connection (sample data on or off, another server): forget what the stores hold.
                 .onChange(of: store.apiVersion) {
                     setupStore.reset(); actions.reset(); liveCards.reset()
-                    privacy.reset(); meetings.reset(); money.reset(); apps.reset(); desk.reset()
+                    privacy.reset(); meetings.reset(); money.reset(); apps.reset(); desk.reset(); Task { await liveActivities.endAll() }
                     notifications.reset(); activity.reset()
                     Task { await notifications.refresh() }
                 }
