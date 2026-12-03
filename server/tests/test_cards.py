@@ -45,11 +45,11 @@ def shop(browsing):
         settled=True,
     )
 
-    async def fill_card(card: dict, origin: str) -> str:
+    async def fill_card(card: dict, origin: str, may=None) -> str:
         filled.append(card["number"])
         if how.at_fill:  # a shop that checks the card as it goes in
             how.early = issuer.charge(card["number"], how.descriptor, "1.00")
-        return await fill(card, origin)
+        return await fill(card, origin, may=may)
 
     async def click_marked(pin: str) -> bool:
         done = await click(pin)
@@ -239,9 +239,9 @@ def test_a_purchase_that_stops_before_the_order_closes_its_card(shop):
     client, june, fake, issuer = shop.client, shop.june, shop.fake, shop.issuer
     fill = fake.fill_card
 
-    async def fill_and_raise_the_total(card, origin):
+    async def fill_and_raise_the_total(card, origin, may=None):
         fake.total = "49.00"  # the card brought shipping with it
-        return await fill(card, origin)
+        return await fill(card, origin, may=may)
 
     fake.fill_card = fill_and_raise_the_total
     _, _, proposal = buy(client, june)

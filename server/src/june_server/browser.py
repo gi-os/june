@@ -53,7 +53,6 @@ WAIT_STEP = 1.0  # how often a waiting Desk task looks whether you handed the br
 KEYS = {"Enter", "Tab", "Backspace", "Escape", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"}
 HOLD_OFF = 30 * 60.0  # a site that turned June away, or still checks for a person after your turn: not again for this long
 LOOK_EVERY = 2.0  # while June waits on a person check and you watch: how often the server looks whether it's gone
-PUSHED_CHECKS = 3  # person-check requests an hour that reach you as a push, across all sites; more wait on Today
 
 # Why June asked for you (contract: BrowserHelp.reason). The app words the request from it.
 REASONS = ("person_check", "one_time_code", "sign_in", "payment", "other")
@@ -216,8 +215,8 @@ class Backend:
     def model_private(self) -> bool:
         return False
 
-    async def fill_login(self, username: str, password: str, approved_url: str) -> str: ...
-    async def fill_card(self, card: dict, origin: str) -> str: ...
+    async def fill_login(self, username: str, password: str, approved_url: str, may=None) -> str: ...
+    async def fill_card(self, card: dict, origin: str, may=None) -> str: ...
 
 
 def room_chromium(proxy: str, folder: str) -> list[str]:
@@ -588,8 +587,8 @@ class PlaywrightBackend(Backend):
         frames = []
         for frame in page.frames:
             if frame is not page.main_frame and payment_frame(frame.url) and not found.get("card"):
-                with contextlib.suppress(Exception):  # a card field in a payment processor's own frame
-                    found["card"] = await (await frame.frame_element()).is_visible()
+                with contextlib.suppress(Exception):  # a card field in a payment processor's own frame (not a pay button)
+                    found["card"] = await (await frame.frame_element()).is_visible() and await frame.evaluate(person_check.CARD_FIELD_SHOWN)
             if frame is page.main_frame or person_check.service_of(frame.url) is None:
                 continue
             try:
@@ -614,8 +613,9 @@ class PlaywrightBackend(Backend):
                 return locator
         return None
 
-    async def fill_login(self, username: str, password: str, approved_url: str) -> str:
-        """Fill and submit a sign-in only on the approved HTTPS page."""
+    async def fill_login(self, username: str, password: str, approved_url: str, may=None) -> str:
+        """Fill and submit a sign-in only on the approved HTTPS page. ``may`` is asked right before the password goes in:
+        "checking" when it says no (June waits on a person check)."""
         page = self._page
         if page.url != approved_url or not safe_for_password(approved_url, ""):
             return "moved"
@@ -638,6 +638,8 @@ class PlaywrightBackend(Backend):
 
         page.on("request", submitted)
         try:
+            if may is not None and not may():
+                return "checking"
             result = await field.evaluate(_SIGN_IN, {"approved": approved_url, "username": username, "password": password})
             if result != "submitted":
                 return result
@@ -650,8 +652,9 @@ class PlaywrightBackend(Backend):
         finally:
             page.remove_listener("request", submitted)
 
-    async def fill_card(self, card: dict, origin: str) -> str:
-        """Fill a checkout's card fields: "filled", "no_form", "moved" or "unsafe".
+    async def fill_card(self, card: dict, origin: str, may=None) -> str:
+        """Fill a checkout's card fields: "filled", "no_form", "moved", "unsafe", or "checking" when ``may``, asked right
+        before each field, says no (June waits on a person check).
 
         The card goes straight from here into the fields: on the top page only if its form posts to the same
         https origin, and in frames only from known payment processors. Nothing is submitted here."""
@@ -673,6 +676,8 @@ class PlaywrightBackend(Backend):
                     return "unsafe"
                 if self._page is not page or origin_of(page.url) != origin:
                     return "moved"
+                if may is not None and not may():
+                    return "checking"
                 if await field.evaluate("el => el.tagName") == "SELECT":
                     for value in card_values(card, key):
                         try:
@@ -916,8 +921,7 @@ class JuneBrowser:
         self._looked = ""  # the last page a whole-page check got its few seconds on (State._check_on)
         self._looker: asyncio.Task | None = None
         self._moved = asyncio.Event()  # the page changed, or you did something: worth looking again
-        self._check_asks: list[float] = []  # when person-check requests were made, for the hourly ceiling
-        self.quiet = False  # this request waits on Today with no push (``PUSHED_CHECKS``)
+
 
     # --- who has it ---
 
@@ -1271,13 +1275,6 @@ class JuneBrowser:
         reason = reason if reason in REASONS else "other"
         host = person_check.host_of(self.url) if site else ""
         self.help = {"reason": reason, **({"site": site} if site else {}), **({"host": host} if host else {})}
-        self.quiet = False
-        if reason == "person_check":
-            # At most a few an hour ring your phone, across all sites: a page that fakes checks can't keep calling you.
-            now = time.monotonic()
-            self._check_asks = [at for at in self._check_asks if now - at < 3600.0]
-            self.quiet = len(self._check_asks) >= PUSHED_CHECKS
-            self._check_asks.append(now)
         self._set("needs_you", note)
         self._start_looking()
         return note
