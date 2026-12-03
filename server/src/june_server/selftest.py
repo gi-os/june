@@ -51,8 +51,10 @@ from .config import (
 )
 from .home import View, load_view, resolve_config
 from .probe import models_at
+from .sentinel import Sentinel
 
 OK, BROKEN, OUTSIDE = 0, 1, 2
+POLICY_FILE, PAUSE_FILE = "sentinel.json", "paused.json"  # the gate's own files, as sentinel.py names them
 
 MODEL_SECONDS = 60.0  # a loaded model box can be slow to say one word
 TURN_SECONDS = 60.0  # the whole turn, start to finish
@@ -71,7 +73,7 @@ SCRIPT_MODEL = "selftest-model"
 @dataclass
 class Line:
     what: str
-    state: str  # "ok", "fail" (June herself), "down" (something she needs) or "skip"
+    state: str  # "ok", "fail" (June herself), "down" (something she needs), "stuck" (her policy file stops her) or "skip"
     text: str
 
 
@@ -89,6 +91,14 @@ def down(what: str, text: str) -> Line:
 
 def skip(what: str, text: str) -> Line:
     return Line(what, "skip", text)
+
+
+def stuck(what: str, text: str) -> Line:
+    return Line(what, "stuck", text)
+
+
+def warn(what: str, text: str) -> Line:
+    return Line(what, "warn", text)
 
 
 def _complete(base_url: str, model: str, timeout: float) -> str:
@@ -151,8 +161,8 @@ def state(folder: Path) -> Line:
         return fail("State", f"no data folder at {folder}")
     bad, skipped, notes, read = [], [], [], 0
     for path in sorted(folder.iterdir()):
-        if path.name.startswith(".") or not path.is_file() or path.suffix not in (".json", ".jsonl"):
-            continue
+        if path.name.startswith(".") or not path.is_file() or path.suffix not in (".json", ".jsonl") or path.name == POLICY_FILE:
+            continue  # the policy file has a line of its own
         try:
             if path.stat().st_size > MOST_STATE_BYTES:
                 skipped.append(path.name)
@@ -183,6 +193,27 @@ def state(folder: Path) -> Line:
     said = f"{read} file{'' if read == 1 else 's'} read in {folder}"
     extra = notes + ([f"{', '.join(skipped)} too big to check"] if skipped else [])
     return ok("State", said + (f" ({'; '.join(extra)})" if extra else ""))
+
+
+def policy(folder: Path) -> Line:
+    """June's policy file, read the way the gate reads it (``Sentinel._parse_policy``). One it can't read stops her
+    entirely, reading included: up and answering, but unable to do anything. That is no model problem, and going
+    back to an older version doesn't fix a file, so it has its own state and its own exit sentence."""
+    path = folder / POLICY_FILE
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            raise ValueError("not an object")
+        parsed = Sentinel._parse_policy(raw)
+    except FileNotFoundError:
+        found, paused = "no policy file, so the defaults", None
+    except (OSError, UnicodeDecodeError, ValueError, TypeError, AttributeError) as problem:
+        return stuck("Policy", f"{POLICY_FILE} isn't valid ({str(problem)[:160]}), so June does nothing, reading included, until it's fixed")
+    else:
+        found, paused = f"{POLICY_FILE} reads", parsed.paused
+    if paused or (folder / PAUSE_FILE).exists():
+        return warn("Policy", f"{found}. June is paused: reading works, nothing else")
+    return ok("Policy", found)
 
 
 def model(view: View, settings: Settings, probe: Probe) -> Line:
@@ -489,14 +520,14 @@ def _turn_steps(client: _Client, settings: Settings, scripted: ScriptedModel, fo
 # --- the command --------------------------------------------------------------------------------------
 
 
-MARKS = {"ok": "ok ", "fail": "!! ", "down": "!! ", "skip": "-- "}
+MARKS = {"ok": "ok ", "fail": "!! ", "down": "!! ", "stuck": "!! ", "warn": "?? ", "skip": "-- "}
 
 
 def run(argv: list[str], probe: Probe | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="june selftest",
-        description="Check that June can do her job: the server, her files, the model, and one full chat turn. "
-        "Exits 0 when everything works, 1 when June herself is broken, 2 when something she needs is down.",
+        description="Check that June can do her job: the server, her files, her policy, the model, and one full chat turn. "
+        "Exits 0 when everything works, 1 when June herself is broken, 2 when something she needs is down or her policy file stops her.",
     )
     parser.add_argument("--config", type=Path, help="settings file (default: found like the server finds it, else in ~/.june)")
     parser.add_argument("--wait", type=float, default=5.0, help="seconds to wait for a server that is starting (default 5)")
@@ -538,6 +569,8 @@ def run(argv: list[str], probe: Probe | None = None) -> int:
     else:
         show(server(view, max(0.0, args.wait), probe))
         show(state(view.data_dir))
+        if view.data_dir.is_dir():
+            show(policy(view.data_dir))
 
     if args.no_model:
         show(skip("Model", "not asked (--no-model)"))
@@ -551,6 +584,9 @@ def run(argv: list[str], probe: Probe | None = None) -> int:
     if any(line.state == "fail" for line in lines):
         say("June is broken. Going back to the last version that worked may help.")
         return BROKEN
+    if any(line.state == "stuck" for line in lines):
+        say("June's policy file stops her, reading included. Going back to an older version won't help: fix the file.")
+        return OUTSIDE
     if any(line.state == "down" for line in lines):
         say("Something June needs is down. Going back to an older version won't help.")
         return OUTSIDE

@@ -59,7 +59,7 @@ def run(tmp_path, *argv, **changes) -> tuple[int, str]:
 def test_everything_works(tmp_path):
     code, out = run(tmp_path)
     assert code == OK
-    assert [line.split()[1] for line in out.splitlines()[1:-1]] == ["Config", "Server", "State", "Model", "Turn"]
+    assert [line.split()[1] for line in out.splitlines()[1:-1]] == ["Config", "Server", "State", "Policy", "Model", "Turn"]
     assert all(line.startswith("ok") for line in out.splitlines()[1:-1])
     assert out.endswith("June can do her job.")
 
@@ -163,6 +163,36 @@ def test_secrets_and_hidden_files_are_never_opened(tmp_path):
     assert code == OK and "0 files read" in out
 
 
+def test_a_policy_file_the_gate_cannot_read_stops_june_and_says_so_apart_from_the_model(tmp_path):
+    _, data = config(tmp_path)
+    (data / "sentinel.json").write_text(json.dumps({"verdicts": {"mail.sendd": "allow"}}))
+    code, out = run(tmp_path)
+    assert code == OUTSIDE  # going back to an older version doesn't fix a file
+    assert "!!  Policy   sentinel.json isn't valid (verdicts: 'mail.sendd' is not a kind of action June knows), so June does nothing, reading included, until it's fixed" in out
+    assert "ok  Model" in out and "ok  State" in out  # the model is fine: that's not what stops her
+    assert out.endswith("June's policy file stops her, reading included. Going back to an older version won't help: fix the file.")
+
+
+def test_a_policy_file_that_is_not_json_is_the_policy_line_not_the_state_line(tmp_path):
+    _, data = config(tmp_path)
+    (data / "sentinel.json").write_text("{not json")
+    code, out = run(tmp_path)
+    assert code == OUTSIDE and "ok  State" in out and "!!  Policy   sentinel.json isn't valid" in out
+
+
+def test_a_paused_june_is_a_note(tmp_path):
+    _, data = config(tmp_path)
+    (data / "sentinel.json").write_text(json.dumps({"profile": "default"}))
+    (data / "paused.json").write_text(json.dumps({"since": "", "by": "owner", "reason": ""}))
+    code, out = run(tmp_path)
+    assert code == OK and "??  Policy   sentinel.json reads. June is paused: reading works, nothing else" in out
+
+
+def test_no_policy_file_is_the_defaults(tmp_path):
+    code, out = run(tmp_path)
+    assert code == OK and "ok  Policy   no policy file, so the defaults" in out
+
+
 def test_a_missing_data_folder_is_june_broken(tmp_path):
     _, data = config(tmp_path)
     data.rmdir()
@@ -252,8 +282,8 @@ def test_the_turn_passes_once_june_carries_on_after_the_approval(monkeypatch):
     """What the wake fix does, done here by hand: the approved command wakes June when it ends."""
     original = State._run_command
 
-    async def waking(self, command, why, folder="", approver=None):
-        said = await original(self, command, why, folder, approver)
+    async def waking(self, command, why, folder="", approver=None, turn=None):
+        said = await original(self, command, why, folder, approver, turn)
         if (proposal := said[3]) is not None:
             action = self.proposals._actions[proposal.id]
 
@@ -272,7 +302,7 @@ def test_the_turn_passes_once_june_carries_on_after_the_approval(monkeypatch):
 
 
 def test_the_turn_catches_a_june_that_never_raises_the_card(monkeypatch):
-    async def no_card(self, command, why, folder="", approver=None):
+    async def no_card(self, command, why, folder="", approver=None, turn=None):
         return "Done.", None, None, None
 
     monkeypatch.setattr(State, "_run_command", no_card)
