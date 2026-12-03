@@ -74,6 +74,9 @@ def configured(settings, tmp_path, url, work_accounts=True):
 
 @pytest.fixture
 def june(settings, tmp_path, notes, monkeypatch):
+    from june_server.stream import Stream
+
+    monkeypatch.setattr(Stream, "_in_hours", lambda self, now: True)  # follow-ups wait out quiet hours, and these run on the real clock
     real = configured(settings, tmp_path, notes.url)
     use_token(real, "test-token")
     with TestClient(create_app(real), client=("127.0.0.1", 50000)) as client:

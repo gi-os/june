@@ -399,3 +399,74 @@ def test_evidence_marks_outside_words_by_where_they_came_from():
     assert evidence("mail", "a", "t", "x").outside and evidence("web", "a", "t", "x").outside and evidence("calendar", "a", "t", "x").outside
     assert not evidence("task", "a", "t", "x").outside and not evidence("chat", "a", "t", "x").outside
     assert isinstance(source(), Evidence)
+
+
+# --- follow-ups Today makes for itself: the same pace, and Keep outlasts a Not now on another one ---
+
+
+def owed(number: int) -> Card:
+    return Card(
+        id=f"card_owed{number}", kind="promise", tag="You owe", pebble="ochre", title=f"Send quote {number}", actions=[],
+        sources=[source("Kickoff", "meeting", "k1").ref], created_at=at(10),
+    )
+
+
+def shown(s: Stream, cards, now=None):
+    return [c.id for c in cards if s.decorate(c, "follow_up", ["Send quote 1 2 3 4 5 Kickoff"]) is not None]
+
+
+def test_follow_ups_come_three_at_a_time_and_not_in_quiet_hours(client, when):
+    s = stream(client)
+    cards = [owed(n) for n in range(1, 6)]
+    when(6)
+    assert shown(s, cards) == []  # quiet hours: none of them yet
+    when(10)
+    assert shown(s, cards) == ["card_owed1", "card_owed2", "card_owed3"]
+    assert shown(s, cards) == ["card_owed1", "card_owed2", "card_owed3"]  # the same three, however often Today is read
+    s.items["x"] = {"kept": False}  # a stream card of its own takes a seat too: the three are full
+    assert shown(s, cards) == ["card_owed1", "card_owed2", "card_owed3"]
+
+
+def test_a_follow_up_goes_after_three_days_and_does_not_come_back(client, when):
+    s = stream(client)
+    cards = [owed(1)]
+    when(10)
+    assert shown(s, cards) == ["card_owed1"]
+    when(10, day=5)
+    assert shown(s, cards) == []
+    assert s.derived_seen and "Send" not in json.dumps(s.derived_seen)  # only an id and a time are kept
+
+
+def test_a_not_now_on_one_follow_up_does_not_hide_one_you_kept(client, monkeypatch):
+    s = stream(client)
+    a, b = owed(1), owed(2)
+    monkeypatch.setattr(june(client).life, "all_cards", lambda: [c for c in (s.decorate(a, "follow_up", ["Send quote 1 Kickoff"]), s.decorate(b, "follow_up", ["Send quote 2 Kickoff"])) if c])
+    assert press(client, "card_owed1", "act_keep").status_code == 200
+    removed = []
+    june(client).today.hide = removed.append
+    assert press(client, "card_owed2", "act_not_now").status_code == 200
+    assert removed == ["card_owed2"]  # the app is told to take it off: a card made on read has no live entry
+    assert s.decorate(a, "follow_up", ["Send quote 1 Kickoff"]).stream.kept is True  # the held kind doesn't hide what you kept
+    assert s.decorate(b, "follow_up", ["Send quote 2 Kickoff"]) is None
+    assert s.decorate(owed(3), "follow_up", ["Send quote 3 Kickoff"]) is None  # but new ones of that kind wait
+
+
+def test_what_a_not_now_on_a_follow_up_keeps_is_not_its_words(client, monkeypatch):
+    s = stream(client)
+    card = owed(1)
+    monkeypatch.setattr(june(client).life, "all_cards", lambda: [s.decorate(card, "follow_up", ["Send quote 1 Kickoff"])])
+    press(client, "card_owed1", "act_not_now")
+    saved = (june(client).settings.server.data_dir / "stream-learned.json").read_text()
+    assert "quote" not in saved and "a follow-up from a meeting" in saved  # a work space's action items aren't saved
+
+
+def test_kept_cards_come_after_what_needs_you_now_so_they_cannot_crowd_it_out(client):
+    s = stream(client)
+    for number in range(10):
+        s.offer(from_="check_in", title=f"Dentist at 15:00 n{number}", evidence=[source()], subject=f"s{number}", kind_key=f"app:k{number}", now=at(10))
+        for card_id in list(s.items):
+            s.press(card_id, "act_keep")
+    assert len([c for c in today_cards(client) if c["stream"].get("kept")]) == 8  # the first screen has nothing but kept ones...
+    june(client).today.put(Card(id="card_browser", kind="other", tag="June needs you", pebble="clay", title="Needs you in the browser", actions=[], sources=[], created_at=at(10)))
+    first = [c.id for c in june(client).life.today().cards]
+    assert "card_browser" in first and first[0] == "card_browser"  # ...until something needs you: that comes first

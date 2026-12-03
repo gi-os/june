@@ -135,7 +135,8 @@ class Life:
 
     def _cards(self, now: dt.datetime) -> list[Card]:
         cards: list[Card] = []
-        cards += list(self.state.today.cards.values())  # live ones: June needs you in the browser, a check-in
+        live = list(self.state.today.cards.values())  # live ones: June needs you in the browser, a check-in
+        cards += [c for c in live if not (c.stream and c.stream.kept)]
         cards += self._waiting_cards()
         cards += self._next_event_card(now)
         cards += self._agenda_card(now)
@@ -144,6 +145,7 @@ class Life:
         cards += self._birthday_cards(now)
         cards += self._learned_cards(now)
         cards += self._meeting_cards(now)
+        cards += [c for c in live if c.stream and c.stream.kept]  # what you kept stays, after what needs you now, so it can't crowd Today
         return cards
 
     def _meeting_cards(self, now: dt.datetime) -> list[Card]:

@@ -257,6 +257,7 @@ class Stream:
         self.queue: list[dict] = [i for i in saved.get("queue", []) if isinstance(i, dict) and "id" in i]
         self.low: list[dict] = [i for i in saved.get("low", []) if isinstance(i, dict) and "id" in i]
         self.derived_kept: dict[str, str] = dict(saved.get("derived_kept", {}))  # card id -> when kept, for cards the stream doesn't own
+        self.derived_seen: dict[str, str] = dict(saved.get("derived_seen", {}))  # card id -> when it was let onto Today (ids and times only)
         self._number = int(saved.get("number", 0))
         learned = _read(self._learned_path) if self.persist else {}
         self.kinds: dict[str, dict] = dict(learned.get("kinds", {}))
@@ -269,9 +270,11 @@ class Stream:
     def _save(self) -> None:
         if not self.persist:
             return
+        month = clock.now() - dt.timedelta(days=30)
+        self.derived_seen = {c: at for c, at in self.derived_seen.items() if (_when(at) or month) > month or c in self.derived_kept}
         try:
             _write(self._path, {"live": list(self.items.values()), "queue": self.queue, "low": self.low[-MOST_LOW:],
-                                "derived_kept": self.derived_kept, "number": self._number})
+                                "derived_kept": self.derived_kept, "derived_seen": self.derived_seen, "number": self._number})
         except OSError as problem:
             log.warning("Couldn't save the stream: %s", problem)
 
@@ -510,16 +513,36 @@ class Stream:
         card's id is its identity."""
         now = clock.now()
         fp = fingerprint(from_, card.id)
-        if self.quiet_thing(fp, now) or self.quiet_until(kind_key or from_, now) is not None:
+        kept = card.id in self.derived_kept
+        if self.quiet_thing(fp, now):
             return None
         if not card.sources:
             return None
+        if not kept and not self._admit_derived(card.id, kind_key or from_, now):
+            return None  # held (a Not now on this kind, quiet hours, three already there, or its days are up)
         checked = not unsupported("\n".join(p for p in (card.title, card.body) if p), [*texts, *(s.title for s in card.sources)])
         keep = Action(id=KEEP, label="Keep", kind="server", target="")
         own = [a for a in card.actions if a.kind in SAFE_ACTION_KINDS and a.id not in (KEEP, NOT_NOW)] if checked else []
-        kept = card.id in self.derived_kept
         info = StreamInfo(from_=from_, priority="normal", checked=checked, kept=True if kept else None)
         return card.model_copy(update={"stream": info, "actions": [*own, keep, Action(id=NOT_NOW, label="Not now", kind="server", target="")]})
+
+    def _admit_derived(self, card_id: str, key: str, now: dt.datetime) -> bool:
+        """Whether a card Today makes for itself is on Today now. One already let on stays for three days, then goes and is
+        not let on again. A new one waits out a hold on its kind and quiet hours, and comes only while fewer than three
+        cards that are not kept are on Today (the stream's own and these together). Only the id and the time are kept."""
+        since = _when(self.derived_seen.get(card_id))
+        if since is not None:
+            return since + dt.timedelta(days=STALE_DAYS) > now
+        if self.quiet_until(key, now) is not None or not self._in_hours(now):
+            return False
+        shown = sum(1 for i in self.items.values() if not i.get("kept")) + sum(
+            1 for c, at in self.derived_seen.items() if c not in self.derived_kept and (_when(at) or now) + dt.timedelta(days=STALE_DAYS) > now
+        )
+        if shown >= MOST_AT_ONCE:
+            return False
+        self.derived_seen[card_id] = now.isoformat()
+        self._save()
+        return True
 
     # --- Keep and Not now ---
 
@@ -559,7 +582,8 @@ class Stream:
         if card is None or action_id not in (KEEP, NOT_NOW):
             raise not_found("Card" if card is None else "Action")
         from_ = card.stream.from_
-        item = {"fp": fingerprint(from_, card.id), "kind_key": from_, "title": card.title}
+        # Nothing of what it says is kept: its words may come from a space whose action items June must not save.
+        item = {"fp": fingerprint(from_, card.id), "kind_key": from_, "title": f"a {KIND_WORDS.get(from_, from_).rstrip('s')} from a meeting"}
         if action_id == KEEP:
             if card_id not in self.derived_kept:
                 self.derived_kept[card_id] = now.isoformat()
@@ -569,7 +593,9 @@ class Stream:
             return card.model_copy(update={"stream": card.stream.model_copy(update={"kept": True})})
         self._not_now(item, now, kept=card_id in self.derived_kept)
         self.derived_kept.pop(card_id, None)
+        self.derived_seen.pop(card_id, None)
         self._save()
+        self.state.today.hide(card_id)  # a card Today made for itself has no live entry: tell the app to take it off
         return card
 
     def proposal_done(self, card: Card) -> None:
