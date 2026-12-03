@@ -31,12 +31,13 @@ def paired(app):
 
 def test_setup_shows_every_source_and_where_it_is_read(client):
     setup = ok(client.get("/v1/setup"), contract.SETUP)
-    assert [source["id"] for source in setup["sources"]] == [
+    own = [source for source in setup["sources"] if source.get("kind") != "connector"]  # the connectors have their own tests
+    assert [source["id"] for source in own] == [
         "mail", "calendar", "contacts", "photos", "health", "location", "reminders", "messages", "notes",
     ]  # fmt: skip
     assert {source["where"] for source in setup["sources"]} == {"server", "phone", "mac"}
     assert {source["status"] for source in setup["sources"]} == {"on", "off"}
-    assert {"items" in source for source in setup["sources"]} == {True, False}
+    assert {"items" in source for source in own} == {True, False}
     assert [phase["id"] for phase in setup["phases"]] == ["recent", "history", "ongoing"]
     # Some sources are on and there are things to look over.
     assert setup["stage"] == "review"

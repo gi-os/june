@@ -385,6 +385,14 @@ def sources() -> dict[str, Source]:
     }
 
 
+# The sample server's connectors (invented): Notion is connected, and June suggests two more.
+CONNECTED = ("con_notion",)
+SUGGESTED = (  # id, why, how long ago she noticed
+    ("con_todoist", "You get mail from Todoist", dt.timedelta(hours=3)),
+    ("con_calendly", "You mentioned Calendly", dt.timedelta(days=1)),
+)
+
+
 def questions() -> list[Question]:
     return [
         Question(id="q_day_start", text="When does your day usually start?", choices=["Before 7", "Between 7 and 9", "After 9"]),
