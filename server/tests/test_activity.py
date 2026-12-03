@@ -918,3 +918,23 @@ def test_a_page_with_a_summary_counts_for_every_fact_it_could_have_been_made_fro
     assert notifier.categories_of([ana], ["moved"]) == {"calendar"}
     # A summary is shown whole and may have been written from any fact: the Messages one counts.
     assert notifier.categories_of([sam], ["moved"]) == {"calendar", "messages"}
+
+
+def test_an_item_shows_no_undo_when_what_it_changed_has_changed_since(real):
+    """``available`` is how a part of June says an Undo no longer fits (a sign-in that was replaced)."""
+    log = state(real).activity
+    still = {"yes": True}
+    log.on_undo("thing.remove", lambda args: None, available=lambda args: still["yes"] and args["id"] == "a")
+    first = log.record("made", "Made a", undo=Undo("thing.remove", "Remove", {"id": "a"}))
+    second = log.record("made", "Made b", undo=Undo("thing.remove", "Remove", {"id": "b"}))
+    shown = {item["id"]: item.get("undo") for item in items(real)["items"]}
+    assert shown[first] is not None and shown[second] is None  # b is not available: no button
+    still["yes"] = False
+    assert all(item.get("undo") is None for item in items(real)["items"])  # and a is not any more
+    fails(undo(real, {"id": first}), 409, "conflict")  # a stale tap does nothing
+
+    def broken(args):
+        raise RuntimeError("can't tell")
+
+    log.on_undo("thing.remove", lambda args: None, available=broken)
+    assert items(real)["items"][0].get("undo") is None  # when it can't be told, there is no Undo

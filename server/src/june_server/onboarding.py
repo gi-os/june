@@ -69,10 +69,14 @@ class Onboarding:
         style_enabled: Callable[[str], bool] | None = None,
         style_connect: Callable[[str], None] | None = None,
         more_sources: Callable[[], list[Source]] | None = None,
+        suggested_sources: Callable[[], list[Source]] | None = None,
+        connector_sources: Callable[[], list[Source]] | None = None,
         reader=None,
         offer_style: bool = True,
     ) -> None:
         self._more_sources = more_sources or list
+        self._suggested_sources = suggested_sources or list  # connectors June suggests: first in Setup
+        self._connector_sources = connector_sources or list  # connectors that are on or connecting: last
         self._delay = settings.sample_delay
         self._uploads = uploads
         # A config file means a real home server: real sources, no invented ones.
@@ -252,7 +256,8 @@ class Onboarding:
             if self._reads(source.id):
                 self._refresh(source)
         on = [source for source in sources if source.status == "on"]
-        sources += self._more_sources()  # listed, but a notes service isn't what Setup reads
+        # Listed, but what these read isn't what Setup shows progress for: a notes service, a connector.
+        sources = [*self._suggested_sources(), *sources, *self._more_sources(), *self._connector_sources()]
         reading = bool(on) and (time.monotonic() < self._reading_until or (self._reader is not None and self._reader.phase() == "recent"))
         if not on:
             stage, states = "connect", ("waiting", "waiting", "waiting")

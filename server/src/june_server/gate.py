@@ -389,6 +389,13 @@ def agent_tool(tools, name: str, arguments: dict, turn: dict) -> Hand:
     return Hand(name, lambda: tools.run(name, arguments, turn))
 
 
+def app_call(runtime, record, manifest, account: str, tool, arguments: dict) -> Hand:
+    """One of an app's tools, in its room (``app_packages/runtime.py``). Returns (what came back, whether it failed)."""
+    return Hand(
+        "use an app's tool", lambda: runtime.call_tool(record, manifest, account, tool, arguments), lambda sent: "failed" if sent[1] else "ok"
+    )
+
+
 def push(apns, token: str, environment: str, payload: dict | Callable[[], dict], **how) -> Hand:
     """One push to one of the owner's phones, through Apple (``push.Apns.send``). Returns a ``push.Delivery``.
 
@@ -402,9 +409,20 @@ def tick_off(state, item_id: str, card=None) -> Hand:
     return Hand("tick off a reminder", _sync(state.reminder_done, item_id, card))
 
 
-def mcp_call(hub, server: str, tool: str, arguments: dict) -> Hand:
-    """A tool on another tool server, by its own names. Returns (what came back, whether it failed)."""
-    return Hand("call a tool server", lambda: hub.call_tool(server, tool, arguments), lambda sent: "failed" if sent[1] else "ok")
+def sign_in(work) -> Hand:
+    """Starting a connector's sign-in, or checking that the service still lets June in (``Connectors.connect``)."""
+    return Hand("sign in to a service", work)
+
+
+def connect(connector) -> Hand:
+    """Say yes to a service June signed in to (``connectors.Connector.approve``): after this its tools are hers to use."""
+    return Hand("connect a service", connector.approve)
+
+
+def mcp_call(hub, server: str, tool: str, arguments: dict, session: int | None = None) -> Hand:
+    """A tool on another tool server, by its own names. Returns (what came back, whether it failed). ``session`` is a
+    connector's sign-in the OK was for: after you sign in again (perhaps as someone else), it doesn't run."""
+    return Hand("call a tool server", lambda: hub.call_tool(server, tool, arguments, session), lambda sent: "failed" if sent[1] else "ok")
 
 
 def research(browse: Callable[[], Awaitable[Any]]) -> Hand:

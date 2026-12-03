@@ -6,39 +6,61 @@ What changed in June, newest first. A release is a signed tag `vX.Y.Z` (see [doc
 
 Nothing yet.
 
-## 0.6.0 (2026-12-02)
+## 0.6.0 (2026-12-03)
 
-Server 0.6.0, API contract 0.8. The first release made the way [docs/releases.md](docs/releases.md) describes.
+Server 0.6.0, API contract 0.11. The first release made the way [docs/releases.md](docs/releases.md) describes.
 
 ### Added
 
-- **Talk to June.** Chat with the local model with wiki memory, calls with speech on the phone and the first words in about a third of a second, and check-ins when something is worth saying.
+- **Talk to June.** Chat with the local model with wiki memory, calls with speech on the phone and the first words in about a third of a second, and check-ins when something is worth saying. After you answer a card from chat, June picks the turn up again and says what happened. Call turns are faster.
+- **June works the problem.** She says what she tried, what she can reach and the next step, not "I can't", and hands a hard one to Claude when that is set up. A factual answer needs a lookup or a source behind it; without one she looks it up first.
 - **Memory.** A wiki of markdown pages, a first import from the phone, place names for photos and visits, and the Today feed, Days and Map.
 - **Desk.** June runs tasks and commands on the home server and asks first, builds on itself through pull requests, and keeps the local model busy when nobody is using it.
+- **Threads, the stream and jobs.** Side threads with a queue each and notes to steer them; one stream for what June raises herself, every item with its source, with Keep and Not now ([server/docs/stream.md](server/docs/stream.md)); one list of what she does on her own ([server/docs/jobs.md](server/docs/jobs.md)).
+- **Research.** A question researched in a clean room with no memory, ending in a report with its sources ([server/docs/research.md](server/docs/research.md)).
+- **Apps and connectors.** June writes and runs small apps ([server/docs/apps.md](server/docs/apps.md)); app packages run in the workroom, with a catalog, `june app` and notes from apps ([server/docs/app-packages.md](server/docs/app-packages.md)); connectors for the apps and services June signs in to as you ([docs/connectors.md](docs/connectors.md)).
+- **Reminders, notifications and What June Did.** June fills out the Reminders app and ticks things off ([server/docs/reminders-app.md](server/docs/reminders-app.md)); push notifications, off until the server has a push key ([server/docs/notifications.md](server/docs/notifications.md)); and an account of what she did.
 - **Claude as an option.** June can run on Claude through the API, act as an MCP client, and serve its memory to Claude as an MCP server.
-- **Mail, Messages and meetings.** Read mail and Messages, tools for calendar, drafts and things for later, meetings from a notes service, and how you write.
-- **Browser.** June's own browser with Bitwarden sign-ins, which you can watch and take over, and buying with a card saved in Bitwarden.
-- **Setup.** `june setup`, `june doctor` and a one-line install; pairing by link, closed unless you open it with `june pair`, and paired devices you can list and remove; the home server installs only releases you sign.
+- **Mail, Messages and meetings.** Read mail and Messages, tools for calendar, drafts and things for later, how you write, meetings from a notes service, and meetings recorded in parts and transcribed at home, with notes that name their sources.
+- **Browser.** June's own browser with Bitwarden sign-ins, which you can watch and take over, and buying with a card saved in Bitwarden or a one-time card for each purchase ([server/docs/one-time-cards.md](server/docs/one-time-cards.md)).
+- **Profile and web client.** A pinned profile and your own instructions; a web client with passkey approvals ([server/docs/web-client.md](server/docs/web-client.md)).
+- **Setup and the box.** `june setup`, `june doctor` and a one-line install; setup asks which model runtime serves June; `june models`, a one-machine setup and a status that says what is really running ([server/docs/models.md](server/docs/models.md)); pairing by link, closed unless you open it with `june pair`, and paired devices you can list and remove; the home server installs only releases you sign.
+- **June keeps herself working.** She watches the model box, says when it is gone and answers what she missed once it is back; `june selftest` checks that she can do her job; `june trace` follows her loop ([docs/self-repair.md](docs/self-repair.md)).
 - **Proposals that last.** Proposals are saved, run out on time, and record who approved them.
-- **Measuring.** A memory test runner, a model bake-off and nightly evals ([server/docs/evals.md](server/docs/evals.md)).
+- **A calmer voice.** `SOUL.md` has a fixed core and a plain day-one voice ([docs/personality.md](docs/personality.md)).
+- **Measuring.** A memory test runner, a model bake-off, nightly evals ([server/docs/evals.md](server/docs/evals.md)) and a weight-training experiment ([server/docs/train-experiment.md](server/docs/train-experiment.md)).
 - **Other networks.** Reaching June with Headscale or plain WireGuard, and running it on a rented machine ([server/docs/network.md](server/docs/network.md), [server/docs/own-cloud.md](server/docs/own-cloud.md)).
 - **Open source.** Apache-2.0 for the code and CC BY 4.0 for the docs, with `SECURITY.md`, `CONTRIBUTING.md` and a weekly dependency audit.
-- **App.** Every screen, Learned, Desk, Settings, accessibility audits in the tests, and the App Store build settings with `ios/release.sh`.
+- **App.** Every screen, Learned, Desk, Settings, accessibility audits in the tests, and the App Store build settings with `ios/release.sh`. Chat shows what June says by herself after a card; the phone signs approvals; Apps, Reminders, threads, the stream and a jobs view; devices with Unpair; and a layered app icon in five colors. Screens for what the server does not serve yet (see Contract) stay hidden.
 
 ### Security
 
 - Signed updates: the home server moves only to a `v*` tag signed by a key kept off that machine ([server/docs/deploy.md](server/docs/deploy.md), "Signed updates").
+- One gate for every action June takes, with grants you give and a taint that follows outside text through a task ([docs/security.md](docs/security.md)).
+- Approvals are signed by the phone. A phone that does not sign yet keeps approving as before until one that signs is paired.
 - Approved commands run in a sandbox, and `june doctor` checks the machine.
-- The workroom, a small Linux VM and proxy for June's browser and tools, is built and tested; nothing runs in it yet ([server/docs/workroom.md](server/docs/workroom.md)).
-- Injection tests: hostile text in pages, mail and tools can't make June leak or act ([server/tests/injection](server/tests/injection/README.md)).
-- Sentinel, an audit log, redaction and a threat model ([docs/security.md](docs/security.md)).
+- The workroom, a small Linux VM and proxy: June's commands, browser and tool programs run in it when the machine has one, and as before when it does not ([server/docs/workroom.md](server/docs/workroom.md)).
+- June's secrets and the Messages reader can move out of the server's account; off until you set it up ([server/docs/zones.md](server/docs/zones.md)).
+- Memory: every fact knows where it came from and recall is fenced as data; facts from first-time mail senders are held for review; the never-send categories (health, money, location) apply to memory too.
+- Notifications are private for a new setup: a push says only "June has something for you", and Approve and Deny never sit under a notification that says nothing.
+- After outside text, every read through an app package asks first and shows what it would send.
+- Connecting a Claude app: registration is closed unless you open it, sign-ins refresh sooner, and connections can be listed and revoked.
+- Injection tests: hostile text in pages, mail, tools and apps can't make June leak or act ([server/tests/injection](server/tests/injection/README.md)).
+- Sentinel, an audit log, redaction and a threat model ([docs/security.md](docs/security.md)), and one table of what June claims about her safety with a test that keeps it honest ([docs/security-claims.md](docs/security-claims.md)).
 - Approved browser sign-ins stay private and on the approved page.
 - Stricter read-only command list (no link stops, `git --output` or `ps` environment reads).
 - A check on every commit for personal data ([tools/README.md](tools/README.md)).
 
+### Known limits
+
+- Push sends nothing until the server has a push key. The app does not register for push or fetch a private notification's words yet, so wait for that before making a key.
+- A home server tests a release with its own Python before it installs it. CI tests on Python 3.12; this release also passes on 3.14.2, which is what a Mac with Homebrew may have today. A newer Python can behave differently, so pin one if you want the two to match.
+- A mail's sender is taken from its From header as Python's mail library reads it, and Python versions read an unusual header differently. The hold on first-time senders decides by that sender, so treat it as a help, not a guarantee; a stricter reading is being worked on.
+- macOS gives the updater and the server 256 open files unless told otherwise. The test suite raises its own limit; the updater and the server's launchd file do not yet.
+
 ### Contract
 
-- API contract 0.8, with the changes in the list at the end of [docs/api.md](docs/api.md): the unavailable error, the pairing link, voice on nights, calls, Live cards and proposals, meetings and work space, June on Claude, and learned writing style.
+- API contract 0.11, with the changes in the list at the end of [docs/api.md](docs/api.md). 0.8: the unavailable error, the pairing link, voice on nights, calls, Live cards and proposals, meetings and work space, June on Claude, and learned writing style. 0.9: Apps, connectors, notifications, What June Did and Reminders. 0.10: device keys and signed approvals, grants, devices, outside apps, the gate, autonomy and private notifications. 0.11: threads, your profile and instructions, app packages and their notes, the stream, jobs, research, one-time cards, the web client, meetings recorded in parts and more. The number says which version the server follows, not that every route in it is built: one it does not serve yet answers `404`, and the app hides that feature. Not served in this release: the gate's pause, resume and log routes, autonomy settings, the Drafts folder and the mail send switch, stopping a Desk task, more than one account per connector, and Siri, widgets and Live Activities.
 
 ## 0.1.0 (2026-12-02)
 

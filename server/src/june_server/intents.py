@@ -44,13 +44,13 @@ VERSION = 1
 
 # The kinds an approval needs Face ID for (the `auth` key): money, sending as you, sign-ins, commands,
 # a new connector or skill, a new device, and any change to the rules. Everything else is `tap`.
-MONEY = frozenset({"purchase", "payment", "browser.checkout"})
+MONEY = frozenset({"purchase", "payment", "browser.checkout", "app.spend"})
 AUTH = MONEY | frozenset({
     "mail.send", "message.send", "browser.signin", "secret.read", "command.run",
-    "mcp.connect", "skill.install", "device.add", "policy.change",
+    "mcp.connect", "skill.install", "device.add", "policy.change", "app.install", "app.link",
 })
 # Approved only once, never as a grant.
-ONCE_ONLY = frozenset({"device.add", "policy.change", "mcp.connect", "skill.install", "pinned.write", "job.change"})
+ONCE_ONLY = frozenset({"device.add", "policy.change", "mcp.connect", "skill.install", "pinned.write", "job.change", "app.install", "app.link"})
 # Only change your own settings and devices, so they can be approved, and run, while June is paused.
 WHILE_PAUSED = frozenset({"device.add", "policy.change"})
 

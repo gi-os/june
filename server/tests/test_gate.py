@@ -55,6 +55,7 @@ ALLOWED = {
     "rooms.py": {"run", "put", "spawn"},  # the rooms' back ends for commands, the browser and tool programs
     "commands.py": {"write_file", "run_command"},  # Commands.run_in_room, which only the gate calls
     "routes/pinned.py": {"owner_edit"},  # a PATCH from an app device: the owner's own hand
+    "app_packages/runtime.py": {"run", "put", "spawn", "call_tool"},  # an app's rooms, and AppRuntime.call_tool, which only the gate calls
 }
 
 
@@ -395,7 +396,7 @@ def test_a_tool_that_runs_at_once_asks_after_a_page(browsing):
     june.mcp = FakeHub()
     sent: list = []
 
-    async def call_tool(server, tool, arguments):
+    async def call_tool(server, tool, arguments, session=None):
         sent.append(arguments)
         return "found", False
 
@@ -645,10 +646,19 @@ class FakeHub:
     def needs_ok(self, name):
         return False
 
-    async def call_tool(self, server, tool, arguments):
+    def connector(self, server):
+        return False
+
+    def session(self, server):
+        return None
+
+    def shown(self, server):
+        return server
+
+    async def call_tool(self, server, tool, arguments, session=None):
         return self.answer, False
 
-    async def definitions(self):
+    async def definitions(self, skip=()):
         return []
 
     async def stop(self):
