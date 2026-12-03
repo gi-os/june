@@ -97,7 +97,6 @@ struct ChatView: View {
             HStack(alignment: .top, spacing: 10) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("june").serif(28, relativeTo: .title)
-                    Text("One conversation since Oct 2").font(.footnote).foregroundStyle(Color.ink3)
                 }
                 Spacer()
             }

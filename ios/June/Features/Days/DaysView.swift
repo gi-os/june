@@ -144,19 +144,9 @@ private struct DaySheet: View {
         VStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    Group {
-                        if typeSize >= .xLarge {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("FILLED IN BY JUNE").font(.caption.weight(.semibold)).tracking(0.6)
-                                Text("Calendar · Mail · Chats · Photos").font(.caption)
-                            }
-                        } else {
-                            HStack(spacing: 6) {
-                                Text("FILLED IN BY JUNE").font(.caption.weight(.semibold)).tracking(0.6)
-                                Spacer(minLength: 4)
-                                Text("Calendar · Mail · Chats · Photos").font(.caption)
-                            }
-                        }
+                    HStack(spacing: 6) {
+                        Text("FILLED IN BY JUNE").font(.caption.weight(.semibold)).tracking(0.6)
+                        Spacer(minLength: 4)
                     }
                     .foregroundStyle(Color.ink3)
                     .background(Color.gridPaper)

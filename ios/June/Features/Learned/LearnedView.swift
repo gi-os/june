@@ -43,12 +43,22 @@ struct LearnedView: View {
 
     private static let words = ["No", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine"]
 
+    /// "No changes yet", "One change", "Two changes" up to "Nine changes", then "12 changes".
+    static func changesLine(_ count: Int) -> String {
+        switch count {
+        case ..<1: "No changes yet"
+        case 1: "One change"
+        case 2...9: "\(words[count]) changes"
+        default: "\(count) changes"
+        }
+    }
+
     private var header: some View {
         let count = selected?.changes.count ?? 0
         return VStack(alignment: .leading, spacing: 6) {
             Text("While you slept").serif(36, relativeTo: .largeTitle).accessibilityAddTraits(.isHeader)
             HStack(spacing: 12) {
-                Text(count == 0 ? "No changes yet" : "\(Self.words[min(count, 9)]) \(count == 1 ? "change" : "changes") · all can be undone")
+                Text(Self.changesLine(count))
                     .font(.footnote).foregroundStyle(Color.ink3)
                 Spacer(minLength: 0)
                 NavigationLink {

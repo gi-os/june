@@ -166,7 +166,11 @@ struct JobDecodingTests {
         job.paused = true
         #expect(JobText.next(job, now: now) == "Paused")
         job.paused = false; job.nextAt = nil
+        #expect(JobText.next(job, now: now) == nil)     // no repeat given and no time: its "Runs" line says when
+        job.repeatEvery = .once
         #expect(JobText.next(job, now: now) == "Won't run again")
+        job.repeatEvery = .weekdays
+        #expect(JobText.next(job, now: now) == nil)
         job.running = true
         #expect(JobText.next(job, now: now) == "Running now")
         let run = JobRun(id: "r", at: now.addingTimeInterval(-26 * 3600), result: .done, summary: "Filed 12 mails")
@@ -203,7 +207,7 @@ struct JobsStoreTests {
         #expect(store.jobs.first?.paused == false && store.jobs.contains { $0.id == first.id && !$0.paused })
         // Resuming puts its schedule back: it is due again, and in its place in the order.
         let resumed = try #require(store.jobs.first { $0.id == first.id })
-        #expect(resumed.nextAt != nil && JobText.next(resumed).hasPrefix("Next "))
+        #expect(resumed.nextAt != nil && JobText.next(resumed)?.hasPrefix("Next ") == true)
         #expect(store.jobs.first?.id == first.id)
     }
 

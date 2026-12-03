@@ -69,7 +69,6 @@ struct TodayView: View {
         HStack(spacing: 10) {
             Text("june").serif(28, relativeTo: .title)
             Spacer()
-            Text("Awake").font(.caption.weight(.medium))
             PebbleView(pebble: .clay, width: 30, height: 26)
             if wide { settingsButton }
         }

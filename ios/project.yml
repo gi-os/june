@@ -78,7 +78,7 @@ targets:
         NSPhotoLibraryUsageDescription: June reads the date and place of your photos, not the pictures, to fill in your days.
         NSLocationWhenInUseUsageDescription: June notes where you are when it syncs, to fill in your days.
         NSLocalNetworkUsageDescription: June talks to your home server on this network.
-        NSFaceIDUsageDescription: June asks for Face ID or Touch ID before approving anything that costs money.
+        NSFaceIDUsageDescription: June asks for Face ID or Touch ID before approving a purchase, a command or a change to what June may do.
         # june://pair links from the server (contract 0.3.2).
         CFBundleURLTypes:
           - CFBundleURLName: $(PRODUCT_BUNDLE_IDENTIFIER)

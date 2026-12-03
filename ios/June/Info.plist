@@ -49,7 +49,7 @@
 	<key>NSContactsUsageDescription</key>
 	<string>June reads your contacts and sends them to your June server, so it knows who people are.</string>
 	<key>NSFaceIDUsageDescription</key>
-	<string>June asks for Face ID or Touch ID before approving anything that costs money.</string>
+	<string>June asks for Face ID or Touch ID before approving a purchase, a command or a change to what June may do.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>June talks to your home server on this network.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>

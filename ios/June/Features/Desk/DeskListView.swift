@@ -139,7 +139,7 @@ struct NewTaskSheet: View {
                         .frame(minHeight: 44)
                     Picker("Agent", selection: $agentId) {
                         ForEach(ready) { agent in
-                            Text("\(agent.name) · \(agent.where == .cloud ? "Cloud" : "On your Mac")").tag(agent.id)
+                            Text("\(agent.name) · \(agent.where == .cloud ? "Cloud" : "At home")").tag(agent.id)
                         }
                     }
                     .frame(minHeight: 44)
