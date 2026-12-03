@@ -80,10 +80,10 @@ struct GateView: View {
             }
         } footer: {
             if gate.canPause == false {
-                if current.paused { Text("June won't act until she is resumed on the server. Chat and reading still work.") }
+                if current.paused { Text("June will not act until she is resumed on the server. Chat and reading still work.") }
             } else {
                 Text(current.paused
-                     ? "June won't act until you resume. Chat and reading still work."
+                     ? "June will not act until you resume. Chat and reading still work."
                      : "Pausing stops June at once. Resuming asks for Face ID.")
             }
         }
@@ -142,9 +142,9 @@ enum GateText {
         return rows
     }
 
-    static func relative(_ date: Date, now: Date = .now) -> String {
+    static func relative(_ date: Date, now: Date = .now, locale: Locale = .autoupdatingCurrent) -> String {
         let f = RelativeDateTimeFormatter()
-        f.locale = Locale(identifier: "en_US")
+        f.locale = locale
         f.unitsStyle = .full
         return f.localizedString(for: date, relativeTo: now)
     }
@@ -198,7 +198,7 @@ struct GateRouteSheet: View {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         case .nothing:
-            Text("This server doesn't have that.")
+            Text("This server does not have that.")
                 .foregroundStyle(Color.ink3)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }

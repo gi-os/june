@@ -534,7 +534,7 @@ struct GateWireTests {
         GateStubProtocol.answer(host: host, status: 403, body: #"{"error":{"code":"wrong_scope","message":"No"}}"#)
         let store = GateStore(api: client)
         await store.pause()
-        #expect(store.errorMessage == "This phone's pairing can't change that. Pair it again in Settings.")
+        #expect(store.errorMessage == "This phone's pairing cannot change that. Pair it again in Settings.")
     }
 }
 

@@ -16,7 +16,7 @@ final class CallListener: @unchecked Sendable {
         case formatUnavailable
         var errorDescription: String? {
             switch self {
-            case .unsupportedLanguage: "Speech recognition doesn't support this language on this phone."
+            case .unsupportedLanguage: "Speech recognition does not support this language on this phone."
             case .modelMissing: "Could not get the speech model. Connect to the internet once, then try again."
             case .formatUnavailable: "Could not start speech recognition."
             }
