@@ -4,12 +4,14 @@ privacy allows it, more rounds, and a long message with several asks taken one b
 import dataclasses
 import datetime as dt
 import json
+import threading
 
 import pytest
 
 from fake_anthropic import fake_claude  # noqa: F401 (fixture)
 from fake_anthropic import tool_call as claude_tool
 from fake_model_server import tool_call
+from helpers import until
 from june_server import brain, capabilities, hustle
 from june_server.config import GpuSettings, McpServerSettings, McpSettings
 from june_server.privacy import PrivacyStore
@@ -80,7 +82,7 @@ def test_what_i_can_do_is_offered_and_answers_from_live_state(home, fake_model):
     assert "run at once: " in text and "cat" in text and "an approval card" in text
     assert f"the GPU box: {fake_model.url}" in text  # the model at home may know the address
     assert "folders: june/" in text
-    assert "never sent to the cloud: messages, health, money, location, and recordings" in text
+    assert "never sent to the cloud: mail, messages, health, money, location, and recordings"  # mail is in the default now (autonomy and budgets) in text
     assert "Tool servers:\n- none set up" in text
 
 
@@ -236,6 +238,82 @@ def test_a_turn_on_claude_is_never_handed_on(home, fake_model, fake_claude):
     assert reply["where"] == "cloud" and reply["text"] == hustle.GARBLED
     assert len(fake_claude.calls) == 2 and fake_model.calls == []
 
+
+def side_thread(client, text: str, **body) -> str:
+    """A side thread from a message of yours in main (threads.py)."""
+    send(client, text=text, **body)
+    asked = next(m for m in client.get("/v1/chat/messages").json() if m["text"] == text)
+    return client.post("/v1/chat/threads", json={"from": {"kind": "message", "id": asked["id"]}}).json()["id"]
+
+
+def test_a_hand_off_in_a_side_thread_stays_in_that_thread(home, fake_model, fake_claude):
+    cloud(home, "allowed")
+    fake_model.replies.append("photos and backups, mostly.")
+    thread = side_thread(home, "what's on the disk")
+    fake_claude.replies.append("the kettle is on.")
+    done(send(home, text="is the kettle on", agent="claude"))  # in main, after the thread began
+    fake_model.replies += [BROKEN, BROKEN]
+    fake_claude.replies.append("the backups take most of it.")
+    reply = done(send(home, text="which part is biggest", agent="auto", thread=thread))
+    assert reply["where"] == "cloud" and reply["text"].startswith(hustle.HANDED)
+    assert reply["id"] in [m["id"] for m in home.get("/v1/chat/messages", params={"thread": thread}).json()]
+    assert reply["id"] not in [m["id"] for m in home.get("/v1/chat/messages").json()]
+    assert "kettle" not in str(fake_claude.calls[-1].body)  # Claude read the thread, not main
+
+
+def test_a_side_thread_that_keeps_its_turns_home_never_hands_one_to_claude(home, fake_model, fake_claude):
+    cloud(home, "allowed")
+    fake_model.replies.append("about 400 left.")
+    thread = side_thread(home, "how much money is left in the bank account", agent="local")
+    fake_model.replies += [BROKEN, BROKEN]
+    reply = done(send(home, text="and after rent?", agent="auto", thread=thread))
+    assert reply["where"] == "local" and reply["text"] == hustle.GARBLED
+    assert fake_claude.calls == []
+
+
+
+def stuck_after_a_note(client, fake_model, note: str) -> list:
+    """A turn on `auto` that reads a steer note between its rounds, then comes out garbled twice: its events."""
+    fake_model.replies += [{"tool_calls": [tool_call("list_files", {})], "content": "", "slow": 0.3}, BROKEN, BROKEN]
+    ended: dict = {}
+    asking = threading.Thread(target=lambda: ended.update(events=send(client, text="find the lease document", agent="auto")), daemon=True)
+    asking.start()
+    until(lambda: fake_model.calls)
+    assert client.post("/v1/chat/steer", json={"text": note}).status_code == 200
+    asking.join(30)
+    return ended["events"]
+
+
+def test_a_note_read_at_home_goes_to_claude_with_the_turn(home, fake_model, fake_claude):
+    cloud(home, "allowed")
+    fake_claude.replies.append("it's in the archive.")
+    reply = done(stuck_after_a_note(home, fake_model, "only check the archive"))
+    assert reply["where"] == "cloud" and reply["text"].startswith(hustle.HANDED)
+    assert "only check the archive" in str(fake_claude.calls[0].body)
+
+
+def test_a_note_that_stays_home_keeps_the_turn_home(home, fake_model, fake_claude):
+    cloud(home, "allowed")
+    reply = done(stuck_after_a_note(home, fake_model, "and how much money is left in the bank account"))
+    assert reply["where"] == "local"
+    assert reply["text"].startswith("hm, that came out garbled, and Claude can't step in: it's about money")
+    assert fake_claude.calls == []
+
+
+def test_a_note_is_checked_again_when_claude_starts(home, fake_model, fake_claude, monkeypatch):
+    cloud(home, "allowed")
+    allowed = hustle.Watch._hand_off
+
+    def then_stricter(watch) -> bool:
+        took = allowed(watch)
+        if took:
+            watch.state.privacy.settings.cloud = "ask"  # changed just after the hand-off was allowed
+        return took
+
+    monkeypatch.setattr(hustle.Watch, "_hand_off", then_stricter)
+    events = stuck_after_a_note(home, fake_model, "only check the archive")
+    assert events[-1] == ("error", {"code": "unavailable", "message": "Your privacy settings changed, so this stopped."})
+    assert fake_claude.calls == []
 
 # --- rounds and rambles ---------------------------------------------------------------------------
 
@@ -498,7 +576,9 @@ def test_claude_is_told_no_counts_details_or_what_stays_home(home, monkeypatch):
     monkeypatch.setattr(state.onboarding, "setup", lambda: SimpleNamespace(sources=sources))
     at_home = capabilities.summary(state, {"brain": state.local_brain}, [])
     assert "- Mail: on, 812 items (mail.example.com is slow)" in at_home and "- Messages: on, 40 items" in at_home
-    in_cloud = capabilities.summary(state, {"withheld": state.withheld_for(state.cloud_brain())}, [])
+    by_default = capabilities.summary(state, {"withheld": state.withheld_for(state.cloud_brain())}, [])
+    assert "- Mail: kept home from the cloud" in by_default  # mail is in the default never-send now
+    in_cloud = capabilities.summary(state, {"withheld": frozenset({"messages"})}, [])  # a mailbox the owner lets Claude see
     assert "- Mail: on\n" in in_cloud and "812" not in in_cloud and "example.com" not in in_cloud
     assert "- Messages: kept home from the cloud" in in_cloud and "40" not in in_cloud
 

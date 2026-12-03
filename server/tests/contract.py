@@ -373,6 +373,7 @@ CARD = {
     "sources": [SOURCE_REF],
     "stream": Opt(STREAM),
     "created_at": iso_time,
+    "thread_id": Opt(prefixed("thr_")),  # 0.11
 }
 TODAY = {"date": date, "greeting": text, "summary": text, "cards": [CARD]}
 TODAY_EVENTS = {"card": CARD, "remove": {"id": ident}, "proposal": PROPOSAL, "ready": {}}
@@ -406,6 +407,32 @@ MESSAGE = {
     "tools": [{"summary": text}],
     "skills": [{"name": text, "event": OneOf("new", "used")}],
     "model": text,
+    # 0.11: threads, queue and steer
+    "thread": Opt(ident),
+    "threads": Opt([{"id": prefixed("thr_"), "title": text, "count": integer}]),
+    "steer": Opt(boolean),
+}
+STEER = {
+    "id": prefixed("stn_"),
+    "text": text,
+    "status": OneOf("waiting", "read", "sent", "missed"),
+    "at": iso_time,
+    "message_id": Opt(ident),
+}
+THREAD = {
+    "id": prefixed("thr_"),
+    "title": text,
+    "from": {"kind": OneOf("message", "card"), "id": ident, "title": text},
+    "created_at": iso_time,
+    "updated_at": iso_time,
+    "count": integer,
+    "archived": Opt(boolean),
+}
+QUEUE = {
+    "thread": ident,
+    "working": boolean,
+    "reply_to": Opt(ident),
+    "items": [{"id": ident, "text": text, "images": Opt([IMAGE_REF]), "created_at": iso_time, "position": integer}],
 }
 CHAT_EVENTS = {
     "delta": {"text": text},
@@ -416,6 +443,8 @@ CHAT_EVENTS = {
     "consent": {"id": ident, "agent": ident, "reason": text, "shares": [text]},
     "done": MESSAGE,
     "error": {"code": code, "message": text},
+    "queued": {"id": ident, "position": integer},  # 0.11
+    "steer": STEER,  # 0.11
 }
 
 # --- wiki -------------------------------------------------------------------
@@ -510,6 +539,7 @@ TASK_EVENTS = {
     "approval": {"id": ident, "title": text, "command": text, "explain": text, "proposal_id": Opt(prefixed("prop_"))},
     "change": {"label": text, "before": text, "after": text},
     "status": {"status": TASK_STATUS},
+    "steer": STEER,  # 0.11
 }
 
 # --- setup ------------------------------------------------------------------

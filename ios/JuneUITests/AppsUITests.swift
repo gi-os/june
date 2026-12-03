@@ -188,7 +188,8 @@ final class AppsUITests: XCTestCase {
         offer.tap()
 
         let keep = element(app, "app-keep")
-        XCTAssertTrue(keep.waitForExistence(timeout: 10), "No Keep button on a suggested app")
+        if !keep.waitForExistence(timeout: 10) { print("KEEPTREE", app.debugDescription) }
+        XCTAssertTrue(keep.exists, "No Keep button on a suggested app")
         XCTAssertTrue(element(app, "app-notnow").exists)
         // Until it is kept, its buttons do nothing.
         let add = app.buttons["Add a Coffee"].firstMatch

@@ -545,6 +545,14 @@ class ModelError(Exception):
     """The model server did not answer, or answered with an error."""
 
 
+class SettingsChanged(ModelError):
+    """The privacy settings got stricter in the middle of a turn, so it stopped. Said as it is, never as a model
+    that's down (``State.model_down``, ``BrainWatch.failed_turn``), whichever model the turn began on."""
+
+    def __init__(self) -> None:
+        super().__init__("Your privacy settings changed, so this stopped.")
+
+
 # The brain watch for each model server, by its address, so every client June makes for it (chat, calls, a
 # Desk agent) is timed. Weak: a server that is gone takes its watch with it.
 WATCHES: weakref.WeakValueDictionary = weakref.WeakValueDictionary()

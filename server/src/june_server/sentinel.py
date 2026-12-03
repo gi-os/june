@@ -186,6 +186,7 @@ KINDS: dict[str, Kind] = {
     "app.change": Kind("ask", limit=(60, HOUR)),  # an app tool that changes something
     "app.spend": Kind("ask", floor="ask", spends=True, limit=(10, DAY)),
     "app.install": Kind("ask", floor="ask", limit=(10, DAY)),  # an install, an update that reaches further, outside code
+    "app.link": Kind("ask", floor="ask", limit=(20, DAY)),  # an app's notes may lead June to a tool
     # June may never change her own rules or settings.
     "config.write": Kind("deny", floor="deny"),
     "sentinel.write": Kind("deny", floor="deny"),
