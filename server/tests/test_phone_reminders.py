@@ -686,3 +686,12 @@ def test_a_rule_made_while_a_batch_waits_for_its_first_title_holds_it_too(phone)
     state.gate.sentinel.add_rule("reminders.add", "Buy *", "deny")
     assert approve_and_wait(phone, proposal)["status"] == "failed"
     assert tasks(phone) == []
+
+
+def test_a_failed_tick_off_does_not_reopen_what_the_phone_has_since_said_is_done(phone):
+    state = june(phone)
+    use(phone, state, "complete_reminder", title="Pay rent")
+    (task,) = tasks(phone)
+    send_items(phone, "reminders", {"id": "r1", "kind": "reminder", "at": local(8), "title": "Pay rent", "data": {"due": True, "done": True}})  # the phone's own word
+    report(phone, task["id"], "failed", error="Too late")
+    assert state.importer.items("reminders")["r1"]["data"]["done"] is True
