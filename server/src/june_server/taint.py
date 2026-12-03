@@ -11,9 +11,8 @@ source, not only from a tool's answer:
 - **Files.** A file in June's workspace is hers only when she wrote it in a turn that read nothing from outside (or
   it was there before this record began). One written in a tainted turn, or by a command (a download, a clone), or
   put there by anything else, is outside text when read.
-- **Skills.** A skill is the owner's when it came with June, was saved in a clean turn, or was approved on a card
-  that showed it, or was there before this record began. Any other (installed, copied in, changed on disk) is
-  outside text in every prompt that lists it.
+- **Skills.** A skill's own ``origin`` (``brain.skill_counts_as``) says whether it is the owner's: one followed or
+  opened that isn't taints the turn.
 - **Wiki facts.** A recalled fact counts as outside unless its origin is the owner's own words (``yours``): mail, a
   message, an invite, a web page or a connector's answer, and the owner's other data too.
 - **Jobs.** A reminder or a scheduled task set up in a tainted turn carries the taint to when it fires.
@@ -60,10 +59,6 @@ GIT_NAMES = frozenset({"status", "branch"})
 
 def text_hash(*parts: str) -> str:
     return hashlib.sha256("\n".join(parts).encode()).hexdigest()
-
-
-def skill_hash(skill) -> str:
-    return text_hash(skill.name, skill.description, skill.instructions)
 
 
 # --- wiki facts ---------------------------------------------------------------------------------
@@ -157,21 +152,19 @@ class LinkFilter:
 
 
 class Outside:
-    """The record: which of June's messages, files, skills and jobs hold outside text."""
+    """The record: which of June's messages, files and jobs hold outside text."""
 
-    def __init__(self, path: Path | None, workspace: Path, skills_folder: Path | None = None, bundled: Iterable[str] = ()) -> None:
+    def __init__(self, path: Path | None, workspace: Path) -> None:
         self.path = path
         self.workspace = Path(workspace)
-        self.bundled = frozenset(bundled)
         self._lock = threading.RLock()
         self.messages: dict[str, str] = {}
         self.files: dict[str, list[str]] = {}  # path -> hashes of the versions that are June's own
-        self.skills: dict[str, list[str]] = {}  # name -> hashes of the versions that are the owner's
         self.jobs: dict[str, str] = {}
         first = not (path and path.is_file())
         self._load()
         if first:
-            self._begin(skills_folder)
+            self._begin()
 
     def _load(self) -> None:
         if not (self.path and self.path.is_file()):
@@ -179,23 +172,17 @@ class Outside:
         try:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
         except (OSError, ValueError) as problem:
-            # Nothing is the owner's then: every file and skill counts as outside until June writes it again.
+            # Nothing is the owner's then: every file counts as outside until June writes it again.
             log.warning("outside.json can't be read (%s); everything counts as outside", type(problem).__name__)
             raw = {}
         raw = raw if isinstance(raw, dict) else {}
         self.messages = {str(k): str(v) for k, v in (raw.get("messages") or {}).items()}
         self.files = {str(k): list(v) for k, v in (raw.get("files") or {}).items() if isinstance(v, list)}
-        self.skills = {str(k): list(v) for k, v in (raw.get("skills") or {}).items() if isinstance(v, list)}
         self.jobs = {str(k): str(v) for k, v in (raw.get("jobs") or {}).items()}
 
-    def _begin(self, skills_folder: Path | None) -> None:
+    def _begin(self) -> None:
         """The first start with this record: what is already there was put there before outside text was tracked,
         so it counts as the owner's. From now on only what June writes in a clean turn does."""
-        if skills_folder is not None and skills_folder.is_dir():
-            from .skills import SkillStore
-
-            for skill in SkillStore._read(skills_folder).values():
-                self.skills.setdefault(skill.name, []).append(skill_hash(skill))
         if self.workspace.is_dir():
             for path in self._walk(self.workspace):
                 if (text := _plain_text(path)) is not None:
@@ -205,7 +192,7 @@ class Outside:
     def _save(self) -> None:
         if self.path is None:
             return
-        body = {"messages": self.messages, "files": self.files, "skills": self.skills, "jobs": self.jobs}
+        body = {"messages": self.messages, "files": self.files, "jobs": self.jobs}
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             descriptor, scratch = tempfile.mkstemp(dir=self.path.parent, prefix=".outside.", suffix=".tmp")
@@ -336,27 +323,6 @@ class Outside:
                 if self.any_outside(named or [folder]):
                     return True
         return False
-
-    # --- skills ---
-
-    def skill_saved(self, skill, *, own: bool) -> None:
-        with self._lock:
-            if own:
-                kept = self.skills.setdefault(skill.name, [])
-                digest = skill_hash(skill)
-                if digest not in kept:
-                    kept.append(digest)
-                    del kept[:-20]
-            else:
-                self.skills.pop(skill.name, None)
-            self._save()
-
-    def skill_outside(self, skill, shipped: dict | None = None) -> bool:
-        """Whether a skill is outside text: not one that came with June, nor a version the owner's turns saved."""
-        if shipped and shipped.get(skill.name) == skill:
-            return False
-        with self._lock:
-            return skill_hash(skill) not in self.skills.get(skill.name, [])
 
     # --- jobs ---
 

@@ -170,18 +170,62 @@ def test_a_damaged_policy_file_pauses_june_instead_of_opening_her_up(tmp_path, c
     assert sentinel.summary()["policy_problem"]
 
 
-def test_bad_entries_in_the_policy_file_are_ignored_not_trusted(tmp_path, clock):
-    settings_file(
-        tmp_path,
-        verdicts={"command.run": "sure", "memory.write": "ask"},
-        rules=[{"kind": "mcp.call", "verdict": "yes"}, "junk"],
-        limits={"command.run": {"max": "x"}},
-        profile="nonsense",
-    )
+def test_an_entry_in_the_policy_file_that_cannot_be_read_pauses_june(tmp_path, clock):
+    # Skipping it could leave June looser than the owner meant ("Deny" for "deny"), so it is not skipped.
+    for bad in (
+        {"verdicts": {"file.write": "Deny"}},
+        {"rules": [{"kind": "mcp.call", "verdict": "yes"}]},
+        {"rules": ["junk"]},
+        {"limits": {"command.run": {"max": "x"}}},
+        {"profile": "nonsense"},
+    ):
+        (tmp_path / "sentinel.json").write_text(json.dumps(bad))
+        sentinel = make(tmp_path, clock)
+        assert sentinel.paused and sentinel.summary()["policy_problem"], bad
+        assert sentinel.check_now("file.write").verdict == "deny" and sentinel.check_now("file.read").verdict == "allow"
+
+
+def test_a_name_the_sentinel_does_not_know_pauses_june(tmp_path, clock):
+    # A misspelled kind or key would otherwise be kept and do nothing, leaving June looser than the owner meant.
+    for bad in (
+        {"rules": [{"kind": "browser.navgate", "target": "*", "verdict": "deny"}]},
+        {"verdicts": {"browser.navgate": "deny"}},
+        {"limits": {"browser.navgate": {"max": 1, "per": 60}}},
+        {"rule": [{"kind": "browser.navigate", "target": "*", "verdict": "deny"}]},
+        {"verdict": {"browser.navigate": "deny"}},
+        {"rules": [{"kind": "browser.navigate", "taget": "*", "verdict": "deny"}]},
+        {"rules": [{"kind": "nothing.*", "target": "*", "verdict": "deny"}]},
+    ):
+        (tmp_path / "sentinel.json").write_text(json.dumps(bad))
+        sentinel = make(tmp_path, clock)
+        assert sentinel.paused and sentinel.check_now("browser.navigate", "https://shop.example").verdict == "deny", bad
+
+
+def test_a_rules_kind_is_read_whatever_its_case(tmp_path, clock):
+    settings_file(tmp_path, rules=[{"kind": "Browser.Navigate", "target": "*", "verdict": "deny"}, {"kind": "MCP.*", "target": "*", "verdict": "deny"}])
     sentinel = make(tmp_path, clock)
-    assert sentinel.check_now("command.run").verdict == "ask"
-    assert sentinel.check_now("memory.write").verdict == "ask"
-    assert sentinel.check_now("mcp.call", "a/b").verdict == "ask"
+    assert not sentinel.paused
+    assert sentinel.check_now("browser.navigate", "https://shop.example").verdict == "deny"
+    assert sentinel.check_now("mcp.trusted", "notes/search").verdict == "deny"
+
+
+def test_only_a_kind_june_knows_can_be_set(sentinel):
+    for kind in ("browser.navgate", "nothing.*"):
+        with pytest.raises(ValueError):
+            sentinel.set_verdict(kind, "deny") if not kind.endswith("*") else sentinel.add_rule(kind, "*", "deny")
+    with pytest.raises(ValueError):
+        sentinel.add_rule("browser.navgate", "*", "deny")
+    assert s.main(["--data", str(sentinel.data_dir), "deny", "browser.navgate"]) == 2  # the command line says no too
+
+
+def test_paused_true_in_the_policy_file_is_a_pause(tmp_path, clock):
+    settings_file(tmp_path, paused=True)
+    assert make(tmp_path, clock).paused
+
+
+def test_a_config_cap_that_is_not_an_amount_refuses_every_purchase(tmp_path, clock):
+    sentinel = make(tmp_path, clock, cap="50 EUR")
+    assert sentinel.check_now("purchase", cost="1").denied
 
 
 def test_a_change_to_the_file_is_seen_by_a_running_server(tmp_path, clock):

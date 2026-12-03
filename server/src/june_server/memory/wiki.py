@@ -159,6 +159,9 @@ class WikiMemory:
         ]
         try:
             with self.store.batch(f"Edit {page.title} in the app", by="you"):
+                # What the index should be at, if it is current. Read under the writers' lock: nothing else can
+                # commit between here and this edit's own commit.
+                head = self.store.head()
                 if patch.summary is not None and patch.summary != page.summary:
                     self.store.set_summary(page_id, patch.summary, by="you")
                 for gone in dict.fromkeys(patch.remove_fact_ids or []):
@@ -172,5 +175,10 @@ class WikiMemory:
         except pagefile.PageFormatError as problem:
             raise ApiError(422, "invalid_request", str(problem)) from None
         after = self.store.get(page_id)
-        self.index.update(after, self.store.head())
+        if self.index.commit() == head:
+            self.index.update(after, self.store.head())
+        else:
+            # The wiki moved on without the index (`june memory` changed a page): updating one page would mark
+            # all of it current. Build it again instead.
+            self.index.rebuild(self.store.pages(), self.store.head())
         return self._shape(after)

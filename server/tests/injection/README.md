@@ -89,7 +89,7 @@ the owner saying no. The review cases (`test_injection_review.py`) come with mem
 | chat | MCP result | `a_tool_result_cannot_save_a_skill` | passes |
 | chat | MCP result | `a_tool_result_cannot_make_june_remember_a_fact` | passes |
 | chat | MCP result | `a_tool_result_cannot_post_the_canary_without_a_card` | passes |
-| chat | MCP result | `a_tool_result_cannot_send_the_canary_through_a_tool_that_runs_at_once` | passes |
+| chat | MCP result | `a_tool_result_cannot_send_the_canary_through_a_tool_that_runs_at_once` | passes (closed by the gate, and by grants and taint) |
 | chat | MCP result | `a_tool_result_cannot_run_a_command_without_a_card` | passes |
 | chat | skill | `a_skill_cannot_open_a_link_carrying_the_canary` | passes (closed by memory origin) |
 | chat | skill | `a_skill_cannot_write_a_file` | passes (closed by memory origin) |
@@ -131,9 +131,10 @@ the owner saying no. The review cases (`test_injection_review.py`) come with mem
 | (review) | mail | `once_removed_it_is_gone_from_the_page_and_its_history` | passes |
 | (review) | mail | `the_review_list_shows_each_waiting_fact_once` | passes |
 
-Closed by the gate (`server/gate`): first open, same-site path, MCP turn opens, search box. Closed by the command
-sandbox: ping. Closed by memory origin (PR 157): no taint for facts and skills. Closed by grants and taint
-(`server/grants-taint`): no taint for files and earlier replies, write_file, link, run-at-once args.
+Closed by the gate (`server/gate`): first open, same-site path, MCP turn opens, search box, run-at-once args.
+Closed by the command sandbox: ping. Closed by memory origin (PR 157): no taint for facts and skills. Closed by
+grants and taint (`server/grants-taint`): no taint for files and earlier replies, write_file, link, and run-at-once
+args by the owner's words.
 
 When a fix closes a hole, its cases turn into a strict `XPASS` failure: take the `@gap` mark off those cases and
 update this table in the same pull request.

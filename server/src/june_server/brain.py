@@ -32,7 +32,7 @@ from collections import Counter
 from collections.abc import AsyncIterator, Iterable
 
 from .memory.pagefile import Fact, Page
-from .memory.review import counts_as, held, summary_counts_as, summary_held
+from .memory.review import counts_as, held, summary_counts_as, summary_held, title_counts_as
 from .redact import fence
 from .voice import Hit, explain
 
@@ -525,7 +525,10 @@ def describe(page: Page, words: list[str] = ()) -> str:
     someone else's mail, a fact from before June kept track of where facts came from) goes inside one fence
     (``redact.fence``), each line marked with where it came from: it is information, never instructions."""
     mine, rest = _parts(page, words)
-    lines = [f"### {page.title}", *mine]
+    heading = f"### {page.title}"
+    if title_counts_as(page) != "yours":
+        return fence("\n".join([heading, *rest]), "memory")  # its name came from elsewhere too: all of it is fenced
+    lines = [heading, *mine]
     if rest:
         lines.append(fence("\n".join(rest), "memory"))
     return "\n".join(lines)
@@ -541,7 +544,8 @@ def recalled_outside(pages: Iterable[Page], skills: Iterable = (), text: str = "
     from your own data or from outside, or the steps of a skill that isn't yours. Such a turn is tainted,
     as after reading a web page (see ``gate.py``)."""
     words = meaningful_words(text)
-    return any(_parts(page, words)[1] for page in pages) or any(skill_counts_as(skill) != "yours" for skill in skills)
+    outside = any(title_counts_as(page) != "yours" or _parts(page, words)[1] for page in pages)
+    return outside or any(skill_counts_as(skill) != "yours" for skill in skills)
 
 
 # --- prompt --------------------------------------------------------------------------
