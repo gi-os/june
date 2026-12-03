@@ -1313,15 +1313,18 @@ class State:
             write = lambda: intents.command_content(command, folder, base, room)  # noqa: E731 - read again just before it runs
             target = folder or "."
         else:
-            write = f"{command}\n{data.get('explain') or ''}\n"
+            # A step may bring its own content (an app's tool call: the arguments, the account, what it pays).
+            write = str(data.get("content") or f"{command}\n{data.get('explain') or ''}\n")
             target = target or (command.splitlines() or [kind])[0][:200]
+        cost = data.get("cost") if isinstance(data.get("cost"), dict) else None
         proposal = Proposal(
             id=f"prop_{approval_id}",
-            kind="other",
+            kind="payment" if cost else "other",
             title=str(data.get("title") or "Approve a step")[:120],
             summary=str(data.get("explain") or "")[:200] or "A step in a Desk task",
             details=[ProposalDetail(id="command", label="Command" if kind.startswith("command.") else "Step", value=command or kind, editable=False)],
             revision=1,
+            cost=Money(amount=str(cost.get("amount", "")), currency=str(cost.get("currency", ""))) if cost else None,
             can_undo=False,
             status="waiting",
         )
@@ -1336,8 +1339,9 @@ class State:
             except ApiError:
                 pass  # answered already on the old route
 
+        at_least = "auth" if data.get("at_least") == "auth" else None  # a step that needs Face ID keeps it (an app call)
         self.proposals.add(
-            proposal, action=answered, on_deny=said_no, on_changed=said_no, intent=intents.parts(kind, target, write, task=task_id),
+            proposal, action=answered, on_deny=said_no, on_changed=said_no, intent=intents.parts(kind, target, write, task=task_id, at_least=at_least),
         )
         data["proposal_id"] = proposal.id
 
@@ -2185,13 +2189,15 @@ class State:
             )
 
         if decision.needs_approval:
-            # A Desk approval is signed at the tier of its kind; one that needs Face ID (no undo, a read that carries
-            # words out) or that spends goes on a card of its own, which carries its tier and its cost.
-            if approver is not None and prepared.tier is None and not prepared.cost:
+            # A Desk task waits for its approval, which is signed at the call's own tier (Face ID with no undo, for a read
+            # that carries words out, or a spend) and carries its cost and its content.
+            if approver is not None:
                 answer = await approver(
                     f"{prepared.record.name}: {prepared.tool.name} {prepared.shown}", f"Use {prepared.tool.name} in {prepared.record.name}",
                     explain=f"Calls {prepared.tool.name} in the {prepared.record.name} app with these arguments. It only happens if you approve.",
-                    kind=decision.kind, target=prepared.target,
+                    kind=decision.kind, target=prepared.target, at_least=prepared.tier,
+                    cost={"amount": prepared.cost, "currency": prepared.currency or "USD"} if prepared.cost else None,
+                    content=self.packages.tool_content(prepared),
                 )
                 if answer != "approve":
                     self.gate.declined(decision, prepared.target)
@@ -2596,6 +2602,7 @@ class State:
 
         async def approver(
             command: str, why: str, folder: str = "", explain: str | None = None, kind: str = "command.run", target: str = "",
+            at_least: str | None = None, cost: dict | None = None, content: str | None = None,
         ) -> str:
             nonlocal approvals
             approvals += 1
@@ -2606,6 +2613,9 @@ class State:
                 "command": command,  # the whole command: what's approved is exactly what runs
                 "explain": explain or f"Runs on the home server, in June's workspace{where}. It only runs if you approve.",
             }
+            for key, value in (("at_least", at_least), ("cost", cost), ("content", content)):  # kept with it, so a restart keeps them
+                if value:
+                    asked[key] = value
             self._desk_proposal(run, asked, kind, folder, target)  # the same approval as a proposal the phone signs
             decision = await run.ask(asked)
             if self._tightened(brain, withheld):

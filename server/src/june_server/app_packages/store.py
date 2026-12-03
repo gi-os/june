@@ -100,8 +100,10 @@ class Record:
     def by_label(self, label: str) -> AccountRecord | None:
         """The one account with this label (or id). None when none or several match."""
         wanted = str(label or "").strip().lower()
-        found = [a for a in self.accounts if a.label.lower() == wanted or a.id == wanted]
-        return found[0] if len(found) == 1 else None
+        found = [a for a in self.accounts if a.label.lower() == wanted]  # labels first: they are what the model is offered
+        if found:
+            return found[0] if len(found) == 1 else None
+        return self.account(wanted)
 
 
 def mode_of(record: Record, account: AccountRecord | None) -> str:
