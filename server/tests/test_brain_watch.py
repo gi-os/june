@@ -243,7 +243,8 @@ def test_a_restart_in_an_outage_brings_the_card_back_and_says_nothing_twice(real
 def test_a_box_that_goes_away_while_you_wait_ends_the_turn_with_a_reason(june, box):
     june.watch.first_word_wait, june.watch.look_again_after = 0.2, 0.6
     box.hold.clear()  # the request is taken, and no answer starts
-    threading.Timer(0.3, lambda: setattr(box, "down", True)).start()
+    # The box goes away once it has the request, so the turn waits on a box that isn't there any more.
+    threading.Thread(target=lambda: until(lambda: box.calls) and setattr(box, "down", True), daemon=True).start()
     began = time.monotonic()
     events = send(june.client, text="hello?")
     assert time.monotonic() - began < 10
@@ -263,6 +264,20 @@ def test_a_turn_that_used_a_tool_before_the_box_went_away_is_not_answered_again(
     assert events[-1][0] == "error" and events[-1][1]["message"].startswith("The model box stopped answering in the middle of this, at ")
     assert events[-1][1]["message"].endswith("Some of it may be done: ask again when it's back.")
     assert june.watch.missed == []  # answering it again could do it twice
+
+
+def test_a_late_answer_cut_off_after_a_tool_says_so_and_is_not_tried_again(june, box):
+    gone_for_a_while(june, box)
+    send(june.client, text="tidy my notes")
+    assert len(june.watch.missed) == 1
+    # Back, but the late answer asks for a tool and the box goes away again before the next step.
+    box.down = False
+    box.replies = [{"tool_calls": [{"id": "call_1", "type": "function", "function": {"name": "list_files", "arguments": "{}"}}]}]
+    box.drop_after = 2  # the warm-up, then the late answer's first step
+    look(june)
+    gave_up = until(lambda: lines(june, "i couldn't finish answering your "))
+    assert gave_up[0].endswith('message ("tidy my notes"). some of it may be done. ask again if you still need it')
+    assert june.watch.missed == [] and lines(june, "late reply to your ") == []
 
 
 def test_every_client_for_the_box_is_timed(june, box):

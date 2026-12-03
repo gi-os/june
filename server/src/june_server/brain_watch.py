@@ -520,6 +520,19 @@ class BrainWatch:
             f"covers it, say so in a line.)\n\n{message.text}"
         )
 
+    @staticmethod
+    def _quoted(message: Message) -> str:
+        text = message.text.strip().replace("\n", " ")
+        return text if len(text) <= 60 else text[:59].rstrip() + "…"
+
+    def _give_up(self, message: Message, acted: bool) -> None:
+        """A missed message that won't be answered after all: say so, so nobody waits for it."""
+        self.missed = [i for i in self.missed if i != message.id]
+        self._save()
+        quoted = f' ("{self._quoted(message)}")' if self._quoted(message) else ""
+        done = " some of it may be done." if acted else ""
+        self._say(f"i couldn't finish answering your {said(message.created_at)} message{quoted}.{done} ask again if you still need it")
+
     async def _answer(self, due: list[Message]) -> None:
         brain = self.state.local_brain
         for message in due:
@@ -536,12 +549,10 @@ class BrainWatch:
                 log.warning("Couldn't answer a missed message: %s", problem)
                 self._tries[message.id] = tries = self._tries.get(message.id, 0) + 1
                 if acted or tries >= MOST_TRIES:  # after a tool, trying again could do it twice
-                    self.missed = [i for i in self.missed if i != message.id]
-                    self._save()
+                    self._give_up(message, acted)
                 return  # the rest stay on the list for the next look
             if reply is not None:
-                quoted = message.text.strip().replace("\n", " ")
-                quoted = quoted if len(quoted) <= 60 else quoted[:59].rstrip() + "…"
+                quoted = self._quoted(message)
                 header = f'late reply to your {said(message.created_at)} message: "{quoted}"' if quoted else f"late reply to your {said(message.created_at)} message"
                 self.state.keep(reply.model_copy(update={"id": LATE_PREFIX + uuid4().hex, "text": f"{header}\n\n{reply.text}"}))
             self.missed = [i for i in self.missed if i != message.id]
