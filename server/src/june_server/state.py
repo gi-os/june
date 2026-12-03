@@ -704,9 +704,10 @@ class State:
         (``_connect_card`` writes it). Neither carries more than the service's name."""
         async def undo_connection(args: dict) -> None:
             if str(args.get("id", "")) in self.outlook:
-                if self.outlook.sign_in_id() is None or self.outlook.sign_in_id() != args.get("sign_in"):
+                about = args.get("sign_in")
+                # Named, and checked again once it holds the lifecycle lock: a sign-in that replaced it is left alone.
+                if not isinstance(about, str) or not about or await self.outlook.sign_out(about) is None:
                     raise ApiError(409, "conflict", "This can't be undone any more")
-                await self.outlook.sign_out()
                 return
             if not await self.connectors.undo_connection(str(args.get("id", "")), str(args.get("account") or "main"), args.get("sign_in")):
                 raise ApiError(409, "conflict", "This can't be undone any more")  # signed out, or in again, since
@@ -1693,8 +1694,10 @@ class State:
 
     def _ask_to_connect(self, connector) -> None:
         """A service is signed in to and not yet June's to use: ask the owner (the ``mcp.connect`` proposal, tier auth)."""
+        # The sign-in the card is about, named now (Outlook): its OK, its No and its Undo act on that one alone.
+        about = connector.sign_in_id() if connector is self.outlook else None
         try:
-            task = asyncio.get_running_loop().create_task(self._connect_card(connector))
+            task = asyncio.get_running_loop().create_task(self._connect_card(connector, about))
         except RuntimeError:  # no loop to ask on: it stays connecting until they connect again
             return
         self._connect_asks.add(task)
@@ -1741,7 +1744,7 @@ class State:
         self.proposals.add(proposal, outcome="Allowed", action=run, intent=intents.parts("policy.change", source_id, content))
         return proposal
 
-    async def _connect_card(self, connector) -> None:
+    async def _connect_card(self, connector, about: str | None = None) -> None:
         name, session = connector.settings.name, connector.generation
         turn = {"task": "connect_" + secrets.token_hex(4), "owner_said": ""}
         decision = await self.gate.check("mcp.connect", connector.id, f"Connect {name}", turn=turn, says="")
@@ -1764,13 +1767,13 @@ class State:
             if connector.generation != session:  # signed out, or in again, while the card waited: not the sign-in it was about
                 return False, f"{name} was signed in again, so this wasn't connected."
             try:
-                await self.gate.do(decision, hands.connect(connector), target=connector.id, approval=proposal.id)
+                await self.gate.do(decision, hands.connect(connector, about), target=connector.id, approval=proposal.id)
             except (Refused, RuntimeError) as stop:
                 return False, str(stop) or f"{name} isn't signed in any more."
             self.connectors.suggestions.done(connector.id)
             self.record_change(  # under the proposal's own key: the log's entry for the finished card is this one, not a second
                 "connected", f"Connected {name}", detail=does, key=f"proposal:{proposal.id}",
-                undo=Undo("connector.disconnect", "Disconnect", {"id": connector.id, "account": connector.account_id, "sign_in": connector.sign_in_id()}),
+                undo=Undo("connector.disconnect", "Disconnect", {"id": connector.id, "account": connector.account_id, "sign_in": about or connector.sign_in_id()}),
             )
             return True, f"Connected {name}."
 
@@ -1780,7 +1783,7 @@ class State:
             def go() -> None:
                 if connector.generation == session:
                     async def declined() -> None:
-                        await connector.decline()
+                        await (connector.decline(about) if about is not None else connector.decline())
                         if connector.id in self.connectors:
                             self.connectors._save_accounts(connector.id)  # what it asks for after a restart follows the sign-in put back
 

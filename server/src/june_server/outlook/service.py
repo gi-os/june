@@ -27,7 +27,11 @@ decides, and every path follows it:
 1. **One lifecycle lock.** Starting a sign-in (Connect), taking a callback (from the trade at Microsoft or Keys to saving
    the account and asking for the OK), the OK itself, and signing out or disconnecting each run under one lock in Core,
    one at a time. Every call they make to Microsoft or Keys is bounded by a timeout (``LIMIT``), so a disconnect waits
-   for a sign-in in progress at most that long, and nothing lands in the middle of another.
+   for a sign-in in progress at most that long, and nothing lands in the middle of another. **Each names what it is
+   about, and reads the state again once it holds the lock, doing nothing if that isn't what is saved any more:** a
+   callback names its sign-in's epoch, the OK, No on the card and Undo name the sign-in the card or entry was about,
+   and Connect reads what is saved when its turn comes. The owner's disconnect is about the connector, not one
+   sign-in: it turns off whatever is saved when its turn comes.
 2. **The epoch.** One number, kept on disk, moves forward when a sign-in starts and when the account is signed out. It
    never goes back (it is at least the clock in nanoseconds, so a restart doesn't reuse one). A callback that waited
    for the lock is taken only if its sign-in's epoch is still the current one; otherwise a newer sign-in or a
@@ -247,18 +251,30 @@ class Outlook:
         saved = self._saved()
         return saved is not None and saved.approved
 
-    async def approve(self) -> None:
-        """The owner said yes (the ``mcp.connect`` proposal, run by the gate)."""
+    async def approve(self, about: str | None = None) -> None:
+        """The owner said yes (the ``mcp.connect`` proposal, run by the gate). ``about`` is the sign-in the card asked
+        about: once this holds the lock, the OK goes to that sign-in or to nothing (rule 1)."""
         async with self._life():
-            if self.vault is None or self.vault.update(approved=True) is None:
-                raise RuntimeError("signed out")  # signed out while the card waited
+            saved = self._saved()
+            if saved is None or (about is not None and saved.sign_in != about):
+                raise RuntimeError("signed out")  # signed out, or signed in again, while the card waited
+            if self.vault.update(approved=True) is None:
+                raise RuntimeError("signed out")
             self.generation += 1
             self.status, self.detail = "on", None
 
-    async def sign_out(self) -> None:
+    async def sign_out(self, about: str | None = None) -> str | None:
         """Forget the sign-in: the tokens, the pinned tenant and user, and the OK. Microsoft keeps June's consent until the
-        owner removes June in their work account's My Apps. June never signs them out anywhere else."""
+        owner removes June in their work account's My Apps. June never signs them out anywhere else.
+
+        ``about`` names the sign-in this is for (an Undo, or No on its card): once this holds the lock it acts only if
+        that is still the one saved, and does nothing otherwise (rule 1). Without it, it is the owner's disconnect, which
+        is about the connector and turns off whatever is saved when its turn comes. Says which sign-in it removed."""
         async with self._life():  # after a sign-in in progress, never in its middle (rule 1)
+            saved = self._saved()
+            if about is not None and (saved is None or saved.sign_in != about):
+                log.info("%s: a sign-out for an earlier sign-in, which is gone: nothing done", ID)
+                return None
             epoch = self._advance()  # reads and refreshes under way save nothing (rule 3)
             self.generation += 1
             self._pending = None
@@ -269,6 +285,7 @@ class Outlook:
             log.info("%s signed out", ID)
             if self.keys is not None:
                 await self._clear_keys(epoch)  # what Keys holds at this epoch or older, never anything newer (rule 4)
+            return saved.sign_in if saved is not None else None
 
     async def _clear_keys(self, epoch: int) -> None:
         try:
@@ -277,8 +294,8 @@ class Outlook:
             log.warning("%s: Keys didn't answer, so it may still hold the tokens", ID)
             raise ApiError(503, "unavailable", "Couldn't reach June's keys to remove Outlook's tokens. Disconnect again.") from None
 
-    async def decline(self) -> None:
-        await self.sign_out()
+    async def decline(self, about: str | None = None) -> None:
+        await self.sign_out(about)
 
     async def disconnect(self, forget: bool) -> None:  # noqa: ARG002 - nothing has been read yet, so nothing more to forget
         await self.sign_out()
