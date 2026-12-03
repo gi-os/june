@@ -94,6 +94,11 @@ App rooms get their own, which reads inside https:
   what is new. A lower version is refused.
 - **Remove** is `app.remove`. The owner's own delete is the approval. Its rooms stop, its keys are deleted, its grants
   end, and the folder waits in `.removed/` for 7 days.
+- **Through the 0.9 routes.** `GET /apps` lists installed packages beside the apps June made, most recently updated
+  first, each with `parts`, `publisher`, `version` and `from`. `GET /apps/{id}`, `refresh` and `actions` run a
+  package's view as `app.run` (like a 0.9 app, also while June is paused) and answer with `about`. A paused package,
+  one without a view, or one that needs a workroom this server lacks shows its last good view without running; a
+  paused one's actions are `409`. `DELETE /apps/{id}` is the remove above.
 
 ## Modes, pauses and accounts
 
@@ -273,6 +278,3 @@ gate.
   install for now.
 - Re-listing tools every ten minutes to hold changed descriptions: descriptions are pinned at install and checked
   again at each update.
-- `GET /apps`, `GET /apps/{id}` and `DELETE /apps/{id}` for packages: those routes are the 0.9 apps' (`routes/apps.py`)
-  and don't know packages yet. A package's view is at `GET /apps/{id}/about`, and `Packages.summary`, `view` and
-  `remove` are what those routes should call for ids under `packages/`.

@@ -3,10 +3,9 @@
 Served now, and left out of the OpenAPI schema until contract 0.11 (PR 139) is on main and lists them
 (``tests/test_contract_doc.py`` checks the schema against docs/api.md). Then drop ``include_in_schema``.
 
-``GET /apps``, ``GET /apps/{id}`` and ``DELETE /apps/{id}`` belong to the 0.9 apps (``routes/apps.py``). They don't
-hand ids of packages to ``state.packages`` (``summary``, ``view``, ``remove``) yet, so a package's view is at
-``GET /apps/{id}/about``. This router must come before ``routes/apps.py`` in ``routes/__init__.py``, so
-``/apps/catalog`` and ``/apps/install`` aren't taken for an app id.
+``GET /apps``, ``GET /apps/{id}``, its ``refresh`` and ``actions``, and ``DELETE /apps/{id}`` are the 0.9 apps'
+routes (``routes/apps.py``), which hand a package's id to ``state.packages``. This router must come before
+``routes/apps.py`` in ``routes/__init__.py``, so ``/apps/catalog`` and ``/apps/install`` aren't taken for an app id.
 """
 
 from fastapi import APIRouter, Body, Depends, Request, Response
@@ -30,12 +29,6 @@ async def catalog(state: State = Depends(get_state)) -> list[dict]:
 async def install(body: dict = Body(...), state: State = Depends(get_state)):
     """The install card for a catalog app: an ``app.install`` proposal, signed with Face ID."""
     return await state.packages.install_from_catalog(str(body.get("package_id") or ""), body.get("version"))
-
-
-@router.get("/apps/{app_id}/about")
-async def about(app_id: str, state: State = Depends(get_state)) -> dict:
-    """A package's ``AppView``, with ``about``."""
-    return state.packages.view(app_id)
 
 
 @router.patch("/apps/{app_id}")

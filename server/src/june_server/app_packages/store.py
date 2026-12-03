@@ -184,6 +184,9 @@ class Store:
             return []
         return sorted(path.name for path in self.root.iterdir() if INSTALL_ID.match(path.name) and (path / "app.json").is_file())
 
+    def has(self, install_id: str) -> bool:
+        return bool(INSTALL_ID.match(install_id)) and (self.folder(install_id) / "app.json").is_file()
+
     def get(self, install_id: str) -> Record:
         """Raises KeyError for an unknown app."""
         path = self.folder(install_id) / "app.json"
