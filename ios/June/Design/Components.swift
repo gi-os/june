@@ -134,3 +134,42 @@ struct AskBar: View {
         .shadow(color: shadow, radius: 13, y: 10)
     }
 }
+
+/// The wash between a painting and the text over it at the top (a page's header) or the bottom of the screen.
+/// It is even from the screen's edge to the far edge of what it sits behind, then fades out over a short distance.
+/// Sized from that content, so it is the same on a small outer screen and on a tall one.
+struct EdgeScrim: View {
+    var edge: VerticalEdge = .top
+    var color: Color = .paper
+    /// Opacity at the screen's edge, and at the far edge of the content.
+    var outer = 0.96
+    var inner = 0.9
+    /// How far the content reaches into the safe area from that edge.
+    let height: CGFloat
+    var fade: CGFloat = 36
+
+    var body: some View {
+        GeometryReader { geo in
+            let insets = geo.safeAreaInsets
+            let solid = (edge == .top ? insets.top : insets.bottom) + max(0, height)
+            let total = solid + fade
+            LinearGradient(stops: [.init(color: color.opacity(outer), location: 0),
+                                   .init(color: color.opacity(inner), location: solid / total),
+                                   .init(color: color.opacity(0), location: 1)],
+                           startPoint: edge == .top ? .top : .bottom,
+                           endPoint: edge == .top ? .bottom : .top)
+                .frame(width: geo.size.width + insets.leading + insets.trailing, height: total)
+                .offset(x: -insets.leading,
+                        y: edge == .top ? -insets.top : geo.size.height + insets.bottom - total)
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+extension View {
+    /// Reports this view's height, for a scrim that follows it.
+    func readHeight(_ height: Binding<CGFloat>) -> some View {
+        onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height.wrappedValue = $0 }
+    }
+}

@@ -789,6 +789,33 @@ class IngestItem(Body):
     data: dict | None = None
 
 
+# --- On the phone (contract 0.9) -------------------------------------------
+
+Priority = Literal["none", "low", "medium", "high"]
+
+
+class PhoneReminder(Model):
+    title: str
+    list: str | None = None  # a Reminders list by name; without it the default list
+    due: str | None = None  # "2026-12-03", or "2026-12-03T09:00:00-05:00"
+    notes: str | None = None
+    priority: Priority | None = None
+    external_id: str | None = None  # the reminder's identifier on the phone (reminder_done, reminder_remove)
+
+
+class PhoneTask(Model):
+    id: str
+    kind: Literal["reminder_add", "reminder_done", "reminder_remove"]
+    created_at: IsoTime
+    reminder: PhoneReminder
+
+
+class PhoneTaskReport(Body):
+    status: Literal["done", "failed"]
+    external_id: str | None = Field(default=None, max_length=200)
+    error: str | None = Field(default=None, max_length=500)
+
+
 class IngestBody(Body):
     source: PhoneSource
     # Each item is checked on its own, so one bad item does not sink the batch.

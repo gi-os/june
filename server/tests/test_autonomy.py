@@ -36,8 +36,8 @@ URL = "/v1/settings/autonomy"
 TABLE = {
     "memory": ("Remember things", ["memory.write", "skill.write"], "allow", None),
     "files": ("Change her own files", ["file.write"], "allow", None),
-    "browsing": ("Browse and click", ["net.fetch", "browser.navigate", "browser.click"], "allow", None),
-    "reminders": ("Reminders", ["reminder.write"], "allow", None),
+    "browsing": ("Browse and click", ["net.fetch", "browser.navigate", "browser.click", "research.run"], "allow", None),
+    "reminders": ("Reminders", ["reminder.write", "reminders.add", "reminders.done"], "allow", None),
     "mail_filing": ("File and label mail", ["mail.file"], "ask", None),
     "drafts": ("Save drafts to your mail", ["mail.draft"], "allow", None),
     "calendar": ("Calendar", ["calendar.write"], "ask", None),
@@ -97,6 +97,28 @@ def test_the_groups_are_the_contracts_table():
         assert (item.label, list(item.kinds), item.start) == (label, kinds, start), item.id
         assert (item.floor if item.floor != "allow" else None) == floor, item.id
     assert {item.id for item in GROUPS if item.stays_home} == {"reminders", "mail_filing", "drafts"}
+
+
+# Kinds that act and belong to no group, each on purpose. A new kind that acts must be put in a group or named here, so
+# a new way for June to act is never silently outside Autonomy.
+UNGROUPED = {
+    "command.workspace": "a safe line that changes her own workspace (local git); the file's, with command.safe",
+    "job.cancel": "taking back something she scheduled",
+    "draft.write": "a draft only the owner can send, kept on her own Today screen",
+    "model.background": "a model call June starts herself; limited and paused, never asked about",
+    "browser.search": "words in a site's search box; follows Browse and click through its own taint rule",
+    "browser.upload": "never: denied",
+    "mcp.trusted": "a tool the config trusts; stopped by Never for Use connected services",
+    "pinned.write": "the owner's profile and instructions: always asks, and belongs to no group (the contract)",
+    "push.send": "a notification to the owner's own phone (rate limited): nothing leaves their devices, and putting it in a group would ask about every one",
+    "config.write": "never: denied", "sentinel.write": "never: denied", "policy.change": "never: denied", "device.add": "never: denied",
+}
+
+
+def test_every_kind_that_acts_is_in_a_group_or_named_as_left_out():
+    acting = {name for name, kind in KINDS.items() if not kind.reads}
+    grouped = {kind for item in GROUPS for kind in item.kinds}
+    assert acting - grouped == set(UNGROUPED), f"put these in a group in autonomy.py, or name them in UNGROUPED: {sorted(acting - grouped - set(UNGROUPED))}"
 
 
 def test_every_group_starts_where_its_kinds_do_today():
