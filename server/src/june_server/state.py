@@ -1496,7 +1496,7 @@ class State:
         """One of an app's What June Did items (``app_packages/store.py``), in What June Did's own log, once."""
         return self.activity.record(
             self._APP_KINDS.get(item["kind"], "other"), item["title"], detail=item.get("detail"), why=item.get("why"),
-            on_her_own=bool(item.get("on_her_own")), link=item.get("link"), key=item["id"],
+            on_her_own=bool(item.get("on_her_own")), link=item.get("link"), key=item.get("key") or item["id"],
         )
 
     async def _await_approval(self, run, asked: dict) -> str:

@@ -218,7 +218,7 @@ def test_a_grant_made_from_the_apps_notes_lets_its_note_act_and_what_june_did_sa
     assert ("POST", "/v2/loans/L124/renewals") in rig.site.writes()
     did = rig.packages.store.done()[0]
     assert (did["trigger"], did["source"], did["grant_id"]) == ("app", install_id, grant.id)
-    assert did["why"].startswith("Library: The Dispossessed is due tomorrow") and did["on_her_own"] is False
+    assert did["why"].startswith("Library: The Dispossessed is due tomorrow") and did["on_her_own"] is True  # an app started it: in the recap
     assert rig.packages.notes(install_id)["items"][0]["status"] == "acted"
     assert hooks.pushes == []
 
@@ -278,6 +278,8 @@ def test_money_from_a_note_needs_a_grant_with_a_cap(tmp_path):
     assert rig.packages.store.done()[0]["kind"] == "paid"
     paid = [item for item in shown.page().items if item.title == "pay_fine in Library"]
     assert len(paid) == 1 and paid[0].kind == "bought" and paid[0].why.startswith("Library: You still owe")  # in What June Did, once
+    acted = next(n for n in rig.packages.notes(rig.packages.store.ids()[0])["items"] if n["key"] == "fine-F77-again")
+    assert acted["activity_id"] == paid[0].id  # the note points at What June Did's own entry
 
 
 def test_in_quiet_hours_a_covered_call_runs_and_its_push_waits(tmp_path):
@@ -423,3 +425,37 @@ def test_notes_from_the_install_run_are_kept_and_expired_ones_leave_today(tmp_pa
     keys, after = play(scenario)
     assert keys == ["due-L124"]
     assert gone == ["card_watch"] and after[0]["status"] == "expired" and "card_id" not in after[0]
+
+
+def test_a_payment_the_tool_refuses_isnt_recorded_as_paid(tmp_path):
+    from june_server.activity import ActivityLog
+
+    rig = make_rig(tmp_path)
+    rig.grants._just_do_it = lambda: Decimal("20")
+    shown = ActivityLog(None)
+    rig.packages.store.publish = lambda item: shown.record("bought" if item["kind"] == "paid" else "other", item["title"], key=item.get("key") or item["id"])
+    hooks = Hooks()
+    rig.packages.hooks = hooks
+    pay = {"tool": "pay_fine", "arguments": {"fine_id": "F77", "amount": "2.40"}, "label": "Pay"}
+    refusing = __import__("app_rig").TOOLS.replace(
+        'return json.dumps({"paid": ask(f"https://HOST/v2/fines/{fine_id}/payments", "POST", b"{}", AUTH)[0]})'.replace("HOST", __import__("app_rig").HOST),
+        'raise ValueError("card declined")')
+
+    async def scenario():
+        install_id = await rig.install(write_app(tmp_path / "library", background=background([note("fine-F77", "You owe a $2.40 late fee on Kindred.", act=pay, about=("fine:F77",))], [FINE]), tools=refusing))
+        account = rig.packages.store.get(install_id).accounts
+        added = rig.packages.add_account(install_id, "card", "Home")["account"]["id"]
+        rig.packages.put_key(install_id, added, REAL_TOKEN)
+        record = rig.packages.store.get(install_id)
+        record.account(added).mode = "ask"
+        rig.packages.store.save(record)
+        await link(rig, install_id, f"{install_id}/pay_fine")
+        rig.grants.add(kind="app.spend", target=f"{install_id}/pay_fine@{added}", mode="until", cap="5",
+                       until=(dt.datetime.now(dt.UTC) + dt.timedelta(days=20)).isoformat(), trigger="app", source=install_id, approved_by="test")  # fmt: skip
+        hooks._brain = Brain([(f"note__{install_id}__pay_fine", {"fine_id": "F77", "amount": "2.40", "note": "fine-F77"})])
+        await rig.packages.run_background(install_id, "refresh")
+        return install_id, account
+
+    play(scenario)
+    assert not any(item.title == "pay_fine in Library" for item in shown.page().items)
+    assert not any(item.get("kind") == "paid" for item in rig.packages.store.done())

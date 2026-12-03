@@ -351,16 +351,20 @@ class Acting_:
                 except Exception as problem:
                     return Outcome(note.key, tool.name, "failed", str(problem)[:160])
                 run.acted += 1
+                if failed:  # the tool said no: nothing was paid or changed, so nothing goes in What June Did
+                    return Outcome(note.key, tool.name, "failed", "the tool said it failed")
+                # An app started it, so it is June's own for the recap (0.11), with the grant it ran under. A read
+                # changes nothing: it stays out of What June Did, and is kept here for the limits.
                 item = packages.store.did(
                     "paid" if kind == "app.spend" else "changed" if kind != "app.read" else "ran", f"{tool.name} in {other.name}",
                     install_id=record.install_id, detail=f"{other.name} · {shown[:100]}", why=f"{record.name}: {note.text}"[:120],
-                    on_her_own=not decision.grant, trigger="app", source=record.install_id, note_id=note.id, grant_id=decision.grant,
-                    undo="Undo" if tool.undo else "",
+                    on_her_own=True, trigger="app", source=record.install_id, note_id=note.id, grant_id=decision.grant,
+                    undo="Undo" if tool.undo else "", public=kind != "app.read",
                     extra={"acted": True, "call": f"{target} {json.dumps(arguments, sort_keys=True)}"},
                 )  # fmt: skip
-                note.status, note.activity_id = "acted", item["id"]
+                note.status, note.activity_id = "acted", item.get("public_id") or ""
                 packages.notebook(record.install_id).update(note, packages._now())
-                return Outcome(note.key, tool.name, "ran" if not failed else "failed", activity_id=item["id"])
+                return Outcome(note.key, tool.name, "ran", activity_id=note.activity_id)
             ask = "nothing covers it"
         # 8. A proposal the owner sees, and one needs_you push per run (after quiet hours).
         if packages.proposals_today(record.install_id) >= PROPOSALS_APP_DAY:
@@ -404,11 +408,14 @@ class Acting_:
                 decision, hands.app_call(packages.runtime, other, manifest, account, tool, arguments), target=target,
                 approval=proposal.id if decision.needs_approval else None, cost=cost,
             )  # fmt: skip
-            packages.store.did(
+            if failed:
+                return False, "The tool said it failed."
+            packages.store.did(  # the card's own entry, keyed by its proposal: one entry, with the app's link
                 "paid" if kind == "app.spend" else "changed", f"{tool.name} in {other.name}", install_id=record.install_id,
-                why=f"{record.name}: {note.text}"[:120], trigger="app", source=record.install_id, note_id=note.id, public=False,
+                why=f"{record.name}: {note.text}"[:120], trigger="app", source=record.install_id, note_id=note.id,
+                public=kind != "app.read", entry_key=f"proposal:{proposal.id}",
             )  # fmt: skip
-            return not failed, "Done." if not failed else "The tool said it failed."
+            return True, "Done."
 
         packages.proposals.add(
             proposal, action=approved, on_deny=lambda: self.denied(record.install_id),
