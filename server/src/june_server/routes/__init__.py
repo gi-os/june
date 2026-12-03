@@ -3,11 +3,13 @@
 from fastapi import APIRouter, Depends
 
 from ..deps import require_device
-from . import boards, browser, call, chat, days, desk, devices, grants, learned, meetings, pairing, pinned, privacy, proposals, setup, stream, today, uploads, wiki
+from . import boards, browser, call, chat, days, desk, devices, grants, learned, meetings, pairing, pinned, privacy, proposals, setup, stream, today, uploads, web, wiki
 
-# Pairing is how a device gets its token, so it is the one open route.
+# Pairing is how a device gets its token, so it is the one open route. The web client's routes check its session
+# themselves (contract 0.11): a browser signing in again has none yet.
 open_router = APIRouter(prefix="/v1")
 open_router.include_router(pairing.open_router)
+open_router.include_router(web.router)
 # The pinned texts check the device token themselves and decide by its scope (see routes/pinned.py): an ``mcp`` or
 # ``read`` device may ask to change them, and ``require_device`` would turn those tokens away.
 open_router.include_router(pinned.router)

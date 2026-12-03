@@ -15,6 +15,7 @@ from ..models import Draft, DraftPatch, Money, Proposal, ProposalDecision, Propo
 from ..proposals import Approver
 from ..signing import Approval
 from ..state import State
+from ..web import access as web
 
 log = logging.getLogger("june.approvals")
 
@@ -80,7 +81,10 @@ def vetting(request: Request, state: State, body, device: dict | None):
         kind = proposal.intent.kind if proposal.intent else ""
         if kind not in intents.WHILE_PAUSED and sentinel_of(request, state).paused:
             raise ApiError(409, "paused", "June is paused. Resume her first.")
-        approval = signing.check(proposal, body, device, devices, always_signed=state.proposals.always_signed(proposal.id))
+        approval = signing.check(
+            proposal, body, device, devices, always_signed=state.proposals.always_signed(proposal.id),
+            passkeys=web.passkeys_for(request),
+        )
         may_spend(request, state, proposal)
         return approval
 
@@ -114,6 +118,8 @@ def approver(request: Request) -> Approver | None:
     """
     token = bearer_token(request.headers.get("authorization"))
     devices = getattr(request.app.state, "devices", None)
+    if not token and devices is not None and (browser := web.web_device(request)) is not None:
+        return Approver(device_id=browser["id"], name=browser.get("device_name") or None)  # a browser: no token
     if not token or devices is None:
         return None
     name = devices.name_of(token) or None
