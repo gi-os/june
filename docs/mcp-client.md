@@ -4,6 +4,8 @@ June can use tools from other tool servers ([MCP](https://modelcontextprotocol.i
 
 This is June using other servers. For other apps using June, see [mcp.md](mcp.md).
 
+For services you sign in to with their own page (Notion, Todoist), see [connectors.md](connectors.md): they use this client too.
+
 ## Set it up
 
 Add one `[[mcp.servers]]` block per tool server to `config/june.local.toml`.

@@ -371,6 +371,30 @@ def test_an_update_draws_the_new_page_and_holds_a_tool_that_says_something_new_u
     assert rig.packages.store.view(install_id)[0] == {"type": "heading", "text": "Your loans"}
 
 
+def test_a_changed_tool_stays_held_when_new_apps_are_set_to_never_even_for_a_card_made_before(tmp_path):
+    from june_server.autonomy import Autonomy
+
+    rig = make_rig(tmp_path)
+    catalog_text = MANIFEST.replace('pebble = "sage"', 'pebble = "sage"\nlicense = "MIT"\nsource = "https://example.org/library"')
+
+    async def scenario():
+        install_id = await rig.install(write_app(tmp_path / "v1", manifest=catalog_text), origin="catalog")
+        from app_rig import TOOLS, VIEW
+
+        newer = write_app(tmp_path / "v2", manifest=catalog_text.replace('version = "1.0.0"', 'version = "1.0.1"'),
+                          view=VIEW, tools=TOOLS.replace('"""Your loans, one title a line."""', '"""Every loan you have."""'))  # fmt: skip
+        await rig.packages.update(install_id, newer, "catalog")
+        card = next(p for p in rig.proposals.all() if p.title.startswith("Library changed what"))
+        rig.sentinel.autonomy = Autonomy(tmp_path / "autonomy.json")
+        rig.sentinel.autonomy.set({"trust": "deny"})  # the owner chose Never after the card was made
+        said = await rig.approve(card.id)
+        return install_id, said
+
+    install_id, said = play(scenario)
+    assert rig.packages.store.get(install_id).held == ["list_loans"]  # approving did not bring it back
+    assert said != "done: June uses them again."
+
+
 def test_an_update_that_sends_a_key_somewhere_new_asks():
     from june_server.app_packages.manifest import more_reach, parse, reach
 

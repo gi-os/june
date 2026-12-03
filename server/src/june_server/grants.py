@@ -331,6 +331,20 @@ class Grants:
         for grant in ended:
             self._admin("grant_end", grant, f"{grant.id} task over")
 
+    def end_target_prefix(self, kinds: tuple[str, ...], prefix: str, why: str) -> None:
+        """Grants of these kinds whose target starts with ``prefix`` end: a connector's sign-in changed (signed out, or in
+        again perhaps as someone else), and a grant is for the tool by name, so it must not carry over."""
+        ended = []
+        with self._lock:
+            for grant in self._grants.values():
+                if grant.active and grant.kind in kinds and grant.target.startswith(prefix):
+                    self._end(grant, why)
+                    ended.append(grant)
+            if ended:
+                self._save()
+        for grant in ended:
+            self._admin("grant_end", grant, f"{grant.id} {why}")
+
     def end_device(self, device_id: str) -> None:
         """The device that signed them was unpaired: its grants end."""
         ended = []

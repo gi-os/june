@@ -396,7 +396,16 @@ def test_after_reading_mail_a_tool_that_runs_at_once_waits_for_their_ok(home):
         def needs_ok(self, name):
             return False  # the owner set it to run at once
 
-        async def call_tool(self, server, tool, args):
+        def connector(self, server):
+            return False
+
+        def session(self, server):
+            return None
+
+        def shown(self, server):
+            return server
+
+        async def call_tool(self, server, tool, args, session=None):
             asked.append(args)
             return "found it", False
 
