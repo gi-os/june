@@ -20,6 +20,9 @@ final class MockState: @unchecked Sendable {
     private var cardEvents: [TodayEvent] = []
     private var setup = MockState.seedSetup()
     private var connectors = MockState.seedConnectors()
+    /// Sign-ins that come back to the app link (contract 0.11), by the `state` the server made for each, with whether it was used.
+    private var signIns: [String: (source: String, used: Bool)] = [:]
+    private var signInCount = 0
     private var questions = MockState.seedQuestions()
     private var profile = MockState.seedProfile()
     private var styleItems: [StyleItem] = [
@@ -178,7 +181,31 @@ final class MockState: @unchecked Sendable {
     }
     func allConnectors() -> [Source] { locked { connectors } }
     /// Back to the seeds (tests).
-    func resetConnectors() { locked { connectors = MockState.seedConnectors(); cardEvents = [] } }
+    func resetConnectors() { locked { connectors = MockState.seedConnectors(); cardEvents = []; signIns = [:]; signInCount = 0 } }
+
+    /// Starts a sign-in as the server does: it makes the `state` that the callback has to carry.
+    func startSignIn(for sourceID: String) -> String {
+        locked {
+            signInCount += 1
+            let state = "st_\(sourceID)_\(signInCount)"
+            signIns[state] = (sourceID, false)
+            return state
+        }
+    }
+
+    enum SignInOutcome: Equatable { case unknown, used, taken(source: String) }
+
+    /// A callback with this `state`: the source it finishes, or why it does not. A state works once.
+    func finishSignIn(state: String) -> SignInOutcome {
+        locked {
+            guard let entry = signIns[state] else { return .unknown }
+            if entry.used { return .used }
+            signIns[state] = (entry.source, true)
+            return .taken(source: entry.source)
+        }
+    }
+
+    func signInWasUsed(_ state: String) -> Bool { locked { signIns[state]?.used == true } }
     /// Puts the connector's own Today card back as seeded (tests start from it).
     func resetCards() { locked { cards = MockState.seedCards(); cardEvents = [] } }
     func currentQuestions() -> [Question] { locked { questions } }
@@ -458,7 +485,10 @@ extension MockJuneAPI {
         }) else { throw Self.notFound }
         if source.isConnector {
             // A real server answers with the service's own sign-in page. Sample mode is connected at once and needs none.
-            if signsIn { return ConnectResponse(next: .openUrl, url: "https://example.com/sign-in/\(id)") }
+            if signsIn {
+                let state = MockState.shared.startSignIn(for: id)
+                return ConnectResponse(next: .openUrl, url: "https://example.com/sign-in/\(id)?state=\(state)")
+            }
             MockState.shared.settleConnectCard(for: source)
             return ConnectResponse(next: .done, url: nil)
         }

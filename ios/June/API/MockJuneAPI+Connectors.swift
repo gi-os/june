@@ -36,4 +36,21 @@ extension MockJuneAPI {
         try? await Task.sleep(nanoseconds: 120 * 1_000_000)
         return MockState.shared.allConnectors()
     }
+
+    /// A sign-in that came back to the app link (0.11): an unknown `state` is `404`, one that was used is `409`.
+    func oauthCallback(_ callback: OAuthCallback) async throws {
+        try? await Task.sleep(nanoseconds: 150 * 1_000_000)
+        switch MockState.shared.finishSignIn(state: callback.state) {
+        case .unknown:
+            throw JuneAPIError.server(status: 404, code: "not_found", message: "Not found")
+        case .used:
+            throw JuneAPIError.server(status: 409, code: "conflict", message: "That sign-in was used already.")
+        case .taken(let id):
+            let failed = callback.error != nil
+            if let source = MockState.shared.updateSource(id, { $0.status = failed ? .error : .on; if !failed { $0.suggested = nil } }),
+               !failed {
+                MockState.shared.settleConnectCard(for: source)
+            }
+        }
+    }
 }

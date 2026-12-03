@@ -152,6 +152,8 @@ final class SetupStore {
         notes[source.id] = nil
         denied.remove(source.id)
         failed.remove(source.id)
+        // The client that starts a sign-in is the one that finishes it: the server refuses a callback from any other device.
+        let starter = SignInStarter(api: app.api, version: app.apiVersion)
         guard let response = await connect(source) else {
             if source.isConnector { failed.insert(source.id) }
             return
@@ -166,10 +168,11 @@ final class SetupStore {
                 return
             }
             if source.isConnector {
-                await signInConnector(source, at: url)
+                await signInConnector(source, at: url, started: starter)
             } else {
                 busy.insert(source.id)
-                await signIn.signIn(url: url, finishWhen: nil)
+                let callback = await signIn.signIn(url: url, finishWhen: nil)
+                await finish(callback, for: source, started: starter)
                 busy.remove(source.id)
                 await loadSetup()
             }
@@ -184,16 +187,47 @@ final class SetupStore {
 
     /// Shows the service's sign-in. It closes by itself once the server has the sign-in; if the person closes it first,
     /// `settle` finds out what came of it.
-    private func signInConnector(_ source: Source, at url: URL) async {
+    private func signInConnector(_ source: Source, at url: URL, started: SignInStarter) async {
         busy.insert(source.id)
         defer { busy.remove(source.id) }
-        await signIn.signIn(url: url) { [weak self] in
+        let callback = await signIn.signIn(url: url) { [weak self] in
             guard let self else { return true }
             await self.loadSetup(quiet: true)
             return self.status(of: source.id) == .on
         }
+        let sent = await finish(callback, for: source, started: started)
         await settle(source)
+        // `settle` forgets a failure while the source still says "connecting", so the callback's is put back after it.
+        if !sent { failed.insert(source.id) }
     }
+
+    /// The client that started a sign-in, and the connection it belonged to.
+    private struct SignInStarter { let api: (any JuneAPI)?; let version: Int }
+
+    /// A sign-in that came back to `june://oauth/callback` (contract 0.11) is finished by the server, which holds the PKCE
+    /// verifier. `callback` is whatever address the sheet ended with: only a callback that `OAuthCallback` accepts is sent,
+    /// to the server that started the sign-in and by the same client, never to a connection made since. The app never sees
+    /// a token. Returns false when the server did not take it (the sign-in has to be started again).
+    @discardableResult
+    private func finish(_ callback: URL?, for source: Source, started: SignInStarter) async -> Bool {
+        guard let callback, let answer = OAuthCallback(url: callback) else { return true }   // none came back, or not this one
+        guard let api = started.api, app.apiVersion == started.version else {
+            notes[source.id] = Self.startAgain
+            return false
+        }
+        do {
+            try await api.oauthCallback(answer)
+            return true
+        } catch JuneAPIError.server(let status, _, _) where status == 404 || status == 409 {
+            // Unknown, already used, or older than ten minutes.
+            notes[source.id] = Self.startAgain
+        } catch {
+            if !error.isCancellation { notes[source.id] = error.userMessage }
+        }
+        return false
+    }
+
+    private static let startAgain = "Start the sign-in again"
 
     /// After a sign-in: reads `/setup` until the source is on or has an error. One that is not on and not an error after
     /// a few tries is left as it is: still "Connecting" (the page was closed first, or the server is slow), and Setup

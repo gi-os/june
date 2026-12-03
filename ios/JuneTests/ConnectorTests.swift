@@ -128,11 +128,14 @@ private final class FakeSignIn: SignIn {
         case serverFails(String)
     }
     var outcome: Outcome = .closedEarly
+    /// What the sheet ends with, given the page it opened: `june://oauth/callback?...` for a sign-in that comes back to the app.
+    var endsWith: (@MainActor (URL) -> URL?)?
     private(set) var opened: [URL] = []
     private(set) var closedItself = false
 
-    func signIn(url: URL, finishWhen: (@MainActor () async -> Bool)?) async {
+    func signIn(url: URL, finishWhen: (@MainActor () async -> Bool)?) async -> URL? {
         opened.append(url)
+        if let endsWith { return endsWith(url) }
         switch outcome {
         case .serverFinishes(let id):
             _ = MockState.shared.updateSource(id) { $0.status = .on; $0.suggested = nil }
@@ -143,6 +146,12 @@ private final class FakeSignIn: SignIn {
         case .serverFails(let id):
             _ = MockState.shared.updateSource(id) { $0.status = .error }
         }
+        return nil
+    }
+
+    /// The `state` in the sign-in page's address, as the service sends it back.
+    static func state(in url: URL) -> String {
+        URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "state" }?.value ?? ""
     }
 }
 
@@ -236,7 +245,7 @@ struct ConnectorFlowTests {
         let tasklist = try #require(store.setup?.sources.first { $0.id == "con_tasklist" })
         fake.outcome = .serverFinishes("con_tasklist")
         await store.connectAndRun(tasklist)
-        #expect(fake.opened.map(\.absoluteString) == ["https://example.com/sign-in/con_tasklist"])
+        #expect(fake.opened.count == 1 && fake.opened[0].host == "example.com" && fake.opened[0].path == "/sign-in/con_tasklist")
         #expect(fake.closedItself)
         #expect(store.status(of: "con_tasklist") == .on)
         #expect(store.failed.isEmpty && store.busy.isEmpty)
@@ -354,6 +363,104 @@ struct ConnectorFlowTests {
         await store.disconnect(connected)
         #expect(!MockState.shared.allCards().contains { $0.id == "card_connect_con_notebook" })
         #expect(store.connectors?.first { $0.id == "con_notebook" }?.suggested == nil)
+    }
+
+    // MARK: Sign-ins that come back to june://oauth/callback (contract 0.11)
+
+    private func callback(_ query: String) -> URL { URL(string: "june://oauth/callback?\(query)")! }
+
+    @Test func aCallbackFinishesTheSignInThroughTheServer() async throws {
+        let rig = makeStore(signInPages: true); let store = rig.store; let fake = rig.fake
+        defer { withExtendedLifetime(rig) {} }
+        fake.endsWith = { [self] url in callback("state=\(FakeSignIn.state(in: url))&code=abc") }
+        await store.loadSetup()
+        await store.loadConnectors()
+        await store.connectAndRun(try #require(store.connectors?.first { $0.id == "con_notebook" }))
+        #expect(store.status(of: "con_notebook") == .on)
+        #expect(store.failed.isEmpty)
+        #expect(store.notes["con_notebook"] == nil)
+    }
+
+    @Test func aCallbackWithAnErrorTellsTheServerAndFailsTheSignIn() async throws {
+        let rig = makeStore(signInPages: true); let store = rig.store; let fake = rig.fake
+        defer { withExtendedLifetime(rig) {} }
+        fake.endsWith = { [self] url in callback("state=\(FakeSignIn.state(in: url))&error=access_denied") }
+        await store.loadSetup()
+        await store.loadConnectors()
+        await store.connectAndRun(try #require(store.connectors?.first { $0.id == "con_notebook" }))
+        #expect(store.status(of: "con_notebook") == .error)
+        #expect(store.failed.contains("con_notebook"))
+    }
+
+    @Test func aCallbackUsedTwiceAsksToStartTheSignInAgain() async throws {
+        let rig = makeStore(signInPages: true); let store = rig.store; let fake = rig.fake
+        defer { withExtendedLifetime(rig) {} }
+        var first: URL?
+        fake.endsWith = { [self] url in
+            if let first { return first }
+            first = callback("state=\(FakeSignIn.state(in: url))&code=abc")
+            return first
+        }
+        await store.loadSetup()
+        await store.loadConnectors()
+        let notebook = try #require(store.connectors?.first { $0.id == "con_notebook" })
+        await store.connectAndRun(notebook)
+        #expect(store.status(of: "con_notebook") == .on)
+        // A second sign-in whose page sends back the first one's state: the server has used it.
+        await store.connectAndRun(notebook)
+        #expect(store.notes["con_notebook"] == "Start the sign-in again")
+        #expect(store.failed.contains("con_notebook"))
+    }
+
+    @Test func anUnknownStateAsksToStartTheSignInAgain() async throws {
+        let rig = makeStore(signInPages: true); let store = rig.store; let fake = rig.fake
+        defer { withExtendedLifetime(rig) {} }
+        fake.endsWith = { [self] _ in callback("state=st_never_made&code=abc") }
+        await store.loadSetup()
+        await store.loadConnectors()
+        await store.connectAndRun(try #require(store.connectors?.first { $0.id == "con_notebook" }))
+        #expect(store.notes["con_notebook"] == "Start the sign-in again")
+        #expect(store.failed.contains("con_notebook"))
+    }
+
+    @Test func anythingElseTheSheetEndsWithIsNotSent() async throws {
+        let rig = makeStore(signInPages: true); let store = rig.store; let fake = rig.fake
+        defer { withExtendedLifetime(rig) {} }
+        var state = ""
+        // A page can send the sheet to any june:// link, or to a look-alike. Nothing of it reaches the server.
+        let endings = ["june://pair?server=https%3A%2F%2Fexample.com&code=123456", "june://oauth/callback/other?state=%@&code=abc",
+                       "https://example.com/oauth/callback?state=%@&code=abc", "june://oauth/callback?state=%@"]
+        var next = 0
+        fake.endsWith = { url in
+            state = FakeSignIn.state(in: url)
+            defer { next += 1 }
+            return URL(string: endings[next].replacingOccurrences(of: "%@", with: state))
+        }
+        await store.loadSetup()
+        await store.loadConnectors()
+        let notebook = try #require(store.connectors?.first { $0.id == "con_notebook" })
+        for _ in endings {
+            await store.connectAndRun(notebook)
+            #expect(!MockState.shared.signInWasUsed(state))
+            #expect(store.notes["con_notebook"] == nil)
+            #expect(store.status(of: "con_notebook") == .connecting)
+        }
+    }
+
+    @Test func aCallbackIsNotSentToAConnectionMadeSince() async throws {
+        let rig = makeStore(signInPages: true); let store = rig.store; let fake = rig.fake; let app = rig.app
+        defer { withExtendedLifetime(rig) {} }
+        var state = ""
+        fake.endsWith = { [self] url in
+            state = FakeSignIn.state(in: url)
+            app.useSampleData = false   // the person switched server while the sheet was open
+            return callback("state=\(state)&code=abc")
+        }
+        await store.loadSetup()
+        await store.loadConnectors()
+        await store.connectAndRun(try #require(store.connectors?.first { $0.id == "con_notebook" }))
+        #expect(!MockState.shared.signInWasUsed(state))
+        #expect(store.notes["con_notebook"] == "Start the sign-in again")
     }
 
     @Test func aLinkForOneThatIsConnectedDoesNothing() async {

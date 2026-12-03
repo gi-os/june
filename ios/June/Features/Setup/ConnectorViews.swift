@@ -48,6 +48,10 @@ struct ConnectorRow: View {
                 titles.frame(maxWidth: .infinity, alignment: .leading)
                 chipView
             }
+            // What the last connect said, such as "Start the sign-in again".
+            if let note = setup.notes[source.id] {
+                Text(note).font(.footnote).foregroundStyle(failed ? Color.clayText : Color.ink2)
+            }
             buttons
         }
         .padding(.horizontal, 16)

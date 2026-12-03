@@ -395,6 +395,12 @@ struct HTTPJuneAPI: JuneAPI {
                                         query: forget ? [.init(name: "forget", value: "true")] : []))
     }
 
+    func oauthCallback(_ callback: OAuthCallback) async throws {
+        struct Body: Encodable, Sendable { let state: String; let code: String?; let error: String? }
+        try await sendEmpty(makeRequest("POST", "oauth/callback",
+                                        body: Body(state: callback.state, code: callback.code, error: callback.error)))   // 204
+    }
+
     func ingest(source: IngestSource, items: [IngestItem]) async throws -> IngestResponse {
         try await send(IngestResponse.self, makeRequest("POST", "ingest", body: IngestRequest(source: source, items: items)))
     }
