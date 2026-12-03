@@ -291,8 +291,25 @@ STATUS = {
     "version": text,
     "contract": Opt(text),  # new in 0.10
     "brain": {"where": OneOf("local", "cloud"), "model": text},
-    "machines": [{"role": OneOf("gpu", "server", "mac"), "online": boolean, "detail": text}],
-    "models": [{"id": ident, "where": OneOf("local", "cloud"), "ready": boolean}],
+    "machines": [
+        {
+            "role": OneOf("gpu", "server", "mac"),
+            "online": boolean,
+            "detail": text,
+            "asleep": Opt(boolean),
+            "since": Opt(iso_time),
+            "fix": Opt(text),
+        }
+    ],
+    "models": [
+        {
+            "id": ident,
+            "where": OneOf("local", "cloud"),
+            "ready": boolean,
+            "role": Opt(OneOf("main", "fast", "reader")),
+            "speed": Opt({"first_word_s": number, "tasks_done": size, "tasks_tried": size, "days": size}),
+        }
+    ],
 }
 
 # --- today ------------------------------------------------------------------
@@ -517,10 +534,24 @@ MEETING = {
         "decisions": [text],
         "action_items": [text],
         "owed": Opt([{"text": text, "due": Opt(date), "to": Opt(text)}]),
+        # since 0.11
+        "items": Opt([{
+            "kind": OneOf("decision", "action", "owed", "point"),
+            "text": text,
+            "at_s": Opt(integer),
+            "who": Opt(text),
+            "quote": Opt(text),
+        }]),
     }),
     "recording": OneOf("none", "processing", "done"),
     "space": Opt(OneOf("work")),
     "service": Opt({"source_id": prefixed("svc_"), "name": text, "url": Opt(https)}),
+    "progress": Opt({"stage": OneOf("uploading", "transcribing", "writing", "done", "failed"), "percent": Opt(integer), "detail": Opt(text)}),
+}
+UPLOAD = {"id": prefixed("upl_"), "part_size": integer, "parts": [integer], "bytes": integer, "expires_at": iso_time}
+TRANSCRIPT = {
+    "meeting_id": prefixed("mtg_"),
+    "segments": [{"at_s": integer, "until_s": integer, "who": Opt(text), "text": text}],
 }
 ACCOUNT = {
     "id": ident,

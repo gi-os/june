@@ -160,6 +160,27 @@ def same_address(one: str, other: str) -> bool:
 
 
 @dataclass(frozen=True)
+class MeetingSettings:
+    """Recording meetings: where the audio is turned into words, and the limits on an upload.
+
+    ``transcribe_url`` is an OpenAI-compatible address on your own network (what LM Studio, llama.cpp's
+    server and whisper.cpp's server offer), for example ``http://gpu-box:8080/v1``. Recordings never go to
+    a cloud service, so an address outside your own network is refused. Empty means no transcription yet.
+    """
+
+    transcribe_url: str = ""
+    transcribe_model: str = "whisper-1"
+    part_size: int = 8 * 1024 * 1024  # bytes in each part of an upload
+    max_megabytes: int = 1024  # the most one recording may be
+    max_hours: int = 8  # the longest one recording may go on
+
+    def __post_init__(self) -> None:
+        for name in ("part_size", "max_megabytes", "max_hours"):
+            if not isinstance(getattr(self, name), int) or isinstance(getattr(self, name), bool) or getattr(self, name) < 1:
+                raise ValueError(f"[meetings] {name} must be a whole number above 0")
+
+
+@dataclass(frozen=True)
 class CheckinSettings:
     # June looks at your day by herself and speaks up, in the app only, when something is worth it.
     enabled: bool = True
@@ -270,6 +291,26 @@ def _quiet_hours(value) -> str:
         raise ValueError(f'[worker] quiet_hours looks like "23:00-07:00", not {text!r}') from None
 
 
+WORKROOM_USE = ("auto", "never", "always")
+
+
+@dataclass(frozen=True)
+class WorkroomSettings:
+    # Where June's hands run (server/docs/workroom.md). "auto": in a workroom when this machine has one, else as
+    # before. "never": as before. "always": in a workroom, and nothing at all without one.
+    use: str = "auto"
+    backend: str = ""  # "container", "lima" or "podman"; empty: the first one installed
+    tools_on_server: tuple[str, ...] = ()  # tool servers (MCP over stdio) whose program still starts on the server
+
+    def __post_init__(self) -> None:
+        if self.use not in WORKROOM_USE:
+            raise ValueError(f'[workroom] use is "auto", "never" or "always", not {self.use!r}')
+        if self.backend not in ("", "container", "lima", "podman"):
+            raise ValueError(f'[workroom] backend is "container", "lima", "podman" or empty, not {self.backend!r}')
+        if not all(isinstance(name, str) for name in self.tools_on_server):
+            raise ValueError("[workroom] tools_on_server is a list of tool server names")
+
+
 @dataclass(frozen=True)
 class Settings:
     server: ServerSettings = field(default_factory=ServerSettings)
@@ -282,8 +323,10 @@ class Settings:
     privacy: PrivacySettings = field(default_factory=PrivacySettings)
     actions: ActionSettings = field(default_factory=ActionSettings)
     meeting_services: tuple[MeetingServiceSettings, ...] = ()
+    meetings: MeetingSettings = field(default_factory=MeetingSettings)
     checkins: CheckinSettings = field(default_factory=CheckinSettings)
     worker: WorkerSettings = field(default_factory=WorkerSettings)
+    workroom: WorkroomSettings = field(default_factory=WorkroomSettings)
 
     # Not from the file: set by the command line, the environment or tests.
     pair_code: str | None = None  # fixed pairing code; None means a random one
@@ -371,6 +414,9 @@ def load_settings(path: Path | None = None) -> Settings:
         meeting_services=tuple(
             _section(MeetingServiceSettings, table, list_args=tuple) for table in raw.get("meeting_services", [])
         ),
+        meetings=_section(
+            MeetingSettings, raw.get("meetings", {}), transcribe_url=str, transcribe_model=str, part_size=int, max_megabytes=int, max_hours=int
+        ),
         checkins=_section(
             CheckinSettings,
             raw.get("checkins", {}),
@@ -382,6 +428,7 @@ def load_settings(path: Path | None = None) -> Settings:
             end=_time_of_day,
         ),
         worker=_section(WorkerSettings, raw.get("worker", {}), quiet_hours=_quiet_hours, cloud_daily_tokens=int),
+        workroom=_section(WorkroomSettings, raw.get("workroom", {}), use=str, backend=str, tools_on_server=tuple),
         source=path,
     )
 

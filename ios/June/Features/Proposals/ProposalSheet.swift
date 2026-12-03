@@ -1,7 +1,11 @@
 import SwiftUI
 import LocalAuthentication
 
-/// Approve or deny a proposal. With a cost, it confirms the total and asks for Face ID first.
+/// Approve or deny a proposal.
+///
+/// With an `intent` (contract 0.10) the card is drawn from it, the full content is fetched and checked against its digest
+/// and shown, and Approve signs with the phone's key: the `auth` key (Face ID) for an `auth` proposal, the `tap` key
+/// otherwise. Without one (an older server) it works as before: with a cost, it confirms the total and asks for Face ID.
 struct ProposalSheet: View {
     let proposalID: String
 
@@ -14,6 +18,12 @@ struct ProposalSheet: View {
     @State private var confirming = false
     @State private var working = false
     @State private var message: String?
+    // The content the intent's digest covers, checked for `contentDigest`.
+    @State private var contentCheck: ProposalCheck.ContentCheck?
+    @State private var contentDigest: String?
+    @State private var contentFailed = false
+    @State private var grant: ApprovalGrant = .once
+    @State private var grantUntil = Date.now.addingTimeInterval(86_400)
 
     private var proposal: Proposal? { actions.proposal(proposalID) }
 
@@ -47,6 +57,8 @@ struct ProposalSheet: View {
                     }
                     .padding(.horizontal, 20)
                     .padding(.vertical, 12)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("proposal.decision")
                 }
             }
             .navigationTitle("Needs your OK")
@@ -55,6 +67,8 @@ struct ProposalSheet: View {
                 ToolbarItem(placement: .topBarTrailing) { Button("Done") { if let closeDetail { closeDetail() } else { dismiss() } } }
             }
             .task { await load() }
+            // A new revision has a new intent and digest: fetch and check its content again.
+            .task(id: proposal?.intent?.digest) { await loadContent() }
         }
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
@@ -65,10 +79,44 @@ struct ProposalSheet: View {
         if await actions.load(proposal: proposalID) == nil { loadFailed = true }
     }
 
+    /// Fetches the content and checks its SHA-256 against the intent, once per digest unless `again`.
+    private func loadContent(again: Bool = false) async {
+        guard let p = proposal, case .ready(let intent) = ProposalCheck.intentState(p) else { return }
+        if !again, contentDigest == intent.digest, contentCheck != nil || !contentFailed { return }
+        contentDigest = intent.digest
+        contentCheck = nil
+        contentFailed = false
+        let result = await actions.content(for: p, intent: intent)
+        guard !Task.isCancelled, contentDigest == intent.digest else { return }   // a newer revision arrived meanwhile
+        contentCheck = result
+        contentFailed = result == nil
+    }
+
+    /// After a mismatch: the proposal again, then its content.
+    private func loadAgain() async {
+        message = nil
+        await load()
+        await loadContent(again: true)
+    }
+
     // MARK: Content
 
     private func expired(_ p: Proposal) -> Bool {
-        p.status == .expired || (p.status == .waiting && (p.expiresAt.map { $0 < .now } ?? false))
+        p.status == .expired || (p.status == .waiting && (expiry(p).map { $0 < .now } ?? false))
+    }
+
+    /// From the intent when there is one: names and numbers come from what is signed.
+    private func expiry(_ p: Proposal) -> Date? {
+        if case .ready(let intent) = ProposalCheck.intentState(p), let text = intent.expiresAt,
+           let at = ISO8601DateFormatter().date(from: text) { return at }
+        return p.expiresAt
+    }
+
+    private func total(_ p: Proposal) -> Money? {
+        if case .ready(let intent) = ProposalCheck.intentState(p) {
+            return intent.amount.map { Money(amount: $0, currency: intent.currency ?? "USD") }
+        }
+        return p.cost
     }
 
     @ViewBuilder
@@ -81,6 +129,13 @@ struct ProposalSheet: View {
             }
         }
 
+        if p.readOutside == true, p.status == .waiting {
+            Label("June read a web page or message before asking. Check it closely.", systemImage: "exclamationmark.shield")
+                .font(.footnote.weight(.medium)).foregroundStyle(Color.clayText)
+        }
+
+        if case .ready(let intent) = ProposalCheck.intentState(p) { intentCard(intent) }
+
         if let image = p.image {
             JuneImage(ref: image, size: .thumb)
                 .frame(height: 140)
@@ -91,7 +146,9 @@ struct ProposalSheet: View {
 
         if !p.details.isEmpty { detailsCard(p) }
 
-        if p.cost != nil || p.paysFrom != nil { costCard(p) }
+        if total(p) != nil || p.paysFrom != nil { costCard(p) }
+
+        if p.intent != nil { fullContent(p) }
 
         if !p.canUndo && p.status == .waiting {
             Label("Can't be undone", systemImage: "exclamationmark.triangle")
@@ -99,11 +156,104 @@ struct ProposalSheet: View {
                 .background(Color.paper)
         }
 
-        if p.status == .waiting, !expired(p), let at = p.expiresAt {
+        if p.status == .waiting, !expired(p), let at = expiry(p) {
             Text("Expires \(at.formatted(.relative(presentation: .named)))")
                 .font(.footnote).foregroundStyle(Color.ink2)
         }
+    }
 
+    /// What it does, and to whom or where, straight from the intent. The total, also from the intent, is in the cost card.
+    private func intentCard(_ intent: Intent) -> some View {
+        var rows: [(String, String)] = [("Action", IntentWords.action(intent.kind))]
+        if !intent.target.isEmpty { rows.append((IntentWords.targetLabel(intent.kind), intent.target)) }
+        if let origin = intent.origin { rows.append((intent.kind == "device.add" ? "Returns to" : "Site", origin)) }
+        if let started = IntentWords.trigger(intent.trigger) { rows.append(("Started by", started)) }
+        return rowsCard(rows)
+    }
+
+    private func rowsCard(_ rows: [(String, String)]) -> some View {
+        PaperCard(radius: 16) {
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(rows.enumerated()), id: \.offset) { i, row in
+                    if i > 0 { Divider() }
+                    labelled(row.0) {
+                        Text(row.1).font(.subheadline.weight(.medium)).foregroundStyle(Color.ink)
+                            .multilineTextAlignment(typeSize >= .xxLarge ? .leading : .trailing)
+                    }
+                    .padding(.vertical, 10)
+                    .frame(minHeight: 44)
+                    .accessibilityElement(children: .combine)
+                }
+            }
+            .padding(.horizontal, 14)
+        }
+    }
+
+    /// Label and value side by side, stacked once the text is large enough that they would squeeze each other.
+    @ViewBuilder
+    private func labelled<Value: View>(_ label: String, @ViewBuilder value: () -> Value) -> some View {
+        if typeSize >= .xxLarge {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(label).font(.subheadline).foregroundStyle(Color.ink2)
+                value()
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Text(label).font(.subheadline).foregroundStyle(Color.ink2)
+                Spacer(minLength: 8)
+                value()
+            }
+        }
+    }
+
+    /// Everything the approval covers, in full: the whole message, the whole script, the order.
+    @ViewBuilder
+    private func fullContent(_ p: Proposal) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Full details").font(.headline).foregroundStyle(Color.ink)
+                .accessibilityAddTraits(.isHeader)
+            switch ProposalCheck.intentState(p) {
+            case .updateJune:
+                notice("Update June on this phone to approve this.", symbol: "arrow.down.app")
+            case .stale:
+                notice("This changed while it loaded.", symbol: "arrow.clockwise", retry: "Load again")
+            case .none:
+                EmptyView()
+            case .ready:
+                switch contentCheck {
+                case .matches(let text):
+                    PaperCard(radius: 16) {
+                        Text(text)
+                            .font(.system(.footnote, design: .monospaced))
+                            .foregroundStyle(Color.ink)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .textSelection(.enabled)
+                            .padding(14)
+                            .accessibilityIdentifier("proposal.content")
+                    }
+                case .changed:
+                    notice("This changed while it loaded.", symbol: "arrow.clockwise", retry: "Load again")
+                case nil:
+                    if contentFailed {
+                        notice("Could not load the full details.", symbol: "wifi.exclamationmark", retry: "Try again")
+                    } else {
+                        ProgressView().frame(maxWidth: .infinity).padding(.vertical, 12)
+                    }
+                }
+            }
+        }
+    }
+
+    private func notice(_ text: String, symbol: String, retry: String? = nil) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label(text, systemImage: symbol)
+                .font(.subheadline.weight(.medium)).foregroundStyle(Color.clayText)
+            if let retry {
+                Button(retry) { Task { await loadAgain() } }
+                    .buttonStyle(PillButtonStyle(height: 44))
+            }
+        }
     }
 
     private func canEdit(_ p: Proposal) -> Bool {
@@ -115,24 +265,9 @@ struct ProposalSheet: View {
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(Array(p.details.enumerated()), id: \.offset) { i, detail in
                     if i > 0 { Divider() }
-                    // Label and value stack once the text is large enough that they would squeeze each other.
-                    Group {
-                    if typeSize >= .xxLarge {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(detail.label).font(.subheadline).foregroundStyle(Color.ink2)
-                            detailValue(detail, p, trailing: false)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    } else {
-                        HStack(alignment: .firstTextBaseline, spacing: 12) {
-                            Text(detail.label).font(.subheadline).foregroundStyle(Color.ink2)
-                            Spacer(minLength: 8)
-                            detailValue(detail, p, trailing: true)
-                        }
-                    }
-                    }
-                    .padding(.vertical, 10)
-                    .frame(minHeight: 44)
+                    labelled(detail.label) { detailValue(detail, p, trailing: typeSize < .xxLarge) }
+                        .padding(.vertical, 10)
+                        .frame(minHeight: 44)
                 }
             }
             .padding(.horizontal, 14)
@@ -163,7 +298,7 @@ struct ProposalSheet: View {
     private func costCard(_ p: Proposal) -> some View {
         PaperCard(radius: 16) {
             VStack(alignment: .leading, spacing: 6) {
-                if let cost = p.cost {
+                if let cost = total(p) {
                     HStack {
                         Text("Total").font(.subheadline).foregroundStyle(Color.ink2)
                         Spacer()
@@ -196,14 +331,22 @@ struct ProposalSheet: View {
                 if working {
                     HStack(spacing: 10) { ProgressView(); Text("Working on it").font(.subheadline) }
                         .foregroundStyle(Color.ink2)
-                } else if confirming, let cost = p.cost {
+                } else if confirming, let cost = total(p) {
                     confirmButtons(p, cost: cost)
                 } else {
                     VStack(spacing: 10) {
-                        Button { startApprove(p) } label: {
-                            Text("Approve").frame(maxWidth: .infinity)
+                        if actions.waitingToBeLetIn, p.intent != nil {
+                            Text("This phone can't approve yet. Allow it on a device you already use.")
+                                .font(.footnote).foregroundStyle(Color.ink2)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                         }
-                        .buttonStyle(PillButtonStyle(fill: .ink, foreground: .cream, height: 48))
+                        if canApprove(p) {
+                            grantPicker(p)
+                            Button { startApprove(p) } label: {
+                                Text("Approve").frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(PillButtonStyle(fill: .ink, foreground: .cream, height: 48))
+                        }
                         Button { Task { await decide(p, .deny) } } label: {
                             Text("Deny").frame(maxWidth: .infinity)
                         }
@@ -225,6 +368,40 @@ struct ProposalSheet: View {
         }
     }
 
+    /// Approve is offered only for content that was checked against the intent, so what you see is what you sign.
+    private func canApprove(_ p: Proposal) -> Bool {
+        switch ProposalCheck.intentState(p) {
+        case .none: return true
+        case .updateJune, .stale: return false
+        case .ready(let intent):
+            if case .matches = contentCheck, contentDigest == intent.digest { return true }
+            return false
+        }
+    }
+
+    /// Once, for this task, or until a date, when the server offers more than once and this phone signs.
+    @ViewBuilder
+    private func grantPicker(_ p: Proposal) -> some View {
+        let choices = ProposalCheck.grantChoices(p)
+        if choices.count > 1, actions.hasSigningKeys {
+            VStack(spacing: 6) {
+                Picker("Allow", selection: $grant) {
+                    ForEach(choices, id: \.self) { choice in
+                        Text(IntentWords.grant(choice)).tag(choice)
+                    }
+                }
+                .pickerStyle(.menu)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(minHeight: 44)
+                if grant == .until {
+                    DatePicker("Until", selection: $grantUntil,
+                               in: Date.now.addingTimeInterval(600)...Date.now.addingTimeInterval(ProposalCheck.longestGrant))
+                        .font(.subheadline)
+                }
+            }
+        }
+    }
+
     private func statusLine(_ symbol: String, _ text: String, tint: Color) -> some View {
         Label(text, systemImage: symbol)
             .font(.headline).foregroundStyle(tint)
@@ -235,7 +412,7 @@ struct ProposalSheet: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Approve \(cost.formatted)\(p.paysFrom.map { " from \($0)" } ?? "")?")
                 .font(.headline).foregroundStyle(Color.ink)
-            Button { Task { await authenticateAndApprove(p) } } label: {
+            Button { Task { await approve(p) } } label: {
                 Text("Confirm \(cost.formatted)").frame(maxWidth: .infinity)
             }
             .buttonStyle(PillButtonStyle(fill: .ink, foreground: .cream, height: 48))
@@ -251,7 +428,12 @@ struct ProposalSheet: View {
         Task {
             // Changes go first, so the cost you confirm is the cost that gets charged.
             guard let current = await saveEdits(p) else { return }
-            if current.cost != nil { confirming = true } else { await decide(current, .approve) }
+            if current.intent != nil, current.revision != p.revision {
+                // A new revision is new content: show it before anything is signed.
+                message = "Updated. Check it, then approve."
+                return
+            }
+            if total(current) != nil { confirming = true } else { await approve(current) }
         }
     }
 
@@ -273,8 +455,42 @@ struct ProposalSheet: View {
         return updated
     }
 
-    private func authenticateAndApprove(_ p: Proposal) async {
+    /// Signs and approves a proposal with an intent; approves the 0.9 way without one, or when this phone has no keys
+    /// the server took (then with Face ID first for anything that needs it).
+    private func approve(_ p: Proposal) async {
         message = nil
+        guard case .ready(let intent) = ProposalCheck.intentState(p) else {
+            if ProposalCheck.tier(for: p) == .auth, !(await deviceCheck(p)) { confirming = false; return }
+            await decide(p, .approve)
+            return
+        }
+        guard case .matches = contentCheck, contentDigest == intent.digest else {
+            confirming = false
+            message = "This changed. Check it again."
+            return
+        }
+        working = true
+        guard let keys = await actions.signingKeys() else {
+            working = false
+            if ProposalCheck.tier(for: p) == .auth, !(await deviceCheck(p)) { confirming = false; return }
+            await decide(p, .approve)
+            return
+        }
+        do {
+            let until = grant == .until ? ProposalCheck.timeText(grantUntil) : nil
+            let request = try await ApprovalSigner.approval(for: p, intent: intent, keys: keys, grant: grant,
+                                                            grantUntil: until, reason: "Approve \(p.title)")
+            working = false
+            await decide(p, .approve, signed: request)
+        } catch {
+            working = false
+            confirming = false
+            message = (error as? PhoneKeys.Failure).map(ProposalCheck.message(for:)) ?? "Could not sign this."
+        }
+    }
+
+    /// Face ID, Touch ID or the passcode, for approving without a signature. The `auth` key asks for itself.
+    private func deviceCheck(_ p: Proposal) async -> Bool {
         let context = LAContext()
         var error: NSError?
         #if DEBUG
@@ -285,33 +501,90 @@ struct ProposalSheet: View {
         #endif
         if !skip, context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) {
             do {
-                let ok = try await context.evaluatePolicy(.deviceOwnerAuthentication,
-                                                          localizedReason: "Approve \(p.title)")
-                guard ok else { return }
+                return try await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "Approve \(p.title)")
             } catch {
-                message = "Could not confirm it's you."
-                return
+                message = ProposalCheck.message(for: PhoneKeys.failure(from: error))
+                return false
             }
-        } else {
-            #if DEBUG
-            // Simulators and test devices have no passcode: the confirm step above is the check.
-            #else
-            // With no passcode, anyone holding the phone could pay. Ask for one instead.
-            message = "Set a passcode on this phone to approve payments."
-            return
-            #endif
         }
-        await decide(p, .approve)
+        #if DEBUG
+        // Simulators and test devices have no passcode: the confirm step is the check.
+        return true
+        #else
+        // With no passcode, anyone holding the phone could approve. Ask for one instead.
+        message = "Set a passcode on this phone to approve this."
+        return false
+        #endif
     }
 
-    private func decide(_ p: Proposal, _ decision: ProposalDecisionRequest.Decision) async {
+    private func decide(_ p: Proposal, _ decision: ProposalDecisionRequest.Decision,
+                        signed: ProposalDecisionRequest? = nil) async {
         guard !actions.deciding.contains(p.id) else { return }   // a second tap while one is in flight
         working = true
         defer { working = false; confirming = false }
-        if await actions.decide(p, decision) == nil {
+        if await actions.decide(p, decision, signed: signed) == nil {
             // After a conflict the store has the newer proposal; the sheet shows it again.
             values = [:]
             message = actions.errorMessage ?? "Could not send that."
+        }
+    }
+}
+
+/// The words a card uses for an intent's fields.
+enum IntentWords {
+    static func action(_ kind: String) -> String {
+        switch kind {
+        case "purchase": "Buy"
+        case "payment": "Pay"
+        case "browser.checkout": "Check out"
+        case "mail.send": "Send an email"
+        case "message.send": "Send a message"
+        case "browser.signin": "Sign in"
+        case "browser.type": "Type on a site"
+        case "browser.submit": "Submit a form"
+        case "browser.download": "Download a file"
+        case "mcp.call": "Use a connected service"
+        case "mcp.connect": "Connect a service"
+        case "device.add": "Add a device"
+        case "policy.change": "Change settings"
+        case "skill.install": "Add a skill"
+        case "calendar.write": "Change your calendar"
+        case "reminder.write": "Change your reminders"
+        case "mail.file": "File mail"
+        case "app.write": "Change an app"
+        case "booking": "Book"
+        default: kind.hasPrefix("command.") ? "Run a command" : kind
+        }
+    }
+
+    static func targetLabel(_ kind: String) -> String {
+        switch kind {
+        case "mail.send", "message.send", "payment": "To"
+        case "purchase", "browser.checkout": "Shop"
+        case "booking": "Place"
+        case "browser.signin": "Account"
+        case "browser.type", "browser.submit", "browser.download": "Site"
+        case "mcp.call": "Tool"
+        case "mcp.connect": "Service"
+        case "device.add": "Device"
+        case "policy.change": "Setting"
+        default: kind.hasPrefix("command.") ? "Folder" : "On"
+        }
+    }
+
+    static func trigger(_ trigger: String) -> String? {
+        switch trigger {
+        case "schedule": "A scheduled job"
+        case "app": "One of June's apps"
+        default: nil
+        }
+    }
+
+    static func grant(_ grant: ApprovalGrant) -> String {
+        switch grant {
+        case .once: "Just this once"
+        case .task: "Until the task ends"
+        case .until: "Until a date"
         }
     }
 }

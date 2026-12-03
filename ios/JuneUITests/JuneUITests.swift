@@ -197,6 +197,9 @@ final class JuneUITests: XCTestCase {
         let fact = "Moved to the top shelf."
         field.typeText(fact)
         app.buttons["Add"].tap()
+        // Until the save returns, the field still holds the fact, and a vertical field can show it as static text.
+        let cleared = expectation(for: NSPredicate(format: "NOT (value CONTAINS %@)", fact), evaluatedWith: field)
+        wait(for: [cleared], timeout: 10)
         // The new fact goes to the top of the list, which may have scrolled out of view with its rows unbuilt.
         let added = app.staticTexts[fact]
         swipes = 0

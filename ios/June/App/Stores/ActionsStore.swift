@@ -61,19 +61,41 @@ final class ActionsStore {
 
     /// Copy for the errors a proposal can answer with.
     private func message(for error: Error) -> String {
-        if case JuneAPIError.server(_, let code, let text) = error {
-            if code == "conflict" { return "This changed. Check it again." }
-            if code == "forbidden" {
-                // 403 is also the spending cap: the server's own words say which. A bare 403 has none.
-                if !text.isEmpty, !code.hasPrefix("http_") { return text }
-                return "Approving a payment needs Tailscale or a secure connection."
-            }
+        if case JuneAPIError.server(_, let code, let text) = error,
+           let known = ProposalCheck.message(code: code, serverText: text, hasKeys: app.signingKeys() != nil) {
+            return known
         }
         return error.userMessage
     }
 
+    // MARK: Signed approvals
+
+    /// `GET /proposals/{id}/content`, checked against the intent's digest.
+    func content(for proposal: Proposal, intent: Intent) async -> ProposalCheck.ContentCheck? {
+        do {
+            let data = try await client().proposalContent(id: proposal.id)
+            return ProposalCheck.check(content: data, for: intent)
+        } catch {
+            fail(error)
+            return nil
+        }
+    }
+
+    /// The keys to sign with on this connection. Sends them first if this server doesn't have them yet.
+    func signingKeys() async -> PhoneKeys? {
+        if app.signingKeys() == nil { await app.sendKeysIfNeeded() }
+        return app.signingKeys()?.keys
+    }
+
+    /// Whether the server said this phone must be let in by a device that signs before it can approve.
+    var waitingToBeLetIn: Bool { app.signingKeys()?.waiting == true }
+
+    /// Whether this phone signs on this connection (keys made, and taken by the server).
+    var hasSigningKeys: Bool { app.signingKeys() != nil }
+
+    /// The proposal changed or ran out since it was shown: load it again to show where it stands.
     private func isConflict(_ error: Error) -> Bool {
-        if case JuneAPIError.server(_, let code, _) = error { return code == "conflict" }
+        if case JuneAPIError.server(_, let code, _) = error { return code == "conflict" || code == "expired" }
         return false
     }
 
@@ -97,21 +119,29 @@ final class ActionsStore {
     /// if it changed since, the server answers 409). The screen confirms the cost and asks
     /// for Face ID before it calls this with `.approve`. The server answers once the decision is
     /// recorded; the outcome arrives on the Today stream, so the store also checks for a short while.
+    /// `signed` is the whole body for a proposal with an intent: the signature and the grant (contract 0.10).
     @discardableResult
-    func decide(_ proposal: Proposal, _ decision: ProposalDecisionRequest.Decision) async -> Proposal? {
+    func decide(_ proposal: Proposal, _ decision: ProposalDecisionRequest.Decision,
+                signed: ProposalDecisionRequest? = nil) async -> Proposal? {
         guard !deciding.contains(proposal.id) else { return nil }
         deciding.insert(proposal.id)
         defer { deciding.remove(proposal.id) }
         let recorded: Proposal
         do {
-            recorded = try await client().decideProposal(id: proposal.id, decision: decision, revision: proposal.revision)
+            if let signed {
+                recorded = try await client().decideProposal(id: proposal.id, request: signed)
+            } else {
+                recorded = try await client().decideProposal(id: proposal.id, decision: decision, revision: proposal.revision)
+            }
         } catch {
             if isConflict(error) { await load(proposal: proposal.id) }
+            if case JuneAPIError.server(_, "signature_required", _) = error { app.noteCanApprove(false) }
             fail(message: message(for: error), error)
             return nil
         }
         store(recorded)
         errorMessage = nil
+        if decision == .approve, signed != nil { app.noteCanApprove(true) }
         var current = recorded
         if decision == .approve {
             // The decision is recorded. Whatever happens while waiting for the outcome, report that.

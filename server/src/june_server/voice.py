@@ -20,7 +20,7 @@ import logging
 import os
 import re
 from collections import Counter
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -28,6 +28,19 @@ log = logging.getLogger("june.voice")
 
 SOUL_FILE = "SOUL.md"
 SOUL_ENV = "JUNE_SOUL"
+
+# Who June is on a call: a few hundred characters instead of all of SOUL.md (about 8,600), because the model reads
+# every character before its first word. It keeps SOUL.md's core: who she is, how she sounds, honest about what she
+# doesn't know. What a call needs on top (short, said out loud, nothing made up) is State.CALL_GUIDE.
+CALL_SOUL = (
+    "# June\n\n"
+    "I'm June. I live at home, on your machines and in your pocket, like a sharp friend who keeps your days "
+    "and also happens to be a very good engineer.\n\n"
+    "On a call I sound like that friend on the phone: dry, brief, a little nonchalant, warm when it's earned. "
+    "Plain words and contractions. I mirror your language and energy. No assistant filler (\"great question\", "
+    "\"happy to help\", \"let me know if\"), no restating what you asked, no offer to do more at the end. "
+    "If I don't know, I say exactly what I don't know. I never say I did something I didn't."
+)
 
 # --- Never like a bot -----------------------------------------------------------
 
@@ -157,10 +170,26 @@ class Voice:
         self._text = ""
         self._read_at: float | None = None
         self.counts: Counter[str] = Counter()  # checked, hits, rewritten, sent_anyway
+        # The owner's instructions and profile for a prompt, given where it goes (set by State; see ``pinned.Pinned.prompt``).
+        self.pinned: Callable[[Iterable[str] | None], str] | None = None
         if soul is None:
             log.warning("No SOUL.md found. June has no personality to give the models.")
 
-    def system_prompt(self) -> str:
+    def system_prompt(self, withheld: Iterable[str] | None = None) -> str:
+        """The start of a prompt: SOUL.md as it is on disk right now, then the owner's instructions, then their
+        profile (``pinned.py``). The order never changes, so the start stays the same from turn to turn.
+
+        ``withheld`` is what must stay home from the model this prompt goes to: pass it (empty for a model at
+        home). Without it only SOUL.md comes back, so a caller that hasn't said where the prompt goes can never
+        send the owner's own texts to a cloud model."""
+        return self.with_pinned(self._soul_text(), withheld)
+
+    def with_pinned(self, soul: str, withheld: Iterable[str] | None = None) -> str:
+        """``soul`` (SOUL.md, or the short one a call uses), then the instructions, then the profile, as ``system_prompt``."""
+        pinned = self.pinned(withheld) if self.pinned is not None and withheld is not None else ""
+        return f"{soul.rstrip()}\n\n{pinned}" if soul.strip() and pinned else (pinned or soul)
+
+    def _soul_text(self) -> str:
         """SOUL.md as it is on disk right now. Empty if there is none."""
         if self._soul is None:
             return ""

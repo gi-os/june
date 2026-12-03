@@ -38,9 +38,12 @@ EXECUTOR_METHODS = {
     ("commands", "run"), ("skills", "save"), ("agent_tools", "run"), ("mcp", "call"), ("hub", "call"),
     ("link", "call"),  # McpHub.call_tool's own way out
     ("room", "run"), ("room", "put"), ("workroom", "run"), ("workroom", "put"),  # the workroom VM's hands
+    ("room", "spawn"), ("workroom", "spawn"),  # a long-lived program in a room: the browser, a tool server's program
+    ("commands", "run_in_room"), ("rooms", "run_command"),  # an approved command, in the workroom
     # The live view's keys and scrolling, on the browser (press and scroll are common words elsewhere: a card's press).
     *((owner, method) for owner in ("backend", "_backend", "browser") for method in ("press", "scroll", "type_text", "tap")),
     ("state", "remember"), ("june", "remember"), ("self", "remember"),
+    ("pinned", "apply"), ("pinned", "owner_edit"),  # the owner's pinned texts: approved by the gate, or by the owner's own app
 }
 # The modules that define an executor may use their own. Keep this list short.
 ALLOWED = {
@@ -48,7 +51,9 @@ ALLOWED = {
     "browser.py": {"goto", "back", "click_marked", "type_marked", "fill_login", "fill_card", "type_text", "tap", "press", "scroll"},  # PlaywrightBackend's own, and the owner's live view
     "mcp_client.py": {"call_tool", "call"},  # McpHub.call_tool and Link.call, and the MCP library's own call_tool
     "workroom.py": {"run", "put"},  # the workroom's own command line
-    "commands.py": {"write_file"},
+    "rooms.py": {"run", "put", "spawn"},  # the rooms' back ends for commands, the browser and tool programs
+    "commands.py": {"write_file", "run_command"},  # Commands.run_in_room, which only the gate calls
+    "routes/pinned.py": {"owner_edit"},  # a PATCH from an app device: the owner's own hand
 }
 
 

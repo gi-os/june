@@ -292,12 +292,30 @@ class Machine(Model):
     role: MachineRole
     online: bool
     detail: str
+    # Set only while the machine is quiet and the server thinks it is asleep, not broken (contract 0.11, The box).
+    asleep: bool | None = None
+    since: str | None = None  # when it stopped answering: the last time it did
+    fix: str | None = None  # one plain line on what to do about it
+
+
+ModelRole = Literal["main", "fast", "reader"]
+
+
+class ModelSpeed(Model):
+    """How a model did on June's own tool tasks over the last ``days`` days (contract 0.11, The box)."""
+
+    first_word_s: float
+    tasks_done: int
+    tasks_tried: int
+    days: int
 
 
 class ModelInfo(Model):
     id: str
     where: Where
     ready: bool
+    role: ModelRole | None = None  # what June uses the model for
+    speed: ModelSpeed | None = None  # left out until the model has tried 10 tasks
 
 
 class Brain(Model):
@@ -532,6 +550,27 @@ class Change(Model):
     kind: ChangeKind
     text: str
     undo_label: UndoLabel
+
+
+# --- Profile and instructions (0.11) ----------------------------------------
+
+
+class PinnedText(Model):
+    text: str
+    max: int
+    origin: Origin = "yours"  # always: they change only by the owner's hand
+    updated_at: IsoTime | None = None
+
+
+class Pinned(Model):
+    profile: PinnedText
+    instructions: PinnedText
+    proposals: list[Proposal] | None = None  # the pinned.write proposals waiting
+
+
+class PinnedPatch(Body):
+    profile: str | None = None
+    instructions: str | None = None
 
 
 class Score(Model):
@@ -842,17 +881,58 @@ class Owed(Model):
     to: str | None = None
 
 
+class NoteItem(Model):
+    """One thing in the notes, with where in the recording it was said (new in 0.11)."""
+
+    kind: Literal["decision", "action", "owed", "point"]
+    text: str
+    at_s: int | None = None  # seconds from the start of the recording
+    who: str | None = None
+    quote: str | None = None
+
+
 class Notes(Model):
     summary: str
     decisions: list[str]
     action_items: list[str]
     owed: list[Owed] | None = None
+    items: list[NoteItem] | None = None
 
 
 class MeetingService(Model):
     source_id: str
     name: str
     url: str | None = None
+
+
+class MeetingProgress(Model):
+    """Where a recording is on its way to notes (new in 0.11)."""
+
+    stage: Literal["uploading", "transcribing", "writing", "done", "failed"]
+    percent: int | None = None
+    detail: str | None = None
+
+
+class Upload(Model):
+    """A recording sent in parts (new in 0.11)."""
+
+    id: str
+    part_size: int
+    parts: list[int]  # the numbers of the parts that arrived
+    bytes: int
+    expires_at: IsoTime
+
+
+class TranscriptSegment(Model):
+    at_s: int
+    until_s: int
+    who: str | None = None
+    text: str
+
+
+class Transcript(Model):
+    meeting_id: str
+    segments: list[TranscriptSegment]
 
 
 class Meeting(Model):
@@ -867,6 +947,21 @@ class Meeting(Model):
     recording: Literal["none", "processing", "done"]
     space: Literal["work"] | None = None
     service: MeetingService | None = None
+    progress: MeetingProgress | None = None
+
+
+class NewMeeting(Body):
+    title: str | None = None
+    starts_at: dt.datetime | None = None
+
+
+class UploadStart(Body):
+    content_type: str
+
+
+class UploadDone(Body):
+    parts: int
+    sha256: str
 
 
 # --- Money (read-only) --------------------------------------------------------
