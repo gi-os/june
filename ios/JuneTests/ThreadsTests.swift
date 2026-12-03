@@ -357,6 +357,36 @@ enum SharedThreadsState {
                 chat.messages.firstIndex { $0.id == a }! < chat.messages.firstIndex { $0.id == b }! })
         }
 
+        @Test func aSentMessageIsShownOnceWhenTheThreadIsReopened() async {
+            let chat = makeStore()
+            await chat.load()
+            chat.send("Where is it?")
+            await settle(chat)
+            await chat.load()                                                      // close the sheet, open it again
+            #expect(chat.messages.filter { $0.text == "Where is it?" }.count == 1)
+            #expect(chat.messages.count == 4 && chat.messages.suffix(2).map(\.role) == [.you, .june])
+        }
+
+        @Test func twoSendsWithTheSameWordsEachShowOnceAfterAReload() async {
+            let chat = makeStore()
+            await chat.load()
+            chat.send("Same words")
+            chat.send("Same words")
+            await settle(chat)
+            await chat.load()
+            #expect(chat.messages.filter { $0.role == .you && $0.text == "Same words" }.count == 2)
+            #expect(Set(chat.messages.map(\.id)).count == chat.messages.count)
+        }
+
+        @Test func notesThatWentInOneMessageAreAllShown() async throws {
+            let chat = makeStore()
+            chat.followSent(Steer(id: "stn_1", text: "Use the other address", status: .sent, at: .now, messageId: "msg_t1"))
+            chat.followSent(Steer(id: "stn_2", text: "Skip the slides", status: .sent, at: .now, messageId: "msg_t1"))
+            chat.followSent(Steer(id: "stn_2", text: "Skip the slides", status: .sent, at: .now, messageId: "msg_t1"))
+            #expect(chat.messages.first { $0.id == "msg_t1" }?.text == "Use the other address\nSkip the slides")
+            for _ in 0..<60 where chat.working { try? await Task.sleep(nanoseconds: 25_000_000) }
+        }
+
         @Test func aNoteThatBecameAMessageShowsItsReplyOnce() async throws {
             let chat = makeStore()
             let note = Steer(id: "stn_9", text: "Which address did it have?", status: .sent, at: .now, messageId: "msg_t1")
@@ -450,15 +480,28 @@ enum SharedThreadsState {
             #expect(app.messages.count == count)                                     // once per message
         }
 
-        @Test func aSentMessageGetsTheServersIdSoItCanStartAThread() {
+        @Test func aSentMessageGetsTheServersIdOnlyWhenItCanBeTold() {
             let mine = Message(id: "msg_srv_1", role: .you, text: "Compare the two quotes", createdAt: .now, memory: [], tools: [], skills: [], model: nil)
-            let theirs = Message(id: "msg_srv_0", role: .you, text: "Compare the two quotes", createdAt: .now.addingTimeInterval(-60), memory: [], tools: [], skills: [], model: nil)
+            let twin = Message(id: "msg_srv_0", role: .you, text: "Compare the two quotes", createdAt: .now.addingTimeInterval(-60), memory: [], tools: [], skills: [], model: nil)
             let june = Message(id: "msg_srv_2", role: .june, text: "Compare the two quotes", createdAt: .now, memory: [], tools: [], skills: [], model: nil)
-            // The newest one of yours with the same words that isn't already shown.
-            #expect(AppStore.matchSent(text: "Compare the two quotes", in: [theirs, mine, june], knownIDs: []) == mine)
-            #expect(AppStore.matchSent(text: "Compare the two quotes", in: [theirs, mine, june], knownIDs: ["msg_srv_1"]) == theirs)
-            #expect(AppStore.matchSent(text: "Compare the two quotes", in: [theirs, mine], knownIDs: ["msg_srv_1", "msg_srv_0"]) == nil)
-            #expect(AppStore.matchSent(text: "Something else", in: [theirs, mine, june], knownIDs: []) == nil)
+            #expect(AppStore.matchSent(text: "Compare the two quotes", in: [mine, june], knownIDs: []) == mine)
+            // The same words sent twice: nothing tells which is which, so none is picked.
+            #expect(AppStore.matchSent(text: "Compare the two quotes", in: [twin, mine, june], knownIDs: []) == nil)
+            // With one of them already shown, the other is it.
+            #expect(AppStore.matchSent(text: "Compare the two quotes", in: [twin, mine, june], knownIDs: ["msg_srv_0"]) == mine)
+            #expect(AppStore.matchSent(text: "Compare the two quotes", in: [mine], knownIDs: ["msg_srv_1"]) == nil)
+            #expect(AppStore.matchSent(text: "Something else", in: [twin, mine, june], knownIDs: []) == nil)
+        }
+
+        @Test func twoMessagesWithTheSameWordsKeepTheirOwnBubbles() async throws {
+            let app = makeApp()
+            app.chatQueueing = true
+            #expect(app.submit("What changed?"))
+            #expect(app.submit("What changed?"))
+            await settle(app)
+            let mine = app.messages.filter { $0.role == .you && $0.text == "What changed?" }
+            #expect(mine.count == 2 && Set(mine.map(\.id)).count == 2)               // two bubbles, two ids
+            #expect(mine.contains { !$0.id.hasPrefix("local_") })                     // the one that waited has the server's id
         }
 
         @Test func aMessageGoesToTheServerAfterTheOneBeforeIt() async {

@@ -15,6 +15,7 @@ struct JuneApp: App {
     @State private var pinned: PinnedStore
     @State private var threads: ThreadsStore
     @State private var gate: GateStore
+    @State private var reminders: RemindersStore
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
@@ -25,6 +26,8 @@ struct JuneApp: App {
         _actions = State(initialValue: actionsStore)
         let cards = LiveCardsStore(app: app)
         cards.onProposal = { [weak actionsStore] proposal in actionsStore?.apply(proposal) }
+        // A server action (Done on a reminder) may have queued something for the phone: do it right away.
+        cards.afterServerAction = { await PhoneTasks.run() }
         _liveCards = State(initialValue: cards)
         _privacy = State(initialValue: PrivacyStore(app: app))
         _meetings = State(initialValue: MeetingsStore(app: app))
@@ -47,6 +50,8 @@ struct JuneApp: App {
             app?.perform(Action(id: "act_policy_proposal", label: "Approve", kind: .approve, target: proposal.id))
         }
         _gate = State(initialValue: gateStore)
+        _reminders = State(initialValue: RemindersStore(app: app))
+        PhoneTasks.attach(app)
     }
 
     var body: some Scene {
@@ -65,7 +70,11 @@ struct JuneApp: App {
                 .environment(pinned)
                 .environment(threads)
                 .environment(gate)
-                .task { store.reload() }
+                .environment(reminders)
+                .task {
+                    store.reload()
+                    await PhoneTasks.run()
+                }
                 // Does this server have threads? (Today shows "Ask about this card" only if it does.)
                 .task { await threads.load() }
                 // june://pair links from the server.
@@ -73,7 +82,8 @@ struct JuneApp: App {
                 // A new connection (sample data on or off, another server): forget what the stores hold.
                 .onChange(of: store.apiVersion) {
                     setupStore.reset(); actions.reset(); liveCards.reset()
-                    privacy.reset(); meetings.reset(); money.reset(); apps.reset(); desk.reset(); jobs.reset(); pinned.reset(); threads.reset(); gate.reset()
+                    privacy.reset(); meetings.reset(); money.reset(); apps.reset(); desk.reset(); jobs.reset(); pinned.reset(); threads.reset(); gate.reset(); reminders.reset()
+                    Task { await PhoneTasks.run() }
                     Task { await threads.load() }
                     // Settings may be open (pairing from it): ask the new server about its gate and devices again.
                     Task { await gate.load() }
@@ -82,11 +92,23 @@ struct JuneApp: App {
                 .onChange(of: store.proposalRoute) { _, route in
                     if route == nil { Task { await gate.refreshAfterApproval() } }
                 }
-                // Each time June comes to the front, send what's new on the phone (at most hourly), and bring in
-                // what June said by herself meanwhile, whichever tab is open.
+                // Each time June comes to the front, send what's new on the phone (at most hourly), do what the server
+                // asked of it, and bring in what June said by herself meanwhile, whichever tab is open. When it goes
+                // away, ask iOS for a background refresh to do the tasks.
                 .onChange(of: scenePhase) { _, phase in
-                    if phase == .active { Task { await setupStore.keepUp() }; Task { await store.refreshChat() } }
+                    if phase == .active {
+                        Task { await setupStore.keepUp() }
+                        Task { await store.refreshChat() }
+                        Task { await PhoneTasks.run() }
+                    } else if phase == .background {
+                        PhoneTasks.scheduleRefresh()
+                    }
                 }
+        }
+        // The background refresh (registered in project.yml): do the tasks, and ask for the next refresh.
+        .backgroundTask(.appRefresh(PhoneTasks.refreshIdentifier)) {
+            await MainActor.run { PhoneTasks.scheduleRefresh() }
+            await PhoneTasks.run()
         }
     }
 }

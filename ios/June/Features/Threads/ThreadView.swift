@@ -62,7 +62,14 @@ struct ThreadView: View {
                             .font(.footnote).foregroundStyle(Color.ink3)
                             .accessibilityIdentifier("threadFrom")
                         if chat.hasEarlier {
-                            Button { Task { await chat.loadEarlier() } } label: {
+                            Button {
+                                // Stay where you were: the older messages go above, and the view must not jump down.
+                                let anchor = chat.messages.first?.id
+                                Task {
+                                    await chat.loadEarlier()
+                                    if let anchor { proxy.scrollTo(anchor, anchor: .top) }
+                                }
+                            } label: {
                                 HStack(spacing: 6) {
                                     Text("Show earlier messages")
                                     if chat.isLoadingEarlier { ProgressView() }
@@ -84,7 +91,7 @@ struct ThreadView: View {
                 }
                 .scrollDismissesKeyboard(.interactively)
                 .onChange(of: chat.messages.last?.text) { withAnimation { proxy.scrollTo("bottom", anchor: .bottom) } }
-                .onChange(of: chat.messages.count) { withAnimation { proxy.scrollTo("bottom", anchor: .bottom) } }
+                .onChange(of: chat.messages.last?.id) { withAnimation { proxy.scrollTo("bottom", anchor: .bottom) } }
             }
             composer(chat)
         }
