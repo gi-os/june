@@ -314,6 +314,18 @@ def test_a_sign_in_belongs_to_the_device_that_started_it(real_settings, ms, tmp_
     assert outlook.vault.load() is not None
 
 
+def test_a_sign_in_needs_a_paired_device_at_both_ends(real_settings, ms, tmp_path):
+    outlook = Outlook(outlook_settings(real_settings), tmp_path, transport=ms.transport)
+    with pytest.raises(ApiError) as refused:
+        asyncio.run(outlook.connect(None))
+    assert refused.value.status == 403 and outlook._pending is None
+    back = ms.sign_in(asyncio.run(outlook.connect("dev-a")).url)
+    with pytest.raises(ApiError) as refused:
+        asyncio.run(outlook.take_code(back["state"], back["code"], None, None))
+    assert refused.value.status == 409 and not ms.hits  # nothing was traded
+    assert asyncio.run(outlook.take_code(back["state"], back["code"], None, "dev-a"))  # still open for the device that started it
+
+
 def test_an_unknown_state_is_not_outlooks(real_settings, ms, tmp_path):
     outlook = Outlook(outlook_settings(real_settings), tmp_path, transport=ms.transport)
     asyncio.run(outlook.connect("dev-a"))

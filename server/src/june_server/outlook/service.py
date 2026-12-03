@@ -200,6 +200,8 @@ class Outlook:
         """Start a sign-in on Microsoft's page, which comes back to the app link. ``device`` is the paired device asking:
         only it can finish the sign-in. Answers ``done`` when the saved sign-in still works."""
         self._check_open(allow_changes)
+        if device is None:  # no paired device to bind the sign-in to: two such callers would look like the same one
+            raise ApiError(403, "forbidden", "Connect Outlook from a paired device")
 
         async def go() -> ConnectResult:
             return await self._begin(device)
@@ -245,7 +247,7 @@ class Outlook:
             self._pending = None
             self._failed("Sign-in took too long. Start it again.")
             raise ApiError(409, "conflict", "That sign-in was used already, or is too old. Start it again.")
-        if pending.device != device:
+        if device is None or pending.device is None or pending.device != device:
             log.warning("%s sign-in came back from another device: refused", ID)
             raise ApiError(409, "conflict", "That sign-in was started on another device. Finish it there.")
         self._pending = None  # used once
