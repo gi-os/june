@@ -11,12 +11,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from june_server import brain_watch, selftest
+from june_server import brain_watch, home, selftest
 from june_server.brain import LocalModel
 from june_server.brain_watch import CARD_ID, BrainWatch, said
 from june_server.config import CheckinSettings, GpuSettings, WorkerSettings
 from june_server.doctor import Doctor
-from june_server.home import load_view
 from test_chat import send
 from test_real_server import real_settings, start  # noqa: F401 (fixture)
 
@@ -325,7 +324,7 @@ def test_doctor_and_selftest_name_the_fix_for_slow_switches(june, box, tmp_path)
 
     config = tmp_path / "doctor.toml"
     config.write_text(f'[server]\ndata_dir = "{june.data}"\n[brain]\nprovider = "local"\n[machines.gpu]\nbase_url = "{box.url}"\nmain_model = "{MAIN}"\nfast_model = "{FAST}"\n')
-    view = load_view(config)
+    view = home.load_view(config)
     line = Doctor(view, None, june.settings).model_speed()[0]
     assert line.state == "warn" and "the model server is unloading one model to load the other" in line.text
     assert line.fix == "keep both models loaded on the model server, or set fast_model to the same model as main_model in [machines.gpu]"
@@ -338,7 +337,7 @@ def test_doctor_shows_the_first_word_times_when_nothing_is_slow(june, box, tmp_p
     june.watch._save()
     config = tmp_path / "doctor.toml"
     config.write_text(f'[server]\ndata_dir = "{june.data}"\n[brain]\nprovider = "local"\n[machines.gpu]\nbase_url = "{box.url}"\nmain_model = "{MAIN}"\n')
-    line = Doctor(load_view(config), None, june.settings).model_speed()[0]
+    line = Doctor(home.load_view(config), None, june.settings).model_speed()[0]
     assert line.state == "ok" and line.text.startswith("first word in ") and f"({MAIN})" in line.text
 
 
