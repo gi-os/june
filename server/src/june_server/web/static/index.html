@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light dark">
+<title>June</title>
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top" id="top" hidden>
+  <span class="brand"><img src="icon.svg" alt="" width="22" height="22"> June</span>
+  <nav aria-label="Main" id="nav">
+    <a href="#today" data-view="today">Today</a>
+    <a href="#chat" data-view="chat">Chat</a>
+    <a href="#approvals" data-view="approvals">Approvals <span class="count" id="waiting" hidden></span></a>
+    <a href="#devices" data-view="devices">Devices</a>
+  </nav>
+  <button type="button" class="quiet" id="sign-out">Sign out</button>
+</header>
+<p class="banner" id="banner" role="status" hidden></p>
+<main id="main" tabindex="-1">
+  <p class="muted" id="loading">Loading…</p>
+</main>
+<div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+<noscript><p class="banner">Turn on JavaScript to use June.</p></noscript>
+</body>
+</html>
