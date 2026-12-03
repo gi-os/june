@@ -615,19 +615,49 @@ def test_the_zones_dry_run_changes_nothing_and_asks_for_no_password(tmp_path):
     assert not (tmp_path / "data").exists()
 
 
+# What importing a program loads, run the way the keys daemon and the Messages reader run (python -I): the
+# modules its imports add, outside the standard library and its own packages. Counted from what is loaded before
+# them, because an interpreter can load modules of its own at start-up (uv's venv shim `_virtualenv`, Homebrew's
+# `sitecustomize`): those are the interpreter's, not the program's.
+IMPORTS_ADDED = """
+import importlib, json, sys
+ours, names = sys.argv[1].split(","), sys.argv[2:]
+before = set(sys.modules)
+for name in names:
+    importlib.import_module(name)
+outside = lambda found: sorted({m.split(".")[0] for m in found} - set(sys.stdlib_module_names) - set(ours))
+print(json.dumps({
+    "added": outside(set(sys.modules) - before),
+    "at_start": outside(before),
+    "june_server": sorted(m for m in sys.modules if m.startswith("june_server")),
+}))
+"""
+
+
+def imports_added(ours, names, flags=("-I",), **run) -> dict:
+    done = subprocess.run([sys.executable, *flags, "-c", IMPORTS_ADDED, ",".join(ours), *names], capture_output=True, text=True, check=True, **run)
+    return json.loads(done.stdout)
+
+
 def test_keys_and_the_reader_need_nothing_but_the_standard_library():
     """They are installed with --no-deps, under accounts that hold secrets and Full Disk Access."""
-    code = (
-        "import sys, june_keys.daemon, june_reader.messages\n"
-        "ours = ('june_keys', 'june_reader', 'june_server')\n"
-        "stdlib = set(sys.stdlib_module_names)\n"
-        "print(sorted({m.split('.')[0] for m in sys.modules} - stdlib - set(ours) - {'__main__', '_distutils_hack'}))\n"
-        "print(sorted(m for m in sys.modules if m.startswith('june_server')))\n"
-    )
-    done = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, check=True)
-    outside, ours = done.stdout.splitlines()
-    assert outside == "[]", outside
-    assert set(json.loads(ours.replace("'", '"'))) <= {"june_server", "june_server.passwords", "june_server.redact"}
+    found = imports_added(("june_keys", "june_reader", "june_server"), ["june_keys.daemon", "june_reader.messages"])
+    assert found["added"] == [], found["added"]
+    assert set(found["june_server"]) <= {"june_server", "june_server.passwords", "june_server.redact"}
+
+
+def test_the_import_check_leaves_out_what_the_interpreter_loads_at_start_up_and_catches_a_third_party_import(tmp_path):
+    """#208: on a Homebrew Python in a uv venv, `sitecustomize` and `_virtualenv` are loaded before anything of ours."""
+    (tmp_path / "startup_shim.py").write_text("")
+    (tmp_path / "sitecustomize.py").write_text("import startup_shim\n")  # what Homebrew ships, and uv's .pth does
+    (tmp_path / "some_package.py").write_text("")  # a third-party package
+    (tmp_path / "standin.py").write_text("import json\n")  # a program that needs only the standard library
+    (tmp_path / "standin_needs_more.py").write_text("import some_package\n")
+    # Not -I here: it would leave out PYTHONPATH, and the throwaway start-up file has to be found.
+    run = {"flags": (), "env": {**os.environ, "PYTHONPATH": str(tmp_path)}, "cwd": tmp_path}
+    clean = imports_added(("standin",), ["standin"], **run)
+    assert {"sitecustomize", "startup_shim"} <= set(clean["at_start"]) and clean["added"] == []
+    assert imports_added(("standin_needs_more",), ["standin_needs_more"], **run)["added"] == ["some_package"]
 
 
 # --- the set-up script's own pieces, run here without sudo --------------------------------------
