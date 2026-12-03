@@ -104,6 +104,8 @@ struct MockJuneAPI: JuneAPI {
     var history: [Message]? = nil
     var draftState: MockState = .shared
     var pushState: MockPushState = .shared
+    /// The sample apps (contract 0.9). Each sample server starts with its own.
+    var sampleApps = MockApps()
 
     static func at(_ key: String, _ hour: Int, _ minute: Int = 0) -> Date {
         var c = DayKey.calendar.dateComponents([.year, .month, .day], from: DayKey.date(key) ?? .now)
@@ -251,7 +253,7 @@ struct MockJuneAPI: JuneAPI {
                     images: [Self.sampleRef("img_sample_lilies", alt: "Postcard of a pond with water lilies")]),
             Message(id: "msg_7", role: .june, text: "Saved it to your Ideas board.",
                     createdAt: Self.at(mon, 9, 20), memory: [], tools: [], skills: [], model: "local-model")
-        ]
+        ] + MockState.shared.saidByHerself()
         let messages = history ?? (Self.checkInDemo ? Self.withCheckIn(sample) : sample)
         let end = before.flatMap { id in messages.firstIndex { $0.id == id } } ?? messages.endIndex
         return Array(messages[..<end].suffix(limit))
@@ -323,6 +325,7 @@ struct MockJuneAPI: JuneAPI {
                 }
                 var proposals: [Proposal]?
                 if ordering, let latte = MockState.shared.proposal("prop_latte") {
+                    MockState.shared.raisedInChat(latte.id)
                     continuation.yield(.proposal(latte))
                     proposals = [latte]
                 }

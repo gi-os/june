@@ -8,6 +8,7 @@ struct MapView: View {
     @State private var query = ""
     @State private var searchRoute: SearchRoute?
     @State private var checklist: [ChecklistEntry] = ChecklistEntry.sample
+    @State private var headerHeight: CGFloat = 0
 
     private struct Slot {
         var label: CGPoint
@@ -60,17 +61,10 @@ struct MapView: View {
         ZStack {
             PaintingBackground(name: "Footbridge", focus: UnitPoint(x: 0.46, y: 0.5))
             Color.paper.opacity(0.35).ignoresSafeArea().allowsHitTesting(false)
-            LinearGradient(stops: [.init(color: Color.paper.opacity(0.96), location: 0),
-                                   .init(color: Color.paper.opacity(0.9), location: 0.72),
-                                   .init(color: .clear, location: 1)],
-                           startPoint: .top, endPoint: .bottom)
-                .frame(height: 210)
-                .frame(maxHeight: .infinity, alignment: .top)
-                .ignoresSafeArea()
-                .allowsHitTesting(false)
+            EdgeScrim(height: headerHeight + 4)
 
             VStack(spacing: 0) {
-                header
+                header.readHeight($headerHeight)
                 ScrollView {
                     if wide { wideBoards } else { canvas }
                 }
@@ -95,6 +89,8 @@ struct MapView: View {
         }
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
+                Button { store.openApps() } label: { Image(systemName: "square.grid.2x2") }
+                    .accessibilityLabel("Apps")
                 Button { query = "" } label: { Image(systemName: "arrow.up.left.and.arrow.down.right") }
                     .accessibilityLabel("Show everything")
                 Button { searchRoute = SearchRoute(query: query.trimmingCharacters(in: .whitespacesAndNewlines)) } label: {
@@ -343,7 +339,8 @@ struct MapView: View {
                     .background(Color.card, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                     .shadow(color: Color(hex: 0x14190F, opacity: 0.25), radius: 4, y: 2)
                     .rotationEffect(.degrees(6))
-                    .offset(x: 22, y: -26)
+                    // In the wide grid a card can sit at the page's edge, so the photo stays over the card there.
+                    .offset(x: width == nil ? 4 : 22, y: -26)
             }
         }
         .opacity(matches(item.title, item.subtitle) ? 1 : 0.35)
