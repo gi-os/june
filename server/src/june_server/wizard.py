@@ -15,6 +15,7 @@ import argparse
 import json
 import os
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
@@ -35,7 +36,7 @@ from .home import (
     write_private,
 )
 from .pair_page import LOOPBACK, WILDCARD, base_address, pairing_link
-from .probe import models_at
+from .probe import Seen, look_at
 from .service import for_this_machine, job_for
 from .tomlwrite import DELETE
 from .voice import find_soul
@@ -44,6 +45,48 @@ STEPS = 6
 WAIT_SECONDS = 600  # how long to wait for a phone to pair
 ATTEMPTS = 3  # how many times a step asks again after a problem
 TAILSCALE_APP = Path("/Applications/Tailscale.app/Contents/MacOS/Tailscale")
+
+
+@dataclass(frozen=True)
+class Runtime:
+    """A program that serves models over the OpenAI API."""
+
+    key: str
+    name: str
+    url: str  # where it listens unless told otherwise
+    start: str  # what to say when nothing answers: the first of two lines
+
+
+LLAMACPP = Runtime("llamacpp", "llama.cpp", "http://localhost:9931/v1", "Start the server first, for example: llama-server -hf ggml-org/gpt-oss-20b-GGUF --alias gpt-oss-20b --jinja -c 65536 -np 2")
+LEMONADE = Runtime("lemonade", "Lemonade", "http://localhost:13305/v1", "Lemonade runs as a service on this machine. Check it with: lemonade status")
+LMSTUDIO = Runtime("lmstudio", "LM Studio", LOCAL_MODELS_URL, "Start the LM Studio server first, for example: lms server start")
+OTHER = Runtime("other", "another server", "", "")
+OPEN_RUNTIMES = (LLAMACPP, LEMONADE)
+
+
+def runtime_of(url: str) -> Runtime:
+    """Which runtime an address belongs to, by its port. Anything else is another server."""
+    try:
+        port = urlsplit(url).port if url else None
+    except ValueError:  # a saved address with a bad port must not stop setup from replacing it
+        return OTHER
+    return next((r for r in (LLAMACPP, LEMONADE, LMSTUDIO) if port and port == urlsplit(r.url).port), OTHER)
+
+
+def looks_like_ryzen_ai(cpuinfo: Path = Path("/proc/cpuinfo")) -> bool:
+    """True on a Linux machine whose processor is named Ryzen AI (the machines Lemonade is made for)."""
+    try:
+        text = cpuinfo.read_text(errors="replace")
+    except OSError:
+        return False
+    return any("ryzen ai" in line.lower() for line in text.splitlines() if line.startswith("model name"))
+
+
+def worth_picking(seen: Seen) -> list[str]:
+    """The models to choose between. A model the server itself marks as an embedding or reranking model cannot
+    chat, so it is left out. A name is never judged by its spelling: an alias may say anything."""
+    models = seen.models or []
+    return [m for m in models if m not in seen.not_chat] or models
 
 
 class SetupError(Exception):
@@ -243,7 +286,7 @@ class Wizard:
         self.say("June needs a language model to think with.")
         options = [
             "Claude (Anthropic API key). Easiest. Needs an account and a key from console.anthropic.com.",
-            "A model on this network (OpenAI-compatible, like LM Studio or Ollama).",
+            "A model server on this network (llama.cpp, Lemonade, LM Studio or another OpenAI-compatible one).",
         ]
         default = 2 if self.view.provider == "local" else 1
         if self.choose("Pick one", options, default) == 1:
@@ -317,35 +360,87 @@ class Wizard:
     def pick_model(self, label: str, models: list[str], default: str) -> str:
         if not models:
             return self.text(f"{label} (its id)", default)
-        wanted = models.index(default) + 1 if default in models else 1
+        # With several models and no saved choice among them, nothing is picked for the user: a server may list
+        # models that cannot chat (an embedding model) without saying so, and Enter must not save one of those.
+        wanted = str(models.index(default) + 1) if default in models else "1" if len(models) == 1 else ""
+        if not wanted:
+            self.say("Pick a chat model. The list may include models that cannot chat, such as embedding models.")
         while True:
-            answer = self.text(f"{label}, number or id", str(wanted))
+            answer = self.text(f"{label}, number or id", wanted)
             if answer.isdigit() and 1 <= int(answer) <= len(models):
                 return models[int(answer) - 1]
             if answer in models:
                 return answer
             self.say(f"Pick a number from 1 to {len(models)}, or an id from the list.")
 
-    def brain_local(self) -> bool:
-        gpu = self.view.gpu
-        current = str(gpu.get("base_url") or LOCAL_MODELS_URL)
-        self.say("LM Studio serves on port 1234. Ollama is http://localhost:11434/v1.")
-        for _ in range(ATTEMPTS):
-            url = normalize_models_url(self.text("Model server address", current))
-            models = models_at(url, timeout=5.0)
-            if models is not None:
-                break
-            self.say(f"Could not reach the model server at {url}.")
-            current = url
-            if not self.yes("Try again?", True):
-                return False
-        else:
-            return False
+    def pick_runtime(self, current: str) -> Runtime:
+        """Which program serves the models. llama.cpp is the default; Lemonade is offered on a Ryzen AI machine
+        or when something already answers on its address."""
+        here = runtime_of(current) if current else LLAMACPP
+        lemonade = here is LEMONADE or looks_like_ryzen_ai() or look_at(LEMONADE.url, timeout=1.0).state != "down"
+        choices = [
+            (LLAMACPP, "llama.cpp (llama-server). Open source. The default."),
+            *([(LEMONADE, "Lemonade. Open source, made by AMD for Ryzen AI machines.")] if lemonade else []),
+            (LMSTUDIO, "LM Studio. Free to use, but not open source."),
+            (OTHER, "Another server that speaks the OpenAI API (Ollama, vLLM and others)."),
+        ]
+        self.say("Which program serves the models? June only talks to it. It downloads no models.")
+        wanted = next((n for n, (r, _) in enumerate(choices, 1) if r is here), 1)
+        return choices[self.choose("Pick one", [text for _, text in choices], wanted) - 1][0]
+
+    def say_not_answering(self, runtime: Runtime, url: str, seen: Seen) -> None:
+        self.say(f"Could not reach the model server at {url}.")
+        if seen.state == "loading":
+            self.say("It answers but is still loading its model. Wait until it is ready, then try again.")
+        elif seen.state == "needs key":
+            self.say("It asks for an API key, and June does not send one to the model server yet. Start it without one.")
+        elif runtime.start:
+            self.say(runtime.start)
+            self.say("The settings June needs are in server/docs/models.md.")
+        elif runtime is OTHER:
+            self.say("Start the server first. Ollama is http://localhost:11434/v1.")
+            self.say("It must serve the OpenAI API, with tool calls. See server/docs/models.md.")
+
+    def say_models(self, runtime: Runtime, models: list[str]) -> None:
+        if not models:
+            self.say("The server answers but lists no models.")
+            if runtime is LEMONADE:
+                self.say("Lemonade lists only models it has downloaded. Run lemonade pull with a model name, then run setup again.")
+            elif runtime is LLAMACPP:
+                self.say("Start llama-server with a model (-hf or -m). See server/docs/models.md.")
+            return
         self.say(f"Found {len(models)} model{'' if len(models) == 1 else 's'}:")
         for number, model in enumerate(models[:30], 1):
             self.say(f"  {number}. {model}")
         if len(models) > 30:
             self.say(f"  …and {len(models) - 30} more. You can type an id.")
+        if runtime is LLAMACPP and len(models) == 1:
+            self.say("llama-server serves one model. June uses it for both jobs.")
+            if "/" in models[0] or models[0].endswith(".gguf"):
+                self.say("The name is a file path. Start llama-server with --alias NAME for a shorter one.")
+
+    def brain_local(self) -> bool:
+        gpu = self.view.gpu
+        current = str(gpu.get("base_url") or "")
+        runtime = self.pick_runtime(current)
+        kept = current if current and runtime_of(current) is runtime else ""
+        url = kept or runtime.url
+        for _ in range(ATTEMPTS):
+            typed = self.text("Model server address", url)
+            if not typed:
+                self.say("Type the address, like http://localhost:11434/v1.")
+                continue
+            url = normalize_models_url(typed)
+            seen = look_at(url, timeout=5.0)
+            if seen.models is not None:
+                break
+            self.say_not_answering(runtime, url, seen)
+            if not self.yes("Try again?", True):
+                return False
+        else:
+            return False
+        models = worth_picking(seen)
+        self.say_models(runtime, models)
         main = self.pick_model("Main model", models, str(gpu.get("main_model", "")))
         fast = self.pick_model("Fast model", models, str(gpu.get("fast_model") or main))
         self.save({"brain": {"provider": "local"}, "machines": {"gpu": {"base_url": url, "main_model": main, "fast_model": fast}}})

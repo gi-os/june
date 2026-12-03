@@ -104,6 +104,11 @@ class ActionSettings:
     # The most that approvals may spend in one day, as a decimal string in
     # the currency of the costs. Empty means no cap.
     daily_spending_cap: str = ""
+    # The most one purchase may cost, the same way. Empty means no cap.
+    per_purchase_cap: str = ""
+    # Whether June may put a card saved in the password manager into a checkout. Off, she
+    # hands checkout to you in the browser. On, she still needs both caps above.
+    pay_with_saved_card: bool = False
 
 
 @dataclass(frozen=True)
@@ -323,6 +328,13 @@ def _provider(value) -> str:
     return text
 
 
+def _switch(value) -> bool:
+    """A true/false setting. Only TOML's own true counts: a string such as "false" must never switch it on."""
+    if not isinstance(value, bool):
+        raise ValueError("this setting must be true or false, without quotes")
+    return value
+
+
 def _section(cls, table: dict, **converters):
     """Build a settings dataclass from a TOML table, ignoring unknown keys."""
     known = {name for name in cls.__dataclass_fields__}
@@ -355,7 +367,7 @@ def load_settings(path: Path | None = None) -> Settings:
         claude=_section(ClaudeSettings, raw.get("claude", {}), api_key_env=str, api_key_file=str),
         mcp=_mcp(raw.get("mcp", {})),
         privacy=_section(PrivacySettings, raw.get("privacy", {})),
-        actions=_section(ActionSettings, raw.get("actions", {}), daily_spending_cap=str),
+        actions=_section(ActionSettings, raw.get("actions", {}), daily_spending_cap=str, per_purchase_cap=str, pay_with_saved_card=_switch),
         meeting_services=tuple(
             _section(MeetingServiceSettings, table, list_args=tuple) for table in raw.get("meeting_services", [])
         ),
