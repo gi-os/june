@@ -916,6 +916,8 @@ class Packages:
             return f"{prepared.record.name} was removed"
         if record.paused:
             return f"{record.name} is paused"
+        if record.digest != prepared.record.digest:  # updated or rolled back since: what was approved isn't what would run
+            return f"{record.name} changed since this was asked"
         if prepared.tool.name in record.held:
             return f"{record.name} changed what {prepared.tool.name} says"
         account = record.account(prepared.account) if prepared.account else None
