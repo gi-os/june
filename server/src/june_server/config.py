@@ -311,6 +311,27 @@ class ConnectorSettings:
             raise ValueError("[connectors] off is a list of ids like con_notion")
 
 
+_GUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+
+@dataclass(frozen=True)
+class OutlookSettings:
+    """A work Microsoft 365 account, read only (``[outlook]``, see ``outlook/``). Off until ``client_id`` is set.
+
+    ``client_id`` is the Application (client) ID of the app registration the owner made: a public client, no secret.
+    ``tenant`` pins the work tenant from the first sign-in (its id); left out, the first sign-in pins it."""
+
+    client_id: str = ""
+    tenant: str = ""
+
+    def __post_init__(self) -> None:
+        for name in ("client_id", "tenant"):
+            value = getattr(self, name)
+            if not isinstance(value, str) or (value and not _GUID.fullmatch(value.strip().lower())):
+                raise ValueError(f"[outlook] {name} is an id like 00000000-0000-0000-0000-000000000000")
+            object.__setattr__(self, name, value.strip().lower())
+
+
 def _connectors(table: dict) -> ConnectorSettings:
     added = table.get("add", [])
     if not isinstance(added, list) or not all(isinstance(entry, dict) for entry in added):
@@ -450,6 +471,7 @@ class Settings:
     cards: CardSettings = field(default_factory=CardSettings)
     meeting_services: tuple[MeetingServiceSettings, ...] = ()
     connectors: ConnectorSettings = field(default_factory=ConnectorSettings)
+    outlook: OutlookSettings = field(default_factory=OutlookSettings)
     meetings: MeetingSettings = field(default_factory=MeetingSettings)
     checkins: CheckinSettings = field(default_factory=CheckinSettings)
     worker: WorkerSettings = field(default_factory=WorkerSettings)
@@ -560,6 +582,7 @@ def load_settings(path: Path | None = None) -> Settings:
         claude=_section(ClaudeSettings, raw.get("claude", {}), api_key_env=str, api_key_file=str),
         mcp=_mcp(raw.get("mcp", {})),
         connectors=_connectors(raw.get("connectors", {})),
+        outlook=_section(OutlookSettings, raw.get("outlook", {}), client_id=str, tenant=str),
         research=_section(ResearchSettings, raw.get("research", {}), search_url=str),
         privacy=_section(PrivacySettings, raw.get("privacy", {})),
         actions=_section(ActionSettings, raw.get("actions", {}), daily_spending_cap=str, per_purchase_cap=str, pay_with_saved_card=_switch, currency=_currency),

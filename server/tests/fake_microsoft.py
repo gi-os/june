@@ -1,0 +1,144 @@
+"""A stand-in for Microsoft's sign-in, in this process: no sockets, no real hosts (issue 391).
+
+It answers through ``httpx2.MockTransport``: hand ``ms.transport`` to June's token client. Only the token endpoint is
+reached over it. The sign-in page is never fetched: a test reads the address June built and "signs in" with
+``ms.sign_in(url)``, which gives back what the phone's sheet would catch at ``june://oauth/callback``.
+
+Everything here is invented: the client id, the tenants, the users and the tokens. Microsoft's error descriptions here
+name the tenant and the user on purpose, as real ones can, so a test can check that none of it reaches a log.
+
+    ms = FakeMicrosoft()
+    back = ms.sign_in(url)            # {"state": ..., "code": ...} or {"state": ..., "error": ...}
+    ms.fail_next("invalid_grant", 700082)
+    ms.hits                           # every request: (method, host, path, sorted form keys)
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import secrets
+import time
+from urllib.parse import parse_qs, urlsplit
+
+import httpx2
+
+CLIENT_ID = "0e0e0e0e-1111-4222-8333-444455556666"
+TENANT = "7a7a7a7a-0000-4000-8000-000000000001"
+OTHER_TENANT = "7a7a7a7a-0000-4000-8000-000000000002"
+USER = "5b5b5b5b-0000-4000-8000-000000000001"
+OTHER_USER = "5b5b5b5b-0000-4000-8000-000000000002"
+REDIRECT = "june://oauth/callback"
+LOGIN = "login.microsoftonline.com"
+# What Microsoft answers for June's scopes: OpenID's own, and Graph's in their long form.
+GRANTED = "openid profile email offline_access " + " ".join(
+    f"https://graph.microsoft.com/{scope}" for scope in ("User.Read", "Mail.Read", "Calendars.Read", "Contacts.Read")
+)
+CODE_SECONDS = 600
+
+
+def _b64(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+
+def id_token(tenant: str, user: str) -> str:
+    """An unsigned ID token, as June reads one: header, claims, signature."""
+    claims = {"aud": CLIENT_ID, "iss": f"https://{LOGIN}/{tenant}/v2.0", "tid": tenant, "oid": user, "ver": "2.0"}
+    return ".".join((_b64(b'{"alg":"none"}'), _b64(json.dumps(claims).encode()), _b64(b"sig")))
+
+
+class FakeMicrosoft:
+    def __init__(self) -> None:
+        self.consent = "user"  # "user": the owner may accept; "admin_required": Microsoft wants an admin; "declined"
+        self.tenant, self.user = TENANT, USER  # who signs in on the page
+        self.grant_scopes = GRANTED
+        self.expires_in = 3600
+        self.rotate = True  # a refresh gives a new refresh token, and the old one stops working
+        self.codes: dict[str, dict] = {}
+        self.refresh_tokens: dict[str, tuple[str, str]] = {}  # still good -> (tenant, user)
+        self.issued: list[str] = []  # every token handed out: none may reach a log
+        self.failures: list[tuple[int, str, int]] = []
+        self.hits: list[tuple[str, str, str, list[str]]] = []
+        self.forms: list[dict] = []
+        self.authorized: list[dict] = []  # the sign-in addresses June built, read
+        self.refreshes = 0
+        self.transport = httpx2.MockTransport(self.handle)
+
+    # --- the page ---
+
+    def sign_in(self, url: str) -> dict:
+        """Open the sign-in address as the phone would, and say where Microsoft sends you back."""
+        parts = urlsplit(url)
+        query = {key: values[0] for key, values in parse_qs(parts.query).items()}
+        assert parts.scheme == "https" and parts.hostname == LOGIN, "June sent the phone somewhere else"
+        assert query["client_id"] == CLIENT_ID and query["redirect_uri"] == REDIRECT
+        assert query["code_challenge_method"] == "S256" and query["response_type"] == "code"
+        self.authorized.append({"path": parts.path, **query})
+        if self.consent != "user":
+            return {"state": query["state"], "error": "access_denied"}
+        code = "code-" + secrets.token_hex(8)
+        self.codes[code] = {
+            "challenge": query["code_challenge"], "client_id": query["client_id"], "redirect": query["redirect_uri"],
+            "tenant": self.tenant, "user": self.user, "at": time.monotonic(), "used": False,
+        }
+        return {"state": query["state"], "code": code}
+
+    def fail_next(self, error: str, number: int = 0, status: int = 400) -> None:
+        self.failures.append((status, error, number))
+
+    # --- the token endpoint ---
+
+    def _error(self, status: int, error: str, number: int = 0, tenant: str = TENANT, user: str = USER) -> httpx2.Response:
+        described = f"AADSTS{number}: it didn't work for user {user} in tenant {tenant}. Trace ID: {secrets.token_hex(8)}"
+        return httpx2.Response(status, json={"error": error, "error_description": described, "error_codes": [number] if number else []})
+
+    def _tokens(self, tenant: str, user: str) -> httpx2.Response:
+        access, refresh = "at-" + secrets.token_hex(12), "rt-" + secrets.token_hex(12)
+        self.issued += [access, refresh]
+        self.refresh_tokens[refresh] = (tenant, user)
+        return httpx2.Response(200, json={
+            "token_type": "Bearer", "scope": self.grant_scopes, "expires_in": self.expires_in, "ext_expires_in": self.expires_in,
+            "access_token": access, "refresh_token": refresh, "id_token": id_token(tenant, user),
+        })
+
+    def handle(self, request: httpx2.Request) -> httpx2.Response:
+        form = {key: values[0] for key, values in parse_qs(request.content.decode()).items()}
+        self.hits.append((request.method, request.url.host, request.url.path, sorted(form)))
+        self.forms.append(form)
+        segments = request.url.path.strip("/").split("/")
+        if request.url.host != LOGIN or request.method != "POST" or segments[1:] != ["oauth2", "v2.0", "token"]:
+            return httpx2.Response(404)
+        if "client_secret" in form or "client_assertion" in form:
+            return self._error(401, "invalid_client", 700025)  # a public client has no secret
+        if form.get("client_id") != CLIENT_ID:
+            return self._error(400, "unauthorized_client", 700016)
+        if self.failures:
+            status, error, number = self.failures.pop(0)
+            return self._error(status, error, number)
+        if form.get("grant_type") == "authorization_code":
+            found = self.codes.get(form.get("code", ""))
+            if found is None or found["used"] or time.monotonic() - found["at"] > CODE_SECONDS:
+                return self._error(400, "invalid_grant", 54005)
+            found["used"] = True
+            verifier = form.get("code_verifier", "")
+            if _b64(hashlib.sha256(verifier.encode()).digest()) != found["challenge"] or form.get("redirect_uri") != found["redirect"]:
+                return self._error(400, "invalid_grant", 501481)
+            return self._tokens(found["tenant"], found["user"])
+        if form.get("grant_type") == "refresh_token":
+            who = self.refresh_tokens.get(form.get("refresh_token", ""))
+            if who is None:
+                return self._error(400, "invalid_grant", 70008)
+            tenant = segments[0]
+            if tenant not in ("organizations", who[0]):
+                return self._error(400, "invalid_grant", 50020, tenant=who[0], user=who[1])
+            self.refreshes += 1
+            if self.rotate:
+                del self.refresh_tokens[form["refresh_token"]]
+                return self._tokens(*who)
+            access = "at-" + secrets.token_hex(12)
+            self.issued.append(access)
+            return httpx2.Response(200, json={
+                "token_type": "Bearer", "scope": self.grant_scopes, "expires_in": self.expires_in, "access_token": access,
+            })
+        return self._error(400, "unsupported_grant_type", 70003)
