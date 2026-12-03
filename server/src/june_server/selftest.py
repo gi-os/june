@@ -211,7 +211,7 @@ def policy(folder: Path) -> Line:
         return stuck("Policy", f"{POLICY_FILE} isn't valid ({str(problem)[:160]}), so June does nothing, reading included, until it's fixed")
     else:
         found, paused = f"{POLICY_FILE} reads", parsed.paused
-    if paused or (folder / PAUSE_FILE).exists():
+    if paused is not None or (folder / PAUSE_FILE).exists():  # as the Sentinel: "paused": {} is a pause with no reason
         return warn("Policy", f"{found}. June is paused: reading works, nothing else")
     return ok("Policy", found)
 
