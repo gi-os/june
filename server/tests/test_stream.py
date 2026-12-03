@@ -95,6 +95,14 @@ def test_the_half_of_the_day_has_to_agree_with_the_source():
     assert unsupported("Early call at 3 am", ["Call 03:00"]) == []
 
 
+def test_a_time_written_without_a_lead_in_or_with_a_zero_in_the_minutes_still_counts():
+    assert unsupported("Dentist starts 3:30, bring your card", ["15:30 Dentist"]) == []
+    assert unsupported("Dentist at 3:05 pm", ["Dentist 15:05"]) == []
+    assert unsupported("Dentist at 3:05 am", ["Dentist 15:05"]) == ["3:5"]
+    assert unsupported("Dentist starts 3:45", ["15:30 Dentist"]) == ["3:45"]
+    assert unsupported("It takes 3:30 hours", ["15:30 Dentist"]) == ["3:30"]  # a length of time, not the clock
+
+
 def test_a_clock_alias_is_never_a_countdown():
     source = ["Dentist at 15:00 (in 1 h)"]
     assert unsupported("The dentist is at 3", source) == []

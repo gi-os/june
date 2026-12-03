@@ -138,7 +138,7 @@ _UNITS = re.compile(r"\s*(?:min|mins|minutes?|hours?|hrs?|h|days?|weeks?|forms?|
 
 def _clock_mentions(text: str) -> tuple[dict[str, set[str | None]], set[str]]:
     """The numbers in ``text`` that are said as a time of day, each with the am or pm it says (None when it says none): a
-    number with am or pm after it, or one that follows at, around, by, until, before or after and isn't followed by a unit.
+    number with am or pm after it, a time written H:MM, or one that follows at, around, by, until, before or after; none of them followed by a unit.
     "in 3 hours" is not one. Also the numbers that are said some other way (a countdown, a count, a date)."""
     found: dict[str, set[str | None]] = {}
     other: set[str] = set()
@@ -147,11 +147,11 @@ def _clock_mentions(text: str) -> tuple[dict[str, set[str | None]], set[str]]:
         after = text[match.end():]
         if meridiem in ("am", "pm"):
             half: str | None = meridiem
-        elif meridiem == "o'clock" or (_CLOCK_WORDS.search(text[: match.start()]) and not _UNITS.match(after)):
+        elif meridiem == "o'clock" or ((minute or _CLOCK_WORDS.search(text[: match.start()])) and not _UNITS.match(after)):
             half = None
         else:
             half = "other"
-        token = f"{int(hour)}:{minute}" if minute and int(minute) else str(int(hour))
+        token = f"{int(hour)}:{int(minute)}" if minute and int(minute) else str(int(hour))
         if half == "other":
             other.add(token)
         else:
