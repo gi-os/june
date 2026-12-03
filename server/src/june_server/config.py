@@ -100,6 +100,26 @@ class PrivacySettings:
 
 
 @dataclass(frozen=True)
+class ResearchSettings:
+    # A research run (server/docs/research.md). Each limit can only be made smaller than its default, which is the
+    # most: 100 pages, 30 sites, 30 minutes, 400,000 model tokens.
+    pages: int = 100
+    sites: int = 30
+    minutes: int = 30
+    tokens: int = 400_000
+    # Where a search goes. {query} is replaced with the search words. A results page in plain HTML reads best.
+    search_url: str = "https://html.duckduckgo.com/html/?q={query}"
+
+    def __post_init__(self) -> None:
+        for name in ("pages", "sites", "minutes", "tokens"):
+            value = getattr(self, name)
+            if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+                raise ValueError(f"[research] {name} is a whole number of 1 or more")
+        if not self.search_url.startswith("https://") or "{query}" not in self.search_url:
+            raise ValueError("[research] search_url is an https address with {query} in it")
+
+
+@dataclass(frozen=True)
 class ActionSettings:
     # The most that approvals may spend in one day, as a decimal string in
     # the currency of the costs. Empty means no cap.
@@ -300,6 +320,7 @@ class Settings:
     claude: ClaudeSettings = field(default_factory=ClaudeSettings)
     mcp: McpSettings = field(default_factory=McpSettings)
     privacy: PrivacySettings = field(default_factory=PrivacySettings)
+    research: ResearchSettings = field(default_factory=ResearchSettings)
     actions: ActionSettings = field(default_factory=ActionSettings)
     meeting_services: tuple[MeetingServiceSettings, ...] = ()
     checkins: CheckinSettings = field(default_factory=CheckinSettings)
@@ -388,6 +409,7 @@ def load_settings(path: Path | None = None) -> Settings:
         claude=_section(ClaudeSettings, raw.get("claude", {}), api_key_env=str, api_key_file=str),
         mcp=_mcp(raw.get("mcp", {})),
         privacy=_section(PrivacySettings, raw.get("privacy", {})),
+        research=_section(ResearchSettings, raw.get("research", {}), search_url=str),
         actions=_section(ActionSettings, raw.get("actions", {}), daily_spending_cap=str, per_purchase_cap=str, pay_with_saved_card=_switch),
         meeting_services=tuple(
             _section(MeetingServiceSettings, table, list_args=tuple) for table in raw.get("meeting_services", [])

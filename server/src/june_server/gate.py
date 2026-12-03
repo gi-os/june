@@ -28,6 +28,9 @@ card, is logged with the grant's id and rule ``grant``, and counts against the g
 outside text, a grant covers an action only when what it sends (``says``) is all in the owner's own words: a hostile
 page can't get its own text typed or posted under a grant made for that site or tool.
 
+Research (``research.py``, contract 0.11): a research task's turn has ``agent`` ``research``. The gate refuses it every
+kind outside ``RESEARCH_MAY`` (reading the open web), whatever the owner's settings say.
+
 Taint (``taint.py``): a turn is tainted once outside text is in front of its model. ``Gate.taint(turn, source)``
 marks it, whatever the source: ``page``, ``tool``, ``command``, ``mail``, ``messages``, ``calendar`` or ``file``
 for what a tool read in this turn, and ``earlier``, ``memory``, ``skill``, ``checkin`` or ``schedule`` for what the
@@ -91,6 +94,14 @@ def agent_kind(name: str, args: dict) -> tuple[str, str]:
     return TOOL_KINDS.get(name, ("unknown",))[0], name
 # A tool from another tool server: ``mcp.trusted`` when the owner set it to run at once in the config.
 MCP_KINDS = ("mcp.call", "mcp.trusted")
+
+# What a research task may do (contract 0.11, Research): read the open web. Every other kind is refused for it,
+# whatever the autonomy settings say: no sign-ins, secrets, money, mail, messages, connectors, apps, memory, files,
+# commands, reminders, calendar, jobs, and no research of its own.
+RESEARCH_MAY = frozenset({
+    "research.run", "net.fetch", "browser.navigate", "browser.click", "browser.read", "browser.search", "browser.type",
+    "browser.submit", "browser.download",
+})  # fmt: skip
 
 # What marks a turn as having read text from outside. ``tainted`` is the gate's own; the others are
 # the flags older code (and open branches) set, counted too so a merge cannot drop one.
@@ -273,6 +284,16 @@ def fill_card(backend, card: dict, origin: str) -> Hand:
     return Hand("fill the card", lambda: backend.fill_card(card, origin), str)
 
 
+def research(browse: Callable[[], Awaitable[Any]]) -> Hand:
+    """A research run (``research.py``): reads the open web in a room of its own and returns its report."""
+    return Hand("look it up", browse, str)
+
+
+def read_page(reader, url: str) -> Hand:
+    """One page read for a research run, in its own room. Returns the page."""
+    return Hand("read a page", lambda: reader.read(url), lambda page: "ok" if getattr(page, "read", False) else "not read")
+
+
 def agent_tool(tools, name: str, arguments: dict, turn: dict) -> Hand:
     """One of the agent tools (mail, calendar, drafts, things for later). Returns (what to tell the model, line)."""
     return Hand(name, lambda: tools.run(name, arguments, turn))
@@ -360,6 +381,13 @@ class Gate:
         when ``says`` is left out."""
         taint = self.tainted(turn) if tainted is None else tainted
         who = acting(turn)
+        if turn is not None and turn.get("agent") == "research" and kind not in RESEARCH_MAY:
+            # Contract 0.11: a research task only reads the open web. Refused whatever the settings say.
+            refused = await self.sentinel.check(
+                kind, target, "a research task, which only reads the open web", tainted=taint, at_least="deny",
+                trigger=who.trigger, source=who.source, task=who.task, count=False,
+            )
+            return dataclasses.replace(refused, reason="A research task only reads the open web.")
         lookup = None
         if self.grants is not None:
 

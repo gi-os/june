@@ -431,6 +431,7 @@ class Message(Model):
     tools: list[ToolLine]
     skills: list[SkillChip]
     model: str
+    report: bool | None = None  # a research task's report (contract 0.11): outside text, with its sources
 
 
 class ChatBody(Body):

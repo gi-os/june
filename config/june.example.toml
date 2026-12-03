@@ -58,6 +58,15 @@ notes = true
 photos_metadata = true
 work_accounts = false
 
+[research]
+# A research task reads the open web in a room of its own, with none of your data (server/docs/research.md).
+# Each limit can only be made smaller than this.
+pages = 100
+sites = 30
+minutes = 30
+tokens = 400000
+search_url = "https://html.duckduckgo.com/html/?q={query}"
+
 [inbox]
 # Optional. How June reads mail and Messages (see docs/mail-and-messages.md). Defaults shown.
 # chat_db = "~/Library/Messages/chat.db"
