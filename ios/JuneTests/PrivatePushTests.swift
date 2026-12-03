@@ -142,6 +142,9 @@ struct PrivatePushFetchTests {
         await #expect(throws: PrivatePush.Failure.badAddress) {
             _ = try await PrivatePush.fetch(id: "ntf_1", connection: .init(server: "http://\(host)", token: "t"), session: session(host))
         }
+        await #expect(throws: PrivatePush.Failure.badAddress) {                      // Tailscale over http: the app may, a background fetch may not
+            _ = try await PrivatePush.fetch(id: "ntf_1", connection: .init(server: "http://\(ip(100, 64, 0, 1)):8787", token: "t"), session: session(host))
+        }
         await #expect(throws: PrivatePush.Failure.badAddress) {                      // not http at all
             _ = try await PrivatePush.fetch(id: "ntf_1", connection: .init(server: "ftp://\(host)", token: "t"), session: session(host))
         }
@@ -149,6 +152,13 @@ struct PrivatePushFetchTests {
             _ = try await PrivatePush.fetch(id: "../pair", connection: .init(server: "https://\(host)", token: "t"), session: session(host))
         }
         #expect(PrivatePushStubProtocol.seen(host: host) == nil)                     // none of them went out
+    }
+
+    @Test func aBackgroundFetchGoesPlainHTTPOnlyToThePhoneItself() {
+        #expect(PrivatePush.allowsBackgroundPlainHTTP(host: "localhost") && PrivatePush.allowsBackgroundPlainHTTP(host: "127.0.0.1")
+                && PrivatePush.allowsBackgroundPlainHTTP(host: "::1") && PrivatePush.allowsBackgroundPlainHTTP(host: "[::1]"))
+        #expect(!PrivatePush.allowsBackgroundPlainHTTP(host: ip(100, 64, 0, 1)) && !PrivatePush.allowsBackgroundPlainHTTP(host: "box.example-tailnet.\("ts.net")"))
+        #expect(!PrivatePush.allowsBackgroundPlainHTTP(host: ip(192, 168, 1, 20)) && !PrivatePush.allowsBackgroundPlainHTTP(host: "127.0.0.999"))
     }
 
     @Test func plainHTTPOnlyOverTailscaleOrThePhoneItself() {
@@ -206,7 +216,12 @@ struct SharedConnectionTests {
         #expect(store.load() == nil && !app.canFetchPrivateNotifications)
         app.updateSharedConnection(server: "http://june.example.com", token: "tok")
         #expect(store.load() == nil && !app.canFetchPrivateNotifications)
-        app.updateSharedConnection(server: "http://\(ip(100, 64, 0, 1)):8787", token: "tok")        // Tailscale: fine
+        // Plain http over Tailscale is fine in the app, but a background fetch can't know Tailscale is on.
+        app.updateSharedConnection(server: "http://\(ip(100, 64, 0, 1)):8787", token: "tok")
+        #expect(store.load() == nil && !app.canFetchPrivateNotifications)
+        app.updateSharedConnection(server: "http://box.example-tailnet.\("ts.net"):8787", token: "tok")
+        #expect(store.load() == nil && !app.canFetchPrivateNotifications)
+        app.updateSharedConnection(server: "http://127.0.0.1:8787", token: "tok")                // this phone itself
         #expect(store.load() != nil && app.canFetchPrivateNotifications)
         app.updateSharedConnection(server: "https://june.example.com", token: "tok")
         #expect(app.canFetchPrivateNotifications)

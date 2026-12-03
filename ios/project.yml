@@ -126,10 +126,9 @@ targets:
         NSExtension:
           NSExtensionPointIdentifier: com.apple.usernotifications.service
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).NotificationService
-        # Same as the app: the server may be a plain-http Tailscale address, which iOS blocks unless this is on. The
-        # extension checks the real rule itself (https, or http only over Tailscale or to this phone) before any request.
-        NSAppTransportSecurity:
-          NSAllowsArbitraryLoads: true
+        # No ATS exception, on purpose: the extension talks only to https (a Tailscale HTTPS address works) or to this
+        # phone itself. A background fetch can't tell that Tailscale is on, so plain http to a Tailscale name could reach
+        # whoever answers it on another network. PrivatePush checks the same rule before any request.
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(JUNE_BUNDLE_ID).notification

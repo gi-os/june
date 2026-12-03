@@ -132,7 +132,18 @@ enum PrivatePush {
     /// this phone. The app asks the same question before it says it can fetch, so the two never disagree.
     static func canFetch(server: String) -> Bool {
         guard let url = URL(string: server), let scheme = url.scheme?.lowercased(), let host = url.host(), !host.isEmpty else { return false }
-        return scheme == "https" || (scheme == "http" && allowsPlainHTTP(host: host))
+        return scheme == "https" || (scheme == "http" && allowsBackgroundPlainHTTP(host: host))
+    }
+
+    /// Plain `http` from the extension or a widget: only to this phone itself. The app may use plain `http` over Tailscale,
+    /// because the person is there and Tailscale is on. A background fetch can't know that: with Tailscale off, a hostile
+    /// network could answer for a `.ts.net` name and read the token. Over Tailscale, the HTTPS address is the one to use.
+    static func allowsBackgroundPlainHTTP(host: String) -> Bool {
+        var h = host.lowercased()
+        if h.hasPrefix("["), h.hasSuffix("]") { h = String(h.dropFirst().dropLast()) }
+        if h == "localhost" || h.hasSuffix(".localhost") || h == "::1" { return true }
+        let parts = h.split(separator: ".", omittingEmptySubsequences: false).map { Int($0) }
+        return parts.count == 4 && parts[0] == 127 && parts.allSatisfy { ($0 ?? -1) >= 0 && ($0 ?? 256) <= 255 }
     }
 
     /// Set on the content once the words are in, so the app knows Approve on it was shown against the real text.
@@ -142,14 +153,14 @@ enum PrivatePush {
 
     enum Failure: Error, Equatable { case noConnection, badAddress, notAvailable, badAnswer }
 
-    /// Asks the home server for the words. Plain `http` goes only where the app would send it (Tailscale, this phone),
+    /// Asks the home server for the words. Plain `http` goes only to this phone itself (see `allowsBackgroundPlainHTTP`),
     /// and the token goes nowhere else. A short timeout: the extension has about 30 seconds in all, and a plain alert is
     /// already on the screen if this fails.
     static func fetch(id: String, connection: SharedConnection?, session: URLSession = .shared, timeout: TimeInterval = 10) async throws -> FetchedNotification {
         guard let connection else { throw Failure.noConnection }
         guard id.count <= 64, id.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-") }) else { throw Failure.badAnswer }
         guard var base = URL(string: connection.server), let scheme = base.scheme?.lowercased(), let host = base.host(), !host.isEmpty,
-              scheme == "https" || (scheme == "http" && allowsPlainHTTP(host: host)) else { throw Failure.badAddress }
+              scheme == "https" || (scheme == "http" && allowsBackgroundPlainHTTP(host: host)) else { throw Failure.badAddress }
         base.append(path: "v1/notifications/\(id)")
         var request = URLRequest(url: base, timeoutInterval: timeout)
         request.setValue("Bearer \(connection.token)", forHTTPHeaderField: "Authorization")
