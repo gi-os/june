@@ -32,6 +32,8 @@ final class SetupStore {
     /// After a sign-in ends, `/setup` is read up to this many times, this far apart, until the source is on or has failed.
     @ObservationIgnored var settleAttempts = 5
     @ObservationIgnored var settleDelay: Duration = .seconds(1)
+    /// Called once a connector is on, so Today can drop or change the card that suggested it.
+    @ObservationIgnored var onConnected: (@MainActor () -> Void)?
     @ObservationIgnored private unowned let app: AppStore
     init(app: AppStore) { self.app = app }
 
@@ -210,6 +212,7 @@ final class SetupStore {
         if Task.isCancelled { return }
         if connectors != nil { await loadConnectors() }
         if status == .connecting || status == .on { failed.remove(source.id) } else { failed.insert(source.id) }
+        if status == .on { onConnected?() }
     }
 
     /// `june://connect/<id>`: connects that source from anywhere in the app. If it does not end connected, asks about it.

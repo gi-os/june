@@ -204,6 +204,17 @@ struct ConnectorFlowTests {
         #expect(store.failed.isEmpty)
     }
 
+    @Test func todayReloadsOnceAConnectorIsOn() async throws {
+        let rig = makeStore(); let store = rig.store
+        defer { withExtendedLifetime(rig) {} }
+        var reloads = 0
+        store.onConnected = { reloads += 1 }
+        await store.loadSetup()
+        let notebook = try #require(store.setup?.sources.first { $0.id == "con_notebook" })
+        await store.connectAndRun(notebook)
+        #expect(reloads == 1)
+    }
+
     @Test func disconnectingTurnsItOffAndTakesItOutOfSetup() async throws {
         let rig = makeStore(); let store = rig.store
         defer { withExtendedLifetime(rig) {} }
