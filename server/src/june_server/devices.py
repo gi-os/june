@@ -19,6 +19,12 @@ happens again. They are also counted overall: twenty close the window, and the
 owner opens a new one. So a stranger can't lock the owner out for long.
 With a fixed code (development only) the window is always open, and twenty
 wrong codes overall turn pairing off until the server restarts.
+
+Since contract 0.10 a device also has a scope (``app``, ``mcp`` or ``read``) and, when its app
+makes them, two public keys (``tap`` and ``auth``) that sign its approvals. A new ``app`` device
+can approve at once only if no device signs yet; otherwise it waits until one that does lets it in
+(``signing.py`` makes that ``device.add`` proposal), whether or not it sent keys. A device without keys approves
+unsigned until signed only is on; the rules are in ``signing.py``.
 """
 
 from __future__ import annotations
@@ -41,6 +47,7 @@ from pathlib import Path
 from .errors import ApiError
 from .home import PAIRING_CODE_FILE, write_private
 from .models import iso
+from .signing import Moving
 
 log = logging.getLogger("june.pairing")
 
@@ -125,6 +132,30 @@ def window_hash(data_dir: Path, epoch: Callable[[], float] = time.time) -> str |
     return code_hash if epoch() < until else None
 
 
+def scope_of(record: dict) -> str:
+    """A device's scope. Tokens from before 0.10 are ``app``."""
+    return record.get("scope") or "app"
+
+
+def signs(record: dict | None) -> bool:
+    """Whether the server has this device's keys."""
+    return bool(record) and bool((record.get("keys") or {}).get("auth")) and bool((record.get("keys") or {}).get("tap"))
+
+
+def _public(record: dict) -> dict:
+    """What the rest of the server sees of a device: never its token's hash."""
+    return {
+        "id": record["id"],
+        "device_name": clean_name(record.get("device_name")),
+        "paired_at": record.get("paired_at") or "",
+        "last_seen": record.get("last_seen") or "",
+        "scope": scope_of(record),
+        "keys": dict(record["keys"]) if record.get("keys") else None,
+        "let_in": bool(record.get("let_in", True)),  # a device paired before this field existed was let in
+        "waiting_on": record.get("waiting_on"),
+    }
+
+
 class _Address:
     """What the server remembers about one address that sent wrong codes."""
 
@@ -164,6 +195,8 @@ class Devices:
                     f"{self._path} is damaged. Fix it, or delete it and pair your devices again."
                 ) from None
             self._stamp = self._stat()
+        # Who may still approve unsigned: the devices this server had when it moved to 0.10, marked once.
+        self.moving = Moving(data_dir, [record["id"] for record in self._devices.values()])
 
     @property
     def fixed(self) -> bool:
@@ -287,8 +320,13 @@ class Devices:
 
     # -- pairing --
 
-    def pair(self, code: str, device_name: str, address: str = "") -> str:
-        """Trade the pairing code for a new device token. ``address`` is where the request came from."""
+    def pair(
+        self, code: str, device_name: str, address: str = "", *, scope: str = "app", keys: dict | None = None,
+    ) -> str:
+        """Trade the pairing code for a new device token. ``address`` is where the request came from.
+
+        ``keys`` are the device's two public keys. An ``app`` device can approve at once only when no device that
+        signs is paired yet; otherwise it waits to be let in (``let_in``), with keys or without."""
         with self._changing():
             window = self._open_hash()
             if window is None:
@@ -303,13 +341,29 @@ class Devices:
                 raise _refused("That pairing code is not right")
             token = secrets.token_urlsafe(32)
             stamp = iso(self._moment())
-            self._devices[_digest(token)] = {
+            record = {
                 "id": f"dev_{secrets.token_hex(4)}",
                 "device_name": clean_name(device_name) or "Phone",
                 "paired_at": stamp,
                 "last_seen": stamp,
+                "scope": scope,
             }
-            self._save()
+            if keys:
+                record["keys"] = {"tap": keys["tap"], "auth": keys["auth"]}
+            # The pairing code is the proof while no device signs. Once one does, a new app device waits for it to
+            # let it in, keys or not: leaving the keys out mustn't skip that step.
+            record["let_in"] = scope == "app" and not self._signers()
+            if scope == "app":
+                # The first one decides whether signed only starts on. Written first: if it can't be, nothing is paired.
+                self.moving.app_paired(record["id"], signs=bool(keys))
+            self._devices[_digest(token)] = record
+            try:
+                self._save()
+            except OSError:
+                self._devices.pop(_digest(token), None)
+                if scope == "app":
+                    self.moving.pairing_failed(record["id"])
+                raise
             self._addresses.pop(address or "unknown", None)
             self._window_wrong = 0
             if self._fixed is None:
@@ -385,8 +439,105 @@ class Devices:
         """The name a token's device was paired with."""
         return (self._devices.get(_digest(token)) or {}).get("device_name")
 
+    # -- scopes and keys (contract 0.10) --
+
+    def record(self, token: str | None) -> dict | None:
+        """A copy of the token's device: id, name, scope, keys and whether it was let in. None if unknown."""
+        if not token:
+            return None
+        with self._lock:
+            self._reload()
+            found = self._devices.get(_digest(token))
+            return _public(found) if found is not None else None
+
+    def id_of(self, token: str) -> str | None:
+        return (self.record(token) or {}).get("id")
+
+    def scope_of(self, token: str) -> str | None:
+        found = self.record(token)
+        return found["scope"] if found else None
+
+    def takes_mcp(self, token: str) -> bool:
+        """Whether this token may use ``/mcp``: an ``mcp`` token, or an ``app`` token without keys while signed only
+        is off (a coding tool paired the old way). A phone that signs, and a ``read`` token, can't."""
+        found = self.record(token)
+        if found is None:
+            return False
+        if found["scope"] == "mcp":
+            return True
+        return found["scope"] == "app" and not found.get("keys") and not self.moving.signed_only
+
+    def by_id(self, device_id: str) -> dict | None:
+        with self._lock:
+            self._reload()
+            found = next((record for record in self._devices.values() if record["id"] == device_id), None)
+            return _public(found) if found is not None else None
+
+    def records(self) -> list[dict]:
+        """Every paired device, oldest first, as ``record`` gives it."""
+        with self._lock:
+            self._reload()
+            found = [_public(record) for record in self._devices.values()]
+        return sorted(found, key=lambda item: item["paired_at"])
+
+    def _signers(self) -> list[dict]:
+        return [record for record in self._devices.values() if scope_of(record) == "app" and signs(record) and record.get("let_in", True)]
+
+    def signers(self) -> list[dict]:
+        """The ``app`` devices that sign and were let in: the ones that can let a new device in."""
+        with self._lock:
+            self._reload()
+            return [_public(record) for record in self._signers()]
+
+    def set_keys(self, token: str, keys: dict) -> dict:
+        """Keys for a device that has none (``PUT /devices/keys``). Taken at once when no device signs yet;
+        otherwise the device waits to be let in. Keys are never replaced: pairing again is the way."""
+        with self._changing():
+            found = self._devices.get(_digest(token))
+            if found is None:
+                raise ApiError(401, "unauthorized", "Missing or unknown device token")
+            if found.get("keys"):
+                raise ApiError(409, "conflict", "This device already has keys. To change them, pair it again.")
+            others_sign = bool(self._signers())  # before its own keys are set, or it would count itself
+            found["keys"] = {"tap": keys["tap"], "auth": keys["auth"]}
+            found["let_in"] = scope_of(found) == "app" and not others_sign
+            self._save()
+            return _public(found)
+
+    def let_in(self, device_id: str, keys: dict | None = None) -> bool:
+        """A new device may approve now: one of yours that signs said so. ``keys`` are the keys that were shown when
+        it was approved (None: none). False if the device is gone or its keys aren't those any more."""
+        with self._changing():
+            for record in self._devices.values():
+                if record["id"] == device_id:
+                    if (record.get("keys") or None) != (keys or None):
+                        return False
+                    record["let_in"] = True
+                    record.pop("waiting_on", None)
+                    self._save()
+                    return True
+        return False
+
+    def wait_on(self, device_id: str, proposal_id: str) -> None:
+        """Note the ``device.add`` proposal a device waits on, for ``GET /devices``."""
+        with self._changing():
+            for record in self._devices.values():
+                if record["id"] == device_id:
+                    record["waiting_on"] = proposal_id
+                    self._save()
+                    return
+
+    def can_approve(self, record: dict | None) -> bool:
+        """Whether a device can approve now: an ``app`` device that was let in, and either signs or, without keys,
+        while signed only is off."""
+        if not record or scope_of(record) != "app" or not record.get("let_in", True):
+            return False
+        return signs(record) or self.moving.may_approve_unsigned(record["id"])
+
     def listing(self) -> list[dict]:
-        """The paired devices, oldest first: id, name, paired_at and last_seen. Never a token or its hash."""
+        """The paired devices, oldest first: id, name, paired_at and last_seen. Never a token or its hash.
+        Apps that signed in over MCP are devices too (contract 0.10): they also have ``scope`` ``mcp``,
+        ``via`` ``sign_in`` and ``returns_to``, the origin their sign-in returns to."""
         with self._lock:
             self._reload()
             found = [
@@ -398,14 +549,41 @@ class Devices:
                 }
                 for record in self._devices.values()
             ]
+        found += self._sign_ins()
         return sorted(found, key=lambda item: item["paired_at"])
 
     def revoke_id(self, device_id: str) -> dict | None:
-        """Remove the device with this id. Its token stops working at once. None if there is no such device."""
+        """Remove the device with this id. Its token stops working at once. None if there is no such device.
+        For an app that signed in, that ends its connection: its access and refresh tokens."""
         with self._changing():
             for digest, record in self._devices.items():
                 if record["id"] == device_id:
                     del self._devices[digest]
                     self._save()
                     return {**record, "device_name": clean_name(record.get("device_name"))}
-        return None
+        app = next((item for item in self._sign_ins() if item["id"] == device_id), None)
+        return app if app is not None and self._connections().revoke(device_id) else None
+
+    # -- apps that signed in over MCP: kept by the connect store, listed and removed here --
+
+    def _connections(self):
+        from .connect.store import Connections  # late: the connect package imports the whole server
+
+        return Connections(self._dir / "connect", now=self._epoch)
+
+    def _sign_ins(self) -> list[dict]:
+        if not (self._dir / "connect" / "access.json").is_file():
+            return []
+        stamp = lambda seconds: iso(dt.datetime.fromtimestamp(seconds)) if seconds else ""  # noqa: E731
+        return [
+            {
+                "id": link["id"],
+                "device_name": clean_name(link.get("name")) or "An app",
+                "paired_at": stamp(link.get("created")),
+                "last_seen": stamp(link.get("last_used")),
+                "scope": "mcp",
+                "via": "sign_in",
+                "returns_to": ", ".join(link.get("returns_to") or []),  # every origin it registered, most often one
+            }
+            for link in self._connections().connections()
+        ]

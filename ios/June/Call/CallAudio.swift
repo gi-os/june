@@ -37,8 +37,19 @@ final class CallAudio: @unchecked Sendable {
     private var synthesizing = 0     // sentences handed to the synthesizer and not finished
     private var scheduled = 0        // buffers on the player that haven't played yet
     private let synthesizer = AVSpeechSynthesizer()
-    private let voice = AVSpeechSynthesisVoice(language: Locale.current.identifier.replacingOccurrences(of: "_", with: "-"))
-        ?? AVSpeechSynthesisVoice(language: "en-US")
+    private let voice = CallAudio.bestVoice()
+
+    /// The best voice installed for this phone's language: premium or enhanced when there is one (Settings >
+    /// Accessibility > Read & Speak > Voices downloads them), else the system default.
+    static func bestVoice() -> AVSpeechSynthesisVoice? {
+        let fallback = AVSpeechSynthesisVoice(language: Locale.current.identifier.replacingOccurrences(of: "_", with: "-"))
+            ?? AVSpeechSynthesisVoice(language: "en-US")
+        let voices = AVSpeechSynthesisVoice.speechVoices().map {
+            VoicePick.Voice(id: $0.identifier, name: $0.name, language: $0.language, quality: $0.quality.rawValue, novelty: !$0.voiceTraits.isEmpty)
+        }
+        guard let pick = VoicePick.best(of: voices, language: fallback?.language ?? "en-US", defaultName: fallback?.name) else { return fallback }
+        return AVSpeechSynthesisVoice(identifier: pick.id) ?? fallback
+    }
 
     private var engine = AVAudioEngine()
     private let player = AVAudioPlayerNode()
@@ -72,6 +83,14 @@ final class CallAudio: @unchecked Sendable {
             lock.withLock { running = true; paused = false }
             observe()
         }
+        warmVoice()
+    }
+
+    /// Has the synthesizer load the voice now, while you talk, so June's first sentence doesn't wait for it.
+    private func warmVoice() {
+        let utterance = AVSpeechUtterance(string: "Hi.")
+        utterance.voice = voice
+        synthesizer.write(utterance) { _ in }   // rendered and dropped: nothing is played
     }
 
     func stop() {
@@ -101,7 +120,8 @@ final class CallAudio: @unchecked Sendable {
     // MARK: Speaking
 
     /// Queues one sentence. It is rendered by the synthesizer into the engine, behind what is already queued.
-    func speak(_ sentence: String) {
+    /// `onStart` gets the time (`systemUptime`) its first audio is handed to the speaker.
+    func speak(_ sentence: String, onStart: (@Sendable (TimeInterval) -> Void)? = nil) {
         let text = sentence.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         let gen = lock.withLock { () -> Int in synthesizing += 1; return generation }
@@ -110,6 +130,7 @@ final class CallAudio: @unchecked Sendable {
         // The synthesizer reports an empty buffer when the sentence is done.
         var converter: AVAudioConverter?
         var sourceFormat: AVAudioFormat?
+        var onStart = onStart
         synthesizer.write(utterance) { [weak self] buffer in
             guard let self, let pcm = buffer as? AVAudioPCMBuffer else { return }
             if pcm.frameLength == 0 {
@@ -121,7 +142,8 @@ final class CallAudio: @unchecked Sendable {
                 converter = AVAudioConverter(from: pcm.format, to: self.playFormat)
             }
             guard let converter, let out = Self.convert(pcm, with: converter, to: self.playFormat) else { return }
-            self.schedule(out, generation: gen)
+            self.schedule(out, generation: gen, onStart: onStart)
+            onStart = nil
         }
     }
 
@@ -135,7 +157,7 @@ final class CallAudio: @unchecked Sendable {
         }
     }
 
-    private func schedule(_ buffer: AVAudioPCMBuffer, generation gen: Int) {
+    private func schedule(_ buffer: AVAudioPCMBuffer, generation gen: Int, onStart: (@Sendable (TimeInterval) -> Void)? = nil) {
         let ok = lock.withLock { () -> Bool in
             guard generation == gen else { return false }
             scheduled += 1
@@ -149,6 +171,7 @@ final class CallAudio: @unchecked Sendable {
                 self.lock.withLock { if self.generation == gen { self.scheduled = max(0, self.scheduled - 1) } }
             }
             if !player.isPlaying { player.play() }
+            onStart?(ProcessInfo.processInfo.systemUptime)
         }
     }
 

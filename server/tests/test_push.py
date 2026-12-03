@@ -157,6 +157,18 @@ def test_a_push_token_goes_when_the_device_asks_or_is_unpaired(phone):
     assert june(phone).notifier.store.devices() == []
 
 
+def test_deleting_the_push_token_is_not_unpairing_a_device(phone):
+    """``DELETE /devices/push`` is answered by its own route, not by ``DELETE /devices/{device_id}`` (signed approvals): the
+    device stays paired, a device id still unpairs, and a path that is no device id is a 404."""
+    empty(phone.put("/v1/devices/push", json={"token": TOKEN, "environment": "production"}))
+    empty(phone.delete("/v1/devices/push"))
+    assert june(phone).notifier.store.devices() == []
+    assert phone.get("/v1/devices").status_code == 200  # still paired: the token still works
+    fails(phone.delete("/v1/devices/dev_nobody"), 404, "not_found")
+    fails(phone.delete("/v1/devices/pusher"), 404, "not_found")
+    assert phone.get("/v1/devices").status_code == 200
+
+
 def test_a_bad_push_token_or_environment_is_refused(phone):
     fails(phone.put("/v1/devices/push", json={"token": "not hex", "environment": "development"}), 422, "invalid_request")
     fails(phone.put("/v1/devices/push", json={"token": TOKEN, "environment": "staging"}), 422, "invalid_request")
@@ -755,3 +767,17 @@ def test_with_no_key_a_wake_sends_nothing(settings, tmp_path, fake):
         assert fake.pushes == []
     finally:
         client.__exit__(None, None, None)
+
+
+
+def test_a_push_goes_through_the_gate_so_a_paused_june_sends_none(phone, fake, now):
+    """Pushing to Apple is a kind (``push.send``): paused, nothing leaves and nothing is marked sent."""
+    empty(phone.put("/v1/devices/push", json={"token": TOKEN, "environment": "production"}))
+    notifier, gate = june(phone).notifier, june(phone).gate
+    note = push.Note(kind="needs_you", key="needs:test", title="Something waits")
+    gate.sentinel.pause("away", by="terminal")
+    assert run(phone, notifier.process, note) == "held"
+    assert fake.pushes == [] and not notifier.store.sent(note.key)
+    gate.sentinel.resume()
+    assert run(phone, notifier.process, note) == "sent"
+    assert len(fake.pushes) == 1

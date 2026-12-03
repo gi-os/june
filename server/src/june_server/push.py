@@ -43,7 +43,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 from pydantic import Field, field_validator
 
-from . import clock
+from . import clock, gate as hands
 from .config import PrivateFileError, Settings, private_text, under_data_dir
 from .errors import ApiError
 from .models import Body, Model
@@ -579,10 +579,13 @@ class Notifier:
             if not self.paired(device.owner):
                 self.store.drop_token(device.token)
                 continue
-            result = await self.apns.send(
-                device.token, device.environment, WAKE_PAYLOAD, topic_expires=expires,
-                collapse="june.tasks", push_type="background", priority="5",
+            acted = await self.state.gate.act(
+                "push.send", "wake", "", None,
+                hands.push(self.apns, device.token, device.environment, WAKE_PAYLOAD, topic_expires=expires, collapse="june.tasks", push_type="background", priority="5"),
             )
+            if not acted.ran:
+                break  # June is paused or at her limit: the app asks for its tasks when it opens
+            result = acted.value
             if result.ok:
                 sent += 1
             elif result.drop:
@@ -646,10 +649,12 @@ class Notifier:
             or _TOUCHES["money"].search(text)
         )
 
-    def categories_of(self, pages) -> set[str]:
+    def categories_of(self, pages, words: list[str] | None = None) -> set[str]:
         """The privacy categories of what these wiki pages hold: where their facts came from (mail, Messages, notes...),
-        visits (location) and contacts. Kept with whatever is written from them, so a push of it can be checked later."""
-        from .brain import SOURCE_CATEGORY
+        visits (location) and contacts. Kept with whatever is written from them, so a push of it can be checked later.
+        ``words`` are the ones the pages were looked up with: only the facts a prompt shows for them count, since the
+        model saw no others (``brain.describe`` chooses a few of a page's facts)."""
+        from .brain import SOURCE_CATEGORY, _chosen
 
         importer = self.state.importer
         visits, contacts = set(importer.visit_facts()), set(importer.contact_pages())
@@ -657,7 +662,7 @@ class Notifier:
         for page in pages:
             if page.id in contacts:
                 found.add("contacts")
-            for fact in page.facts:
+            for fact in page.facts if words is None else _chosen(page, words):
                 if fact.source is not None:
                     found.add(SOURCE_CATEGORY.get(fact.source.kind, fact.source.kind))
                 if fact.id in visits:
@@ -839,18 +844,26 @@ class Notifier:
         payload = payload_for(note)
         expires = note.expires or now + dt.timedelta(hours=6)
         collapse = hashlib.sha256(note.key.encode()).hexdigest()[:32]
-        sent, retry = 0, False
+        sent, retry, held = 0, False, False
         for device in devices:
             if not self.paired(device.owner):
                 self.store.drop_token(device.token)
                 continue
-            result = await self.apns.send(device.token, device.environment, payload, topic_expires=int(expires.timestamp()), collapse=collapse)
+            acted = await self.state.gate.act(
+                "push.send", note.kind, "", None, hands.push(self.apns, device.token, device.environment, payload, topic_expires=int(expires.timestamp()), collapse=collapse),
+            )
+            if not acted.ran:
+                held = True
+                break
+            result = acted.value
             if result.ok:
                 sent += 1
             elif result.drop:
                 self.store.drop_token(device.token)
                 log.info("Dropped a push token Apple no longer knows (%s)", result.reason)
             retry = retry or result.retry
+        if held and not sent:
+            return "held"  # paused or at its limit: nothing is marked, so it is looked at again at the next sweep
         if sent == 0 and retry:
             self._tries[note.key] += 1
             if self._tries[note.key] < MOST_TRIES:

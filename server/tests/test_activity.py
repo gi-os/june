@@ -663,11 +663,12 @@ def test_a_reminder_made_from_a_kept_home_fact_is_pushed_without_its_words(pushi
     store.add_fact(other.id, "Likes the blue mug", source=Source(kind="calendar", id="src_c1", title="Lunch"))
     state(client).mine.index.rebuild(store.pages(), store.head())  # so that a search finds them
 
-    turn = {}
-    tool(client, "search_memory", turn=turn, query="Sam flat")
+    # The pages are in the prompt (a chat turn starts tainted by them, so a reminder is still allowed: it carries the taint).
+    june = state(client)
+    turn, calm = {}, {}
+    june._taint_from_prompt(turn, [], [store.get(page.id)], [], [], "Sam flat")
+    june._taint_from_prompt(calm, [], [store.get(other.id)], [], [], "Ana mug")
     tool(client, "remind_me", turn=turn, text="Bring Sam the keys before the 14th", when="in 2 hours")
-    calm = {}
-    tool(client, "search_memory", turn=calm, query="Ana mug")
     tool(client, "remind_me", turn=calm, text="Bring Ana the mug", when="in 2 hours")
     assert sorted(state(client).schedule.items[0].touched) == ["messages"]
     assert sorted(state(client).schedule.items[1].touched) == ["calendar"]
@@ -693,7 +694,7 @@ def test_what_a_reminder_was_made_from_follows_the_settings_of_the_day_it_goes_o
     store.add_fact(page.id, "Moves into the flat on the 14th", source=Source(kind="mail", id="src_m2", title="Mail from Sam"))
     state(client).mine.index.rebuild(store.pages(), store.head())
     turn = {}
-    tool(client, "search_memory", turn=turn, query="Sam flat")
+    state(client)._taint_from_prompt(turn, [], [store.get(page.id)], [], [], "Sam flat")  # in the prompt, as a chat turn has it
     tool(client, "remind_me", turn=turn, text="Bring Sam the keys", when="in 2 hours")
     state(client).privacy.settings.never_send = ["mail"]  # tightened after it was set
     now["now"] = at(14, 1)
@@ -733,3 +734,19 @@ def test_putting_back_a_cancelled_repeat_goes_on_from_its_next_time_not_the_one_
     cancelled = newest(real)
     now["now"] = at(15)
     fails(undo(real, cancelled), 409, "conflict")
+
+
+def test_only_the_facts_the_model_saw_decide_what_a_reminder_was_made_from(pushing):
+    """A page shows a few of its facts: a private one it left out is not what the reminder was made from."""
+    from june_server.memory.pagefile import Source
+
+    client, fake = pushing
+    store = state(client).mine.store
+    page = store.create("person", "Sam")
+    store.add_fact(page.id, "Moves into the flat on the 14th", source=Source(kind="message", id="src_old", title="Text from Sam"))
+    for n in range(8):  # newer facts of his own, so the text from Sam is not among the few shown
+        store.add_fact(page.id, f"Likes the colour number {n}", source=Source(kind="chat", id=f"src_chat{n}", title="Told June"))
+    state(client).mine.index.rebuild(store.pages(), store.head())
+    turn = {}
+    tool(client, "search_memory", turn=turn, query="colour")
+    assert "messages" not in turn["touched"]

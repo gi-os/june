@@ -10,7 +10,12 @@ What keeps an approval honest:
   and gives it a new ``revision`` (and, where it matters, a new cost);
 - your decision names the revision you were looking at. If the proposal has
   changed since, the decision is refused, so the cost you confirmed is the
-  cost that is charged.
+  cost that is charged;
+- since contract 0.10 every proposal carries an intent (``intents.py``) that
+  the phone signs, with the SHA-256 of everything it will do. A signature
+  counts once (its nonce is kept), and just before an approved action runs its
+  content is written out again: if it no longer hashes to what was signed,
+  nothing runs and the proposal ends ``failed``.
 
 In this skeleton "doing it" is pretend: after an approval the proposal waits a
 moment and then says it is done. Nothing is ordered, booked, sent or paid.
@@ -31,9 +36,11 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
-from . import clock
+from . import clock, intents
 from .errors import ApiError, not_found
+from .intents import Parts
 from .models import Action, ApprovedBy, Card, Draft, DraftPatch, Money, Proposal, ProposalDetail, ProposalEdit
+from .signing import Approval
 
 log = logging.getLogger("june.drafts")
 MOST_DRAFTS = 50  # June's drafts kept on a real server, the oldest going first: one you edited, opened or sent is never one of them
@@ -56,6 +63,8 @@ LIFETIME_WITH_COST = dt.timedelta(hours=1)  # and one that spends money
 KEEP_DAYS = 7  # days of approved amounts kept; only today's count against the cap
 NOT_DECIDED = "June restarted before this was decided. Ask again."
 NOT_FINISHED = "June restarted while this was running. It may or may not have happened. Check before you try again."
+CHANGED = "Not done: what it would do changed after you approved it. Ask again to see the new version."
+MOST_NONCES = 10_000  # nonces of accepted signatures kept; the oldest go first
 
 
 def invalid(message: str) -> ApiError:
@@ -86,6 +95,12 @@ class Proposals:
         self._each: dict[str, Decimal] = {}  # the price of one, where a quantity can change
         self._approved: list[tuple[dt.date, Decimal]] = []
         self._jobs: set[asyncio.Task] = set()
+        self._parts: dict[str, Parts] = {}  # how to write each proposal's content again (not kept: it is code)
+        self._content: dict[str, str] = {}  # the content the current intent's digest covers
+        self._approvals: dict[str, dict] = {}  # the approval as saved: device, key, signature, grant
+        self._nonces: dict[str, None] = {}  # nonces of signatures already accepted, oldest first
+        self._on_deny: dict[str, Callable[[], None]] = {}
+        self._on_changed: dict[str, Callable[[], None]] = {}
         if path is not None:
             self._load()
 
@@ -117,8 +132,14 @@ class Proposals:
             self._outcomes[proposal.id] = outcome if isinstance(outcome, str) else "Done"
             if isinstance(resume, dict):
                 self._resume[proposal.id] = resume
+            if isinstance(entry.get("content"), str):
+                self._content[proposal.id] = entry["content"]
+            if isinstance(entry.get("approval"), dict):
+                self._approvals[proposal.id] = entry["approval"]
             if each is not None:
                 self._each[proposal.id] = each
+        nonces = saved.get("nonces", [])
+        self._nonces = {nonce: None for nonce in nonces if isinstance(nonce, str)} if isinstance(nonces, list) else {}
         for day in days:
             try:
                 self._approved.append((dt.date.fromisoformat(day[0]), Decimal(day[1])))
@@ -162,10 +183,13 @@ class Proposals:
                     "outcome": self._outcomes.get(proposal.id, "Done"),
                     "each": str(self._each[proposal.id]) if proposal.id in self._each else None,
                     "resume": self._resume.get(proposal.id),
+                    "content": self._content.get(proposal.id),
+                    "approval": self._approvals.get(proposal.id),
                 }
                 for proposal in self._items.values()
             ],
             "approved": [[day.isoformat(), str(amount)] for day, amount in self._approved],
+            "nonces": list(self._nonces),
         }
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
@@ -187,12 +211,27 @@ class Proposals:
         outcome: str = "Done",
         action: Callable[[], Awaitable[tuple[bool, str]]] | None = None,
         resume: dict | None = None,
+        *,
+        intent: Parts | None = None,
+        on_deny: Callable[[], None] | None = None,
+        on_changed: Callable[[], None] | None = None,
     ) -> Proposal:
-        """Keep a proposal. ``resume`` is a small JSON dict naming what could rebuild the action after a restart (saved, not used yet)."""
+        """Keep a proposal. ``resume`` is a small JSON dict naming what could rebuild the action after a restart (saved, not used yet).
+
+        ``intent`` says what the action is, for the intent the phone signs (``intents.parts``). Without it the
+        proposal's own title, details and cost are its content. ``on_deny`` runs when the owner says no; ``on_changed`` when
+        the approved action can't run because what it would do changed."""
         # Nothing waits for ever: a day at most, an hour if it spends money.
         latest = clock.now() + (LIFETIME_WITH_COST if proposal.cost else LIFETIME)
         if proposal.expires_at is None or proposal.expires_at > latest:
             proposal.expires_at = latest
+        made = intent or intents.from_proposal(proposal)
+        self._parts[proposal.id] = made
+        self._sign_up(proposal)
+        if on_deny is not None:
+            self._on_deny[proposal.id] = on_deny
+        if on_changed is not None:
+            self._on_changed[proposal.id] = on_changed
         with self._lock:
             self._items[proposal.id] = proposal
         self._outcomes[proposal.id] = outcome
@@ -206,6 +245,37 @@ class Proposals:
             self._each[proposal.id] = Decimal(proposal.cost.amount) / int(quantity.value)
         self._changed(proposal)  # the app hears of it on the Today stream, not only when it looks
         return proposal
+
+    def _sign_up(self, proposal: Proposal) -> None:
+        """A new intent for the proposal as it is now: its content written out, a new nonce."""
+        made = self._parts[proposal.id]
+        content = made.content()
+        proposal.intent = intents.make(proposal, made, content)
+        proposal.tier = proposal.intent.tier
+        proposal.grant_options = intents.grant_options(proposal.intent.kind)
+        self._content[proposal.id] = content
+
+    def content(self, proposal_id: str) -> str:
+        """What ``intent.digest`` covers, as the phone reads it (``GET /proposals/{id}/content``)."""
+        self.get(proposal_id)  # an unknown proposal is a 404
+        found = self._content.get(proposal_id)
+        if found is None:
+            raise not_found("Content")
+        return found
+
+    def always_signed(self, proposal_id: str) -> bool:
+        """Whether every approval of this proposal must be signed, from any device (an outside app's sign-in)."""
+        made = self._parts.get(proposal_id)
+        return bool(made and made.always_signed)
+
+    def task_of(self, proposal_id: str) -> str | None:
+        """The Desk task that asked for this proposal, if one did."""
+        made = self._parts.get(proposal_id)
+        return made.task if made else None
+
+    def approval(self, proposal_id: str) -> dict | None:
+        """The approval as saved: the device, the key, the signature and the grant."""
+        return self._approvals.get(proposal_id)
 
     def _changed(self, proposal: Proposal, save: bool = True) -> None:
         if save:
@@ -231,11 +301,14 @@ class Proposals:
         return [proposal for proposal in found if status is None or proposal.status == status]
 
     def expire(self, proposal_id: str) -> None:
-        """Withdraw a proposal that is still waiting. It will never run."""
-        proposal = self._items.get(proposal_id)
-        if proposal is not None and proposal.status == "waiting":
+        """Withdraw a proposal that is still waiting. It will never run. Under the lock, so it can never overwrite an
+        answer given at the same moment."""
+        with self._lock:
+            proposal = self._items.get(proposal_id)
+            if proposal is None or proposal.status != "waiting":
+                return
             proposal.status = "expired"
-            self._changed(proposal)
+        self._changed(proposal)
 
     def spent_today(self) -> Decimal:
         """What today's approvals add up to."""
@@ -270,13 +343,22 @@ class Proposals:
                 total = self._each[proposal_id] * int(details["quantity"].value)
                 proposal.cost = Money(amount=f"{total:.2f}", currency=proposal.cost.currency)
             proposal.revision += 1
+            if proposal_id in self._parts:
+                self._sign_up(proposal)  # a new revision has a new intent
             self._changed(proposal)
         return proposal
 
     # --- deciding ---
 
-    def decide(self, proposal_id: str, decision: str, revision: int, by: Approver | None = None) -> Proposal:
+    def decide(
+        self, proposal_id: str, decision: str, revision: int, by: Approver | None = None, *,
+        vet: Callable[[Proposal], Approval] | None = None, on_approved: Callable[[Proposal, Approval], None] | None = None,
+    ) -> Proposal:
         """Record your answer. It is taken once; an approval then runs once. ``by`` is the device that answered.
+
+        ``vet`` checks a first approval once the revision, the expiry and the status passed (the pause, the
+        signature, the grant and the caps, in the contract's order): it raises, or says who approved and how.
+        ``on_approved`` hears of a first approval once it is saved (to make its grant).
 
         The answer comes back at once, with status ``approved`` or ``denied``.
         ``done`` (or ``failed``) follows when the thing has been done.
@@ -286,24 +368,40 @@ class Proposals:
         # that is about to be undone, and two answers at once must not both pass the check.
         with self._lock:
             if proposal.status != "waiting":
-                if proposal.status in DECIDED_AS[decision]:
-                    return proposal  # the same answer again changes nothing and runs nothing
+                if proposal.status in DECIDED_AS[decision] and revision == proposal.revision:
+                    return proposal  # the same answer again changes nothing, runs nothing and uses no nonce
+                if revision != proposal.revision:
+                    raise ApiError(409, "conflict", "This proposal has changed since you saw it. Look at it again.")
                 if proposal.status == "expired" and decision == "approve":
                     raise ApiError(409, "expired", "This proposal has expired. Ask again.")
                 raise ApiError(409, "conflict", f"This proposal is already {proposal.status}")
             if revision != proposal.revision:
                 raise ApiError(409, "conflict", "This proposal has changed since you saw it. Look at it again.")
+            approval = None
             if decision == "deny":
                 proposal.status = "denied"
                 denied = True
             else:
+                if vet is not None:
+                    approval = vet(proposal)
+                    if approval.nonce is not None and approval.nonce in self._nonces:
+                        raise ApiError(403, "bad_signature", "That signature was already used.")
+                elif by is not None:
+                    approval = Approval(by.device_id, by.name, "none")
                 denied = False
                 was_cost = None
                 proposal.status = "approved"
-                # No signature yet: the name says who tapped, not that the phone vouched for it.
+                # signed_with says which of the device's keys vouched for it; none for an unsigned approval.
                 proposal.approved_by = ApprovedBy(
-                    device_id=by.device_id if by else None, name=by.name if by else None, signed_with="none", at=clock.now()
+                    device_id=approval.device_id if approval else None, name=approval.name if approval else None,
+                    signed_with=approval.signed_with if approval else "none", at=clock.now(),
                 )
+                if approval is not None:
+                    self._approvals[proposal.id] = _saved(approval, proposal.approved_by)
+                    if approval.nonce is not None:
+                        self._nonces[approval.nonce] = None
+                        while len(self._nonces) > MOST_NONCES:
+                            self._nonces.pop(next(iter(self._nonces)))
                 if proposal.cost:
                     try:
                         was_cost = (clock.today(), Decimal(proposal.cost.amount))
@@ -314,19 +412,58 @@ class Proposals:
                     # An approval that can't be written down would be lost in a restart, after the thing was done. Don't do it.
                     proposal.status = "waiting"
                     proposal.approved_by = None
+                    self._approvals.pop(proposal.id, None)
+                    if approval is not None and approval.nonce is not None:
+                        self._nonces.pop(approval.nonce, None)
                     if was_cost is not None:
                         self._approved.remove(was_cost)
                     raise ApiError(503, "unavailable", "June couldn't save your answer. Try again.")
         if denied:
             self._changed(proposal)
+            self._said_no(proposal.id)
             return proposal
         self._changed(proposal, save=False)
+        if on_approved is not None and approval is not None:
+            try:
+                on_approved(proposal, approval)
+            except Exception as problem:  # the approval stands; only what it adds (a grant) is missing
+                log.warning("After an approval, couldn't finish: %s", type(problem).__name__)
         job = asyncio.create_task(self._do(proposal))
         self._jobs.add(job)
         job.add_done_callback(self._jobs.discard)
         return proposal
 
+    def _said_no(self, proposal_id: str, changed: bool = False) -> None:
+        """Run what follows a no: ``on_deny`` when the owner said no, ``on_changed`` when it can't run as approved."""
+        turn_away = (self._on_changed if changed else self._on_deny).pop(proposal_id, None)
+        self._on_deny.pop(proposal_id, None)
+        self._on_changed.pop(proposal_id, None)
+        if turn_away is not None:
+            try:
+                turn_away()
+            except Exception as problem:  # the no must stand even if the follow-up fails
+                log.warning("After a no, couldn't finish: %s", type(problem).__name__)
+
+    def _still_signed(self, proposal: Proposal) -> bool:
+        """Whether what the action will do still hashes to the digest that was approved."""
+        made = self._parts.get(proposal.id)
+        if made is None or proposal.intent is None:
+            return True  # nothing to compare (a proposal kept from before signed approvals)
+        try:
+            now = made.content()
+        except Exception as problem:  # can't say what it would do: don't do it
+            log.warning("Couldn't write out %s again: %s", proposal.id, type(problem).__name__)
+            return False
+        return intents.digest(now) == proposal.intent.digest
+
     async def _do(self, proposal: Proposal) -> None:
+        if not await asyncio.to_thread(self._still_signed, proposal):  # reading files: not on the event loop
+            # A script edited after you approved it, a cart whose total changed: nothing runs.
+            proposal.status = "failed"
+            proposal.result = CHANGED
+            self._changed(proposal)
+            self._said_no(proposal.id, changed=True)  # whoever waits on the answer hears no
+            return
         action = self._actions.get(proposal.id)
         if action is not None:
             try:
@@ -348,6 +485,16 @@ class Proposals:
             job.cancel()
         await asyncio.gather(*self._jobs, return_exceptions=True)
         self._jobs.clear()
+
+
+def _saved(approval: Approval, by: ApprovedBy) -> dict:
+    """An approval as it is kept: the device, the key, the signature and the grant."""
+    kept = {
+        "device_id": approval.device_id, "signed_with": approval.signed_with, "signature": approval.signature,
+        "nonce": approval.nonce, "grant": approval.grant, "grant_until": approval.grant_until,
+        "grant_cap": approval.grant_cap, "at": by.model_dump(mode="json")["at"],
+    }
+    return {key: value for key, value in kept.items() if value is not None}
 
 
 async def _not_sent() -> tuple[bool, str]:
@@ -520,6 +667,12 @@ class Drafts:
             details.append(ProposalDetail(id="subject", label="Subject", value=draft.subject, editable=False))
         # The whole text and every recipient, not cut: what you approve is exactly what goes out, whatever its first line says.
         details.append(ProposalDetail(id="text", label="Message", value=draft.text, editable=False))
+        def content() -> str:  # read when it runs too: an edit after you approved stops the send
+            lines = [f"To: {', '.join(draft.to or [])}"]
+            if draft.subject:
+                lines.append(f"Subject: {draft.subject}")
+            return "\n".join(lines) + "\n\n" + draft.text + ("" if draft.text.endswith("\n") else "\n")
+
         proposal = self._proposals.add(
             Proposal(
                 id=f"prop_send_{self._count:04d}",
@@ -533,6 +686,9 @@ class Drafts:
             ),
             outcome="Sent",
             action=None if self.sends else _not_sent,
+            intent=intents.parts(
+                "message.send" if draft.kind == "message" else "mail.send" if draft.kind == "email" else "other", to, content,
+            ),
         )
         self._sending[draft_id] = proposal.id
         return proposal

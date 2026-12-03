@@ -565,7 +565,7 @@ wheels = [
 
 [[package]]
 name = "june-server"
-version = "0.5.0"
+version = "0.6.0"
 source = { editable = "." }
 dependencies = [
     { name = "anthropic" },
@@ -590,7 +590,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "anthropic", specifier = ">=2.16.0" },
-    { name = "cryptography", specifier = ">=45" },
+    { name = "cryptography", specifier = ">=44" },
     { name = "fastapi", specifier = ">=0.115" },
     { name = "httpx2", extras = ["http2"], specifier = ">=2" },
     { name = "mcp", specifier = ">=2.3.0" },
