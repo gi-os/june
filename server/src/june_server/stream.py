@@ -504,7 +504,7 @@ class Stream:
             created_at=_when(item["created_at"]) or clock.now(),
         )
 
-    def decorate(self, card: Card, from_: str, texts: Iterable[str], *, kind_key: str = "", outside: bool = True) -> Card | None:
+    def decorate(self, card: Card, from_: str, texts: Iterable[str], *, kind_key: str = "") -> Card | None:
         """A card Today makes for itself each time it is read (a follow-up from a meeting) as a stream item: its sources
         checked, Keep and Not now added, and ``None`` when Not now was said about it (it isn't shown). The
         card's id is its identity."""
@@ -519,8 +519,7 @@ class Stream:
         own = [a for a in card.actions if a.kind in SAFE_ACTION_KINDS and a.id not in (KEEP, NOT_NOW)] if checked else []
         kept = card.id in self.derived_kept
         info = StreamInfo(from_=from_, priority="normal", checked=checked, kept=True if kept else None)
-        tag = card.tag + (" · from outside" if outside and "from outside" not in card.tag else "")
-        return card.model_copy(update={"stream": info, "actions": [*own, keep, Action(id=NOT_NOW, label="Not now", kind="server", target="")], "tag": tag})
+        return card.model_copy(update={"stream": info, "actions": [*own, keep, Action(id=NOT_NOW, label="Not now", kind="server", target="")]})
 
     # --- Keep and Not now ---
 

@@ -133,7 +133,9 @@ def test_what_you_owe_is_on_today(june):
     assert owed[0]["body"].startswith("For Robin, from Pricing review")
     assert all(card["tag"] == "You owe · Notes" for card in owed)
     pricing = service_meeting(june, "Pricing review", -1)
-    assert owed[0]["actions"] == [{"id": "act_open", "label": "Open", "kind": "link", "target": f"june://meetings/{pricing['id']}"}]
+    assert owed[0]["actions"][0] == {"id": "act_open", "label": "Open", "kind": "link", "target": f"june://meetings/{pricing['id']}"}
+    assert [a["id"] for a in owed[0]["actions"]][1:] == ["act_keep", "act_not_now"]  # a follow-up is in the stream (contract 0.11)
+    assert owed[0]["stream"] == {"from": "follow_up", "priority": "normal", "checked": True}
     assert owed[0]["sources"][0]["kind"] == "meeting" and owed[0]["sources"][0]["url"] == "https://notes.example.com/m/101"
 
 
