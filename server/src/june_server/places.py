@@ -475,6 +475,11 @@ def _open(args):
     return importer, store, folder
 
 
+def _with_flags(text: str, flags: str) -> str:
+    """A command named in a message, with the settings this one was run with: it must reach the same wiki."""
+    return re.sub(r"june places (?=(?:plan|apply|undo|retire)\b)", lambda _: f"june places{flags} ", text)
+
+
 def run(argv: list[str], say: Callable[[str], None] = print, lock: Callable = hold_data_folder) -> int:
     """``june places plan``, ``june places apply [plan file]``, ``june places undo`` and ``june places retire``."""
     parser = argparse.ArgumentParser(
@@ -497,7 +502,7 @@ def run(argv: list[str], say: Callable[[str], None] = print, lock: Callable = ho
     if args.action != "plan":
         held = lock(folder)  # the lock June holds while she runs, on whatever port
         if held is None:
-            say(f"June is running (or a clean-up is). Stop her first (june stop), then run june places {args.action} again, then june start.")
+            say(f"June is running (or a clean-up is). Stop her first (june stop), then run june places{flags} {args.action} again, then june start.")
             return 1
     try:
         if args.action == "plan":
@@ -522,7 +527,7 @@ def run(argv: list[str], say: Callable[[str], None] = print, lock: Callable = ho
             undo(importer, store)
             say("Undone. The pages and facts are back as they were.")
     except PlacesError as problem:
-        say(str(problem))
+        say(_with_flags(str(problem), flags))
         return 1
     finally:
         if held is not None and hasattr(held, "close"):

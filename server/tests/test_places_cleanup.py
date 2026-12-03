@@ -326,3 +326,21 @@ def test_retire_keeps_the_clean_up_and_frees_the_next_plan(real, tmp_path):
     with pytest.raises(PlacesError, match="nothing to retire"):
         places.retire(importer)  # once is enough
     assert places.apply(importer, store, path, index=state.mine.index)["changed"] is True
+
+
+def test_a_message_names_the_commands_for_this_wiki(real, tmp_path):
+    state, importer, store = build(real)
+    folder = state.settings.server.data_dir
+    base = ["--config", str(state.settings.source), "--data-dir", str(folder)]
+    free = lambda folder: object()  # noqa: E731
+    path, said = folder / "mine" / places.PLAN_FILE, []
+    places.run([*base, "plan"], said.append, lock=free)
+    places.run([*base, "apply"], said.append, lock=free)
+    cliff = store.find("Gull Cliff, Seaview")
+    store.remove_fact(cliff.id, next(f for f in cliff.facts if f.text.startswith("Took")).id, by="you")  # undo can't be clean now
+    said.clear()
+    assert places.run([*base, "undo"], said.append, lock=free) == 1
+    assert f"june places --config {state.settings.source} --data-dir {folder} retire" in said[0]
+    said.clear()
+    assert places.run([*base, "apply"], said.append, lock=free) == 1
+    assert "--data-dir" in said[0] and "retire" in said[0]
