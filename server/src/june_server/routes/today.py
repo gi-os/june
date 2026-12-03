@@ -16,20 +16,21 @@ router = APIRouter(tags=["Today"])
 @router.get("/today", response_model=Today, **OUT)
 def today(state: State = Depends(get_state)) -> Today:
     if state.real:
-        return state.life.today()
+        today = state.life.today()
+        return today.model_copy(update={"cards": state.chat.with_threads(today.cards)})  # each with its side thread
     moment = clock.now()
     return Today(
         date=moment.date(),
         greeting=sample.greeting(moment),
         summary=sample.SUMMARY,
-        cards=list(state.today.cards.values()),
+        cards=state.chat.with_threads(list(state.today.cards.values())),
     )
 
 
 @router.get("/today/stream", response_class=StreamingResponse, responses=SSE)
 async def today_stream(state: State = Depends(get_state)) -> StreamingResponse:
     # On a real server the first batch is Today as GET /today has it, "Waiting on you" cards and all.
-    first = state.life.today().cards if state.real else None
+    first = state.chat.with_threads(state.life.today().cards) if state.real else None
 
     async def stream() -> AsyncIterator[str]:
         async for item in state.today.follow(first):
