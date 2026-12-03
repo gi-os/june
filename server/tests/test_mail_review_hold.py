@@ -223,3 +223,116 @@ def test_a_sender_address_is_not_split_at_commas(rig):
     add_account(rig)
     rig.cycle()
     assert held(rig).all() and pages(rig) == []
+
+
+# --- the From header on every Python the server runs on -------------------------------------------------------
+# Every case has the same answer on 3.12, 3.13 and 3.14: the sender is read from the header as it was sent.
+
+
+@pytest.mark.parametrize(
+    ("header", "name", "address"),
+    [
+        ("Robin [Vale] <robin@example.org>", "Robin [Vale]", "robin@example.org"),  # brackets, unquoted
+        ('"Robin [Vale]" <robin@example.org>', "Robin [Vale]", "robin@example.org"),
+        ('"Vale, Robin" <robin@example.org>', "Vale, Robin", "robin@example.org"),  # a comma in a quoted name
+        ("Robin (Vale) <robin@example.org>", "Robin", "robin@example.org"),  # a comment is not part of the name
+        ("Robin <robin@example.org>", "Robin", "robin@example.org"),
+        ("robin@example.org", "", "robin@example.org"),
+        ("<robin@example.org>", "", "robin@example.org"),
+        ('"Ops <West>" <robin@example.org>', "Ops <West>", "robin@example.org"),  # brackets inside a quoted name are not a mailbox
+        ("robin@example.org (Team, West)", "Team, West", "robin@example.org"),  # a comma in a comment is not a list
+        ("Robin (Team, West) <robin@example.org>", "Robin", "robin@example.org"),
+        ("Robin <robin@example.org (work)>", "Robin", "robin@example.org"),  # a comment inside the brackets
+        ("robin @ example.org (work)", "work", "robin@example.org"),  # spaces around a comment next to the @ are folding
+        ("robin(a)@example.org", "a", "robin@example.org"),
+        ('"a  b"@example.org', "", '"a  b"@example.org'),  # the spaces in a quoted local part are kept: not the same mailbox as "a b"
+        ('"a b"@example.org', "", '"a b"@example.org'),
+        ('Robin <"a,b@example.com"@example.net>', "Robin", '"a,b@example.com"@example.net'),  # a quoted local part may hold a comma and an @
+        ("known@example.org <mallory@example.net>", "", "mallory@example.net"),  # a name that is an address is not the address
+    ],
+)
+def test_the_from_header_is_read_whatever_the_name_holds(header, name, address):
+    from june_server.inbox.mailparse import sender_of
+
+    assert sender_of(header) == (name, address)
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        "",
+        "Robin [Vale]",
+        "=?utf-8?q?Robin?=",  # an encoded word alone: no address in it
+        "Robin <>",
+        "<@example.org>",
+        "mallory@example.net, Known <known@example.org>",  # two mailboxes, the known one last
+        "Known <known@example.org>, mallory@example.net",  # and the other way round
+        "Known <known@example.org>; mallory@example.net",
+        "Known: mallory@example.net, <known@example.org>;",
+        "Robin <a@example.org> <c@example.com>",
+        "Robin <a@example.org>, <c@example.com>",
+        "Robin <ro bin@example.org>",
+        'Robin <"a" b@example.org>',
+        "Robin <a@example.org",
+    ],
+)
+def test_a_header_that_does_not_name_exactly_one_mailbox_has_no_sender(header):
+    from june_server.inbox.mailparse import sender_of
+
+    assert sender_of(header)[1] == ""
+
+
+def test_an_encoded_name_never_adds_an_address_to_the_header():
+    from june_server.inbox.mailparse import decoded, sender_of
+
+    for header in (
+        "=?utf-8?q?Known_=3Cknown=40example.org=3E?= <mallory@example.net>",  # decodes to a name with an address in brackets
+        "=?utf-8?q?known=40example.org=2C?= <mallory@example.net>",  # decodes to an address and a comma
+    ):
+        name, address = sender_of(header)
+        assert address == "mallory@example.net"  # the mailbox is what the header says, not what an encoded word decodes to
+        assert "known@example.org" in decoded(name)  # it is only the name's text
+
+
+def test_mail_from_such_headers_is_filed_under_the_mailbox_in_it_or_not_at_all():
+    from fake_imap import address, make_mail
+    from june_server.inbox.mailparse import parse
+
+    def read(from_header: str):
+        raw = make_mail("robin", "owner", "Hello", "Hi there.", when(days=1), "m1").replace(b"From: " + address("robin").encode(), b"From: " + from_header.encode(), 1)
+        return parse(raw)
+
+    mail = read("Robin [Vale] <robin@example.org>")
+    assert mail is not None and (mail.from_name, mail.from_addr) == ("Robin [Vale]", "robin@example.org")
+    mail = read("known@example.org <mallory@example.net>")
+    assert mail is not None and mail.from_addr == "mallory@example.net"
+    assert read("mallory@example.net, Known <known@example.org>") is None
+    mail = read("=?utf-8?q?Known_=3Cknown=40example.org=3E?= <mallory@example.net>")
+    assert mail is not None and mail.from_addr == "mallory@example.net" and mail.from_name == "Known <known@example.org>"
+
+
+def test_two_quoted_mailboxes_that_differ_only_in_spaces_are_two_mailboxes():
+    from june_server.inbox.mailparse import sender_of
+
+    assert sender_of('"a  b"@example.org')[1] != sender_of('"a b"@example.org')[1]
+
+
+def test_a_literal_utf8_name_and_commented_recipients_are_read_and_safe_to_store():
+    from fake_imap import address, make_mail
+    from june_server.inbox.mailparse import parse
+
+    raw = make_mail("robin", "owner", "Hello", "Hi there.", when(days=1), "m9")
+    raw = raw.replace(b"From: " + address("robin").encode(), "From: Rôbin Valé <robin@example.org>".encode(), 1)
+    raw = raw.replace(b"To: " + address("owner").encode(), b"To: owner@example.org (Team, West), Sam <sam@example.org>", 1)
+    mail = parse(raw)
+    assert mail is not None and (mail.from_name, mail.from_addr) == ("Rôbin Valé", "robin@example.org")
+    mail.from_name.encode("utf-8")  # no surrogate characters: a database takes it
+    assert mail.to == ["owner@example.org", "sam@example.org"] and mail.to_names == ["Team, West", "Sam"]
+
+
+def test_a_comment_after_the_last_recipient_is_not_another_recipient():
+    from june_server.inbox.mailparse import _addressed_to_one, recipients_of
+
+    assert recipients_of("a@example.org, b@example.org (the team)") == [("", "a@example.org"), ("the team", "b@example.org")]
+    assert _addressed_to_one({"To": "Team: a@example.org, b@example.org; (note)"})  # two people and a comment: still addressed to two, not three
+    assert not _addressed_to_one({"To": "a@example.org, b@example.org, c@example.org"})
