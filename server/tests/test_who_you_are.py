@@ -1,8 +1,8 @@
-"""June knows who she is talking to: the person she works for, as "you", by the name they chose.
+"""June knows who she is talking to: the person she works for, as "you".
 
 Our code calls that person "the owner", and much of what the model reads speaks of them as "they". The prompt says
-once, at the top, who that is; the model-facing texts drop "owner"; the voice check catches a reply that still talks
-about them in the third person; and "Call me ..." in their profile sets the name, ahead of [you] name in the config.
+once, at the top, who that is; the model-facing texts drop "owner"; and the voice check catches a reply that still
+talks about them in the third person, by [you] name too.
 """
 
 import datetime as dt
@@ -50,64 +50,6 @@ def test_a_call_has_no_tools_so_it_offers_no_profile_line():
     assert right_now(call_prompt) == right_now(chat_prompt)  # the start of the prompt is the same either way
 
 
-# --- the name they chose ---------------------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize(
-    ("profile", "name"),
-    [
-        ("Call me Gio.", "Gio"),
-        ("I'm a designer.\n- call me Gio, not Giovanni", "Gio"),
-        ("My name is Giovanni Rossi but please call me Gio.", "Gio"),  # "call me" wins over "my name is"
-        ("My name is Giovanni Rossi and I like tea.", "Giovanni Rossi"),
-        ("Name: Sam", "Sam"),
-        ("I work nights. Just call me Robin!", "Robin"),
-        ("My dog will call me out on it", ""),  # not a name
-        ("Call me Gio.\nCall me Jo.", "Jo"),  # the latest line wins: an approved card adds its line at the end
-        ("Call me अनन्या", "अनन्या"),  # combining marks are part of a name
-        ("Call me E\u0301lodie", "Élodie"),  # a decomposed accent, read as one letter
-        ("Call me Sam for short", "Sam"),
-        ("My name is Ana Lima for the record", "Ana Lima"),
-        ("Call me Jan van Dijk", "Jan van Dijk"),
-        ("Call me Sam.\nFor urgent issues, call me directly.", "Sam"),  # a phone call, not a name
-        ("call me back tomorrow", ""),
-        ("Call me 美咲。", "美咲"),  # punctuation in any script ends the name
-        ("Call me 「美咲」", "美咲"),
-        ("Call me Sam —nice to meet you!", "Sam"),  # any punctuation ends the name, a remark after it isn't part of it
-        ("Call me Sam - nice to meet you", "Sam"),
-        ("Call me Sam（Lee）", "Sam"),
-        ("Call me Anne-Marie", "Anne-Marie"),  # a hyphen or an apostrophe inside a word stays
-        ("Call me O'Neil", "O'Neil"),
-        ("Call me María\u00a0José", "María José"),  # a no-break space inside a name is a space
-        ("Call me 山田\u3000花子", "山田 花子"),  # an ideographic space too
-        ("call me\u00a0Gio", "Gio"),
-        ("Call me Sam\nAnd I like tea", "Sam"),  # a line break still ends it
-        ("I run on weekday mornings.", ""),
-    ],
-)
-def test_the_profile_says_what_to_call_them(profile, name):
-    assert pinned.called(profile) == name
-
-
-def test_call_me_in_the_profile_wins_over_the_config(model_chat, fake_model):
-    june = model_chat.app.state.june
-    assert june.your_name() == june.settings.you.name.strip()  # [you] name until the profile says otherwise
-    june.pinned.owner_edit({"profile": "I run on weekday mornings.\nCall me Gio."})
-    assert june.your_name() == "Gio"
-    fake_model.replies.append("hey Gio")
-    send(model_chat, text="hey", agent="local")
-    system = fake_model.calls[-1]["messages"][0]["content"]
-    assert "You're texting with Gio. Gio is the person you work for" in system and system.count("You're texting with") == 1
-
-
-def test_a_cloud_model_gets_the_profile_name_only_when_it_touches_nothing_kept_home(model_chat):
-    june = model_chat.app.state.june
-    june.pinned.owner_edit({"profile": "Call me Gio."})
-    june._keeps_home = lambda text: ["people"] if "Gio" in text else []
-    assert june.your_name(frozenset({"recordings"})) == june.settings.you.name.strip()  # [you] name: it goes to the cloud already
-    assert june.your_name() == "Gio"  # the model at home
-
-
 # --- a turn after a card still talks to them -------------------------------------------------------------------
 
 
@@ -123,7 +65,7 @@ def test_after_an_approval_june_talks_to_them_as_you(model_chat, fake_model):
     assert [m["text"] for m in said_after(model_chat)] == ["you approved it, and it printed made-it-42"]
     woke, rewrite = fake_model.calls[-2]["messages"], fake_model.calls[-1]["messages"]
     june = model_chat.app.state.june
-    assert brain.who_you_are_texting(june.your_name()) in woke[0]["content"]
+    assert brain.who_you_are_texting(june.settings.you.name) in woke[0]["content"]
     assert woke[-1]["content"].startswith("(They approved it, and it ran.") and woke[-1]["content"].endswith(f"{TO_THEM})")
     assert all("the owner" not in json.dumps(m["content"]).lower() for m in woke[1:])  # only the prompt's own rule says it
     assert 'call them "you", never "the owner"' in rewrite[-1]["content"]

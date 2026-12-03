@@ -114,7 +114,7 @@ class Life:
         now = clock.now()
         cards = self._cards(now)[:CARD_LIMIT]
         self.state.stream.mark_seen(cards)  # a follow-up's three days start when it is really sent, not when it is cut off
-        name = self.state.your_name()  # "Call me ..." in the profile, else [you] name
+        name = self.state.settings.you.name.strip()
         part = "morning" if now.hour < 12 else "afternoon" if now.hour < 18 else "evening"
         greeting = f"Good {part}, {name}." if name else f"Good {part}."
         return Today(date=now.date(), greeting=greeting, summary=self._summary(now), cards=cards)

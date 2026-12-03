@@ -220,7 +220,7 @@ class Voice:
         self.counts: Counter[str] = Counter()  # checked, hits, rewritten, sent_anyway
         # The owner's instructions and profile for a prompt, given where it goes (set by State; see ``pinned.Pinned.prompt``).
         self.pinned: Callable[[Iterable[str] | None], str] | None = None
-        # The name of the person a reply or a card is to (set by State: ``State.your_name``), for the "talks about you" rules.
+        # The name of the person a reply or a card is to (set by State: [you] name), for the "talks about you" rules.
         self.reader: Callable[[], str] | None = None
         if soul is None:
             log.warning("No SOUL.md found. June has no personality to give the models.")

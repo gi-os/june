@@ -400,19 +400,6 @@ def test_june_can_offer_a_line_from_what_the_owner_told_her(client):
     assert client.get(URL).json()["profile"]["text"] == PROFILE + "\nYou're vegetarian."
 
 
-def test_call_me_becomes_a_card_and_then_her_name_for_them(client):
-    """ "Call me Gio" in chat: June offers it for the profile (suggest_pinned); once approved, it is what she calls them."""
-    turn = {"asked": "call me Gio from now on", "task": "msg_1", "trigger": "you"}
-    before = june(client).your_name()
-    said, proposal = offer(client, turn, "profile", "Call me Gio.")
-    assert proposal is not None and june(client).your_name() == before  # nothing changes until they approve
-    assert approve(client, client.get(f"/v1/proposals/{proposal.id}").json())["status"] == "done"
-    assert june(client).your_name() == "Gio"
-    said, again = offer(client, {**turn, "asked": "actually, call me Jo"}, "profile", "Call me Jo.")
-    assert again is not None and approve(client, client.get(f"/v1/proposals/{again.id}").json())["status"] == "done"
-    assert june(client).your_name() == "Jo"  # the newer card wins over the line before it
-
-
 @pytest.mark.parametrize("source", ["page", "tool", "mail", "messages", "calendar", "file", "earlier", "memory", "skill", "schedule"])
 def test_june_raises_nothing_once_the_turn_has_outside_text(client, source):
     turn = {"asked": "what's on today", "task": "msg_1", "trigger": "you"}

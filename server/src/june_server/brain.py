@@ -851,10 +851,11 @@ def who_you_are_texting(name: str = "") -> str:
     return first + rest
 
 
-# With tools: what June calls them is a line in their profile (pinned.called), so she offers the change as a card.
+# With tools: a new name goes through their profile, as a card they approve. Nothing reads it back out yet: the
+# model sees the profile, so "Call me ..." there is enough for it.
 CALL_ME = (
-    "## What you call them\n\nIf they ask you to call them something else, offer it for their profile with "
-    "suggest_pinned, as \"Call me ...\". Once they approve it, that's their name here."
+    "## What you call them\n\nTo change what you call them, offer it for their profile with suggest_pinned "
+    "(\"Call me ...\"), and if their profile says what to call them, use that."
 )
 
 

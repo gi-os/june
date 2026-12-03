@@ -33,7 +33,6 @@ import logging
 import re
 import secrets
 import threading
-import unicodedata
 from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
@@ -101,68 +100,6 @@ def fenced(field: str, text: str) -> str:
     text. (The model reads the markers, so they don't say "owner": that word is ours, not how June speaks of them.)"""
     body = _ANGLES.sub(lambda run: "‹" * len(run.group()) if run.group()[0] == "<" else "›" * len(run.group()), text)
     return f"<<<their words: {field}>>>\n{body}\n<<<end their words: {field}>>>"
-
-
-# What June calls them, ahead of [you] name: "Call me Sam" in the profile, at the start of a line or a sentence or
-# after "but", "please", "just" (not "my dog will call me out"), or else "My name is Sam" / "Name: Sam" on a line.
-_REST = r"([^\n.,;:!?()\[\]\"“”]{1,80})"  # the words after it, up to the end of the clause
-_CALL_ME = re.compile(
-    rf"(?:^|(?<=[.!?;,])|\b(?:but|please|just|so|and)\b)[^\w\n]*(?:please\s+)?(?:call me|i go by)[^\S\n]+{_REST}",
-    re.IGNORECASE | re.MULTILINE,
-)
-_NAME_IS = re.compile(rf"^[^\w\n]*(?:my name is|my name's|name:)[^\S\n]*{_REST}", re.IGNORECASE | re.MULTILINE)
-# Words that end a name ("Sam for short", "Gio from now on", "Gio please"), and as the first word mean "call me" is
-# about a phone call, not a name ("For urgent issues, call me directly", "call me back tomorrow").
-_NOT_A_NAME = {
-    "but", "and", "or", "though", "although", "please", "not", "instead", "from", "now", "here", "there", "too",
-    "for", "if", "when", "at", "in", "on", "to", "by", "with", "as", "is", "since", "because", "unless", "ok", "okay",
-    "directly", "back", "anytime", "tomorrow", "today", "tonight", "later", "soon", "first", "again", "sometime",
-    "whenever", "asap", "immediately", "right", "up", "out", "over", "maybe", "after", "before", "about", "only",
-    "anyway", "once", "twice", "anymore",
-}
-
-
-def _name_word(word: str) -> bool:
-    """A word of a name: starts with a letter, and holds only letters, combining marks (अनन्या, a decomposed é) and ' or -."""
-    return bool(word) and unicodedata.category(word[0]).startswith("L") and all(
-        unicodedata.category(char)[0] in "LM" or char in "'’-" for char in word
-    )
-
-
-def _name(rest: str) -> str:
-    """The name at the start of ``rest``: the run of letters, combining marks and spaces (any but a line break, so a
-    no-break or an ideographic space too) before the first other character, so punctuation in any script ends it
-    ("Sam —nice to meet you", "美咲。", "Sam（Lee）"), after any opening marks ("「美咲」"). An apostrophe or hyphen
-    inside a word stays ("O'Neil", "Anne-Marie"). Up to three words, and a word that only follows a name ("for short",
-    "please") ends it."""
-    def letter(char: str) -> bool:
-        return unicodedata.category(char)[0] in "LM"
-
-    rest = rest.lstrip()
-    start = 0
-    while start < len(rest) and not letter(rest[start]) and unicodedata.category(rest[start])[0] in "PS":
-        start += 1
-    end = start
-    while end < len(rest) and (letter(rest[end]) or rest[end] in "'’-" or (rest[end].isspace() and rest[end] != "\n")):
-        end += 1
-    kept: list[str] = []
-    for word in rest[start:end].split():
-        word = word.strip("'’-")
-        if len(kept) == 3 or word.lower() in _NOT_A_NAME or not _name_word(word):
-            break
-        kept.append(word)
-    return " ".join(kept)
-
-
-def called(profile: str) -> str:
-    """What their profile says to call them, up to three words: "Call me" first, then "my name is". The latest line
-    wins, since an approved "Call me" card adds its line at the end. "" if the profile says neither."""
-    text = unicodedata.normalize("NFC", profile or "")
-    for pattern in (_CALL_ME, _NAME_IS):
-        names = [name for match in pattern.finditer(text) if (name := _name(match.group(1)))]
-        if names:
-            return names[-1]
-    return ""
 
 
 INSTRUCTIONS_HEAD = (
