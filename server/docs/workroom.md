@@ -82,7 +82,7 @@ What the owner sees: their workspace folder on the server, as it was after the l
 
 Limits: 100,000 files and 64 MB a file. A command that would need more gets a plain error and doesn't run.
 
-**The network.** A command reaches the internet through the room's proxy, and each request is a gate decision. This gives approved commands back the network they lost when the command sandbox landed, under the gate's eye. After outside text in the turn (a page, a tool's answer, a command's output, and later every source PR 150 adds), a command may reach only the hosts its line names in an address (`https://github.com/…`, `git@github.com:…`), and their subdomains: the owner saw those on the card. A bare word doesn't count: `setup.sh` is a file to the owner reading the card, and also a domain anyone can buy. Any other host is refused, and the command prints why:
+**The network.** A command reaches the internet through the room's proxy, and each request is a gate decision. This gives approved commands back the network they lost when the command sandbox landed, under the gate's eye. After outside text in the turn (a page, a tool's answer, a command's output, and later every source PR 150 adds), a command may reach only the hosts its line names in an address (`https://github.com/…`, or git's `user@host:path`), and their subdomains: the owner saw those on the card. A bare word doesn't count: `setup.sh` is a file to the owner reading the card, and also a domain anyone can buy. Any other host is refused, and the command prints why:
 
 ```
 curl: (56) CONNECT tunnel failed, response 403

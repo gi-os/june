@@ -349,7 +349,7 @@ class Runner:
                 down, up = _high_pipe(), _high_pipe()  # (read, write): to the program, and from it
                 try:
                     child = await asyncio.create_subprocess_exec(
-                        "/bin/sh", "-c", f'exec "$@" 3<&{down[0]} 4>&{up[1]} {down[0]}<&- {up[1]}>&-', "sh", *argv,
+                        sys.executable, "-I", "-c", ONTO_3_AND_4, str(down[0]), str(up[1]), *argv,
                         cwd=folder, env=env, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL,
                         stderr=asyncio.subprocess.DEVNULL, start_new_session=True, pass_fds=(down[0], up[1]),
                     )  # fmt: skip
@@ -468,6 +468,19 @@ class Runner:
             self.drop(number)
         for task in tuple(self.tasks):
             task.cancel()
+
+
+# Puts the two pipe ends on descriptors 3 and 4 and becomes the program. In Python, not the shell: dash, Debian's
+# /bin/sh, takes only one-digit descriptors, and the ends are above 9 on purpose.
+ONTO_3_AND_4 = (
+    "import os, sys\n"
+    "down, up = int(sys.argv[1]), int(sys.argv[2])\n"
+    "os.dup2(down, 3)\n"
+    "os.dup2(up, 4)\n"
+    "os.close(down)\n"
+    "os.close(up)\n"
+    "os.execvp(sys.argv[3], sys.argv[3:])\n"
+)
 
 
 def _high_pipe() -> tuple[int, int]:

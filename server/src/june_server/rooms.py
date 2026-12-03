@@ -75,7 +75,7 @@ _ADDRESS = re.compile(
 
 
 def hosts_named(text: str) -> frozenset[str]:
-    """The hosts ``text`` names in an address (``https://github.com/x``, ``git@github.com:x``), in lower case.
+    """The hosts ``text`` names in an address (``https://github.com/x``, or git's ``user@host:path``), in lower case.
 
     Only in an address: a bare word like ``setup.sh`` or ``notes.md`` is a file to the owner who reads the card,
     and also a domain anyone can buy."""

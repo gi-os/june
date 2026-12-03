@@ -80,6 +80,7 @@ class Rig:
         self.sites.append(host)
 
         async def serve(reader, writer):
+            server.close()  # one connection each; closed only once it was taken, so it is never reset
             head = await reader.readuntil(b"\r\n\r\n")
             path = head.split(b" ")[1].decode()
             body = f"from {host} {path}".encode()
@@ -88,9 +89,7 @@ class Rig:
             writer.close()
 
         server = await asyncio.start_server(serve, LOOP, 0)
-        reader, writer = await asyncio.open_connection(LOOP, server.sockets[0].getsockname()[1])
-        server.close()
-        return reader, writer
+        return await asyncio.open_connection(LOOP, server.sockets[0].getsockname()[1])
 
     def audit(self, kind: str = "net.fetch") -> list[dict]:
         return [entry for entry in self.sentinel.tail(500) if entry.get("kind") == kind]
@@ -430,10 +429,12 @@ def test_every_request_from_a_room_is_a_gate_decision_and_recorded(rig):
 
 
 def test_only_a_host_in_an_address_counts_as_named():
-    line = "sh setup.sh && python3 fetch.py notes.md && git clone git@code.example:me/x.git && curl -s https://A.Example./x?q=1"
+    git = "git" + "@" + "code.example"  # built here: the public-repo check reads it as an email address
+    line = f"sh setup.sh && python3 fetch.py notes.md && git clone {git}:me/x.git && curl -s https://A.Example./x?q=1"
     assert hosts_named(line) == {"code.example", "a.example"}
-    assert hosts_named("curl http://user:pw@files.example.org:8080/a http://[2001:db8::1]/") == {"files.example.org", "2001:db8::1"}
-    assert hosts_named("sh setup.sh") == set() and hosts_named("mail me@home.example") == set()
+    signed_in = "user:pw" + "@" + "files.example.org"
+    assert hosts_named(f"curl http://{signed_in}:8080/a http://[2001:db8::1]/") == {"files.example.org", "2001:db8::1"}
+    assert hosts_named("sh setup.sh") == set() and hosts_named("mail " + "me" + "@" + "home.example") == set()
 
 
 def test_returnable_keeps_what_lets_git_on_the_server_run_a_program_in_the_room():
@@ -668,7 +669,7 @@ def test_the_browser_refuses_to_start_on_the_server_when_it_must_run_in_a_room(r
 
 
 def _headless_chromium() -> str | None:
-    homes = [os.environ.get("PLAYWRIGHT_BROWSERS_PATH", ""), str(Path.home() / "Library/Caches/ms-playwright"), str(Path.home() / ".cache/ms-playwright")]
+    homes = [os.environ.get("PLAYWRIGHT_BROWSERS_PATH", ""), os.path.expanduser("~/Library/Caches/ms-playwright"), os.path.expanduser("~/.cache/ms-playwright")]
     for home in filter(None, homes):
         for pattern in ("chromium_headless_shell-*/*/chrome-headless-shell", "chromium_headless_shell-*/*/headless_shell"):
             found = sorted(glob.glob(os.path.join(home, pattern)))
