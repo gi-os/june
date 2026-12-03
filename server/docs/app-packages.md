@@ -128,11 +128,18 @@ App rooms get their own, which reads inside https:
   is `<install id>/<tool>@<account id>`. No autonomy group covers them, and only a grant lifts an `ask`.
   `app.change` is tier `tap` with an `undo`, `auth` without; `app.spend` is `auth` with its money argument as the
   cost.
-- **The exit rule.** After outside text, every read asks first, tier `auth`, showing its arguments. A free pass for
-  arguments made only of the owner's own words or this app's earlier answers (`from_owner_or_app`) is off: its word
-  test read only some scripts and skipped short words and single digits. Anything that looks like a secret in the
-  arguments is refused.
-- What a tool returns is outside text: it taints the turn and is fenced as from that app.
+- **The exit rule.** After outside text, a read asks first, tier `auth`, unless each value in its arguments passes
+  whole, one of two ways. Either every word in it is in the owner's own words in this task (a word is a run of letters
+  or digits in any script, of any length, numbers included, with its attached marks, compared after NFKC and case
+  folding; between words only short runs, 3 at most, of plain separators). Or, in full, it is one value this app and
+  account returned in this task: a string or number in a JSON answer, or a token of 3 characters or more in a
+  plain-text one (`answer_values`). An app's answer may hold anyone's words, so it is never a vocabulary: a value
+  spelled from several of its values, or mixing them with the owner's words, asks. Booleans and the schema's own
+  `enum` values pass. After 20 reads per app in one task, each one asks. Anything that looks like a secret in the
+  arguments is refused. What remains: a read may choose among values the app gave it, so the choice carries a little
+  information, bounded by those 20 reads (`FREE_READS`).
+- What a tool returns is outside text: it taints the turn and is fenced as from that app, and its whole values are
+  ones a later read of the same app and account may repeat.
 - `app.run` gates each background run: a pause stops it. At most 96 runs a day per app.
 
 ## Gate kinds

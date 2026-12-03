@@ -199,9 +199,7 @@ def test_tools_pass_the_gate_by_class_and_mode(tmp_path):
     assert verdicts == ["allow", "ask", "ask"]
 
 
-def test_after_outside_text_every_read_asks_and_a_secret_is_refused(tmp_path):
-    """Even a read made only of the owner's own words asks once outside text is in the task: the word test that let
-    those through checked only some scripts and lengths, so its free pass is off."""
+def test_after_outside_text_a_read_with_new_words_asks_and_a_secret_is_refused(tmp_path):
     rig = make_rig(tmp_path)
 
     async def scenario():
@@ -219,17 +217,82 @@ def test_after_outside_text_every_read_asks_and_a_secret_is_refused(tmp_path):
 
     clean, owner, theirs, secret = play(scenario)
     assert not clean.ask_anyway  # no outside text in the task: a read runs
-    assert owner.ask_anyway and owner.tier == "auth"  # the owner's own words, after outside text: it still asks
+    assert not owner.ask_anyway  # every word is the owner's: it runs with no card
     assert theirs.ask_anyway and theirs.tier == "auth"
     assert isinstance(secret, str) and "looks like a secret" in secret
 
 
 def test_the_exit_rule_words():
     schema = {"properties": {"sort": {"enum": ["due", "title"]}}}
-    assert from_owner_or_app({"sort": "due", "limit": 5, "all": True}, schema, "", "")
+    assert from_owner_or_app({"sort": "due", "all": True}, schema, "", "")  # the schema's own values and booleans
     assert from_owner_or_app({"query": "dispossessed"}, schema, "", "The Dispossessed is due")
+    assert from_owner_or_app({"query": "Le Guin", "limit": 5}, schema, "five books by Le Guin, 5 at most", "")
     assert not from_owner_or_app({"query": "Sam Example"}, schema, "find my books", "")
     assert not from_owner_or_app({"limit": 99812}, schema, "", "")
+
+
+# Every word in any script and of any length must be known; what is between words is a short run of plain separators.
+OWNER = "find Bibliothèque books, книги and 图书馆 hours in İstanbul, from ΜΑΪ́ΟΥ"
+
+
+@pytest.mark.parametrize("query", [
+    "Bibliothèque books", "BIBLIOTHÈQUE", "книги", "图书馆 hours", "books, книги", "Ｂｏｏｋｓ ＨＯＵＲＳ",  # full-width: the same words
+    "İstanbul", "books in İSTANBUL",  # a letter whose case folding adds a mark
+    "ΜΑΪ́ΟΥ", "μαΐου",  # an accented capital with no single letter until it is folded
+])  # fmt: skip
+def test_the_exit_rule_lets_the_owners_own_words_through_in_any_script(query):
+    assert from_owner_or_app({"query": query}, {}, OWNER, "")
+
+
+@pytest.mark.parametrize("query", [
+    "Bibliothèque Exemple",  # accented Latin: a word the owner didn't write
+    "Пример",  # Cyrillic
+    "示例文本",  # CJK
+    "books Пример 示例",  # mixed: known words around unknown ones
+    "Sa mE xa mp le",  # text cut into two-letter pieces
+    "a b c",  # and into single letters
+    "books 7",  # one digit at a time
+    "books 🙂 hours",  # a symbol between known words
+    "books ---- hours",  # a long run of separators
+    "books\u0301",  # a combining mark after a known word
+    "\u0301books",  # and one with no letter before it
+    "hours\u0308",  # a mark that makes a known word another word
+    "bооks",  # Cyrillic look-alike letters inside a Latin word
+])  # fmt: skip
+def test_the_exit_rule_reads_every_script_and_length(query):
+    assert not from_owner_or_app({"query": query}, {}, OWNER, "")
+
+
+def test_the_exit_rule_reads_numbers_digit_by_digit():
+    assert not from_owner_or_app({"limit": 7}, {}, OWNER, "")
+    assert not from_owner_or_app({"page": 3, "query": "books"}, {}, OWNER, "")
+    assert from_owner_or_app({"page": 3, "query": "books"}, {}, OWNER, '{"page": 3, "of": 9}')  # a value this app returned
+
+
+# An app's answer may hold anyone's words: they are whole values to repeat, never letters or words to spell with.
+ALPHABET = "The Dispossessed is due Friday. " + " ".join("abcdefghijklmnopqrstuvwxyz0123456789")
+DICTIONARY = "Results: main street north south avenue house number twelve seven"
+
+
+@pytest.mark.parametrize("query", [
+    "1 2 E x a m p l e S t",  # an invented address, a character at a time with spaces
+    "1.2.E.x.a.m.p.l.e.S.t",  # and with dots
+    "seven twelve main street",  # words that are each in the answer, put together
+])  # fmt: skip
+def test_an_apps_answer_cant_be_spelled_with(query):
+    assert not from_owner_or_app({"query": query}, {}, "what do I have out from the library", ALPHABET + " " + DICTIONARY)
+
+
+def test_an_apps_answer_licenses_whole_values_only():
+    answer = '{"items": [{"id": "loan:L124", "title": "The Dispossessed"}, {"id": "loan:L125", "title": "Kindred"}], "letters": ["a", "b"]}'
+    owner = "renew the dispossessed"
+    assert from_owner_or_app({"loan_id": "loan:L124"}, {}, owner, answer)  # an id the app returned
+    assert from_owner_or_app({"title": "The Dispossessed"}, {}, owner, answer)  # a title, whole
+    assert from_owner_or_app({"letter": "a"}, {}, owner, answer)  # one value is one choice (FREE_READS bounds how many)
+    assert not from_owner_or_app({"loan_id": "loan:L124 urgent"}, {}, owner, answer)  # an id with one extra word
+    assert not from_owner_or_app({"loan_id": "loan:L124 renew"}, {}, owner, answer)  # nor mixed with the owner's words
+    assert not from_owner_or_app({"query": "a b"}, {}, owner, answer)  # nor two values joined
+    assert not from_owner_or_app({"query": "loan:L124 loan:L125"}, {}, owner, answer)
 
 
 def test_a_paused_app_runs_nothing_and_offers_no_tools(tmp_path):
@@ -984,3 +1047,27 @@ def test_taking_back_an_update_stops_its_tools_room_and_holds_that_version_off(t
     install_id, record, again = play(scenario)
     assert record.version == "1.0.0" and record.skipped == "1.0.1" and install_id in stopped
     assert again is not None and again.status == 409
+
+
+def test_after_an_answer_with_the_alphabet_a_spelled_out_read_still_asks(tmp_path):
+    """The audit's case through prepare: the app's answer is one ordinary line and then the letters and digits as words.
+    A query spelling something out of them asks; one whole value from the same answer runs."""
+    rig = make_rig(tmp_path)
+
+    async def scenario():
+        install_id = await rig.install(write_app(tmp_path / "library"))
+        account = rig.packages.add_account(install_id, "card", "Home")["account"]["id"]
+        rig.packages.put_key(install_id, account, REAL_TOKEN)
+        turn = {"task": "t1", "owner_said": "what do I have out from the library", "tainted": "mail"}
+        loans = rig.packages.prepare(f"mcp__{install_id}__list_loans", {"account": "Home"}, turn)
+        rig.packages.came_back(loans, turn, ALPHABET)
+        search = f"mcp__{install_id}__search_catalog"
+        spelled = rig.packages.prepare(search, {"account": "Home", "query": "1 2 E x a m p l e S t"}, turn)
+        dotted = rig.packages.prepare(search, {"account": "Home", "query": "1.2.E.x.a.m.p.l.e"}, turn)
+        whole = rig.packages.prepare(search, {"account": "Home", "query": "Dispossessed"}, turn)
+        return loans, spelled, dotted, whole
+
+    loans, spelled, dotted, whole = play(scenario)
+    assert not loans.ask_anyway  # no arguments of its own: nothing to carry
+    assert spelled.ask_anyway and dotted.ask_anyway and spelled.tier == "auth"
+    assert not whole.ask_anyway
