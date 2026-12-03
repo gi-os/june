@@ -37,7 +37,7 @@ struct JobNextLineTests {
 @MainActor
 struct LearnedHeaderTests {
     @Test func countsReadAsWordsUpToNineThenAsNumbers() {
-        #expect(LearnedView.changesLine(0) == "No changes yet")
+        #expect(LearnedView.changesLine(0) == "Nothing learned yet. June looks for patterns overnight and lists them here.")
         #expect(LearnedView.changesLine(1) == "One change")
         #expect(LearnedView.changesLine(2) == "Two changes")
         #expect(LearnedView.changesLine(9) == "Nine changes")

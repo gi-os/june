@@ -7,7 +7,7 @@ struct JobsView: View {
     var body: some View {
         List {
             if jobs.jobs.isEmpty, !jobs.isLoading {
-                Text("Nothing scheduled.").foregroundStyle(Color.ink3)
+                Text("No jobs yet. Ask June in chat to remind you of something, or to do it on a schedule.").foregroundStyle(Color.ink3)
             }
             ForEach(jobs.jobs) { job in
                 NavigationLink {

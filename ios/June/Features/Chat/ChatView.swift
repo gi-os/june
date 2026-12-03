@@ -120,6 +120,12 @@ struct ChatView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     let items = visible
+                    if items.isEmpty, store.chatLoaded, !searching {
+                        Text("Say hello, or ask about your day.")
+                            .serif(22, italic: true, relativeTo: .title3)
+                            .foregroundStyle(Color.ink2)
+                            .padding(.top, 8)
+                    }
                     ForEach(Array(items.enumerated()), id: \.element.id) { index, message in
                         if index == 0 || DayKey.key(items[index - 1].createdAt) != DayKey.key(message.createdAt) {
                             DayDivider(label: dayLabel(message.createdAt))

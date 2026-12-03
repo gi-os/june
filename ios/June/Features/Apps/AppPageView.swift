@@ -131,7 +131,7 @@ struct AppPageView: View {
 
     private func answer(keep: Bool) async {
         guard await apps.decide(appID, keep: keep) else {
-            show("Could not answer", isError: true)
+            show("Could not save your answer. Try again.", isError: true)
             return
         }
         if keep { show("Kept \(title)", isError: false) } else { dismiss() }
