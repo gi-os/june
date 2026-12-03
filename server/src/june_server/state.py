@@ -76,6 +76,7 @@ from .tasks import TaskStore
 from .trace import Trace, traced
 from .today import TodayCards
 from .voice import CALL_SOUL, Voice, chat_tidy, find_soul
+from .places import hold_data_folder
 from .brain import (
     APP_TOOL_NAMES,
     AGENT_TOOL_NAMES,
@@ -296,6 +297,8 @@ class State:
         self.cards.on_extra = self._charged_more
         # A config file means a real home server: your data or nothing, never sample data.
         self.real = settings.source is not None
+        # Held while June runs, so `june places apply` and `undo` (they change the importer's notes on disk) can't run next to her.
+        self._data_lock = hold_data_folder(settings.server.data_dir) if self.real else None
         for ref in sample.IMAGES.values():
             uploads.add_sample(ref, partial(sample.paint, ref.id))
         self._chat_log = settings.server.data_dir / "chat.jsonl"

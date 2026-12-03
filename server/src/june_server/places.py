@@ -42,9 +42,34 @@ MERGE_WITHIN_METERS = 300
 
 PLAN_VERSION = 1
 PLAN_FILE = "places-plan.json"
+APPLIED_FILE = "places-applied.json"  # what undo needs: kept apart, so planning again can't lose it
+LOCK_FILE = ".server.lock"  # held by a running June for as long as she runs
 
 _LEGACY_GROUP = re.compile(r"^group:(photos|location)@(.*)@(\d{4}-\d{2}-\d{2})$")  # one fact per place and day
 _PLAIN_PHOTO_TITLE = "Photos at "  # the title the worker gives the source of a fact it wrote from a group of photos
+
+
+# --- who has the data folder ----------------------------------------------------------------------------------
+
+
+def hold_data_folder(data_dir: Path):
+    """June takes this lock when she starts and keeps it until she stops. ``apply`` and ``undo`` need it, so they can
+    never run next to her, whatever port she listens on. Returns the open file (keep it), or None when someone else
+    holds it (a second June on the same folder, or a clean-up in progress)."""
+    try:
+        import fcntl
+
+        folder = Path(data_dir) / "mine"
+        folder.mkdir(parents=True, exist_ok=True)
+        handle = open(folder / LOCK_FILE, "a")
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            handle.close()
+            return None
+        return handle
+    except (ImportError, OSError):
+        return None
 
 
 # --- reading ------------------------------------------------------------------------------------------------
@@ -131,10 +156,11 @@ def split_name(title: str) -> tuple[str, str]:
 
 
 def folded(text: str) -> str:
-    """Case, accents, punctuation, spaces and a leading "the" folded away, so "The Café" and "cafe" agree."""
-    plain = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode().casefold()
-    plain = re.sub(r"[^a-z0-9 ]+", " ", plain)
-    plain = " ".join(plain.split())
+    """Case, accents, punctuation, spaces and a leading "the" folded away, so "The Café" and "cafe" agree.
+    Letters and numbers of every script stay (a Japanese name is not an empty one)."""
+    plain = unicodedata.normalize("NFKD", text).casefold()
+    plain = "".join(ch for ch in plain if not unicodedata.combining(ch))
+    plain = " ".join(re.sub(r"[\W_]+", " ", plain).split())
     return plain[4:] if plain.startswith("the ") else plain
 
 
@@ -239,7 +265,7 @@ def make_plan(importer: Importer, store, *, days_with_events: set[dt.date] | Non
     groups: dict[tuple[str, str], list[Seen]] = {}
     for here in seen.values():
         name, city = split_name(here.page.title)
-        if city and here.spot is not None and here.page.id not in skipped:
+        if folded(city) and folded(name) and here.spot is not None and here.page.id not in skipped:  # no name or city, no match
             if owner_words(here.page):
                 skipped.add(here.page.id)
             else:
@@ -287,6 +313,10 @@ def _write(path: Path, value: dict) -> None:
     scratch.replace(path)
 
 
+def applied_path(path: Path) -> Path:
+    return path.with_name(APPLIED_FILE)
+
+
 def write_plan(importer: Importer, store, path: Path) -> Plan:
     plan = make_plan(importer, store)
     _write(path, {"version": PLAN_VERSION, "created": clock.now().isoformat(timespec="seconds"), "merge_meters": MERGE_WITHIN_METERS, "steps": plan.steps(), "counts": plan.counts()})
@@ -307,8 +337,9 @@ def _diff(before: dict, after: dict) -> dict:
 def apply(importer: Importer, store, path: Path, *, index=None) -> dict[str, int]:
     """Make what the plan file says, as one wiki change. Nothing changes if anything fails on the way."""
     record = _read(path)
-    if record.get("applied") and not record["applied"].get("undone"):
-        raise PlacesError("This plan was applied already. Undo it first, or run june places plan again.")
+    done = applied_path(path)
+    if done.exists() and not _read(done).get("undone"):
+        raise PlacesError("A clean-up was applied and not undone. Undo it first (june places undo).")
     with importer._lock:
         plan = make_plan(importer, store)
         if plan.steps() != record.get("steps"):
@@ -339,8 +370,7 @@ def apply(importer: Importer, store, path: Path, *, index=None) -> dict[str, int
         importer._save(importer._made_path, importer._made)
         if index is not None:
             index.rebuild(store.pages(), store.head())
-        record["applied"] = {"at": clock.now().isoformat(timespec="seconds"), "change": change, "notes": _diff(before, importer._made), "undone": False}
-        _write(path, record)
+        _write(done, {"version": PLAN_VERSION, "at": clock.now().isoformat(timespec="seconds"), "change": change, "notes": _diff(before, importer._made), "undone": False})
     return {**plan.counts(), "removed": removed}
 
 
@@ -361,10 +391,12 @@ def _forget_notes(importer: Importer, step: dict) -> None:
 def undo(importer: Importer, store, path: Path, *, index=None) -> None:
     """Take the apply back: its one wiki change, and the importer's notes as they were. Stops, changing nothing,
     when later changes built on it."""
-    record = _read(path)
-    applied = record.get("applied")
-    if not applied or applied.get("undone"):
-        raise PlacesError("There is nothing to undo for this plan.")
+    done = applied_path(path)
+    if not done.exists():
+        raise PlacesError("There is nothing to undo.")
+    applied = _read(done)
+    if applied.get("undone"):
+        raise PlacesError("There is nothing to undo.")
     with importer._lock:
         try:
             store.undo(applied["change"])
@@ -380,12 +412,11 @@ def undo(importer: Importer, store, path: Path, *, index=None) -> None:
         for key in notes["counts_unset"]:
             counts.pop(key, None)
         counts.update(notes["counts_set"])
-        made["_places_mode"] = {"one_page": False}  # per-day facts are back, so the importer writes them again
         importer._save(importer._made_path, made)
         if index is not None:
             index.rebuild(store.pages(), store.head())
         applied["undone"] = True
-        _write(path, record)
+        _write(done, applied)
 
 
 # --- the command --------------------------------------------------------------------------------------------
@@ -416,18 +447,10 @@ def _open(args):
         raise SystemExit(f"june places: there is no wiki in {mine}. Start June once, or point at it with --data-dir.")
     store = WikiStore(mine / "wiki")
     importer = Importer(folder, SimpleNamespace(store=store, index=_NoIndex()))
-    return importer, store, folder, view
+    return importer, store, folder
 
 
-def _running(view) -> bool:
-    from .checks import healthy
-    from .home import DEFAULT_PORT
-
-    host = "127.0.0.1" if view is None or view.host in ("0.0.0.0", "", "::") else view.host
-    return healthy(f"http://{host}:{view.port if view is not None else DEFAULT_PORT}", timeout=1.0)
-
-
-def run(argv: list[str], say: Callable[[str], None] = print, running: Callable = _running) -> int:
+def run(argv: list[str], say: Callable[[str], None] = print, lock: Callable = hold_data_folder) -> int:
     """``june places plan``, ``june places apply [plan file]`` and ``june places undo [plan file]``."""
     parser = argparse.ArgumentParser(
         prog="june places",
@@ -438,11 +461,14 @@ def run(argv: list[str], say: Callable[[str], None] = print, running: Callable =
     parser.add_argument("action", choices=("plan", "apply", "undo"))
     parser.add_argument("plan_file", nargs="?", type=Path, help=f"the plan (default: {PLAN_FILE} in the data folder)")
     args = parser.parse_args(argv)
-    importer, store, folder, view = _open(args)
+    importer, store, folder = _open(args)
     path = args.plan_file or folder / "mine" / PLAN_FILE
-    if args.action != "plan" and running(view):
-        say(f"June is running. Stop her first (june stop), then run june places {args.action} again, then june start.")
-        return 1
+    held = None
+    if args.action != "plan":
+        held = lock(folder)  # the lock June holds while she runs, on whatever port
+        if held is None:
+            say(f"June is running (or a clean-up is). Stop her first (june stop), then run june places {args.action} again, then june start.")
+            return 1
     try:
         if args.action == "plan":
             plan = write_plan(importer, store, path)
@@ -459,4 +485,7 @@ def run(argv: list[str], say: Callable[[str], None] = print, running: Callable =
     except PlacesError as problem:
         say(str(problem))
         return 1
+    finally:
+        if held is not None and hasattr(held, "close"):
+            held.close()
     return 0

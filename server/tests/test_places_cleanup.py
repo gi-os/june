@@ -119,6 +119,61 @@ def test_after_apply_new_photos_update_the_one_count(real, tmp_path):
     assert [f.date.isoformat() for f in store.find("Gull Cliff, Seaview").facts if f.text == "Took 3 photos"] == ["2026-12-04"]
 
 
+def test_planning_again_after_apply_keeps_what_undo_needs(real, tmp_path):
+    state, importer, store = build(real)
+    pages = shape(store)
+    path = tmp_path / "plan.json"
+    places.write_plan(importer, store, path)
+    places.apply(importer, store, path, index=state.mine.index)
+    places.write_plan(importer, store, path)  # to see what is left: it does not touch the undo record
+    places.undo(importer, store, path, index=state.mine.index)
+    assert shape(store) == pages
+
+
+def test_japanese_names_are_not_empty_names(real, tmp_path):
+    state, importer, store = build(real)
+    send_items(
+        real,
+        "photos",
+        photo(20, 9, "カフェひだまり, 海辺", HARBOR),
+        photo(21, 9, "カフェあさひ, 海辺", NEARBY),  # another name, 150 m away: not the same place
+        photo(22, 9, "カフェあさひ, 海辺", NEARBY),
+    )
+    drops = {store.get(step["drop"]).title for step in places.make_plan(importer, store).merges}
+    assert drops == {"Harbor Café, Seaview"}
+    assert places.folded("カフェひだまり") != places.folded("カフェあさひ") and places.folded("!!") == ""
+    assert places.folded("The Café") == places.folded("cafe")
+
+
+def test_undo_leaves_the_counting_mode_as_it_was(real, tmp_path):
+    state, importer, store = kept(real)  # a new server: one count per place from the start
+    send_items(
+        real,
+        "photos",
+        photo(1, 9, "Harbor Cafe, Seaview"),
+        photo(2, 10, "Harbor Cafe, Seaview"),
+        photo(3, 11, "Harbor Café, Seaview", NEARBY),
+    )
+    assert importer.one_page_per_place()
+    path = tmp_path / "plan.json"
+    assert places.write_plan(importer, store, path).merges
+    places.apply(importer, store, path, index=state.mine.index)
+    places.undo(importer, store, path, index=state.mine.index)
+    assert importer.one_page_per_place()
+    send_items(real, "photos", photo(4, 12, "Gull Cliff, Seaview", CLIFF, day=2), photo(5, 12, "Gull Cliff, Seaview", CLIFF, day=3))
+    assert texts(store, "Gull Cliff, Seaview") == ["Took 2 photos"]  # not a fact for each day
+
+
+def test_a_running_june_holds_the_data_folder(real):
+    state, importer, store = kept(real)
+    folder = state.settings.server.data_dir
+    assert places.hold_data_folder(folder) is None  # June holds it, whatever port she listens on
+    said = []
+    args = ["--config", str(state.settings.source), "--data-dir", str(folder)]
+    assert places.run([*args, "apply"], said.append) == 1 and "June is running" in said[0]
+    assert places.run([*args, "undo"], said.append) == 1
+
+
 def test_a_plan_that_went_stale_or_was_applied_is_refused(real, tmp_path):
     state, importer, store = build(real)
     path = tmp_path / "plan.json"
@@ -128,7 +183,7 @@ def test_a_plan_that_went_stale_or_was_applied_is_refused(real, tmp_path):
         places.apply(importer, store, path)
     places.write_plan(importer, store, path)
     places.apply(importer, store, path, index=state.mine.index)
-    with pytest.raises(PlacesError, match="applied already"):
+    with pytest.raises(PlacesError, match="not undone"):
         places.apply(importer, store, path)
 
 
@@ -163,7 +218,7 @@ def test_an_undo_that_would_conflict_stops_and_changes_nothing(real, tmp_path):
     with pytest.raises(PlacesError, match="Nothing was changed"):
         places.undo(importer, store, path)
     assert (shape(store), json.dumps(importer._made, sort_keys=True), store.head()) == (pages, made, head)
-    assert json.load(open(path))["applied"]["undone"] is False
+    assert json.load(open(places.applied_path(path)))["undone"] is False
 
 
 def test_no_merge_on_distance_alone(real, tmp_path):
@@ -186,11 +241,11 @@ def test_the_command(real):
     for word in ("Harbor", "Gull", "Quiet", "Seaview"):
         assert word not in shown  # counts only
     said.clear()
-    assert places.run([*args, "apply"], said.append, running=lambda view: True) == 1
+    assert places.run([*args, "apply"], said.append, lock=lambda folder: None) == 1
     assert "June is running" in said[0]
     said.clear()
-    assert places.run([*args, "apply"], said.append, running=lambda view: False) == 0
+    assert places.run([*args, "apply"], said.append, lock=lambda folder: object()) == 0
     assert "Done" in said[0]
     said.clear()
-    assert places.run([*args, "undo"], said.append, running=lambda view: False) == 0
+    assert places.run([*args, "undo"], said.append, lock=lambda folder: object()) == 0
     assert "Undone" in said[0]
