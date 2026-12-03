@@ -62,6 +62,8 @@ class FakeBackend(Backend):
         self.total = "42.50"  # the total the page shows
         self.after_click = "Thank you for your order."  # what the page says once something was clicked
         self.login_outcome = "signed_in"
+        # What the page shows of a person check (person_check.find). A list is seen one at a time, the last one for good.
+        self.signals: dict | list = {}
 
     async def start(self, on_frame, on_page) -> None:
         self.on_frame, self.on_page = on_frame, on_page
@@ -150,6 +152,11 @@ class FakeBackend(Backend):
 
     async def press(self, key: str) -> None:
         self.inputs.append(("key", key))
+
+    async def probe(self) -> dict:
+        if isinstance(self.signals, list):
+            return dict(self.signals.pop(0) if len(self.signals) > 1 else self.signals[0])
+        return dict(self.signals)
 
     async def fill_card(self, card: dict, origin: str) -> str:
         if self.fill_error:
@@ -697,8 +704,9 @@ def test_asking_for_help_puts_a_card_on_today_until_you_take_over(browsing):
     client, june, fake = browsing
     result, line, _, _ = tool(client, june, "browser_ask_for_help", note="Enter the code they texted you")
     assert line.summary == "asked for help in the browser"
-    assert client.get("/v1/browser").json() == {"state": "needs_you", "note": "Enter the code they texted you"}
+    assert client.get("/v1/browser").json() == {"state": "needs_you", "note": "Enter the code they texted you", "help": {"reason": "other"}}
     card = next(c for c in client.get("/v1/today").json()["cards"] if c["id"] == "card_browser")
+    assert card["title"] == "June needs you in the browser"  # a blank page: no site to name
     assert card["body"] == "Enter the code they texted you"
     assert card["actions"] == [{"id": "open_browser", "label": "Open", "kind": "link", "target": "june://browser"}]
     client.portal.call(june.browser.your_input, {"type": "tap", "x": 1, "y": 1})

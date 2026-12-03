@@ -37,6 +37,7 @@ from collections.abc import Callable
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from . import person_check
 from .redact import fence
 
 log = logging.getLogger("june.browser")
@@ -50,6 +51,12 @@ MOST_ELEMENTS = 120
 MOST_PAGES = 4  # open pages at once: a page that opens dozens of popups gets no more
 WAIT_STEP = 1.0  # how often a waiting Desk task looks whether you handed the browser back
 KEYS = {"Enter", "Tab", "Backspace", "Escape", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"}
+HOLD_OFF = 30 * 60.0  # a site that turned June away, or still checks for a person after your turn: not again for this long
+LOOK_EVERY = 2.0  # while June waits on a person check and you watch: how often the server looks whether it's gone
+
+# Why June asked for you (contract: BrowserHelp.reason). The app words the request from it.
+REASONS = ("person_check", "one_time_code", "sign_in", "payment", "other")
+PERSON_CHECK_BODY = "Open it to do the check, then give it back."
 
 # Clicks that buy, send, book or delete need your OK first.
 # Links that sign out, close or cancel something are risky to follow too.
@@ -84,9 +91,10 @@ el => {
   const toggle = ['tab', 'checkbox', 'radio', 'switch'].includes(el.getAttribute('role') || '') ||
     el.hasAttribute('aria-expanded') || tag === 'summary' || (tag === 'input' && ['checkbox', 'radio'].includes(type));
   const sendsTo = (submits && form) ? (el.getAttribute('formaction') ? el.formAction : form.action) || '' : '';
-  return {name, submits, search, password: type === 'password', field, link, toggle, href: link ? el.href : '', sends_to: String(sendsTo)};
+  const check = !!el.closest(CHECK_PARTS);  // part of a person check (person_check.py): June never uses it
+  return {name, submits, search, password: type === 'password', field, link, toggle, href: link ? el.href : '', sends_to: String(sendsTo), check};
 }
-"""
+""".replace("CHECK_PARTS", json.dumps(person_check.PARTS))
 
 _FINGERPRINT = """
 el => [el.tagName, el.getAttribute('type') || '', el.getAttribute('role') || '', el.getAttribute('href') || '',
@@ -114,7 +122,7 @@ _READ_PAGE = """
     const about = describe(el);
     let kind = el.getAttribute('role') || (tag === 'a' ? 'link' : tag === 'input' ? 'field:' + (el.type || 'text') : tag);
     if (tag === 'textarea') kind = 'field:text';
-    seen.push({ref, kind, name: about.name, sends: about.submits});
+    seen.push({ref, kind, name: about.name, sends: about.submits, check: about.check});
   }
   const parts = [];
   const walker = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_TEXT);
@@ -198,6 +206,10 @@ class Backend:
     async def tap(self, x: float, y: float) -> None: ...
     async def type_text(self, text: str) -> None: ...
     async def press(self, key: str) -> None: ...
+
+    async def probe(self) -> dict:
+        """What the page shows of a person check, for ``person_check.find``: never what's typed, never an answer."""
+        return {}
 
     @property
     def model_private(self) -> bool:
@@ -562,6 +574,35 @@ class PlaywrightBackend(Backend):
     async def press(self, key: str) -> None:
         await self._page.keyboard.press(key)
 
+    async def probe(self) -> dict:
+        """What the page shows of a person check (person_check.PROBE), with the check frames from the browser's own frame
+        tree: a frame inside a closed shadow root is there too. Only frames from a known check service are measured."""
+        page = self._page
+        if page is None:
+            return {}
+        try:
+            found = await page.evaluate(person_check.PROBE)
+        except Exception:  # the page is between documents: nothing to say about it yet
+            return {}
+        frames = []
+        for frame in page.frames:
+            if frame is page.main_frame or person_check.service_of(frame.url) is None:
+                continue
+            try:
+                owner = await frame.frame_element()
+                box = await owner.bounding_box() if await owner.is_visible() else None
+            except Exception:  # gone while we looked
+                continue
+            if box:
+                address = urlsplit(frame.url)
+                frames.append({
+                    "url": f"{address.scheme}://{address.netloc}{address.path}",  # never its query: keys and tokens go there
+                    "invisible": person_check.invisible(frame.url), **{key: box[key] for key in ("x", "y", "width", "height")},
+                })  # fmt: skip
+            if len(frames) >= 8:
+                break
+        return {**found, "frames": frames}
+
     async def _first(self, selectors, within=None):
         for selector in selectors:
             locator = (within or self._page).locator(selector).first
@@ -861,6 +902,16 @@ class JuneBrowser:
         self._yours_later: asyncio.TimerHandle | None = None
         self._handbacks = 0  # goes up each time you give the browser back
         self.on_change: Callable[[str, str | None], None] | None = None  # Today card and chat message
+        # What June asked you for, from her ask until you hand the browser back: reason, site and, for a person check,
+        # done once it's gone from the page (contract: BrowserHelp).
+        self.help: dict | None = None
+        self._told: dict | None = None  # the last state message sent
+        self._card: tuple = ("idle", None, None, None)  # what the Today card and the push last showed
+        self._holds: dict[str, tuple[str, float]] = {}  # site -> why and since: June doesn't open it again for a while
+        self._asked: dict[str, float] = {}  # site -> when you last handed back a person check there still unsolved
+        self._looked = ""  # the last page a whole-page check got its few seconds on (State._check_on)
+        self._looker: asyncio.Task | None = None
+        self._moved = asyncio.Event()  # the page changed, or you did something: worth looking again
 
     # --- who has it ---
 
@@ -874,24 +925,124 @@ class JuneBrowser:
                 status["title"] = self.title
         if self.note:
             status["note"] = self.note
+        if self.help:
+            status["help"] = dict(self.help)
         return status
 
+    def _state_message(self) -> dict:
+        return {"type": "state", "state": self.state, **({"note": self.note} if self.note else {}), **({"help": dict(self.help)} if self.help else {})}
+
     def _set(self, state: str, note: str | None = None) -> None:
-        if (state, note) == (self.state, self.note):
-            return
+        if state in ("idle", "working"):
+            self.help = None  # what June asked for ends with your turn (``_end_help`` says how)
         self.state, self.note = state, note
-        self._publish({"type": "state", "state": state, **({"note": note} if note else {})})
-        if self.on_change:
-            self.on_change(state, note)
+        if self._state_message() != self._told:
+            self._tell_state()
+        # The Today card and the push change with the request, not with ``done``.
+        card = (state, note, (self.help or {}).get("reason"), (self.help or {}).get("site"))
+        if card != self._card:
+            self._card = card
+            if self.on_change:
+                self.on_change(state, note)
+
+    def _tell_state(self) -> None:
+        self._told = self._state_message()
+        self._publish(self._told)
+
+    def _end_help(self, solved: bool) -> None:
+        """Your turn on what June asked for is over. A person check you didn't get past counts: June won't ask about
+        that site again for a while (``asked_lately``)."""
+        asked, self.help = self.help, None
+        if asked and asked.get("reason") == "person_check" and asked.get("site") and not solved:
+            now = time.monotonic()
+            self._asked = {site: since for site, since in self._asked.items() if now - since <= HOLD_OFF}
+            self._asked[asked["site"]] = now
 
     def _is_yours(self) -> bool:
         if self.state != "yours":
             return False
         if time.monotonic() - self._yours_since > YOURS_FOR:
             self._handbacks += 1
+            self._end_help(bool(self.help and self.help.get("done")))
             self._set("idle")  # you left it alone: June may go on
             return False
         return True
+
+    # --- person checks (person_check.py) ---
+
+    def hold_off(self, site: str, why: str) -> None:
+        """June doesn't open ``site`` again for a while: it turned her away (``refused``), or still checks for a person
+        after your turn (``person_check``). A clean read of the site ends it (``let_go``)."""
+        if site:
+            now = time.monotonic()
+            self._holds = {held: (reason, since) for held, (reason, since) in self._holds.items() if now - since <= HOLD_OFF}
+            self._holds[site] = (why, now)
+
+    def holding_off(self, site: str) -> str | None:
+        held = self._holds.get(site)
+        if held is None or time.monotonic() - held[1] > HOLD_OFF:
+            self._holds.pop(site, None)
+            return None
+        return held[0]
+
+    def let_go(self, site: str) -> None:
+        self._holds.pop(site, None)
+
+    def asked_lately(self, site: str) -> bool:
+        """You handed back a person check on ``site`` a little while ago without getting past it: no second request."""
+        since = self._asked.get(site)
+        return since is not None and time.monotonic() - since <= HOLD_OFF
+
+    def first_look(self, url: str) -> bool:
+        """Whether a whole-page check at ``url`` hasn't had its few seconds yet: it gets them once per page."""
+        if url == self._looked:
+            return False
+        self._looked = url
+        return True
+
+    def _start_looking(self) -> None:
+        if self.help is None or self.help.get("reason") != "person_check" or (self._looker and not self._looker.done()):
+            return
+        try:
+            self._looker = asyncio.get_running_loop().create_task(self._look())
+        except RuntimeError:  # no event loop: nobody can be watching
+            self._looker = None
+
+    async def _look(self) -> None:
+        """While June waits on a person check: look again each time the page changes, and every few seconds while you
+        watch. When it's gone, ``help.done`` says so, and the app can offer to give it back. It never takes the browser
+        back from you: that's still your hand-back, or two minutes without input."""
+        while self.help is not None and self.help.get("reason") == "person_check" and self.state in ("needs_you", "yours"):
+            try:
+                await asyncio.wait_for(self._moved.wait(), LOOK_EVERY)
+            except TimeoutError:
+                if not self._viewers:
+                    continue
+            self._moved.clear()
+            backend = self._backend
+            if backend is None or self.help is None:
+                continue
+            try:
+                done = person_check.cleared(person_check.find(await backend.probe(), backend.url))
+            except Exception as problem:
+                log.info("Couldn't look at the check: %s", type(problem).__name__)
+                continue
+            if self.help is not None and done != bool(self.help.get("done")):
+                if done:
+                    self.help["done"] = True
+                else:
+                    self.help.pop("done", None)
+                self._tell_state()
+
+    async def _solved(self) -> bool:
+        """At your hand-back: whether the person check June asked about is gone from the page."""
+        backend = self._backend
+        if self.help is None or self.help.get("reason") != "person_check" or backend is None:
+            return True
+        try:
+            return person_check.cleared(person_check.find(await backend.probe(), backend.url))
+        except Exception:
+            return bool(self.help and self.help.get("done"))
 
     # --- running the browser ---
 
@@ -929,8 +1080,9 @@ class JuneBrowser:
                 log.warning("Couldn't stop the browser cleanly: %s", problem)
 
     async def stop(self) -> None:
-        if self._stopper:
-            self._stopper.cancel()
+        for task in (self._stopper, self._looker):
+            if task:
+                task.cancel()
         for timer in (self._idle_later, self._yours_later):
             if timer:
                 timer.cancel()
@@ -944,6 +1096,7 @@ class JuneBrowser:
         backend = self._backend
         if backend is None:
             return
+        self._moved.set()  # a person check June waits on may be gone now (``_look``)
 
         async def tell() -> None:
             try:
@@ -967,7 +1120,7 @@ class JuneBrowser:
         queue: asyncio.Queue = asyncio.Queue()
         backend = await self._ready()
         self._is_yours()
-        queue.put_nowait({"type": "state", "state": self.state, **({"note": self.note} if self.note else {})})
+        queue.put_nowait(self._state_message())
         if backend.url and backend.url != "about:blank":
             queue.put_nowait({"type": "page", "url": backend.url, "title": self.title})
         if self._frame:
@@ -993,8 +1146,11 @@ class JuneBrowser:
         if kind == "hand_back":
             # From needs_you too: you looked, and June may go on.
             if self.state in ("yours", "needs_you"):
-                self._handbacks += 1
-                self._set("idle")
+                solved = await self._solved()
+                if self.state in ("yours", "needs_you"):  # not handed back by the clock meanwhile
+                    self._handbacks += 1
+                    self._end_help(solved)
+                    self._set("idle")
             return
         if kind not in ("tap", "scroll", "text", "key", "go", "back"):
             return
@@ -1029,6 +1185,8 @@ class JuneBrowser:
             return
         except Exception as problem:  # a page that won't load or an element gone: keep the view alive
             log.info("Browser input %s didn't go through: %s", kind, problem)
+        finally:
+            self._moved.set()  # what you did may have got past the check (``_look``)
 
     # --- June's tools ---
 
@@ -1065,6 +1223,11 @@ class JuneBrowser:
     def handbacks(self) -> int:
         return self._handbacks
 
+    @property
+    def url(self) -> str:
+        """The page the browser is on ("" before it starts)."""
+        return self._backend.url if self._backend else ""
+
     async def wait_for_you(self, most: float, since: int | None = None) -> bool:
         """After asking for help: wait until you hand the browser back. False if ``most`` seconds pass first.
 
@@ -1081,15 +1244,41 @@ class JuneBrowser:
     def stop_waiting(self) -> None:
         """Nobody came: June stops waiting for help, and the browser is free again."""
         if self.state == "needs_you":
+            self._end_help(False)
             self._set("idle")
 
-    def ask_for_help(self, note: str) -> str:
+    def ask_for_help(self, note: str, reason: str = "other", site: str = "") -> str:
+        """June needs you in the browser. ``reason`` says for what (``REASONS``), ``site`` where: the app, the Today card
+        and the push word the request from them."""
         note = " ".join(note.split())[:140] or "Take a look at the browser"
         if self._idle_later:
             self._idle_later.cancel()
             self._idle_later = None
+        self.help = {"reason": reason if reason in REASONS else "other", **({"site": site} if site else {})}
         self._set("needs_you", note)
+        self._start_looking()
         return note
+
+
+def help_title(help: dict | None) -> str:
+    """What a request for help is called on its Today card and its push: the site and the kind of help."""
+    site, reason = (help or {}).get("site"), (help or {}).get("reason")
+    if not site:
+        return "June needs you in the browser"
+    titles = {
+        "person_check": f"{site} is checking for a person",
+        "one_time_code": f"{site} wants a code",
+        "sign_in": f"Finish signing in to {site}",
+        "payment": f"Pay on {site}",
+    }
+    return titles.get(reason, f"June needs you on {site}")
+
+
+def help_body(help: dict | None, note: str | None) -> str | None:
+    """The line under it: the note June wrote, or for a person check the server raised, what to do."""
+    if (help or {}).get("reason") == "person_check" and (not note or note == help_title(help)):
+        return PERSON_CHECK_BODY
+    return note
 
 
 # Said before every page June reads: a page is written by whoever runs the site, not by you.
@@ -1121,5 +1310,6 @@ def describe_page(page: dict) -> str:
         for element in elements:
             value = f" = {element['value']!r}" if element.get("value") else ""
             sends = " (sends a form)" if element.get("sends") else ""
-            lines.append(f"- {element['ref']} {element['kind']} {element.get('name') or '(no name)'!r}{value}{sends}")
+            check = " (part of a person check: only they can use it)" if element.get("check") else ""
+            lines.append(f"- {element['ref']} {element['kind']} {element.get('name') or '(no name)'!r}{value}{sends}{check}")
     return UNTRUSTED + "\n" + fence("\n".join(lines), "web page")

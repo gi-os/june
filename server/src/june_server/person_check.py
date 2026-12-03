@@ -1,0 +1,227 @@
+"""Person checks in June's browser: a captcha, "verify you are human", a bot-check page (issue 410).
+
+June never solves a person check and never tries to get past one. When her browser meets one, the server notices it
+by itself, from the page's structure first (a visible frame from a known check service, a check's own marks in the
+page) and from its words only on a short page. ``find`` sorts what it sees into:
+
+- ``page``: the check is the page, like an interstitial in front of a site, or a check on a short page. June stops,
+  and the server asks the owner to take over (``State._met_check``).
+- ``widget``: a check inside a real page, usually next to a form's send button. June is told; she can't do it, and
+  the server refuses her clicks and typing on it.
+- ``refused``: no check, only a refusal of automated visitors. June says so and stops.
+
+``PROBE`` runs in the page and returns only what this needs: which check marks show, how many answer fields the
+checks have and how many are filled (never what is in them), the title, the start of the text, its length and how
+many controls the page has. The frames come from the browser's own frame tree (``PlaywrightBackend.probe``), so a
+frame inside a closed shadow root counts too.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass
+from urllib.parse import urlsplit
+
+# Check services, and where their frames come from: (service, host, path prefix). A host matches its subdomains too.
+SERVICES = (
+    ("reCAPTCHA", "google.com", "/recaptcha/"),
+    ("reCAPTCHA", "recaptcha.net", "/recaptcha/"),
+    ("hCaptcha", "hcaptcha.com", ""),
+    ("Cloudflare", "challenges.cloudflare.com", ""),
+    ("Arkose", "arkoselabs.com", ""),
+    ("Arkose", "funcaptcha.com", ""),
+    ("DataDome", "captcha-delivery.com", ""),
+    ("GeeTest", "geetest.com", ""),
+    ("HUMAN", "px-cdn.net", ""),
+    ("HUMAN", "px-cloud.net", ""),
+)
+
+# A check's own marks in the page, for checks that aren't a frame, by what they are. Only visible ones count (see
+# PROBE). reCAPTCHA, hCaptcha and Turnstile are found by their frames: a site may put their class on its own send button
+# (an invisible check bound to it), which is no check for a person.
+MARKS = {
+    "cloudflare": "#challenge-form, #challenge-stage, #challenge-running, #cf-challenge-running",
+    "human": "#px-captcha",
+    "aws": "#captcha-container, awswaf-captcha",
+    "geetest": ".geetest_holder, .geetest_panel, .geetest_box",
+    "field": "input[name*=captcha i]:not([type=hidden]), input[id*=captcha i]:not([type=hidden])",
+}
+MARK_SERVICE = {"cloudflare": "Cloudflare", "human": "HUMAN", "aws": "AWS", "geetest": "GeeTest"}
+INTERSTITIAL = {"cloudflare"}  # marks only a page that stands in front of a site has
+# Anything inside one of these is part of a check: June's clicks and typing on it are refused. A check frame's own box
+# counts (a div, never a button that carries the class).
+PARTS = ", ".join(["div.g-recaptcha", "div.h-captcha", "div.cf-turnstile", *MARKS.values()])
+# Where a check puts its answer once a person has done it. Only whether one is filled is read, never what it holds.
+ANSWERS = 'textarea[name^="g-recaptcha-response"], textarea[name="h-captcha-response"], input[name="cf-turnstile-response"]'
+
+SHORT_TEXT = 1500  # a page with less text than this...
+FEW_CONTROLS = 15  # ...and fewer controls than this is short: its words may say it's a check
+MIN_WIDTH, MIN_HEIGHT = 60, 40  # a check frame smaller than this is a badge or a pixel, not something to do
+MOST_SITE = 60  # characters of a site's name in a request
+
+# On a short page only: words that say the page is checking for a person.
+CHECK_WORDS = re.compile(
+    r"\b(?:verify|confirm|prove)(?:ing)?\s+(?:that\s+)?you(?:'re|’re|\s+are)\s+(?:a\s+)?(?:human|not\s+a\s+(?:robot|bot))\b"
+    r"|\bi(?:'m|’m|\s+am)\s+not\s+a\s+robot\b"
+    r"|\bare\s+you\s+a\s+(?:robot|human|bot)\b"
+    r"|\bchecking\s+(?:your\s+browser|if\s+the\s+site\s+connection\s+is\s+secure)\b"
+    r"|\bpress\s+(?:&|and)\s+hold\b"
+    r"|\bhuman\s+verification\b"
+    r"|\b(?:complete|pass)\s+the\s+(?:security\s+)?check\b"
+    r"|\b(?:type|enter)\s+the\s+characters\b"
+    r"|\bsolve\s+(?:this|the)\s+(?:puzzle|captcha)\b",
+    re.IGNORECASE,
+)
+# On a short page with no check: words that say the site turns automated visitors away.
+REFUSAL_WORDS = re.compile(
+    r"\byou(?:'ve|’ve|\s+have)\s+been\s+blocked\b"
+    r"|\berror\s+(?:code\s*:?\s*)?1020\b"
+    r"|\bautomated\s+(?:access|requests?|queries|traffic|browsing|tools?)\b"
+    r"|\bbots?\b.{0,40}\b(?:not\s+allowed|blocked|detected)\b"
+    r"|\baccess\s+denied\b.{0,400}\breference\s+#"
+    r"|\bincapsula\s+incident\b",
+    re.IGNORECASE | re.DOTALL,
+)
+
+# Run in the page. Which check marks you can see, the checks' answer fields (how many, and how many are filled), and
+# how big the page is. Never what is typed anywhere, and never an answer.
+PROBE = """
+() => {
+  const width = innerWidth;
+  const shown = el => {
+    const r = el.getBoundingClientRect();
+    const s = getComputedStyle(el);
+    if (r.width < 20 || r.height < 16 || s.visibility === 'hidden' || s.display === 'none' || Number(s.opacity) === 0) return false;
+    return r.bottom > 0 && Math.min(r.right, width) - Math.max(r.left, 0) >= r.width / 2;
+  };
+  const marks = Object.entries(MARKS).filter(([, selector]) => [...document.querySelectorAll(selector)].some(shown)).map(([name]) => name);
+  const answers = [...document.querySelectorAll(ANSWERS)];
+  const text = document.body ? document.body.innerText : '';
+  return {
+    marks, answers: answers.length, filled: answers.filter(el => !!el.value).length,
+    title: (document.title || '').slice(0, 200), text: text.slice(0, 3000), length: text.length, width,
+    controls: document.querySelectorAll('a[href], button, input:not([type=hidden]), select, textarea, [role=button], [role=link]').length,
+  };
+}
+""".replace("MARKS", json.dumps(MARKS)).replace("ANSWERS", json.dumps(ANSWERS))
+
+
+@dataclass(frozen=True)
+class Check:
+    kind: str  # page, widget or refused
+    site: str  # the host of the page, without www.
+    service: str = ""  # reCAPTCHA, Cloudflare...; "" when only its words gave it away
+    answered: bool = False  # every check answer field on the page is filled: a person did it
+
+
+def site_of(url: str) -> str:
+    """The site a request names: the page's host without www., cut from the left if it's very long."""
+    host = (urlsplit(url).hostname or "").lower().removeprefix("www.")
+    while len(host) > MOST_SITE and "." in host:
+        host = host.split(".", 1)[1]
+    return host[:MOST_SITE]
+
+
+def service_of(url: str) -> str | None:
+    """The check service a frame's address belongs to, or None."""
+    parts = urlsplit(url)
+    host = (parts.hostname or "").lower()
+    for service, name, path in SERVICES:
+        if (host == name or host.endswith("." + name)) and parts.path.startswith(path):
+            return service
+    return None
+
+
+def invisible(url: str) -> bool:
+    """A frame a check service marks as invisible (a score badge that never asks anything)."""
+    parts = urlsplit(url)
+    return bool(re.search(r"(?:^|[?&#])size=invisible\b", f"{parts.query}#{parts.fragment}"))
+
+
+def _shows(frame: dict, width: int) -> bool:
+    """A check frame you can see: not marked invisible, not a badge or a pixel, not above the page, and at least half of it
+    across the screen."""
+    if frame.get("invisible") or service_of(str(frame.get("url", ""))) is None:
+        return False
+    try:
+        x, y, w, h = (float(frame.get(key, 0)) for key in ("x", "y", "width", "height"))
+    except (TypeError, ValueError):
+        return False
+    if w < MIN_WIDTH or h < MIN_HEIGHT or y + h <= 0:
+        return False
+    return min(x + w, width) - max(x, 0) >= w / 2
+
+
+def find(signals: dict | None, url: str = "") -> Check | None:
+    """Whether a page is checking for a person, from what ``PROBE`` and the frame tree saw (``Backend.probe``)."""
+    if not signals:
+        return None
+    site = site_of(url or str(signals.get("url", "")))
+    try:
+        width = int(signals.get("width") or 1280)
+        short = int(signals.get("length", SHORT_TEXT)) < SHORT_TEXT and int(signals.get("controls", FEW_CONTROLS)) < FEW_CONTROLS
+        answers, filled = int(signals.get("answers") or 0), int(signals.get("filled") or 0)
+    except (TypeError, ValueError):
+        return None
+    frames = [frame for frame in signals.get("frames") or [] if isinstance(frame, dict) and _shows(frame, width)]
+    marks = [mark for mark in signals.get("marks") or [] if mark in MARKS]
+    words = f"{signals.get('title') or ''}\n{signals.get('text') or ''}"
+    if frames or marks:
+        service = service_of(str(frames[0]["url"])) if frames else MARK_SERVICE.get(marks[0], "")
+        whole = short or bool(INTERSTITIAL.intersection(marks)) or bool(CHECK_WORDS.search(words))
+        return Check("page" if whole else "widget", site, service or "", answers > 0 and filled >= answers)
+    if short and CHECK_WORDS.search(words):
+        return Check("page", site)
+    if short and REFUSAL_WORDS.search(words):
+        return Check("refused", site)
+    return None
+
+
+def cleared(check: Check | None) -> bool:
+    """While the owner has the browser for a check: whether the check is gone (the page moved on), or a check in a page
+    now has its answer (they did it)."""
+    return check is None or check.kind == "refused" or (check.kind == "widget" and check.answered)
+
+
+# --- what June is told -----------------------------------------------------------------------------------------
+
+
+def widget_note(check: Check) -> str:
+    """The first line of a page with a check in it."""
+    service = f" ({check.service})" if check.service else ""
+    return (
+        f"This page has a person check{service}. It's for a person: you can't do it and mustn't try, so don't click it "
+        "or type into it. If you need what's behind it, ask them with browser_ask_for_help, reason person_check."
+    )
+
+
+def asked_note(site: str) -> str:
+    """In chat, after the server asked the owner to take over a page that is a check."""
+    return (
+        f"{site} is checking for a person, so they've been asked to take over: they have a card on Today and can do it "
+        "from the app. Never try it yourself: don't click it, don't load the page again, and don't look for another way "
+        "to the same page. Tell them in a few words, and don't use the browser until they hand it back."
+    )
+
+
+def refused_note(site: str) -> str:
+    return (
+        f"{site} doesn't let automated browsers in. Tell them in a line and stop: don't try again, and don't look for "
+        "another way to the same page."
+    )
+
+
+def still_note(site: str) -> str:
+    """A check on a site the owner was asked about a moment ago: no second request."""
+    return (
+        f"{site} is still checking for a person, and they've been asked already. Stop, and tell them in a line that "
+        "this site needs them. Don't load it again."
+    )
+
+
+def held_note(site: str, why: str) -> str:
+    """June tried to open a site she was turned away from, or one still checking for a person, a moment ago."""
+    if why == "refused":
+        return f"{site} turned automated browsers away a few minutes ago. Don't try again: tell them in a line."
+    return f"{site} is checking for a person and needs them. Don't load it again: tell them in a line that this site needs them."

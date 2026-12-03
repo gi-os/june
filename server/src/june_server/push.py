@@ -832,15 +832,19 @@ class Notifier:
         )
 
     def browser_note(self) -> Note:
+        """The browser waiting on you, worded like its Today card: the site and the kind of help, then June's note."""
+        from .browser import help_body, help_title
+
         browser = self.state.browser
+        title, body = help_title(browser.help), help_body(browser.help, browser.note)
         return Note(
             kind="needs_you",
             key="card_browser",
-            title="June needs you in the browser",
-            body=browser.note,
+            title=title,
+            body=body,
             link="june://browser",
             card_id="card_browser",
-            private=self.is_private(text=browser.note or ""),
+            private=self.is_private(text=f"{title} {body or ''}"),
         )
 
     def _approval_shown(self, task, shown: set[str]) -> bool:

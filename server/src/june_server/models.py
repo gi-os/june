@@ -426,11 +426,20 @@ class Card(Model):
     thread_id: str | None = None  # the side thread opened from it (contract 0.11)
 
 
+class BrowserHelp(Model):
+    """What June asked you for in the browser, from her ask until you hand it back (issue 410)."""
+
+    reason: Literal["person_check", "one_time_code", "sign_in", "payment", "other"]
+    site: str | None = None
+    done: Literal[True] | None = None  # a person check is gone from the page: the app can offer to give it back
+
+
 class BrowserStatus(Model):
     state: Literal["idle", "working", "needs_you", "yours"]
     url: str | None = None
     title: str | None = None
     note: str | None = None
+    help: BrowserHelp | None = None
 
 
 class Today(Model):

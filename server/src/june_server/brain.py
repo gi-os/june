@@ -311,12 +311,17 @@ BROWSER_TOOLS = [
         "function": {
             "name": "browser_ask_for_help",
             "description": (
-                "Stop and ask them to take over your browser: for a captcha, a one-time code, or anything you "
-                "mustn't or can't do yourself. They get a card and can do it from the app."
+                "Stop and ask them to take over your browser, for what you mustn't or can't do yourself: a person check "
+                "(a captcha, \"verify you are human\"), a one-time code, the end of a sign-in. They get a card and can do "
+                "it from the app. A person check is only for them: never click it, never load the page again to get past "
+                "it, and never look for another way to the same page."
             ),
             "parameters": {
                 "type": "object",
-                "properties": {"note": {"type": "string", "description": "What you need, in a few words, like: Enter the code they texted you"}},
+                "properties": {
+                    "note": {"type": "string", "description": "What you need, in a few words, like: Enter the code they texted you"},
+                    "reason": {"type": "string", "enum": ["person_check", "one_time_code", "sign_in", "payment", "other"]},
+                },
                 "required": ["note"],
             },
         },

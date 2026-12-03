@@ -1,0 +1,436 @@
+"""Person checks in June's browser (issue 410): June notices them, stops, and hands the page to you. She never solves one.
+
+The pages here are tiny and invented: only the telltale marks (a check service's frame host, a check's own class or id)
+are real-world facts. The flows use the fake browser from test_browser.py."""
+
+import asyncio
+import glob
+import json
+import os
+import re
+from pathlib import Path
+
+import pytest
+
+import june_server
+from helpers import until
+from june_server import person_check
+from june_server import state as state_module
+from june_server.browser import PERSON_CHECK_BODY, PlaywrightBackend, describe_page, help_body, help_title
+from june_server.person_check import Check, cleared, find, invisible, service_of, site_of
+from test_browser import CONTROLS, browsing, call, control, tool, tool_soon, yes  # noqa: F401 (fixture)
+
+SHOP = "https://shop.example/menu"
+TURNSTILE = "https://challenges.cloudflare.com/widget/check"
+RECAPTCHA = "https://www.google.com/recaptcha/api2/anchor"
+LONG = {"length": 8000, "controls": 60}  # a real page: plenty of text and links
+ARTICLE = (
+    "How to tell a person from a program. Sites ask you to verify you are human, or to tick a box that says I'm not a "
+    "robot, and some show a puzzle. This article looks at why. "
+) * 30
+
+
+def frame(url, x=490.0, y=300.0, width=300.0, height=65.0, hidden=False):
+    return {"url": url, "x": x, "y": y, "width": width, "height": height, "invisible": hidden}
+
+
+def page(**more):
+    """What the probe sees on a short page with nothing on it, plus ``more``."""
+    return {"marks": [], "answers": 0, "filled": 0, "title": "", "text": "", "length": 120, "controls": 2, "width": 1280, "frames": [], **more}
+
+
+CHECK_PAGE = page(marks=["cloudflare"], frames=[frame(TURNSTILE)], title="One moment", text="Verify you are human by completing the action below.")
+WIDGET = page(**LONG, frames=[frame(RECAPTCHA, y=1400, width=304, height=78)], answers=1, text="Create your account. Name. Email.")
+BLOCKED = page(title="Blocked", text="Sorry, you have been blocked. You are unable to reach this site.")
+
+
+# --- what counts as a person check ---
+
+
+def test_a_page_in_front_of_a_site_is_a_check():
+    assert find(CHECK_PAGE, SHOP) == Check("page", "shop.example", "Cloudflare", False)
+
+
+def test_on_a_short_page_its_words_say_so_even_without_a_frame():
+    # A check the frame list missed: its words, on a page with little else, are enough.
+    assert find(page(text="Checking your browser before you go on."), SHOP) == Check("page", "shop.example")
+    assert find(page(text="Press & Hold to confirm you are a human."), SHOP).kind == "page"
+
+
+def test_a_check_in_a_real_page_is_a_widget_until_someone_answers_it():
+    found = find(WIDGET, SHOP)
+    assert found == Check("widget", "shop.example", "reCAPTCHA", False)
+    assert not cleared(found)
+    answered = find({**WIDGET, "filled": 1}, SHOP)
+    assert answered.answered and cleared(answered)
+
+
+def test_a_check_with_its_words_inside_a_site_layout_is_still_the_page():
+    gate = page(**LONG, frames=[frame("https://newassets.hcaptcha.com/captcha/v1/frame", width=303, height=78)],
+                text="Header. Menu. Please verify you are human to continue. Footer.")
+    assert find(gate, SHOP).kind == "page"
+
+
+def test_a_captcha_field_is_a_check():
+    assert find(page(**LONG, marks=["field"]), SHOP) == Check("widget", "shop.example")
+
+
+def test_a_refusal_of_automated_visitors_is_not_a_check():
+    assert find(BLOCKED, SHOP) == Check("refused", "shop.example")
+    denied = page(title="Access Denied", text="Access Denied\nYou don't have permission to access this page.\nReference #18.2f3a.1700000000.1a2b3c")
+    assert find(denied, SHOP).kind == "refused"
+
+
+@pytest.mark.parametrize(
+    "signals",
+    [
+        page(**LONG, frames=[frame(RECAPTCHA, x=1024, y=726, width=256, height=60, hidden=True)]),  # a score badge
+        page(frames=[frame(RECAPTCHA, x=1024, y=726, width=256, height=60, hidden=True)]),  # ...on a short page too
+        page(**LONG, frames=[frame(RECAPTCHA, x=1210, y=726, width=256, height=60)]),  # mostly off the side of the screen
+        page(**LONG, frames=[frame(RECAPTCHA, y=-10000, width=400, height=580)]),  # parked above the page
+        page(**LONG, frames=[frame(TURNSTILE, width=1, height=1)]),  # a pixel
+        page(**LONG, frames=[frame("https://ads.example/slot", width=300, height=250)]),  # not a check service
+        page(**LONG, title="Why sites check", text=ARTICLE),  # an article about checks
+        page(title="Sign in", text="Sign in. Email. Password. This site is protected by reCAPTCHA and the Privacy Policy applies."),
+        page(title="Access denied", text="Access denied. Sign in to see this page."),  # members only, not a bot wall
+        page(title="Error", text="Something went wrong."),
+        page(length="lots", controls=None),  # nonsense from a page
+        {},
+        None,
+    ],
+)
+def test_what_is_not_a_check(signals):
+    assert find(signals, SHOP) is None
+
+
+def test_check_services_by_frame_address():
+    assert service_of("https://www.google.com/recaptcha/api2/anchor?k=x") == "reCAPTCHA"
+    assert service_of("https://www.recaptcha.net/recaptcha/api2/bframe") == "reCAPTCHA"
+    assert service_of("https://newassets.hcaptcha.com/captcha/v1/static/hcaptcha.html") == "hCaptcha"
+    assert service_of(TURNSTILE) == "Cloudflare"
+    assert service_of("https://client-api.arkoselabs.com/fc/gc/") == "Arkose"
+    assert service_of("https://geo.captcha-delivery.com/captcha/") == "DataDome"
+    assert service_of("https://www.google.com/search?q=recaptcha") is None
+    assert service_of("https://notgoogle.com/recaptcha/") is None
+    assert invisible(RECAPTCHA + "?k=test-key&size=invisible") and not invisible(RECAPTCHA + "?k=test-key&size=normal")
+
+
+def test_the_site_a_request_names():
+    assert site_of("https://www.Shop.Example/menu?table=4#top") == "shop.example"
+    long = "https://" + ".".join(["part"] * 20) + ".shop.example/"
+    assert len(site_of(long)) <= person_check.MOST_SITE and site_of(long).endswith("shop.example")
+    assert site_of("about:blank") == ""
+
+
+# --- what June does ---
+
+
+@pytest.fixture
+def checking(browsing, monkeypatch):
+    monkeypatch.setattr(state_module, "CHECK_SETTLE", 0.0)
+    return browsing
+
+
+def test_a_check_page_asks_for_you_by_itself(checking):
+    client, june, fake = checking
+    fake.signals = CHECK_PAGE
+    result, line, _, _ = tool(client, june, "browser_open", url=SHOP)
+    assert result == person_check.asked_note("shop.example")
+    assert "don't click it" in result and "don't load the page again" in result and "another way" in result
+    assert line.summary == "asked for help in the browser"
+    assert client.get("/v1/browser").json() == {
+        "state": "needs_you", "url": SHOP, "title": "Shop", "note": "shop.example is checking for a person",
+        "help": {"reason": "person_check", "site": "shop.example"},
+    }  # fmt: skip
+    card = next(c for c in client.get("/v1/today").json()["cards"] if c["id"] == "card_browser")
+    assert (card["title"], card["body"]) == ("shop.example is checking for a person", PERSON_CHECK_BODY)
+    note = june.notifier.browser_note()
+    assert (note.title, note.body, note.link) == ("shop.example is checking for a person", PERSON_CHECK_BODY, "june://browser")
+    result, *_ = tool(client, june, "browser_read")
+    assert result.startswith("June asked them for help in the browser")  # nothing more until they hand it back
+
+
+def test_asking_goes_through_the_gate(checking, monkeypatch):
+    client, june, fake = checking
+    fake.signals = CHECK_PAGE
+    asked = []
+    check = june.gate.check
+
+    async def counted(kind, *args, **kwargs):
+        asked.append(kind)
+        return await check(kind, *args, **kwargs)
+
+    monkeypatch.setattr(june.gate, "check", counted)
+    tool(client, june, "browser_open", url=SHOP)
+    assert "owner.ask" in asked
+
+
+def test_a_check_page_that_finishes_by_itself_is_no_alarm(checking, monkeypatch):
+    client, june, fake = checking
+    monkeypatch.setattr(state_module, "CHECK_SETTLE", 2.0)
+    monkeypatch.setattr(state_module, "CHECK_SETTLE_STEP", 0.01)
+    fake.signals = [CHECK_PAGE, page(**LONG)]  # it moves on by itself after a moment
+    result, *_ = tool(client, june, "browser_open", url=SHOP)
+    assert "Address: https://shop.example/menu" in result and june.browser.state != "needs_you"
+    assert ("back",) not in fake.inputs and fake.clicked == []  # June only waited
+
+
+def test_a_check_page_gets_its_moment_once(checking):
+    _, june, _ = checking
+    assert june.browser.first_look(SHOP) and not june.browser.first_look(SHOP)
+    assert june.browser.first_look("https://shop.example/other")
+
+
+def test_a_check_in_a_page_is_told_not_raised(checking):
+    client, june, fake = checking
+    tool(client, june, "browser_open", url=SHOP)
+    fake.signals = WIDGET
+    result, *_ = tool(client, june, "browser_read")
+    assert result.startswith(person_check.widget_note(find(WIDGET, SHOP)))
+    assert "(reCAPTCHA)" in result and "browser_ask_for_help, reason person_check" in result
+    assert june.browser.state != "needs_you"
+
+
+def test_june_never_clicks_or_types_into_a_check(checking, monkeypatch):
+    client, june, fake = checking
+    monkeypatch.setitem(CONTROLS, "e11", control("I'm not a robot", check=True))
+    monkeypatch.setitem(CONTROLS, "e12", control("Type the characters", field=True, check=True))
+    tool(client, june, "browser_open", url=SHOP)
+    for name, args in (("browser_click", {"ref": "e11"}), ("browser_type", {"ref": "e12", "text": "x7k2p"})):
+        result, line, _, proposal = tool(client, june, name, yes, **args)
+        assert result.startswith("That's part of a person check") and line is None and proposal is None
+    assert fake.clicked == [] and fake.typed == []
+
+
+def test_the_page_marks_the_parts_of_a_check():
+    described = describe_page({"title": "Join", "url": SHOP, "text": "Join", "elements": [
+        {"ref": "e1", "kind": "button", "name": "Join", "sends": True},
+        {"ref": "e2", "kind": "checkbox", "name": "I'm not a robot", "check": True},
+    ]})  # fmt: skip
+    assert "- e2 checkbox \"I'm not a robot\" (part of a person check: only they can use it)" in described
+    assert "- e1 button 'Join' (sends a form)\n" in described + "\n"
+
+
+def test_a_site_that_turns_june_away_stops_her_and_isnt_opened_again(checking):
+    client, june, fake = checking
+    fake.signals = BLOCKED
+    result, line, _, _ = tool(client, june, "browser_open", url=SHOP)
+    assert result == person_check.refused_note("shop.example") and line.summary == "turned away by shop.example"
+    assert june.browser.state != "needs_you" and all(c["id"] != "card_browser" for c in client.get("/v1/today").json()["cards"])
+    fake.signals = {}
+    result, *_ = tool(client, june, "browser_open", url="https://shop.example/other-way-in")
+    assert result == person_check.held_note("shop.example", "refused")
+    assert fake.url == SHOP  # never loaded
+    result, *_ = tool(client, june, "browser_open", url="https://cafe.example/")
+    assert "Address: https://cafe.example/" in result  # other sites are fine
+
+
+def test_a_desk_task_waits_on_a_check_and_goes_on_from_the_page(checking):
+    client, june, fake = checking
+    fake.signals = CHECK_PAGE
+    pending = tool_soon(client, june, "browser_open", yes, url=SHOP)
+    try:
+        until(lambda: june.browser.state == "needs_you")
+        assert client.get("/v1/chat/messages").json()[-1]["text"] == "shop.example is checking for a person, so I need you in the browser."
+        client.portal.call(june.browser.your_input, {"type": "tap", "x": 640, "y": 330})
+        fake.signals = page(**LONG, text="Today's menu")  # they got past it
+        client.portal.call(june.browser.your_input, {"type": "hand_back"})
+        result, *_ = pending.result(timeout=5)
+    finally:
+        pending.cancel()
+    assert result.startswith("They handed it back. The page now:") and "Address: https://shop.example/menu" in result
+    assert not june.browser.asked_lately("shop.example")
+
+
+def test_a_check_still_there_after_your_turn_stops_the_task(checking):
+    client, june, fake = checking
+    fake.signals = CHECK_PAGE
+    pending = tool_soon(client, june, "browser_open", yes, url=SHOP)
+    try:
+        until(lambda: june.browser.state == "needs_you")
+        client.portal.call(june.browser.your_input, {"type": "hand_back"})  # they looked, and left it
+        result, *_ = pending.result(timeout=5)
+    finally:
+        pending.cancel()
+    assert result.startswith("They handed it back, but shop.example is still checking for a person. Stop")
+    result, *_ = tool(client, june, "browser_open", yes, url=SHOP)
+    assert result == person_check.held_note("shop.example", "person_check")
+
+
+def test_a_desk_task_nobody_helps_stops_and_says_the_site_needs_you(checking, monkeypatch):
+    client, june, fake = checking
+    monkeypatch.setattr(state_module, "BROWSER_HELP_WAIT", 0.05)
+    fake.signals = CHECK_PAGE
+    result, *_ = tool(client, june, "browser_open", yes, url=SHOP)
+    assert result.startswith("Nobody took over in time, so shop.example still checks for a person")
+    assert june.browser.state == "idle" and june.browser.holding_off("shop.example") == "person_check"
+
+
+def test_no_second_request_for_a_site_you_handed_back_unsolved(checking):
+    client, june, fake = checking
+    fake.signals = CHECK_PAGE
+    tool(client, june, "browser_open", url=SHOP)
+    client.portal.call(june.browser.your_input, {"type": "hand_back"})
+    assert june.browser.asked_lately("shop.example")
+    result, line, _, _ = tool(client, june, "browser_read")
+    assert result == person_check.still_note("shop.example") and line is None
+    assert june.browser.state != "needs_you"
+
+
+def test_a_check_you_got_past_doesnt_count_against_the_site(checking):
+    client, june, fake = checking
+    fake.signals = CHECK_PAGE
+    tool(client, june, "browser_open", url=SHOP)
+    fake.signals = {}
+    client.portal.call(june.browser.your_input, {"type": "hand_back"})
+    assert not june.browser.asked_lately("shop.example")
+
+
+def test_the_live_view_says_when_the_check_is_gone(checking):
+    client, june, fake = checking
+    fake.signals = CHECK_PAGE
+    tool(client, june, "browser_open", url=SHOP)
+    asked = {"reason": "person_check", "site": "shop.example"}
+    with client.websocket_connect("/v1/browser/live") as socket:
+        assert socket.receive_json() == {"type": "state", "state": "needs_you", "note": "shop.example is checking for a person", "help": asked}
+        socket.send_json({"type": "tap", "x": 640, "y": 330})
+        seen = [socket.receive_json() for _ in range(3)]  # the page, its first frame, and you having it
+        assert {"type": "state", "state": "yours", "help": asked} in seen
+        fake.signals = page(**LONG)
+        client.portal.call(fake.goto, "https://shop.example/menu?checked=1")  # the check sends the page on
+        while (message := socket.receive_json())["type"] != "state":
+            pass
+        assert message == {"type": "state", "state": "yours", "help": {**asked, "done": True}}
+        assert client.get("/v1/browser").json()["help"] == {**asked, "done": True}
+        assert june.browser.state == "yours"  # it only says so: the browser is still yours
+        socket.send_json({"type": "hand_back"})
+        while (message := socket.receive_json())["type"] != "state":
+            pass
+        assert message == {"type": "state", "state": "idle"}
+    assert "help" not in client.get("/v1/browser").json()
+
+
+def test_requests_name_the_site_and_the_kind_of_help():
+    assert help_title({"reason": "person_check", "site": "shop.example"}) == "shop.example is checking for a person"
+    assert help_title({"reason": "one_time_code", "site": "shop.example"}) == "shop.example wants a code"
+    assert help_title({"reason": "sign_in", "site": "shop.example"}) == "Finish signing in to shop.example"
+    assert help_title({"reason": "payment", "site": "shop.example"}) == "Pay on shop.example"
+    assert help_title({"reason": "other", "site": "shop.example"}) == "June needs you on shop.example"
+    assert help_title({"reason": "person_check"}) == help_title(None) == "June needs you in the browser"
+    asked = {"reason": "person_check", "site": "shop.example"}
+    assert help_body(asked, "shop.example is checking for a person") == PERSON_CHECK_BODY
+    assert help_body(asked, "Tick the box so I can see the menu") == "Tick the box so I can see the menu"
+    assert help_body({"reason": "one_time_code", "site": "shop.example"}, "Enter the code") == "Enter the code"
+
+
+def test_june_says_why_she_asks(checking):
+    client, june, fake = checking
+    tool(client, june, "browser_open", url=SHOP)
+    tool(client, june, "browser_ask_for_help", note="Enter the code they texted you", reason="one_time_code")
+    assert client.get("/v1/browser").json()["help"] == {"reason": "one_time_code", "site": "shop.example"}
+    card = next(c for c in client.get("/v1/today").json()["cards"] if c["id"] == "card_browser")
+    assert (card["title"], card["body"]) == ("shop.example wants a code", "Enter the code they texted you")
+    client.portal.call(june.browser.your_input, {"type": "hand_back"})
+    tool(client, june, "browser_ask_for_help", note="Have a look", reason="anything else")
+    assert client.get("/v1/browser").json()["help"] == {"reason": "other", "site": "shop.example"}
+
+
+def test_a_note_june_writes_after_reading_a_page_loses_its_links(checking):
+    client, june, fake = checking
+    tool(client, june, "browser_open", url=SHOP)
+    tool(client, june, "browser_ask_for_help", note="Sign in at https://elsewhere.example/login?next=x first")
+    status = client.get("/v1/browser").json()
+    assert "elsewhere.example" not in json.dumps(status) and "(link left out)" in status["note"]
+    card = next(c for c in client.get("/v1/today").json()["cards"] if c["id"] == "card_browser")
+    assert "elsewhere.example" not in card["body"]
+
+
+def test_the_push_keeps_the_site_home_when_it_is_private(checking, monkeypatch):
+    client, june, fake = checking
+    fake.signals = CHECK_PAGE
+    tool(client, june, "browser_open", url=SHOP)
+    checked = []
+    monkeypatch.setattr(june.notifier, "is_private", lambda **kwargs: checked.append(kwargs.get("text", "")) or True)
+    assert june.notifier.browser_note().private
+    assert "shop.example is checking for a person" in checked[-1]  # the title is checked, not only the body
+
+
+# --- the line that doesn't move ---
+
+SOLVERS = re.compile(r"2captcha|anti-?captcha|capsolver|capmonster|deathbycaptcha|nopecha|captchaai", re.IGNORECASE)
+DRESSING = re.compile(r"user_agent\s*=|--user-agent|add_init_script|AutomationControlled|navigator\.webdriver|stealth", re.IGNORECASE)
+
+
+def test_june_never_dresses_up_her_browser_or_calls_a_solver():
+    source = Path(june_server.__file__).parent
+    for path in sorted(source.rglob("*.py")):
+        assert not SOLVERS.search(path.read_text()), f"{path.name} names a captcha-solving service"
+    for name in ("browser.py", "browser_egress.py", "rooms.py", "person_check.py"):
+        assert not DRESSING.search((source / name).read_text()), f"{name} changes how June's browser looks to sites"
+
+
+# --- the probe, in a real browser ---
+
+
+def _chromium() -> bool:
+    homes = [os.environ.get("PLAYWRIGHT_BROWSERS_PATH", ""), os.path.expanduser("~/Library/Caches/ms-playwright"), os.path.expanduser("~/.cache/ms-playwright")]
+    return any(glob.glob(os.path.join(home, "chromium_headless_shell-*")) for home in filter(None, homes))
+
+
+SYNTHETIC = """<!doctype html><title>Join</title>
+<form action="/join" method="post">
+  <input name="email" placeholder="Email">
+  <div class="g-recaptcha" style="width:304px;height:78px">
+    <iframe src="https://www.google.com/recaptcha/api2/anchor?k=test-key" width="304" height="78" style="border:0"></iframe>
+    <button type="button">Audio</button>
+    <textarea name="g-recaptcha-response" style="display:none">ANSWER-NEVER-READ-7731</textarea>
+  </div>
+  <button>Join</button>
+  <button class="g-recaptcha" data-callback="send">Sign in</button>
+</form>
+<iframe src="https://www.google.com/recaptcha/api2/anchor?k=test-key&size=invisible" width="256" height="60"
+  style="position:fixed;right:-186px;bottom:14px;border:0"></iframe>
+<iframe src="https://www.google.com/recaptcha/api2/bframe?k=test-key" width="400" height="580"
+  style="visibility:hidden;position:absolute;top:-10000px"></iframe>
+<div id="host"></div>
+<script>
+  const root = document.getElementById('host').attachShadow({mode: 'closed'});
+  root.innerHTML = '<iframe src="https://challenges.cloudflare.com/widget/check" width="300" height="65" style="border:0"></iframe>';
+</script>"""
+
+
+@pytest.mark.skipif(not _chromium(), reason="Needs Playwright's headless Chromium on this machine")
+@pytest.mark.timeout(120)
+def test_the_probe_sees_check_frames_and_marks_in_a_real_browser(tmp_path):
+    async def scenario():
+        from playwright.async_api import async_playwright
+
+        async with async_playwright() as playwright:
+            chromium = await playwright.chromium.launch(headless=True)
+            try:
+                context = await chromium.new_context(viewport={"width": 1280, "height": 800})
+                async def serve(route):  # no network: every frame gets the same tiny page from here
+                    await route.fulfill(status=200, content_type="text/html", body="<p>frame</p>")
+
+                await context.route("**/*", serve)
+                tab = await context.new_page()
+                await tab.set_content(SYNTHETIC, wait_until="load")
+                backend = PlaywrightBackend(tmp_path)
+                backend._context, backend._page = context, tab
+                return await backend.probe(), await backend.read()
+            finally:
+                await chromium.close()
+
+    signals, read = asyncio.run(scenario())
+    assert "ANSWER-NEVER-READ-7731" not in json.dumps(signals)  # only that it's filled
+    assert signals["marks"] == [] and (signals["answers"], signals["filled"]) == (1, 1)  # reCAPTCHA is found by its frame
+    shown = {(f["url"], f["invisible"]) for f in signals["frames"]}
+    assert ("https://www.google.com/recaptcha/api2/anchor", False) in shown  # the box
+    assert ("https://challenges.cloudflare.com/widget/check", False) in shown  # inside a closed shadow root
+    assert all("bframe" not in url for url, _ in shown)  # hidden above the page
+    assert all("?" not in url for url, _ in shown)  # never a frame's query: keys go there
+    found = find(signals, "https://shop.example/join")
+    assert found.kind == "page" and found.service == "reCAPTCHA" and found.answered  # a short page, already answered
+    parts = {element["name"]: element.get("check") for element in read["elements"]}
+    assert parts["Audio"] is True and parts["Join"] is False and parts["Email"] is False
+    assert parts["Sign in"] is False  # a send button that carries the class of an invisible check is no check

@@ -103,12 +103,15 @@ from .browser import (
     PlaywrightBackend,
     describe_page,
     domain_of,
+    help_body,
+    help_title,
     origin_of,
     risky,
     shows_total,
     web_address,
     words_of,
 )
+from . import person_check
 from .app_suggestions import AppSuggestions
 from .app_tools import use_app_tool
 from .apps import Apps, SandboxRunner, sample_root
@@ -205,6 +208,8 @@ HELP_WAIT = 24 * 3600.0  # how long June, asked for help in chat, waits to carry
 BROWSER_WAIT_STEP = 1.0
 BROWSER_TURN_STEP = 0.05  # how often a chat turn waiting for the browser looks again
 BROWSER_STEP_TIMEOUT = 45.0  # a browser step that takes longer is a page that won't let go
+CHECK_SETTLE = 5.0  # a whole-page person check gets this long to finish by itself, once per page: June only waits
+CHECK_SETTLE_STEP = 1.0
 # Clicks that spend money: these become a purchase card with the cost, so the spending checks apply.
 # What a checkout says after the order button, either way.
 DECLINED = re.compile(
@@ -2101,7 +2106,8 @@ class State:
             wake(proposal)  # they answered a card from chat: June carries on (see _wake_after)
 
     def _browser_changed(self, state: str, note: str | None) -> None:
-        """A card on Today while June needs you in the browser, gone once it doesn't."""
+        """A card on Today while June needs you in the browser, gone once it doesn't. It names the site and the kind of
+        help (``help_title``): the site is the host of the browser's own address, never words from the model."""
         self.notifier.browser_changed(state, note)
         if state != "needs_you":
             self.today.remove(BROWSER_CARD)
@@ -2112,8 +2118,8 @@ class State:
                 kind="other",
                 tag="Needs you",
                 pebble="clay",
-                title="June needs you in the browser",
-                body=note,
+                title=help_title(self.browser.help),
+                body=help_body(self.browser.help, note),
                 actions=[Action(id="open_browser", label="Open", kind="link", target="june://browser")],
                 sources=[],
                 created_at=clock.now(),
@@ -2150,9 +2156,7 @@ class State:
             # June doesn't put a card into a checkout ([actions] pay_with_saved_card, and no one-time cards): checkout is theirs.
             amount, currency = str(args.get("amount", "")).strip(), str(args.get("currency", "")).strip().upper()
             total = f" ({amount} {currency})" if re.fullmatch(r"\d{1,7}(?:\.\d{1,2})?", amount) and re.fullmatch(r"[A-Z]{3}", currency) else ""
-            said, line, chip, proposal = await self._browser_tool(
-                "browser_ask_for_help", {"note": f"Check out and pay{total}, then hand the browser back"}, approver, turn, read_before
-            )
+            said, line, chip, proposal = await self._ask_for_help(f"Check out and pay{total}, then hand the browser back", "payment", approver, turn)
             if line is None:  # the gate held the hand-off back: nothing was handed over
                 return said, None, chip, proposal
             if approver is None:
@@ -2162,47 +2166,7 @@ class State:
                 )
             return said, ToolLine(summary="handed checkout to them"), chip, proposal
         if name == "browser_ask_for_help":
-            decision = await self.gate.check("owner.ask", "browser", str(args.get("note", "")), turn=turn)
-            if not decision.allowed:
-                return self._not_done(decision.reason)
-            note = self.browser.ask_for_help(str(args.get("note", "")))
-            line = ToolLine(summary="asked for help in the browser")
-            if approver is None:
-                # Once they hand it back, June goes on from there.
-                helping = turn or {}
-                self._carry_on(
-                    str(helping.get("asked", "")), brain=helping.get("brain"), was=helping.get("withheld"),
-                    helped=self.browser.handbacks, who=acting(turn),
-                )
-                return (
-                    "They have a card on Today and can take over from the app. Tell them what you need in a few words, "
-                    "and don't use the browser until they hand it back.",
-                    line,
-                    None,
-                    None,
-                )
-            # A Desk task waits for you, then goes on from the page you left.
-            if self.gate.tainted(turn):  # June's words after outside text: no address she put together, and it carries the taint
-                note = (turn or {}).get("links", LinkFilter()).check(note)
-            self._june_says(f"I need you in the browser: {note[0].lower() + note[1:]}", outside=(turn or {}).get("tainted") or None)
-            run = (turn or {}).get("run")
-            if run is not None:
-                run.emit("status", {"status": "needs_you"})
-            try:
-                handed_back = await self.browser.wait_for_you(BROWSER_HELP_WAIT)
-            finally:
-                if run is not None:
-                    run.emit("status", {"status": "working"})
-            if not handed_back:
-                self.browser.stop_waiting()
-                return "They didn't take over in time. Stop, and say in your summary what you needed.", line, None, None
-            try:
-                backend = await self.browser.use()
-                return "They handed it back. The page now:\n\n" + describe_page(await backend.read()), line, None, None
-            except BrowserBusy:
-                return "They have the browser again. Stop, and say in your summary what's left.", line, None, None
-            finally:
-                self.browser.done()
+            return await self._ask_for_help(str(args.get("note", "")), str(args.get("reason") or "other"), approver, turn)
         try:
             backend = await self.browser.use()
         except BrowserBusy:
@@ -2214,6 +2178,7 @@ class State:
             if _in_a_container():
                 log.warning("In Docker, Chromium's sandbox needs the seccomp profile in server/docs/deploy.md")
             return "The browser couldn't start on the home server. Tell them it needs setting up.", None, None, None
+        found: list = []  # a person check on the page the step ends on (``_browse``)
         try:
             async with asyncio.timeout(BROWSER_STEP_TIMEOUT) as limit:
                 hold = partial(_waiting_on_them, limit)
@@ -2224,7 +2189,7 @@ class State:
                         async with hold():
                             return await approver(*asked, **more)
 
-                return await self._browse(name, args, backend, patient, read_before, hold)
+                result = await self._browse(name, args, backend, patient, read_before, hold, found)
         except TimeoutError:
             # A page that never lets go (a busy loop): start the browser fresh rather than hang.
             log.warning("A browser step took too long; restarting the browser")
@@ -2236,13 +2201,125 @@ class State:
             return "That browser step didn't work. Read the page again before trying another way.", None, None, None
         finally:
             self.browser.done()
+        # The page is a person check, or the site turns automated visitors away: June stops there (outside the step's
+        # time limit, since a Desk task may wait for them now).
+        if found and found[-1].kind in ("page", "refused"):
+            return await self._met_check(found[-1], approver, turn)
+        return result
 
-    async def _browse(self, name: str, args: dict, backend, approver, read_before: bool = False, hold=None):
-        """One browser step, through the gate. ``read_before`` says the turn had read outside text before it."""
+    async def _check_on(self, backend) -> person_check.Check | None:
+        """Whether the page June has is checking for a person (person_check.py). A whole-page check gets a few seconds
+        to finish by itself first, once per page: some interstitials do. June only waits: she never reloads or touches it."""
+        try:
+            found = person_check.find(await backend.probe(), backend.url)
+            if found is None or found.kind != "page" or not self.browser.first_look(backend.url):
+                return found
+            deadline = asyncio.get_running_loop().time() + CHECK_SETTLE
+            while asyncio.get_running_loop().time() < deadline:
+                await asyncio.sleep(CHECK_SETTLE_STEP)
+                found = person_check.find(await backend.probe(), backend.url)
+                if found is None or found.kind != "page":
+                    break
+            return found
+        except Exception as problem:  # a page between documents: nothing to say about it
+            log.info("Couldn't look for a person check: %s", type(problem).__name__)
+            return None
+
+    async def _met_check(self, check: person_check.Check, approver, turn: dict | None):
+        """June's page is a person check, or a refusal of automated visitors. A refusal: she says so and stops, and won't
+        open the site again for a while. A check: she asks them to take over, once per site in a while; if they
+        handed one back there unsolved a moment ago, she stops and says the site needs them."""
+        site = check.site or "This site"
+        if check.kind == "refused":
+            self.browser.hold_off(check.site, "refused")
+            return person_check.refused_note(site), ToolLine(summary=f"turned away by {check.site or 'a site'}"[:70]), None, None
+        if self.browser.asked_lately(check.site):
+            self.browser.hold_off(check.site, "person_check")
+            return person_check.still_note(site), None, None, None
+        note = f"{check.site} is checking for a person" if check.site else "This page is checking for a person"
+        return await self._ask_for_help(note, "person_check", approver, turn, check=check)
+
+    async def _ask_for_help(self, note: str, reason: str, approver, turn: dict | None, *, check: person_check.Check | None = None):
+        """June asks them to take over the browser: the tool, a checkout she hands over, or a person check the server
+        found (``check``). Through the gate (``owner.ask``). The request names the site (the host of the browser's own
+        address) and the kind of help; after outside text, June's own words in the note go through the link filter. In
+        chat June goes on once they hand it back; a Desk task waits for them, then goes on from the page they left."""
+        decision = await self.gate.check("owner.ask", "browser", note, turn=turn)
+        if not decision.allowed:
+            return self._not_done(decision.reason)
+        if self.gate.tainted(turn):  # June's words after outside text: no address she put together, and it carries the taint
+            note = (turn or {}).get("links", LinkFilter()).check(note)
+        site = person_check.site_of(self.browser.url)
+        note = self.browser.ask_for_help(note, reason, site)
+        line = ToolLine(summary="asked for help in the browser")
+        if approver is None:
+            # Once they hand it back, June goes on from there.
+            helping = turn or {}
+            self._carry_on(
+                str(helping.get("asked", "")), brain=helping.get("brain"), was=helping.get("withheld"),
+                helped=self.browser.handbacks, who=acting(turn),
+            )
+            if check is not None:
+                return person_check.asked_note(check.site or "This site"), line, None, None
+            return (
+                "They have a card on Today and can take over from the app. Tell them what you need in a few words, "
+                "and don't use the browser until they hand it back.",
+                line,
+                None,
+                None,
+            )
+        # A Desk task waits for you, then goes on from the page you left.
+        said = f"{note}, so I need you in the browser." if note == help_title(self.browser.help) else f"I need you in the browser: {note[0].lower() + note[1:]}"
+        self._june_says(said, outside=(turn or {}).get("tainted") or None)
+        run = (turn or {}).get("run")
+        if run is not None:
+            run.emit("status", {"status": "needs_you"})
+        try:
+            handed_back = await self.browser.wait_for_you(BROWSER_HELP_WAIT)
+        finally:
+            if run is not None:
+                run.emit("status", {"status": "working"})
+        if not handed_back:
+            self.browser.stop_waiting()
+            if reason == "person_check" and site:
+                self.browser.hold_off(site, "person_check")
+                return f"Nobody took over in time, so {site} still checks for a person. Stop, and say in your summary that this site needs them.", line, None, None
+            return "They didn't take over in time. Stop, and say in your summary what you needed.", line, None, None
+        try:
+            backend = await self.browser.use()
+            found = await self._check_on(backend)
+            if reason == "person_check" and found is not None and found.kind == "page":
+                self.browser.hold_off(found.site, "person_check")
+                return (
+                    f"They handed it back, but {found.site or 'the page'} is still checking for a person. Stop, and say in your "
+                    "summary that this site needs them.", line, None, None,
+                )  # fmt: skip
+            page = describe_page(await backend.read())
+            if found is not None and found.kind == "widget":
+                page = person_check.widget_note(found) + "\n\n" + page
+            elif found is None:
+                self.browser.let_go(person_check.site_of(backend.url))
+            return "They handed it back. The page now:\n\n" + page, line, None, None
+        except BrowserBusy:
+            return "They have the browser again. Stop, and say in your summary what's left.", line, None, None
+        finally:
+            self.browser.done()
+
+    async def _browse(self, name: str, args: dict, backend, approver, read_before: bool = False, hold=None, found: list | None = None):
+        """One browser step, through the gate. ``read_before`` says the turn had read outside text before it. A person check
+        on the page it ends on goes in ``found`` (``_check_on``)."""
         why = str(args.get("why", "")).strip()
 
         async def page(line: str):
-            return describe_page(await backend.read()), ToolLine(summary=line[:70]), None, None
+            check = await self._check_on(backend)
+            if check is not None and found is not None:
+                found.append(check)
+            text = describe_page(await backend.read())
+            if check is not None and check.kind == "widget":
+                text = person_check.widget_note(check) + "\n\n" + text
+            elif check is None:
+                self.browser.let_go(person_check.site_of(backend.url))  # it reads clean now: June may open it again
+            return text, ToolLine(summary=line[:70]), None, None
 
         asked_for: list = []  # the gate's decision when ``now`` says ASK, so the card doesn't check (and count) twice
 
@@ -2265,7 +2342,10 @@ class State:
             """Go somewhere. Once the turn has read outside text, an address June composed waits for their OK
             on a card that shows the whole address, unless it is the page she is on: another site, a query, or
             just another path on the same site can carry what she knows off to someone. A link on the page,
-            followed as it is, carries only what the page itself put there, so it goes at once."""
+            followed as it is, carries only what the page itself put there, so it goes at once. A site that just
+            turned her away, or still checks for a person after their turn, isn't opened again for a while."""
+            if held := self.browser.holding_off(person_check.site_of(url)):
+                return person_check.held_note(person_check.site_of(url), held), None, None, None
             ask = read_before and composed and url != backend.url
             decision = await self.gate.check("browser.navigate", url, why, tainted=read_before, ask_anyway=ask, says=url if composed else "")
             if decision.denied:
@@ -2312,6 +2392,9 @@ class State:
         if info is None:
             return f"There's no {ref or 'ref'} on this page now. Read it again for fresh refs.", None, None, None
         label = info.get("name") or ref
+        if info.get("check"):
+            # A person check is for a person: June never clicks it or types into it, whatever it is called.
+            return "That's part of a person check. Only they can do it: ask them with browser_ask_for_help, reason person_check.", None, None, None
         if name == "browser_type":
             if info.get("password"):
                 return "That's a password field. Use browser_sign_in: never type a password.", None, None, None
@@ -2584,11 +2667,11 @@ class State:
             if outcome == "unsafe":
                 return False, f"June couldn't verify a same-tab HTTPS sign-in form on {domain}, so June didn't put the password in."
             if outcome == "filled":
-                self.browser.ask_for_help("Check the sign-in and send it")
+                self.browser.ask_for_help("Check the sign-in and send it", "sign_in", person_check.site_of(self.browser.url))
                 return False, "June filled in the sign-in, but the page didn't send it. Finish it in the browser."
             if outcome == "username_first":
                 handbacks = self.browser.handbacks
-                self.browser.ask_for_help("Open the password step and hand the browser back")
+                self.browser.ask_for_help("Open the password step and hand the browser back", "sign_in", person_check.site_of(self.browser.url))
                 if approver is None:
                     self._carry_on(asked, brain=answering, was=was, sign_in_handback=handbacks, who=who)
                 return False, "Open the password step in the browser. June needs a new approval for that page."
