@@ -203,7 +203,7 @@ class Importer:
             item = kept.get(item_id)
             if item is None:
                 return None
-            item["data"] = {**(item.get("data") or {}), "done": True}
+            item["data"] = {**(item.get("data") or {}), "done": True, "said_done": True}  # said_done: June's word, not the phone's yet
             self._save(self.folder / f"{source}.json", kept)
             return item
 
@@ -212,9 +212,10 @@ class Importer:
         with self._lock:
             kept = self.items(source)
             item = kept.get(item_id)
-            if item is None or not (item.get("data") or {}).get("done"):
-                return None
-            item["data"] = {**(item.get("data") or {}), "done": False}
+            data = (item or {}).get("data") or {}
+            if item is None or not data.get("done") or not data.get("said_done"):
+                return None  # the phone has sent it since (its snapshot replaced June's word): that is the truth
+            item["data"] = {**data, "done": False, "said_done": False}
             self._save(self.folder / f"{source}.json", kept)
             return item
 
