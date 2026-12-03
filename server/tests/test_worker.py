@@ -323,9 +323,9 @@ def test_jobs_run_in_priority_order(june, lm, when):
     async def fail_a_task():
         lm.fail = True
         june.start_task("Check the disk", june.agents()[0], "Check the disk")
-        for _ in range(200):
-            if june.tasks.all()[0].status == "failed":
-                return
+        deadline = asyncio.get_running_loop().time() + 30  # roomy: a loaded machine is slow, not wrong
+        while june.tasks.all()[0].status != "failed":
+            assert asyncio.get_running_loop().time() < deadline, "the task never failed"
             await asyncio.sleep(0.02)
 
     asyncio.run(fail_a_task())

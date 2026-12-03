@@ -5,7 +5,8 @@ and tool programs are meant to run in the workroom, which has its own kernel whe
 end allows it, no folders from this machine, no network of its own, and reaches the internet
 only through the proxy in ``egress.py``.
 
-One interface, ``Workroom``: ``start``, ``stop``, ``run``, ``put``, ``get`` and ``status``.
+One interface, ``Workroom``: ``start``, ``stop``, ``run``, ``put``, ``get``, ``scan``, ``remove``, ``spawn``
+and ``status``. June keeps one room per kind of hand (``rooms.py``): each has its own container name.
 The back end is chosen at start-up:
 
 - ``container``: Apple's container tool, macOS 26 or later on Apple silicon. One small VM per
@@ -35,17 +36,19 @@ import binascii
 import contextlib
 import json
 import logging
+import copy
 import os
 import platform
 import shutil
+import socket
 import sys
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 __all__ = [
-    "AppleContainer", "Backend", "Fake", "Lima", "Podman", "RunResult", "Status", "Workroom", "WorkroomError",
+    "AppleContainer", "Backend", "Fake", "Lima", "Podman", "RunResult", "Spawned", "Status", "Workroom", "WorkroomError",
     "WorkroomUnavailable", "pick_backend",
 ]  # fmt: skip
 
@@ -54,7 +57,7 @@ log = logging.getLogger("june.workroom")
 WORKROOM_DIR = Path(__file__).resolve().parents[2] / "workroom"
 RUNNER = WORKROOM_DIR / "june_runner.py"
 CHECK_SCRIPT = Path(__file__).resolve().parents[2] / "deploy" / "workroom-check.sh"
-IMAGE = "june-workroom:1"
+IMAGE = "june-workroom:2"
 NAME = "june-workroom"
 MAX_LINE = 96 * 1024 * 1024
 MOST_STREAMS = 256
@@ -113,6 +116,13 @@ class Backend:
     isolation = "none"
     network = "none"
     detail = ""
+    container = NAME  # the room's own name; one per room
+
+    def for_room(self, label: str) -> Backend:
+        """The same back end for another room, with a name of its own (``june-workroom-<label>``)."""
+        other = copy.copy(self)
+        other.container = f"{NAME}-{label}"
+        return other
 
     def available(self) -> bool:
         raise NotImplementedError
@@ -170,14 +180,14 @@ class AppleContainer(Backend):
             await _call([self.program, "network", "create", "--internal", self.network_name])
 
     def start_command(self) -> list[str]:
-        return [self.program, "run", "--interactive", "--rm", "--name", NAME, "--network", self.network_name,
+        return [self.program, "run", "--interactive", "--rm", "--name", self.container, "--network", self.network_name,
                 "--no-dns", "--cap-drop", "ALL", "--cpus", "2", "--memory", "2G", IMAGE]  # fmt: skip
 
     def stop_command(self) -> list[str]:
-        return [self.program, "stop", NAME]
+        return [self.program, "stop", self.container]
 
     def root_command(self, argv: Sequence[str]) -> list[str]:
-        return [self.program, "exec", "--interactive", "--user", "root", NAME, *argv]
+        return [self.program, "exec", "--interactive", "--user", "root", self.container, *argv]
 
     def build_commands(self, context: Path) -> list[list[str]]:
         return [[self.program, "build", "--tag", IMAGE, "--file", str(context / "Containerfile"), str(context)]]
@@ -218,14 +228,14 @@ class Lima(Backend):
             await _call([self.program, "start", "--tty=false", self.VM])
 
     def start_command(self) -> list[str]:
-        return self._in_vm("nerdctl", "run", "--interactive", "--rm", "--name", NAME, "--network", "none",
+        return self._in_vm("nerdctl", "run", "--interactive", "--rm", "--name", self.container, "--network", "none",
                            "--cap-drop", "ALL", "--security-opt", "no-new-privileges", IMAGE)  # fmt: skip
 
     def stop_command(self) -> list[str]:
-        return self._in_vm("nerdctl", "stop", NAME)
+        return self._in_vm("nerdctl", "stop", self.container)
 
     def root_command(self, argv: Sequence[str]) -> list[str]:
-        return self._in_vm("nerdctl", "exec", "--interactive", "--user", "root", NAME, *argv)
+        return self._in_vm("nerdctl", "exec", "--interactive", "--user", "root", self.container, *argv)
 
     def build_commands(self, context: Path) -> list[list[str]]:
         inside = "/tmp/june-workroom-build"
@@ -258,15 +268,15 @@ class Podman(Backend):
 
     def start_command(self) -> list[str]:
         runtime = ["--runtime", self.runsc] if self.runsc else []
-        return [self.program, "run", "--interactive", "--rm", "--name", NAME, "--network", "none", *runtime,
+        return [self.program, "run", "--interactive", "--rm", "--name", self.container, "--network", "none", *runtime,
                 "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "1024",
                 "--memory", "2g", "--log-driver", "none", "--http-proxy=false", IMAGE]  # fmt: skip
 
     def stop_command(self) -> list[str]:
-        return [self.program, "stop", NAME]
+        return [self.program, "stop", self.container]
 
     def root_command(self, argv: Sequence[str]) -> list[str]:
-        return [self.program, "exec", "--interactive", "--user", "root", NAME, *argv]
+        return [self.program, "exec", "--interactive", "--user", "root", self.container, *argv]
 
     def build_commands(self, context: Path) -> list[list[str]]:
         return [[self.program, "build", "--tag", IMAGE, "--file", str(context / "Containerfile"), str(context)]]
@@ -282,6 +292,12 @@ class Fake(Backend):
 
     def __init__(self, root: Path | None = None) -> None:
         self.root = root
+
+    def for_room(self, label: str) -> Fake:
+        other = super().for_room(label)
+        if other.root is not None:
+            other.root = other.root / label
+        return other
 
     def available(self) -> bool:
         return RUNNER.exists()
@@ -301,16 +317,28 @@ class Fake(Backend):
 BACKENDS: tuple[type[Backend], ...] = (AppleContainer, Lima, Podman)
 
 
-def pick_backend(prefer: str | None = None) -> Backend:
-    """The first back end that is installed here, or ``prefer`` if it is. Raises ``WorkroomUnavailable``."""
+def pick_backend(prefer: str | None = None, *, sealed: bool = False) -> Backend:
+    """The first back end that is installed here, or ``prefer`` if it is. Raises ``WorkroomUnavailable``.
+
+    ``sealed``: only a back end whose rooms have no network of their own (``network == "none"``), so the proxy is
+    their only way out. June's hands use only those (``rooms.py``)."""
     if prefer == "fake":
         return Fake()
     choices = [kind() for kind in BACKENDS if prefer in (None, kind.name)]
     if prefer and not choices:
         raise WorkroomUnavailable(f"There is no workroom back end called {prefer}.")
+    unsealed = ""
     for backend in choices:
         if backend.available():
+            if sealed and backend.network != "none":
+                unsealed = (
+                    f"The {backend.name} back end gives its rooms a {backend.network} network, which can reach this "
+                    "machine without the gate, so June doesn't put her hands there."
+                )
+                continue
             return backend
+    if unsealed:
+        raise WorkroomUnavailable(unsealed)
     raise WorkroomUnavailable(NO_BACKEND if prefer is None else f"The {prefer} back end isn't installed here. {NO_BACKEND}")
 
 
@@ -362,23 +390,46 @@ def _decode(value: object) -> bytes:
         raise WorkroomError("The workroom sent something that isn't data.") from None
 
 
+# How the room reaches the proxy: its address on this machine, or a callable that gets a connection to it for this
+# room (``EgressProxy.open``), so the proxy knows which room every request came from.
+Egress = tuple[str, int] | Callable[[str], Awaitable[tuple[asyncio.StreamReader, asyncio.StreamWriter]]]
+
+
+@dataclass
+class Spawned:
+    """A long-lived program in the room. ``reader`` and ``writer`` are its stream; ``close`` stops it."""
+
+    room: Workroom
+    number: int
+    reader: asyncio.StreamReader
+    writer: asyncio.StreamWriter
+    pid: int | None = None  # inside the room
+
+    async def close(self) -> None:
+        self.writer.close()
+        await self.room._close_stream(self.number)
+
+
 class Workroom:
-    def __init__(self, backend: Backend, *, egress: tuple[str, int] | None = None) -> None:
+    def __init__(self, backend: Backend, *, egress: Egress | None = None, label: str = "room") -> None:
         self.backend = backend
         self.egress = egress  # where the proxy listens on this machine; None: no internet at all
+        self.label = label  # which room this is, for the proxy: commands, browser, tool-<name>
         self.proxy_inside: str | None = None  # where the room's own programs find the proxy
+        self.root_inside: str | None = None  # the room's work folder, as its programs see it
         self._child: asyncio.subprocess.Process | None = None
         self._tasks: set[asyncio.Task] = set()
         self._waiting: dict[int, asyncio.Future] = {}
         self._streams: dict[int, asyncio.StreamWriter] = {}
         self._ended: dict[int, set[str]] = {}
         self._next = 1
+        self._next_program = -1  # streams for programs the core starts count down from -1
         self._lock = asyncio.Lock()
         self._last_words = bytearray()
         self._stderr: asyncio.Task | None = None
 
     @classmethod
-    def pick(cls, prefer: str | None = None, *, egress: tuple[str, int] | None = None) -> Workroom:
+    def pick(cls, prefer: str | None = None, *, egress: Egress | None = None) -> Workroom:
         return cls(pick_backend(prefer), egress=egress)
 
     @property
@@ -417,8 +468,9 @@ class Workroom:
             message = self._why_stopped(words)
             await self.stop()
             raise WorkroomError(message)
-        proxy = hello.get("proxy")
+        proxy, root = hello.get("proxy"), hello.get("root")
         self.proxy_inside = f"http://{proxy}" if isinstance(proxy, str) and len(proxy) < 100 else None
+        self.root_inside = root if isinstance(root, str) and root.startswith("/") and len(root) < 1000 else None
         self._spawn(self._read())
 
     async def _hello(self) -> dict | None:
@@ -537,6 +589,60 @@ class Workroom:
     async def get(self, path: str) -> bytes:
         return _decode((await self._ask({"op": "get", "path": path}, seconds=120)).get("data"))
 
+    async def scan(self, path: str) -> list[tuple[str, str, int, int, str]]:
+        """Everything under a folder of the work folder: (path, kind, size, mode, sha-256). Kind is "d", "f", "l"
+        (a link), "o", or "?" (couldn't be read: what is under it is unknown, not gone). What the room says is
+        checked here: a bad entry is an error, never a guess."""
+        entries = (await self._ask({"op": "scan", "path": path}, seconds=300)).get("entries")
+        if not isinstance(entries, list):
+            raise WorkroomError("The workroom sent a list that isn't one.")
+        found = []
+        for entry in entries:
+            if not (isinstance(entry, list) and len(entry) == 5 and isinstance(entry[0], str) and entry[1] in ("d", "f", "l", "o", "?")
+                    and type(entry[2]) is int and type(entry[3]) is int and isinstance(entry[4], str)):  # fmt: skip
+                raise WorkroomError("The workroom sent a list that isn't one.")
+            found.append((entry[0], entry[1], entry[2], entry[3], entry[4]))
+        return found
+
+    async def remove(self, paths: Sequence[str]) -> None:
+        """Remove files, links and empty folders under the work folder."""
+        if paths:
+            await self._ask({"op": "remove", "paths": list(paths)}, seconds=120)
+
+    async def spawn(
+        self, argv: Sequence[str], *, pipe: str = "stdio", cwd: str = ".", env: dict[str, str] | None = None,
+        seconds: float = 60,
+    ) -> Spawned:
+        """Start a long-lived program in the room. Its stream is its standard input and output (``stdio``), or
+        Chromium's debugging pipe (``cdp``: descriptors 3 and 4). Nothing else in the room can reach that stream."""
+        number = self._next_program
+        self._next_program -= 1
+        ours, theirs = socket.socketpair()
+        try:
+            inner_reader, inner_writer = await asyncio.open_connection(sock=ours, limit=MAX_LINE)
+            reader, writer = await asyncio.open_connection(sock=theirs, limit=MAX_LINE)
+        except BaseException:
+            ours.close()
+            theirs.close()
+            raise
+        self._streams[number], self._ended[number] = inner_writer, set()
+        self._spawn(self._pump(number, inner_reader))
+        message = {"op": "spawn", "argv": [str(part) for part in argv], "stream": number, "pipe": pipe, "cwd": cwd, "env": env}
+        try:
+            reply = await self._ask(message, seconds=seconds)
+        except BaseException:
+            self._drop(number)
+            writer.close()
+            raise
+        pid = reply.get("pid")
+        return Spawned(self, number, reader, writer, pid if type(pid) is int else None)
+
+    async def _close_stream(self, number: int) -> None:
+        if number in self._streams:
+            self._drop(number)
+            with contextlib.suppress(WorkroomError):
+                await self._send({"op": "close", "stream": number})
+
     async def check(self, script: Path = CHECK_SCRIPT, *, seconds: float = 300) -> RunResult:
         """Run the escape check as root inside the running room."""
         command = self.backend.root_command(["bash", "-s"])
@@ -584,13 +690,17 @@ class Workroom:
         if type(number) is not int:
             return
         if op == "open":
-            if self.egress is None or number in self._streams or len(self._streams) >= MOST_STREAMS:
+            # The room opens streams numbered above zero; below zero are the programs the core started.
+            if self.egress is None or number <= 0 or number in self._streams or len(self._streams) >= MOST_STREAMS:
                 await self._send({"op": "close", "stream": number})
                 return
             try:
                 async with asyncio.timeout(10):
-                    reader, writer = await asyncio.open_connection(*self.egress)
-            except (OSError, TimeoutError):
+                    if callable(self.egress):
+                        reader, writer = await self.egress(self.label)
+                    else:
+                        reader, writer = await asyncio.open_connection(*self.egress)
+            except Exception:  # no proxy now: that stream goes nowhere, and the channel carries on
                 await self._send({"op": "close", "stream": number})
                 return
             self._streams[number], self._ended[number] = writer, set()
