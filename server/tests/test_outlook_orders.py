@@ -69,15 +69,19 @@ class HeldClears:
 
 
 class Case:
+    """One order, played against one Outlook. Every step that can wait (a Connect, a callback, the OK, a disconnect) is a
+    task, so a later step can come while an earlier one is still waiting: for Microsoft, for Keys, or for the
+    lifecycle lock. The order of the steps is the order they reach the server."""
+
     def __init__(self, outlook: Outlook, ms: FakeMicrosoft, threads: bool) -> None:
         self.outlook, self.ms, self.threads = outlook, ms, threads
-        self.backs: dict[str, dict] = {}
-        self.holds: dict[str, object] = {}
+        event = threading.Event if threads else asyncio.Event
+        self.holds = {"1": event(), "2": event()}  # Microsoft's answer to each sign-in's code waits for its R step
+        self.started: dict[str, asyncio.Task] = {}
+        self.backs: dict[str, dict | None] = {}
         self.tasks: list[asyncio.Task] = []
         self.asks: list[tuple[str, int]] = []  # (the user waiting, the generation) for each OK asked for
-        self.approved: set[str] = set()  # the users the owner approved, each while it was the one waiting
-        self.disconnected = False
-        self.asks_after_disconnect = 0
+        self.approved: set[str] = set()  # the users the owner approved, each from the card asked about it
         self.cleared = threading.Event()  # step X: the disconnect's clear reaches Keys
         if outlook.keys is not None:
             outlook.keys = HeldClears(outlook.keys, self.cleared)
@@ -85,39 +89,46 @@ class Case:
 
     def ask(self, outlook: Outlook) -> None:
         self.asks.append((outlook.vault.load().user, outlook.generation))
-        if self.disconnected:
-            self.asks_after_disconnect += 1
+
+    async def _start(self, number: str, device: str, user: str) -> None:
+        started = await self.outlook.connect(device)
+        if started.next == "done":  # an approved account that still works: there is nothing to sign in to
+            self.backs[number] = None
+            return
+        self.ms.user = user
+        back = self.ms.sign_in(started.url)
+        self.ms.code_holds[back["code"]] = self.holds[number]
+        self.backs[number] = back
+
+    async def _come_back(self, number: str, device: str) -> None:
+        await self.started[number]
+        back = self.backs.get(number)
+        if back is not None:
+            await self.outlook.take_code(back["state"], back["code"], None, device)
+
+    async def _approve(self, user: str, generation: int) -> None:
+        if self.outlook.generation != generation:  # as the card checks: the sign-in it was about is gone
+            return
+        await self.outlook.approve()
+        self.approved.add(user)
 
     async def step(self, name: str) -> None:
+        number = name[1:]
         if name in ("C1", "C2"):
-            device, self.ms.user = ("dev-a", USER) if name == "C1" else ("dev-b", OTHER_USER)
-            started = await self.outlook.connect(device)
-            if started.next == "done":  # an approved account that still works: there is nothing to sign in to
-                self.backs[name[1]] = None
-                return
-            back = self.ms.sign_in(started.url)
-            self.backs[name[1]] = back
-            hold = threading.Event() if self.threads else asyncio.Event()
-            self.holds[name[1]] = self.ms.code_holds[back["code"]] = hold
-            self.disconnected = False  # a sign-in after the disconnect may be saved and asked about
+            device, user = ("dev-a", USER) if number == "1" else ("dev-b", OTHER_USER)
+            self.started[number] = asyncio.create_task(self._start(number, device, user))
+            self.tasks.append(self.started[number])
         elif name in ("K1", "K2"):
-            back, device = self.backs[name[1]], "dev-a" if name == "K1" else "dev-b"
-            if back is None:
-                return
-            self.tasks.append(asyncio.create_task(self.outlook.take_code(back["state"], back["code"], None, device)))
+            self.tasks.append(asyncio.create_task(self._come_back(number, "dev-a" if number == "1" else "dev-b")))
         elif name == "D":
-            self.disconnected = True
             self.tasks.append(asyncio.create_task(self.outlook.disconnect(False)))
         elif name in ("R1", "R2"):
-            if name[1] in self.holds:
-                self.holds[name[1]].set()
+            self.holds[number].set()
+        elif name == "A":
+            if self.asks and self.outlook.status == "connecting" and self.asks[-1][1] == self.outlook.generation:
+                self.tasks.append(asyncio.create_task(self._approve(*self.asks[-1])))
         elif name == "X":
             self.cleared.set()
-        elif name == "A":
-            if self.asks and self.outlook.status == "connecting" and self.asks[-1][1] == self.outlook.generation:  # as the card checks
-                user = self.outlook.vault.load().user
-                await self.outlook.approve()
-                self.approved.add(user)
 
     async def settle(self) -> None:
         for _ in range(8 if not self.threads else 3):
@@ -131,8 +142,8 @@ class Case:
             hold.set()
         self.cleared.set()
         done = await asyncio.gather(*self.tasks, return_exceptions=True)
-        for result in done:
-            assert result is None or isinstance(result, (bool, ApiError)), result  # nothing else may go wrong
+        for result in done:  # nothing may go wrong but what the server answers a late or replaced request with
+            assert result is None or isinstance(result, (bool, ApiError, RuntimeError)), result
 
 
 def check(case: Case, order, held: dict | None) -> None:
@@ -148,7 +159,7 @@ def check(case: Case, order, held: dict | None) -> None:
         assert saved.refresh_token in case.ms.issued, where
     if order.index("D") > order.index("C2"):  # the owner's disconnect came after both sign-ins started
         assert saved is None and not held and case.outlook.status == "off", where
-        assert case.asks_after_disconnect == 0, where
+        assert not case.asks or case.asks[-1][1] != case.outlook.generation, where  # no card left that could still connect
     if saved is not None and saved.approved:
         assert saved.user in case.approved, where
     if saved is not None:
@@ -171,7 +182,8 @@ def test_every_order_obeys_the_rule_with_keys_on(real_settings, start_keys, tmp_
     for number, order in enumerate(SAMPLE_ON):
         ms = FakeMicrosoft()
         keys.keys.upstream = lambda host, ms=ms: FakeConnection(ms, host)
-        keys.client.outlook_clear(2**62)  # nothing left from the case before
+        keys.keys.outlook.path.unlink(missing_ok=True)  # nothing left from the case before
+        keys.keys.outlook.floor_path.unlink(missing_ok=True)
         outlook = Outlook(settings, tmp_path / f"case{number}", keys=KeysClient(keys.keys.cfg.socket, timeout=20))
         case = Case(outlook, ms, threads=True)
         asyncio.run(case.run(order))

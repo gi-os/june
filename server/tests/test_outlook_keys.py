@@ -141,7 +141,6 @@ def signed_in_keys(keys, ms, epoch: int = 1000, client_id: str = CLIENT_ID) -> N
     challenge = Challenge.new()
     back = ms.sign_in(authorize_url(client_id, None, "s" * 43, challenge))
     keys.client.outlook_trade(client_id, None, back["code"], challenge.verifier, "", None, epoch)
-    assert keys.client.outlook_commit(epoch)
 
 
 def test_keys_refreshes_an_old_token_once_at_the_pinned_tenant_and_keeps_the_rotated_one(keys, ms):
@@ -221,18 +220,31 @@ def test_a_clear_removes_its_epoch_and_older_never_newer(keys, ms):
     assert keys.client.outlook_clear(5000) is True and not keys_file(keys).exists()
 
 
-def test_a_trade_is_used_only_once_committed_and_a_discard_never_touches_what_is_used(keys, ms):
-    signed_in_keys(keys, ms, epoch=1000)
-    in_use = keys_file(keys).read_text()
-    from june_server.outlook.microsoft import Challenge, authorize_url
+def test_a_trade_that_lands_after_the_clear_meant_to_stop_it_is_refused(keys, ms):
+    assert keys.client.outlook_clear(1500) is False  # nothing held yet, but the floor rises
+    with pytest.raises(KeysError) as said:
+        signed_in_keys(keys, ms, epoch=1500)
+    assert (said.value.kind, said.value.code) == ("refused", "stale") and not keys_file(keys).exists()
+    signed_in_keys(keys, ms, epoch=1501)  # a sign-in after it is fine
+    assert keys_file(keys).exists()
 
-    challenge = Challenge.new()
-    back = ms.sign_in(authorize_url(CLIENT_ID, None, "s" * 43, challenge))
-    keys.client.outlook_trade(CLIENT_ID, None, back["code"], challenge.verifier, "", None, 1001)  # the same account again
-    assert keys_file(keys).read_text() == in_use  # aside, not in use
-    assert keys.client.outlook_discard(1001) is True and keys_file(keys).read_text() == in_use
-    assert keys.client.outlook_commit(1001) is False  # nothing aside to commit any more
 
+def test_a_trade_keys_doesnt_answer_in_time_leaves_no_tokens_without_an_account(real_settings, keys, ms, tmp_path, monkeypatch):
+    from june_server.outlook import service
+
+    monkeypatch.setattr(service, "LIMIT", 0.5)
+    outlook = Outlook(settings_for(real_settings, keys), tmp_path, keys=KeysClient(keys.keys.cfg.socket, timeout=20))
+
+    async def go():
+        back = ms.sign_in((await outlook.connect("dev-a")).url)
+        ms.gate = threading.Event()  # Microsoft is slow: Keys is still trading when Core gives up
+        assert await outlook.take_code(back["state"], back["code"], None, "dev-a")
+
+    asyncio.run(go())
+    assert outlook.vault.load() is None and outlook.status == "error"
+    ms.gate.set()  # the trade lands in Keys after all, and then Core's clear at its epoch
+    until(lambda: not keys_file(keys).exists() and keys.keys.outlook._floor() > 0)
+    assert not keys_file(keys).exists()
 
 def test_an_older_sign_in_never_replaces_a_newer_ones_tokens(keys, ms):
     signed_in_keys(keys, ms, epoch=2000)
@@ -267,56 +279,6 @@ def test_a_disconnect_that_lands_late_leaves_a_later_sign_in_alone(keys, ms):
     disconnect_at = 1000
     signed_in_keys(keys, ms, epoch=2000)  # signed in again after the disconnect, and Keys got that first
     assert keys.client.outlook_clear(disconnect_at) is False and keys_file(keys).exists()
-
-
-def test_a_late_clean_up_never_deletes_a_newer_sign_ins_tokens(real_settings, keys, ms, tmp_path):
-    outlook = Outlook(settings_for(real_settings, keys), tmp_path, keys=KeysClient(keys.keys.cfg.socket, timeout=20))
-
-    async def go():
-        first = ms.sign_in((await outlook.connect("dev-a")).url)
-        held = ms.gate = threading.Event()
-        late = asyncio.create_task(outlook.take_code(first["state"], first["code"], None, "dev-a"))
-        await asyncio.to_thread(ms.parked.wait, 10)  # Keys is trading the first code, holding its lock
-        out = asyncio.create_task(outlook.disconnect(False))
-        await asyncio.sleep(0.1)
-        second = ms.sign_in((await outlook.connect("dev-b")).url)  # the owner signs in again from another phone
-        replacement = asyncio.create_task(outlook.take_code(second["state"], second["code"], None, "dev-b"))
-        await asyncio.sleep(0.1)
-        ms.gate = None
-        held.set()
-        await asyncio.gather(late, out, replacement)
-
-    asyncio.run(go())
-    saved = outlook.vault.load()
-    assert saved is not None and outlook.status == "connecting"
-    held = json.loads(keys_file(keys).read_text())
-    assert (held["user"], held["epoch"]) == (saved.user, outlook._epoch)  # the replacement's tokens, still there
-
-
-def test_an_ok_never_moves_to_another_account_through_keys(real_settings, keys, ms, tmp_path):
-    outlook = Outlook(settings_for(real_settings, keys), tmp_path, keys=KeysClient(keys.keys.cfg.socket, timeout=20))
-
-    async def go():
-        first = ms.sign_in((await outlook.connect("dev-a")).url)
-        held = ms.gate = threading.Event()
-        one = asyncio.create_task(outlook.take_code(first["state"], first["code"], None, "dev-a"))
-        await asyncio.to_thread(ms.parked.wait, 10)
-        ms.user = OTHER_USER
-        second = ms.sign_in((await outlook.connect("dev-b")).url)
-        later = ms.gate = threading.Event()
-        ms.parked.clear()
-        two = asyncio.create_task(outlook.take_code(second["state"], second["code"], None, "dev-b"))
-        held.set()
-        await one
-        with pytest.raises(RuntimeError):
-            await outlook.approve()  # the first sign-in was replaced: nothing saved to approve
-        later.set()
-        await two
-
-    asyncio.run(go())
-    saved = outlook.vault.load()
-    assert (saved.user, saved.approved) == (subject(OTHER_USER), False)
-    assert json.loads(keys_file(keys).read_text())["user"] == subject(OTHER_USER)
 
 
 def test_tokens_made_before_keys_was_on_leave_core(real_settings, keys, ms, tmp_path):

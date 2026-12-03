@@ -89,18 +89,9 @@ class KeysClient:
         """That Keys has a working token (refreshed if it had to be). Never the token."""
         self._ask("POST", "/outlook/check", {})
 
-    def outlook_commit(self, epoch: int) -> bool:
-        """Put the tokens traded at ``epoch`` in use. False when they aren't aside any more (a disconnect came first)."""
-        value, _ = self._ask("POST", "/outlook/commit", {"epoch": epoch})
-        return bool(isinstance(value, dict) and value.get("committed"))
-
-    def outlook_discard(self, epoch: int) -> bool:
-        """Drop the tokens traded at ``epoch``, if still aside. Tokens in use are never touched."""
-        value, _ = self._ask("POST", "/outlook/discard", {"epoch": epoch})
-        return bool(isinstance(value, dict) and value.get("discarded"))
-
     def outlook_clear(self, epoch: int) -> bool:
-        """A disconnect at ``epoch``: Keys removes what it holds at that epoch or older, never anything newer."""
+        """A disconnect (or an abandoned sign-in) at ``epoch``: Keys raises its floor to it and removes the tokens if
+        they were kept at that epoch or older, never newer ones."""
         value, _ = self._ask("POST", "/outlook/clear", {"epoch": epoch})
         return bool(isinstance(value, dict) and value.get("cleared"))
 
