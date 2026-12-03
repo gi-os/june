@@ -374,6 +374,7 @@ def pushing(real_settings, tmp_path, key, now, monkeypatch):  # noqa: F811
         real_settings, push=PushSettings(key_file=str(key[1]), key_id=KEY_ID, team_id=TEAM_ID, bundle_id=BUNDLE)
     )
     client = start(settings)
+    client.patch("/v1/notifications", json={"private": False})  # these tests are about the words a push has
     assert client.put("/v1/devices/push", json={"token": TOKEN, "environment": "development"}).status_code == 204
     yield client, fake
     client.__exit__(None, None, None)

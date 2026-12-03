@@ -178,6 +178,7 @@ NOTIFICATION_SETTINGS = {
     "on": boolean,
     "kinds": {"needs_you": boolean, "reminders": boolean, "done": boolean, "suggestions": boolean, "recap": boolean},
     "quiet": Opt({"from": clock, "to": clock}),
+    "private": Opt(boolean),  # 0.10: pushes with no words (PR 124)
 }
 ACTIVITY = {
     "id": prefixed("atv_"),
