@@ -40,8 +40,21 @@ def test_every_documented_endpoint_is_served(anon):
     assert documented - served(anon.app) - ARRIVING_IN_OTHER_PULL_REQUESTS == set()
 
 
+# Served for contract 0.11 (PR 139), which is not merged yet. Take each one out when docs/api.md has it.
+AHEAD_OF_THE_DOC = {
+    ("POST", "/meetings"),
+    ("GET", "/meetings/{}/transcript"),
+    ("POST", "/meetings/{}/uploads"),
+    ("GET", "/meetings/{}/uploads/{}"),
+    ("PUT", "/meetings/{}/uploads/{}/parts/{}"),
+    ("POST", "/meetings/{}/uploads/{}/done"),
+    ("DELETE", "/meetings/{}/uploads/{}"),
+    ("POST", "/meetings/{}/recording/retry"),
+}
+
+
 def test_nothing_undocumented_is_served(anon):
-    assert served(anon.app) - contract.documented_endpoints() - contract.AHEAD_OF_DOC == set()
+    assert served(anon.app) - contract.documented_endpoints() - contract.AHEAD_OF_DOC - AHEAD_OF_THE_DOC == set()
 
 
 def test_the_documented_sockets_are_the_call_and_the_browser():

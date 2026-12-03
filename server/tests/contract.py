@@ -555,10 +555,24 @@ MEETING = {
         "decisions": [text],
         "action_items": [text],
         "owed": Opt([{"text": text, "due": Opt(date), "to": Opt(text)}]),
+        # since 0.11
+        "items": Opt([{
+            "kind": OneOf("decision", "action", "owed", "point"),
+            "text": text,
+            "at_s": Opt(integer),
+            "who": Opt(text),
+            "quote": Opt(text),
+        }]),
     }),
     "recording": OneOf("none", "processing", "done"),
     "space": Opt(OneOf("work")),
     "service": Opt({"source_id": prefixed("svc_"), "name": text, "url": Opt(https)}),
+    "progress": Opt({"stage": OneOf("uploading", "transcribing", "writing", "done", "failed"), "percent": Opt(integer), "detail": Opt(text)}),
+}
+UPLOAD = {"id": prefixed("upl_"), "part_size": integer, "parts": [integer], "bytes": integer, "expires_at": iso_time}
+TRANSCRIPT = {
+    "meeting_id": prefixed("mtg_"),
+    "segments": [{"at_s": integer, "until_s": integer, "who": Opt(text), "text": text}],
 }
 ACCOUNT = {
     "id": ident,
