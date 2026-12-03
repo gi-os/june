@@ -3,6 +3,7 @@
 Every name, number and address here is invented.
 """
 
+import datetime as dt
 from types import SimpleNamespace
 
 from inbox_rig import rig  # noqa: F401 (the fixture)
@@ -243,3 +244,31 @@ def test_a_fact_noted_in_a_chat_a_cloud_model_took_part_in_is_not_held_back_by_i
     store.add_fact(page.id, "Maya is allergic to dogs.", source=Source("chat", "src_other", "Home chat"), origin="outside")
     seen = shielded([store.get(page.id)], {"health"}, cloud_sources={"src_claude"})
     assert texts(seen) == ["Maya is allergic to cats."]
+
+
+def legacy_fact(fact_id, text):
+    return pagefile.Fact(id=fact_id, date=dt.date(2026, 12, 1), text=text, source=BANK, origin="outside")  # no tags: from before
+
+
+def test_undoing_one_import_keeps_the_tags_of_the_facts_next_to_it(tmp_path):
+    store = WikiStore(tmp_path / "wiki")
+    page = store.create("person", "Robin")
+    for fact_id, change in (("fact_b", "chg_second"), ("fact_a", "chg_first")):
+        old = store.get(page.id)
+        old.facts.append(legacy_fact(fact_id, f"Sent an invoice {fact_id}."))
+        store.put(old, change=change)
+    store.set_categories(page.id, "fact_b", ["location"])  # the owner's own call: not what the rules would say
+    assert store.tag_untagged() == 1  # fact_a gets the rules' tags, in the line next to fact_b (the owner's)
+    store.undo("chg_first")
+    left = store.get(page.id).facts
+    assert [(f.id, f.categories) for f in left] == [("fact_b", ["location"])]
+
+
+def test_undoing_the_import_that_made_a_page_works_after_its_facts_were_tagged(tmp_path):
+    store = WikiStore(tmp_path / "wiki")
+    made = pagefile.Page(id="pg_new", kind="person", title="Robin", created=dt.date(2026, 12, 1), updated=dt.datetime(2026, 12, 1, tzinfo=dt.timezone.utc))
+    made.facts = [legacy_fact("fact_a", "Sent an invoice.")]
+    store.put(made, change="chg_new_page")
+    assert store.tag_untagged() == 1
+    store.undo("chg_new_page")
+    assert store.find("Robin") is None

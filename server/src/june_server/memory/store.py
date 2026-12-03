@@ -79,6 +79,14 @@ class Removed(WikiError):
 _CLASH = re.compile(r"<<<<<<< [^\n]*\n(?P<ours>.*?)\|\|\|\|\|\|\| [^\n]*\n(?P<base>.*?)=======\n(?P<theirs>.*?)>>>>>>> [^\n]*\n", re.DOTALL)
 
 
+_FACT_END = re.compile(r" \^(fact_[A-Za-z0-9_]+)$")
+
+
+def _untagged(text: str) -> str:
+    """Page lines with the tags part of every fact taken off."""
+    return "".join(pagefile.strip_tags(line) + "\n" for line in text.splitlines())
+
+
 def _header_lines(text: str) -> dict[str, str] | None:
     """The ``key: value`` lines of a block, if every line is a page header line."""
     found = {}
@@ -121,9 +129,15 @@ def _settle(text: str) -> str | None:
         headers = [_header_lines(found[name]) for name in ("ours", "base", "theirs")]
         if all(header is not None for header in headers):
             return _settle_header(*headers)
-        # Later edits only tagged the facts the undo takes back (the background tagger, or you): the undo wins.
-        if "".join(pagefile.strip_tags(line) + "\n" for line in found["ours"].splitlines()) == found["base"]:
-            return found["theirs"]
+        # Later edits only tagged the facts the undo touches (the background tagger, or you): the undo wins, but
+        # a fact that stays keeps the tags it has now.
+        if _untagged(found["ours"]) == found["base"]:
+            mine = {m[1]: line for line in found["ours"].splitlines() if (m := _FACT_END.search(line))}
+            kept = []
+            for line in found["theirs"].splitlines():
+                tagged = mine.get(m[1]) if (m := _FACT_END.search(line)) else None
+                kept.append(tagged if tagged is not None and pagefile.strip_tags(tagged) == line else line)
+            return "".join(line + "\n" for line in kept)
         raise ValueError("a clash in more than the header")
 
     if not _CLASH.search(text):
@@ -825,12 +839,14 @@ class WikiStore:
         return self.changed_since(before)
 
     def _settled(self) -> bool:
-        """After a revert stopped on conflicts: whether they were only page header lines (see ``_settle``),
+        """After a revert stopped on conflicts: whether they were only page header lines or tags (see ``_settle``),
         now settled so the undo can go on."""
         names = self._git("diff", "--name-only", "--diff-filter=U", check=False).split()
         if not names:
             return False
         for name in names:
+            if self._tags_only_delete(name):
+                continue
             try:
                 settled = _settle((self.root / name).read_text(encoding="utf-8"))
             except OSError:
@@ -838,6 +854,18 @@ class WikiStore:
             if settled is None:
                 return False
             (self.root / name).write_text(settled, encoding="utf-8")
-        self._git("add", "--", *names)
+            self._git("add", "--", name)
         self._git("revert", "--quit", check=False)
+        return True
+
+    def _tags_only_delete(self, name: str) -> bool:
+        """The undo deletes a page that later edits changed only by tagging its facts (git reports a file changed on one
+        side and deleted on the other, with no markers in it). The undo wins: the page goes."""
+        stages = self._git("ls-files", "-u", "--", name, check=False).split("\n")
+        if sorted(line.split()[2] for line in stages if line.strip()) != ["1", "2"]:
+            return False
+        base, ours = (self._git("show", f":{stage}:{name}", check=False) for stage in ("1", "2"))
+        if _untagged(ours) != _untagged(base):
+            return False
+        self._git("rm", "-q", "-f", "--", name)
         return True
