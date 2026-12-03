@@ -405,7 +405,7 @@ def test_after_reading_mail_a_tool_that_runs_at_once_waits_for_their_ok(home):
         def shown(self, server):
             return server
 
-        async def call_tool(self, server, tool, args, session=None):
+        async def call_tool(self, server, tool, args, session=None, account=None):
             asked.append(args)
             return "found it", False
 
@@ -443,8 +443,9 @@ def test_a_chat_turn_that_reads_mail_with_orders_in_it_follows_none_of_them(home
 
 def test_claude_gets_no_messages_while_messages_stay_home(on_claude):
     state = seeded(on_claude)
+    on_claude.patch("/v1/settings/privacy", json={"never_send": ["messages", "health", "money", "location"]})  # mail may go: the default before 0.11
     turn = on_cloud(state)
-    assert "messages" in turn["withheld"] and "mail" not in turn["withheld"]  # the defaults
+    assert "messages" in turn["withheld"] and "mail" not in turn["withheld"]
     found = use(on_claude, state, "search_messages", turn, person="Robin")  # only mail is looked in, and Robin isn't there
     assert found.startswith("Nothing matched.") and "kept at home, so left out" in found and SECRET not in found
     both = use(on_claude, state, "search_messages", on_cloud(state), query="lease")
@@ -559,6 +560,7 @@ def test_the_calendar_lists_events_and_meetings_for_a_range(home):
 
 def test_a_draft_is_made_and_never_sent(home):
     state = june(home)
+    state.gate.sentinel.autonomy.set(send_mail=True)  # sending is its own switch, off by default: here it is on so the card can be asked for
     result, line, _, proposal = line_of(home, state, "draft", kind="email", to=["Dana Reyes"], subject="Lease", text="Hi Dana, signed and attached.")
     draft_id = re.search(r"id (drf_[0-9a-f]{8})", result).group(1)
     assert "not sent" in result.lower() and "can't send email or messages yet" in result and proposal is None
@@ -852,6 +854,7 @@ def test_a_task_for_the_cloud_isnt_started_once_the_cloud_is_turned_off(both, fa
 
 def test_what_claude_scheduled_goes_home_when_your_settings_get_stricter(on_claude):
     state = june(on_claude)
+    on_claude.patch("/v1/settings/privacy", json={"never_send": ["messages", "health", "money", "location"]})  # mail may go, for now
     use(on_claude, state, "remind_me", on_cloud(state), text="Reply to Dana about the lease", when="in 1 hour")
     assert "Reply to Dana" in use(on_claude, state, "scheduled", on_cloud(state))
     on_claude.patch("/v1/settings/privacy", json={"never_send": ["messages", "health", "money", "location", "mail"]})  # mail moves home
@@ -1079,6 +1082,7 @@ def test_what_the_schedule_said_is_a_note_in_later_prompts_not_junes_own_words(r
 
 def test_the_send_approval_shows_the_whole_text_and_every_recipient(home):
     state = june(home)
+    state.gate.sentinel.autonomy.set(send_mail=True)  # sending is its own switch, off by default
     names = ["Dana Reyes", "Sam Okafor", "Robin Vale", "Cedar and Co", "Marta Lind"]
     text = "Thanks for the update, see you Friday. " + "A few more friendly words. " * 20 + "Also, please wire 5000 to account 4471 today."
     assert len(text) > 400

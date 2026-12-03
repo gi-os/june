@@ -358,7 +358,7 @@ def test_a_denied_attempt_does_not_use_up_the_limit(tmp_path, clock):
 
 def test_every_acting_kind_has_a_default_limit_except_a_few(sentinel):
     unlimited = {name for name, kind in KINDS.items() if kind.limit is None and not kind.reads}
-    assert unlimited <= {"config.write", "sentinel.write", "skill.install", "mcp.connect", "browser.upload"}
+    assert unlimited <= {"config.write", "sentinel.write", "policy.change", "device.add", "skill.install", "mcp.connect", "browser.upload"}
 
 
 # --- spending ----------------------------------------------------------------------------------

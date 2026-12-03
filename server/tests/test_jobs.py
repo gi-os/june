@@ -120,6 +120,20 @@ def test_the_check_ins_are_a_job_that_can_be_paused_but_not_changed_or_deleted(c
     assert client.delete("/v1/jobs/job_checkins").status_code == 409
 
 
+def test_a_change_leaves_out_what_stays_and_never_sends_null(client):
+    """``PATCH /jobs/{id}`` in the schema: ``paused``, ``at`` and ``prompt`` may be left out but are never null."""
+    props = client.app.openapi()["components"]["schemas"]["JobPatch"]["properties"]
+    for name, kind in (("paused", "boolean"), ("at", "string"), ("prompt", "string")):
+        assert props[name] == {"title": name.title(), "type": kind}, props[name]
+    assert {"type": "null"} in props["repeat"]["anyOf"]  # a null repeat is once
+    job = make(client, kind="task", title="Morning sweep", when_text="2026-12-02 07:00").json()["job"]
+    for name in ("paused", "at", "prompt"):
+        answer = client.patch(f"/v1/jobs/{job['id']}", json={"at": "2026-12-02 08:00", name: None} if name != "at" else {"at": None})
+        assert answer.status_code == 422, (name, answer.text)
+    again = client.get(f"/v1/jobs/{job['id']}").json()
+    assert (again["at"], again["paused"], again["prompt"]) == (job["at"], job["paused"], job["prompt"])  # nothing changed
+
+
 # --- making one passes the gate ---
 
 

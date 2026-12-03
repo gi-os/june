@@ -2,6 +2,16 @@ import Foundation
 
 /// One async method per endpoint in docs/api.md. The phone-task routes (`GET /phone/tasks` and
 /// `POST /phone/tasks/{id}`) are declared by `PhoneTaskServer`, which this protocol includes.
+extension JuneAPI {
+    /// A calendar ingest record with `deleted: true` for each key (contract 0.3, `/ingest`).
+    func retireCalendarEvents(keys: [String]) async {
+        guard !keys.isEmpty else { return }
+        let items = keys.map { IngestItem(id: $0, kind: .event, at: nil, deleted: true, title: nil, text: nil, place: nil,
+                                          people: nil, imageId: nil, data: nil) }
+        _ = try? await ingest(source: .calendar, items: items)
+    }
+}
+
 protocol JuneAPI: PhoneTaskServer {
     // Pairing and status
     /// `POST /pair`, with this phone's public keys when it has them (since 0.10).
@@ -154,6 +164,18 @@ protocol JuneAPI: PhoneTaskServer {
 
     // Money (v0.3, read-only)
     func money() async throws -> MoneyResponse
+
+    // Notifications and What June did (v0.9)
+    /// `PUT /devices/push`: where to reach this phone. Sending it again replaces it.
+    func registerPush(_ registration: PushRegistration) async throws
+    /// `DELETE /devices/push`.
+    func unregisterPush() async throws
+    func notificationSettings() async throws -> NotificationSettings
+    func patchNotificationSettings(_ patch: NotificationSettingsPatch) async throws -> NotificationSettings
+    /// `GET /activity`: newest first; `before` is the id of the last item you have.
+    func activity(before: String?, limit: Int) async throws -> ActivityPage
+    /// `POST /activity/{id}/undo`. `409 conflict` once it can't be undone anymore.
+    func undoActivity(id: String) async throws -> Activity
 
     // Browser (v0.5)
     func browser() async throws -> BrowserStatus

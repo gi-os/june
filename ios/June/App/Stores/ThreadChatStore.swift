@@ -25,6 +25,8 @@ final class ThreadChatStore {
 
     @ObservationIgnored private let resolveAPI: @MainActor () -> (any JuneAPI)?
     @ObservationIgnored private var streams = 0
+    /// The last message on its way to the server: the next one goes after it, so two quick sends are answered in order.
+    @ObservationIgnored private var lastHandoff: Handoff?
     /// Steer notes that became a message: message id → the notes it holds, in order.
     @ObservationIgnored private var followed: [String: [String]] = [:]
     init(threadID: String, app: AppStore) { self.threadID = threadID; resolveAPI = { [weak app] in app?.api } }
@@ -102,15 +104,20 @@ final class ThreadChatStore {
         let pending = "pending_\(UUID().uuidString)"
         messages.append(Message(id: local, role: .you, text: trimmed, createdAt: .now, memory: [], tools: [], skills: [], model: nil,
                                 thread: threadID))
-        Task { await run(api: api, text: trimmed, local: local, pending: pending) }
+        let before = lastHandoff
+        let mine = Handoff()
+        lastHandoff = mine
+        Task { await run(api: api, text: trimmed, local: local, pending: pending, after: before, handoff: mine) }
     }
 
-    private func run(api: any JuneAPI, text: String, local: String, pending: String) async {
+    private func run(api: any JuneAPI, text: String, local: String, pending: String, after before: Handoff?, handoff: Handoff) async {
         defer {
             streams -= 1
             if streams == 0 { working = false }
+            handoff.finish()
         }
-        let queuedID = await consume(api.sendMessage(text: text, agent: nil, images: [], thread: threadID), text: text, pending: pending)
+        await before?.wait()
+        let queuedID = await consume(api.sendMessage(text: text, agent: nil, images: [], thread: threadID), text: text, pending: pending, handoff: handoff)
         // A message that waited has its server id from the `queued` event: the bubble takes it, so a reload can't double it.
         if let queuedID, let i = messages.firstIndex(where: { $0.id == local }), !messages.contains(where: { $0.id == queuedID }) {
             messages[i].id = queuedID
@@ -120,7 +127,7 @@ final class ThreadChatStore {
     /// Reads a reply's events into its placeholder (made when the first word or step comes), and the waiting place of the
     /// message while it waits.
     @discardableResult
-    private func consume(_ stream: AsyncThrowingStream<ChatEvent, Error>, text: String, pending: String) async -> String? {
+    private func consume(_ stream: AsyncThrowingStream<ChatEvent, Error>, text: String, pending: String, handoff: Handoff? = nil) async -> String? {
         var waitingID: String?
         var queuedID: String?
         var started = false
@@ -136,7 +143,10 @@ final class ThreadChatStore {
         }
         do {
             for try await event in stream {
+                handoff?.finish()     // the server has the message: the next one may go
                 switch event {
+                case .accepted:
+                    break         // only here to let the next message go (above)
                 case .queued(let id, let position):
                     waitingID = id
                     queuedID = id
