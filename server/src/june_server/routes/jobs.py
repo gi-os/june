@@ -31,7 +31,7 @@ class JobNew(Body):
     repeat: str | None = None
     prompt: str | None = None
     budget: dict | None = None
-    agent: str = "local"
+    agent: str = ""
 
 
 def _answer(made) -> dict:

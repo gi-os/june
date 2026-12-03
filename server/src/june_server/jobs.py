@@ -91,7 +91,7 @@ class Spec:
     repeat: str = ""
     prompt: str = ""
     budget: dict | None = None
-    agent: str = "local"
+    agent: str = ""  # "" is the first model that is ready
 
 
 @dataclass
@@ -260,8 +260,10 @@ class Jobs:
         if jid == CHECKINS:
             self.get(jid)
             return {"items": []}
-        item = self._item(jid)
-        found = [self._run_api(r) for r in reversed(self._recent(item.id))]
+        key = item_id(jid)
+        if key not in self.runs and not any(i.id == key for i in self.schedule.items):
+            raise not_found("Job")  # a one-time job that has fired is off the schedule, and its runs are still here
+        found = [self._run_api(r) for r in reversed(self._recent(key))]
         if before:
             ids = [r["id"] for r in found]
             if before not in ids:
@@ -324,18 +326,26 @@ class Jobs:
             return False
         return by == "you" and (who is None or who.trigger == "you")
 
-    async def _through(self, kind: str, target: str, detail: str, hand: Hand, *, turn: dict | None, ask: bool, says=None):
+    async def _through(self, kind: str, target: str, detail: str, hand: Hand, *, turn: dict | None, ask: bool, says=None, tap: bool = False):
         """The gate for something that is done when it is allowed. Returns ``("done", value)``, or
-        ``("ask", decision)`` when it needs your OK and nobody is here to give it. Raises ``ApiError`` if it is never allowed."""
+        ``("ask", decision)`` when it needs your OK and nobody is here to give it. ``ask`` forces an ask. ``tap`` is
+        you in the app: your own tap answers an ask that policy made (never one forced with ``ask``). Raises ``ApiError``
+        if it is never allowed."""
         decision = await self.state.gate.check(kind, target, detail, turn=turn, ask_anyway=ask, says=says if says is not None else "")
         if decision.denied:
             raise ApiError(409, "conflict", decision.reason)
-        if decision.needs_approval:
+        approval = "owner tap" if decision.needs_approval and tap and not ask else None
+        if decision.needs_approval and approval is None:
             return "ask", decision
         try:
-            return "done", await self.state.gate.do(decision, hand, target=target)
+            return "done", await self.state.gate.do(decision, hand, target=target, approval=approval)
         except Refused as stop:
             raise ApiError(409, "conflict", str(stop)) from None
+
+    @staticmethod
+    def _needs_ok(found) -> ApiError:
+        """A control that has no proposal of its own (pause, stop, remove) and was asked to wait for an OK: it says so, and does nothing."""
+        return ApiError(409, "conflict", f"This needs your OK first: {found.reason}")
 
     def _proposal(self, kind: str, jid: str, title: str, summary: str, details: list[tuple[str, str]], content, action, *, turn, tier_auth: bool = False) -> Proposal:
         self._number += 1
@@ -394,13 +404,27 @@ class Jobs:
             while at.astimezone().weekday() >= 5:
                 at = at_wall(at.astimezone().date() + dt.timedelta(days=1), wall)
         budget = self._budget(spec.budget)
-        agent = "claude" if spec.agent == "claude" else "local"
-        item = Item(Schedule.new_id(), spec.kind, title, at, repeat, str(spec.prompt or "").strip() if spec.kind == "task" else "", agent if spec.kind == "task" else "",
+        agent = self._agent(spec.agent) if spec.kind == "task" else ""
+        item = Item(Schedule.new_id(), spec.kind, title, at, repeat, str(spec.prompt or "").strip() if spec.kind == "task" else "", agent,
                     by="you" if by == "you" else "june", budget=budget)
         if turn is not None and turn.get("brain") is not None:
             where, model, kept = self.state.agent_tools._made_by(turn)
             item.where, item.model, item.kept = where, model, kept
+        elif agent.startswith("claude"):
+            # Made by hand for Claude: what is kept home from Claude now is what the scheduler holds it to later.
+            brain = self.state.cloud_brain()
+            item.where, item.kept = "cloud", sorted(self.state.withheld_for(brain)) if brain is not None else []
         return item
+
+    def _agent(self, wanted: str) -> str:
+        """The model a task runs on: the one asked for if the server has it, else the first that is ready (a Claude-only
+        server has no ``local``). With none ready it is ``local``, and the scheduler waits for a model."""
+        agents = self.state.agents()
+        if wanted:
+            if wanted not in {a.id for a in agents}:
+                raise invalid("That model isn't one of this server's: " + ", ".join(a.id for a in agents))
+            return wanted
+        return next((a.id for a in agents if a.ready), "local")
 
     @staticmethod
     def _when(text, now: dt.datetime) -> dt.datetime:
@@ -444,7 +468,7 @@ class Jobs:
         hand = Hand("schedule a job", _sync(self.schedule.add, item))
         what = f"{item.kind}: {item.title}"
         says = [item.title, item.prompt]
-        how, found = await self._through("job.create", item.title[:80], what, hand, turn=turn, ask=tainted, says=says)  # a run nobody watches does what Just do it allows
+        how, found = await self._through("job.create", item.title[:80], what, hand, turn=turn, ask=tainted, says=says, tap=watched)  # a run nobody watches does what Just do it allows
         if how == "done":
             self._record("scheduled", f"Scheduled “{item.title[:60]}”", "You asked" if watched else "June set it up", item, on_her_own=not watched,
                          undo=("job.remove", "Remove", {"id": job_id(item.id)}))
@@ -514,18 +538,27 @@ class Jobs:
             later["budget"] = self._budget(patch["budget"])
         if "paused" in patch and not isinstance(patch["paused"], bool):
             raise invalid("paused is true or false")
+        if "at" in later or "repeat" in later:  # one schedule, worked out once: the content, the display and the saved job all use it
+            at, repeat = later.get("at", item.at), later.get("repeat", item.repeat)
+            if repeat == "weekdays":
+                wall = wall_of(at)
+                while at.astimezone().weekday() >= 5:
+                    at = at_wall(at.astimezone().date() + dt.timedelta(days=1), wall)
+            if "at" in later or at != item.at:
+                later["at"] = at
         proposal = None
         if "paused" in patch and patch["paused"] != item.paused:
-            how, _ = await self._through("job.change", job_id(item.id), "pause" if patch["paused"] else "resume",
-                                         Hand("pause a job", _sync(self._set_paused, item, patch["paused"], by, watched)), turn=turn, ask=False)
-            if how == "done":
-                applied.append("paused" if patch["paused"] else "resumed")
+            how, found = await self._through("job.change", job_id(item.id), "pause" if patch["paused"] else "resume",
+                                             Hand("pause a job", _sync(self._set_paused, item, patch["paused"], by, watched)), turn=turn, ask=False, tap=watched)
+            if how != "done":
+                raise self._needs_ok(found)
+            applied.append("paused" if patch["paused"] else "resumed")
         if later:
             acts = self.acts(item) == "acts"
             ask = acts or not watched
             hand = Hand("change a job", _sync(self._apply, item, later))
             how, found = await self._through("job.change", job_id(item.id), ", ".join(sorted(later)), hand, turn=turn, ask=ask,
-                                             says=[later.get("prompt", ""), str(later.get("at", ""))])
+                                             says=[later.get("prompt", ""), str(later.get("at", ""))], tap=watched)
             if how == "done":
                 applied.append("changed")
                 self._record("changed", f"Changed “{item.title[:60]}”", "You asked", item)
@@ -541,17 +574,13 @@ class Jobs:
         self._record("changed", f"{'Paused' if paused else 'Resumed'} “{item.title[:60]}”", "You asked" if watched else "June asked", item, on_her_own=not watched)
 
     def _apply(self, item: Item, later: dict) -> None:
+        if "repeat" in later:
+            item.repeat = later["repeat"]
         if "at" in later:
             item.at = later["at"]
             item.retry_at, item.tries = None, 0
-            item.wall = f"{wall_of(item.at):%H:%M}" if item.repeat or later.get("repeat") else ""
-        if "repeat" in later:
-            item.repeat = later["repeat"]
+        if "at" in later or "repeat" in later:
             item.wall = f"{wall_of(item.at):%H:%M}" if item.repeat else ""
-            if "at" not in later and item.repeat == "weekdays":
-                wall = wall_of(item.at)
-                while item.at.astimezone().weekday() >= 5:
-                    item.at = at_wall(item.at.astimezone().date() + dt.timedelta(days=1), wall)
         if "prompt" in later:
             item.prompt = later["prompt"]
         if "budget" in later:
@@ -561,6 +590,7 @@ class Jobs:
     def _change_proposal(self, item: Item, later: dict, decision, turn: dict | None) -> Proposal:
         jid = job_id(item.id)
         before = (item.at, item.repeat, item.prompt, item.budget)
+        grants_then = frozenset(g.id for g in self._grants(item))
 
         def as_it_will_be() -> list[str]:
             at, repeat = later.get("at", item.at), later.get("repeat", item.repeat)
@@ -584,6 +614,8 @@ class Jobs:
         async def action() -> tuple[bool, str]:
             if item not in self.schedule.items or (item.at, item.repeat, item.prompt, item.budget) != before:
                 return False, "The job changed since, so this didn't apply. Ask again."
+            if frozenset(g.id for g in self._grants(item)) != grants_then:
+                return False, "Its grants changed since, so this didn't apply. Ask again."  # what you approved was signed for the grants it had
             again = await self.state.gate.check("job.change", jid, ", ".join(sorted(later)), turn=turn, ask_anyway=True)
             if again.denied:
                 return False, again.reason
@@ -607,8 +639,10 @@ class Jobs:
             if not isinstance(patch["paused"], bool):
                 raise invalid("paused is true or false")
             paused = patch["paused"]
-            how, _ = await self._through("job.change", CHECKINS, "pause" if paused else "resume",
-                                         Hand("pause check-ins", _sync(self._set_checkins, paused)), turn=turn, ask=False)
+            how, found = await self._through("job.change", CHECKINS, "pause" if paused else "resume",
+                                             Hand("pause check-ins", _sync(self._set_checkins, paused)), turn=turn, ask=False, tap=self._watched(turn, "you"))
+            if how != "done":
+                raise self._needs_ok(found)
         return Made(self._checkins(always=True))
 
     def _set_checkins(self, paused: bool) -> None:
@@ -627,7 +661,9 @@ class Jobs:
             self._end_grants(item, "stopped")
             self._record("changed", f"Stopped “{item.title[:60]}”", "You asked", item)
 
-        how, _ = await self._through("job.change", jid, "stop", Hand("stop a job", _sync(hand)), turn=turn, ask=False)
+        how, found = await self._through("job.change", jid, "stop", Hand("stop a job", _sync(hand)), turn=turn, ask=False, tap=self._watched(turn, "you"))
+        if how != "done":
+            raise self._needs_ok(found)
         return self.api(item)
 
     def _end_grants(self, item: Item, why: str) -> None:
@@ -648,7 +684,9 @@ class Jobs:
             self._waiting.pop(jid, None)
             self._record("removed", f"Removed “{item.title[:60]}”", "You asked", item)
 
-        await self._through("job.cancel", item.id, item.title[:80], Hand("remove a job", _sync(hand)), turn=turn, ask=False)
+        how, found = await self._through("job.cancel", item.id, item.title[:80], Hand("remove a job", _sync(hand)), turn=turn, ask=False, tap=self._watched(turn, "you"))
+        if how != "done":
+            raise self._needs_ok(found)
 
     async def _undo_remove(self, args: dict) -> None:
         with contextlib.suppress(ApiError):
@@ -658,12 +696,14 @@ class Jobs:
         item = self._item(jid)
         now = clock.now()
         last = self._recent(item.id, now)[-1:] or [None]
-        if last[0] is not None and self._run_api(last[0])["result"] == "running":
-            raise ApiError(409, "conflict", "It is running now")
+        if last[0] is not None and self._run_api(last[0])["result"] in ("running", "asked"):
+            raise ApiError(409, "conflict", "It is running now, or waiting for your OK")
         if why := self.over_budget(item, now):
             raise ApiError(409, "conflict", why)
         if self.state.gate.paused:
             raise ApiError(409, "conflict", "June is paused")
+        if self.schedule.tightened(item):  # the scheduler holds it back too
+            raise ApiError(409, "conflict", "Your privacy settings changed since this was written, so it doesn't run")
         if item.kind == "reminder":
             self.schedule._remind(item, now)
             self.ran(item, "done", "Said it, run now")

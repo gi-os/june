@@ -30,9 +30,11 @@ All hidden from the schema until contract 0.11 is on `main` (`routes/jobs.py`).
 | New time, repeat, prompt, budget | `job.change` | At once on a job that `tells` or `asks` when you ask. On a job that `acts` (it has grants), or when June asks: a proposal, always. Its content is the job as it will be. Tier `auth` when any of its grants was signed with `auth`, `tap` otherwise. Never a grant (`once` only). It applies only if the job is as it was when the proposal was made |
 | Remove | `job.cancel` | At once, with your tap |
 
-While June is paused the gate refuses all of these.
+While June is paused the gate refuses all of these. If the owner's policy says `ask` for one of them, your own tap in the app is the OK; for a run nobody is watching, or a conversation that read outside text, pause, stop and remove answer `409` ("This needs your OK first") and change nothing, rather than reporting success.
 
 The `remind_me` and `schedule_task` tools June uses in chat: after outside text is in the conversation they now make a proposal instead of setting a job that carries the taint. Reading outside text in the same turn still refuses outright, as before.
+
+A task made with no `agent` runs on the first model that is ready (so a Claude-only server gets Claude); a named model that the server doesn't have is `422`. Moving a weekday job to a weekend puts it on the next weekday, and what is approved is that moved time. A change proposal doesn't apply if the job's grants changed after it was made. Run now is refused while a run waits for an OK, and after privacy settings got stricter for a task Claude wrote. A one-time job that has fired is off the list, but its runs are still at `GET /jobs/{id}/runs`.
 
 ## Budget
 

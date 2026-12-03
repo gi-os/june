@@ -376,3 +376,89 @@ def test_jobs_survive_a_restart_with_their_runs_budget_and_pause(real_settings, 
 def test_an_old_schedule_without_the_new_fields_still_loads():
     item = Item.read({"id": "sch_a1", "kind": "reminder", "title": "x", "at": at(9, day=3).isoformat()})
     assert item.paused is False and item.budget is None
+
+
+# --- after review ---
+
+
+def tainted_turn():
+    turn = owner_turn()
+    Gate.taint(turn, "mail")
+    return turn
+
+
+def test_a_control_policy_asks_about_is_done_with_your_tap_and_never_dropped_for_a_run_nobody_watches(client):
+    state = june(client)
+    job = make(client, title="Report", when_text="2026-12-02 09:00").json()["job"]
+    for kind in ("job.cancel", "job.change"):
+        state.gate.sentinel.set_verdict(kind, "ask")
+    turn = tainted_turn()
+    # Not watched: it can't be answered here, so it says so and does nothing (before: it said done and did nothing).
+    for call in (state.jobs.remove(job["id"], turn=turn), state.jobs.stop(job["id"], turn=turn),
+                 state.jobs.change(job["id"], {"paused": True}, by="june", turn=turn)):
+        with pytest.raises(Exception) as stopped:
+            run(client, call)
+        assert getattr(stopped.value, "status", None) == 409 and "needs your OK" in stopped.value.message
+    assert state.schedule.items[0].paused is False and len(state.schedule.items) == 1
+    # You in the app: your tap is the OK.
+    assert client.patch(f"/v1/jobs/{job['id']}", json={"paused": True}).json()["job"]["paused"] is True
+    assert client.post(f"/v1/jobs/{job['id']}/stop").json()["paused"] is True
+    assert client.delete(f"/v1/jobs/{job['id']}").status_code == 204 and state.schedule.items == []
+
+
+def test_a_task_with_no_agent_goes_to_the_model_the_server_has(client, monkeypatch):
+    from types import SimpleNamespace
+
+    state = june(client)
+    monkeypatch.setattr(state, "agents", lambda: [SimpleNamespace(id="claude", ready=True)])  # a Claude-only server
+    job = make(client, kind="task", title="Sweep", when_text="2026-12-02 09:00").json()["job"]
+    item = state.schedule.items[0]
+    assert item.agent == "claude" and item.where == "cloud" and job["kind"] == "task"
+    assert make(client, kind="task", title="Other", when_text="2026-12-02 09:00", agent="nope").status_code == 422
+    monkeypatch.setattr(state, "agents", lambda: [SimpleNamespace(id="local", ready=True), SimpleNamespace(id="claude", ready=True)])
+    make(client, kind="task", title="Home", when_text="2026-12-02 10:00")
+    assert state.schedule.items[-1].agent == "local"
+
+
+def test_a_one_time_job_keeps_its_runs_after_it_fires(client):
+    job = make(client, title="Once", when_text="2026-12-02 09:00").json()["job"]
+    assert run_due(client, at(9, 1, day=2)) == [item_id(job["id"])]
+    assert june(client).schedule.items == [] and client.get(f"/v1/jobs/{job['id']}").status_code == 404
+    runs = client.get(f"/v1/jobs/{job['id']}/runs").json()["items"]
+    assert [r["result"] for r in runs] == ["done"]
+    assert client.get("/v1/jobs/job_unknown/runs").status_code == 404
+
+
+def test_a_weekday_job_moved_to_a_weekend_stays_on_a_weekday(client):
+    job = make(client, title="Standup", when_text="2026-12-02 09:00", repeat="weekdays").json()["job"]
+    moved = client.patch(f"/v1/jobs/{job['id']}", json={"at": "2026-12-05 09:00"}).json()["job"]  # a Saturday
+    assert moved["at"].startswith("2026-12-07T09:00") and moved["when"] == "Weekdays at 9:00"
+    sat = make(client, title="Plain", when_text="2026-12-05 09:00").json()["job"]
+    again = client.patch(f"/v1/jobs/{sat['id']}", json={"repeat": "weekdays"}).json()["job"]
+    assert again["at"].startswith("2026-12-07T09:00")
+
+
+def test_run_now_is_refused_while_a_run_waits_for_an_ok_or_after_privacy_got_stricter(client, monkeypatch):
+    state = june(client)
+    job = make(client, title="Often", when_text="2026-12-02 09:00", repeat="daily", budget={"per_day": 5}).json()["job"]
+    state.jobs.ran(state.schedule.items[0], "asked", "Needs you")
+    assert client.post(f"/v1/jobs/{job['id']}/run").status_code == 409
+    state.jobs.runs[state.schedule.items[0].id] = []
+    monkeypatch.setattr(state.schedule, "tightened", lambda item: True)
+    refused = client.post(f"/v1/jobs/{job['id']}/run")
+    assert refused.status_code == 409 and "privacy settings" in refused.json()["error"]["message"]
+    monkeypatch.undo()
+
+
+def test_an_approval_does_not_apply_after_the_job_got_a_new_grant(client):
+    state = june(client)
+    job = make(client, kind="task", title="File", when_text="2026-12-02 07:30").json()["job"]
+    state.grants.add(kind="file.write", target="a", mode="until", until=at(9) + dt.timedelta(days=5), trigger="schedule", source=item_id(job["id"]),
+                     approved_by={"device_id": "dev_phone", "signed_with": "tap"})
+    proposal = client.patch(f"/v1/jobs/{job['id']}", json={"prompt": "File and archive"}).json()["proposal"]
+    assert proposal["tier"] == "tap"
+    state.grants.add(kind="browser.click", target="https://shop.example", mode="until", until=at(9) + dt.timedelta(days=5), trigger="schedule",
+                     source=item_id(job["id"]), approved_by={"device_id": "dev_phone", "signed_with": "auth"})
+    done = approve(client, proposal["id"], proposal["revision"])
+    assert done["status"] == "failed" and "grants changed" in done["result"]
+    assert state.schedule.items[0].prompt != "File and archive"
