@@ -605,26 +605,61 @@ final class AppStore {
         nights = loaded
     }
 
-    func refreshChatCheckIns() async {
-        guard let api else { return }
+    /// The ids of what June says by herself, not as the reply to a message sent from here (the server's
+    /// `STANDALONE`): a check-in, what she says after you answer a card or hand the browser back, and the
+    /// schedule's notes (a reminder that came, a task that started).
+    static let ownMessagePrefixes = ["msg_checkin_", "msg_say_", "msg_sched_"]
+
+    /// Brings in what June said by herself since the chat was loaded. Returns whether anything new came.
+    @discardableResult
+    func refreshChat() async -> Bool {
+        guard let api else { return false }
         let version = apiVersion
         await loadTask?.value
         func current() -> Bool { !Task.isCancelled && version == apiVersion }
-        guard current() else { return }
+        guard current() else { return false }
         do {
             let history = try await chatHistory(from: api)
-            guard current() else { return }
+            guard current() else { return false }
             // Chat sends keep their own local IDs; don't import duplicate copies of those turns.
-            for message in history where message.role == .june && message.id.hasPrefix("msg_checkin_") {
-                insertCheckIn(message)
+            var added = false
+            for message in history where message.role == .june && Self.ownMessagePrefixes.contains(where: message.id.hasPrefix) {
+                added = insertOwn(message) || added
             }
+            return added
         } catch { if current() { fail(error) } }
+        return false
     }
 
-    private func insertCheckIn(_ checkIn: Message) {
-        guard !messages.contains(where: { $0.id == checkIn.id }) else { return }
-        let index = messages.firstIndex { $0.createdAt > checkIn.createdAt } ?? messages.endIndex
-        messages.insert(checkIn, at: index)
+    @discardableResult
+    private func insertOwn(_ message: Message) -> Bool {
+        guard !messages.contains(where: { $0.id == message.id }) else { return false }
+        let index = messages.firstIndex { $0.createdAt > message.createdAt } ?? messages.endIndex
+        messages.insert(message, at: index)
+        return true
+    }
+
+    /// How long to wait before each look, after a card from chat is answered or the browser is handed back.
+    static var listenSteps: [Duration] = [1, 2, 3, 5, 8, 13, 21, 34, 55].map { .seconds($0) }
+    @ObservationIgnored private var listening: Task<Void, Never>?
+
+    /// June says how it went by herself a few seconds after you answer a card or hand the browser back, and
+    /// the server doesn't push chat messages: look a few times, a little longer apart each time, until she has.
+    func listenForJune() {
+        listening?.cancel()
+        let version = apiVersion
+        listening = Task {
+            for step in Self.listenSteps {
+                do { try await Task.sleep(for: step) } catch { return }
+                guard version == apiVersion else { return }
+                if await refreshChat() { return }
+            }
+        }
+    }
+
+    /// A card changed to done, failed or denied. If the chat showed it, June will say something about it.
+    func cardAnswered(_ id: String) {
+        if messages.contains(where: { $0.proposals?.contains { $0.id == id } == true }) { listenForJune() }
     }
 
     private func loadCheckIn(_ id: String, cardDate: Date?) {
@@ -644,7 +679,7 @@ final class AppStore {
                     let history = try await chatHistory(from: api, before: before)
                     guard current(), !messages.contains(where: { $0.id == id }) else { return }
                     if let checkIn = history.first(where: { $0.id == id && $0.role == .june }) {
-                        insertCheckIn(checkIn)
+                        insertOwn(checkIn)
                         return
                     }
                     guard let oldest = history.first, oldest.createdAt >= earliest,

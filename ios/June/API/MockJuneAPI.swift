@@ -230,7 +230,7 @@ struct MockJuneAPI: JuneAPI {
     func chatMessages(before: String?, limit: Int) async throws -> [Message] {
         await pause()
         let tue = "2026-11-24", mon = Self.todayKey
-        let messages = history ?? [
+        let messages = history ?? ([
             Message(id: "msg_1", role: .june, text: "So the GPU box runs the model, and the Mac mini goes on the shelf by the router.",
                     createdAt: Self.at("2026-11-23", 21, 10), memory: [], tools: [], skills: [], model: "local-model"),
             Message(id: "msg_2", role: .you, text: "Where did I leave the GPU box setup?",
@@ -250,7 +250,7 @@ struct MockJuneAPI: JuneAPI {
                     images: [Self.sampleRef("img_sample_lilies", alt: "Postcard of a pond with water lilies")]),
             Message(id: "msg_7", role: .june, text: "Saved it to your Ideas board.",
                     createdAt: Self.at(mon, 9, 20), memory: [], tools: [], skills: [], model: "local-model")
-        ]
+        ] + MockState.shared.saidByHerself())
         let end = before.flatMap { id in messages.firstIndex { $0.id == id } } ?? messages.endIndex
         return Array(messages[..<end].suffix(limit))
     }
@@ -298,6 +298,7 @@ struct MockJuneAPI: JuneAPI {
                 }
                 var proposals: [Proposal]?
                 if ordering, let latte = MockState.shared.proposal("prop_latte") {
+                    MockState.shared.raisedInChat(latte.id)
                     continuation.yield(.proposal(latte))
                     proposals = [latte]
                 }

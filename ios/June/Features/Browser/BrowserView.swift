@@ -199,6 +199,7 @@ struct BrowserScreen: View {
 }
 
 private struct BrowserContent: View {
+    @Environment(AppStore.self) private var store
     let model: BrowserModel
     @State private var address = ""
     @State private var hasPendingAddressUpdate = false
@@ -357,7 +358,10 @@ private struct BrowserContent: View {
                 }
             }
             if model.canHandBack {
-                Button(model.state == .needsYou ? "Let June continue" : "Hand back") { model.send(.handBack) }
+                Button(model.state == .needsYou ? "Let June continue" : "Hand back") {
+                    model.send(.handBack)
+                    store.listenForJune()   // she goes on from here and says so in chat
+                }
                     .buttonStyle(PillButtonStyle(fill: .clay, foreground: .white, height: 48))
                     .frame(maxWidth: .infinity)
                     .accessibilityIdentifier("browserHandBack")

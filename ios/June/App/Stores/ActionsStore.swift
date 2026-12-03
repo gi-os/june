@@ -32,7 +32,11 @@ final class ActionsStore {
     }
 
     private func store(_ proposal: Proposal) {
+        let before = self.proposal(proposal.id)?.status
         if let i = proposals.firstIndex(where: { $0.id == proposal.id }) { proposals[i] = proposal } else { proposals.append(proposal) }
+        if before != proposal.status, [.done, .failed, .denied].contains(proposal.status) {
+            app.cardAnswered(proposal.id)   // June says how it went in chat, a little later
+        }
     }
 
     // MARK: Proposals
