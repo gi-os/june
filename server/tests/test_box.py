@@ -104,6 +104,19 @@ def test_the_wheel_carries_the_model_file_and_the_bakeoff():
         assert (SERVER / source).is_file()
 
 
+def test_the_docker_image_has_every_file_the_wheel_packages():
+    """The image copies only some folders before `uv sync`; a missing force-include file breaks the build."""
+    wheel = tomllib.loads((SERVER / "pyproject.toml").read_text())["tool"]["hatch"]["build"]["targets"]["wheel"]["force-include"]
+    copies = [line.split()[1:-1] for line in (SERVER / "Dockerfile").read_text().splitlines() if line.startswith("COPY ")]
+    copied = {f"{Path(source).parent}/{Path(source).name}".removeprefix("./") for sources in copies for source in sources}
+    ignored = [line.strip() for line in (SERVER / ".dockerignore").read_text().splitlines() if line.strip() and not line.startswith("#")]
+    for source in wheel:
+        assert source in copied, f"the Dockerfile does not COPY {source}"
+        assert f"!{source}" in ignored or not any(source.startswith(rule.rstrip("*/")) for rule in ignored if not rule.startswith("!")), (
+            f".dockerignore drops {source}"
+        )
+
+
 def test_a_damaged_model_file_is_named(tmp_path):
     bad = tmp_path / "models.json"
     bad.write_text("{}")
@@ -342,6 +355,17 @@ def test_pull_with_lemonade_shows_size_asks_then_runs_the_runtime_command(config
 def test_pull_without_the_lemonade_program_prints_the_command(config):
     code, out, program = pull(runtime_view(config, 13305), "gpt-oss-20b", which=lambda name: None)
     assert code == 0 and "lemonade pull ggml-org/gpt-oss-20b-GGUF:MXFP4" in out and program.ran == []
+
+
+def test_pull_for_lemonade_on_another_computer_prints_the_command_even_with_the_program_here(config):
+    for address in ("http://model-box.example:13305/v1", "http://203.0.113.7:13305/v1"):
+        view = home.load_view(config(address))
+        code, out, program = pull(view, "gpt-oss-20b", yes=True)  # the lemonade program exists here, but is not the one June uses
+        assert code == 0 and program.ran == []
+        assert "another computer" in out and "lemonade pull ggml-org/gpt-oss-20b-GGUF:MXFP4" in out
+    for address in ("http://localhost:13305/v1", "http://[::1]:13305/v1"):
+        _, _, program = pull(home.load_view(config(address)), "gpt-oss-20b", yes=True)
+        assert program.ran == [["lemonade", "pull", "ggml-org/gpt-oss-20b-GGUF:MXFP4"]]
 
 
 def test_pull_with_llama_server_prints_the_exact_command_sized_to_the_memory(config):

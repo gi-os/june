@@ -15,12 +15,14 @@ import argparse
 import asyncio
 import datetime as dt
 import importlib.util
+import ipaddress
 import json
 import shutil
 import subprocess
 import sys
 from collections.abc import Callable
 from pathlib import Path
+from urllib.parse import urlparse
 
 from . import brain, tomlwrite
 from .catalog import (
@@ -267,6 +269,17 @@ def describe(entry: dict) -> list[str]:
 # --- pull ------------------------------------------------------------------------------------
 
 
+def _is_this_computer(base_url: str) -> bool:
+    """True when the address points at this computer (localhost or a loopback address)."""
+    host = (urlparse(base_url).hostname or "").casefold()
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
 def _repo_name(name: str) -> bool:
     owner, _, repo = name.partition("/")
     return bool(owner and repo and "/" not in repo and " " not in name)
@@ -306,8 +319,14 @@ def pull_model(
 
     runtime = runtime_of(base_url)
     if runtime is LEMONADE:
+        if not _is_this_computer(base_url):
+            # The lemonade program here would fill this computer's own Lemonade, not the one June is set to use.
+            say("Lemonade runs on another computer. Run this there:")
+            say(f"  lemonade pull {repo}")
+            say("Then run june models use NAME here.")
+            return 0
         if not which("lemonade"):
-            say("The lemonade program is not on this computer. If Lemonade runs on another machine, run this there:")
+            say("The lemonade program is not on this computer. Run this where Lemonade is installed:")
             say(f"  lemonade pull {repo}")
             return 0
         if not yes and ask(f"Download {shown} through Lemonade? [y/N]: ").strip().lower() not in ("y", "yes"):
