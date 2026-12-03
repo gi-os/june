@@ -458,6 +458,7 @@ class Message(Model):
     created_at: IsoTime
     where: Where | None = None  # where June's answer ran
     sources: list[SourceRef] | None = None
+    report: bool | None = None  # a research task's report (contract 0.11): outside text, with its sources
     proposals: list[Proposal] | None = None
     images: list[ImageRef] | None = None
     memory: list[MemoryRef]
