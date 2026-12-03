@@ -3,7 +3,7 @@ import Foundation
 /// A `june://` link, read once and checked. Anything that isn't on this list is dropped, never guessed at.
 ///
 /// - Screens: `june://today`, `days/<yyyy-mm-dd>`, `chat`, `map/<board>`, `learned`, `desk`
-/// - `june://meetings/<id>`, `june://browser`, `june://apps` or `june://apps/<id>`
+/// - `june://meetings/<id>`, `june://browser`, `june://call`, `june://apps` or `june://apps/<id>`
 /// - `june://activity` (What June Did) and `june://settings/notifications`
 /// - `june://pair?server=…&code=…` (only from outside the app)
 ///
@@ -14,6 +14,8 @@ enum DeepLink: Equatable {
     case screen(JuneTab, detail: String?)
     case meeting(String)
     case browser
+    /// The call screen (`june://call`: the Control Center control, Shortcuts, a card).
+    case call
     /// The apps June made, or one of them. An id that isn't one opens the list.
     case apps(String?)
     /// What June Did.
@@ -61,6 +63,7 @@ enum DeepLink: Equatable {
 
         switch host {
         case "browser": return detail == nil ? .browser : nil
+        case "call": return detail == nil ? .call : nil
         case "meetings": return detail.map(DeepLink.meeting) ?? nil
         default:
             guard let tab = JuneTab(rawValue: host) else { return nil }

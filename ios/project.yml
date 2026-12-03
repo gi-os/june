@@ -25,6 +25,9 @@ targets:
       - target: JuneNotificationService
         embed: true
         platformFilter: iOS      # not on the Mac (Mac Catalyst)
+      # Widgets, the Live Activity and the Control Center control (contract 0.11).
+      - target: JuneWidgets
+        embed: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(JUNE_BUNDLE_ID)
@@ -68,6 +71,8 @@ targets:
           - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
+        # Live Activities for an order or a Desk task, started while the app is open (contract 0.11).
+        NSSupportsLiveActivities: true
         UIBackgroundModes:
           - audio
           # Silent pushes: the server wakes the phone for work it has for it (PushWake).
@@ -128,6 +133,33 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(JUNE_BUNDLE_ID).notification
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGN_STYLE: Automatic
+        SWIFT_VERSION: "6.0"
+  # Widgets, the Live Activity and the Call June control. They read the server through the shared Keychain connection.
+  JuneWidgets:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: JuneWidgets
+      - path: Shared
+    entitlements:
+      path: JuneWidgets/JuneWidgets.entitlements
+      properties:
+        keychain-access-groups:
+          - $(AppIdentifierPrefix)io.github.gi-os.june.shared
+    info:
+      path: JuneWidgets/Info.plist
+      properties:
+        CFBundleDisplayName: June
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(JUNE_BUNDLE_ID).widgets
         TARGETED_DEVICE_FAMILY: "1,2"
         CODE_SIGN_STYLE: Automatic
         SWIFT_VERSION: "6.0"

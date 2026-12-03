@@ -38,7 +38,9 @@ struct TaskThread {
 @MainActor
 @Observable
 final class DeskStore {
-    private(set) var tasks: [DeskTask] = []
+    private(set) var tasks: [DeskTask] = [] { didSet { onTasksChanged?(tasks) } }
+    /// Told whenever the tasks change, so the Live Activities can follow them.
+    @ObservationIgnored var onTasksChanged: (@MainActor ([DeskTask]) -> Void)?
     private(set) var agents: [Agent] = []
     private(set) var isLoading = false
     private(set) var threads: [String: TaskThread] = [:]

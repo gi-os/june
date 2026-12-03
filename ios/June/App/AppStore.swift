@@ -130,6 +130,8 @@ final class AppStore {
         guard !text.isEmpty, case .failure(let problem) = ServerAddress.check(text) else { return nil }
         return problem
     }
+    /// `june://call` (the Control Center control, Shortcuts, a card): Chat opens the call screen and clears this.
+    var callRequested = false
     /// True when the connection is saved where the notification extension can read it (contract 0.10, Private notifications).
     var canFetchPrivateNotifications = false
     var isPairing = false
@@ -561,6 +563,14 @@ final class AppStore {
         !text.isEmpty && text.count <= 64 && text.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-") }
     }
 
+    /// Opens the call screen on the Chat tab.
+    func openCall() {
+        if showSettings { applyServerAddress() }
+        showSettings = false
+        tab = .chat
+        callRequested = true
+    }
+
     /// Shows June's browser: a sheet on the phone, the right page on the spread. Settings closes first.
     func openBrowser() {
         if showSettings { applyServerAddress() }
@@ -591,6 +601,7 @@ final class AppStore {
         switch link {
         case .pair: break
         case .browser: openBrowser()
+        case .call: openCall()
         case .apps(let id): openApps(id)
         case .activity: openActivity()
         case .notificationSettings: openSettings("notifications")

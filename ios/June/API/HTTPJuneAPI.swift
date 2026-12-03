@@ -442,6 +442,29 @@ struct HTTPJuneAPI: JuneAPI {
         try await send(Device.self, makeRequest("PUT", "devices/keys", body: keys))
     }
 
+    // MARK: Widgets and Live Activities
+
+    func glance() async throws -> Glance {
+        try await send(Glance.self, makeRequest("GET", "glance"))
+    }
+
+    func registerLiveActivity(id: String, token: String, cardId: String?, taskId: String?) async throws {
+        guard Self.isLiveID(id) else { throw JuneAPIError.badResponse }
+        try await sendEmpty(makeRequest("PUT", "live/\(id)", body: LiveRegistration(token: token, cardId: cardId, taskId: taskId)))   // 204
+    }
+
+    func endLiveActivity(id: String) async throws {
+        guard Self.isLiveID(id) else { throw JuneAPIError.badResponse }
+        try await sendEmpty(makeRequest("DELETE", "live/\(id)"))   // 204
+    }
+
+    /// The app's own id for an activity: letters, digits, `_` and `-`, up to 64. Nothing else goes into a path.
+    static func isLiveID(_ id: String) -> Bool {
+        !id.isEmpty && id.count <= 64 && id.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-") }
+    }
+
+    private struct LiveRegistration: Encodable, Sendable { var token: String; var cardId: String?; var taskId: String? }
+
     // MARK: Live cards
 
     func todayStream() -> AsyncThrowingStream<TodayEvent, Error> {
