@@ -132,6 +132,25 @@ class ActionSettings:
 
 
 @dataclass(frozen=True)
+class CardSettings:
+    # One-time cards (server/docs/one-time-cards.md): a card made for each approved purchase, capped at its total.
+    # "privacy" is Privacy.com's card API; empty means none, and June hands checkout to you.
+    issuer: str = ""
+    # The API key, in a file that holds only the key, private (chmod 600). A relative path is under data_dir.
+    api_key_file: str = "secrets/card-issuer.key"
+    base_url: str = ""  # empty: the service's own; "https://sandbox.privacy.com/v1" to try it with test cards
+    close_after_minutes: int = 60  # an unused card is closed after this long
+
+    def __post_init__(self) -> None:
+        if self.issuer not in ("", "privacy"):
+            raise ValueError(f'[cards] issuer is "privacy" or empty, not {self.issuer!r}')
+        if self.base_url and not self.base_url.startswith("https://"):
+            raise ValueError("[cards] base_url is an https address")
+        if not isinstance(self.close_after_minutes, int) or isinstance(self.close_after_minutes, bool) or not 1 <= self.close_after_minutes <= 60:
+            raise ValueError("[cards] close_after_minutes is a whole number from 1 to 60")
+
+
+@dataclass(frozen=True)
 class MeetingServiceSettings:
     """A notes service you already use for meetings, read through its MCP server.
 
@@ -343,6 +362,7 @@ class Settings:
     privacy: PrivacySettings = field(default_factory=PrivacySettings)
     research: ResearchSettings = field(default_factory=ResearchSettings)
     actions: ActionSettings = field(default_factory=ActionSettings)
+    cards: CardSettings = field(default_factory=CardSettings)
     meeting_services: tuple[MeetingServiceSettings, ...] = ()
     meetings: MeetingSettings = field(default_factory=MeetingSettings)
     checkins: CheckinSettings = field(default_factory=CheckinSettings)
@@ -425,6 +445,7 @@ def load_settings(path: Path | None = None) -> Settings:
             port=int,
         ),
         you=_section(YouSettings, raw.get("you", {})),
+        cards=_section(CardSettings, raw.get("cards", {}), issuer=str, api_key_file=str, base_url=str),
         gpu=_section(GpuSettings, machines.get("gpu", {})),
         mac=_section(MacSettings, machines.get("mac", {})),
         brain=_section(BrainSettings, raw.get("brain", {}), provider=_provider),
