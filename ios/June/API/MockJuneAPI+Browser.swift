@@ -4,8 +4,8 @@ import UIKit
 /// server: June stopped on it, you tick the box, and the button gives the browser back. Input moves the state.
 extension MockJuneAPI {
     func browser() async throws -> BrowserStatus {
-        BrowserStatus(state: .needsYou, url: MockBrowserLive.checkURL, title: "Checkout", note: MockBrowserLive.checkNote,
-                      help: MockBrowserLive.checkHelp)
+        BrowserStatus(state: .needsYou, url: MockBrowserLive.checkURL, title: "Checkout", site: "example.com",
+                      host: "example.com", note: MockBrowserLive.checkNote, help: MockBrowserLive.checkHelp)
     }
 
     func browserLive() throws -> any BrowserLive { MockBrowserLive() }
@@ -28,7 +28,7 @@ final class MockBrowserLive: BrowserLive, @unchecked Sendable {
     static let size = CGSize(width: 1280, height: 800)
     static let checkNote = "Solve the check on example.com"
     /// What a server that knows person checks says along with the note.
-    static let checkHelp = BrowserHelp(reason: .personCheck, site: "example.com")
+    static let checkHelp = BrowserHelp(reason: .personCheck, site: "example.com", host: "example.com")
     static let checkURL = "https://example.com/checkout"
     /// The box of the person check, in page pixels. It is small on purpose: on a phone, ticking it takes a zoom.
     static let checkBox = CGRect(x: 384, y: 392, width: 56, height: 56)
@@ -66,9 +66,13 @@ final class MockBrowserLive: BrowserLive, @unchecked Sendable {
             lock.withLock { verified = false }
             set(.working, note: nil)
         case .back:
+            // Back off the page with the password field, and the warning goes with it.
+            lock.withLock { help?.warning = nil }
             took()
             push(page: max(0, lock.withLock { page } - 1))
         case .go:
+            // The page it goes to has a password field: a person check has no use for one, so the server warns.
+            lock.withLock { help?.warning = .passwordField }
             took()
             push(page: 2)
         case .tap(let x, let y):
@@ -127,7 +131,7 @@ final class MockBrowserLive: BrowserLive, @unchecked Sendable {
         let info = Self.pages[index]
         // A page that has been checked says so in its title, which is how a test sees where a tap landed.
         let title = index == 0 && ticked ? "\(info.title), verified" : info.title
-        c?.yield(.page(url: info.url, title: title))
+        c?.yield(.page(url: info.url, title: title, site: "example.com", host: "example.com"))
         let jpeg = index == 0 ? Self.renderCheck(verified: ticked) : Self.render(title: info.title, url: info.url, tint: info.tint)
         if let jpeg {
             c?.yield(.frame(image: jpeg, width: Int(Self.size.width), height: Int(Self.size.height)))

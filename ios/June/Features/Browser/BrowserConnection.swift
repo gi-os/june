@@ -16,22 +16,35 @@ enum BrowserHelpReason: String, LenientEnum, Sendable {
     static var fallback: BrowserHelpReason { .other }
 }
 
+/// What is on the page that a person check has no use for (`help.warning`, new in 0.13). A value this app doesn't know
+/// is a warning all the same.
+enum BrowserHelpWarning: String, LenientEnum, Sendable {
+    case passwordField = "password_field", cardField = "card_field", other
+    static var fallback: BrowserHelpWarning { .other }
+}
+
 /// What June asked, while she waits for you and while you have the browser (new in 0.13). A server that doesn't send
 /// it is an older one: the app words the request from `note` alone, as before.
 struct BrowserHelp: Codable, Sendable, Equatable {
     var reason: BrowserHelpReason
-    /// The host of the page June was on, without `www.`. Absent on a blank page.
+    /// The registered domain of the page June was on (`shop.example`). Absent on a blank page.
     var site: String?
+    /// The full host of the page June was on (`pay.shop.example`).
+    var host: String?
     /// The check is gone (the page moved on, or its answer field is filled): time to give the browser back. It can go
     /// away again if the check comes back, and it never changes who has the browser.
     var done: Bool?
+    /// A password or a card field is on the page now, while June waits on a person check: there to be shown plainly.
+    var warning: BrowserHelpWarning?
 }
 
-/// `GET /browser`.
+/// `GET /browser`. `site` and `host` say where the page is now (new in 0.13), not where June asked.
 struct BrowserStatus: Codable, Sendable, Equatable {
     var state: BrowserState
     var url: String?
     var title: String?
+    var site: String?
+    var host: String?
     var note: String?
     var help: BrowserHelp?
 }
@@ -40,7 +53,7 @@ struct BrowserStatus: Codable, Sendable, Equatable {
 enum BrowserDown: Sendable, Equatable {
     /// A JPEG of the page and its size in pixels.
     case frame(image: Data, width: Int, height: Int)
-    case page(url: String, title: String)
+    case page(url: String, title: String, site: String? = nil, host: String? = nil)
     case state(BrowserState, note: String?, help: BrowserHelp? = nil)
 }
 
@@ -73,7 +86,7 @@ enum BrowserCodec {
             return .frame(image: image, width: m.width, height: m.height)
         case "page":
             return (try? decoder.decode(PageMessage.self, from: data)).map {
-                .page(url: $0.url ?? "", title: $0.title ?? "")
+                .page(url: $0.url ?? "", title: $0.title ?? "", site: $0.site, host: $0.host)
             }
         case "state":
             return (try? decoder.decode(StateMessage.self, from: data)).map { .state($0.state, note: $0.note, help: $0.help) }
@@ -99,7 +112,7 @@ enum BrowserCodec {
 
     private struct Head: Decodable { let type: String }
     private struct FrameMessage: Decodable { let image: String; let width: Int; let height: Int }
-    private struct PageMessage: Decodable { let url: String?; let title: String? }
+    private struct PageMessage: Decodable { let url: String?; let title: String?; let site: String?; let host: String? }
     private struct StateMessage: Decodable { let state: BrowserState; let note: String?; let help: BrowserHelp? }
 }
 

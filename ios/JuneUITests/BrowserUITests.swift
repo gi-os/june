@@ -188,6 +188,24 @@ final class BrowserUITests: XCTestCase {
         XCTAssertEqual(address.value as? String, draft)
     }
 
+    /// A page with a password field, reached while June waits on a person check, gets a plain warning that goes when the
+    /// page does.
+    @MainActor
+    func testAPasswordPageGetsAWarning() {
+        let app = launch()
+        app.open(URL(string: "june://browser")!)
+        XCTAssertTrue(app.staticTexts["browserState"].waitForLabel("June needs you", timeout: 10))
+        XCTAssertFalse(app.staticTexts["browserCaution"].exists, "No warning yet")
+        let address = app.textFields["browserAddress"]
+        address.tap()
+        address.typeText("\n")   // goes to the sample's other page
+        let warning = app.staticTexts["browserCaution"]
+        XCTAssertTrue(warning.waitForExistence(timeout: 10), "No warning")
+        XCTAssertEqual(warning.label, "A person check never needs your password.")
+        app.buttons["browserBack"].tap()
+        XCTAssertTrue(warning.waitForNonExistence(timeout: 10), "The warning should go with the page")
+    }
+
     @MainActor
     func testSettingsOpensIt() {
         let app = launch()

@@ -24,7 +24,7 @@ struct BrowserSampleTests {
         let heard = Heard()
         let reader = Task {
             for try await message in live.messages() {
-                if case .page(_, let title) = message { heard.add(title) }
+                if case .page(_, let title, _, _) = message { heard.add(title) }
             }
         }
         #expect(await eventually { heard.titles.contains("Checkout") })

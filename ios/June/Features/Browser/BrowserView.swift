@@ -9,6 +9,10 @@ final class BrowserModel {
     private(set) var frameSize = CGSize(width: 1280, height: 800)
     private(set) var title = ""
     private(set) var url = ""
+    /// Where the page is now, as the server says it (`site` and `host` on the `page` message, new in 0.13). An older
+    /// server says neither.
+    private(set) var pageSite: String?
+    private(set) var pageHost: String?
     private(set) var state: BrowserState = .idle
     private(set) var note: String?
     /// What June asked (why, and of which site), from the server's `help`: there from her asking until you hand the
@@ -64,16 +68,22 @@ final class BrowserModel {
 
     var canHandBack: Bool { connected && (state == .yours || state == .needsYou) }
 
-    /// Whose page it is while June waits for you or you have the browser: the host of the address it is on now.
-    var site: String? {
+    /// Whose page it is while June waits for you or you have the browser: where the page is now, not where she asked.
+    var place: BrowserPlace? {
         guard state == .needsYou || state == .yours else { return nil }
-        return BrowserBanner.host(of: url)
+        return BrowserPlace.make(site: pageSite, host: pageHost, url: url)
+    }
+
+    /// A line of warning, while a password or a card field is on a page that is checking for a person.
+    var caution: String? {
+        guard state == .needsYou || state == .yours else { return nil }
+        return BrowserBanner.caution(for: help)
     }
 
     /// What the banner above the page says at `date`, or nil when there is nothing to say.
     func banner(at date: Date) -> BrowserBanner? {
         BrowserBanner.make(state: state, handoff: handoff, help: help, handedBackAt: handedBackAt, lastInput: lastInput,
-                           now: date, site: site, idleLimit: idleLimit, warning: min(30, idleLimit / 4))
+                           now: date, place: place, idleLimit: idleLimit, warning: min(30, idleLimit / 4))
     }
 
     func start() {
@@ -150,9 +160,11 @@ final class BrowserModel {
                 frame = image
                 frameSize = CGSize(width: width, height: height)
             }
-        case .page(let url, let title):
+        case .page(let url, let title, let site, let host):
             self.url = url
             self.title = title
+            pageSite = site
+            pageHost = host
         case .state(let state, let note, let help):
             self.state = state
             self.note = note
@@ -260,6 +272,8 @@ private struct BrowserContent: View {
     @State private var lastTap: CGPoint?
     /// How many times the server has said the check is gone.
     @State private var doneCount = 0
+    /// How many times a warning has come up.
+    @State private var cautionCount = 0
     @State private var dragAccum = CGSize.zero
     /// Where the finger that is moving the page came down, as a pixel of the page.
     @State private var dragAnchor: CGPoint?
@@ -286,7 +300,13 @@ private struct BrowserContent: View {
         }
         .sensoryFeedback(.success, trigger: model.handBacks)
         .onChange(of: model.handBacks) { AccessibilityNotification.Announcement("June is carrying on").post() }
+        .sensoryFeedback(.warning, trigger: cautionCount)
         .sensoryFeedback(.success, trigger: doneCount)
+        .onChange(of: model.caution) { _, text in
+            guard let text else { return }
+            cautionCount += 1
+            AccessibilityNotification.Announcement(text).post()
+        }
         .onChange(of: model.help?.done == true) { _, done in
             guard done else { return }
             doneCount += 1
@@ -355,7 +375,8 @@ private struct BrowserContent: View {
     /// keyboard nor a long note takes it out of sight.
     private var controls: some View {
         VStack(spacing: 0) {
-            if let site = model.site { BrowserSiteLine(site: site).padding(.bottom, 8) }
+            if let caution = model.caution { BrowserCautionLine(text: caution).padding(.bottom, 8) }
+            if let place = model.place { BrowserPlaceLine(place: place).padding(.bottom, 8) }
             ScrollView {
                 VStack(spacing: 0) {
                     banner(showsSite: false)
@@ -642,23 +663,48 @@ private struct BrowserContent: View {
     }
 }
 
-/// Whose page it is. The host as the address says it, whole: the end of it is what counts, so a long one wraps and
-/// never cuts that off.
-private struct BrowserSiteLine: View {
-    let site: String
+/// Whose page it is: the registered domain, and under it the full host (an older server says only the host, and then it
+/// is the one line). The end of a host is what counts, so a long one wraps and never cuts that off.
+private struct BrowserPlaceLine: View {
+    let place: BrowserPlace
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Image(systemName: "globe").font(.footnote).foregroundStyle(Color.ink2).accessibilityHidden(true)
-            Text(site)
-                .font(.subheadline.weight(.semibold)).foregroundStyle(Color.ink)
-                .lineLimit(3)
-                .truncationMode(.head)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityLabel("Site \(site)")
-                .accessibilityIdentifier("browserSite")
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Image(systemName: "globe").font(.footnote).foregroundStyle(Color.ink2).accessibilityHidden(true)
+                Text(place.headline)
+                    .font(.subheadline.weight(.semibold)).foregroundStyle(Color.ink)
+                    .lineLimit(3)
+                    .truncationMode(.head)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel("Site \(place.headline)")
+                    .accessibilityIdentifier("browserSite")
+            }
+            if let detail = place.detail {
+                Text(detail)
+                    .font(.footnote).foregroundStyle(Color.ink2)
+                    .lineLimit(3)
+                    .truncationMode(.head)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, 22)
+                    .accessibilityLabel("Host \(detail)")
+                    .accessibilityIdentifier("browserHost")
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// A password or a card field on a page that is checking for a person: said plainly, where it can't be missed.
+private struct BrowserCautionLine: View {
+    let text: String
+
+    var body: some View {
+        Label(text, systemImage: "exclamationmark.triangle.fill")
+            .font(.subheadline.weight(.semibold)).foregroundStyle(Color.clayText)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier("browserCaution")
     }
 }
 
@@ -681,7 +727,8 @@ private struct BrowserBannerView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             row { heading; button }
-            if showsSite, let site = banner.site { BrowserSiteLine(site: site) }
+            if showsSite, let caution = banner.caution { BrowserCautionLine(text: caution) }
+            if showsSite, let place = banner.place { BrowserPlaceLine(place: place) }
             if let message = banner.message {
                 Text(message)
                     .font(.subheadline).foregroundStyle(Color.ink)

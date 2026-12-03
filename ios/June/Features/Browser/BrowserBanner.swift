@@ -28,6 +28,28 @@ extension BrowserHelp {
     }
 }
 
+/// Whose page it is, as the server says it (new in 0.13): the registered domain, and under it the full host. An older
+/// server says neither, and the host is read from the page's address.
+struct BrowserPlace: Equatable, Sendable {
+    var site: String?
+    var host: String
+
+    /// The first line: the registered domain, or the host when the server didn't say it.
+    var headline: String { site ?? host }
+    /// The second line: the full host, when it says more than the first.
+    var detail: String? {
+        guard let site, site != host else { return nil }
+        return host
+    }
+
+    /// From what the server said about the page, or else from the page's own address. Nil when there is no page.
+    static func make(site: String?, host: String?, url: String) -> BrowserPlace? {
+        let said = host.flatMap { $0.isEmpty ? nil : $0 }
+        guard let host = said ?? BrowserBanner.host(of: url) else { return nil }
+        return BrowserPlace(site: site.flatMap { $0.isEmpty ? nil : $0 }, host: host)
+    }
+}
+
 /// What the banner above the page says and offers. Plain values, so every state can be tested without a screen.
 struct BrowserBanner: Equatable, Sendable {
     enum Kind: Equatable, Sendable {
@@ -46,9 +68,9 @@ struct BrowserBanner: Equatable, Sendable {
     var takesBackIn: Int?
     /// True when June asked for you, so the button says what it does for her.
     var asked: Bool
-    /// Whose page it is: the host of the address the browser is on now. It is shown the whole time you have the
-    /// browser, because a page that looks like a check is the easiest way to get you to type into it.
-    var site: String? = nil
+    /// Whose page it is, where the browser is now. It is shown the whole time you have the browser, because a page that
+    /// looks like a check is the easiest way to get you to type into it.
+    var place: BrowserPlace? = nil
     /// What the server said about the request (new in 0.13), while she waits for you and while you have the browser.
     var help: BrowserHelp? = nil
 
@@ -64,6 +86,21 @@ struct BrowserBanner: Equatable, Sendable {
     var detail: String? {
         guard let help, let note, !note.isEmpty, note != help.request else { return nil }
         return note
+    }
+
+    /// A line of warning where one is due: a password or a card field is on a page that is checking for a person.
+    var caution: String? {
+        guard kind != .carryingOn else { return nil }
+        return Self.caution(for: help)
+    }
+
+    static func caution(for help: BrowserHelp?) -> String? {
+        guard let help, help.reason == .personCheck, let warning = help.warning else { return nil }
+        switch warning {
+        case .passwordField: return "A person check never needs your password."
+        case .cardField: return "A person check never needs your card."
+        case .other: return "A person check never needs a password or a card."
+        }
     }
 
     /// "The check looks done": the server sees the check is gone, so the browser can go back to her at once.
@@ -124,17 +161,17 @@ struct BrowserBanner: Equatable, Sendable {
     /// - `handoff`: what she asked, while it lasts: from her asking until she has the browser again.
     /// - `handedBackAt`: when you gave it back, for the line that says she goes on.
     /// - `lastInput`: your last tap, scroll or key while you have it, which the server's idle time counts from.
-    /// - `site`: the host of the page the browser is on.
+    /// - `place`: whose page the browser is on now.
     /// - `help`: what the server said June asked (why, and of which site), from a server that says it.
     static func make(state: BrowserState, handoff: BrowserHandoff?, help: BrowserHelp? = nil, handedBackAt: Date?,
-                     lastInput: Date?, now: Date, site: String? = nil, idleLimit: TimeInterval = BrowserIdle.limit,
+                     lastInput: Date?, now: Date, place: BrowserPlace? = nil, idleLimit: TimeInterval = BrowserIdle.limit,
                      warning: TimeInterval = BrowserIdle.warning) -> BrowserBanner? {
         if let handedBackAt, now.timeIntervalSince(handedBackAt) < carryingOnFor {
             return BrowserBanner(kind: .carryingOn, note: nil, takesBackIn: nil, asked: false)
         }
         switch state {
         case .needsYou:
-            return BrowserBanner(kind: .needsYou, note: handoff?.note, takesBackIn: nil, asked: true, site: site, help: help)
+            return BrowserBanner(kind: .needsYou, note: handoff?.note, takesBackIn: nil, asked: true, place: place, help: help)
         case .yours:
             var left: Int?
             if let lastInput {
@@ -142,7 +179,7 @@ struct BrowserBanner: Equatable, Sendable {
                 if idle >= idleLimit - warning { left = max(0, Int((idleLimit - idle).rounded(.up))) }
             }
             return BrowserBanner(kind: .yours, note: handoff?.note, takesBackIn: left, asked: handoff != nil || help != nil,
-                                 site: site, help: help)
+                                 place: place, help: help)
         case .idle, .working:
             return nil
         }
