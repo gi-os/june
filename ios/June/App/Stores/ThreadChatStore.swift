@@ -25,7 +25,8 @@ final class ThreadChatStore {
 
     @ObservationIgnored private let resolveAPI: @MainActor () -> (any JuneAPI)?
     @ObservationIgnored private var streams = 0
-    @ObservationIgnored private var followed: Set<String> = []
+    /// Steer notes that became a message: message id → the notes it holds, in order.
+    @ObservationIgnored private var followed: [String: [String]] = [:]
     init(threadID: String, app: AppStore) { self.threadID = threadID; resolveAPI = { [unowned app] in app.api } }
     init(threadID: String, api: any JuneAPI) { self.threadID = threadID; resolveAPI = { api } }
     init(threadID: String, resolver: @escaping @MainActor () -> (any JuneAPI)?) { self.threadID = threadID; resolveAPI = resolver }
@@ -42,9 +43,19 @@ final class ThreadChatStore {
         defer { isLoading = false }
         do {
             let page = try await client().chatMessages(before: nil, limit: Self.pageSize, thread: threadID)
-            // Earlier pages already read stay: a reload brings in only what is new.
-            let known = Set(messages.map(\.id))
-            messages = (messages + page.filter { !known.contains($0.id) }).sorted { $0.createdAt < $1.createdAt }
+            // Earlier pages already read stay. The server's copy of a message is the one to show: a bubble made here for a
+            // message that has since been recorded (same words, no server id yet) gives way to it, one for one.
+            var merged = messages
+            var fresh: [Message] = []
+            for message in page {
+                if let i = merged.firstIndex(where: { $0.id == message.id }) { merged[i] = message; continue }
+                if message.role == .you,
+                   let i = merged.firstIndex(where: { $0.id.hasPrefix("local_") && $0.role == .you && $0.text == message.text }) {
+                    merged.remove(at: i)
+                }
+                fresh.append(message)
+            }
+            messages = (merged + fresh).sorted { $0.createdAt < $1.createdAt }
             if !didLoad { hasEarlier = page.count >= Self.pageSize; didLoad = true }
             errorMessage = nil
         } catch { if !error.isCancellation { errorMessage = error.userMessage } }
@@ -95,13 +106,19 @@ final class ThreadChatStore {
             streams -= 1
             if streams == 0 { working = false }
         }
-        await consume(api.sendMessage(text: text, agent: nil, images: [], thread: threadID), text: text, pending: pending)
+        let queuedID = await consume(api.sendMessage(text: text, agent: nil, images: [], thread: threadID), text: text, pending: pending)
+        // A message that waited has its server id from the `queued` event: the bubble takes it, so a reload can't double it.
+        if let queuedID, let i = messages.firstIndex(where: { $0.id == local }), !messages.contains(where: { $0.id == queuedID }) {
+            messages[i].id = queuedID
+        }
     }
 
     /// Reads a reply's events into its placeholder (made when the first word or step comes), and the waiting place of the
     /// message while it waits.
-    private func consume(_ stream: AsyncThrowingStream<ChatEvent, Error>, text: String, pending: String) async {
+    @discardableResult
+    private func consume(_ stream: AsyncThrowingStream<ChatEvent, Error>, text: String, pending: String) async -> String? {
         var waitingID: String?
+        var queuedID: String?
         var started = false
         func ensurePending() {
             guard !started else { return }
@@ -118,6 +135,7 @@ final class ThreadChatStore {
                 switch event {
                 case .queued(let id, let position):
                     waitingID = id
+                    queuedID = id
                     if let i = waiting.firstIndex(where: { $0.id == id }) { waiting[i].position = position }
                     else { waiting.append(.init(id: id, text: text, position: position)) }
                 case .steer(let note):
@@ -153,13 +171,22 @@ final class ThreadChatStore {
         }
         leaveQueue(waitingID)
         if let i = messages.firstIndex(where: { $0.id == pending }), messages[i].text.isEmpty { messages.remove(at: i) }
+        return queuedID
     }
 
     /// June didn't read a note before her reply ended, so the server sent it as your next message here and is answering it.
     /// Shows the note as your message and follows the reply. Once per message: several notes can become one.
     func followSent(_ note: Steer) {
-        guard note.status == .sent, let id = note.messageId, !followed.contains(id), let api = try? client() else { return }
-        followed.insert(id)
+        guard note.status == .sent, let id = note.messageId, let api = try? client() else { return }
+        if var texts = followed[id] {
+            // Another note that went in the same message: the bubble holds all of them.
+            guard !texts.contains(note.text) else { return }
+            texts.append(note.text)
+            followed[id] = texts
+            if let i = messages.firstIndex(where: { $0.id == id }) { messages[i].text = texts.joined(separator: "\n") }
+            return
+        }
+        followed[id] = [note.text]
         if !messages.contains(where: { $0.id == id }) {
             messages.append(Message(id: id, role: .you, text: note.text, createdAt: note.at ?? .now, memory: [], tools: [], skills: [], model: nil,
                                     thread: threadID))

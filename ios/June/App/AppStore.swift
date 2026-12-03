@@ -142,7 +142,8 @@ final class AppStore {
     /// For a waiting reply (by its placeholder id): the server's id for the message, and the local bubble of yours.
     private(set) var queuedIDs: [String: (server: String, local: String?)] = [:]
     @ObservationIgnored private var cancelledPending: Set<String> = []
-    @ObservationIgnored private var followedSteers: Set<String> = []
+    /// Steer notes that became a message: message id → the notes it holds, in order.
+    @ObservationIgnored private var followedSteers: [String: [String]] = [:]
     @ObservationIgnored private var lastHandoff: Handoff?
     /// Notes sent to June while she works in main, with their status.
     private(set) var steerNotes: [Steer] = []
@@ -815,7 +816,9 @@ final class AppStore {
         let before = lastHandoff
         let mine = Handoff()
         lastHandoff = mine
-        Task { await send(text, images: images, api: api, after: before, handoff: mine) }
+        // The model picked now is the one this message goes with, even if it waits behind another.
+        let chosen = agent
+        Task { await send(text, images: images, agent: chosen, api: api, after: before, handoff: mine) }
         return true
     }
 
@@ -829,7 +832,7 @@ final class AppStore {
         _ = start(text, images: images, api: api)
     }
 
-    private func send(_ trimmed: String, images: [ImageRef], api: any JuneAPI, after before: Handoff?, handoff: Handoff) async {
+    private func send(_ trimmed: String, images: [ImageRef], agent: SendMessageRequest.Agent, api: any JuneAPI, after before: Handoff?, handoff: Handoff) async {
         defer { sendingCount -= 1; handoff.finish() }
         let mine = "local_\(UUID().uuidString)"
         var failed = false
@@ -858,19 +861,21 @@ final class AppStore {
         messages.append(Message(id: pending, role: .june, text: "", createdAt: .now,
                                 memory: [], tools: [], skills: [], model: nil))
         let stream = api.sendMessage(text: trimmed, agent: agent, images: uploaded.map(\.id))
-        failed = await consume(stream, pending: pending, mine: mine, handoff: handoff)
+        let result = await consume(stream, pending: pending, mine: mine, handoff: handoff)
+        failed = result.failed
         if cancelledPending.remove(pending) != nil {
             // Taken back before June started on it: neither sent nor failed, and nothing is left on screen.
             messages.removeAll { $0.id == pending || $0.id == mine }
             return
         }
-        if failed { failedMessageIDs.insert(mine) } else { await reconcileSent(local: mine, text: trimmed, api: api) }
+        if failed { failedMessageIDs.insert(mine) } else { await reconcileSent(local: mine, text: trimmed, serverID: result.queuedID, api: api) }
     }
 
     /// Reads a reply's events into its placeholder. Answers true when it failed. The first event means the server has the
     /// message, so the next one may go.
-    private func consume(_ stream: AsyncThrowingStream<ChatEvent, Error>, pending: String, mine: String?, handoff: Handoff?) async -> Bool {
+    private func consume(_ stream: AsyncThrowingStream<ChatEvent, Error>, pending: String, mine: String?, handoff: Handoff?) async -> (failed: Bool, queuedID: String?) {
         var failed = false
+        var queuedID: String?
         func update(_ change: (inout Message) -> Void) {
             guard let i = messages.firstIndex(where: { $0.id == pending }) else { return }
             change(&messages[i])
@@ -882,6 +887,7 @@ final class AppStore {
                 case .queued(let id, let position):
                     queuedPositions[pending] = position
                     queuedIDs[pending] = (id, mine)
+                    queuedID = id
                 case .steer(let note): upsertSteer(note)
                 case .delta(let piece):
                     queuedPositions[pending] = nil
@@ -913,7 +919,7 @@ final class AppStore {
                 messages[i].id = "local_\(UUID().uuidString)"
             }
         }
-        return failed
+        return (failed, queuedID)
     }
 
     // MARK: Taking a waiting message back
@@ -940,13 +946,20 @@ final class AppStore {
 
     // MARK: Matching a sent message to the server's copy
 
-    /// The server's copy of a message just sent: the newest message of yours with the same words that isn't one already shown.
+    /// The server's copy of a message just sent, when it can only be one: the message of yours with the same words that isn't
+    /// already shown. With two of them (the same words sent twice) nothing can tell which is which, so none is picked.
     nonisolated static func matchSent(text: String, in history: [Message], knownIDs: Set<String>) -> Message? {
-        history.last { $0.role == .you && $0.text == text && !knownIDs.contains($0.id) }
+        let candidates = history.filter { $0.role == .you && $0.text == text && !knownIDs.contains($0.id) }
+        return candidates.count == 1 ? candidates[0] : nil
     }
 
     /// Gives a sent message the server's id once the reply is in, so it can start a thread. Quiet when it can't tell.
-    private func reconcileSent(local: String, text: String, api: any JuneAPI) async {
+    private func reconcileSent(local: String, text: String, serverID: String?, api: any JuneAPI) async {
+        // A message that waited was given its id by the `queued` event: no guessing.
+        if let serverID, let i = messages.firstIndex(where: { $0.id == local }), !messages.contains(where: { $0.id == serverID }) {
+            messages[i].id = serverID
+            return
+        }
         guard let history = try? await api.chatMessages(before: nil, limit: 8, thread: nil),
               let match = Self.matchSent(text: text, in: history, knownIDs: Set(messages.map(\.id))),
               let i = messages.firstIndex(where: { $0.id == local }) else { return }
@@ -958,8 +971,16 @@ final class AppStore {
     /// June didn't read a note before her reply ended, so the server sent it as your next message and is answering it. Shows
     /// the note as your message and follows the reply. Once per message, since several notes can become one.
     func followSentSteer(_ note: Steer) {
-        guard note.status == .sent, let id = note.messageId, !followedSteers.contains(id), let api else { return }
-        followedSteers.insert(id)
+        guard note.status == .sent, let id = note.messageId, let api else { return }
+        if var texts = followedSteers[id] {
+            // Another note that went in the same message: the bubble holds all of them.
+            guard !texts.contains(note.text) else { return }
+            texts.append(note.text)
+            followedSteers[id] = texts
+            if let i = messages.firstIndex(where: { $0.id == id }) { messages[i].text = texts.joined(separator: "\n") }
+            return
+        }
+        followedSteers[id] = [note.text]
         if !messages.contains(where: { $0.id == id }) {
             messages.append(Message(id: id, role: .you, text: note.text, createdAt: note.at ?? .now, memory: [], tools: [], skills: [], model: nil))
         }
