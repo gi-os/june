@@ -19,6 +19,7 @@ from .models import (
     Action,
     Agent,
     Board,
+    Place,
     BoardItem,
     BoardLink,
     BoardNote,
@@ -563,6 +564,21 @@ def pages() -> list[Page]:
 # --- Map --------------------------------------------------------------------
 
 
+def places() -> list[Place]:
+    """One invented place, on the cabin's page: not anywhere real."""
+    return [
+        Place(
+            id="plc_sample_cabin",
+            name="The cabin",
+            lat=44.123,
+            lon=-71.456,
+            count=3,
+            last_seen=clock.at(_days_ago(9), "11:10"),
+            page_id="pg_cabin",
+        )
+    ]
+
+
 def boards() -> list[Board]:
     def board(board_id, title, pebble, items, links=(), notes=()):
         return Board(
@@ -614,7 +630,7 @@ def boards() -> list[Board]:
             "ochre",
             [
                 BoardItem(page_id="pg_june", title="June", subtitle="Sample data everywhere", status="ok", x=0.25, y=0.28),
-                BoardItem(page_id="pg_cabin", title="The cabin", subtitle="Next month", x=0.6, y=0.45),
+                BoardItem(page_id="pg_cabin", title="The cabin", subtitle="Next month", on_map=True, x=0.6, y=0.45),
                 BoardItem(page_id="pg_reading", title="Reading notes", subtitle="A page a week", x=0.4, y=0.75),
             ],
             links=[("pg_june", "pg_cabin")],

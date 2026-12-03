@@ -19,6 +19,10 @@ final class ActivityStore {
     /// A line under an item whose undo didn't work.
     private(set) var notices: [String: String] = [:]
 
+    /// Run once an Undo has gone through. The app sets it to do the phone's tasks right away, so an undone reminder change
+    /// reaches the Reminders app at once.
+    @ObservationIgnored var afterUndo: (@MainActor () async -> Void)?
+
     static let pageSize = 50
     static let cantUndo = "Can't undo this anymore"
 
@@ -87,6 +91,7 @@ final class ActivityStore {
             let updated = try await api.undoActivity(id: item.id)
             guard generation == mine else { return }
             replace(updated)
+            await afterUndo?()
         } catch {
             guard generation == mine, !error.isCancellation else { return }
             if case JuneAPIError.server(let status, _, _) = error, status == 409 {
