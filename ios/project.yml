@@ -28,6 +28,7 @@ targets:
       # Widgets, the Live Activity and the Control Center control (contract 0.11).
       - target: JuneWidgets
         embed: true
+        platformFilter: iOS      # not on the Mac (Mac Catalyst)
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(JUNE_BUNDLE_ID)
