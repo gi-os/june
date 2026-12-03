@@ -387,6 +387,36 @@ enum SharedThreadsState {
             for _ in 0..<60 where chat.working { try? await Task.sleep(nanoseconds: 25_000_000) }
         }
 
+        @Test func aWithdrawnMessageStaysGoneAfterAReload() async {
+            let chat = makeStore()
+            await chat.load()
+            chat.send("First question")
+            chat.send("Never mind this")
+            for _ in 0..<80 where chat.waiting.isEmpty { try? await Task.sleep(nanoseconds: 25_000_000) }
+            if let item = chat.waiting.first { await chat.cancel(item) }
+            await settle(chat)
+            await chat.load()
+            #expect(!chat.messages.contains { $0.text == "Never mind this" })
+            #expect(chat.messages.filter { $0.text == "First question" }.count == 1)
+        }
+
+        @Test func anOlderQuestionWithTheSameWordsSurvivesAReload() async {
+            let chat = makeStore()
+            await chat.load()
+            chat.send("Any updates?")
+            await settle(chat)
+            // Many exchanges later, the same words again: only the newer one is on the newest page.
+            let base = Date.now.addingTimeInterval(3_600)
+            for n in 0..<60 {
+                MockThreadsState.shared.keep(Message(id: "msg_later_\(String(format: "%03d", n))", role: n == 59 ? .you : .june,
+                                                     text: n == 59 ? "Any updates?" : "Filler \(n)", createdAt: base.addingTimeInterval(Double(n)),
+                                                     memory: [], tools: [], skills: [], model: nil, thread: "thr_sample"),
+                                             in: "thr_sample")
+            }
+            await chat.load()
+            #expect(chat.messages.filter { $0.role == .you && $0.text == "Any updates?" }.count == 2)
+        }
+
         @Test func aNoteThatBecameAMessageShowsItsReplyOnce() async throws {
             let chat = makeStore()
             let note = Steer(id: "stn_9", text: "Which address did it have?", status: .sent, at: .now, messageId: "msg_t1")
