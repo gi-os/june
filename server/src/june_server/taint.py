@@ -368,23 +368,27 @@ _EDGE = frozenset(" " + string.punctuation)  # where a run may start or end, onc
 
 def said_by_owner(arguments: Any, words: str) -> bool:
     """Whether every value in a tool's arguments is a run of what the owner wrote, as they wrote it: the same characters
-    in the same order, with each stretch of plain whitespace counted as one space. A run starts and ends at the ends of
-    their text, at a space, or at an ASCII punctuation character (next to the run in their text, or at its own edge),
-    so it is never cut out of the middle of a word, and a question's final "?" may be left off. Nothing else is
-    normalized: other words, other capitals, other punctuation or another order ask."""
+    in the same order. A run starts and ends at the ends of their text, at a space, or at an ASCII punctuation character
+    (next to the run in their text, or at its own edge), so it is never cut out of the middle of a word, and a
+    question's final "?" may be left off. Between words it may have one space where they typed any plain whitespace
+    (space, tab, line breaks), or exactly what they typed there; at its ends, none. Nothing else is normalized: other
+    words, other capitals, other punctuation, other whitespace or another order ask."""
     said = _SPACE.sub(" ", words or "")
+    typed = _SPACE.findall(words or "")  # their whitespace, in order: the k-th is the k-th space of ``said``
     for text in scalars(arguments):
-        run = _SPACE.sub(" ", text).strip(" ")
-        if run and not _a_run_of(run, said):
+        if text and (text != text.strip(" \t\r\n") or not _a_run_of(text, said, typed)):
             return False
     return True
 
 
-def _a_run_of(run: str, said: str) -> bool:
+def _a_run_of(text: str, said: str, typed: list[str]) -> bool:
+    run, spaces = _SPACE.sub(" ", text), _SPACE.findall(text)
     start = said.find(run)
     while start != -1:
         end = start + len(run)
         if (start == 0 or said[start - 1] in _EDGE or run[0] in _EDGE) and (end == len(said) or said[end] in _EDGE or run[-1] in _EDGE):
-            return True
+            first = said.count(" ", 0, start)
+            if all(space in (" ", typed[first + k]) for k, space in enumerate(spaces)):
+                return True
         start = said.find(run, start + 1)
     return False

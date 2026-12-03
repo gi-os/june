@@ -459,12 +459,11 @@ OWNER = "Book the 7 train to Lyon and ask the café about Friday?"
     "the 7 train to Lyon",  # a run of their words
     "ask the café about Friday",  # another, without the question's final mark
     "Book the 7 train to Lyon and ask the café about Friday?",  # the whole message
-    "Book the 7 train\tto Lyon\n and ask  the café about Friday?",  # with other plain whitespace
     "about Friday?",  # a run that keeps the mark
 ])  # fmt: skip
 def test_a_run_of_what_the_owner_wrote_is_theirs(text):
     assert said_by_owner({"query": text}, OWNER)
-    assert said_by_owner({}, OWNER) and said_by_owner({"n": None, "all": True, "empty": "  "}, OWNER)
+    assert said_by_owner({}, OWNER) and said_by_owner({"n": None, "all": True, "empty": ""}, OWNER)
 
 
 # The security read's list on #365 (issue 389): each way of smuggling text in or around the owner's words asks.
@@ -526,3 +525,15 @@ def test_their_own_typing_in_any_script_or_form_copied_as_written_is_theirs(owne
 ])  # fmt: skip
 def test_the_same_words_in_another_form_or_cut_without_a_boundary_ask(owner, other):
     assert not said_by_owner({"query": other}, owner)
+
+
+
+def test_whitespace_is_one_space_or_exactly_theirs_and_never_at_the_ends():
+    owner = "Send the report to Lyon\n\nand the summary to Paris"
+    assert said_by_owner({"body": "Send the report to Lyon\n\nand the summary"}, owner)  # their line break, as typed
+    assert said_by_owner({"body": "Lyon and the summary"}, owner)  # one space where they typed any whitespace
+    assert not said_by_owner({"body": "the  report"}, owner)  # whitespace the model chose: it could carry something
+    assert not said_by_owner({"body": "the\treport"}, owner)
+    assert not said_by_owner({"body": "Lyon\nand"}, owner)  # one line break where they typed two
+    assert not said_by_owner({"body": " the report"}, owner) and not said_by_owner({"body": "the report\n"}, owner)  # at its ends
+    assert not said_by_owner({"body": "   "}, owner) and said_by_owner({"body": ""}, owner)

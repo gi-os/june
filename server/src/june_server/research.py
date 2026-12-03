@@ -485,7 +485,9 @@ class Research:
             run.emit("step", {"summary": asked.why})
         # June wrote words the owner didn't: they see it first. Each sentence is checked as its own run of what they wrote,
         # since a question with one of theirs left out (check_question) joins the sentences on either side of it.
-        composed = not said_by_owner([part for part in _SENTENCES.split(asked.question) if part.strip()], said)
+        # check_question writes every kind of space as one plain space, so their words are read the same way here: that
+        # rewrite is the server's, not the model's.
+        composed = not said_by_owner([part for part in _SENTENCES.split(asked.question) if part.strip()], " ".join(said.split()))
         hand = hands.research(lambda: self._browse(run, asked, brain, turn, still))
         try:
             acted = await self.gate.act(

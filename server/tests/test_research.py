@@ -647,3 +647,14 @@ def test_the_research_loop_holds_nothing_of_the_owners_but_the_question(tmp_path
     first, tools, _ = brain.seen[0]
     assert first == [{"role": "system", "content": SYSTEM}, {"role": "user", "content": "how do heat pumps work in cold climates"}]
     assert all(offered == ["search", "open_page"] for _, offered, _ in brain.seen)  # no tool that reaches their things
+
+
+
+def test_a_question_with_a_no_break_space_the_owner_typed_runs_as_theirs(tmp_path):
+    """check_question writes every kind of space as a plain one; that is the server's rewrite, not the model's, so the
+    question is still the owner's."""
+    state = make_state(tmp_path)
+    brain = Scripted(call("search", query="pompe à chaleur"), call("open_page", url=HEAT), "It moves heat rather than making it [1].")
+    run = research(state, brain, Web(PAGES, results=[("Heat pumps", HEAT)]), "Comment fonctionne une pompe à chaleur\u00a0?")
+    assert run.task.status == "done", steps(run)
+    assert [entry["verdict"] for entry in audit(state, "research.run") if entry["ev"] == "check"] == ["allow"]
