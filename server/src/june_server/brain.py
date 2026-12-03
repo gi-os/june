@@ -757,8 +757,9 @@ Roughly these (add any this list missed):
 Don't answer only the first. Work through each one with your tools. Then reply with one short line per ask, in their order: what you found or did, what's waiting on a card, or the one thing you need from them."""
 
 # Where one ask ends and the next begins in a message written the way people talk.
+# A break in a run of spaces is looked for once, where the run starts, so a long run is read once, not once per space.
 _ASK_BREAK = re.compile(
-    r"(?<=[.?!])\s+|\n+|;\s*|,?\s+(?:and also|oh and|also|plus|another thing|btw|by the way)\b[,:]?\s*",
+    r"(?<=[.?!])\s+|\n+|;\s*|,?(?<!\s)\s+(?:and also|oh and|also|plus|another thing|btw|by the way)\b[,:]?\s*",
     re.IGNORECASE,
 )
 # What makes a piece an ask: a question, a request, or a sentence that starts with something to do.

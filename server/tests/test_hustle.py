@@ -4,6 +4,7 @@ privacy allows it, more rounds, and a long message with several asks taken one b
 import dataclasses
 import datetime as dt
 import json
+import time
 
 import pytest
 
@@ -383,6 +384,21 @@ def test_no_lookup_is_asked_for_where_none_is_needed(home, fake_model, text, ans
 )
 def test_only_a_sum_the_message_sets_itself_is_working_out(text, a_fact):
     assert hustle.asks_for_facts(text) is a_fact
+
+
+@pytest.mark.parametrize(
+    "long",
+    ["1" * 200_000, "[a](" * 50_000, " " * 200_000, "1," * 100_000, "and also " * 20_000],
+    ids=["digits", "links", "spaces", "commas", "asks"],
+)
+def test_a_long_message_never_holds_up_the_server(long):
+    """The checks run on the event loop: each reads a long message once (before, a run of digits or spaces was
+    read again from every position, minutes for a message this size)."""
+    started = time.perf_counter()
+    hustle.asks_for_facts(f"what is {long}?")
+    hustle.states_facts(long)
+    brain.rounds_for(long)
+    assert time.perf_counter() - started < 2
 
 
 def test_a_question_with_two_numbers_still_gets_a_lookup(home, fake_model):

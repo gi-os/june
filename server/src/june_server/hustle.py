@@ -102,7 +102,8 @@ _ASKS = re.compile(
 _NUMBER = re.compile(r"\d+(?:[.,:]\d+)?")
 # Links, read as taint.py reads them: a Markdown link ends at its closing parenthesis, a bare one at a space, a
 # bracket or a quote.
-_MARKDOWN_LINK = re.compile(r"\[([^\]\n]{0,300})\]\(\s*[^)\s]+\s*\)")
+# An address stops at a bracket, so one link can never run on into the next: each search is short whatever the message.
+_MARKDOWN_LINK = re.compile(r"\[([^\]\n]{0,300})\]\(\s*[^()\[\]\s]+\s*\)")
 _BARE_LINK = re.compile(r"(?:\bhttps?://|\bwww\.|\bmailto:)[^\s<>()\[\]{}\"'`]+", re.IGNORECASE)
 
 
@@ -125,9 +126,10 @@ _HONEST = re.compile(
 # or an "if" that gives its own numbers ("if I leave at 7:40 and the drive is 2 hours 35, when do I get there?").
 # Two numbers alone are not a sum: "is the 5:40 train on platform 3?" asks for a fact.
 _N = r"\d+(?:[.,]\d+)?"
+# A sum's first number starts where a run of digits starts, so a long run is read once, not once per digit.
 _SUM = re.compile(
-    rf"{_N}\s*(?:[+*×÷^]|%\s*(?:of|off)\b)\s*{_N}"
-    rf"|{_N}\s+(?:[-/x]|plus|minus|times|divided by|multiplied by|to the power of|percent (?:of|off))\s+{_N}",
+    rf"(?<!\d){_N}\s*(?:[+*×÷^]|%\s*(?:of|off)\b)\s*{_N}"
+    rf"|(?<!\d){_N}\s+(?:[-/x]|plus|minus|times|divided by|multiplied by|to the power of|percent (?:of|off))\s+{_N}",
     re.IGNORECASE,
 )
 _SUPPOSE = re.compile(r"^\W*(?:if|say|suppose|supposing|assuming|let's say)\b", re.IGNORECASE)
