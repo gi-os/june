@@ -80,8 +80,8 @@ enum MockSigning {
     /// The proposal with its tier, a new intent for its revision, and the grants the sample server offers.
     static func withIntent(_ p: Proposal, content override: String? = nil) -> Proposal {
         var p = p
-        let (kind, target, origin) = kinds[p.id] ?? ("other", p.title, nil)
-        let tier: ApprovalTier = ["purchase", "mail.send", "command.run"].contains(kind) || p.cost != nil ? .auth : .tap
+        let (kind, target, origin) = p.id.hasPrefix("prop_policy_") ? ("policy.change", "gate", nil) : (kinds[p.id] ?? ("other", p.title, nil))
+        let tier: ApprovalTier = ["purchase", "mail.send", "command.run", "policy.change"].contains(kind) || p.cost != nil ? .auth : .tap
         if p.expiresAt == nil { p.expiresAt = Date.now.addingTimeInterval(24 * 3600) }
         var fields: [String: Intent.Value] = [
             "v": .number(Intent.version), "proposal_id": .string(p.id), "revision": .number(p.revision ?? 1),
@@ -143,6 +143,11 @@ extension MockJuneAPI {
             throw JuneAPIError.server(status: 404, code: "not_found", message: "Not found")
         }
         if request.decision == .approve, current.status == .waiting, let intent = current.intent {
+            // Pause and revision are checked before the signature is, so a refusal doesn't use up the signature's nonce
+            // and the same proposal can still be approved once June is resumed.
+            if MockGateState.shared.currentGate().paused, !id.hasPrefix("prop_policy_") {
+                throw JuneAPIError.server(status: 409, code: "paused", message: "June is paused")
+            }
             guard request.revision == current.revision else {
                 throw JuneAPIError.server(status: 409, code: "conflict", message: "This changed")
             }
