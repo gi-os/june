@@ -25,7 +25,7 @@ import tempfile
 from dataclasses import dataclass
 from uuid import uuid4
 
-from . import clock
+from . import clock, stream
 from .brain import ModelError, looks_broken, scheduled, system_prompt, tidy
 from .life import _event_line, _hhmm
 from .models import Action, Card
@@ -68,9 +68,10 @@ class Checkin:
     text: str
     card: str
     message_id: str | None = None
+    in_stream: bool = False  # its card is the stream's (Keep and Not now), not this module's
 
     def line(self) -> str:
-        return json.dumps({"at": self.at.isoformat(), "text": self.text, "card": self.card, "message_id": self.message_id})
+        return json.dumps({"at": self.at.isoformat(), "text": self.text, "card": self.card, "message_id": self.message_id, "stream": self.in_stream})
 
 
 def is_nothing(text: str) -> bool:
@@ -174,6 +175,7 @@ class Checkins:
         self._lock = asyncio.Lock()
         self._desk_start: dt.datetime | None = None
         self._desk_seen: dict[str, dt.datetime] = {}
+        self._evidence: list[stream.Evidence] = []  # what the last look showed the model, so its words can be checked
         self.entries: list[Checkin] = self._load() if state.real else []
         self._number = max((int(c.card.removeprefix(CARD_PREFIX)) for c in self.entries if c.card[len(CARD_PREFIX):].isdigit()), default=0)
         if self.active:
@@ -222,7 +224,7 @@ class Checkins:
             try:
                 saved = json.loads(line)
                 at = dt.datetime.fromisoformat(saved["at"])
-                found.append(Checkin(at if at.tzinfo else at.astimezone(), str(saved["text"]), str(saved["card"]), saved.get("message_id")))
+                found.append(Checkin(at if at.tzinfo else at.astimezone(), str(saved["text"]), str(saved["card"]), saved.get("message_id"), bool(saved.get("stream"))))
             except (ValueError, KeyError, TypeError):
                 continue
         found.sort(key=lambda c: c.at)
@@ -270,12 +272,13 @@ class Checkins:
     def _sync_cards(self) -> None:
         """Today's check-in cards are on Today, and no other day's are."""
         today = self.today()
-        keep = {c.card for c in today}
+        keep = {c.card for c in today} | {card_id for card_id, item in self.state.stream.items.items() if item.get("kept")}
         cards = self.state.today.cards
         for card_id in [card_id for card_id in cards if card_id.startswith(CARD_PREFIX) and card_id not in keep]:
             self.state.today.remove(card_id)
+            self.state.stream.items.pop(card_id, None)
         for entry in today:
-            if entry.card not in cards:
+            if entry.card not in cards and not entry.in_stream:  # the stream's own come back from its own file, and stay gone after Not now
                 self.state.today.put(self._card(entry))
 
     # --- a look at your day ---
@@ -379,11 +382,27 @@ class Checkins:
             return reason
         if _same(said) in {_same(c.text) for c in self.today(posted_at)}:
             return "repeat"
-        self._number += 1
-        message = state._june_says(said, message_id=f"{MESSAGE_PREFIX}{uuid4().hex}", brain=brain)
-        entry = Checkin(posted_at, said, f"{CARD_PREFIX}{self._number}", message.id)
+        # It rests on what the model was shown: the sources its words use, or it isn't said at all.
+        title, body = card_words(said)
+        used = stream.cited(said, self._evidence)
+        sort = max({e.ref.kind for e in used}, key=lambda kind: sum(e.ref.kind == kind for e in used), default="")
+        number = self._number + 1
+        message_id = f"{MESSAGE_PREFIX}{uuid4().hex}"
+        outcome = state.stream.offer(
+            from_="check_in", title=title, body=body, evidence=used, kind_key=f"check_in:{sort}" if sort else "check_in",
+            subject="|".join(sorted(e.ref.id for e in used)), id=f"{CARD_PREFIX}{number}", check_text=said, drop_unchecked=True,
+            now_only=True, tag=None, stale_at=(posted_at + dt.timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0),
+            actions=[Action(id=f"act_checkin_reply_{message_id}", label="Reply", kind="link", target="june://chat")],
+            now=posted_at,
+        )
+        if not outcome.shown:
+            log.info("No check-in: %s (%s)", outcome.status, outcome.why)
+            return outcome.status
+        self._number = number
+        state.stream.used(posted_at)
+        message = state._june_says(said, message_id=message_id, brain=brain)
+        entry = Checkin(posted_at, said, f"{CARD_PREFIX}{number}", message.id, True)
         self.entries.append(entry)
-        state.today.put(self._card(entry))
         self._append(entry)
         log.info("Checked in (%s today)", len(self.today(posted_at)))
         return "posted"
@@ -421,13 +440,19 @@ class Checkins:
         cloud = bool(withheld)
         today, tomorrow = now.date(), now.date() + dt.timedelta(days=1)
         parts = [f"Now: {clock.weekday(today)}, {now:%B} {now.day}, {_hhmm(now)}."]
+        self._evidence = found = []  # each line below that rests on something is also a source the check-in can name
+
+        def source(kind: str, key: str, title: str, text: str, at: dt.datetime | None = None, outside: bool | None = None) -> None:
+            found.append(stream.evidence(kind, key, title, text, at, outside=outside))
 
         def section(title: str, lines: list[str]) -> None:
             parts.append(title + ("\n" + _fence("\n".join(f"- {line}" for line in lines)) if lines else " nothing."))
 
         def event(moment: dt.datetime, item: dict, soon: bool) -> str:
             all_day = bool((item.get("data") or {}).get("all_day"))
-            return _event_line(item, moment) + (f" ({_in(moment - now)})" if soon and not all_day else "")
+            line = _event_line(item, moment) + (f" ({_in(moment - now)})" if soon and not all_day else "")
+            source("calendar", str(item.get("id")), item.get("title") or "Event", f"{line} {moment:%B} {moment.day} {moment:%Y-%m-%d}", moment)
+            return line
 
         if "calendar" not in withheld:
             section(
@@ -442,24 +467,37 @@ class Checkins:
         def due(moment: dt.datetime, item: dict) -> str:
             late = (today - moment.date()).days
             when = f"at {_hhmm(moment)}" if late == 0 else "yesterday" if late == 1 else f"{late} days ago"
-            return f"{(item.get('title') or 'Reminder').strip()} (due {'today ' if late == 0 else ''}{when})"
+            line = f"{(item.get('title') or 'Reminder').strip()} (due {'today ' if late == 0 else ''}{when})"
+            source("task", "reminder:" + str(item.get("id")), item.get("title") or "Reminder", f"{line} {moment:%B} {moment.day}", moment, outside=False)
+            return line
 
         if "reminders" not in withheld:
             section("Reminders due or overdue:", [due(m, item) for m, item in life._due_reminders(now)][:6])
         if "contacts" not in withheld:
-            section("Birthdays soon:", [card.title for card in life._birthday_cards(now)][:4])
-        section(
-            "Waiting for their OK:",
-            [f"{p.title}: {p.summary}"[:160] for p in state.proposals.all("waiting") if PROPOSAL_CATEGORY.get(p.kind) not in withheld][:5],
-        )
+            birthdays = [card.title for card in life._birthday_cards(now)][:4]
+            section("Birthdays soon:", birthdays)
+            for line in birthdays:
+                source("note", "birthday:" + line, line, line, now, outside=False)
+        waiting = [(p.id, f"{p.title}: {p.summary}"[:160]) for p in state.proposals.all("waiting") if PROPOSAL_CATEGORY.get(p.kind) not in withheld][:5]
+        section("Waiting for their OK:", [line for _, line in waiting])
+        for key, line in waiting:
+            source("task", "waiting:" + key, line.split(":")[0], line, now, outside=False)
         section("Desk tasks done since you last looked:", desk_lines)
+        for line in desk_lines:
+            source("task", "desk:" + line, line.split(" finished")[0].split(" failed")[0], line, now)
         if notes := state.worker.ahead_notes(now):
             section("Things you worked out ahead of time, in the background:", notes)
+            for line in notes:
+                source("note", "ahead:" + line, "Worked out ahead", line, now, outside=True)  # written from mail and calendar: outside words
+        if small := state.stream.low_lines(now):
+            section("Small things you noticed since, for this check-in:", [e.text for e in small])
+            found.extend(small)
         browser = state.browser.status()
         said = {"idle": "not in use", "working": "June is using it", "needs_you": "June needs them in it", "yours": "they have it"}
         parts.append(f"Your browser on the home server: {said.get(browser['state'], browser['state'])}.")
         if browser.get("note"):
             parts.append("Browser note:\n" + _fence(browser["note"]))
+            source("web", "browser-note:" + browser["note"], browser.get("title") or "Browser note", browser["note"], now)
         if cloud:
             parts.append("Kept at home, so you can't see it: " + ", ".join(sorted(withheld)) + ". Don't guess at any of it.")
         wrote = self._last_wrote()
@@ -480,5 +518,8 @@ class Checkins:
             if m.text.strip()
         ]
         section("The last of your chat, newest last:", recent)
+        for m in state.history_for(state.light_brain, state.messages)[-CHAT_SHOWN:]:
+            if m.text.strip() and m.role == "you":  # their words only: what June said earlier is not something to rest on
+                source("chat", m.id, "Chat", m.text.strip()[:300], m.created_at, outside=False)
         parts.append("Is there one thing worth telling them right now that they'd thank you for? If not, answer exactly NOTHING.")
         return "\n\n".join(parts)

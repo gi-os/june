@@ -166,12 +166,16 @@ class Life:
                     title=found.title, body="; ".join(found.decisions), actions=link, sources=[ref],
                 ))
             for owed in services.owed(found):
-                cards.append(self._card(
+                card = self._card(
                     f"owed:{ref.id}:{owed.text}", kind="promise", tag=f"You owe · {service.settings.name}", pebble="ochre",
                     title=f"{owed.text}{_due(owed.due, now.date())}",
                     body=(f"For {owed.to}, from " if owed.to else "From ") + f"{found.title}, {found.starts_at.astimezone():%b %-d}",
                     actions=link, sources=[ref],
-                ))
+                )
+                # A follow-up is in the stream: grounded in the meeting it came from, with Keep and Not now.
+                said = f"{owed.text} {owed.to or ''} {found.title} {found.starts_at.astimezone():%b %-d} {_due(owed.due, now.date())} {owed.due or ''}"
+                if (card := self.state.stream.decorate(card, "follow_up", [said])) is not None:
+                    cards.append(card)
         return cards
 
     def _card(self, key: str, **fields) -> Card:

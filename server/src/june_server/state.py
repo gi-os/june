@@ -101,6 +101,7 @@ from .browser import (
 )
 from .agent_tools import AgentTools
 from .checkins import Checkins
+from .stream import Stream
 from .claude import RAW, ClaudeBrain, prepared_image
 from .commands import Commands, list_files, read_file
 from .gate import ACTING, Acting, Gate, JunePaused, Refused, acting
@@ -378,6 +379,7 @@ class State:
         self._asking_brain = None  # and the model that was answering
         self._asking_withheld = None  # and what was kept home from it
         # June looks at your day by herself and speaks up when it's worth it (real servers with a model).
+        self.stream = Stream(self)  # everything she brings up herself, with Keep and Not now (before check-ins: they feed it)
         self.checkins = Checkins(self)
         # And keeps working while nobody is using the model: tidying memory, getting ready for the day.
         self.worker = Worker(self)
