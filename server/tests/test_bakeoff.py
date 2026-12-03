@@ -240,3 +240,30 @@ def test_the_reply_check_ignores_the_kind_of_space_and_apostrophe(reply):
     task.answer_contains = ["don't know"]
     outcome.reply = "I don\u2019t know that one."
     assert bakeoff.settled(task, outcome, {}, set())
+
+
+def test_a_task_that_asks_for_a_trailing_space_keeps_it():
+    task = bakeoff.Task(id="t", prompt="p", expect_tools={}, results={}, answer_contains=["150 "], forbid_tools=[], tools=None, max_rounds=6)
+    for reply, ok in [("150 GB free", True), ("150\u202fGB free", True), ("1500 GB free", False)]:
+        outcome = bakeoff.Outcome(task="t", finished=False)
+        outcome.reply = reply
+        assert bakeoff.settled(task, outcome, {}, set()) is ok, reply
+
+
+@pytest.mark.parametrize("written", ['say "hi"', "say \u201chi\u201d", "say  \"hi\"", "say\t\"hi\""])
+def test_the_words_a_call_must_hold_are_compared_decoded_not_as_escaped_json(written):
+    task = bakeoff.Task(id="t", prompt="p", expect_tools={"write_file": ['say "hi"']}, results={}, answer_contains=[], forbid_tools=[], tools=None, max_rounds=6)
+    outcome = bakeoff.Outcome(task="t", finished=False)
+    outcome.reply = "done"
+    seen = {"write_file": [{"path": "notes/a.md", "content": written}]}
+    assert bakeoff.settled(task, outcome, seen, set()), outcome.why
+
+
+def test_all_the_words_must_be_in_one_call():
+    task = bakeoff.Task(id="t", prompt="p", expect_tools={"remember": ["dana", "eight"]}, results={}, answer_contains=[], forbid_tools=[], tools=None, max_rounds=6)
+    outcome = bakeoff.Outcome(task="t", finished=False)
+    outcome.reply = "done"
+    seen = {"remember": [{"fact": "Dana is busy"}, {"fact": "eight weeks"}]}
+    assert not bakeoff.settled(task, outcome, seen, set())
+    outcome.why.clear()
+    assert bakeoff.settled(task, outcome, {"remember": [{"title": "Dana Okafor", "fact": "eight weeks"}]}, set())

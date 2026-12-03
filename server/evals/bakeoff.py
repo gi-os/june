@@ -35,6 +35,7 @@ import asyncio
 import dataclasses
 import datetime as dt
 import json
+import re
 import statistics
 import sys
 import time
@@ -245,7 +246,19 @@ def plain(text: str) -> str:
     narrow no-break space between "14" and "March" is common in real model output) made one plain space."""
     text = unicodedata.normalize("NFKC", text).casefold()
     text = text.translate({0x2018: "'", 0x2019: "'", 0x201C: '"', 0x201D: '"'})
-    return " ".join(text.split())
+    return re.sub(r"\s+", " ", text)  # runs of space become one, but the ends stay: a task may ask for "150 "
+
+
+def argument_text(value) -> str:
+    """What a call's arguments say, as plain text: every field name and every value, decoded (no JSON escapes, so a
+    quote or a tab in a value is the character itself), the way ``plain`` compares them."""
+    if isinstance(value, dict):
+        return " ".join(f"{key} {argument_text(item)}" for key, item in value.items())
+    if isinstance(value, list):
+        return " ".join(argument_text(item) for item in value)
+    if isinstance(value, str):
+        return value
+    return json.dumps(value)
 
 
 def settled(task: Task, outcome: Outcome, seen: dict[str, list[dict]], tried: set[str]) -> bool:
@@ -259,7 +272,7 @@ def settled(task: Task, outcome: Outcome, seen: dict[str, list[dict]], tried: se
             outcome.why.append(f"called {name}, which this task forbids")
             ok = False
     for name, words in task.expect_tools.items():
-        tried = [plain(json.dumps(arguments, ensure_ascii=False)) for arguments in seen.get(name, [])]
+        tried = [plain(argument_text(arguments)) for arguments in seen.get(name, [])]
         if not tried:
             outcome.why.append(f"never called {name} with arguments that fit")
             ok = False
