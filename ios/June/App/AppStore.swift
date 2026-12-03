@@ -79,6 +79,14 @@ final class AppStore {
     var moneyRoute = LaunchFlags.bool("JuneMoney")
     /// June's browser showing as a sheet or on the right page.
     var browserRoute = false
+    /// What June Did, showing as a sheet. `-JuneActivity YES` opens it on launch.
+    var activityRoute = UserDefaults.standard.bool(forKey: "JuneActivity")
+    /// The notification settings, showing as a sheet. Settings shows the same screen as a row. `-JuneNotifications YES` opens it on launch.
+    var notificationSettingsRoute = UserDefaults.standard.bool(forKey: "JuneNotifications")
+    /// Set once a phone is paired: the app offers notifications when the person is back on the main screen.
+    var notificationOfferPending = false
+    /// A notification tapped while a wiki page or a draft is open. It waits, so unsaved text isn't thrown away.
+    var pendingNotification: PushPayload?
     /// The Reminders screen showing as a sheet or on the right page.
     var remindersRoute = false
     /// The apps June made, showing as a sheet or on the right page. `-JuneApp app_budget` opens one on launch.
@@ -219,7 +227,7 @@ final class AppStore {
     /// Bumps whenever `api` is rebuilt, so the area stores know to forget what they hold.
     private(set) var apiVersion = 0
     private let sampleAPI: MockJuneAPI
-    private let defaults: UserDefaults
+    let defaults: UserDefaults
     private enum Keys {
         static let sample = "useSampleData"
         static let welcomed = "JuneWelcomed"
@@ -275,6 +283,7 @@ final class AppStore {
     }
 
     private func rebuildAPI() {
+        let previousAPI = api
         resetForNewConnection()
         apiVersion += 1
         appliedServerURL = HTTPJuneAPI.normalizedAddress(serverURL)
@@ -288,6 +297,7 @@ final class AppStore {
                 Task { @MainActor in self?.handleUnauthorized(server: address, token: token) }
             }
         }
+        notePushConnection(server: appliedServerURL, token: appliedToken, previous: previousAPI)
     }
 
     /// True when the address in the field is the server the client talks to, however it's spelled.
@@ -363,6 +373,7 @@ final class AppStore {
         refreshPairing()
         guard HTTPJuneAPI.normalizedAddress(serverURL) == HTTPJuneAPI.normalizedAddress(address) else { return }
         if useSampleData { useSampleData = false } else { rebuildAPI(); reload() }
+        notificationOfferPending = true
     }
 
     /// A pairing link waiting for the person to confirm it in Settings. Nothing changes until they do.
@@ -600,7 +611,7 @@ final class AppStore {
         wikiRoute = WikiRoute(id: id)
     }
 
-    private func openLink(_ target: String) {
+    func openLink(_ target: String) {
         guard let url = URL(string: target), let scheme = url.scheme?.lowercased() else { return }
         switch scheme {
         case "june":
@@ -619,6 +630,8 @@ final class AppStore {
         case .browser: openBrowser()
         case .reminders: openReminders()
         case .apps(let id): openApps(id)
+        case .activity: openActivity()
+        case .notificationSettings: openSettings("notifications")
         case .meeting(let id): meetingRoute = id
         case .screen(let tab, let detail):
             self.tab = tab

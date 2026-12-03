@@ -8,6 +8,7 @@
 #
 # This is for your own phone, signed with a free Apple ID. It ignores the team and bundle ID in
 # Config/Signing.xcconfig, which are for TestFlight and the App Store (ios/release.sh, docs/app-store.md).
+# It builds without the Push Notifications entitlement, which a free Apple ID can't sign.
 # It uses the bundle ID from Config/June.xcconfig, or JUNE_BUNDLE_ID if you set one.
 set -euo pipefail
 cd "${0:A:h}"
@@ -69,6 +70,7 @@ rm -rf build/Build/Products/Release-iphoneos/June.app
 xcodebuild -scheme June -configuration Release \
   -destination "id=$udid" -derivedDataPath build \
   -allowProvisioningUpdates DEVELOPMENT_TEAM="$team" JUNE_BUNDLE_ID="$bundle" CODE_SIGN_STYLE=Automatic \
+  CODE_SIGN_ENTITLEMENTS= \
   build | grep -E "error:|warning: .*June/|BUILD (SUCCEEDED|FAILED)" || true
 app=build/Build/Products/Release-iphoneos/June.app
 [[ -d "$app" ]] || fail "The build failed. Open ios/June.xcodeproj in Xcode, pick your iPhone and press Run to see why."
