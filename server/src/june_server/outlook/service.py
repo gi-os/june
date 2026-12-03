@@ -1,0 +1,357 @@
+"""The ``con_outlook`` connector: one work Microsoft 365 account, read only, signed in with Microsoft's own page.
+
+It is a connector the way Setup and the contract see one (``kind: connector``, an id that can go in ``never_send``, the
+``mcp.connect`` OK), but it has no MCP server and no tools of its own. This piece signs in and keeps the tokens; reading
+mail, calendar and contacts comes later and asks ``access_token`` for a token. The design is issue 391.
+
+- **Read only for good.** The scopes read and nothing else (``microsoft.SCOPES``). ``allow_changes`` and the ``ask``
+  mode are refused.
+- **The sign-in.** Code with PKCE, back to the app link ``june://oauth/callback``. The ``state`` is used once, lasts ten
+  minutes, and belongs to the paired device that called connect: the same state from another device is refused, and
+  the sign-in stays open for the right one.
+- **The tenant is pinned.** The first sign-in goes to ``organizations`` (or the tenant in ``[outlook] tenant``); the
+  tenant and user it comes back with are kept, and every later sign-in and refresh goes to that tenant's own
+  authority. A sign-in as anyone else is refused and changes nothing: disconnect first to change accounts.
+- **Kept home.** A new sign-in puts ``con_outlook`` in ``never_send`` before anything can be read. Taking it out is the
+  owner's choice, a ``policy.change`` like any loosening.
+- **Logs.** The connector's id, and Microsoft's error word and AADSTS number. Never a token, a tenant or a user id.
+- **Where the tokens are.** ``vault.Vault``, in ``<data_dir>/secrets/``. With Keys on (``[zones]``) the tokens belong
+  to Keys, which isn't built yet, so Outlook can't be connected there.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import secrets
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+
+from .. import gate as hands
+from ..config import Settings
+from ..errors import ApiError, not_found
+from ..models import ConnectorAccount, ConnectResult, Source
+from .microsoft import GRAPH_SCOPES, Challenge, Granted, MicrosoftError, TokenClient, authorize_url
+from .vault import Saved, Vault
+
+log = logging.getLogger("june.outlook")
+
+ID = "con_outlook"
+NAME = "Outlook"
+DOES = "Read your work mail, calendar and contacts"
+STATE_LIFETIME = 600.0  # seconds a sign-in's state is good for
+REFRESH_BEFORE = 300.0  # seconds before an access token runs out that it is refreshed
+WORK_OFF = "Work accounts are off in the server's config"
+KEYS_ON = "Outlook can't be connected while Keys is on yet"
+READ_ONLY = "Outlook is read only: June can't change anything there"
+WAITING_FOR_OK = "Waiting for your OK"
+SIGN_IN_AGAIN = "Sign in again"
+
+
+class SignedOut(Exception):
+    """There is no token June may use: not signed in, not approved, or Microsoft wants the owner to sign in again."""
+
+
+class Unavailable(Exception):
+    """Microsoft, or the way to it, didn't answer. Try again later: this is not a sign-out."""
+
+
+@dataclass(frozen=True)
+class _Info:
+    """What the ``mcp.connect`` card reads as a connector's ``settings``."""
+
+    name: str
+    does: str
+
+
+@dataclass
+class _Pending:
+    state: str = field(repr=False)
+    challenge: Challenge
+    device: str | None
+    at: float
+    tenant: str | None  # the authority the sign-in went to: None for ``organizations``
+
+
+class Outlook:
+    """The Outlook connector. Listed only when the server's config has a client id (and on a real server)."""
+
+    id = ID
+    account_id = "main"
+    mode = "read_only"
+
+    def __init__(
+        self, settings: Settings, folder: Path | None, *, keys_on: bool = False, transport=None,
+        now: Callable[[], float] = time.monotonic, wall: Callable[[], float] = time.time,
+    ) -> None:
+        self.cfg = settings.outlook
+        self.configured = bool(self.cfg.client_id) and folder is not None
+        self.settings = _Info(NAME, DOES)
+        self.vault = Vault(folder / "secrets" / "outlook.json", self.cfg.client_id) if self.configured else None
+        self.blocked = WORK_OFF if not settings.privacy.work_accounts else (KEYS_ON if keys_on else None)
+        self.client = TokenClient(self.cfg.client_id, transport)
+        self._now, self._wall = now, wall
+        self._pending: _Pending | None = None
+        self._lock: asyncio.Lock | None = None
+        self.generation = 0  # which sign-in this is: an old OK can't act on a new one
+        self._outs = 0  # sign-outs so far: an answer from Microsoft that arrives after one is dropped, never saved
+        saved = self._saved()
+        self.status: str = "on" if saved is not None and saved.approved and self.blocked is None else "off"
+        self.detail: str | None = None if self.status == "on" else self.blocked
+        # Set by the State.
+        self.gate = None  # reaching Microsoft for a sign-in passes the gate (``mcp.signin``)
+        self.ask_to_connect: Callable[[Outlook], None] = lambda outlook: None  # the ``mcp.connect`` OK
+        self.keep_home: Callable[[str], None] = lambda category: None  # puts a category in never_send
+        self.sign_in_changed: Callable[[str, str], None] = lambda connector_id, account_id: None
+
+    @property
+    def transport(self):
+        return self.client.transport
+
+    @transport.setter
+    def transport(self, value) -> None:
+        self.client.transport = value
+
+    def _saved(self) -> Saved | None:
+        return self.vault.load() if self.vault is not None else None
+
+    # --- what Setup shows ---
+
+    def __contains__(self, source_id: str) -> bool:
+        return self.configured and source_id == ID
+
+    def ids(self) -> tuple[str, ...]:
+        """What can go in never_send: this connector's id, when it is set up."""
+        return (ID,) if self.configured else ()
+
+    def source(self) -> Source:
+        return Source(
+            id=ID, name=NAME, where="server", status=self.status, detail=self.detail, kind="connector", does=DOES, mode="read_only",
+        )
+
+    def sources(self) -> list[Source]:
+        return [self.source()] if self.configured else []
+
+    def as_account(self) -> ConnectorAccount:
+        status = {"on": "on", "connecting": "connecting", "error": "needs_sign_in" if self.detail == SIGN_IN_AGAIN else "error"}
+        saved = self._saved()
+        return ConnectorAccount(
+            id="main", label=(saved.label if saved is not None else "") or "Work", mode="read_only",
+            status=status.get(self.status, "needs_sign_in"), detail=self.detail if self.status != "on" else None,
+        )
+
+    # --- what the ``mcp.connect`` card needs of a connector ---
+
+    def key_can_write(self) -> bool:
+        return False  # the scopes read and nothing else
+
+    def sign_in_id(self) -> str | None:
+        saved = self._saved()
+        return saved.sign_in if saved is not None else None
+
+    @property
+    def approved(self) -> bool:
+        saved = self._saved()
+        return saved is not None and saved.approved
+
+    async def approve(self) -> None:
+        """The owner said yes (the ``mcp.connect`` proposal, run by the gate)."""
+        if self.vault is None or self.vault.update(approved=True) is None:
+            raise RuntimeError("signed out")  # signed out while the card waited
+        self.generation += 1
+        self.status, self.detail = "on", None
+
+    async def sign_out(self) -> None:
+        """Forget the sign-in: the tokens, the pinned tenant and user, and the OK. Microsoft keeps June's consent until the
+        owner removes June in their work account's My Apps. June never signs them out anywhere else."""
+        # All in one step on the event loop, with no wait: a token answer that comes back after this sees ``_outs`` moved
+        # and saves nothing, so the file can't come back.
+        self.generation += 1
+        self._outs += 1
+        self._pending = None
+        if self.vault is not None:
+            self.vault.clear()
+        self.status, self.detail = "off", self.blocked
+        self.sign_in_changed(ID, "main")
+        log.info("%s signed out", ID)
+
+    async def decline(self) -> None:
+        await self.sign_out()
+
+    async def disconnect(self, forget: bool) -> None:  # noqa: ARG002 - nothing has been read yet, so nothing more to forget
+        await self.sign_out()
+
+    def set_label(self, label: str) -> None:
+        if self.vault is None or self.vault.update(label=" ".join(label.split())[:40]) is None:
+            raise ApiError(409, "conflict", "Sign in to Outlook first")
+
+    # --- signing in ---
+
+    def _check_open(self, allow_changes: bool) -> None:
+        if not self.configured:
+            raise not_found("Source")
+        if self.blocked is not None:
+            raise ApiError(409, "conflict", self.blocked)
+        if allow_changes:
+            raise ApiError(409, "conflict", READ_ONLY)
+
+    async def connect(self, device: str | None, allow_changes: bool = False) -> ConnectResult:
+        """Start a sign-in on Microsoft's page, which comes back to the app link. ``device`` is the paired device asking:
+        only it can finish the sign-in. Answers ``done`` when the saved sign-in still works."""
+        self._check_open(allow_changes)
+        if device is None:  # no paired device to bind the sign-in to: two such callers would look like the same one
+            raise ApiError(403, "forbidden", "Connect Outlook from a paired device")
+
+        async def go() -> ConnectResult:
+            return await self._begin(device)
+
+        if self.gate is None:
+            return await go()
+        acted = await self.gate.act("mcp.signin", ID, "", None, hands.sign_in(go), says="")
+        if not acted.ran:
+            raise ApiError(409, "conflict", acted.why_not or f"June isn't reaching {NAME} right now")
+        return acted.value
+
+    async def _begin(self, device: str | None) -> ConnectResult:
+        saved = self._saved()
+        if self.status == "on" and saved is not None and saved.approved:
+            try:
+                await self.access_token()
+                return ConnectResult(next="done")
+            except SignedOut:
+                pass  # sign in again, below
+            except Unavailable:
+                raise ApiError(503, "unavailable", f"Couldn't reach {NAME}") from None
+        tenant = saved.tenant if saved is not None else (self.cfg.tenant or None)
+        challenge = Challenge.new()
+        self._pending = _Pending(secrets.token_urlsafe(32), challenge, device, self._now(), tenant)  # one sign-in at a time
+        if self.status != "on":
+            self.status, self.detail = "connecting", None
+        return ConnectResult(next="open_url", url=authorize_url(self.cfg.client_id, tenant, self._pending.state, challenge))
+
+    def _failed(self, detail: str, code: str = "") -> None:
+        """A sign-in that didn't work leaves a working account as it was, and anything else in ``error``."""
+        if code:
+            log.warning("%s sign-in didn't work: %s", ID, code)
+        if self.status != "on":
+            self.status, self.detail = "error", detail
+
+    async def take_code(self, state: str, code: str | None, error: str | None, device: str | None) -> bool:
+        """What the app sends for a sign-in that came back to the app link (``POST /oauth/callback``). False when the state
+        isn't this connector's; ``ApiError`` 409 when it was used, is too old, or was started on another device."""
+        pending = self._pending
+        if pending is None or not secrets.compare_digest(pending.state.encode(), state.encode()):
+            return False
+        if self._now() - pending.at > STATE_LIFETIME:
+            self._pending = None
+            self._failed("Sign-in took too long. Start it again.")
+            raise ApiError(409, "conflict", "That sign-in was used already, or is too old. Start it again.")
+        if device is None or pending.device is None or pending.device != device:
+            log.warning("%s sign-in came back from another device: refused", ID)
+            raise ApiError(409, "conflict", "That sign-in was started on another device. Finish it there.")
+        self._pending = None  # used once
+        if error or not code:
+            self._failed("Sign-in was cancelled, or needs an admin's approval")
+            log.info("%s sign-in didn't finish", ID)
+            return True
+        outs = self._outs
+        try:
+            granted = await self.client.trade_code(pending.tenant, code, pending.challenge)
+        except MicrosoftError as problem:
+            if self._outs == outs:
+                self._failed(f"{NAME} didn't let June in", problem.code or problem.kind)
+            return True
+        if self._outs != outs:
+            log.info("%s was disconnected while its sign-in finished: nothing kept", ID)
+            return True
+        self._signed_in(granted)
+        return True
+
+    def _refuses(self, granted: Granted, saved: Saved | None) -> str | None:
+        """Why a token answer isn't this account's, in words for Setup, or None when it is."""
+        if granted.scopes != GRAPH_SCOPES:
+            return "Microsoft gave other permissions than June asked for"
+        if not granted.tenant or not granted.user:
+            return f"{NAME} didn't say which account this is"
+        if self.cfg.tenant and granted.tenant != self.cfg.tenant:
+            return "That account isn't in the tenant the server's config names"
+        if saved is not None and (granted.tenant != saved.tenant or granted.user != saved.user):
+            return f"That's another account. Disconnect {NAME} first to change accounts"
+        return None
+
+    def _signed_in(self, granted: Granted) -> None:
+        saved = self._saved()
+        if (why := self._refuses(granted, saved)) is not None:
+            self._failed(why, "refused")
+            return  # the tokens are dropped, and what was saved stays as it was
+        fresh = saved is None
+        approved = saved is not None and saved.approved
+        self.vault.save(Saved(
+            refresh_token=granted.refresh_token, access_token=granted.access_token, expires_at=self._wall() + granted.expires_in,
+            tenant=granted.tenant, user=granted.user, sign_in=Vault.new_sign_in(), approved=approved,
+            label=saved.label if saved is not None else "",
+        ))
+        self.generation += 1
+        self.sign_in_changed(ID, "main")
+        if fresh:
+            self.keep_home(ID)  # before anything can be read: kept home until the owner says otherwise
+        log.info("%s signed in", ID)
+        if approved:
+            self.status, self.detail = "on", None  # the same account, signed in again: it was approved before
+        else:
+            self.status, self.detail = "connecting", WAITING_FOR_OK
+            self.ask_to_connect(self)
+
+    # --- a token for reading ---
+
+    async def access_token(self) -> str:
+        """A working access token, refreshed when it has less than five minutes left. One refresh at a time; the new
+        refresh token is saved before the new access token is used."""
+        if self._lock is None:
+            self._lock = asyncio.Lock()
+        async with self._lock:
+            saved = self._saved()
+            if saved is None or not saved.approved or self.status != "on":
+                raise SignedOut()
+            if saved.access_token and saved.expires_at - self._wall() > REFRESH_BEFORE:
+                return saved.access_token
+            outs = self._outs
+            try:
+                granted = await self.client.refresh(saved.tenant, saved.refresh_token)
+            except MicrosoftError as problem:
+                if problem.kind == "later" and self._same(outs, saved) is not None:
+                    log.warning("%s refresh will be tried again: %s", ID, problem.code or problem.kind)
+                    raise Unavailable() from None
+                if self._same(outs, saved) is not None:
+                    self._sign_in_again(problem.code or problem.kind)
+                raise SignedOut() from None
+            # What is saved now, read again after the wait: nothing is written over a sign-out, a new sign-in, or a label
+            # changed in the meantime.
+            current = self._same(outs, saved)
+            if current is None:
+                raise SignedOut()
+            if (granted.tenant and granted.tenant != saved.tenant) or (granted.user and granted.user != saved.user) or granted.scopes != GRAPH_SCOPES:
+                self._sign_in_again("refused")
+                raise SignedOut()
+            self.vault.save(replace(
+                current, refresh_token=granted.refresh_token or current.refresh_token, access_token=granted.access_token,
+                expires_at=self._wall() + granted.expires_in,
+            ))
+            return granted.access_token
+
+    def _same(self, outs: int, before: Saved) -> Saved | None:
+        """The saved sign-in, if it is still the one a refresh started from: no sign-out since, and no new sign-in."""
+        if self._outs != outs:
+            return None
+        current = self._saved()
+        return current if current is not None and current.sign_in == before.sign_in else None
+
+    def _sign_in_again(self, code: str) -> None:
+        log.warning("%s needs a new sign-in: %s", ID, code)
+        self.vault.update(access_token="", expires_at=0.0)
+        self.status, self.detail = "error", SIGN_IN_AGAIN
+
+    async def stop(self) -> None:
+        self._pending = None

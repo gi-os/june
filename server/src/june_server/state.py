@@ -135,6 +135,8 @@ from .inbox.drafts_folder import Copy, ImapDrafts
 from .inbox.imap import MailError
 from .life import REMINDER_DONE, Life
 from .connectors import Connectors
+from .outlook import Outlook
+from .zones import Zones
 from .app_packages import Packages
 from .app_packages.catalog import CHECKOUT as CATALOG, Catalog
 from .app_packages.hooks import StateHooks
@@ -331,6 +333,10 @@ class State:
         self.connectors.sign_in_changed = lambda connector_id, account_id: self.grants.end_target_prefix(
             ("mcp.call", "mcp.trusted"), f"{connector_id}/", "sign-in changed", suffix=f"@{account_id}"
         )
+        # A work Microsoft 365 account, read only (outlook/, issue 391): a connector with no MCP server, signed in on Microsoft's page.
+        self.outlook = Outlook(settings, data if self.real else None, keys_on=Zones.load(settings.source).keys_on)
+        self.outlook.ask_to_connect = self._ask_to_connect  # a new sign-in waits for the owner's OK, as a connector's does
+        self.outlook.gate = self.gate
         self._connect_asks: set[asyncio.Task] = set()
         self.mcp = McpHub(settings, self.connectors, rooms=self.rooms)  # other tool servers, connected the first time a message needs their tools
         # Apps (contract 0.9): small programs June makes, run in her sandbox. The sample server has one Budget.
@@ -416,10 +422,11 @@ class State:
             on_claude=self.on_claude,
             path=settings.server.data_dir / "privacy.json" if self.real else None,
             spaces_file=settings.server.data_dir / "spaces.json",
-            connector_ids=self.connectors.ids(),
+            connector_ids=(*self.connectors.ids(), *self.outlook.ids()),
             set_up_before=(settings.server.data_dir / "devices.json").exists(),  # in use before mail joined the default never-send list
         )
         self.privacy.connector_named = self.connectors.named_in  # a connector in never_send is "touched" by a message that names it
+        self.outlook.keep_home = self.privacy.keep_home  # a new Outlook sign-in is kept home before anything is read
         # The owner's profile and instructions (pinned.py): after SOUL.md in every prompt, a cloud model only when it touches nothing kept home.
         self.pinned = Pinned(settings.server.data_dir, gate=self.gate, proposals=self.proposals)
         self.voice.pinned = lambda withheld: self.pinned.prompt(withheld, self._keeps_home)
@@ -446,7 +453,8 @@ class State:
             style_connect=self.connect_style,
             more_sources=self.services.sources,
             suggested_sources=self.connectors.suggested_sources,
-            connector_sources=self.connectors.connected_sources,
+            # Outlook is listed whenever it is set up, off too: nothing suggests it, so this is where it can be connected.
+            connector_sources=lambda: [*self.connectors.connected_sources(), *self.outlook.sources()],
             reader=self.inbox,
             offer_style=not self.on_claude,
         )
@@ -565,6 +573,7 @@ class State:
         await self.meetings.stop()
         await self.services.stop()
         await self.connectors.stop()
+        await self.outlook.stop()
         await self.browser.stop()
         await self.mcp.stop()
         await self.packages.stop()
@@ -684,16 +693,29 @@ class State:
         except Exception as problem:  # the log is a bonus: it never fails what was asked
             log.warning("Couldn't say what June did (%s)", type(problem).__name__)
 
+    def _connection_current(self, args: dict) -> bool:
+        """Whether a connection in What June Did is still the sign-in it was about (its Disconnect is for that one)."""
+        source_id = str(args.get("id", ""))
+        if source_id in self.outlook:
+            sign_in = self.outlook.sign_in_id()
+            return sign_in is not None and sign_in == args.get("sign_in")
+        return self.connectors.is_current(source_id, args.get("sign_in"), str(args.get("account") or "main"))
+
     def _tell_about_connectors(self) -> None:
         """A new suggestion is a push of the "suggestions" kind, and a connection that is Undo-able in What June Did
         (``_connect_card`` writes it). Neither carries more than the service's name."""
         async def undo_connection(args: dict) -> None:
+            if str(args.get("id", "")) in self.outlook:
+                if self.outlook.sign_in_id() is None or self.outlook.sign_in_id() != args.get("sign_in"):
+                    raise ApiError(409, "conflict", "This can't be undone any more")
+                await self.outlook.sign_out()
+                return
             if not await self.connectors.undo_connection(str(args.get("id", "")), str(args.get("account") or "main"), args.get("sign_in")):
                 raise ApiError(409, "conflict", "This can't be undone any more")  # signed out, or in again, since
 
         self.activity.on_undo(
             "connector.disconnect", undo_connection,
-            available=lambda args: self.connectors.is_current(str(args.get("id", "")), args.get("sign_in"), str(args.get("account") or "main")),  # not once it is signed out or in again
+            available=self._connection_current,  # not once it is signed out or in again
         )
 
         def reconnected(entry, sign_in: str | None, account: str = "main") -> None:
@@ -1761,7 +1783,8 @@ class State:
                 if connector.generation == session:
                     async def declined() -> None:
                         await connector.decline()
-                        self.connectors._save_accounts(connector.id)  # what it asks for after a restart follows the sign-in put back
+                        if connector.id in self.connectors:
+                            self.connectors._save_accounts(connector.id)  # what it asks for after a restart follows the sign-in put back
 
                     task = loop.create_task(declined())
                     self._connect_asks.add(task)
@@ -2053,6 +2076,8 @@ class State:
         self.notifier.task_changed(task)
         if task.status == "done":
             self.changes.task_done(task)
+        if (jobs := getattr(self, "jobs", None)) is not None:
+            jobs.task_ended(task)  # a run of a job that failed after it started
 
     def _proposal_changed(self, proposal: Proposal) -> None:
         if getattr(self, "notifier", None) is not None:  # not yet, while the sample proposals are being added
@@ -3045,7 +3070,9 @@ class State:
                 if self._tightened(answering, was):
                     return False, "Your privacy settings changed, so this didn't run."
                 ok, said = await run(proposal.id)
-                self._carry_on(asked, fetched=said[:MOST_CARRY_ON], brain=answering, was=was, who=who)
+                # What came back as a direct read would hand it on: the runtime already cut it (20,000 characters, and
+                # it says so), and it is fenced whole, so a second cut here would drop its end and say nothing.
+                self._carry_on(asked, fetched=said, brain=answering, was=was, who=who)
                 return ok, "Done." if ok else said
 
             self.proposals.add(

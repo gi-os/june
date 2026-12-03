@@ -16,6 +16,7 @@ struct JuneApp: App {
     @UIApplicationDelegateAdaptor(PushAppDelegate.self) private var pushDelegate
     @State private var jobs: JobsStore
     @State private var pinned: PinnedStore
+    @State private var places: PlacesStore
     @State private var threads: ThreadsStore
     @State private var gate: GateStore
     @State private var reminders: RemindersStore
@@ -44,10 +45,14 @@ struct JuneApp: App {
         _desk = State(initialValue: DeskStore(app: app))
         let push = NotificationsStore(app: app)
         _notifications = State(initialValue: push)
-        _activity = State(initialValue: ActivityStore(app: app))
+        let activityStore = ActivityStore(app: app)
+        // An Undo that went through may have taken back a reminder change: do the phone's tasks now.
+        activityStore.afterUndo = { await PhoneTasks.run() }
+        _activity = State(initialValue: activityStore)
         PushRouter.shared.attach(app: app, notifications: push)
         _jobs = State(initialValue: JobsStore(app: app))
         _pinned = State(initialValue: PinnedStore(app: app))
+        _places = State(initialValue: PlacesStore(app: app))
         _threads = State(initialValue: ThreadsStore(app: app))
         let gateStore = GateStore(app: app)
         // Resuming and a looser setting wait on a signed approval: close Settings, then show its sheet.
@@ -59,6 +64,8 @@ struct JuneApp: App {
         _gate = State(initialValue: gateStore)
         _reminders = State(initialValue: RemindersStore(app: app))
         PhoneTasks.attach(app)
+        // A silent push that says the phone has tasks wakes the app: do them while iOS keeps it awake, and tell iOS how it went.
+        PushWake.handler = { await PhoneTasks.wake($0) }
     }
 
     var body: some Scene {
@@ -77,6 +84,7 @@ struct JuneApp: App {
                 .environment(activity)
                 .environment(jobs)
                 .environment(pinned)
+                .environment(places)
                 .environment(threads)
                 .environment(gate)
                 .environment(reminders)
@@ -92,7 +100,7 @@ struct JuneApp: App {
                 // A new connection (sample data on or off, another server): forget what the stores hold.
                 .onChange(of: store.apiVersion) {
                     setupStore.reset(); actions.reset(); liveCards.reset()
-                    privacy.reset(); meetings.reset(); money.reset(); apps.reset(); desk.reset(); jobs.reset(); pinned.reset(); threads.reset(); gate.reset(); reminders.reset()
+                    privacy.reset(); meetings.reset(); money.reset(); apps.reset(); desk.reset(); jobs.reset(); pinned.reset(); places.reset(); threads.reset(); gate.reset(); reminders.reset()
                     notifications.reset(); activity.reset()
                     Task { await notifications.refresh() }
                     Task { await PhoneTasks.run() }

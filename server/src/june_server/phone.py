@@ -9,6 +9,9 @@ Contract 0.9, "On the phone".
   two phones on one iCloud would add the same reminder twice, so one gets it, and an app that never asks can't be given
   work it won't do. Completing a reminder goes to the phone that sent it, whose identifier only it can resolve.
 - **Reporting twice is a no-op.** A finished task isn't changed by a later report.
+- **A late report after Undo.** Undo calls off an add that is still waiting, but the phone may have fetched it already (reading
+  the queue claims nothing). If it then reports the add done, the reminder exists: it is kept (``added``) and one removal is
+  queued for the same phone. The same report again changes nothing.
 - **A task nobody picks up in 7 days fails** (``sweep``). It is kept a week more, so the report can still find it.
 - **What June added.** A reminder's ``external_id``, reported by the phone, is kept (``added``): only those can be
   taken away again (``reminder_remove``). June completes one of yours only when you ask (chat, or Done on a card).
@@ -243,23 +246,39 @@ class PhoneTasks:
             if task is None:
                 raise not_found("Task")
             if task["status"] != "pending":
-                return  # said twice, or too late: nothing changes
+                # Said twice, or too late: nothing changes. Except one add Undo called off after the phone had already
+                # picked it up: the phone did add it, so what it reports is taken away again (once).
+                if status == "done" and external_id and task["status"] == "cancelled" and task["kind"] == "reminder_add" and not task.get("external_id"):
+                    self._late_add(task, device, external_id[:200])
+                    self._save()
+                return
             task["finished_at"] = clock.now().isoformat(timespec="seconds")
             if status == "done":
                 task["status"] = "done"
                 if external_id:
                     task["external_id"] = external_id[:200]
                     if task["kind"] == "reminder_add":
-                        self._added[external_id[:200]] = {"title": task["reminder"]["title"], "device": device, "task": task["id"]}
+                        self._keep_added(task, device, external_id[:200])
                         self._owners[external_id[:200]] = device  # and the one that added it is the one that can tick it off
-                        for old in list(self._added)[: max(len(self._added) - MOST_ADDED, 0)]:
-                            self._added.pop(old)
             else:
                 task["status"] = "failed"
                 task["error"] = (error or "The phone couldn't do it.")[:200]
             self._save()
         if task["status"] == "failed":
             self._failed(task)
+
+    def _keep_added(self, task: dict, device: str, external_id: str) -> None:
+        self._added[external_id] = {"title": task["reminder"]["title"], "device": device, "task": task["id"]}
+        for old in list(self._added)[: max(len(self._added) - MOST_ADDED, 0)]:
+            self._added.pop(old)
+
+    def _late_add(self, task: dict, device: str, external_id: str) -> None:
+        """The phone added a reminder whose add was already called off (Undo came while it was doing it): keep what it
+        gave back and ask it to take that away. A second report finds the id kept and does nothing."""
+        task["external_id"] = external_id
+        self._keep_added(task, device, external_id)
+        if external_id in self._added and self.queue("reminder_remove", {"title": task["reminder"]["title"], "external_id": external_id}) is not None:
+            self._added[external_id]["undone"] = True
 
     def _failed(self, task: dict) -> None:
         hook = self.on_failed
