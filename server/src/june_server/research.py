@@ -213,9 +213,9 @@ def check_question(text: str, privacy=None, owner_name: str = "") -> Asked:
       the owner themself (I, my, we, or their name), is left out. Asking about the topic is fine ("a normal resting
       heart rate"); the owner's own data is not ("my heart rate was 45 last night").
     - If nothing is left, it is refused."""
+    # Everything is checked on the whole question; only what is kept is cut to the limit, so a cut never hides the word
+    # that would have left a sentence out.
     said = " ".join(str(text or "").split())
-    if len(said) > MOST_QUESTION:  # cut at the last space before the limit, so no word is cut and none hangs at the end
-        said = said[: MOST_QUESTION + 1].rsplit(" ", 1)[0] if " " in said[: MOST_QUESTION + 1] else said[:MOST_QUESTION]
     if not said:
         return Asked(said, "", "refused", why="There's no question to look up.")
     secrets = contains_secret(said)
@@ -223,7 +223,7 @@ def check_question(text: str, privacy=None, owner_name: str = "") -> Asked:
         words = sorted({SECRET_WORDS.get(kind, "a secret") for kind in secrets})
         return Asked(said, "", "refused", tuple(secrets), f"I didn't look this up: it has what looks like {_listed(words)}, and that never leaves home.")
     if privacy is None:
-        return Asked(said, said, "as asked")
+        return Asked(said, _cut(said), "as asked")
     name = owner_name.strip().lower()
     kept, left = [], set()
     for sentence in (part.strip() for part in _SENTENCES.split(said)):
@@ -235,14 +235,23 @@ def check_question(text: str, privacy=None, owner_name: str = "") -> Asked:
             continue
         kept.append(sentence)
     if not left:
-        return Asked(said, said, "as asked")
+        return Asked(said, _cut(said), "as asked")
     about = _listed(sorted(left))
     if not kept:
         return Asked(
             said, "", "refused", tuple(sorted(left)),
             f"I didn't look this up: it's about your {about}, which stays home. Ask it without your own details and I'll look it up.",
         )
-    return Asked(said, " ".join(kept), "reworded", tuple(sorted(left)), f"Left out the part about your {about}, which stays home.")
+    return Asked(said, _cut(" ".join(kept)), "reworded", tuple(sorted(left)), f"Left out the part about your {about}, which stays home.")
+
+
+def _cut(question: str) -> str:
+    """A question longer than the limit, cut at the last space before it: no word is cut, and none hangs at its end, so
+    what goes out is still a run of what the owner wrote."""
+    if len(question) <= MOST_QUESTION:
+        return question
+    head = question[: MOST_QUESTION + 1]
+    return head.rsplit(" ", 1)[0] if " " in head else question[:MOST_QUESTION]
 
 
 # --- pages ---------------------------------------------------------------------------------------

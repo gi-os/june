@@ -676,3 +676,17 @@ def test_a_long_question_cut_at_its_limit_is_still_the_owners(tmp_path, tail, cu
     brain = Scripted(call("search", query="word"), call("open_page", url=HEAT), "It moves heat rather than making it [1].")
     run = research(state, brain, Web(PAGES, results=[("Heat pumps", HEAT)]), question)
     assert run.task.status == "done", steps(run)
+
+
+def test_a_cut_never_hides_the_word_that_leaves_a_sentence_out():
+    """The question is checked whole, and only what is kept is cut: a private sentence whose only keep-home word falls
+    past the limit is still left out."""
+    from june_server.research import MOST_QUESTION
+
+    filler = "How do heat pumps work in cold climates? " * 30
+    private = "My resting pulse was 45 this week and I worry about my heart-rate."
+    question = filler[: MOST_QUESTION - len("My resting pulse was 45 this week and I worry about my heart")] + " " + private
+    assert MOST_QUESTION < question.index("heart-rate") + len("heart-rate")  # the only keep-home word ends past the limit
+    asked = check_question(question, PrivacyStore(1.0))
+    assert asked.outcome == "reworded" and asked.left_out == ("health",)
+    assert "45" not in asked.question and "pulse" not in asked.question and len(asked.question) <= MOST_QUESTION
