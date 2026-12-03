@@ -741,14 +741,19 @@ def test_a_turn_using_the_browser_has_it_to_itself_until_it_ends(june):
         return order
 
     assert june.portal.call(two_turns) == ["first has it", "first ends", "second has it"]
-    assert not state._browser_turn.locked()
+    assert state._browser_holder is None
+
+    # A holder whose task ended without letting go doesn't keep it.
+    june.portal.call(state._hold_browser)
+    assert state._browser_holder is not None and state._browser_holder.done()
+    june.portal.call(state._hold_browser)  # never waits
 
     # A chat turn takes it at its first browser step and lets go when it ends.
     go = threading.Event()
     june.brain.then(tool("browser_open", url="https://shop.example/")).then("looked", hold=go)
     with june.stream("POST", "/v1/chat/messages", json={"text": "look at the shop"}) as response:
         until(june.brain.holding.is_set)
-        assert state._browser_turn.locked()
+        assert state._browser_holder is not None and not state._browser_holder.done()
         go.set()
         assert events_of(response)[-1][0] == "done"
-    assert not state._browser_turn.locked() and state._browser_holder is None
+    assert state._browser_holder is None

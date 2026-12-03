@@ -171,6 +171,7 @@ class PrivacyChanged(Exception):
 BROWSER_HELP_WAIT = 15 * 60.0  # how long a Desk task waits for you in the browser, or for a purchase card
 HELP_WAIT = 24 * 3600.0  # how long June, asked for help in chat, waits to carry on when you hand the browser back
 BROWSER_WAIT_STEP = 1.0
+BROWSER_TURN_STEP = 0.05  # how often a chat turn waiting for the browser looks again
 BROWSER_STEP_TIMEOUT = 45.0  # a browser step that takes longer is a page that won't let go
 # Clicks that spend money: these become a purchase card with the cost, so the spending checks apply.
 # What a checkout says after the order button, either way.
@@ -396,8 +397,7 @@ class State:
         self._handback: asyncio.Task | None = None  # the one wake-up waiting for them to hand the browser back
         self._chat_turn = asyncio.Lock()  # one chat turn at a time in main (see _one_turn_at_a_time)
         self._chat_turns: dict[str, asyncio.Lock] = {MAIN: self._chat_turn}  # and in each thread
-        self._browser_turn = asyncio.Lock()  # the chat turn using the browser has it to itself (see _hold_browser)
-        self._browser_holder: asyncio.Task | None = None
+        self._browser_holder: asyncio.Task | None = None  # the chat turn using the browser has it to itself (_hold_browser)
         self._queued: list[str] = []  # the messages of chat turns waiting for theirs
         self._said_no: set[tuple] = set()  # (folder, command) they turned down since their last chat message: June doesn't ask again
         self._asking = ""  # what they asked for in the turn now using the browser
@@ -1035,18 +1035,19 @@ class State:
 
     async def _hold_browser(self) -> None:
         """A chat turn about to use the browser: it waits for a turn in another thread that has it, then has it
-        to itself until it ends, so what one turn asked (``_asking``) never goes with another's page or card."""
+        to itself until it ends, so what one turn asked (``_asking``) never goes with another's page or card.
+        A holder whose task is over has let go, even if nothing said so."""
         here = asyncio.current_task()
-        if here is None or self._browser_holder is here:
+        if here is None:
             return
-        await self._browser_turn.acquire()
+        while (holder := self._browser_holder) is not None and holder is not here and not holder.done():
+            await asyncio.sleep(BROWSER_TURN_STEP)
         self._browser_holder = here
 
     def _let_go_of_browser(self) -> None:
         """At the end of a chat turn: the browser is free for the next turn that wants it."""
-        if self._browser_holder is not None and self._browser_holder is asyncio.current_task():
+        if self._browser_holder is asyncio.current_task():
             self._browser_holder = None
-            self._browser_turn.release()
 
     async def _use_tool(
         self, call: dict, asked: str, approver=None, turn: dict | None = None
