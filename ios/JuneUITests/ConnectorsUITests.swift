@@ -113,14 +113,14 @@ final class ConnectorsUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Disconnect Notebook"].waitForExistence(timeout: 10), "Notebook isn't connected in Sources")
     }
 
-    /// `june://connect/<id>` from outside a card goes through the same link handling.
+    /// Connecting is for a card's own button or Sources: `june://connect/<id>` from outside the app is dropped.
     @MainActor
-    func testAConnectLinkStartsConnecting() {
+    func testAConnectLinkFromOutsideDoesNothing() {
         let app = launch(["-JunePairLink", "june://connect/con_tasklist"])
         XCTAssertTrue(app.buttons["Settings"].firstMatch.waitForExistence(timeout: 15))
-        // Give the link a moment: it connects in the background, with no screen of its own.
         openSources(app)
-        XCTAssertTrue(app.buttons["Disconnect Tasklist"].waitForExistence(timeout: 15), "The link didn't connect Tasklist")
+        XCTAssertTrue(app.buttons["Connect Tasklist"].waitForExistence(timeout: 10), "No Connect for Tasklist")
+        XCTAssertFalse(app.buttons["Disconnect Tasklist"].waitForExistence(timeout: 5), "A link from outside connected Tasklist")
         XCTAssertTrue(app.buttons["Connect Notebook"].exists, "The link connected something else")
     }
 }
