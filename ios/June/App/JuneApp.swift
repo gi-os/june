@@ -11,6 +11,9 @@ struct JuneApp: App {
     @State private var money: MoneyStore
     @State private var apps: AppsStore
     @State private var desk: DeskStore
+    @State private var notifications: NotificationsStore
+    @State private var activity: ActivityStore
+    @UIApplicationDelegateAdaptor(PushAppDelegate.self) private var pushDelegate
     @State private var jobs: JobsStore
     @State private var pinned: PinnedStore
     @State private var threads: ThreadsStore
@@ -39,6 +42,10 @@ struct JuneApp: App {
         }
         _apps = State(initialValue: appsStore)
         _desk = State(initialValue: DeskStore(app: app))
+        let push = NotificationsStore(app: app)
+        _notifications = State(initialValue: push)
+        _activity = State(initialValue: ActivityStore(app: app))
+        PushRouter.shared.attach(app: app, notifications: push)
         _jobs = State(initialValue: JobsStore(app: app))
         _pinned = State(initialValue: PinnedStore(app: app))
         _threads = State(initialValue: ThreadsStore(app: app))
@@ -66,6 +73,8 @@ struct JuneApp: App {
                 .environment(money)
                 .environment(apps)
                 .environment(desk)
+                .environment(notifications)
+                .environment(activity)
                 .environment(jobs)
                 .environment(pinned)
                 .environment(threads)
@@ -84,6 +93,8 @@ struct JuneApp: App {
                 .onChange(of: store.apiVersion) {
                     setupStore.reset(); actions.reset(); liveCards.reset()
                     privacy.reset(); meetings.reset(); money.reset(); apps.reset(); desk.reset(); jobs.reset(); pinned.reset(); threads.reset(); gate.reset(); reminders.reset()
+                    notifications.reset(); activity.reset()
+                    Task { await notifications.refresh() }
                     Task { await PhoneTasks.run() }
                     Task { await threads.load() }
                     // Settings may be open (pairing from it): ask the new server about its gate and devices again.
@@ -99,6 +110,7 @@ struct JuneApp: App {
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .active {
                         Task { await setupStore.keepUp() }
+                        Task { await notifications.refresh() }
                         Task { await store.refreshChat() }
                         Task { await PhoneTasks.run() }
                     } else if phase == .background {
