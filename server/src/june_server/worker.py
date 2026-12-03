@@ -60,6 +60,7 @@ from .brain import ModelError, describe, looks_broken, recall, scheduled, tidy
 from .errors import ApiError
 from .importer import CALENDAR_PAGE, REMINDERS_PAGE, _LOOKS_LIKE_A_NAME, _local, _source_id, clean, clean_fact
 from .life import _event_line, _hhmm
+from .memory.categories import about
 from .memory.pagefile import Page, Source as PageSource
 from .memory.review import held
 from .memory.store import ChangedSince, NoSuchPage, OwnersWord, UndoConflict, WikiError, least_trusted
@@ -281,7 +282,9 @@ def fact_category(source: PageSource | None) -> str | None:
 
 
 def categories_of(page: Page) -> set[str]:
-    return {category for fact in page.facts if (category := fact_category(fact.source))}
+    return {category for fact in page.facts if (category := fact_category(fact.source))} | {
+        category for fact in page.facts for category in about(fact)
+    }
 
 
 # What a Desk task's steps say when they only looked (see `State._use_tool` and `_browse`).
@@ -484,6 +487,7 @@ class Worker:
         self.why = "idle"  # why nothing is running, from the last look
         self.changes: dict[str, dict] = {}  # Learned entries made here, by id
         self.jobs = [
+            ("tag", self._tag),
             ("import", self._import),
             ("day", self._day),
             ("tidy", self._tidy),
@@ -1185,6 +1189,12 @@ class Worker:
         return None
 
     # --- 3. tidying memory ---
+
+    async def _tag(self) -> str | None:
+        """Tag the facts nobody has decided on (pages from before tags): the rules in ``memory/categories.py``, no model.
+        Until then a fact from mail or Messages stays home from a cloud model."""
+        count = await asyncio.to_thread(self.state.mine.store.tag_untagged, job="worker")
+        return f"tagged {plural(count, 'fact')}" if count else None
 
     async def _tidy(self) -> str | None:
         store = self.state.mine.store
