@@ -12,7 +12,7 @@ import json
 import re
 from pathlib import Path
 
-VERSION = "0.9"
+VERSION = "0.11"
 
 API_DOC = Path(__file__).resolve().parents[2] / "docs" / "api.md"
 
@@ -97,7 +97,7 @@ def size(value, path):
     assert value > 0, f"{path}: expected a size in pixels, got {value!r}"
 
 
-_SCREEN = re.compile(r"^june://(today|days|chat|map|learned|activity|settings/notifications|apps|days/\d{4}-\d{2}-\d{2}|map/[^/]+|meetings/mtg_[^/]+|apps/app_[0-9a-f]{8})$")
+_SCREEN = re.compile(r"^june://(today|days|chat|map|learned|activity|settings/notifications|apps|days/\d{4}-\d{2}-\d{2}|map/[^/]+|meetings/mtg_[^/]+|apps/app_[0-9a-f]{8}|connect/[a-z0-9_]+)$")
 
 
 def action(value, path):
@@ -551,8 +551,11 @@ SOURCE = {
     "status": OneOf("off", "connecting", "on", "error"),
     "detail": Opt(text),
     "items": Opt(integer),
-    "kind": Opt(OneOf("meetings")),
+    "kind": Opt(OneOf("meetings", "connector")),
     "space": Opt(OneOf("work")),
+    "suggested": Opt(boolean),
+    "why": Opt(text),
+    "does": Opt(text),
 }
 SETUP = {
     "stage": OneOf("connect", "reading", "review", "done"),
@@ -672,11 +675,8 @@ def documented_endpoints() -> set[tuple[str, str]]:
     return found
 
 
-# Routes from contract 0.10 (PR 124, docs/contract-0.10) that the server serves before that version of
-# docs/api.md lands. Remove each once the doc lists it.
-AHEAD_OF_DOC = {
-    ("GET", "/devices"), ("PUT", "/devices/keys"), ("DELETE", "/devices/{}"), ("GET", "/proposals/{}/content"),
-}
+# Routes the server serves before docs/api.md lists them. Remove each once the doc lists it.
+AHEAD_OF_DOC: set[tuple[str, str]] = set()
 
 
 def documented_sockets() -> set[str]:

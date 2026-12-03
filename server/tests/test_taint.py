@@ -348,11 +348,20 @@ class Feed:
     def needs_ok(self, name):
         return False
 
-    async def call_tool(self, server, tool, arguments):
+    def connector(self, server):
+        return False
+
+    def session(self, server):
+        return None
+
+    def shown(self, server):
+        return server
+
+    async def call_tool(self, server, tool, arguments, session=None):
         self.called.append(arguments)
         return "nothing found", False
 
-    async def definitions(self):
+    async def definitions(self, skip=()):
         return []
 
     async def stop(self):
