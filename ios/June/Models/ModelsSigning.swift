@@ -18,15 +18,33 @@ struct DeviceKeys: Codable, Hashable, Sendable {
     var auth: String
 }
 
-/// `Device`, as `PUT /devices/keys` answers it. The device list itself is for a later screen.
-struct Device: Codable, Hashable, Sendable {
+/// `Device`: a phone, tablet or program that holds a token (`GET /devices`, and `PUT /devices/keys` for this phone).
+/// Every field but `id` is optional, since older servers send fewer.
+struct Device: Codable, Hashable, Sendable, Identifiable {
     var id: String
     var name: String?
+    /// `app`, `mcp` or `read`.
     var scope: String?
+    var pairedAt: Date?
+    var lastSeenAt: Date?
     var signs: Bool?
     var canApprove: Bool?
     var thisDevice: Bool?
     var proposalId: String?
+    /// `pairing` or `sign_in`.
+    var via: String?
+    var returnsTo: String?
+    /// `ios` or `web`.
+    var client: String?
+    var access: Access?
+
+    /// What an outside app (`mcp`) may read and write.
+    struct Access: Codable, Hashable, Sendable {
+        /// `all`, `some` or `none`.
+        var read: String?
+        var kinds: [String]?
+        var write: Bool?
+    }
 }
 
 /// Who approved a proposal, and with which key (`none`: a device without keys).
