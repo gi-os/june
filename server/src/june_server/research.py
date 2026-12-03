@@ -116,8 +116,9 @@ def search_words_from_sources(query: str, sources: list[str]) -> bool:
     This is the one place the run rule (``taint.said_by_owner``) doesn't apply. A research task has no card to ask with,
     so a refused search ends there, and keyword searches are rarely one run of the question. It is safe because the
     research loop holds nothing of the owner's but the question (its system prompt, the question and two web tools;
-    ``tests/test_research.py`` pins it), so the order of its words carries nothing private. Once a research task can
-    ask the owner instead of refusing, this goes and the run rule applies here too."""
+    ``tests/test_research.py`` pins it), so the order of its words carries nothing private. If anyone gives research a
+    memory tool, this function must go in the same pull request. Once a research task can ask the owner instead of
+    refusing, this goes and the run rule applies here too."""
     known = {word for text in sources for word in _SEARCH_WORDS.split(text) if word}
     return all(word in known for word in _SEARCH_WORDS.split(query) if word)
 
