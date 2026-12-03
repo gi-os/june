@@ -22,6 +22,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       ios: ${{ steps.projects.outputs.ios }}
+      ios_matrix: ${{ steps.projects.outputs.ios_matrix }}
       server: ${{ steps.projects.outputs.server }}
     steps:
       - uses: actions/checkout@v6
@@ -32,7 +33,21 @@ jobs:
           # What this run is compared against: the base of a pull request, or the commit main was at
           # before this push.
           COMPARE_TO: ${{ github.event.pull_request.base.sha || github.event.before }}
+          # The labels the pull request had when this run started. Adding one later takes effect on
+          # the next push to the pull request (or closing and reopening it), not on a re-run.
+          UI_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'ui-tests') }}
         run: |
+          # Which iPhone jobs exist. `ios` gates and always runs. `ios-ui` gates nothing and takes
+          # most of the macOS time, so it runs on pushes to main, and on a pull request only when it
+          # carries the label ui-tests. Where it does not run it is not in the matrix at all, so no
+          # check by that name appears.
+          ios='{"name":"ios","test_filter":"-skip-testing:JuneUITests","allow_failure":false}'
+          ios_ui='{"name":"ios-ui","test_filter":"-only-testing:JuneUITests","allow_failure":true}'
+          if [[ $EVENT == push || $UI_LABEL == true ]]; then
+            echo "ios_matrix={\"include\":[$ios,$ios_ui]}" >> "$GITHUB_OUTPUT"
+          else
+            echo "ios_matrix={\"include\":[$ios]}" >> "$GITHUB_OUTPUT"
+          fi
           # The iPhone jobs run only when the change can affect the app. The app and its tests read
           # nothing from outside ios/ (the contract and fixtures are checked by their own workflows),
           # so that is ios/ and this workflow. Any doubt (no base to compare, a fetch that fails)
@@ -92,14 +107,8 @@ jobs:
       cancel-in-progress: ${{ github.event_name == 'push' }}
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - name: ios
-            test_filter: -skip-testing:JuneUITests
-            allow_failure: false
-          - name: ios-ui
-            test_filter: -only-testing:JuneUITests
-            allow_failure: true
+      # From `detect`: `ios` always, and `ios-ui` too on main or on a pull request labeled ui-tests.
+      matrix: ${{ fromJSON(needs.detect.outputs.ios_matrix) }}
     defaults:
       run:
         working-directory: ios
