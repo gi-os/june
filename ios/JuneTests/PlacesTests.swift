@@ -206,6 +206,48 @@ struct PlacesStoreTests {
         #expect(places.hasMap && places.errorMessage == nil)
     }
 
+    @Test func theMapIsShownFirstAndTheSwitchWins() async throws {
+        let places = try store(host: "mode.example.com", status: 200, body: body(2))
+        #expect(places.shown == .board)   // nothing loaded yet
+        await places.load()
+        #expect(places.shown == .map)
+        places.choose(.board)
+        #expect(places.shown == .board)
+        places.choose(.map)
+        #expect(places.shown == .map)
+    }
+
+    @Test func followingABoardLinkShowsTheBoardWhicheverModeWasOn() async throws {
+        let places = try store(host: "link.example.com", status: 200, body: body(2))
+        await places.load()
+        places.boardLinked(0)   // the first look, no link yet
+        #expect(places.shown == .map)
+        places.boardLinked(1)
+        #expect(places.shown == .board)
+        // Back on the map by hand: the same link count (the tab came back) leaves it there; another link shows the board.
+        places.choose(.map)
+        places.boardLinked(1)
+        #expect(places.shown == .map)
+        places.boardLinked(2)
+        #expect(places.shown == .board)
+    }
+
+    @Test func aBoardLinkCountsOnTheAppStore() {
+        let app = AppStore()
+        let before = app.boardLinkCount
+        app.open(URL(string: "june://map/board_home")!)
+        #expect(app.tab == .map && app.openBoardID == "board_home" && app.boardLinkCount == before + 1)
+        app.open(URL(string: "june://map")!)   // the tab alone is not a board
+        #expect(app.boardLinkCount == before + 1)
+    }
+
+    @Test func aServerWithoutPlacesStaysOnTheBoard() async throws {
+        let places = try store(host: "none.example.com", status: 404)
+        await places.load()
+        places.boardLinked(1)
+        #expect(places.shown == .board)
+    }
+
     @Test func resetForgetsEverything() async throws {
         let places = try store(host: "reset.example.com", status: 200, body: body(3))
         await places.load()

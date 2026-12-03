@@ -6,7 +6,6 @@ struct MapView: View {
     @Environment(AppStore.self) private var store
     @Environment(PlacesStore.self) private var places
     @Environment(\.juneWide) private var wide
-    @State private var mode: Mode?
     @State private var selectedPlaceID: String? = LaunchFlags.string("JunePlace")
     @State private var fitToken = 0
     @State private var query = ""
@@ -14,13 +13,7 @@ struct MapView: View {
     @State private var checklist: [ChecklistEntry] = ChecklistEntry.sample
     @State private var headerHeight: CGFloat = 0
 
-    enum Mode: String, CaseIterable, Identifiable {
-        case map = "Map", board = "Board"
-        var id: String { rawValue }
-    }
-
-    /// The map when the server has places, else the board. A choice made with the switch wins.
-    private var shownMode: Mode { places.hasMap ? (mode ?? .map) : .board }
+    private var shownMode: MapMode { places.shown }
 
     /// The boards as drawn: without the items that are places, once the places are on the map.
     private var boards: [Board] { places.hasMap ? BoardFilter.withoutPlaces(store.boards) : store.boards }
@@ -93,6 +86,8 @@ struct MapView: View {
             }
         }
         .task(id: store.apiVersion) { await places.load() }
+        // A link to a board shows that board, not the places.
+        .onChange(of: store.boardLinkCount, initial: true) { _, count in places.boardLinked(count) }
         .sheet(item: $searchRoute) { WikiSearchView(query: $0.query) }
         .onAppear {
             if let q = store.launchSearch {
@@ -150,8 +145,8 @@ struct MapView: View {
             }
             Spacer()
             if places.hasMap {
-                Picker("View", selection: Binding(get: { shownMode }, set: { mode = $0 })) {
-                    ForEach(Mode.allCases) { Text($0.rawValue).tag($0) }
+                Picker("View", selection: Binding(get: { shownMode }, set: { places.choose($0) })) {
+                    ForEach(MapMode.allCases) { Text($0.rawValue).tag($0) }
                 }
                 .pickerStyle(.segmented)
                 .frame(maxWidth: 170)
