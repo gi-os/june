@@ -52,6 +52,8 @@ protocol JuneAPI: Sendable {
     func styleCheck() async throws -> StyleCheck?
     func answerStyleCheck(id: String, choiceID: String) async throws
     func connectSource(id: String) async throws -> ConnectResponse
+    /// `GET /setup/connectors` (0.9): every connector the server knows, `off` ones too.
+    func connectors() async throws -> [Source]
     func disconnectSource(id: String, forget: Bool) async throws
     /// Returns how many items the server accepted, and any it refused.
     func ingest(source: IngestSource, items: [IngestItem]) async throws -> IngestResponse

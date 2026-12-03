@@ -38,7 +38,10 @@ final class AccessibilityAuditTests: XCTestCase {
         // is ink on an opaque paper label (about 15:1).
         ("Learned", "Nov 26"), ("Learned", "Nov 27"), ("Learned", "Nov 28"), ("Learned", "Nov 29"), ("Learned", "Tonight"),
         // The system's own "Done" button in a sheet's navigation bar reports partial Dynamic Type support.
-        ("Proposal", "Done"), ("Wiki page", "Done"),
+        ("Proposal", "Done"), ("Wiki page", "Done"), ("More to Connect", "Done"),
+        // The heading of a group of sources keeps the style it had before (ink2 on paper, about 6:1); the checker
+        // reads it against the shadow of the card above.
+        ("Sources", "PHONE"),
         // The chat's list is anchored at the bottom. The Dynamic Type check makes the text larger and compares the
         // screen before and after; the list moves up under these two lines and they no longer line up (the same
         // styles pass on every other screen).
@@ -323,5 +326,42 @@ final class AccessibilityAuditTests: XCTestCase {
         expandSheet(app)
         ignoresHiddenScreen = true
         try audit(app, screen: "Wiki page")
+    }
+
+    /// Settings > Sources: the suggestions, the connected sources and the More to Connect row.
+    @MainActor
+    private func openSources(_ app: XCUIApplication) {
+        let gear = app.buttons["Settings"].firstMatch
+        XCTAssertTrue(gear.waitForExistence(timeout: 15))
+        gear.tap()
+        let sources = app.buttons["Sources"].firstMatch
+        XCTAssertTrue(sources.waitForExistence(timeout: 10))
+        expandSheet(app)
+        if !sources.isHittable { app.swipeUp() }
+        sources.tap()
+        XCTAssertTrue(app.staticTexts["SUGGESTED"].waitForExistence(timeout: 10))
+    }
+
+    @MainActor
+    func testSources() throws {
+        let app = launch(["-JuneTab", "today"])
+        waitForTabs(app)
+        openSources(app)
+        ignoresHiddenScreen = true
+        try audit(app, screen: "Sources")
+    }
+
+    @MainActor
+    func testMoreToConnect() throws {
+        let app = launch(["-JuneTab", "today"])
+        waitForTabs(app)
+        openSources(app)
+        let more = app.buttons["moreToConnect"].firstMatch
+        if !more.isHittable { app.swipeUp() }
+        XCTAssertTrue(more.waitForExistence(timeout: 5))
+        more.tap()
+        XCTAssertTrue(app.staticTexts["Read channels and draft replies"].waitForExistence(timeout: 10))
+        ignoresHiddenScreen = true
+        try audit(app, screen: "More to Connect")
     }
 }
