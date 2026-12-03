@@ -419,7 +419,8 @@ class Stream:
         self, *, from_: str, title: str, body: str | None = None, evidence: Iterable[Evidence] = (), priority: str = "normal",
         subject: str = "", kind_key: str = "", actions: Iterable[Action] = (), offer: Action | None = None, app: dict | None = None,
         note_id: str | None = None, job_id: str | None = None, drop_unchecked: bool = False, now_only: bool = False, tag: str | None = None,
-        stale_at: dt.datetime | None = None, id: str | None = None, check_text: str | None = None, now: dt.datetime | None = None,
+        stale_at: dt.datetime | None = None, id: str | None = None, check_text: str | None = None, pebble: str | None = None,
+        now: dt.datetime | None = None,
     ) -> Offered:
         """Bring something up. It becomes a card, waits, goes into the next check-in, or is turned away, and the
         answer says which. Nothing here runs anything: ``offer`` is an ``approve`` or ``link`` action Keep stands for,
@@ -464,7 +465,7 @@ class Stream:
             "id": id or f"{CARD_PREFIX}{self._number}", "from": from_, "title": title.strip(), "body": body.strip() if body else None,
             "priority": priority, "checked": checked, "outside": outside, "fp": fp, "said": said, "kind_key": key,
             "outside_from": sorted({SOURCE_WORDS.get(t.ref.kind, t.ref.kind) for t in things if t.outside and t.ref.kind != "calendar"}),
-            "sources": [dump(thing.ref) for thing in things][:8], "tag": tag, "app": app, "note_id": note_id, "job_id": job_id,
+            "sources": [dump(thing.ref) for thing in things][:8], "tag": tag, "pebble": pebble, "app": app, "note_id": note_id, "job_id": job_id,
             "offer": dump(offer) if offer is not None and not outside and checked else None,
             "actions": [dump(a) for a in actions if checked and a.kind in SAFE_ACTION_KINDS and a.id not in (KEEP, NOT_NOW)
                         and (not outside or a.target.startswith("june://"))],
@@ -516,6 +517,14 @@ class Stream:
         if gone:
             self._save()
 
+    def dropped(self, card_id: str) -> None:
+        """A card of the stream's left Today some other way (what it offered was decided, or it was put away): its seat is free."""
+        gone = self.items.pop(card_id, None) is not None
+        waiting = [i for i in self.queue if i["id"] != card_id]
+        if gone or len(waiting) != len(self.queue):
+            self.queue = waiting
+            self._save()
+
     def waiting(self) -> int:
         return len(self.queue)
 
@@ -548,7 +557,7 @@ class Stream:
         info = StreamInfo(from_=item["from"], priority=item["priority"], checked=item["checked"], app=item.get("app"),
                           note_id=item.get("note_id"), job_id=item.get("job_id"), kept=True if item.get("kept") else None)
         return Card(
-            id=item["id"], kind="promise" if item["from"] == "follow_up" else "other", tag=tag, pebble="lilac" if item.get("outside_from") else "mist",
+            id=item["id"], kind="promise" if item["from"] == "follow_up" else "other", tag=tag, pebble="lilac" if item.get("outside_from") else (item.get("pebble") or "mist"),
             title=item["title"], body=item.get("body"), actions=actions, proposal_id=proposal, sources=sources, stream=info,
             created_at=_when(item["created_at"]) or clock.now(),
         )
@@ -599,10 +608,10 @@ class Stream:
         return out
 
     def mark_seen(self, cards: Iterable[Card], now: dt.datetime | None = None) -> None:
-        """These follow-ups were sent to the app: a new one starts its three days now. Only an id and a time are kept."""
+        """These cards Today made for itself were sent to the app: a new one starts its three days now. Only an id and a time are kept."""
         now = now or clock.now()
-        fresh = [c.id for c in cards if c.stream is not None and c.stream.from_ == "follow_up" and c.id not in self.derived_seen
-                 and c.id not in self.derived_kept]
+        fresh = [c.id for c in cards if c.stream is not None and c.id not in self.items and c.id not in self.derived_seen
+                 and c.id not in self.derived_kept]  # one Today makes for itself (a follow-up, the recap, what was learned)
         if fresh:
             for card_id in fresh:
                 self.derived_seen[card_id] = now.isoformat()
@@ -628,12 +637,20 @@ class Stream:
             self._save()
             return self.state.today.put(self._card(item))
         # Not now: the card goes, the same thing is quiet for 90 days; a kept one was useful, so its kind isn't marked down.
+        self._withdraw(item)
         self._not_now(item, now, kept=bool(item.get("kept")))
-        del self.items[card_id]
+        self.items.pop(card_id, None)  # letting its proposal go may already have taken the card off
         self.state.today.remove(card_id)
         self.release(now)  # a seat is free
         self._save()
         return card
+
+    def _withdraw(self, item: dict) -> None:
+        """Not now on a card that offered something takes the offer back: its proposal is let go, so nothing waits where no card shows it."""
+        offer = item.get("offer") or {}
+        if offer.get("kind") == "approve" and offer.get("target"):
+            with contextlib.suppress(Exception):
+                self.state.proposals.expire(offer["target"])
 
     def _not_now(self, item: dict, now: dt.datetime, *, kept: bool = False) -> None:
         self.things[item["fp"]] = {"until": (now + dt.timedelta(days=NOT_NOW_DAYS)).isoformat(), "title": item["title"][:100], "kind": item["kind_key"]}
@@ -647,7 +664,8 @@ class Stream:
             raise not_found("Card" if card is None else "Action")
         from_ = card.stream.from_
         # Nothing of what it says is kept: its words may come from a space whose action items June must not save.
-        item = {"fp": fingerprint(from_, card.id), "kind_key": from_, "title": f"a {KIND_WORDS.get(from_, from_).rstrip('s')} from a meeting"}
+        said = {"follow_up": "a follow-up from a meeting", "recap": "the evening recap", "overnight": "what June learned overnight"}
+        item = {"fp": fingerprint(from_, card.id), "kind_key": from_, "title": said.get(from_, f"a card from {from_}")}
         if action_id == KEEP:
             if card_id not in self.derived_kept:
                 self.derived_kept[card_id] = now.isoformat()
@@ -661,6 +679,26 @@ class Stream:
         self._save()
         self.state.today.hide(card_id)  # a card Today made for itself has no live entry: tell the app to take it off
         return card
+
+    def proposal_decided(self, proposal) -> None:
+        """A proposal a card of the stream offered reached an end (done, denied, expired or failed), whether the card is on
+        Today or still waiting for room. Its card goes with it, and when it was approved and done that is Keep, once."""
+        if proposal.status not in ("done", "denied", "expired", "failed"):
+            return
+        for where in (self.items, None):
+            found = list(where.values()) if where is not None else list(self.queue)
+            for item in found:
+                offer = item.get("offer") or {}
+                if offer.get("kind") != "approve" or offer.get("target") != proposal.id:
+                    continue
+                if proposal.status == "done":
+                    self._learn(item, "keep", clock.now())
+                    self._save_learned()
+                if where is not None:
+                    del where[item["id"]]
+                else:
+                    self.queue.remove(item)
+                self._save()
 
     def proposal_done(self, card: Card) -> None:
         """The owner approved the proposal a card offered: that is Keep."""
