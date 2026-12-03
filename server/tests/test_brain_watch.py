@@ -227,8 +227,8 @@ def test_a_restart_in_an_outage_brings_the_card_back_and_says_nothing_twice(real
     data = real_settings.server.data_dir
     data.mkdir(parents=True, exist_ok=True)
     gone = (dt.datetime.now().astimezone() - dt.timedelta(hours=2)).replace(microsecond=0)
-    (data / "brain.json").write_text(json.dumps({"url": box.url, "down_since": gone.isoformat(), "told": True, "missed": []}))
-    box.down = True
+    (data / "brain.json").write_text(json.dumps({"url": box.url + "/", "down_since": gone.isoformat(), "told": True, "missed": []}))
+    box.down = True  # the same box, written with a slash at the end
     settings = dataclasses.replace(real_settings, gpu=GpuSettings(base_url=box.url, main_model=MAIN, fast_model=FAST), checkins=CheckinSettings(enabled=False), worker=WorkerSettings(enabled=False))
     client = start(settings)
     try:

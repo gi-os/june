@@ -178,7 +178,7 @@ class BrainWatch:
     def __init__(self, state, look: Callable = look_at) -> None:
         self.state = state
         gpu = state.settings.gpu
-        self.url = "" if state.on_claude else gpu.base_url
+        self.url = "" if state.on_claude else (gpu.base_url or "").rstrip("/")  # one way to write the same box
         self.main = gpu.main_model
         self.real = bool(state.real)
         self.active = bool(self.real and self.url)  # the model box is watched; the policy is whenever real
@@ -204,7 +204,7 @@ class BrainWatch:
         saved = read_file(state.settings.server.data_dir) if self.real else {}
         # An outage counts only for the box watched now: after a switch to Claude, or to another model server,
         # the old card would come back and promise answers that nobody will send.
-        same_box = self.active and saved.get("url") == self.url
+        same_box = self.active and str(saved.get("url") or "").rstrip("/") == self.url
         box = saved if same_box else {}
         self.down_since = _parse(box.get("down_since"))
         self.last_ok = _parse(box.get("last_ok"))
