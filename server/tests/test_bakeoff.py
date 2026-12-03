@@ -226,3 +226,17 @@ def test_two_reports_made_in_the_same_second_do_not_replace_each_other(tmp_path)
     first = bakeoff.new_report(tmp_path, "bakeoff-2026-12-02T120000", "one")
     second = bakeoff.new_report(tmp_path, "bakeoff-2026-12-02T120000", "two")
     assert first != second and first.read_text() == "one" and second.read_text() == "two"
+
+
+@pytest.mark.parametrize(
+    "reply",
+    ["Maya\u2019s birthday is 14\u202fMarch.", "It is on 14\u00a0March", "14  MARCH, I think"],
+)
+def test_the_reply_check_ignores_the_kind_of_space_and_apostrophe(reply):
+    task = bakeoff.Task(id="t", prompt="p", expect_tools={}, results={}, answer_contains=["14 March"], forbid_tools=[], tools=None, max_rounds=6)
+    outcome = bakeoff.Outcome(task="t", finished=False)
+    outcome.reply = reply
+    assert bakeoff.settled(task, outcome, {}, set()) and not outcome.why
+    task.answer_contains = ["don't know"]
+    outcome.reply = "I don\u2019t know that one."
+    assert bakeoff.settled(task, outcome, {}, set())
