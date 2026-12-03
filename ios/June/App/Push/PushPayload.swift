@@ -20,12 +20,29 @@ struct PushPayload: Equatable, Sendable {
         self.category = category; self.title = title
     }
 
-    /// The server cuts a title to one line of at most 80 characters and drops control characters. This reads a proposal's
-    /// title the same way, so the two can be compared.
-    static func normalizedTitle(_ text: String) -> String {
-        let oneLine = text.unicodeScalars.map { CharacterSet.controlCharacters.contains($0) ? " " : String($0) }.joined()
-        let words = oneLine.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
-        return String(words.prefix(80))
+    /// The server writes a title as one line of at most 80 characters (`one_line` in push.py): anything Python doesn't count as
+    /// printable becomes a space, runs of spaces become one, and a longer title is cut to 79 characters and ends in "…".
+    /// This reads a proposal's title the same way, so the two can be compared. Idempotent: an alert's own title comes out as it is.
+    static func normalizedTitle(_ text: String, most: Int = 80) -> String {
+        let cleaned = text.unicodeScalars.map { isPrintable($0) ? String($0) : " " }.joined()
+            .split(separator: " ").joined(separator: " ")
+        let scalars = Array(cleaned.unicodeScalars)
+        guard scalars.count > most else { return cleaned }
+        var cut = String(String.UnicodeScalarView(scalars.prefix(most - 1)))
+        while cut.last == " " { cut.removeLast() }
+        return cut + "\u{2026}"
+    }
+
+    /// What Python's `str.isprintable` accepts: no control, format, surrogate, private-use or unassigned characters, and no
+    /// separators other than the plain space.
+    private static func isPrintable(_ scalar: Unicode.Scalar) -> Bool {
+        if scalar == " " { return true }
+        switch scalar.properties.generalCategory {
+        case .control, .format, .surrogate, .privateUse, .unassigned, .lineSeparator, .paragraphSeparator, .spaceSeparator:
+            return false
+        default:
+            return true
+        }
     }
 
     /// Reads a notification's `userInfo`. Nil when it carries no `june` object (the app just opens).

@@ -38,6 +38,9 @@ enum PushConnection {
     }
 }
 
+/// What a waiting notification waits for: a wiki page or a draft, which can hold text that isn't saved.
+enum PendingWait: Hashable { case wiki, draft }
+
 /// Where notifications and the `june://activity` and `june://settings/notifications` links lead.
 extension AppStore {
     /// Shows What June Did. Settings closes first, so the page isn't hidden behind it.
@@ -87,11 +90,14 @@ extension AppStore {
         remindersRoute = false; appsRoute = nil
     }
 
-    /// Opens the notification that waited for a wiki page or a draft, once both are closed.
-    func openPendingNotification() {
+    /// The person closed something. Once the wiki page and the draft are both closed, the waiting notification opens if what
+    /// they closed is what it waited for. If the sheet it waited for went another way (a draft's Send turned it into an
+    /// approval, a proposal was picked instead), it is dropped: it isn't replayed over something it has nothing to do with.
+    func openPendingNotification(dismissed: PendingWait? = nil) {
         guard wikiRoute == nil, draftRoute == nil, let payload = pendingNotification else { return }
-        pendingNotification = nil
-        open(notification: payload)
+        let waits = pendingWaitsFor
+        pendingNotification = nil; pendingWaitsFor = []
+        if let dismissed, waits.contains(dismissed) { open(notification: payload) }
     }
 
     /// A tap on a notification. An approval (`june.needs_you` and its cost twin, or one the app posted itself) opens the
@@ -99,7 +105,11 @@ extension AppStore {
     /// reminder, the recap, browser help) opens its link, even when it also names a proposal.
     func open(notification payload: PushPayload?) {
         guard let payload else { return }
-        if wikiRoute != nil || draftRoute != nil { pendingNotification = payload; return }
+        if wikiRoute != nil || draftRoute != nil {
+            pendingNotification = payload
+            pendingWaitsFor = Set([wikiRoute != nil ? PendingWait.wiki : nil, draftRoute != nil ? PendingWait.draft : nil].compactMap { $0 })
+            return
+        }
         let category = payload.category.flatMap(PushCategory.init(rawValue:))
         let isApproval = category == nil || category == .needsYou || category == .needsYouCost
         if let id = payload.proposalId, isApproval || payload.link == nil {

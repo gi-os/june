@@ -282,8 +282,30 @@ struct PushActionRunnerTests {
 
     @Test func titlesAreComparedTheWayTheServerWritesThem() {
         #expect(PushPayload.normalizedTitle("  Send   the\nreply \t") == "Send the reply")
-        #expect(PushPayload.normalizedTitle(String(repeating: "a", count: 120)).count == 80)
-        #expect(PushPayload.normalizedTitle("Send the reply") == PushPayload.normalizedTitle("Send the reply"))
+        // The server's one_line: a title over 80 characters becomes 79 and an ellipsis.
+        let long = String(repeating: "a", count: 120)
+        let cut = PushPayload.normalizedTitle(long)
+        #expect(cut == String(repeating: "a", count: 79) + "\u{2026}")
+        #expect(cut.unicodeScalars.count == 80)
+        #expect(PushPayload.normalizedTitle(cut) == cut)   // an alert's own title comes out as it is
+        // Exactly 80 stays; a space before the cut is dropped.
+        let eighty = String(repeating: "b", count: 80)
+        #expect(PushPayload.normalizedTitle(eighty) == eighty)
+        #expect(PushPayload.normalizedTitle(String(repeating: "c", count: 78) + " dddd") == String(repeating: "c", count: 78) + "\u{2026}")
+        // Characters Python doesn't call printable (a non-breaking space, a zero-width joiner) become spaces or are dropped like it.
+        #expect(PushPayload.normalizedTitle("Send\u{00A0}the\u{2028}reply") == "Send the reply")
+    }
+
+    @Test func aLongTitleStillMatchesItsAlert() async {
+        // The server shows the cut title in the alert; the proposal itself holds the whole one.
+        let calls = Calls()
+        var p = proposal()
+        p.title = String(repeating: "Back up the photo library and ", count: 6)
+        let alert = PushPayload(proposalId: "prop_1", revision: 3, link: "june://today", title: PushPayload.normalizedTitle(p.title))
+        #expect(alert.title?.unicodeScalars.count == 80)
+        #expect(await runner(p, calls: calls).run(.approve, payload: alert) == .done)
+        #expect(await runner(p, calls: calls).run(.deny, payload: alert) == .done)
+        #expect(calls.all.count == 2)
     }
 
     @Test func approveWithoutAProposalOpensTheApp() async {

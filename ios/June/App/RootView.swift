@@ -58,10 +58,16 @@ struct RootView: View {
     }
 
     private func dismissSheet(wide: Bool) {
-        // A notification tapped over a wiki page or draft waits until the person closes the sheet (not when something else
+        // A notification tapped over a wiki page or draft waits until the person closes that sheet (not when something else
         // clears it, such as a draft's Send).
-        defer { store.openPendingNotification() }
-        guard let current = activeSheet(wide: wide) else { return }
+        let current = activeSheet(wide: wide)
+        let closing: PendingWait? = switch current {
+        case .draft: .draft
+        case .wiki: .wiki
+        default: nil
+        }
+        defer { store.openPendingNotification(dismissed: closing) }
+        guard let current else { return }
         switch current {
         case .welcome: store.showWelcome = false
         case .firstRun: store.showFirstRun = false
