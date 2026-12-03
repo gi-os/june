@@ -294,6 +294,8 @@ class Checkins:
         """Why this isn't the time, or None."""
         if not self._in_hours(now):
             return "quiet hours"
+        if getattr(getattr(self.state, "worker", None), "calls", 0):
+            return "on a call"
         if len(self.today(now)) >= self.settings.most_per_day:
             return "daily limit"
         if self.entries and now - self.entries[-1].at < dt.timedelta(minutes=self.settings.min_gap_minutes):
@@ -328,7 +330,7 @@ class Checkins:
             return "no model"
         now = clock.now()
         self._sync_cards()
-        if (reason := self._skip(now)) is not None:
+        if (reason := self._skip(now) or state.gate.holds("model.background", "check-in")) is not None:
             log.debug("No check-in: %s", reason)
             return reason
         if not self._reserve_look(now):
@@ -346,7 +348,7 @@ class Checkins:
         ]
 
         async def rewrite(words: str, hits) -> str:
-            if not self._reserve_look(clock.now()):
+            if not self._reserve_look(clock.now()) or state.gate.holds("model.background", "check-in rewrite"):
                 raise _LookLimit
             return await brain.rewrite(prompt, words, hits)
 

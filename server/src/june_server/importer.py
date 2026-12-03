@@ -17,6 +17,11 @@ them. Facts and summaries you wrote yourself are never touched.
   fact per place and day on that place's page: "Took 12 photos", "Visited".
 
 Photos and visits without a name wait for one. Workouts wait for their own pages.
+
+Every fact says where it came from (``origin``, see ``memory/pagefile.py``). Your reminders, photos, visits
+and contacts are your own data. A calendar event may be an invite someone else wrote, and the phone doesn't
+say which, so events count as outside. What June reads in mail and Messages is outside: a thread holds other
+people's words, and the facts are the model's reading of all of it.
 """
 
 from __future__ import annotations
@@ -34,14 +39,22 @@ from pathlib import Path
 from . import clock
 from .memory.pagefile import Source
 from .memory.pagefile import PageFormatError
-from .memory.store import NoSuchFact, NoSuchPage, OwnersWord, WikiError
+from .memory.store import NoSuchFact, NoSuchPage, OwnersWord, Removed, WikiError
 from .memory.wiki import WikiMemory
 from .models import IngestItem, iso
+from .redact import _normalize as _folded
+from .redact import contains_secret
 
 log = logging.getLogger("june.import")
 
 # Sources June reads itself (see inbox/): what is forgotten from them is not kept as history.
 READ_BY_JUNE = ("mail", "messages")
+# Where the facts from each kind of item come from (see the module's notes).
+EVENT_ORIGIN = "outside"  # the phone doesn't say who wrote an event
+REMINDER_ORIGIN = "your_data"
+PLACE_ORIGIN = "your_data"  # photos and visits
+SUMMARY_ORIGIN = "your_data"  # June's own words about your data: a contact's birthday, "Your reminders, done or not."
+THREAD_ORIGIN = "outside"  # mail and Messages
 DERIVED = "~"  # in the books, before the source: facts the background worker made from an item
 CALENDAR_PAGE = "Calendar"
 REMINDERS_PAGE = "Reminders"
@@ -49,20 +62,61 @@ REMINDERS_PAGE = "Reminders"
 _LOOKS_LIKE_A_NAME = re.compile(r"^[^\W\d_][\w .'-]{0,60}$")
 
 
+def take_out_secrets(text: str) -> str:
+    """The text with secrets masked: the full redactor (``redact.py``) plus the sign-in code and link wording of mail
+    and texts. (Imported here, not at the top: ``inbox`` imports this module.)
+
+    The redactor reads text folded to look-alikes (full-width letters, invisible marks) so a disguised secret is
+    found, and hands that folded text back. Text with no secret in it is returned as it was written: names are
+    keys of the wiki ("Ａｎｎｅ" and "Anne" are two pages), and a sync must find the page it made."""
+    from .inbox.redact import redact_all
+
+    masked = redact_all(text)
+    return text if masked == _folded(text) else masked
+
+
 def clean(text: str | None, most: int = 200) -> str:
-    """Text the wiki will take: one line, no square brackets, no space at either end."""
-    text = " ".join(str(text or "").replace("[", "(").replace("]", ")").split())
+    """Text the wiki will take: one line, no secrets, no square brackets, no space at either end.
+
+    Codes, sign-in links, card numbers, keys and passwords are masked first (``redact.py``), on the whole
+    text, so a secret that straddles the cut is not half kept."""
+    text = take_out_secrets(str(text or ""))
+    text = " ".join(text.replace("[", "(").replace("]", ")").split())
     return text[:most].strip()
 
 
-# Endings the wiki reads as a fact's own labels (who set it, its id). After clean() these
-# are the only ones left; a fact that happens to end like one gets a full stop.
-_LOOKS_LIKE_A_LABEL = re.compile(r" \(you\)$| \^fact_[A-Za-z0-9_]+$")
+# Endings the wiki reads as a fact's own labels (who set it, where it came from, its id). After clean()
+# these are the only ones left; a fact that happens to end like one gets a full stop.
+_LOOKS_LIKE_A_LABEL = re.compile(r" \(you\)$| \{(?:yours|your data|outside)(?:, kept)?\}$| \^fact_[A-Za-z0-9_]+$")
+
+_dropped_lock = threading.Lock()
+_dropped = 0
+
+
+def dropped_facts() -> int:
+    """How many facts were refused since the server started because they still held a secret after masking.
+    Only the count is kept: never the text."""
+    return _dropped
 
 
 def clean_fact(text: str | None, most: int = 300) -> str:
+    """A fact the wiki will take, or "" when there is none: it was empty, or still holds a secret after masking."""
+    global _dropped
     text = clean(text, most)
+    if text and contains_secret(text):
+        with _dropped_lock:
+            _dropped += 1
+        log.warning("Dropped a fact that still held a secret (%d so far)", _dropped)
+        return ""
     return text + "." if _LOOKS_LIKE_A_LABEL.search(" " + text) else text
+
+
+def _fact_text(text: str | None) -> str:
+    """``clean_fact``, or a refusal the callers already handle when nothing is left to keep."""
+    kept = clean_fact(text)
+    if not kept:
+        raise WikiError("nothing safe to keep in that fact")
+    return kept
 
 
 def _source_id(source: str, item_id: str) -> str:
@@ -231,7 +285,9 @@ class Importer:
                 text, kind, title = f"Took {n} photo{'s' if n != 1 else ''}", "photo", f"Photos at {place}"
             else:
                 text, kind, title = "Visited", "note", f"Location at {place}"
-            fact = self.wiki.store.add_fact(page.id, text, date=day, source=Source(kind=kind, id=_source_id(source, key), title=title[:80]))
+            fact = self.wiki.store.add_fact(
+                page.id, text, date=day, source=Source(kind=kind, id=_source_id(source, key), title=title[:80]), origin=PLACE_ORIGIN
+            )
             self._made[f"group:{key}"] = [[page.id, fact.id]]
             known[key] = n
 
@@ -254,6 +310,7 @@ class Importer:
         *,
         also: Iterable[str] = (),
         expect: dict[str, dict] | None = None,
+        origin: str = "outside",
         **commit,
     ) -> str | None:
         """A fact made from an item by someone other than the importer (the background worker).
@@ -262,7 +319,8 @@ class Importer:
         source, takes it out (sending the same item again does not). ``also`` are other items it came
         from (the photos of a group): changing or deleting any of them takes it out. ``expect`` is each of those items as the worker read them:
         if any has changed or gone since (Setup forgot the source, an edit came in), nothing is written
-        and None is returned. ``commit`` is passed to the wiki (change, job). Returns the fact's id."""
+        and None is returned. ``origin`` is where the fact came from (outside unless the caller knows better).
+        ``commit`` is passed to the wiki (change, job). Returns the fact's id."""
         if at:
             self.wiki.index.remember_source(src.id, src.kind, src.title, iso(at))
         src = Source(kind=src.kind, id=src.id, title=clean(src.title, 80) or src.kind.title())
@@ -271,7 +329,7 @@ class Importer:
                 current = self.items(source)
                 if any(current.get(kept_id) != item for kept_id, item in expect.items()):
                     return None
-            fact = self.wiki.store.add_fact(page_id, clean_fact(text), date=day, source=src, **commit)
+            fact = self.wiki.store.add_fact(page_id, _fact_text(text), date=day, source=src, origin=origin, **commit)
             for kept_id in dict.fromkeys([item_id, *also]):
                 self._made.setdefault(f"{DERIVED}{source}:{kept_id}", []).append([page_id, fact.id])
             self._save(self._made_path, self._made)
@@ -282,11 +340,14 @@ class Importer:
         current = self.items(source)
         return all(current.get(item_id) == item for item_id, item in expect.items())
 
-    def copy_fact(self, fact_id: str, page_id: str, text: str, day: dt.date | None, src: Source, **commit) -> str:
+    def copy_fact(
+        self, fact_id: str, page_id: str, text: str, day: dt.date | None, src: Source, *, origin: str | None = None, **commit
+    ) -> str:
         """The same fact on another page (a person named in it, say). It's kept with the items the first
-        one came from, so it goes when they do. Returns the new fact's id."""
+        one came from, so it goes when they do. ``origin`` is the first one's: a fact from before June kept
+        track is copied as outside. Returns the new fact's id."""
         with self._lock:
-            fact = self.wiki.store.add_fact(page_id, clean_fact(text), date=day, source=src, **commit)
+            fact = self.wiki.store.add_fact(page_id, _fact_text(text), date=day, source=src, origin=origin or "outside", **commit)
             for made in self._made.values():
                 if isinstance(made, list) and any(isinstance(entry, list) and entry[1:] == [fact_id] for entry in made):
                     made.append([page_id, fact.id])
@@ -334,8 +395,10 @@ class Importer:
                                 self._made.setdefault(f"{source}:{key}", []).append([page.id, ours.id])
                                 support[(page.id, ours.id)] += 1
                                 continue
-                            self._fact(f"{source}:{key}", page.id, text, day, src, at)  # a fact from another source is not shared
+                            self._fact(f"{source}:{key}", page.id, text, day, src, at, THREAD_ORIGIN)  # a fact from another source is not shared
                             written += 1
+                        except Removed:
+                            continue  # you took these words out in the review list
                         except (PageFormatError, WikiError) as problem:
                             log.warning("Skipped a %s fact: %s", source, problem)
             self._save(self._made_path, self._made)
@@ -421,20 +484,25 @@ class Importer:
                 self.wiki.index.rebuild(store.pages(), store.head())
 
     def _page(self, kind: str, title: str, summary: str = ""):
+        """The page with this title, made if there is none. A summary given here is June's own words about your
+        data ("Your reminders, done or not.", a contact's birthday)."""
         store = self.wiki.store
         title, summary = clean(title, 80), clean(summary, 300).lstrip("#").strip()
         if not title:
             raise PageFormatError("no name to make a page from")
         page = store.find(title)
         if page is None:
-            page = store.create(kind, title, summary=summary)
+            page = store.create(kind, title, summary=summary, origin=SUMMARY_ORIGIN)
         return page
 
-    def _fact(self, key: str, page_id: str, text: str, day: dt.date | None, source: Source, at) -> None:
+    def _fact(self, key: str, page_id: str, text: str, day: dt.date | None, source: Source, at, origin: str) -> None:
         if at:
             self.wiki.index.remember_source(source.id, source.kind, source.title, iso(at))
         source = Source(kind=source.kind, id=source.id, title=clean(source.title, 80) or source.kind.title())
-        fact = self.wiki.store.add_fact(page_id, clean_fact(text), date=day, source=source)
+        try:
+            fact = self.wiki.store.add_fact(page_id, _fact_text(text), date=day, source=source, origin=origin)
+        except Removed:
+            return  # you took these words out in the review list: sent again, they stay out
         self._made.setdefault(key, []).append([page_id, fact.id])
 
     def _bring_in(self, source: str, item: IngestItem) -> None:
@@ -460,7 +528,7 @@ class Importer:
         page = self._page("person", name, summary)
         # June keeps the summary it wrote up to date; one you wrote stays as it is.
         if page.summary != summary and page.summary_by != "you":
-            self.wiki.store.set_summary(page.id, summary)
+            self.wiki.store.set_summary(page.id, summary, origin=SUMMARY_ORIGIN)
         if page.summary_by != "you":
             kept = self._made.setdefault("_contacts", [])  # pages whose summary came from your contacts
             if page.id not in kept:
@@ -483,7 +551,7 @@ class Importer:
         with_whom = f" with {', '.join(people)}" if people else ""
         at_where = f" at {where}" if where else ""
         for page_id in dict.fromkeys(homes):
-            self._fact(key, page_id, f"{title}{with_whom}{at_where}", day, source, item.at)
+            self._fact(key, page_id, f"{title}{with_whom}{at_where}", day, source, item.at, EVENT_ORIGIN)
 
     def _reminder(self, key: str, title: str, item: IngestItem) -> None:
         if not title:
@@ -492,7 +560,7 @@ class Importer:
         source = Source(kind="task", id=_source_id("reminders", item.id), title=title)
         page = self._page("project", REMINDERS_PAGE, "Your reminders, done or not.")
         text = f"{title} (done)" if done else title
-        self._fact(key, page.id, text, _day(item), source, item.at)
+        self._fact(key, page.id, text, _day(item), source, item.at, REMINDER_ORIGIN)
 
 
 def safe_take(importer: Importer | None, source: str, items: list[IngestItem]) -> None:

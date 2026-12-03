@@ -31,6 +31,7 @@ What it learns shows in Learned, one entry a day per kind ("Added 3 facts from y
 A chat turn, a call, a check-in and a Desk task that is working all go before background work:
 
 - the worker doesn't start a step, and waits four seconds after the last of them ends;
+- an open call holds it from the moment it opens until you hang up, not only while June answers, so nothing else uses the model between turns and the call's prompt stays in the model server's cache. Check-ins wait for the end of the call too;
 - a background call already under way on the local model is cut off at once (it is read as a stream, and closing the stream stops the model), so the first word of a reply never waits for it. A test with a fake model that does one thing at a time measures this;
 - a Desk task waiting for your OK is not using the model, so it doesn't hold the worker up;
 - there is never more than one background call at a time.

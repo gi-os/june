@@ -90,12 +90,15 @@ def test_making_an_app_waits_for_your_ok_and_the_card_is_not_the_code(home, fake
     events, told = asked(home, fake_model, "make_app", **MAKE)
     proposal = dict(events)["proposal"]
     assert (proposal["kind"], proposal["title"], proposal["status"]) == ("other", "Make the app Tally", "waiting")
-    assert proposal["summary"] == "Counts what you spend"
-    assert [(d["id"], d["label"], d["editable"]) for d in proposal["details"]] == [("reads", "Reads", False), ("code", "Code", False)]
-    assert proposal["details"][0]["value"] == "Money: your accounts and transactions"
-    assert proposal["details"][1]["value"] == "5 lines of Python, run in the sandbox"
+    assert [(d["id"], d["label"], d["editable"]) for d in proposal["details"]] == [
+        ("what", "What it does", False), ("reads", "Reads", False), ("code", "Code", False), ("runs", "Runs", False)
+    ]
+    assert proposal["details"][0]["value"] == "Counts what you spend"
+    assert proposal["details"][1]["value"] == "Money: your accounts and transactions"
+    assert proposal["details"][2]["value"] == "5 lines of Python"
+    assert "no network" in proposal["details"][3]["value"]
     assert "request" not in json.dumps(proposal) and "print(" not in json.dumps(proposal)  # a description, not the program
-    assert told.startswith("Waiting for their OK")
+    assert told.startswith("It waits for their OK")
     assert apps_of(home).all() == []  # nothing yet
     assert home.get("/v1/apps").json() == []
 
@@ -155,13 +158,16 @@ def test_a_second_app_with_the_same_title_is_refused_before_anyone_is_asked(home
     assert "already an app called Tally" in told and "proposal" not in dict(events)
 
 
-def test_after_a_web_page_or_a_tool_from_outside_no_app_is_made_until_they_ask(home):
+def test_after_outside_text_an_app_is_still_only_made_when_they_approve(home):
+    # The gate asks for these always; after a page or a tool from outside it asks the same, and no grant covers it
+    # (what June would send is her own text, and the program is hers, not theirs).
     state = home.app.state.june
-    for flag in ("browsed", "fetched"):
-        for tool, args in (("make_app", MAKE), ("change_app", {"id": "app_12345678", "description": "x", "code": TALLY})):
+    meta, _ = state.apps.create("Echo", "mist", ECHO, [])
+    for flag in ("tainted", "browsed", "fetched", "read"):
+        for tool, args in (("make_app", MAKE), ("change_app", {"id": meta.id, "description": "x", "code": ECHO.replace("runs:", "ran:")})):
             result, line, _, proposal = run_tool(state, tool, args, turn={flag: True})
-            assert "that waits" in result and proposal is None and line is None
-    assert home.get("/v1/proposals").json() == []
+            assert proposal is not None and proposal.status == "waiting" and result.startswith(("It waits", "You read", "A tool from outside", "Waiting"))
+    assert [m.title for m in apps_of(home).all()] == ["Echo"] and apps_of(home).code(meta.id) == ECHO  # nothing yet
 
 
 def run_tool(state, name, args, approver=None, turn=None):
@@ -178,8 +184,8 @@ def test_changing_an_app_asks_and_keeps_what_it_saved(home, fake_model):
     newer = ECHO.replace("runs:", "times:")
     events, told = asked(home, fake_model, "change_app", id=meta.id, description="Say times, not runs", code=newer)
     proposal = dict(events)["proposal"]
-    assert proposal["title"] == "Change the app Echo" and proposal["summary"] == "Say times, not runs"
-    assert proposal["details"][1]["value"].endswith("lines of Python") and "become" in proposal["details"][1]["value"]
+    assert proposal["title"] == "Change the app Echo" and proposal["details"][0] == {"id": "what", "label": "What changes", "value": "Say times, not runs", "editable": False}
+    assert proposal["details"][2]["value"].endswith("lines of Python") and "become" in proposal["details"][2]["value"]
     assert apps_of(home).code(meta.id) == ECHO  # not yet
     assert decide(home, proposal)["result"] == "Changed Echo."
     assert apps_of(home).code(meta.id) == newer
@@ -267,8 +273,9 @@ def test_a_desk_task_asks_through_its_approval_and_is_told_only_made_or_changed(
     result, line, _, proposal = run_tool(state, "make_app", MAKE, approver=yes)
     assert proposal is None and result.startswith("Made Tally (app_") and line.summary == "Make the app Tally"
     command, why, folder, explain = questions[0]
-    assert command == "Make the app Tally. Reads: Money: your accounts and transactions. 5 lines of Python."
-    assert (why, folder) == ("Counts what you spend", "") and "no network" in explain
+    assert command.startswith("Make the app Tally\n") and "What it does: Counts what you spend" in command
+    assert "Reads: Money: your accounts and transactions" in command and "5 lines of Python" in command and "no network" in command
+    assert why == "Make the app Tally"
     assert not any(word in result for word in PRIVATE) and TALLY not in command  # the card is a description
     app_id = apps_of(home).all()[0].id
     result, *_ = run_tool(state, "change_app", {"id": app_id, "description": "Louder", "code": TALLY.replace("nothing yet", "none")}, approver=yes)

@@ -56,7 +56,7 @@ def test_without_a_config_the_status_is_sample_data(client):
 
 def test_status_reports_the_machines_that_answer(settings, tmp_path, model_server, monkeypatch):
     url, port = model_server
-    monkeypatch.setattr(probe, "answers", lambda host, *args, **more: probe.socket.create_connection(("127.0.0.1", port), timeout=1).close() is None)
+    monkeypatch.setattr(probe, "reach", lambda host, *args, **more: "up" if probe.socket.create_connection(("127.0.0.1", port), timeout=1).close() is None else "down")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-value-not-a-key")
     machines, models = status_with(settings, tmp_path, gpu=GpuSettings(base_url=url), mac=MacSettings(ssh_host="mac"))
     assert machines["gpu"]["online"] and machines["gpu"]["detail"] == "2 models ready"
@@ -69,7 +69,7 @@ def test_status_reports_the_machines_that_answer(settings, tmp_path, model_serve
 
 def test_status_says_so_when_nothing_answers(settings, tmp_path, monkeypatch):
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-    monkeypatch.setattr(probe, "answers", lambda *args, **more: False)
+    monkeypatch.setattr(probe, "reach", lambda *args, **more: "down")
     nobody = GpuSettings(base_url="http://127.0.0.1:9/v1")  # nothing listens on the discard port
     machines, models = status_with(settings, tmp_path, gpu=nobody, mac=MacSettings(ssh_host="mac"))
     assert not machines["gpu"]["online"] and not machines["mac"]["online"]
@@ -83,8 +83,8 @@ def test_status_says_so_when_nothing_answers(settings, tmp_path, monkeypatch):
 def test_looks_are_remembered_for_a_moment(settings, model_server, monkeypatch):
     url, _ = model_server
     looks = []
-    real = probe.models_at
-    monkeypatch.setattr(probe, "models_at", lambda *args, **more: looks.append(1) or real(*args, **more))
+    real = probe.look_at
+    monkeypatch.setattr(probe, "look_at", lambda *args, **more: looks.append(1) or real(*args, **more))
     probes = probe.Probes(dataclasses.replace(settings, gpu=GpuSettings(base_url=url)))
     assert probes.gpu_models() == probes.gpu_models() == ["gpt-oss-120b", "some-other-model"]
     assert len(looks) == 1

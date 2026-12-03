@@ -1,10 +1,11 @@
 """June's tools for apps: ``make_app``, ``change_app``, ``list_apps`` and ``remove_app`` (the definitions are in ``brain.py``).
 
-Making, changing or removing an app waits for the owner's approval, the way ``run_command`` does: an
-approval card in chat (a proposal that does it when approved), or an approval that pauses a Desk task.
-The card shows what the app reads and a short description, and its size, not the whole program: the
-program runs in the sandbox, with no network and no files of its own, and sees only the data the card
-says it reads. Running an app never asks.
+Every tool passes the gate (``gate.py``): ``app.make``, ``app.change`` and ``app.remove`` always ask, so
+making, changing or removing an app waits for the owner's approval like a command does: an approval card
+in chat, or an approval that pauses a Desk task (``State._keep_after_ok``). The card shows what the app
+reads, a line about what it does and its size, not the whole program: the program runs in the sandbox,
+with no network and no files of its own, and sees only the data the card says it reads. ``list_apps``
+only reads. Running an app never asks.
 
 **What a model is told.** Only "made", "changed", "removed" or a short reason a change didn't run,
 built from fixed words (see ``apps.where_it_failed``). The app's data and what it shows never come back
@@ -20,15 +21,13 @@ error, the line or the exit code are things the program picks, which would carry
 
 from __future__ import annotations
 
-import asyncio
-import secrets
-
+from . import gate as hands
 from .apps import DATA_KINDS, AppError, Apps, Meta, clean, revision
 from .errors import ApiError, not_found
 from .models import Proposal, ProposalDetail, ToolLine
 
 MOST_DESCRIPTION = 200
-SANDBOX_LINE = "Runs in June's sandbox on the home server: no network, no files outside the app. It sees only the data it reads."
+RUNS = "In June's sandbox on the home server: no network, no files outside the app. It sees only the data it reads."
 
 
 def reads_text(reads: list[str]) -> str:
@@ -50,22 +49,26 @@ def _known(apps: Apps, app_id: str, cloud: bool) -> Meta:
 async def use_app_tool(state, name: str, args: dict, approver=None, turn: dict | None = None) -> tuple[str, ToolLine | None, None, Proposal | None]:
     """Run one of the app tools. Returns what to tell the model, and what to show. ``turn`` says which model is asking."""
     apps: Apps = state.apps
-    cloud = getattr((turn or {}).get("brain"), "where", "local") == "cloud"
+    turn = turn if turn is not None else {}
+    cloud = getattr(turn.get("brain"), "where", "local") == "cloud"
     try:
         if name == "list_apps":
-            return _list(apps, str(args.get("id", "")).strip(), cloud)
+            return await _list(state, apps, str(args.get("id", "")).strip(), cloud, turn)
         if name == "make_app":
-            return await _make(state, apps, args, approver, cloud)
+            return await _make(state, apps, args, approver, cloud, turn)
         if name == "change_app":
-            return await _change(state, apps, args, approver, cloud)
-        return await _remove(state, apps, args, approver, cloud)
+            return await _change(state, apps, args, approver, cloud, turn)
+        return await _remove(state, apps, args, approver, cloud, turn)
     except AppError as problem:
         return f"Not done: {problem}", None, None, None
     except ApiError:
         return "There's no app with that id. list_apps shows the ones they have.", None, None, None
 
 
-def _list(apps: Apps, app_id: str, cloud: bool) -> tuple[str, ToolLine | None, None, None]:
+async def _list(state, apps: Apps, app_id: str, cloud: bool, turn: dict) -> tuple[str, ToolLine | None, None, None]:
+    decision = await state.gate.check("app.read", app_id or "list", turn=turn)
+    if not decision.allowed:
+        return state._not_done(decision.reason)
     if app_id:
         meta = _known(apps, app_id, cloud)
         return (
@@ -79,37 +82,14 @@ def _list(apps: Apps, app_id: str, cloud: bool) -> tuple[str, ToolLine | None, N
     return text, ToolLine(summary="looked at their apps"), None, None
 
 
-async def _ask(state, approver, *, title: str, why: str, details: list[ProposalDetail], command: str, explain: str, do, cloud: bool = False):
-    """Ask for the OK, then ``do`` it (a function that takes whether the model hearing the result is a cloud one, and
-    returns ``(ok, what happened)``). Returns the tool result."""
-    if approver is not None:
-        # A Desk task: the approval pauses the task, and what's approved is done right here.
-        decision = await approver(command, why, "", explain)
-        if decision != "approve":
-            return "They said no. Don't do it; tell them what you'd do instead, or stop.", ToolLine(summary=f"skipped: {title[:50]}"), None, None
-        ok, said = await asyncio.to_thread(do, cloud)  # this is the model's to hear
-        return said, ToolLine(summary=title[:60]), None, None
-
-    async def run() -> tuple[bool, str]:
-        return await asyncio.to_thread(do, False)  # this is the card's: only the owner reads it
-
-    proposal = Proposal(
-        id=f"prop_app_{secrets.token_hex(5)}",
-        kind="other",
-        title=title,
-        summary=why[:MOST_DESCRIPTION] or title,
-        details=details,
-        revision=1,
-        can_undo=False,
-        status="waiting",
-    )
-    state.proposals.add(proposal, action=run)
-    return (
-        "Waiting for their OK: the card is in this chat, and it happens when they approve. Tell them in a few words what it does.",
-        ToolLine(summary=f"asked to {title[:1].lower() + title[1:]}"[:70]),
-        None,
-        proposal,
-    )
+async def _acted(state, kind: str, target: str, why: str, turn: dict, hand, says, title: str, details: list[ProposalDetail], approver, done):
+    """Pass the gate. If it ran at once (a grant covered it) say how it went; otherwise ask: a card in chat, or a Desk approval.
+    ``done(value)`` says how it went once done: ``(ok, what to tell)``."""
+    acted = await state.gate.act(kind, target, why, turn, hand, says=says)
+    if acted.ran:
+        ok, said = done(acted.value)
+        return said, ToolLine(summary=title[:60]) if ok else None, None, None
+    return await state._keep_after_ok(acted, hand, target, title, details, approver, turn, done)
 
 
 def _reads_arg(args: dict) -> list[str]:
@@ -117,7 +97,7 @@ def _reads_arg(args: dict) -> list[str]:
     return [str(kind) for kind in reads] if isinstance(reads, list) else [str(reads)]
 
 
-async def _make(state, apps: Apps, args: dict, approver, cloud: bool):
+async def _make(state, apps: Apps, args: dict, approver, cloud: bool, turn: dict):
     title, pebble, code, reads = Apps.check(
         str(args.get("title", "")), str(args.get("pebble", "")), str(args.get("code", "")), _reads_arg(args)
     )
@@ -125,33 +105,34 @@ async def _make(state, apps: Apps, args: dict, approver, cloud: bool):
     if not why:
         return "Say in one line what the app does: it goes on the approval card.", None, None, None
     apps.ensure_room(title)
+    coarse = approver is not None and cloud  # a cloud model hears only that a run didn't run
 
-    def do(coarse: bool) -> tuple[bool, str]:
+    def work():
         try:
-            meta, ran = apps.create(title, pebble, code, reads, origin="cloud" if cloud else "home")
+            return apps.create(title, pebble, code, reads, origin="cloud" if cloud else "home"), ""
         except AppError as problem:
-            return False, f"Not made: {problem}"
+            return None, str(problem)
+
+    def done(value) -> tuple[bool, str]:
+        made, error = value
+        if made is None:
+            return False, f"Not made: {error}"
+        meta, ran = made
         if not ran.ok:
             return False, "Not kept: it didn't run. Nothing was made." if coarse else f"Not kept: it didn't run ({ran.problem}). Nothing was made."
         return True, f"Made {meta.title} ({meta.id}). It's in Apps on their phone."
 
-    return await _ask(
-        state,
-        approver,
-        title=f"Make the app {title}",
-        why=why,
-        details=[
-            ProposalDetail(id="reads", label="Reads", value=reads_text(reads), editable=False),
-            ProposalDetail(id="code", label="Code", value=f"{lines_of(code)} lines of Python, run in the sandbox", editable=False),
-        ],
-        command=f"Make the app {title}. Reads: {reads_text(reads)}. {lines_of(code)} lines of Python.",
-        explain=SANDBOX_LINE,
-        do=do,
-        cloud=cloud,
-    )
+    hand = hands.app("make an app", work, lambda value: "ok" if value[0] is not None and value[0][1].ok else "not made")
+    details = [
+        ProposalDetail(id="what", label="What it does", value=why, editable=False),
+        ProposalDetail(id="reads", label="Reads", value=reads_text(reads), editable=False),
+        ProposalDetail(id="code", label="Code", value=f"{lines_of(code)} lines of Python", editable=False),
+        ProposalDetail(id="runs", label="Runs", value=RUNS, editable=False),
+    ]
+    return await _acted(state, "app.make", title, why, turn, hand, [title, why, code], f"Make the app {title}", details, approver, done)
 
 
-async def _change(state, apps: Apps, args: dict, approver, cloud: bool):
+async def _change(state, apps: Apps, args: dict, approver, cloud: bool, turn: dict):
     meta: Meta = _known(apps, str(args.get("id", "")).strip(), cloud)
     code = Apps.check_code(str(args.get("code", "")))
     if code == apps.code(meta.id):
@@ -161,50 +142,45 @@ async def _change(state, apps: Apps, args: dict, approver, cloud: bool):
         return "Say in one line what changes: it goes on the approval card.", None, None, None
     now = apps.code(meta.id)
     before, base = lines_of(now), revision(now)  # the change is for this source: if the app is edited first, it isn't applied
+    coarse = approver is not None and cloud
 
-    def do(coarse: bool) -> tuple[bool, str]:
+    def work():
         try:
-            ran = apps.change(meta.id, code, base=base, origin="cloud" if cloud else "home")
+            return apps.change(meta.id, code, base=base, origin="cloud" if cloud else "home"), ""
         except (AppError, ApiError) as problem:
-            return False, f"Not changed: {problem}"
+            return None, str(problem)
+
+    def done(value) -> tuple[bool, str]:
+        ran, error = value
+        if ran is None:
+            return False, f"Not changed: {error}"
         if not ran.ok:
             return False, "Kept the old version: the new one didn't run." if coarse else f"Kept the old version: the new one didn't run ({ran.problem})."
         return True, f"Changed {meta.title}."
 
-    return await _ask(
-        state,
-        approver,
-        title=f"Change the app {meta.title}",
-        why=why,
-        details=[
-            ProposalDetail(id="reads", label="Reads", value=reads_text(meta.reads), editable=False),
-            ProposalDetail(id="code", label="Code", value=f"{before} lines become {lines_of(code)} lines of Python", editable=False),
-        ],
-        command=f"Change the app {meta.title}. Reads: {reads_text(meta.reads)}. {before} lines become {lines_of(code)}.",
-        explain=SANDBOX_LINE,
-        do=do,
-        cloud=cloud,
-    )
+    hand = hands.app("change an app", work, lambda value: "ok" if value[0] is not None and value[0].ok else "not changed")
+    details = [
+        ProposalDetail(id="what", label="What changes", value=why, editable=False),
+        ProposalDetail(id="reads", label="Reads", value=reads_text(meta.reads), editable=False),
+        ProposalDetail(id="code", label="Code", value=f"{before} lines become {lines_of(code)} lines of Python", editable=False),
+        ProposalDetail(id="runs", label="Runs", value=RUNS, editable=False),
+    ]
+    return await _acted(state, "app.change", meta.id, why, turn, hand, [meta.id, why, code], f"Change the app {meta.title}", details, approver, done)
 
 
-async def _remove(state, apps: Apps, args: dict, approver, cloud: bool):
+async def _remove(state, apps: Apps, args: dict, approver, cloud: bool, turn: dict):
     meta: Meta = _known(apps, str(args.get("id", "")).strip(), cloud)
 
-    def do(coarse: bool) -> tuple[bool, str]:
+    def work():
         try:
             apps.remove(meta.id)
         except ApiError:
-            return False, f"{meta.title} was already gone."
-        return True, f"Removed {meta.title}."
+            return False
+        return True
 
-    return await _ask(
-        state,
-        approver,
-        title=f"Remove the app {meta.title}",
-        why=f"Remove {meta.title} and everything it saved",
-        details=[ProposalDetail(id="removes", label="Removes", value="The app, its code and what it saved (its limits, say)", editable=False)],
-        command=f"Remove the app {meta.title} and everything it saved.",
-        explain="The app and what it saved are deleted from the home server. This can't be undone.",
-        do=do,
-        cloud=cloud,
-    )
+    def done(removed) -> tuple[bool, str]:
+        return (True, f"Removed {meta.title}.") if removed else (False, f"{meta.title} was already gone.")
+
+    hand = hands.app("remove an app", work, lambda removed: "ok" if removed else "not removed")
+    details = [ProposalDetail(id="removes", label="Removes", value=f"The app {meta.title}, its code and what it saved (its limits, say). This can't be undone.", editable=False)]
+    return await _acted(state, "app.remove", meta.id, f"Remove {meta.title}", turn, hand, [meta.id], f"Remove the app {meta.title}", details, approver, done)

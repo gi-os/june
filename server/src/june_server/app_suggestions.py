@@ -33,6 +33,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import clock
+from . import gate as hands
 from .app_tools import lines_of, reads_text
 from .apps import AppError, Apps, Meta, revision
 from .models import Action, Card, Proposal, ProposalDetail
@@ -129,14 +130,25 @@ class AppSuggestions:
         today = clock.today().isoformat()
         if (ready is not None and not ready()) or (self._read().get("tried") or {}).get(template.kind) == today:
             return None  # the sandbox can't run here, or she already tried today: not again every minute
+        if self.state.gate.holds("app.suggest", template.kind) is not None:
+            return None  # June is paused, or a limit says not now
         self._note("tried", template.kind)
-        try:
-            meta, ran = await asyncio.to_thread(
-                self.apps.create, template.title, template.pebble, template.code, list(template.reads), status="suggested", why=why, origin="shipped"
-            )
-        except AppError as problem:
-            log.warning("Couldn't make the %s app to offer: %s", template.kind, problem)
+
+        def work():
+            try:
+                return self.apps.create(
+                    template.title, template.pebble, template.code, list(template.reads), status="suggested", why=why, origin="shipped"
+                )
+            except AppError as problem:
+                log.warning("Couldn't make the %s app to offer: %s", template.kind, problem)
+                return None
+
+        hand = hands.app("offer an app", work, lambda made: "ok" if made is not None and made[1].ok else "not offered")
+        acted = await self.state.gate.act("app.suggest", template.kind, why, None, hand)
+        made = acted.value if acted.ran else None
+        if made is None:
             return None
+        meta, ran = made
         if not ran.ok:
             log.warning("The %s app didn't run, so it isn't offered: %s", template.kind, ran.problem)
             return None
