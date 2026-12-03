@@ -735,3 +735,10 @@ def test_putting_a_reminder_back_leaves_it_exactly_as_the_phone_sent_it(phone):
     (task,) = tasks(phone)
     report(phone, task["id"], "failed", error="No")
     assert state.importer.items("reminders")["r1"]["data"] == before  # no marker left, so nothing looks edited
+
+
+def test_a_word_asked_twice_must_be_in_the_title_twice_before_it_counts_as_another_candidate(phone):
+    state = june(phone)
+    send_items(phone, "reminders", {"id": "c1", "kind": "reminder", "title": "Call Sam to thank Sam"}, {"id": "c2", "kind": "reminder", "title": "Thank Sam, then call"})
+    said = use(phone, state, "complete_reminder", title="Call Sam Sam")
+    assert said.startswith("Asked their phone to tick off Call Sam to thank Sam")  # only one has Sam twice: no false question
