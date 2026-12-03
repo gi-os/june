@@ -378,7 +378,7 @@ class State:
             grants=self.grants, catalog=Catalog(CATALOG if CATALOG.is_dir() else None, settings.server.data_dir / "packages" / ".catalog-serial"),
             data_for=lambda kinds: {kind: self.app_data(kind) for kind in kinds},  # the 0.9 apps' builders: money, the rest empty
         )
-        self.packages.store.publish = self._app_did  # an app's items go in What June Did too
+        self.packages.store.publish = self._app_did  # an app's items go in What June Did too, with their Undo
         self.packages.hooks = StateHooks(self)  # notes from apps: the model at home, quiet hours, Today
         self.tasks.on_approval = self._desk_proposal  # each Desk approval is a proposal too
         for run, waiting in self.tasks.unanswered():
@@ -480,6 +480,7 @@ class State:
         self.suggestions.attach()  # how to take back an app she made or changed (What June Did)
         # The Undo of an add to Reminders is known from the start, so an entry kept across a restart still has it.
         self._undo_for_reminders()
+        self._undo_for_packages()
         self.notifier = Notifier(self)
         self._tell_about_connectors()
         self.tasks.on_status = self._task_status
@@ -1802,11 +1803,43 @@ class State:
     # What June Did's kinds don't have contract 0.11's installed, updated and paid yet.
     _APP_KINDS = {"installed": "made", "updated": "changed", "paid": "bought", "removed": "removed", "changed": "changed", "ran": "ran"}
 
+    _APP_UNDO = {"Put back": "package.put_back", "Remove": "package.remove", "Roll back": "package.roll_back"}
+
     def _app_did(self, item: dict) -> str | None:
-        """One of an app's What June Did items (``app_packages/store.py``), in What June Did's own log, once."""
+        """One of an app's What June Did items (``app_packages/store.py``), in What June Did's own log, once, with its
+        Undo when it has one (``_undo_for_packages`` says what each does)."""
+        undo, wanted = None, item.get("undo") or {}
+        if wanted.get("label") in self._APP_UNDO:
+            until = dt.datetime.fromisoformat(wanted["until"]) if wanted.get("until") else None
+            undo = Undo(self._APP_UNDO[wanted["label"]], wanted["label"], dict(wanted.get("args") or {}), until=until)
         return self.activity.record(
             self._APP_KINDS.get(item["kind"], "other"), item["title"], detail=item.get("detail"), why=item.get("why"),
-            on_her_own=bool(item.get("on_her_own")), link=item.get("link"), key=item.get("key") or item["id"],
+            on_her_own=bool(item.get("on_her_own")), link=item.get("link"), key=item.get("key") or item["id"], undo=undo,
+        )
+
+    def _undo_for_packages(self) -> None:
+        """What June Did's Undo for an installed app: Put back after a remove (for 7 days), Remove after an install,
+        Roll back after an update (while it is still that version). The owner's tap is the approval."""
+
+        def put_back(args: dict) -> None:
+            self.packages.put_back(str(args.get("id", "")), str(args.get("aside", "")))
+
+        async def remove(args: dict) -> None:
+            if not self.packages.store.has(str(args.get("id", ""))):
+                raise ApiError(409, "conflict", "It's already gone")
+            await self.packages.remove(str(args["id"]))
+
+        def roll_back(args: dict) -> None:
+            install_id = str(args.get("id", ""))
+            if not self.packages.store.has(install_id) or self.packages.store.get(install_id).version != args.get("version"):
+                raise ApiError(409, "conflict", "It changed since, so this can't be undone")
+            self.packages.roll_back(install_id)
+
+        self.activity.on_undo("package.put_back", put_back, available=lambda args: not self.packages.store.has(str(args.get("id", ""))))
+        self.activity.on_undo("package.remove", remove, available=lambda args: self.packages.store.has(str(args.get("id", ""))))
+        self.activity.on_undo(
+            "package.roll_back", roll_back,
+            available=lambda args: self.packages.store.has(str(args.get("id", ""))) and self.packages.store.get(str(args["id"])).version == args.get("version"),
         )
 
     async def _await_approval(self, run, asked: dict) -> str:

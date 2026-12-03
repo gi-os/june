@@ -40,7 +40,7 @@ def test_installing_is_an_app_install_card_signed_with_face_id_once(tmp_path):
     assert "something else" not in (rig.packages.store.package_dir(record.install_id) / "view.py").read_text()
     assert rig.packages.store.done()[0] | {"id": "", "at": ""} == {
         "id": "", "at": "", "kind": "installed", "title": "Installed Library", "detail": "Example Labs · 1.0.0", "on_her_own": False,
-        "link": f"june://apps/{record.install_id}", "undo": {"label": "Remove"}, "key": f"proposal:{proposal.id}",
+        "link": f"june://apps/{record.install_id}", "undo": {"label": "Remove", "args": {"id": record.install_id}}, "key": f"proposal:{proposal.id}",
     }  # fmt: skip
     assert [entry["result"] for entry in rig.audit("app.install") if entry.get("result")] == ["ok"]
 
@@ -761,3 +761,34 @@ def test_a_package_that_reads_money_is_given_what_a_09_app_is_given(client):
     assert given["money"]["transactions"]  # the sample server has some
     state.app_data = lambda kind: {"accounts": [], "transactions": [{"id": "t-later"}]}
     assert state.packages._data_for(["money"]) == {"money": {"accounts": [], "transactions": [{"id": "t-later"}]}}
+
+
+def test_a_run_that_ends_after_its_app_was_removed_keeps_nothing(tmp_path):
+    """Remove while a background run is still going: when it ends, nothing it made is written back, so no folder
+    without a record appears in the live packages."""
+    import asyncio as aio
+
+    rig = make_rig(tmp_path)
+
+    async def scenario():
+        install_id = await rig.install(write_app(tmp_path / "library"))
+        account = rig.packages.add_account(install_id, "card", "Home")["account"]["id"]
+        rig.packages.put_key(install_id, account, REAL_TOKEN)
+        run_part, held, release = rig.packages.runtime.run_part, aio.Event(), aio.Event()
+
+        async def slow(record, manifest, part, request, **more):
+            out = await run_part(record, manifest, part, request, **more)
+            held.set()
+            await release.wait()  # the owner removes the app while this run is still going
+            return out
+
+        rig.packages.runtime.run_part = slow
+        running = aio.create_task(rig.packages.run_background(install_id, "refresh"))
+        await held.wait()
+        await rig.packages.remove(install_id)
+        release.set()
+        notes = await running
+        return install_id, notes
+
+    install_id, notes = play(scenario)
+    assert notes == [] and not rig.packages.store.folder(install_id).exists() and rig.packages.store.ids() == []
