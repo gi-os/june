@@ -519,6 +519,10 @@ def test_the_commands_refuse_a_manifest_of_the_wrong_kind(data, tmp_path, capsys
     assert cli.main(["seal", "--home", str(home), "--addon", str(plain), "--base-model", "m", "--name", "memory", "--manifest", str(style)]) == 2
     assert cli.main(["seal", "--home", str(home), "--addon", str(plain), "--base-model", "m", "--name", "style", "--manifest", str(memory)]) == 2
     assert plain.exists() and not vault.sealed_names(home)
+    import hashlib
+
+    record = {"seal_as": "memory", "set_hash": "b" * 64, "addon_sha256": hashlib.sha256(plain.read_bytes()).hexdigest()}
+    (tmp_path / "train-result.json").write_text(json.dumps(record))
     assert cli.main(["seal", "--home", str(home), "--addon", str(plain), "--base-model", "m", "--name", "memory", "--manifest", str(memory)]) == 0
     assert vault.read_state(home, "memory")["set_hash"] == "b" * 64
 
@@ -526,3 +530,109 @@ def test_the_commands_refuse_a_manifest_of_the_wrong_kind(data, tmp_path, capsys
 def test_skip_is_for_the_style_set_only(data, tmp_path, capsys):
     assert cli.main(["build-set", "--mode", "memory", "--skip", "facts", "--data", str(data), "--dry-run"]) == 2
     assert "style set" in capsys.readouterr().err
+
+
+# --- the weights and the manifest must be a pair ---
+
+
+def trained(tmp_path, data, label):
+    """A memory set and a stub-trained add-on from it, in their own folders."""
+    out = tmp_path / f"set-{label}"
+    memory_mode.write_set(data, out, Writer())
+    config = tmp_path / f"{label}.toml"
+    config.write_text(f'[model]\nbackend = "stub"\n[data]\nset = "{out}"\n[out]\ndir = "{tmp_path / ("trained-" + label)}"\n')
+    train.train(config)
+    return out / "manifest.json", tmp_path / f"trained-{label}"
+
+
+def seal_args(home, folder, manifest, **more):
+    args = ["seal", "--home", str(home), "--addon", str(folder / "addon.gguf"), "--base-model", "m", "--name", "memory", "--manifest", str(manifest)]
+    for key, value in more.items():
+        args += [f"--{key}", str(value)]
+    return args
+
+
+def test_weights_from_one_run_are_refused_with_the_manifest_of_another(data, tmp_path, capsys):
+    manifest_a, folder_a = trained(tmp_path, data, "a")
+    store = WikiStore(data / "wiki")
+    page = store.find("Dana Test")
+    store.remove_fact(page.id, next(f.id for f in page.facts if f.text == USABLE_YOU), by="you")
+    store.add_fact(page.id, "Dana Test drinks green tea after lunch, never coffee.", by="you")
+    manifest_b, folder_b = trained(tmp_path, data, "b")
+    home = tmp_path / "home"
+    assert cli.main(seal_args(home, folder_a, manifest_b)) == 2
+    assert "not the one this add-on was trained on" in capsys.readouterr().err
+    assert (folder_a / "addon.gguf").exists() and not vault.sealed_names(home)
+    assert cli.main(seal_args(home, folder_a, manifest_a)) == 0  # the pair that belongs together
+    assert vault.read_state(home, "memory")["set_hash"] == json.loads(manifest_a.read_text())["set_hash"]
+
+
+def test_a_file_changed_after_training_or_a_missing_record_is_refused(data, tmp_path, capsys):
+    manifest, folder = trained(tmp_path, data, "a")
+    home = tmp_path / "home"
+    (folder / "addon.gguf").write_bytes(b"swapped for another file")
+    assert cli.main(seal_args(home, folder, manifest)) == 2
+    assert "digest differs" in capsys.readouterr().err
+    (folder / "train-result.json").unlink()
+    assert cli.main(seal_args(home, folder, manifest)) == 2
+    assert "no training record" in capsys.readouterr().err
+    assert not vault.sealed_names(home)
+
+
+def test_finishing_a_by_hand_conversion_records_the_file_so_it_can_be_sealed(data, tmp_path):
+    out = tmp_path / "set"
+    memory_mode.write_set(data, out, Writer())
+    config = tmp_path / "t.toml"
+    config.write_text(f'[model]\nbackend = "stub"\n[data]\nset = "{out}"\n[out]\ndir = "{tmp_path / "by-hand"}"\n')
+    train.train(config)
+    folder = tmp_path / "by-hand"
+    record = json.loads((folder / "train-result.json").read_text())
+    (folder / "addon.gguf").write_bytes(b"converted by hand")  # what a manual conversion would leave
+    assert cli.main(["train", "--finish", str(folder)]) == 0
+    after = json.loads((folder / "train-result.json").read_text())
+    assert after["addon_sha256"] != record["addon_sha256"] and after["set_hash"] == record["set_hash"]
+    assert cli.main(seal_args(tmp_path / "home", folder, out / "manifest.json")) == 0
+
+
+# --- a check never deletes a file ---
+
+
+def test_a_rejected_manifest_in_a_local_check_leaves_the_sealed_add_on_and_the_key(data, tmp_path):
+    import fake_llama_server
+
+    home = data  # the add-on's files are on the same machine as the data
+    f = tmp_path / "m.gguf"
+    f.write_bytes(b"m" * 100)
+    vault.seal(home, f, base_model="m", name="memory", set_hash="b" * 64)
+    server = fake_llama_server.make_server(adapters=["/x/live/memory/memory-" + "b" * 12 + ".gguf"], applied=False)
+    wrong = tmp_path / "other-manifest.json"
+    wrong.write_text(json.dumps({"mode": "memory", "set_hash": "c" * 64, "facts_used": [], "unknown_topics": []}))
+    try:
+        code = cli.main(["check", "--name", "memory", "--data", str(data), "--base-url", server.url, "--model", "m", "--manifest", str(wrong), "--repeats", "1"])
+    finally:
+        scales = [a["scale"] for a in server.adapters]
+        server.stop()
+    assert code == 1 and scales == [0.0]  # off in the server
+    assert vault.addon_path(home, "memory").exists() and vault.key_path(home).exists()  # and nothing deleted
+
+
+# --- where the wrapper looks for the server ---
+
+
+@pytest.mark.parametrize(
+    "command, host",
+    [
+        (["llama-server", "--port", "9931"], "127.0.0.1"),
+        (["llama-server", "--host", "0.0.0.0"], "127.0.0.1"),
+        (["llama-server", "--host=::"], "127.0.0.1"),
+        (["llama-server", "--host", "100.64.0.1"], "100.64.0.1"),
+        (["llama-server", "--host=gpu-box"], "gpu-box"),
+        (["llama-server", "--host", "fd00::5"], "[fd00::5]"),
+    ],
+)
+def test_the_wrapper_asks_the_address_the_server_was_told_to_listen_on(command, host):
+    from train_experiment import serving
+
+    assert serving.host_of(command) == host
+    run = serving.Serving(Path("."), [*command, "--port", "9931"])
+    assert run.control.root == f"http://{host}:9931"

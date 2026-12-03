@@ -149,6 +149,20 @@ def port_of(args: list[str]) -> int:
     return DEFAULT_PORT
 
 
+def host_of(args: list[str]) -> str:
+    """Where the server listens, from its own command: the ``--host`` it was given, or this machine for none or a wildcard."""
+    host = ""
+    for number, arg in enumerate(args):
+        if arg == "--host" and number + 1 < len(args):
+            host = args[number + 1]
+        elif arg.startswith("--host="):
+            host = arg.split("=", 1)[1]
+    host = host.strip().strip("[]")
+    if host in ("", "0.0.0.0", "::", "*"):
+        return "127.0.0.1"
+    return f"[{host}]" if ":" in host else host
+
+
 def marker(home: Path, name: str) -> Path:
     return vault.train_dir(home) / f"{OFF_MARKER}-{name}"
 
@@ -197,7 +211,7 @@ class Serving:
         self.say = say
         self.poll = poll
         self.start_timeout = start_timeout
-        self.control = LoraControl(f"http://127.0.0.1:{port_of(command)}", timeout=5.0)
+        self.control = LoraControl(f"http://{host_of(command)}:{port_of(command)}", timeout=5.0)  # the address the server was told to listen on
         self.child: subprocess.Popen | None = None
         self.loaded: list[str] = []  # in the order of the --lora flags
         self.was_on: dict[str, bool] = {}

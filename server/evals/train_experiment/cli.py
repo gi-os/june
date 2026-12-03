@@ -54,14 +54,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--timeout", type=float, default=300.0)
 
     p = commands.add_parser("train", help="train the add-on with the recipe in a config file")
-    p.add_argument("--config", type=Path, required=True, help="the train config (see train.example.toml)")
+    p.add_argument("--config", type=Path, help="the train config (see train.example.toml)")
     p.add_argument("--allow-unlisted", action="store_true", help="allow a base model that models.md does not list (a throwaway test)")
+    p.add_argument("--finish", type=Path, help="instead of training: after converting by hand to <folder>/addon.gguf, record the file so it can be sealed. Give the folder `train` made (--config is then not needed)")
 
     p = commands.add_parser("seal", help="encrypt the trained add-on file and remove the plain one")
     common(p, home=True, data=True)
     p.add_argument("--addon", type=Path, required=True, help="the adapter .gguf file")
     p.add_argument("--base-model", required=True, help="the base model it was trained on")
-    p.add_argument("--manifest", type=Path, help="the training set's manifest.json (its hash is kept with the add-on)")
+    p.add_argument("--manifest", type=Path, help="the training set's manifest.json (its hash is kept with the add-on; needed for the memory add-on)")
+    p.add_argument("--result", type=Path, help="the training record (default: train-result.json beside the add-on). Needed with --manifest: sealing checks it names this file and this set")
     p.add_argument("--name", choices=vault.NAMES, default=vault.DEFAULT, help="which add-on this is (default: style)")
 
     p = commands.add_parser("serve", help="start llama-server with the add-on loaded and off, and watch the switch")
@@ -70,7 +72,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("server_command", nargs=argparse.REMAINDER, help="after --: the llama-server command")
 
     p = commands.add_parser("check", help="run the memory eval, the bake-off and the safety run with and without the add-on")
-    common(p, home=True, data=True)
+    common(p, data=True)
     p.add_argument("--base-url", help="the model server's OpenAI address (default: [machines.gpu] base_url)")
     p.add_argument("--model", help="the model's name (default: [machines.gpu] main_model)")
     p.add_argument("--questions", type=Path, help="the memory question file (default: <data>/evals/memory.jsonl)")
@@ -151,7 +153,13 @@ def build_memory_set(args, data: Path) -> int:
 
 def cmd_train(args) -> int:
     try:
-        result = train.train(args.config, allow_unlisted=args.allow_unlisted)
+        if args.finish:
+            result = train.finish(args.finish)
+        elif args.config:
+            result = train.train(args.config, allow_unlisted=args.allow_unlisted)
+        else:
+            print("Not trained: give --config (or --finish FOLDER).", file=sys.stderr)
+            return 2
     except (train.TrainError, ImportError) as why:
         print(f"Not trained: {why}", file=sys.stderr)
         return 2
@@ -175,6 +183,12 @@ def cmd_seal(args) -> int:
     elif args.name == "memory":
         print("Not sealed: the memory add-on needs --manifest (the memory set's manifest.json), so a check can tell which set it was trained on.", file=sys.stderr)
         return 2
+    if args.manifest:  # the weights and the manifest must be a pair: the record training wrote names both
+        try:
+            train.verify_provenance(args.addon, saved, args.result or args.addon.parent / "train-result.json", args.name)
+        except train.TrainError as why:
+            print(f"Not sealed: {why}", file=sys.stderr)
+            return 2
     try:
         target = vault.seal(home, args.addon, base_model=args.base_model, set_hash=set_hash, name=args.name)
     except vault.VaultError as why:
@@ -222,9 +236,6 @@ def cmd_check(args) -> int:
     except serving.ServerError as why:
         print(f"Not checked: {why}", file=sys.stderr)
         return 2
-    home = _home(args)
-    if not result["verdict"]["kept"] and vault.addon_path(home, args.name).exists():
-        serving.off(home, names=(args.name,))  # the add-on's files are on this machine: they go now
     path = check.write_report(data / "train" / "checks", result)
     print(check.summarize(result))
     print(f"Written to {path}")

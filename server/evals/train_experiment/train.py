@@ -136,6 +136,39 @@ def mlx_config(config: dict, manifest: dict, set_dir: Path, adapter_dir: Path) -
     }
 
 
+def verify_provenance(addon: Path, manifest: dict, result_path: Path, name: str) -> None:
+    """Check that this add-on file is the one ``train`` (or ``train --finish``) recorded for this set, before it is sealed."""
+    try:
+        record = json.loads(Path(result_path).read_text(encoding="utf-8"))
+        digest = hashlib.sha256(Path(addon).read_bytes()).hexdigest()
+    except (OSError, ValueError):
+        raise TrainError(f"There is no training record ({Path(result_path).name}) beside the add-on, or it can't be read. Copy it along with the file.") from None
+    if record.get("seal_as") != name:
+        raise TrainError(f"That training record is for the {record.get('seal_as')} add-on, not {name}.")
+    if record.get("addon_sha256") != digest:
+        raise TrainError("This file is not the one the training record names (its digest differs). Seal the file that training made, or run `train --finish` after converting by hand.")
+    if record.get("set_hash") != manifest.get("set_hash"):
+        raise TrainError("The manifest is not the one this add-on was trained on: the training record names a different set.")
+
+
+def finish(out_dir: Path) -> dict:
+    """After converting the PEFT adapter by hand (``<out>/addon.gguf``), record the file's digest next to the set's hash, so
+    sealing can check that the weights and the manifest belong together."""
+    out = Path(out_dir)
+    try:
+        record = json.loads((out / "train-result.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raise TrainError("There is no train-result.json in that folder: it is the folder `train` made.") from None
+    addon = out / "addon.gguf"
+    if not addon.is_file():
+        raise TrainError("There is no addon.gguf in that folder. Convert the PEFT adapter to it first.")
+    record["addon"] = str(addon)
+    record["addon_sha256"] = hashlib.sha256(addon.read_bytes()).hexdigest()
+    record.pop("next", None)
+    (out / "train-result.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+    return record
+
+
 def _version(package: str) -> str | None:
     try:
         return metadata.version(package)
@@ -199,7 +232,7 @@ def train(config_path: Path, *, allow_unlisted: bool = False, runner=_run) -> di
             addon = to_gguf(config["model"]["llama_cpp"], peft_dir, base, out)
         else:
             addon = None
-            result["next"] = f"Convert {peft_dir.name}/ with llama.cpp's convert_lora_to_gguf.py, then seal the .gguf (see the guide)."
+            result["next"] = f"Convert {peft_dir.name}/ with llama.cpp's convert_lora_to_gguf.py to {out.name}/addon.gguf, then run `train --finish {out}`."
     result["seal_as"] = "memory" if manifest.get("mode") == "memory" else "style"
     if addon is not None:
         result["addon"] = str(addon)

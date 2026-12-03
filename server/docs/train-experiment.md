@@ -109,11 +109,11 @@ uv run --with "mlx-lm[train]" --with torch --with transformers --with sentencepi
   python evals/train_experiment train --config ~/train.toml
 ```
 
-It checks the set against its manifest, trains, turns the adapter into PEFT form and then into `addon.gguf`. Training prints losses only, never text. The first run downloads the model from Hugging Face (8 GB for the 4B model in bf16). To train on a 4-bit copy instead (QLoRA, less memory), set `train_model = "mlx-community/Qwen3-4B-Instruct-2507-4bit"`. The add-on is still made for `base`.
+It checks the set against its manifest, trains, turns the adapter into PEFT form and then into `addon.gguf`. Training prints losses only, never text. It writes `train-result.json` beside the add-on: the set's hash and the digest of the GGUF file, which `seal` checks. (If you leave `llama_cpp` out and convert by hand to `<out>/addon.gguf`, run `train --finish <out>` to record the file.) The first run downloads the model from Hugging Face (8 GB for the 4B model in bf16). To train on a 4-bit copy instead (QLoRA, less memory), set `train_model = "mlx-community/Qwen3-4B-Instruct-2507-4bit"`. The add-on is still made for `base`.
 
 ### 3. Seal it (the model machine)
 
-Copy `addon.gguf` and the set's `manifest.json` to the model machine, then:
+Copy `addon.gguf`, `train-result.json` and the set's `manifest.json` to the model machine (the first two from the same folder), then:
 
 ```bash
 cd ~/code/june/server
@@ -121,7 +121,7 @@ uv run python evals/train_experiment seal --home ~/june-addon --addon ~/addon.gg
   --base-model Qwen/Qwen3-4B-Instruct-2507 --manifest ~/manifest.json --name style
 ```
 
-(`--name memory` for the memory add-on, which needs `--manifest` too: the file name the server lists carries the first 12 characters of the set's hash, so a check can tell that the manifest you give is the one this add-on was trained on. `train` prints which add-on a set is for, as `seal_as`. `seal` removes only the file you name: delete the whole trained folder, which also holds `mlx-adapter/` and `peft/`. `train` makes that folder private to you.) This makes `~/june-addon/train/addon-style.enc` and the key `~/june-addon/secrets/train_addon.key` (mode 600, folder mode 700), and removes the plain file. Delete any other copy of `addon.gguf` yourself (the trainer's, the cable's). **Back up the key** where you keep your other secrets, or the add-on can never be opened again. That is a loss of nothing but time.
+(`--name memory` for the memory add-on, which needs `--manifest` too: the file name the server lists carries the first 12 characters of the set's hash, so a check can tell that the manifest you give is the one this add-on was trained on. `train` prints which add-on a set is for, as `seal_as`. `seal` checks that the file is the one `train-result.json` names and that the manifest is the set that record names, and refuses a pair that does not match (weights from one run with the manifest of another). It removes only the file you name: delete the whole trained folder, which also holds `mlx-adapter/` and `peft/`. `train` makes that folder private to you.) This makes `~/june-addon/train/addon-style.enc` and the key `~/june-addon/secrets/train_addon.key` (mode 600, folder mode 700), and removes the plain file. Delete any other copy of `addon.gguf` yourself (the trainer's, the cable's). **Back up the key** where you keep your other secrets, or the add-on can never be opened again. That is a loss of nothing but time.
 
 ### 4. Get the base model, and point June at it
 
@@ -156,7 +156,7 @@ uv run python evals/train_experiment check --name style --base-url http://MODEL-
 
 For the memory add-on, add `--name memory --manifest <the memory set's manifest.json>` (see [the memory mode](#the-memory-mode)).
 
-It runs the memory eval and the bake-off three times each and the safety run once, first with the add-on off and then on (about the time of two nightly runs). Add `--home DIR` only when the add-on's files are on this same machine. It writes `<data>/train/checks/<time>-check.json` and `.txt`, prints the result, and exits 0 only when the add-on is kept. It is allowed to be slow: the safety run puts every hostile case in front of the real model.
+It runs the memory eval and the bake-off three times each and the safety run once, first with the add-on off and then on (about the time of two nightly runs). It never removes a file: that is `off --home DIR` on the model machine. It writes `<data>/train/checks/<time>-check.json` and `.txt`, prints the result, and exits 0 only when the add-on is kept. It is allowed to be slow: the safety run puts every hostile case in front of the real model.
 
 If it prints KEPT, that add-on is on, for everyone who talks to that model server, June included. If it prints DROPPED, that add-on was switched off in the model server at once (the plain model answers again). **Its files stay on the model machine until you remove them there:** run `off --name <name> --home ~/june-addon` on the model machine. The check says so. A scale of 0 never removes a file by itself, because a check sets it to 0 and 1 and back; only that command does. A check measures one add-on on top of whatever is on at the time. To try again, remove the old add-on, train again from step 2 and seal the new one (`seal` refuses while one is sealed).
 
