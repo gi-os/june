@@ -505,8 +505,10 @@ class Chat:
     def _card(self, card_id: str) -> Card:
         state = self.state
         card = state.today.cards.get(card_id)
-        if card is None and state.real:
-            card = next((card for card in state.life.all_cards() if card.id == card_id), None)
+        if card is None:
+            # Every card Today has: on a real server all of them, on the sample server the connectors it suggests too.
+            more = state.life.all_cards() if state.real else state.connectors.cards()
+            card = next((card for card in more if card.id == card_id), None)
         if card is None:
             raise not_found("Card")
         return card
