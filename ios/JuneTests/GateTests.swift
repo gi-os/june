@@ -525,7 +525,8 @@ struct GateWireTests {
         #expect(GateRows.settings(gateAvailable: false, devicesAvailable: true, autonomyAvailable: false) == [.devices])
         // Neither answers: nothing.
         #expect(GateRows.settings(gateAvailable: false, devicesAvailable: false, autonomyAvailable: false).isEmpty)
-        #expect(GateRows.footer(for: [.autonomy]) == "Choose what June does on her own.")
+        #expect(GateRows.footer(for: [.autonomy]) == "Choose what June may do on her own.")
+        #expect(GateRows.footer(for: [.devices, .autonomy]) == "See your devices, and choose what June may do on her own.")
     }
 
     @MainActor @Test func aWrongScopeSaysToPairAgain() async throws {

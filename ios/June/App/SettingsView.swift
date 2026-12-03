@@ -54,7 +54,7 @@ struct SettingsView: View {
                             .frame(minHeight: 44)
                             .accessibilityIdentifier("openJobs")
                     } footer: {
-                        Text("What June does on her own, and when.")
+                        Text("What June does on a schedule.")
                     }
                 }
 
@@ -69,7 +69,7 @@ struct SettingsView: View {
                             LabeledContent("Profile and instructions", value: "").foregroundStyle(Color.ink3).frame(minHeight: 44)
                         }
                     } footer: {
-                        Text(store.addressIsApplied ? "Two short texts June always has in view." : "Press return on the address to use it, then open this.")
+                        Text(store.addressIsApplied ? "Two short texts June always has in view." : "Press return to use the server address first.")
                     }
                 }
 
@@ -77,7 +77,7 @@ struct SettingsView: View {
                     NavigationLink("Sources") { SourcesScreen() }
                         .frame(minHeight: 44)
                 } footer: {
-                    Text("Choose what June reads, on your phone, home server and Mac.")
+                    Text("Choose what June reads, on your phone, your server and your Mac.")
                 }
 
                 if store.isPaired || store.useSampleData {
@@ -89,16 +89,16 @@ struct SettingsView: View {
                                 NavigationLink {
                                     GateView()
                                 } label: {
-                                    LabeledContent("June's gate", value: gate.gate.map { $0.paused ? "Paused" : "" } ?? "")
+                                    LabeledContent("Safety", value: gate.gate.map { $0.paused ? "Paused" : "" } ?? "")
                                 }
                                 .frame(minHeight: 44)
                                 .accessibilityIdentifier("openGate")
                             } else {
-                                LabeledContent("June's gate", value: "").foregroundStyle(Color.ink3).frame(minHeight: 44)
+                                LabeledContent("Safety", value: "").foregroundStyle(Color.ink3).frame(minHeight: 44)
                             }
                         } footer: {
-                            Text(store.addressIsApplied ? "Pause June, see your devices, and choose what she does on her own."
-                                                        : "Press return on the address to use it, then open this.")
+                            Text(store.addressIsApplied ? "Pause June, see your devices, and choose what she may do on her own."
+                                                        : "Press return to use the server address first.")
                         }
                     } else if !rows.isEmpty {
                         // A server with no gate: the devices and the autonomy settings are still here.
@@ -115,18 +115,18 @@ struct SettingsView: View {
                                     }
                                 case .autonomy:
                                     if store.addressIsApplied {
-                                        NavigationLink("What June does on her own") { AutonomyView() }
+                                        NavigationLink("What June may do on her own") { AutonomyView() }
                                             .frame(minHeight: 44)
                                             .accessibilityIdentifier("openAutonomy")
                                     } else {
-                                        LabeledContent("What June does on her own", value: "").foregroundStyle(Color.ink3).frame(minHeight: 44)
+                                        LabeledContent("What June may do on her own", value: "").foregroundStyle(Color.ink3).frame(minHeight: 44)
                                     }
                                 case .gate:
                                     EmptyView()
                                 }
                             }
                         } footer: {
-                            Text(store.addressIsApplied ? GateRows.footer(for: rows) : "Press return on the address to use it, then open this.")
+                            Text(store.addressIsApplied ? GateRows.footer(for: rows) : "Press return to use the server address first.")
                         }
                     }
                 }
@@ -154,8 +154,8 @@ struct SettingsView: View {
                         get: { privacy.privacy?.cloud ?? .ask },
                         set: { value in Task { await privacy.setCloud(value) } })) {
                         Text("Never").tag(Privacy.Cloud.never)
-                        Text("Ask first").tag(Privacy.Cloud.ask)
-                        Text("Allowed").tag(Privacy.Cloud.allowed)
+                        Text("Ask me").tag(Privacy.Cloud.ask)
+                        Text("Just do it").tag(Privacy.Cloud.allowed)
                     }
                     .pickerStyle(.segmented)
                     .disabled(privacy.privacy == nil)
@@ -253,7 +253,7 @@ struct SettingsView: View {
                     }
                     .disabled(code.isEmpty || store.serverURL.isEmpty || store.serverAddressProblem != nil || store.isPairing)
                     if store.isPaired {
-                        Button("Forget this phone", role: .destructive) { store.forgetPairing() }
+                        Button("Unpair this phone", role: .destructive) { store.forgetPairing() }
                     }
                 } header: {
                     Text("Pairing")
@@ -300,8 +300,8 @@ struct WorkPrivacyControls: View {
     private var cloudLabel: String {
         switch space.cloud {
         case .never: "Never"
-        case .ask: "Ask first"
-        case .allowed: "Allowed"
+        case .ask: "Ask me"
+        case .allowed: "Just do it"
         }
     }
 
@@ -317,8 +317,8 @@ struct WorkPrivacyControls: View {
                     }
                 })) {
                 Text("Never").tag(Privacy.Cloud.never)
-                Text("Ask first").tag(Privacy.Cloud.ask)
-                Text("Allowed").tag(Privacy.Cloud.allowed)
+                Text("Ask me").tag(Privacy.Cloud.ask)
+                Text("Just do it").tag(Privacy.Cloud.allowed)
             }
             .pickerStyle(.menu)
             .labelsHidden()

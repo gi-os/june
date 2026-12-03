@@ -18,7 +18,7 @@ struct GateView: View {
                     .frame(minHeight: 44)
                     .accessibilityIdentifier("openDevices")
                 if gate.autonomyAvailable != false {
-                    NavigationLink("What June does on her own") { AutonomyView() }
+                    NavigationLink("What June may do on her own") { AutonomyView() }
                         .frame(minHeight: 44)
                         .accessibilityIdentifier("openAutonomy")
                 }
@@ -27,7 +27,7 @@ struct GateView: View {
                 Section { Text(message).foregroundStyle(Color.clayText).accessibilityIdentifier("gateError") }
             }
         }
-        .navigationTitle("June's gate")
+        .navigationTitle("Safety")
         .navigationBarTitleDisplayMode(.inline)
         .task { await gate.load() }
         .refreshable { await gate.load() }
@@ -80,10 +80,10 @@ struct GateView: View {
             }
         } footer: {
             if gate.canPause == false {
-                if current.paused { Text("June won't act until she is resumed on the server. Chat and reading still work.") }
+                if current.paused { Text("June will not act until she is resumed on the server. Chat and reading still work.") }
             } else {
                 Text(current.paused
-                     ? "June won't act until you resume. Chat and reading still work."
+                     ? "June will not act until you resume. Chat and reading still work."
                      : "Pausing stops June at once. Resuming asks for Face ID.")
             }
         }
@@ -198,7 +198,7 @@ struct GateRouteSheet: View {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         case .nothing:
-            Text("This server doesn't have that.")
+            Text("This server does not have that.")
                 .foregroundStyle(Color.ink3)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }

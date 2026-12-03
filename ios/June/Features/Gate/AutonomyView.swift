@@ -56,7 +56,7 @@ struct AutonomyView: View {
                 Section { Text(message).foregroundStyle(Color.clayText) }
             }
         }
-        .navigationTitle("On her own")
+        .navigationTitle("What June may do on her own")
         .navigationBarTitleDisplayMode(.inline)
         .task { await gate.loadAutonomy() }
         .refreshable { await gate.loadAutonomy() }
