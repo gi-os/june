@@ -46,7 +46,7 @@ struct NotificationSettingsView: View {
                         .accessibilityIdentifier("privateNotifications")
                     } footer: {
                         if isPrivate, !store.canFetchPrivateNotifications {
-                            Text("This phone can't fetch the words yet, so alerts show no text. Open June again after updating or signing in.")
+                            Text("This phone can't fetch the words, so alerts show no text. It needs an https or Tailscale address, and a build signed for it.")
                                 .accessibilityIdentifier("cannotFetchNote")
                         }
                     }

@@ -198,6 +198,23 @@ struct SharedConnectionTests {
         #expect(store.load() == nil && !app.canFetchPrivateNotifications)
     }
 
+    @Test func anAddressTheExtensionWouldRefuseIsNotSharedOrAdvertised() {
+        let store = MemorySharedConnectionStore()
+        let app = makeApp(store: store)
+        defer { PrivatePushConnection.store = KeychainSharedConnectionStore() }
+        app.updateSharedConnection(server: "http://\(ip(192, 168, 1, 20)):8787", token: "tok")      // plain http on a home network
+        #expect(store.load() == nil && !app.canFetchPrivateNotifications)
+        app.updateSharedConnection(server: "http://june.example.com", token: "tok")
+        #expect(store.load() == nil && !app.canFetchPrivateNotifications)
+        app.updateSharedConnection(server: "http://\(ip(100, 64, 0, 1)):8787", token: "tok")        // Tailscale: fine
+        #expect(store.load() != nil && app.canFetchPrivateNotifications)
+        app.updateSharedConnection(server: "https://june.example.com", token: "tok")
+        #expect(app.canFetchPrivateNotifications)
+        // The app and the extension ask the same question.
+        #expect(PrivatePush.canFetch(server: "https://june.example.com") && !PrivatePush.canFetch(server: "ftp://june.example.com"))
+        #expect(!PrivatePush.canFetch(server: "not a url") && !PrivatePush.canFetch(server: ""))
+    }
+
     @Test func aBuildThatCannotShareItDoesNotSayItCanFetch() {
         let app = makeApp(store: MemorySharedConnectionStore(canSave: false))
         defer { PrivatePushConnection.store = KeychainSharedConnectionStore() }

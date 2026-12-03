@@ -33,14 +33,18 @@ struct KeychainSharedConnectionStore: SharedConnectionStore {
     /// The full group name: the team's prefix, then the suffix. Read from the app's own entitlements at run time so no
     /// team id is written down in the repository.
     private var group: String? {
-        var query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "june.group-probe",
+        // A version in the name: the first probe was readable only while unlocked, which a push on a locked phone can't use.
+        var query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "june.group-probe.v2",
                                     kSecAttrAccount as String: "probe", kSecReturnAttributes as String: true]
         var out: AnyObject?
         var status = SecItemCopyMatching(query as CFDictionary, &out)
         if status == errSecItemNotFound {
             query[kSecValueData as String] = Data("x".utf8)
+            // Readable after the first unlock, like the connection itself: the extension runs while the phone is locked.
+            query[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
             query.removeValue(forKey: kSecReturnAttributes as String)
             status = SecItemAdd(query as CFDictionary, nil)
+            query.removeValue(forKey: kSecAttrAccessible as String)
             query[kSecReturnAttributes as String] = true
             query.removeValue(forKey: kSecValueData as String)
             status = SecItemCopyMatching(query as CFDictionary, &out)
@@ -122,6 +126,13 @@ enum PrivatePush {
     static func notificationID(in userInfo: [AnyHashable: Any]) -> String? {
         guard let june = userInfo["june"] as? [String: Any], let id = june["notification_id"] as? String, !id.isEmpty else { return nil }
         return id
+    }
+
+    /// Whether a connection to this server is one the extension can use: `https`, or plain `http` only over Tailscale or to
+    /// this phone. The app asks the same question before it says it can fetch, so the two never disagree.
+    static func canFetch(server: String) -> Bool {
+        guard let url = URL(string: server), let scheme = url.scheme?.lowercased(), let host = url.host(), !host.isEmpty else { return false }
+        return scheme == "https" || (scheme == "http" && allowsPlainHTTP(host: host))
     }
 
     /// Set on the content once the words are in, so the app knows Approve on it was shown against the real text.

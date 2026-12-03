@@ -126,6 +126,10 @@ targets:
         NSExtension:
           NSExtensionPointIdentifier: com.apple.usernotifications.service
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).NotificationService
+        # Same as the app: the server may be a plain-http Tailscale address, which iOS blocks unless this is on. The
+        # extension checks the real rule itself (https, or http only over Tailscale or to this phone) before any request.
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(JUNE_BUNDLE_ID).notification

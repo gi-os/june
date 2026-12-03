@@ -71,10 +71,11 @@ extension AppStore {
     }
 
     /// Tells the notification extension which server to ask for a private notification's words, and with which token.
-    /// Sample mode and an unpaired phone clear it. If it can't be saved (no shared Keychain group, as in an unsigned
+    /// Sample mode, an unpaired phone and an address the extension can't use (plain http on a home network) clear it. If it can't be saved (no shared Keychain group, as in an unsigned
     /// build), the app doesn't say it can fetch, and the server sends the plain alert instead.
     func updateSharedConnection(server: String, token: String?) {
-        guard !useSampleData, let token, !server.isEmpty else {
+        // Only a connection the extension may use: its rule for the address is the same one it checks before a request.
+        guard !useSampleData, let token, !server.isEmpty, PrivatePush.canFetch(server: server) else {
             PrivatePushConnection.store.clear()
             canFetchPrivateNotifications = false
             return
