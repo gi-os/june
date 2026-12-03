@@ -179,6 +179,8 @@ class Jobs:
             if run.get(name):
                 out[name] = run[name]
         task_id = run.get("task_id")
+        if task_id and (found := self.state.activity.id_for(f"task:{task_id}")):
+            out["activity_ids"] = [found]  # what the Desk task did, in What June Did
         if task_id and run["result"] in ("running", "done", "failed", "asked"):
             with contextlib.suppress(ApiError):
                 status = self.state.tasks.get(task_id).task.status
@@ -410,12 +412,13 @@ class Jobs:
             ),
         )
 
-    def _record(self, kind: str, title: str, why: str, item: Item | None = None, *, on_her_own: bool = False, undo: tuple | None = None) -> None:
+    def _record(self, kind: str, title: str, why: str, item: Item | None = None, *, on_her_own: bool = False, undo: tuple | None = None,
+                key: str | None = None) -> None:
         link = f"june://jobs/{job_id(item.id)}" if item is not None else None
         # What June Did (activity.py, as changes.py writes it). A job made is undone by cancelling it and a job removed
         # is put back, with the handlers changes.py already has for the schedule.
         try:
-            self.state.activity.record(kind, title, why=why, on_her_own=on_her_own, link=link, undo=Undo(*undo) if undo else None)
+            self.state.activity.record(kind, title, why=why, on_her_own=on_her_own, link=link, undo=Undo(*undo) if undo else None, key=key)
         except Exception:  # What June Did must never stop a job
             log.warning("Couldn't write a job to What June Did", exc_info=True)
 
@@ -538,7 +541,8 @@ class Jobs:
                 made = await self.state.gate.do(again, Hand("schedule a job", _sync(add)), target=item.title[:80], approval=proposal.id)
             except (Refused, ApiError) as problem:
                 return False, f"Couldn't schedule it: {getattr(problem, 'message', problem)}"
-            self._record("scheduled", f"Scheduled “{item.title[:60]}”", "You approved it", made, undo=("job.cancel", "Cancel", {"id": made.id}))
+            self._record("scheduled", f"Scheduled “{item.title[:60]}”", "You approved it", made, undo=("job.cancel", "Cancel", {"id": made.id}),
+                         key=f"proposal:{proposal.id}")  # the key changes.py uses: the finished proposal isn't written again beside it
             return True, f"Scheduled for {self.when_words(made).lower()}"
 
         proposal = self._proposal("job.create", job_id(item.id), f"Schedule “{item.title[:60]}”", self.when_words(item), details, content, action, turn=turn)
@@ -658,7 +662,7 @@ class Jobs:
                 await self.state.gate.do(again, Hand("change a job", _sync(self._apply, item, later)), target=jid, approval=proposal.id)
             except Refused as stop:
                 return False, str(stop)
-            self._record("changed", f"Changed “{item.title[:60]}”", "You approved it", item)
+            self._record("changed", f"Changed “{item.title[:60]}”", "You approved it", item, key=f"proposal:{proposal.id}")
             self._waiting.pop(jid, None)
             return True, "Changed"
 
@@ -694,6 +698,7 @@ class Jobs:
         def hand() -> None:
             item.paused = True
             self.schedule._save()
+            self._stop_running(item, "stopped because its job was stopped")
             self._end_grants(item, "stopped")
             self._record("changed", f"Stopped “{item.title[:60]}”", "You asked", item)
 
@@ -701,6 +706,18 @@ class Jobs:
         if how != "done":
             raise self._needs_ok(found)
         return self.api(item)
+
+    def _stop_running(self, item: Item, why: str) -> None:
+        """A Desk task this job started that is still going is stopped, and an approval it waits for is let go."""
+        for run in self.runs.get(item.id, []):
+            task_id = run.get("task_id")
+            if not task_id or not self._active(run):
+                continue
+            for proposal in self.state.proposals.waiting_for_task(task_id):  # a command's OK, or a browser step's (a purchase)
+                self.state.proposals.expire(proposal.id)
+            if self.state.tasks.cancel(task_id, why + ". A step already running may still finish."):
+                run["summary"] = "Stopped with its job"
+                run["result"] = "failed"
 
     def _end_grants(self, item: Item, why: str) -> None:
         grants = getattr(self.state, "grants", None)
@@ -716,6 +733,7 @@ class Jobs:
         jid = job_id(item.id)
 
         def hand() -> None:
+            self._stop_running(item, "stopped because its job was removed")
             runs, days = self.runs.pop(item.id, []), self.days.pop(item.id, {})  # kept with the undo, so Put back doesn't reset the budget
             self.schedule.cancel(item.id)
             self._end_grants(item, "removed")
@@ -767,7 +785,7 @@ class Jobs:
         if result != "asked":
             return False
         task_id = run.get("task_id")
-        return task_id is None or any(self.state.proposals.task_of(p.id) == task_id for p in self.state.proposals.all("waiting"))
+        return task_id is None or bool(self.state.proposals.waiting_for_task(task_id))
 
     async def run_now(self, jid: str) -> dict:
         item = self._item(jid)
