@@ -16,6 +16,7 @@ import tempfile
 import threading
 from decimal import Decimal
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -26,6 +27,7 @@ from june_keys.client import KeysClient, KeysError
 from june_keys.daemon import Keys, KeysConfig, serve
 from june_reader import messages as reader
 from june_server import clock, doctor, hardening, zones
+from june_server.browser import origin_of
 from june_server.claude import ClaudeBrain
 from june_server.config import Settings, ServerSettings, claude_key
 from june_server.inbox import chatdb
@@ -294,6 +296,20 @@ def test_a_card_the_gate_approved_is_given_under_the_caps(start_keys):
         running.client.card("card_1", "https://elsewhere.example", "5", approved(sentinel, "browser.checkout", "https://shop.example/pay", cost="5"))
     assert running.keys.ledger.spent_today() == Decimal("50")
     no_secrets_in((running.keys.cfg.folder / "keys.log").read_text())
+
+
+def test_records_fit_what_core_sends_for_a_real_page_address(start_keys):
+    """As state.py does it: the gate checks a sign-in with the page's origin and path and a checkout with
+    the whole address; the log keeps no query or fragment, and Keys compares origins."""
+    running = start_keys()
+    sentinel = start_keys.sentinel
+    page = "https://Shop.Example:443/login?next=%2Fcart&token=abc#top"
+    site = origin_of(page) + urlsplit(page).path
+    assert running.client.password("itm_1", site, approved(sentinel, "browser.signin", site)) == SECRET
+    url = "https://shop.example:443/checkout?session=abc#pay"
+    record = approved(sentinel, "browser.checkout", url, cost="20")
+    assert json.loads(sentinel.audit_path.read_text().splitlines()[-1])["target"] == "https://shop.example:443/checkout"
+    assert running.client.card("card_1", origin_of(url), "20", record)["number"] == CARD_NUMBER
 
 
 def test_two_cards_asked_for_at_once_cannot_both_fit_under_one_cap(start_keys):
