@@ -127,6 +127,7 @@ from .importer import Importer, clean, clean_fact
 from .inbox import Inbox
 from .life import REMINDER_DONE, Life
 from .app_packages import Packages
+from .app_packages.catalog import CHECKOUT as CATALOG, Catalog
 from .phone import PhoneTasks
 from .mcp_client import McpHub, McpUnavailable
 from .passwords import GateRecord, PasswordsUnavailable, open_vault
@@ -344,7 +345,7 @@ class State:
         # App packages (app_packages/): installed apps, their rooms in the workroom and their tools through the gate.
         self.packages = Packages(
             self.gate, self.proposals, root=settings.server.data_dir / "packages", backend=self.rooms.backend if self.rooms.on else None,
-            grants=self.grants,
+            grants=self.grants, catalog=Catalog(CATALOG if CATALOG.is_dir() else None, settings.server.data_dir / "packages" / ".catalog-serial"),
         )
         self.packages.store.publish = self._app_did  # an app's items go in What June Did too
         self.tasks.on_approval = self._desk_proposal  # each Desk approval is a proposal too
@@ -472,6 +473,8 @@ class State:
         self.checkins.start()
         self.cards.start()  # one-time cards: their charges are looked at until each is closed
         self.schedule.start()
+        if self.real:
+            self.packages.start()
         self.worker.start()
         self.notifier.start()
         self.brain_watch.start()
@@ -503,7 +506,7 @@ class State:
         await self.services.stop()
         await self.browser.stop()
         await self.mcp.stop()
-        await self.packages.runtime.stop()
+        await self.packages.stop()
         if self._sample_apps_folder is not None:
             self._sample_apps_folder.cleanup()  # the sample server's one app, made in a folder that goes away
         await self.rooms.stop()
