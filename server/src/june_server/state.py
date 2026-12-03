@@ -128,6 +128,7 @@ from .inbox import Inbox
 from .life import REMINDER_DONE, Life
 from .app_packages import Packages
 from .app_packages.catalog import CHECKOUT as CATALOG, Catalog
+from .app_packages.hooks import StateHooks
 from .phone import PhoneTasks
 from .mcp_client import McpHub, McpUnavailable
 from .passwords import GateRecord, PasswordsUnavailable, open_vault
@@ -348,6 +349,7 @@ class State:
             grants=self.grants, catalog=Catalog(CATALOG if CATALOG.is_dir() else None, settings.server.data_dir / "packages" / ".catalog-serial"),
         )
         self.packages.store.publish = self._app_did  # an app's items go in What June Did too
+        self.packages.hooks = StateHooks(self)  # notes from apps: the model at home, quiet hours, Today
         self.tasks.on_approval = self._desk_proposal  # each Desk approval is a proposal too
         for run, waiting in self.tasks.unanswered():
             self._desk_proposal(run, waiting)
