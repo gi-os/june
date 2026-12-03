@@ -9,7 +9,6 @@ import dataclasses
 import json
 import stat
 import threading
-import time
 
 import pytest
 
@@ -142,6 +141,7 @@ def signed_in_keys(keys, ms, epoch: int = 1000, client_id: str = CLIENT_ID) -> N
     challenge = Challenge.new()
     back = ms.sign_in(authorize_url(client_id, None, "s" * 43, challenge))
     keys.client.outlook_trade(client_id, None, back["code"], challenge.verifier, "", None, epoch)
+    assert keys.client.outlook_commit(epoch)
 
 
 def test_keys_refreshes_an_old_token_once_at_the_pinned_tenant_and_keeps_the_rotated_one(keys, ms):
@@ -213,12 +213,25 @@ def test_keys_logs_what_happened_and_nothing_that_names_the_account(keys, ms):
     assert "outlook/trade" in ops and "outlook/graph" in ops
 
 
-def test_a_clear_for_one_epoch_leaves_another_and_a_disconnect_clears_all(keys, ms):
+def test_a_clear_removes_its_epoch_and_older_never_newer(keys, ms):
     signed_in_keys(keys, ms, epoch=1000)
-    assert keys.client.outlook_clear(999) is False and keys_file(keys).exists()
+    assert keys.client.outlook_clear(999) is False and keys_file(keys).exists()  # a disconnect from before this sign-in
     assert keys.client.outlook_clear(1000) is True and not keys_file(keys).exists()
     signed_in_keys(keys, ms, epoch=1001)
-    assert keys.client.outlook_clear() is True and not keys_file(keys).exists()
+    assert keys.client.outlook_clear(5000) is True and not keys_file(keys).exists()
+
+
+def test_a_trade_is_used_only_once_committed_and_a_discard_never_touches_what_is_used(keys, ms):
+    signed_in_keys(keys, ms, epoch=1000)
+    in_use = keys_file(keys).read_text()
+    from june_server.outlook.microsoft import Challenge, authorize_url
+
+    challenge = Challenge.new()
+    back = ms.sign_in(authorize_url(CLIENT_ID, None, "s" * 43, challenge))
+    keys.client.outlook_trade(CLIENT_ID, None, back["code"], challenge.verifier, "", None, 1001)  # the same account again
+    assert keys_file(keys).read_text() == in_use  # aside, not in use
+    assert keys.client.outlook_discard(1001) is True and keys_file(keys).read_text() == in_use
+    assert keys.client.outlook_commit(1001) is False  # nothing aside to commit any more
 
 
 def test_an_older_sign_in_never_replaces_a_newer_ones_tokens(keys, ms):
@@ -245,10 +258,15 @@ def test_a_new_registration_signs_the_same_person_in_again(keys, ms):
 
 
 def test_a_disconnect_clears_tokens_from_an_earlier_sign_in_too(home, keys, ms):
-    sign_in(home, ms)
-    signed_in_keys(keys, ms, epoch=time.time_ns() * 2)  # Keys now holds a sign-in Core doesn't know (Keys was off and on again)
+    signed_in_keys(keys, ms, epoch=5)  # tokens from an earlier sign-in Core no longer knows (Keys was off and on again)
     assert home.delete(f"/v1/sources/{ID}").status_code == 204
     assert not keys_file(keys).exists()
+
+
+def test_a_disconnect_that_lands_late_leaves_a_later_sign_in_alone(keys, ms):
+    disconnect_at = 1000
+    signed_in_keys(keys, ms, epoch=2000)  # signed in again after the disconnect, and Keys got that first
+    assert keys.client.outlook_clear(disconnect_at) is False and keys_file(keys).exists()
 
 
 def test_a_late_clean_up_never_deletes_a_newer_sign_ins_tokens(real_settings, keys, ms, tmp_path):

@@ -89,9 +89,19 @@ class KeysClient:
         """That Keys has a working token (refreshed if it had to be). Never the token."""
         self._ask("POST", "/outlook/check", {})
 
-    def outlook_clear(self, epoch: int | None = None) -> bool:
-        """Delete every token Keys holds for Outlook, or only those saved under ``epoch``. Says whether any went."""
-        value, _ = self._ask("POST", "/outlook/clear", {} if epoch is None else {"epoch": epoch})
+    def outlook_commit(self, epoch: int) -> bool:
+        """Put the tokens traded at ``epoch`` in use. False when they aren't aside any more (a disconnect came first)."""
+        value, _ = self._ask("POST", "/outlook/commit", {"epoch": epoch})
+        return bool(isinstance(value, dict) and value.get("committed"))
+
+    def outlook_discard(self, epoch: int) -> bool:
+        """Drop the tokens traded at ``epoch``, if still aside. Tokens in use are never touched."""
+        value, _ = self._ask("POST", "/outlook/discard", {"epoch": epoch})
+        return bool(isinstance(value, dict) and value.get("discarded"))
+
+    def outlook_clear(self, epoch: int) -> bool:
+        """A disconnect at ``epoch``: Keys removes what it holds at that epoch or older, never anything newer."""
+        value, _ = self._ask("POST", "/outlook/clear", {"epoch": epoch})
         return bool(isinstance(value, dict) and value.get("cleared"))
 
     def outlook_get(self, target: str, headers: dict | None = None, most: int = 8_000_000) -> tuple[int, dict, bytes]:

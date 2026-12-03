@@ -30,10 +30,13 @@ in any order, so one rule decides, and every path follows it:
 2. Work that comes from a sign-in or acts on the saved account carries the epoch it started under: a callback (the
    sign-in's), the code trade, a refresh, a Graph read.
 3. Wherever such work would save, clear, ask the owner, or mark the account "Sign in again", it first checks that its
-   epoch is still the current one. If not, it stops there and leaves nothing behind. Tokens Keys saved for it are
-   cleared by that epoch, which never touches a newer one's.
+   epoch is still the current one. If not, it stops there and leaves nothing behind. With Keys on, a trade's tokens are
+   put aside in Keys and used only once Core commits that epoch, which it does only while the epoch is current; a
+   dropped sign-in is discarded from aside, so it never replaces the tokens in use.
 4. Callbacks are taken one at a time, each checked against the account saved when its turn comes.
-5. A disconnect by the owner clears everything Keys holds for Outlook, whatever epoch it was saved under.
+5. A clear carries the epoch of the disconnect that asked for it, and Keys removes what it holds (in use or aside)
+   at that epoch or older, never anything newer. A disconnect that reaches Keys late removes the stale tokens it was
+   meant for and leaves a later sign-in alone.
 6. The OK belongs to the saved account, whose pin is the client id, the tenant and ``sub`` together. While an account is
    saved, a sign-in for another pin is refused and changes nothing; the OK is never carried to another pin. To change
    accounts, disconnect first. A record kept for another client id isn't this server's account at all.
@@ -238,7 +241,7 @@ class Outlook:
         owner removes June in their work account's My Apps. June never signs them out anywhere else."""
         # All in one step on the event loop, with no wait: the epoch moves (rule 1), so whatever was under way saves
         # nothing (rule 3), and the file can't come back.
-        self._advance()
+        epoch = self._advance()
         self.generation += 1
         self._pending = None
         if self.vault is not None:
@@ -247,9 +250,9 @@ class Outlook:
         self.sign_in_changed(ID, "main")
         log.info("%s signed out", ID)
         if self.keys is not None:
-            await self._clear_keys(None)  # everything Keys holds for Outlook, whatever epoch (rule 5)
+            await self._clear_keys(epoch)  # what Keys holds at this epoch or older, never anything newer (rule 5)
 
-    async def _clear_keys(self, epoch: int | None) -> None:
+    async def _clear_keys(self, epoch: int) -> None:
         try:
             await asyncio.to_thread(self.keys.outlook_clear, epoch)
         except KeysError:
@@ -353,11 +356,34 @@ class Outlook:
                 return True
             if not self._current(pending.epoch):
                 log.info("%s sign-in was replaced or disconnected while Microsoft answered: dropped", ID)
-                if self.keys is not None:
-                    await self._clear_keys(pending.epoch)  # what Keys saved for it, and nothing newer (rule 3)
+                await self._discard(pending.epoch)
+                return True
+            if self.keys is not None and not await self._commit(pending.epoch):
+                return True
+            if not self._current(pending.epoch):  # a disconnect came while Keys committed: its clear removes it (rule 5)
                 return True
             self._signed_in(granted)
         return True
+
+    async def _discard(self, epoch: int) -> None:
+        """Keys drops what it put aside for a sign-in Core dropped (rule 3). The tokens in use are never touched."""
+        if self.keys is None:
+            return
+        try:
+            await asyncio.to_thread(self.keys.outlook_discard, epoch)
+        except KeysError:
+            log.warning("%s: Keys didn't answer; a dropped sign-in stays aside until the next one", ID)
+
+    async def _commit(self, epoch: int) -> bool:
+        """Keys puts the tokens traded at this epoch in use. False when it can't (a disconnect's clear came first)."""
+        try:
+            if await asyncio.to_thread(self.keys.outlook_commit, epoch):
+                return True
+        except KeysError:
+            pass
+        if self._current(epoch):
+            self._failed(f"{NAME} didn't let June in", "commit")
+        return False
 
     async def _trade(self, pending: _Pending, code: str, pin: tuple[str, str] | None) -> Granted:
         """Trade the code for tokens, here or in Keys, and check the answer is this account's. With Keys the tokens stay

@@ -31,9 +31,10 @@ A few exact requests, and nothing else. There is no "list everything" and no "gi
 | `login` | One password | The gate's record (below), that the login is saved for that very site, https, one use per record |
 | `card` | One card | Both of Keys' own caps are set, the amount fits under them and under today's total, the gate's record for that amount and site, one use per record |
 | `forward/<name>/…` | One request to the service a key is for, with the key put on in Keys | The key's name, its host, and the paths it is for (`/v1/messages`, `/v1/models` for Claude) |
-| `outlook/trade` | Nothing back but which tenant and user signed in: Keys trades a work Microsoft 365 sign-in's code and keeps the tokens (issue 391) | The answer has exactly the four Graph read scopes, an ID token made for June's client id, and the pinned tenant and user |
+| `outlook/trade` | Nothing back but which tenant and user signed in: Keys trades a work Microsoft 365 sign-in's code and puts the tokens aside (issue 391) | The answer has exactly the four Graph read scopes, an ID token made for June's client id, and the pinned tenant and user. Its epoch isn't older than what Keys has |
+| `outlook/commit`, `outlook/discard` | The tokens put aside for one epoch go into use, or go | Commit only if they are still aside and nothing newer is in use. Discard never touches what is in use |
 | `outlook/graph/…` | One Graph read, `GET` only, with the account's token put on in Keys | The path is one of the read paths under `/v1.0/me` (mail folders, messages, calendar view, contacts), to `graph.microsoft.com` alone |
-| `outlook/check`, `outlook/clear` | That a token works (refreshed if it had to be), or the tokens deleted | |
+| `outlook/check`, `outlook/clear` | That a token works (refreshed if it had to be), or the tokens deleted | A clear carries the disconnect's epoch and removes only what is at that epoch or older |
 
 Every request is a line in Keys' own log (`~junekeys/keys/keys.log`), with who asked, what for and how it went,
 never the secret. Core can't write that log.

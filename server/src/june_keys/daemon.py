@@ -12,7 +12,8 @@ Unix socket that only Core's account can reach:
   amount under them;
 - ``/forward/<name>/<path>``: one request to the service a named API key is for, with the key attached
   here. Core never holds the key.
-- ``POST /outlook/trade``, ``POST /outlook/check``, ``POST /outlook/clear`` and ``GET /outlook/graph/<path>``: the work
+- ``POST /outlook/trade``, ``/outlook/commit``, ``/outlook/discard``, ``/outlook/check``, ``/outlook/clear`` and
+  ``GET /outlook/graph/<path>``: the work
   Microsoft 365 account (``outlook.py``). Keys trades the sign-in code, keeps and refreshes the tokens, and forwards
   Graph reads on a few paths with the token put on here. Core never holds those tokens either.
 
@@ -360,7 +361,7 @@ class KeysHandler(wire.Handler):
         op = self.path.strip("/")
         uid = self.caller
         body = self.read_json()
-        if op in ("outlook/trade", "outlook/check", "outlook/clear") and body is not None:
+        if op in ("outlook/trade", "outlook/commit", "outlook/discard", "outlook/check", "outlook/clear") and body is not None:
             self._outlook(op, body, uid)
             return
         if op not in ("accounts", "cards", "login", "card"):
@@ -456,6 +457,10 @@ class KeysHandler(wire.Handler):
         try:
             if op == "outlook/trade":
                 answer = self.keys.outlook.trade(body)
+            elif op == "outlook/commit":
+                answer = {"ok": True, "committed": self.keys.outlook.commit(body)}
+            elif op == "outlook/discard":
+                answer = {"ok": True, "discarded": self.keys.outlook.discard(body)}
             elif op == "outlook/check":
                 self.keys.outlook.token()
                 answer = {"ok": True}  # never the token
