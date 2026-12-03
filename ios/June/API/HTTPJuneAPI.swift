@@ -119,7 +119,8 @@ struct HTTPJuneAPI: JuneAPI {
 
     /// Simple SSE reader. `AsyncBytes.lines` drops blank lines, so events are
     /// emitted when their `data:` line arrives, tagged with the last `event:` name.
-    private func events(_ req: URLRequest) -> AsyncThrowingStream<(name: String, data: Data), Error> {
+    /// `announceAccepted` yields an `accepted` event as soon as the response has a success status, before any line is read.
+    private func events(_ req: URLRequest, announceAccepted: Bool = false) -> AsyncThrowingStream<(name: String, data: Data), Error> {
         let session = self.session
         return AsyncThrowingStream { [self] continuation in
             let task = Task {
@@ -133,6 +134,7 @@ struct HTTPJuneAPI: JuneAPI {
                         }
                         throw failure(status: http.statusCode, data: body)
                     }
+                    if announceAccepted { continuation.yield(("accepted", Data())) }
                     var name = "message"
                     for try await line in bytes.lines {
                         if line.hasPrefix("event:") {
@@ -222,7 +224,7 @@ struct HTTPJuneAPI: JuneAPI {
                                               body: SendMessageRequest(text: text, agent: agent ?? .auto,
                                                                        images: images.isEmpty ? nil : images, thread: thread), sse: true)
                     let decoder = JuneCoding.makeDecoder()
-                    for try await (name, data) in events(req) {
+                    for try await (name, data) in events(req, announceAccepted: true) {
                         if let event = Self.chatEvent(name: name, data: data, decoder: decoder) {
                             continuation.yield(event)
                         }
@@ -243,6 +245,7 @@ struct HTTPJuneAPI: JuneAPI {
         struct Failure: Decodable { var code: String; var message: String }
         struct Queued: Decodable { var id: String; var position: Int }
         switch name {
+        case "accepted": return .accepted
         case "delta": return (try? decoder.decode(Text.self, from: data)).map { .delta($0.text) }
         case "memory": return (try? decoder.decode(MemoryRef.self, from: data)).map { .memory($0) }
         case "tool": return (try? decoder.decode(Summary.self, from: data)).map { .tool($0.summary) }

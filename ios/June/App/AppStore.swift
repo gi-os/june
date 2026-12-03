@@ -944,6 +944,8 @@ final class AppStore {
             for try await event in stream {
                 handoff?.finish()
                 switch event {
+                case .accepted:
+                    break         // only here to let the next message go (above)
                 case .queued(let id, let position):
                     queuedPositions[pending] = position
                     queuedIDs[pending] = (id, mine)

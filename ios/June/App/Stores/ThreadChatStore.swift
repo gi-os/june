@@ -145,6 +145,8 @@ final class ThreadChatStore {
             for try await event in stream {
                 handoff?.finish()     // the server has the message: the next one may go
                 switch event {
+                case .accepted:
+                    break         // only here to let the next message go (above)
                 case .queued(let id, let position):
                     waitingID = id
                     queuedID = id
