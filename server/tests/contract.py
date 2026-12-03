@@ -12,7 +12,7 @@ import json
 import re
 from pathlib import Path
 
-VERSION = "0.9"
+VERSION = "0.11"
 
 API_DOC = Path(__file__).resolve().parents[2] / "docs" / "api.md"
 
@@ -97,7 +97,7 @@ def size(value, path):
     assert value > 0, f"{path}: expected a size in pixels, got {value!r}"
 
 
-_SCREEN = re.compile(r"^june://(today|days|chat|map|learned|activity|settings/notifications|apps|days/\d{4}-\d{2}-\d{2}|map/[^/]+|meetings/mtg_[^/]+|apps/app_[0-9a-f]{8})$")
+_SCREEN = re.compile(r"^june://(today|days|chat|map|learned|activity|settings/notifications|apps|days/\d{4}-\d{2}-\d{2}|map/[^/]+|meetings/mtg_[^/]+|apps/app_[0-9a-f]{8}|connect/[a-z0-9_]+)$")
 
 
 def action(value, path):
@@ -373,6 +373,7 @@ CARD = {
     "sources": [SOURCE_REF],
     "stream": Opt(STREAM),
     "created_at": iso_time,
+    "thread_id": Opt(prefixed("thr_")),  # 0.11
 }
 TODAY = {"date": date, "greeting": text, "summary": text, "cards": [CARD]}
 TODAY_EVENTS = {"card": CARD, "remove": {"id": ident}, "proposal": PROPOSAL, "ready": {}}
@@ -406,6 +407,32 @@ MESSAGE = {
     "tools": [{"summary": text}],
     "skills": [{"name": text, "event": OneOf("new", "used")}],
     "model": text,
+    # 0.11: threads, queue and steer
+    "thread": Opt(ident),
+    "threads": Opt([{"id": prefixed("thr_"), "title": text, "count": integer}]),
+    "steer": Opt(boolean),
+}
+STEER = {
+    "id": prefixed("stn_"),
+    "text": text,
+    "status": OneOf("waiting", "read", "sent", "missed"),
+    "at": iso_time,
+    "message_id": Opt(ident),
+}
+THREAD = {
+    "id": prefixed("thr_"),
+    "title": text,
+    "from": {"kind": OneOf("message", "card"), "id": ident, "title": text},
+    "created_at": iso_time,
+    "updated_at": iso_time,
+    "count": integer,
+    "archived": Opt(boolean),
+}
+QUEUE = {
+    "thread": ident,
+    "working": boolean,
+    "reply_to": Opt(ident),
+    "items": [{"id": ident, "text": text, "images": Opt([IMAGE_REF]), "created_at": iso_time, "position": integer}],
 }
 CHAT_EVENTS = {
     "delta": {"text": text},
@@ -416,6 +443,8 @@ CHAT_EVENTS = {
     "consent": {"id": ident, "agent": ident, "reason": text, "shares": [text]},
     "done": MESSAGE,
     "error": {"code": code, "message": text},
+    "queued": {"id": ident, "position": integer},  # 0.11
+    "steer": STEER,  # 0.11
 }
 
 # --- wiki -------------------------------------------------------------------
@@ -510,6 +539,7 @@ TASK_EVENTS = {
     "approval": {"id": ident, "title": text, "command": text, "explain": text, "proposal_id": Opt(prefixed("prop_"))},
     "change": {"label": text, "before": text, "after": text},
     "status": {"status": TASK_STATUS},
+    "steer": STEER,  # 0.11
 }
 
 # --- setup ------------------------------------------------------------------
@@ -521,8 +551,11 @@ SOURCE = {
     "status": OneOf("off", "connecting", "on", "error"),
     "detail": Opt(text),
     "items": Opt(integer),
-    "kind": Opt(OneOf("meetings")),
+    "kind": Opt(OneOf("meetings", "connector")),
     "space": Opt(OneOf("work")),
+    "suggested": Opt(boolean),
+    "why": Opt(text),
+    "does": Opt(text),
 }
 SETUP = {
     "stage": OneOf("connect", "reading", "review", "done"),
@@ -642,11 +675,8 @@ def documented_endpoints() -> set[tuple[str, str]]:
     return found
 
 
-# Routes from contract 0.10 (PR 124, docs/contract-0.10) that the server serves before that version of
-# docs/api.md lands. Remove each once the doc lists it.
-AHEAD_OF_DOC = {
-    ("GET", "/devices"), ("PUT", "/devices/keys"), ("DELETE", "/devices/{}"), ("GET", "/proposals/{}/content"),
-}
+# Routes the server serves before docs/api.md lists them. Remove each once the doc lists it.
+AHEAD_OF_DOC: set[tuple[str, str]] = set()
 
 
 def documented_sockets() -> set[str]:

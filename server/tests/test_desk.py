@@ -112,7 +112,7 @@ def test_a_new_task_works_asks_and_finishes(client):
                 )
     # The stream ended by itself, after the last status.
     assert seen[-1] == ("status", {"status": "done"})
-    assert {name for name, _ in seen} == set(contract.TASK_EVENTS)
+    assert {name for name, _ in seen} == set(contract.TASK_EVENTS) - {"steer"}  # a steer comes only when you send one
     assert status_of(client, task["id"]) == "done"
     # Opening it again replays the same story.
     assert finished_events(client, task["id"]) == seen

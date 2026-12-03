@@ -69,3 +69,30 @@ async def remove_account(app_id: str, account_id: str, state: State = Depends(ge
     """Signs the account out: its key goes, and so do its grants."""
     state.packages.remove_account(app_id, account_id)
     return Response(status_code=204)
+
+
+# --- notes from apps and links (contract 0.11, "Notes from apps") ---
+
+
+@router.get("/apps/{app_id}/notes")
+async def notes(app_id: str, before: str | None = None, limit: int = 50, state: State = Depends(get_state)) -> dict:
+    """The app's notes from the last 30 days, newest first."""
+    return state.packages.notes(app_id, before, limit)
+
+
+@router.get("/apps/{app_id}/links")
+async def links(app_id: str, state: State = Depends(get_state)) -> list[dict]:
+    return state.packages.about(app_id)["links"]
+
+
+@router.post("/apps/{app_id}/links")
+async def make_link(app_id: str, body: dict = Body(...), state: State = Depends(get_state)):
+    """An ``app.link`` proposal: once only, signed with Face ID."""
+    return await state.packages.acting.propose_link(app_id, str(body.get("to") or ""), str(body.get("account") or ""))
+
+
+@router.delete("/apps/{app_id}/links/{link_id}", status_code=204)
+async def remove_link(app_id: str, link_id: str, state: State = Depends(get_state)) -> Response:
+    """It ends at once: it only takes power away."""
+    state.packages.acting.remove_link(app_id, link_id)
+    return Response(status_code=204)

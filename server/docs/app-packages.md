@@ -123,12 +123,11 @@ App rooms get their own, which reads inside https:
   is `<install id>/<tool>@<account id>`. No autonomy group covers them, and only a grant lifts an `ask`.
   `app.change` is tier `tap` with an `undo`, `auth` without; `app.spend` is `auth` with its money argument as the
   cost.
-- **The exit rule.** After outside text, a read whose arguments hold words (3 letters or more) or numbers (2 digits
-  or more) that are neither in the owner's own words in this task nor in what this app and account returned earlier
-  asks first, tier `auth`. Booleans, short numbers and the schema's own `enum` values pass. After 20 reads per app in
-  one task, each one asks. Anything that looks like a secret in the arguments is refused.
-- What a tool returns is outside text: it taints the turn, is fenced as from that app, and its words count as the
-  app's own answers for the exit rule.
+- **The exit rule.** After outside text, every read asks first, tier `auth`, showing its arguments. A free pass for
+  arguments made only of the owner's own words or this app's earlier answers (`from_owner_or_app`) is off: its word
+  test read only some scripts and skipped short words and single digits. Anything that looks like a secret in the
+  arguments is refused.
+- What a tool returns is outside text: it taints the turn and is fenced as from that app.
 - `app.run` gates each background run: a pause stops it. At most 96 runs a day per app.
 
 ## Gate kinds
@@ -203,9 +202,67 @@ card says the token can write even in read only. Client ids and secrets, env var
 the icon, identity mapping and transport settings are dropped and listed by name, never by value. The server has no
 YAML library, so the importer reads the block YAML these manifests use and refuses the rest, with the line number.
 
+## Notes from apps
+
+`notes.py`. A background part has no hands: it prints notes, the items each rests on, and its cache. After each run
+June checks every note:
+
+- **Shape and sizes**: 20 notes and 200 items a run, a key per note, 280 characters of text, 1 to 10 items, up to 3
+  links, an act's arguments up to 2 KB. A run that doesn't fit fails as a whole; the last notes stay.
+- **Clean text**: control and direction characters go, and `redact` runs on texts, titles and fields.
+- **Links**: `https` to a host the app lists and the owner approved, with no user or password. Others are dropped.
+- **Grounding**: every item it points at is from this run; every number (`$84.20` is `84.20`) and date (`Dec 4` is
+  `…-12-04`) in its text is in those items; its act names one of the app's tools, and every value in the act is in
+  the items (an id or a part of one, a title, a field), the tool's own list of values, or a money tool's fixed
+  currency. A note that fails is kept with `checked: false`, without its act, and nothing acts on it.
+- **Repeats**: the same key in the last 7 days replaces the old note: the same card, and no new push.
+- **Expiry**: 7 days unless the app says less, at most 30. Notes are kept 30 days in the app's `notes.json`.
+
+A note is outside text: it reaches a prompt only fenced as from its app. `normal` and `high` notes make a Today card
+that speaks as the app (its name and pebble, the text, its links); `low` ones wait for the check-in or the recap. A
+`high` note also makes an `apps` push, at most 2 per app a day. With `notes_muted`, notes are kept but make no cards,
+pushes or actions. At most 50 notes per app a day.
+
+Pushes go to `<data_dir>/packages/outbox.jsonl` for the push sender (PR 119). In quiet hours (`[worker]
+quiet_hours`) a push gets `not_before`, the end of the quiet hours; an action a grant covers runs anyway.
+
+## Links and acting on notes
+
+`acting.py`. The owner's answer: a background app may make June act. The app has no hands; June acts, through the
+gate.
+
+- **Links.** A link lets one app's notes lead June to one tool: one of the same app's tools (run as the note's own
+  account) or another app's (`<install id>/<tool>@<account id>`). Nothing crosses without one. `POST /apps/{id}/links`
+  makes an `app.link` proposal, once only and signed with Face ID (stricter than the contract's tap for a plain link,
+  as the build plan asked); `DELETE` applies at once; `GET` lists them, and so does `AppAbout.links`. Three denied
+  proposals from one app's notes in 7 days pause its links, and a card says so; making the same link again turns it
+  back on. Links to June's own hands (`reminder.write`, `mail.file`, `mail.draft`) are refused for now: they come
+  with the autonomy settings, which aren't on `main`.
+- **The notes turn.** When a run's checked notes come from an app with links, June runs one short turn on the model
+  at home (never a cloud model: nobody is there to answer a consent question). The prompt holds the notes fenced as
+  outside text and nothing else: no memory, wiki, files, browser or commands. The tools are only the linked ones,
+  each with a `note` argument naming the note it is for. At most 3 calls, one model call, and it ends. With no link,
+  or the model down, nothing is called and the notes are cards.
+- **The gate's order**, for each call: June or the app paused: refused. Not linked, or not the note's own account:
+  refused. A secret in the arguments: refused. A kind that never runs from a note (sending as the owner, sign-ins,
+  installs, links, policy, secrets, commands, typing and checkout in the browser, any kind whose floor is ask except
+  a payment under a grant): a proposal. A note that isn't checked, or arguments that aren't from its items: a proposal.
+  A second call for one note, or a call to the same app's tool that isn't the note's own act: a proposal. Past a limit
+  (3 a run, 5 per app and 20 across apps a day, 2 payments a day), or the same call already run from a note this week:
+  a proposal. Then a read runs, and so does a call a grant covers when the grant was made from that app's notes
+  (`trigger` `app`, `source` the app) and the call holds no free text (a grant can't fix an argument yet, so it
+  covers only ids from the note's items, numbers and the schema's values). Money runs only under an `app.spend` grant
+  with a cap. Anything else is a proposal with `trigger` `app`, "From Library's note: …", and one `needs_you` push
+  per run; at most 5 such proposals per app a day.
+- What a covered call did is in What June Did with `trigger` `app`, `source` the app, `note_id` and the grant.
+
 ## Not built yet
 
-- Notes from background parts, links and acting on them: `server/app-notes`.
+- The note card's act button (`act_note`), Keep and Not now: they come with the one stream (issue 115). Low notes in the check-in and the recap.
+- A grant's fixed argument values, so a grant made from notes could cover free text it fixes.
+- Links to June's own hands, and Just do it for the groups that stay home: they need the autonomy settings.
+- The install card's link switches (`background.links`) as editable details.
+
 - A package's own Python dependencies (`pyproject.toml` with `uv.lock`) aren't installed in its room. Its code may use
   the standard library and what the workroom image has. The image has no `mcp` package yet, so a local tools part
   runs on a back end only once the image gains it.

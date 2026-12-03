@@ -199,7 +199,9 @@ def test_tools_pass_the_gate_by_class_and_mode(tmp_path):
     assert verdicts == ["allow", "ask", "ask"]
 
 
-def test_after_outside_text_a_read_with_new_words_asks_and_a_secret_is_refused(tmp_path):
+def test_after_outside_text_every_read_asks_and_a_secret_is_refused(tmp_path):
+    """Even a read made only of the owner's own words asks once outside text is in the task: the word test that let
+    those through checked only some scripts and lengths, so its free pass is off."""
     rig = make_rig(tmp_path)
 
     async def scenario():
@@ -216,7 +218,8 @@ def test_after_outside_text_a_read_with_new_words_asks_and_a_secret_is_refused(t
         return clean, owner, theirs, secret
 
     clean, owner, theirs, secret = play(scenario)
-    assert not clean.ask_anyway and not owner.ask_anyway
+    assert not clean.ask_anyway  # no outside text in the task: a read runs
+    assert owner.ask_anyway and owner.tier == "auth"  # the owner's own words, after outside text: it still asks
     assert theirs.ask_anyway and theirs.tier == "auth"
     assert isinstance(secret, str) and "looks like a secret" in secret
 
@@ -700,3 +703,26 @@ def test_an_app_read_or_run_doesnt_start_when_june_is_paused_or_cant_write_her_l
     paused, (broken, runs) = play(scenario)
     assert paused == "June is paused"
     assert broken == "June can't write her log, so she isn't calling apps" and runs == [] and rig.site.seen == []
+
+
+def test_a_pause_during_one_accounts_run_stops_the_next(tmp_path):
+    rig = make_rig(tmp_path)
+
+    async def scenario():
+        install_id = await rig.install(write_app(tmp_path / "library"))
+        for label in ("Home", "Work"):
+            account = rig.packages.add_account(install_id, "card", label)["account"]["id"]
+            rig.packages.put_key(install_id, account, REAL_TOKEN)
+        run_part = rig.packages.runtime.run_part
+        started = []
+
+        async def pausing(record, manifest, part, request, **more):
+            started.append(more.get("account"))
+            rig.sentinel.pause("test")  # the owner pauses June while the first account runs
+            return await run_part(record, manifest, part, request, **more)
+
+        rig.packages.runtime.run_part = pausing
+        await rig.packages.background(install_id, "schedule")
+        return started
+
+    assert play(scenario) == ["card-1"]
