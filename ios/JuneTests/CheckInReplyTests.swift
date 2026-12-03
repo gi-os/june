@@ -84,8 +84,8 @@ struct CheckInReplyTests {
                               createdAt: now.addingTimeInterval(61), memory: [], tools: [], skills: [], model: nil)
         app.messages = [local, pending]
 
-        await app.refreshChatCheckIns()
-        await app.refreshChatCheckIns()
+        await app.refreshChat()
+        await app.refreshChat()
 
         #expect(app.messages == [checkIn, local, pending])
     }
