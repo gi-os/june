@@ -207,6 +207,17 @@ class Importer:
             self._save(self.folder / f"{source}.json", kept)
             return item
 
+    def mark_open(self, source: str, item_id: str) -> dict | None:
+        """Put back what ``mark_done`` marked, when the phone couldn't do it (the reminder is still open there)."""
+        with self._lock:
+            kept = self.items(source)
+            item = kept.get(item_id)
+            if item is None or not (item.get("data") or {}).get("done"):
+                return None
+            item["data"] = {**(item.get("data") or {}), "done": False}
+            self._save(self.folder / f"{source}.json", kept)
+            return item
+
     # --- taking items in ---
 
     def take(self, source: str, items: list[IngestItem]) -> int:

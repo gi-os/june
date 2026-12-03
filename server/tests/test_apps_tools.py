@@ -266,7 +266,7 @@ def test_a_desk_task_asks_through_its_approval_and_is_told_only_made_or_changed(
     state = home.app.state.june
     questions = []
 
-    async def yes(command, why, folder="", explain=None):
+    async def yes(command, why, folder="", explain=None, **more):
         questions.append((command, why, folder, explain))
         return "approve"
 
@@ -283,7 +283,7 @@ def test_a_desk_task_asks_through_its_approval_and_is_told_only_made_or_changed(
     result, *_ = run_tool(state, "change_app", {"id": app_id, "description": "Break", "code": "raise KeyError('Quiet Heron 77.31')\n"}, approver=yes)
     assert result == "Kept the old version: the new one didn't run (KeyError on line 1)."
 
-    async def no(command, why, folder="", explain=None):
+    async def no(command, why, folder="", explain=None, **more):
         return "deny"
 
     result, line, *_ = run_tool(state, "remove_app", {"id": app_id}, approver=no)
@@ -334,7 +334,7 @@ def test_what_claude_is_told_about_a_failed_run_is_only_that_it_did_not_run(on_c
     cloud = lambda: {"brain": state.brain}  # noqa: E731 (a turn that Claude is answering)
     assert state.brain.where == "cloud"
 
-    async def yes(command, why, folder="", explain=None):
+    async def yes(command, why, folder="", explain=None, **more):
         return "approve"
 
     app_id = make_tally(on_claude, origin="cloud")  # one Claude wrote
@@ -367,7 +367,7 @@ def test_a_program_cannot_pick_the_words_a_cloud_model_hears_about_it(on_claude,
     # told to a cloud model they would carry a few of them out each time. It hears one sentence however the program fails.
     state = prepare(on_claude)
 
-    async def yes(command, why, folder="", explain=None):
+    async def yes(command, why, folder="", explain=None, **more):
         return "approve"
 
     heard, *_ = run_tool(state, "make_app", {**MAKE, "title": "Odd", "code": code}, approver=yes, turn={"brain": state.brain})

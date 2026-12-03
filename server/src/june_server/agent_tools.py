@@ -567,6 +567,10 @@ class AgentTools:
             item, problem = self.find_reminder(args, withheld)
             if item is None:
                 return problem, None
+        else:  # a card waited: it is still the reminder that was shown, and still open
+            now = self.state.importer.items("reminders").get(item["id"])
+            if now is None or (now.get("title") or "").strip() != item["title"].strip() or (now.get("data") or {}).get("done"):
+                return "That reminder changed or is done already, so it wasn't ticked off. Tell them in a few words.", None
         self.state.reminder_done(item["id"])
         title = clean(item["title"], 80)
         return f"Asked their phone to tick off {title}. Tell them in a few words.", ToolLine(summary=f"ticked off {title}"[:70])

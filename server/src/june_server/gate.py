@@ -102,9 +102,9 @@ def agent_kind(name: str, args: dict) -> tuple[str, str]:
     if name == "add_to_reminders":
         items = args.get("items")
         first = items[0] if isinstance(items, list) and items else ""
-        return "reminders.add", str(first.get("title") if isinstance(first, dict) else first)[:80]
+        return "reminders.add", str(first.get("title") if isinstance(first, dict) else first)
     if name == "complete_reminder":
-        return "reminders.done", str(args.get("title") or "")[:80]
+        return "reminders.done", str(args.get("title") or "")
     return TOOL_KINDS.get(name, ("unknown",))[0], name
 # A tool from another tool server: ``mcp.trusted`` when the owner set it to run at once in the config.
 MCP_KINDS = ("mcp.call", "mcp.trusted")
@@ -347,9 +347,18 @@ def fill_card(backend, card: dict, origin: str) -> Hand:
     return Hand("fill the card", lambda: backend.fill_card(card, origin), str)
 
 
-def reminders_added(tools, reminders: list[dict]) -> Hand:
-    """Add these (already worked out, and shown) to their Reminders app, through the phone."""
-    return Hand("add to Reminders", _sync(tools.add_to_reminders, {}, reminders))
+def reminders_added(gate, tools, reminders: list[dict]) -> Hand:
+    """Add these (already worked out, and shown) to their Reminders app, through the phone. An approval can wait: when it
+    runs, each title is checked again, so a rule made meanwhile for any one of them holds the whole batch."""
+
+    async def go():
+        for reminder in reminders:  # all of them, the one the batch was asked about too
+            decision = await gate.check("reminders.add", reminder["title"], count=False)
+            if decision.denied:
+                raise Refused(decision.reason)
+        return tools.add_to_reminders({}, reminders)
+
+    return Hand("add to Reminders", go)
 
 
 def reminder_ticked(tools, item: dict) -> Hand:
