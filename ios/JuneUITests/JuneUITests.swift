@@ -55,7 +55,8 @@ final class JuneUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Decisions"].exists)
         XCTAssertFalse(app.buttons["Record"].exists)
         XCTAssertFalse(app.buttons["Record again"].exists)
-        app.buttons["Done"].tap()
+        // The sheet's own Done (Today's reminder cards have one too).
+        app.navigationBars.buttons["Done"].tap()
 
         tab(app, "Days").tap()
         let workMeeting = app.buttons.matching(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@ AND label CONTAINS %@",
@@ -117,7 +118,7 @@ final class JuneUITests: XCTestCase {
 
         XCTAssertTrue(app.buttons["Approve"].waitForExistence(timeout: 10), "The proposal didn't open on the right")
         XCTAssertTrue(app.staticTexts["Good morning."].exists, "Today should stay on the left")
-        app.buttons["Done"].firstMatch.tap()
+        app.navigationBars.buttons["Done"].firstMatch.tap()
         XCTAssertTrue(app.staticTexts["Tap anything on the left and it opens here."].waitForExistence(timeout: 5),
                       "Done didn't empty the right page")
 
