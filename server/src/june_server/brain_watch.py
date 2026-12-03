@@ -202,10 +202,15 @@ class BrainWatch:
         self._tries: dict[str, int] = {}  # failed late answers, per missed message
         self._acted: dict[str, None] = {}  # chat turns that used a tool: never answered again
         saved = read_file(state.settings.server.data_dir) if self.real else {}
-        self.down_since = _parse(saved.get("down_since"))
-        self.last_ok = _parse(saved.get("last_ok"))
-        self.told = bool(saved.get("told")) and self.down_since is not None
-        self.missed: list[str] = [i for i in saved.get("missed") or [] if isinstance(i, str)]
+        # An outage counts only for the box watched now: after a switch to Claude, or to another model server,
+        # the old card would come back and promise answers that nobody will send.
+        same_box = self.active and saved.get("url") == self.url
+        box = saved if same_box else {}
+        self.down_since = _parse(box.get("down_since"))
+        self.last_ok = _parse(box.get("last_ok"))
+        self.told = bool(box.get("told")) and self.down_since is not None
+        self.missed: list[str] = [i for i in box.get("missed") or [] if isinstance(i, str)]
+        self._dirty = bool(saved) and not same_box and any(saved.get(key) for key in ("down_since", "told", "missed"))
         self.policy_problem: str | None = saved.get("policy_problem") if isinstance(saved.get("policy_problem"), str) else None
         self.switches: list[dict] = [s for s in saved.get("switches") or [] if isinstance(s, dict)][-KEPT_SWITCHES:]
         samples = saved.get("first_words") or {}
@@ -233,6 +238,8 @@ class BrainWatch:
         self._job = self._loop.create_task(self._looking())
 
     async def stop(self) -> None:
+        if self.active and WATCHES.get(self.url.rstrip("/")) is self:
+            del WATCHES[self.url.rstrip("/")]  # a stopped server's watch times nothing more
         jobs = [job for job in (self._job, self._recovering, *self._jobs) if job is not None]
         self._job = self._recovering = None
         for job in jobs:
@@ -613,6 +620,7 @@ class BrainWatch:
     def report(self) -> dict:
         with self._lock:
             return {
+                "url": self.url or None,  # the outage below is this box's
                 "down_since": self.down_since.isoformat() if self.down_since else None,
                 "last_ok": self.last_ok.isoformat() if self.last_ok else None,
                 "told": self.told,

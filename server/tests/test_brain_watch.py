@@ -14,7 +14,7 @@ import pytest
 from june_server import brain_watch, home, selftest
 from june_server.brain import LocalModel
 from june_server.brain_watch import CARD_ID, BrainWatch, said
-from june_server.config import CheckinSettings, GpuSettings, WorkerSettings
+from june_server.config import BrainSettings, CheckinSettings, GpuSettings, WorkerSettings
 from june_server.doctor import Doctor
 from test_chat import send
 from test_real_server import real_settings, start  # noqa: F401 (fixture)
@@ -227,7 +227,7 @@ def test_a_restart_in_an_outage_brings_the_card_back_and_says_nothing_twice(real
     data = real_settings.server.data_dir
     data.mkdir(parents=True, exist_ok=True)
     gone = (dt.datetime.now().astimezone() - dt.timedelta(hours=2)).replace(microsecond=0)
-    (data / "brain.json").write_text(json.dumps({"down_since": gone.isoformat(), "told": True, "missed": []}))
+    (data / "brain.json").write_text(json.dumps({"url": box.url, "down_since": gone.isoformat(), "told": True, "missed": []}))
     box.down = True
     settings = dataclasses.replace(real_settings, gpu=GpuSettings(base_url=box.url, main_model=MAIN, fast_model=FAST), checkins=CheckinSettings(enabled=False), worker=WorkerSettings(enabled=False))
     client = start(settings)
@@ -237,6 +237,27 @@ def test_a_restart_in_an_outage_brings_the_card_back_and_says_nothing_twice(real
         assert client.app.state.june.brain_watch.told
     finally:
         client.__exit__(None, None, None)
+
+
+@pytest.mark.parametrize("now_on", ["claude", "another box"])
+def test_an_outage_of_a_box_june_no_longer_uses_is_forgotten(real_settings, box, now_on):  # noqa: F811
+    data = real_settings.server.data_dir
+    data.mkdir(parents=True, exist_ok=True)
+    gone = (dt.datetime.now().astimezone() - dt.timedelta(hours=2)).replace(microsecond=0)
+    (data / "brain.json").write_text(json.dumps({"url": box.url, "down_since": gone.isoformat(), "told": True, "missed": ["msg_x"]}))
+    changed = (
+        dict(brain=BrainSettings(provider="claude"))
+        if now_on == "claude"
+        else dict(gpu=GpuSettings(base_url="http://127.0.0.1:9/v1", main_model=MAIN))
+    )
+    client = start(dataclasses.replace(real_settings, checkins=CheckinSettings(enabled=False), worker=WorkerSettings(enabled=False), **changed))
+    try:
+        watch = client.app.state.june.brain_watch
+        assert CARD_ID not in [c["id"] for c in client.get("/v1/today").json()["cards"]]
+        assert (watch.told, watch.down_since, watch.missed) == (False, None, [])
+    finally:
+        client.__exit__(None, None, None)
+    assert json.loads((data / "brain.json").read_text())["told"] is False  # and the file says so
 
 
 def test_a_box_that_goes_away_while_you_wait_ends_the_turn_with_a_reason(june, box):
