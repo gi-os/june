@@ -220,6 +220,11 @@ def _in_a_container() -> bool:
     return pathlib.Path("/.dockerenv").exists() or pathlib.Path("/run/.containerenv").exists()
 
 
+async def _their_tap(decision) -> str | None:
+    """They pressed the button: that is the OK, for a group set to Ask me. Never, a pause or a rule of theirs still stops it."""
+    return "tap" if decision.rule == "setting" else None
+
+
 def _one_turn_at_a_time(think):
     """For ``State.think``: chat turns take turns. A wake-up after a card waits until the turn that asked has
     ended, so its reply is kept first, and the two never drive the browser or the model at once. The messages
@@ -650,7 +655,7 @@ class State:
         if action_id == REMINDER_DONE and card.kind == "reminder" and card.sources:
             # They pressed it: their own tap, so it passes the gate as their own words (``says=""``), logged as the rest are.
             hand = hands.tick_off(self, card.sources[0].id, card)
-            acted = await self.gate.act("reminders.done", " ".join((card.title or "a reminder").split()), "", {"task": "tap_" + secrets.token_hex(4), "owner_said": "tap"}, hand, says="")
+            acted = await self.gate.act("reminders.done", " ".join((card.title or "a reminder").split()), "", {"task": "tap_" + secrets.token_hex(4), "owner_said": "tap"}, hand, says="", ask=_their_tap)
             if not acted.ran:
                 raise ApiError(409, "conflict", acted.why_not or "That isn't allowed right now.")
             return acted.value
