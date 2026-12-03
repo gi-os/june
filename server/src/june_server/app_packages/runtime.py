@@ -27,6 +27,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from ..apps import nested_too_deep
 from ..workroom import Backend, RunResult, Workroom, WorkroomError, WorkroomUnavailable
 from .manifest import Manifest, Tool
 from .proxy import AppCA, AppPolicy, AppProxy, Lease
@@ -247,8 +248,11 @@ class AppRuntime:
         if result.truncated or len(result.stdout) > most:
             raise RunFailed("It printed too much")
         try:
-            out = json.loads(result.stdout.decode("utf-8"))
-        except (UnicodeDecodeError, ValueError):
+            text = result.stdout.decode("utf-8")
+            if nested_too_deep(text):  # Python's own limit is a RecursionError on 3.12 and none at all on 3.14
+                raise ValueError("nested too deep")
+            out = json.loads(text)
+        except (UnicodeDecodeError, ValueError, RecursionError):
             raise RunFailed("What it printed isn't JSON") from None
         if not isinstance(out, dict):
             raise RunFailed("What it printed isn't one JSON object")

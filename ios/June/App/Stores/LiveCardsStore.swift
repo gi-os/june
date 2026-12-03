@@ -161,8 +161,8 @@ final class LiveCardsStore {
         defer { busy.remove(card.id) }
         do {
             let updated = try await client().cardAction(cardId: card.id, actionId: action.id)
-            if card.kind == .reminder {
-                // Done on a reminder: it is no longer due, so the card goes.
+            if action.id == StreamAction.notNow || card.kind == .reminder {
+                // Not now takes the card away (the stream says so too), and so does Done on a reminder: it is no longer due.
                 withAnimation(.easeInOut(duration: 0.35)) { cards.removeAll { $0.id == card.id } }
             } else {
                 replace(updated)
