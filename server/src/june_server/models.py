@@ -35,6 +35,7 @@ Moon = Literal["new", "waxing", "full", "waning"]
 Role = Literal["you", "june"]
 SkillEvent = Literal["new", "used"]
 SetBy = Literal["june", "you"]
+Origin = Literal["yours", "your_data", "outside"]  # where a wiki fact came from (0.10)
 ItemStatus = Literal["ok", "warn"]
 ChangeKind = Literal["habit", "style", "skill", "model", "wiki"]
 UndoLabel = Literal["Undo", "Remove", "Roll back"]
@@ -444,6 +445,7 @@ class Fact(Model):
     image: ImageRef | None = None
     source: SourceRef | None = None
     set_by: SetBy
+    origin: Origin | None = None  # left out for a fact from before June kept track
 
 
 class HistoryItem(Model):

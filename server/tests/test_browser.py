@@ -178,18 +178,21 @@ class FakeVault:
         self.list = accounts if accounts is not None else [Account(id="itm_1", name="Shop", username="sam.shopper")]
         self.saved_cards = cards if cards is not None else [Card(id="itm_card", name="Personal", brand="Visa", last4="4242")]
         self.asked: list[str] = []
+        self.records: list = []  # the gate's record each fill came with (Keys checks it)
 
     def cards(self) -> list[Card]:
         return self.saved_cards
 
-    def card(self, item_id: str) -> dict:
+    def card(self, item_id: str, record=None) -> dict:
+        self.records.append(record)
         return dict(CARD)
 
     def accounts(self, domain: str) -> list[Account]:
         self.asked.append(domain)
         return self.list
 
-    def password(self, account_id: str) -> str:
+    def password(self, account_id: str, record=None) -> str:
+        self.records.append(record)
         return SECRET
 
 
@@ -263,8 +266,8 @@ def test_after_reading_a_page_june_saves_no_skill_and_writes_no_file(browsing):
         ("write_file", {"path": "a.txt", "content": "x"}),
         ("remember", {"about": "Shop", "fact": "Sam owes the shop money"}),
     ):
-        result, line, chip, _ = use(tool_name, **args)
-        assert result.startswith("You read a web page in this turn") and line is None and chip is None
+        result, line, chip, proposal = use(tool_name, **args)  # it waits for a card that shows all of it
+        assert result.startswith("You read a web page in this turn") and "card" in result and chip is None and proposal.status == "waiting"
     assert not (june.commands.workspace / "a.txt").exists()
     result, *_ = client.portal.call(june._use_tool, call("write_file", path="a.txt", content="x"), "asked", None, {})
     assert result.startswith("Wrote")  # a new turn, without a page, writes as before
