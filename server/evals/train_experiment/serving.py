@@ -150,7 +150,7 @@ def port_of(args: list[str]) -> int:
 
 
 def host_of(args: list[str]) -> str:
-    """Where the server listens, from its own command: the ``--host`` it was given, or this machine for none or a wildcard."""
+    """Where the server listens, from its own command: the ``--host`` it was given, or this machine for none or a wildcard (``[::1]`` for the IPv6 one)."""
     host = ""
     for number, arg in enumerate(args):
         if arg == "--host" and number + 1 < len(args):
@@ -158,7 +158,9 @@ def host_of(args: list[str]) -> str:
         elif arg.startswith("--host="):
             host = arg.split("=", 1)[1]
     host = host.strip().strip("[]")
-    if host in ("", "0.0.0.0", "::", "*"):
+    if host == "::":
+        return "[::1]"  # an IPv6-only wildcard bind answers on ::1, not on 127.0.0.1
+    if host in ("", "0.0.0.0", "*"):
         return "127.0.0.1"
     return f"[{host}]" if ":" in host else host
 

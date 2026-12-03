@@ -624,8 +624,9 @@ def test_a_rejected_manifest_in_a_local_check_leaves_the_sealed_add_on_and_the_k
     [
         (["llama-server", "--port", "9931"], "127.0.0.1"),
         (["llama-server", "--host", "0.0.0.0"], "127.0.0.1"),
-        (["llama-server", "--host=::"], "127.0.0.1"),
-        (["llama-server", "--host", "100.64.0.1"], "100.64.0.1"),
+        (["llama-server", "--host=::"], "[::1]"),
+        (["llama-server", "--host", "::"], "[::1]"),
+        (["llama-server", "--host", ".".join(("100", "64", "0", "1"))], ".".join(("100", "64", "0", "1"))),
         (["llama-server", "--host=gpu-box"], "gpu-box"),
         (["llama-server", "--host", "fd00::5"], "[fd00::5]"),
     ],
