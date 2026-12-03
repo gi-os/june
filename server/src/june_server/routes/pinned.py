@@ -41,9 +41,6 @@ async def patch_pinned(body: PinnedPatch, request: Request, state: State = Depen
     if scope == "app":
         state.pinned.owner_edit(edits)
         return state.pinned.view()
-    from ..pinned import clean  # check every text before any proposal is made: a failed request changes nothing
-
-    cleaned = {name: clean(name, text) for name, text in edits.items()}
-    for name, text in cleaned.items():
-        await state.pinned.propose(name, text, by="mcp" if scope == "mcp" else "a read-only device")
+    # Every text and every gate check pass before any card is made: a failed request changes nothing.
+    await state.pinned.propose_all(edits, by="mcp" if scope == "mcp" else "a read-only device")
     return state.pinned.view(seen=scope != "mcp")

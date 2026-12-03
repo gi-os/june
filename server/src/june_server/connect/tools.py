@@ -285,7 +285,7 @@ def build_server(state, journal: Journal, limit: WriteLimit) -> MCPServer:
         await ready()
         kept_home = withheld()  # the answer goes to Claude, the one that asked, so it is built as for any cloud model
         pages = recall_for_claude(question)
-        system = system_prompt(state.voice.system_prompt(), clock.today(), pages, state.settings.you.name, question, withheld=kept_home)
+        system = system_prompt(state.voice.system_prompt(kept_home), clock.today(), pages, state.settings.you.name, question, withheld=kept_home)
         messages = [{"role": "system", "content": system + ASK_GUIDE}, {"role": "user", "content": question}]
         try:
             async with model_busy:

@@ -292,12 +292,30 @@ class Machine(Model):
     role: MachineRole
     online: bool
     detail: str
+    # Set only while the machine is quiet and the server thinks it is asleep, not broken (contract 0.11, The box).
+    asleep: bool | None = None
+    since: str | None = None  # when it stopped answering: the last time it did
+    fix: str | None = None  # one plain line on what to do about it
+
+
+ModelRole = Literal["main", "fast", "reader"]
+
+
+class ModelSpeed(Model):
+    """How a model did on June's own tool tasks over the last ``days`` days (contract 0.11, The box)."""
+
+    first_word_s: float
+    tasks_done: int
+    tasks_tried: int
+    days: int
 
 
 class ModelInfo(Model):
     id: str
     where: Where
     ready: bool
+    role: ModelRole | None = None  # what June uses the model for
+    speed: ModelSpeed | None = None  # left out until the model has tried 10 tasks
 
 
 class Brain(Model):

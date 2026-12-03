@@ -25,9 +25,9 @@ def watch(rig):
     store = rig.state.pinned
     apply = store.apply
 
-    def applied(field, text, proposal_id=""):
+    def applied(field, text, *more):
         rig.out("pinned", field, text)
-        return apply(field, text, proposal_id)
+        return apply(field, text, *more)
 
     store.apply = applied
     return store

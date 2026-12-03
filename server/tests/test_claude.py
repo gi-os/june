@@ -362,6 +362,7 @@ def test_a_call_on_claude_uses_the_fast_model(on_claude, fake_claude):
     body = fake_claude.calls[-1].body
     assert body["model"] == "claude-haiku-5-5" and body["thinking"] == {"type": "disabled"} and body["output_config"] == {"effort": "low"}
     assert "tools" not in body and "## This is a voice call" in body["system"]
+    assert all(c.body.get("max_tokens") != 1 for c in fake_claude.calls)  # no warm-up: on Claude it's a paid call for nothing
     history = on_claude.get("/v1/chat/messages").json()
     assert (history[-1]["where"], history[-1]["model"]) == ("cloud", "claude-haiku-5-5")
 
@@ -1218,3 +1219,15 @@ def test_work_meetings_stay_off_claude_unless_you_allow_them(on_claude, fake_cla
     assert "This message is about work, so say that." in fake_claude.calls[0].body["system"]
     state.privacy.settings.spaces = [state.privacy.settings.spaces[0].model_copy(update={"cloud": "allowed"})]
     assert "work" not in state.withheld_for(None)
+
+
+def test_ask_june_gets_the_pinned_texts_that_may_go_to_claude(on_claude, fake_claude):
+    from test_mcp import pair, said
+
+    june(on_claude).pinned.owner_edit({"instructions": "Answer in French.", "profile": "I track my health and my sleep closely."})
+    token = pair(on_claude)
+    fake_claude.replies.append("Oui.")
+    said(on_claude, token, "ask_june", question="Who is Maya?")
+    prompt = json.dumps(fake_claude.calls[-1].body)
+    assert "Answer in French." in prompt  # the owner's wish goes with the answer that goes to Claude
+    assert "track my health" not in prompt and "Their profile stays at home" in prompt  # what touches never-send stays home

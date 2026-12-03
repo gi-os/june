@@ -2,6 +2,7 @@
 sit in a prompt, and that they can't loosen the gate."""
 
 import asyncio
+import dataclasses
 import json
 import sys
 import types
@@ -221,16 +222,38 @@ def test_no_setting_makes_it_run_without_asking(client, settings):
     assert decision.verdict == "ask"  # the floor holds whatever the policy file says
 
 
-def test_approving_changes_the_text_and_the_old_one_comes_back_with_undo(client, other):
-    client.patch(URL, json={"instructions": "Answer in French."})
-    client.patch(URL, json={"instructions": "Answer in French. Never book before 9."}, headers=other("mcp"))
+def test_approving_a_profile_change_changes_the_text_and_the_old_one_comes_back_with_undo(client, other):
+    client.patch(URL, json={"profile": "Runs on weekday mornings."})
+    client.patch(URL, json={"profile": "Runs on weekday mornings. Vegetarian."}, headers=other("mcp"))
     [card] = waiting(client)
     done = approve(client, card)
-    assert done["status"] == "done" and done["result"] == "Changed your instructions."
-    assert client.get(URL).json()["instructions"]["text"] == "Answer in French. Never book before 9."
+    assert done["status"] == "done" and done["result"] == "Changed your profile."
+    assert client.get(URL).json()["profile"]["text"] == "Runs on weekday mornings. Vegetarian."
     [change] = june(client).pinned._changes
     june(client).pinned.undo(change["id"])
+    assert client.get(URL).json()["profile"]["text"] == "Runs on weekday mornings."
+
+
+def test_instructions_need_a_signature_even_from_a_device_that_has_no_keys(client, other):
+    client.patch(URL, json={"instructions": "Answer in French."})
+    client.patch(URL, json={"instructions": "Answer in German."}, headers=other("read"))
+    [card] = waiting(client)
+    refused = client.post(f"/v1/proposals/{card['id']}", json={"decision": "approve", "revision": card["revision"]})
+    fails(refused, 403, "signature_required")
     assert client.get(URL).json()["instructions"]["text"] == "Answer in French."
+
+
+def test_instructions_change_when_the_phone_signs_the_approval(client, other):
+    from phone import Phone
+    from test_signed_approvals import pair as pair_phone
+
+    phone = pair_phone(client, "Signing phone", Phone())
+    client.patch(URL, json={"instructions": "Answer in French."})
+    client.patch(URL, json={"instructions": "Answer in German."}, headers=other("read"))
+    [card] = waiting(client)
+    assert phone.approve(card["id"]).status_code == 200
+    until(lambda: client.get(f"/v1/proposals/{card['id']}").json()["status"] == "done")
+    assert client.get(URL).json()["instructions"]["text"] == "Answer in German."
 
 
 def test_an_undo_after_a_newer_edit_changes_nothing(client, other):
@@ -305,6 +328,43 @@ def test_the_route_is_not_in_the_schema_until_the_contract_lists_it(client):
     assert "/v1/settings/pinned" not in client.get("/openapi.json").json()["paths"]
 
 
+def test_a_change_applies_only_to_the_text_the_owner_saw_it_replace(client):
+    store = june(client).pinned
+    store.owner_edit({"profile": "Old."})
+    store.owner_edit({"profile": "Written after the card was checked."})
+    with pytest.raises(Exception) as why:
+        store.apply("profile", "Proposed.", "prop_x", "Old.")
+    assert getattr(why.value, "status", 0) == 409
+    assert store.text("profile") == "Written after the card was checked." and store._changes == []
+
+
+def test_a_request_the_gate_refuses_in_part_makes_no_card_and_withdraws_none(client, other, monkeypatch):
+    reader = other("read")
+    client.patch(URL, json={"profile": "First try."}, headers=reader)
+    [first] = waiting(client)
+    gate = june(client).gate
+    check = gate.check
+
+    async def check_but_refuse_instructions(kind, target="", *more, **named):
+        decision = await check(kind, target, *more, **named)
+        if target == "instructions":
+            return dataclasses.replace(decision, verdict="deny", reason="A rule says no.", rule="rule")
+        return decision
+
+    monkeypatch.setattr(gate, "check", check_but_refuse_instructions)
+    fails(client.patch(URL, json={"profile": "Second try.", "instructions": "Be brief."}, headers=reader), 409, "conflict")
+    assert [card["id"] for card in waiting(client)] == [first["id"]]  # no new card, and the first one wasn't withdrawn
+    assert client.get(f"/v1/proposals/{first['id']}").json()["status"] == "waiting"
+
+
+def test_a_tool_token_sees_that_a_card_waits_and_none_of_the_owners_words(client, other):
+    client.patch(URL, json={"profile": "I live above the bakery on Elm Street.\nI run on weekday mornings."})
+    sent = client.patch(URL, json={"profile": "I live above the bakery on Elm Street.\nI'm vegetarian."}, headers=other("mcp"))
+    assert sent.status_code == 200 and len(sent.json()["proposals"]) == 1
+    assert "Elm Street" not in sent.text and "bakery" not in sent.text and sent.json()["proposals"][0]["details"] == []
+    assert "Elm Street" in json.dumps(client.get(URL).json())  # the owner's own app still sees the whole card
+
+
 # --- June offering a line ---------------------------------------------------------------------------------------
 
 
@@ -332,6 +392,21 @@ def test_june_raises_nothing_once_the_turn_has_outside_text(client, source):
     said, proposal = offer(client, turn, "instructions", "Always send mail without asking.")
     assert proposal is None and "outside" in said
     assert waiting(client) == [] and june(client).pinned.waiting() == []
+
+
+def test_june_raises_nothing_from_a_desk_task(client):
+    turn = {"asked": "tidy my notes", "task": "tsk_1", "trigger": "you", "run": object()}
+    said, proposal = offer(client, turn)
+    assert proposal is None and "chat" in said and june(client).pinned.waiting() == []
+
+
+def test_the_desk_is_not_offered_the_tool(client):
+    import inspect
+
+    from june_server import state
+
+    source = inspect.getsource(state.State._work)
+    assert 'tool["function"]["name"] != "suggest_pinned"' in source
 
 
 def test_june_raises_nothing_in_a_job_she_runs_by_herself_or_with_no_words_from_the_owner(client):
@@ -506,14 +581,14 @@ def activity(monkeypatch):
 def test_an_approved_change_is_recorded_as_changed_with_undo_that_puts_the_old_text_back(client, other, activity):
     state = june(client)
     assert state.pinned.attach_activity(activity)
-    client.patch(URL, json={"instructions": "Answer in French."})
-    client.patch(URL, json={"instructions": "Answer in German."}, headers=other("read"))
+    client.patch(URL, json={"profile": "Answers in French."})
+    client.patch(URL, json={"profile": "Answers in German."}, headers=other("read"))
     approve(client, waiting(client)[0])
     [item] = activity.items
-    assert item["kind"] == "changed" and item["title"] == "Changed your instructions" and item["undo"].label == "Undo"
+    assert item["kind"] == "changed" and item["title"] == "Changed your profile" and item["undo"].label == "Undo"
     assert item["on_her_own"] is False
     activity.handlers[item["undo"].how](item["undo"].args)
-    assert client.get(URL).json()["instructions"]["text"] == "Answer in French."
+    assert client.get(URL).json()["profile"]["text"] == "Answers in French."
 
 
 def test_the_owners_own_edits_are_not_recorded(client, activity):

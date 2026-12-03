@@ -193,6 +193,8 @@ class Pinned:
                 for name in FIELDS
             }
         waiting = self.waiting()
+        if not seen:  # a card's lines hold the owner's text: a caller that can't read it sees only that a card waits
+            waiting = [card.model_copy(update={"details": []}) for card in waiting]
         return PinnedView(profile=made["profile"], instructions=made["instructions"], proposals=waiting or None)
 
     def waiting(self) -> list[Proposal]:
@@ -213,38 +215,59 @@ class Pinned:
     # --- anything else: a proposal ---
 
     async def propose(self, field: str, text: str, *, turn: dict | None = None, by: str = "device", why: str = "") -> Proposal | None:
-        """A ``pinned.write`` proposal for the whole new text. Returns None when nothing would change. An older
-        proposal still waiting to change the same text is withdrawn (or reused, if it says the same). Raises
-        ``ApiError`` 422 for a text that can't be kept, and 409 when the gate won't have it (June is paused)."""
-        new = clean(field, text)
-        old = self.text(field)
-        if new == old:
-            return None
+        """A ``pinned.write`` proposal for one text: see ``propose_all``."""
+        made = await self.propose_all({field: text}, turn=turn, by=by, why=why)
+        return made.get(field)
+
+    async def propose_all(self, edits: dict[str, str], *, turn: dict | None = None, by: str = "device", why: str = "") -> dict[str, Proposal]:
+        """A ``pinned.write`` proposal for the whole new text of each text that would change (field -> proposal).
+
+        Everything is checked first (every text, then the gate for each), and only then are cards made, so a request
+        that is refused makes no card and withdraws none. An older proposal still waiting to change the same text is
+        withdrawn, or reused if it says the same. Raises ``ApiError`` 422 for a text that can't be kept, and 409 when
+        the gate won't have it (June is paused, or a rule says no)."""
+        wanted = {field: clean(field, text) for field, text in edits.items()}
+        changes = {field: new for field, new in wanted.items() if new != self.text(field)}
+        if not changes:
+            return {}
         if self.gate is None or self.proposals is None:
             raise ApiError(503, "unavailable", "June can't ask about this right now.")
+        reuse: dict[str, Proposal] = {}
+        decisions = {}
+        for field, new in changes.items():
+            stale = self._waiting.get(field)
+            if stale and self.proposals.has(stale):
+                kept = self.proposals.get(stale)
+                if kept.status == "waiting" and self._same(kept, field, new):
+                    reuse[field] = kept
+                    continue
+            decision = await self.gate.check(KIND, field, why or f"Change your {LABEL[field]}", turn=turn, ask_anyway=True, says=new)
+            if decision.denied:
+                code = "paused" if decision.rule == "paused" else "conflict"
+                raise ApiError(409, code, "June is paused. Resume her first." if code == "paused" else decision.reason)
+            decisions[field] = decision
+        made = dict(reuse)
+        for field, decision in decisions.items():
+            made[field] = self._publish(field, changes[field], decision, by, why)
+        return made
+
+    def _publish(self, field: str, new: str, decision, by: str, why: str) -> Proposal:
+        old = self.text(field)
         stale = self._waiting.get(field)
-        if stale and self.proposals.has(stale):
-            kept = self.proposals.get(stale)
-            if kept.status == "waiting" and self._same(kept, field, new):
-                return kept
-        decision = await self.gate.check(KIND, field, why or f"Change your {LABEL[field]}", turn=turn, ask_anyway=True, says=new)
-        if decision.denied:
-            code = "paused" if decision.rule == "paused" else "conflict"
-            raise ApiError(409, code, "June is paused. Resume her first." if code == "paused" else decision.reason)
         proposal = self._card(field, old, new, by, why)
 
         async def run() -> tuple[bool, str]:
             try:
-                await self.gate.do(decision, hands.pinned_write(self, field, new, proposal.id), target=field, approval=proposal.id)
+                await self.gate.do(decision, hands.pinned_write(self, field, new, proposal.id, old), target=field, approval=proposal.id)
             except Refused as stop:
                 return False, str(stop)
             except ApiError as problem:
                 return False, problem.message
             return True, f"Changed your {LABEL[field]}."
 
-        made = intents.parts(
-            KIND, field, lambda: content_of(field, self.text(field), new), at_least="auth" if field == "instructions" else None,
-        )
+        # Instructions need Face ID (tier ``auth``) and so a signature even from a device that has no keys yet:
+        # the stricter reading, since an unsigned approval never checks the tier.
+        made = intents.parts(KIND, field, lambda: content_of(field, self.text(field), new), always_signed=field == "instructions")
         self.proposals.add(proposal, action=run, intent=made)
         if stale and stale != proposal.id:
             self.proposals.expire(stale)  # a newer change replaces the one still waiting
@@ -288,6 +311,8 @@ class Pinned:
                 "If they want it, they can write it in Settings.",
                 None,
             )
+        if turn.get("run") is not None:
+            return "That card can only show in a chat. Tell them the line in your answer instead.", None  # a Desk task
         who = acting(turn)
         if who.trigger != "you" or not str(turn.get("owner_said", turn.get("asked", "")) or "").strip():
             return "Only offer a line from something they told you in this chat. Leave it.", None
@@ -303,12 +328,16 @@ class Pinned:
 
     # --- the gate's hand ---
 
-    def apply(self, field: str, text: str, proposal_id: str = "") -> str:
-        """Carry out an approved change. Only the gate calls this (``gate.pinned_write``). Returns the change's id."""
+    def apply(self, field: str, text: str, proposal_id: str = "", was: str | None = None) -> str:
+        """Carry out an approved change. Only the gate calls this (``gate.pinned_write``). Returns the change's id.
+        ``was`` is the text the owner saw it replace: if the text is something else now (an edit by hand since the
+        card was checked), nothing is written (409)."""
         new = clean(field, text)
         change = {"id": f"pin_{secrets.token_hex(5)}", "field": field, "old": "", "new": new, "at": iso(clock.now()), "proposal": proposal_id, "undone": False}
         with self._lock:
             change["old"] = self._texts[field]["text"]
+            if was is not None and change["old"] != was:
+                raise ApiError(409, "conflict", f"Your {LABEL[field]} was changed after you looked, so this wasn't applied.")
             self._put({field: new}, change)
         self._waiting.pop(field, None) if self._waiting.get(field) == proposal_id else None
         if self._recorder is not None:

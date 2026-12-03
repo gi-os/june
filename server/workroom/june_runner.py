@@ -2,10 +2,13 @@
 """The runner inside June's workroom. Standard library only.
 
 It talks to June's core over its own standard input and output, one JSON object a line,
-and does three things:
+and does four things:
 
 - runs a command in a folder under the work folder, with a time limit, as this user;
-- puts and gets files under the work folder;
+- puts, gets, lists and removes files under the work folder;
+- starts a long-lived program (a tool server, the browser) whose input and output are a
+  stream on the same channel: its standard input and output, or Chromium's debugging pipe
+  (file descriptors 3 and 4), never a port another program in the room could reach;
 - carries the room's internet traffic: it listens on 127.0.0.1:3128 inside the room, and
   each connection there becomes a stream over the same channel to the proxy June's core
   runs. The room needs no network of its own.
@@ -13,11 +16,17 @@ and does three things:
 Core to room:  {"id": 1, "op": "run", "argv": [...], "cwd": "jobs/1", "timeout": 60, "env": {...}}
                {"id": 2, "op": "put", "path": "a.txt", "data": "<base64>", "mode": 420}
                {"id": 3, "op": "get", "path": "a.txt"}
-               {"id": 4, "op": "ping"}
+               {"id": 4, "op": "scan", "path": "workspace"}
+               {"id": 5, "op": "remove", "paths": ["workspace/old.txt"]}
+               {"id": 6, "op": "spawn", "argv": [...], "stream": -1, "pipe": "stdio" | "cdp", "cwd": ".", "env": {...}}
+               {"id": 7, "op": "ping"}
                {"op": "data" | "eof" | "close", "stream": 7, "data": "<base64>"}
-Room to core:  {"op": "hello", "version": 1, "proxy": "127.0.0.1:3128", "root": "/work"}
+Room to core:  {"op": "hello", "version": 2, "proxy": "127.0.0.1:3128", "root": "/work"}
                {"id": 1, "ok": true, ...} or {"id": 1, "ok": false, "error": "..."}
                {"op": "open" | "data" | "eof" | "close", "stream": 7, "data": "<base64>"}
+
+Streams the room opens (to the proxy) have numbers above zero; streams for programs the core
+started have the number the core gave, below zero.
 
 Nothing else is ever written to standard output. Closing standard input stops the runner
 and everything it started.
@@ -29,20 +38,25 @@ import argparse
 import asyncio
 import base64
 import contextlib
+import fcntl
+import hashlib
 import json
 import os
+import stat
 import signal
 import sys
 import tempfile
 from pathlib import Path
 
-VERSION = 1
+VERSION = 2
 MAX_FILE = 64 * 1024 * 1024
 MAX_OUTPUT = 1024 * 1024
 MAX_SECONDS = 3600
 MAX_LINE = 96 * 1024 * 1024  # a put of MAX_FILE in base64 fits
 MOST_STREAMS = 256
 CHUNK = 48 * 1024
+MOST_ENTRIES = 100_000  # what one scan lists
+MOST_PROGRAMS = 16  # long-lived programs at once
 # From the runner's own environment, which the image sets: where Playwright's Chromium is.
 KEPT = ("PLAYWRIGHT_BROWSERS_PATH",)
 
@@ -70,6 +84,8 @@ class Runner:
         self.next_stream = 1
         self.tasks: set[asyncio.Task] = set()
         self.children: set[asyncio.subprocess.Process] = set()
+        self.programs: dict[int, asyncio.subprocess.Process] = {}  # a stream's long-lived program
+        self.hashes: dict[str, tuple[int, int, int, int, str]] = {}  # path -> (inode, size, mtime, ctime, sha-256)
 
     async def send(self, message: dict) -> None:
         line = json.dumps(message, separators=(",", ":")).encode() + b"\n"
@@ -107,6 +123,12 @@ class Runner:
                 reply = await asyncio.to_thread(self.put, message)
             elif op == "get":
                 reply = await asyncio.to_thread(self.get, message)
+            elif op == "scan":
+                reply = await asyncio.to_thread(self.scan, message)
+            elif op == "remove":
+                reply = await asyncio.to_thread(self.remove, message)
+            elif op == "spawn":
+                reply = await self.start_program(message)
             elif op == "ping":
                 reply = {"version": VERSION}
             else:
@@ -222,6 +244,149 @@ class Runner:
             raise Refused("That file is too large")
         return {"data": base64.b64encode(path.read_bytes()).decode()}
 
+    def scan(self, message: dict) -> dict:
+        """Everything under a folder, links not followed: [path, kind, size, mode, sha-256].
+
+        Kind is "d" (a folder), "f" (a file, with its hash), "l" (a link), "o" (anything else), or "?": a folder or
+        file that couldn't be read. What is under a "?" isn't listed, and isn't gone either."""
+        top = self.inside(message.get("path", "."), follow=False)
+        entries: list[list] = []
+        if not top.is_dir() or top.is_symlink():
+            return {"entries": entries}
+        seen: set[str] = set()
+        pending = [top]
+        while pending:
+            folder = pending.pop()
+            try:
+                listed = sorted(os.scandir(folder), key=lambda entry: entry.name)
+            except OSError:
+                if folder != top:
+                    entries.append([os.path.relpath(folder, top), "?", 0, 0, ""])
+                continue
+            for entry in listed:
+                if len(entries) >= MOST_ENTRIES:
+                    raise Refused(f"More than {MOST_ENTRIES} files there")
+                name = os.path.relpath(entry.path, top)
+                try:
+                    info = entry.stat(follow_symlinks=False)
+                except OSError:
+                    entries.append([name, "?", 0, 0, ""])
+                    continue
+                mode = stat.S_IMODE(info.st_mode)
+                if stat.S_ISDIR(info.st_mode):
+                    entries.append([name, "d", 0, mode, ""])
+                    pending.append(Path(entry.path))
+                elif stat.S_ISREG(info.st_mode):
+                    digest = self.hash(entry.path, info)
+                    entries.append([name, "f", info.st_size, mode, digest] if digest else [name, "?", 0, 0, ""])
+                    seen.add(entry.path)
+                else:
+                    entries.append([name, "l" if stat.S_ISLNK(info.st_mode) else "o", 0, mode, ""])
+        for path in set(self.hashes) - seen:
+            if path.startswith(str(top) + os.sep):
+                del self.hashes[path]
+        return {"entries": entries}
+
+    def hash(self, path: str, info: os.stat_result) -> str:
+        """A file's SHA-256, kept while its inode, size and both times stay the same ("" if it can't be read).
+        The change time is in it: a program can put back a modification time, never a change time."""
+        stamp = (info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+        known = self.hashes.get(path)
+        if known and known[:4] == stamp:
+            return known[4]
+        digest = hashlib.sha256()
+        try:
+            with open(path, "rb", buffering=0) as file:
+                for block in iter(lambda: file.read(1024 * 1024), b""):
+                    digest.update(block)
+        except OSError:
+            return ""
+        self.hashes[path] = (*stamp, digest.hexdigest())
+        return digest.hexdigest()
+
+    def remove(self, message: dict) -> dict:
+        """Remove files and empty folders, deepest first. A link is removed, never followed."""
+        names = message.get("paths")
+        if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
+            raise Refused("Give the paths as a list")
+        removed = 0
+        for name in sorted(names, key=lambda name: name.count("/"), reverse=True):
+            path = self.inside(name, follow=False)
+            if path == self.root:
+                raise Refused("Give a file name")
+            try:
+                if path.is_dir() and not path.is_symlink():
+                    path.rmdir()
+                else:
+                    path.unlink()
+                removed += 1
+            except FileNotFoundError:
+                continue
+            except OSError:
+                continue  # a folder that isn't empty: left as it is
+        return {"removed": removed}
+
+    # --- long-lived programs ---
+
+    async def start_program(self, message: dict) -> dict:
+        """A program whose input and output are the stream the core named: its standard input and output
+        ("stdio"), or Chromium's debugging pipe on descriptors 3 and 4 ("cdp"). Closing the stream stops it."""
+        number = message.get("stream")
+        if type(number) is not int or number >= 0 or number in self.streams:
+            raise Refused("Give a new stream number below zero")
+        if len(self.programs) >= MOST_PROGRAMS:
+            raise Refused("Too many programs running")
+        argv = message.get("argv")
+        if not isinstance(argv, list) or not argv or not all(isinstance(part, str) for part in argv):
+            raise Refused("Give the command as a list of words")
+        pipe = message.get("pipe", "stdio")
+        if pipe not in ("stdio", "cdp"):
+            raise Refused("The pipe is stdio or cdp")
+        folder = self.inside(message.get("cwd", "."))
+        folder.mkdir(parents=True, exist_ok=True)
+        env = self.environment(message.get("env"))
+        loop = asyncio.get_running_loop()
+        try:
+            if pipe == "stdio":
+                child = await asyncio.create_subprocess_exec(
+                    *argv, cwd=folder, env=env, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.DEVNULL, start_new_session=True, limit=MAX_LINE,
+                )  # fmt: skip
+                reader, writer = child.stdout, child.stdin
+            else:
+                down, up = _high_pipe(), _high_pipe()  # (read, write): to the program, and from it
+                try:
+                    child = await asyncio.create_subprocess_exec(
+                        sys.executable, "-I", "-c", ONTO_3_AND_4, str(down[0]), str(up[1]), *argv,
+                        cwd=folder, env=env, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL,
+                        stderr=asyncio.subprocess.DEVNULL, start_new_session=True, pass_fds=(down[0], up[1]),
+                    )  # fmt: skip
+                except BaseException:
+                    for fd in (*down, *up):
+                        os.close(fd)
+                    raise
+                os.close(down[0])
+                os.close(up[1])
+                reader = asyncio.StreamReader(limit=MAX_LINE)
+                await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), os.fdopen(up[0], "rb", 0))
+                transport, protocol = await loop.connect_write_pipe(asyncio.streams.FlowControlMixin, os.fdopen(down[1], "wb", 0))
+                writer = asyncio.StreamWriter(transport, protocol, None, loop)
+        except FileNotFoundError as error:
+            raise Refused(f"No such program: {argv[0]}") from error
+        self.children.add(child)
+        self.programs[number] = child
+        self.streams[number] = writer
+        self.ended[number] = set()
+        self.spawn(self.pump(number, reader))
+        self.spawn(self.reap(number, child))
+        return {"pid": child.pid}
+
+    async def reap(self, number: int, child: asyncio.subprocess.Process) -> None:
+        await child.wait()
+        self.children.discard(child)
+        if self.programs.get(number) is child:
+            del self.programs[number]
+
     # --- streams to the proxy ---
 
     async def accept(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -232,6 +397,10 @@ class Runner:
         self.streams[number] = writer
         self.ended[number] = set()
         await self.send({"op": "open", "stream": number})
+        await self.pump(number, reader)
+
+    async def pump(self, number: int, reader: asyncio.StreamReader) -> None:
+        """What a connection or a program says, to the core."""
         try:
             while data := await reader.read(CHUNK):
                 if number not in self.streams:
@@ -255,6 +424,9 @@ class Runner:
         self.ended.pop(number, None)
         if writer:
             writer.close()
+        child = self.programs.pop(number, None)
+        if child is not None:
+            stop_group(child)
 
     async def stream(self, message: dict) -> None:
         number = message.get("stream")
@@ -292,10 +464,10 @@ class Runner:
                 continue
             if not isinstance(message, dict):
                 continue
-            if "stream" in message:
+            if "id" not in message and "stream" in message:
                 await self.stream(message)  # in order, so a stream's bytes stay in order
             else:
-                self.spawn(self.handle(message))
+                self.spawn(self.handle(message))  # a request (a spawn names its stream too)
 
     def shutdown(self) -> None:
         for child in tuple(self.children):
@@ -304,6 +476,29 @@ class Runner:
             self.drop(number)
         for task in tuple(self.tasks):
             task.cancel()
+
+
+# Puts the two pipe ends on descriptors 3 and 4 and becomes the program. In Python, not the shell: dash, Debian's
+# /bin/sh, takes only one-digit descriptors, and the ends are above 9 on purpose.
+ONTO_3_AND_4 = (
+    "import os, sys\n"
+    "down, up = int(sys.argv[1]), int(sys.argv[2])\n"
+    "os.dup2(down, 3)\n"
+    "os.dup2(up, 4)\n"
+    "os.close(down)\n"
+    "os.close(up)\n"
+    "os.execvp(sys.argv[3], sys.argv[3:])\n"
+)
+
+
+def _high_pipe() -> tuple[int, int]:
+    """A pipe whose two ends are above 9, so moving them to 3 and 4 in a program can't clobber one."""
+    ends = os.pipe()
+    try:
+        return tuple(fcntl.fcntl(end, fcntl.F_DUPFD_CLOEXEC, 10) for end in ends)
+    finally:
+        for end in ends:
+            os.close(end)
 
 
 def stop_group(child: asyncio.subprocess.Process) -> None:

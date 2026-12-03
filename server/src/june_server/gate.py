@@ -131,12 +131,13 @@ class JunePaused(Exception):
 class Hand:
     """One thing June would do, not done yet. Only ``Gate`` carries it out."""
 
-    __slots__ = ("what", "_go", "_outcome")
+    __slots__ = ("what", "_go", "_outcome", "turn")
 
     def __init__(self, what: str, go: Callable[[], Awaitable[Any]], outcome: Callable[[Any], str] | None = None) -> None:
         self.what = what
         self._go = go
         self._outcome = outcome  # turns what the executor returned into a word for the log
+        self.turn: dict | None = None  # the turn it belongs to, set by ``Gate.act`` (a command in the workroom needs it)
 
 
 def _sync(function: Callable[..., Any], *args: Any, **kwargs: Any) -> Callable[[], Awaitable[Any]]:
@@ -207,12 +208,16 @@ def safe_kind(line: str) -> str:
 
 
 def command(commands: _commands.Commands, line: str, *, shell: bool, folder: str = "") -> Hand:
-    """A command in June's workspace. Returns (exit code, output)."""
-    return Hand(
-        "command",
-        lambda: asyncio.to_thread(commands.run, line, shell=shell, folder=folder),
-        lambda result: f"exit {result[0]}",
-    )
+    """A command in June's workspace: in the workroom when ``commands.where`` says so, else here. Returns (exit code,
+    output). Where is decided when it runs, since a card can wait a long time."""
+
+    async def go() -> tuple[int, str]:
+        if commands.where(line, shell=shell) == "room":
+            return await commands.run_in_room(line, folder=folder, turn=hand.turn)
+        return await asyncio.to_thread(commands.run, line, shell=shell, folder=folder)
+
+    hand = Hand("command", go, lambda result: f"exit {result[0]}")
+    return hand
 
 
 def write_file(workspace, path: str, content: str) -> Hand:
@@ -230,9 +235,10 @@ def save_skill(skills, name: str, description: str, instructions: str) -> Hand:
     return Hand("save a skill", _sync(skills.save, name, description, instructions))
 
 
-def pinned_write(pinned, field: str, text: str, proposal_id: str) -> Hand:
-    """An approved change to the owner's profile or instructions (``pinned.py``). Returns the change's id."""
-    return Hand(f"change the {field}", _sync(pinned.apply, field, text, proposal_id), lambda change: "ok" if change else "not changed")
+def pinned_write(pinned, field: str, text: str, proposal_id: str, was: str) -> Hand:
+    """An approved change to the owner's profile or instructions (``pinned.py``), from the text ``was`` that the owner
+    saw it change. Returns the change's id."""
+    return Hand(f"change the {field}", _sync(pinned.apply, field, text, proposal_id, was), lambda change: "ok" if change else "not changed")
 
 
 def goto(backend, url: str) -> Hand:
@@ -446,6 +452,7 @@ class Gate:
         ``ask`` is the approval the caller has right now (a Desk task's): it shows the owner the action and
         returns a word for the approval, or None for a no. Without it, an action that needs an OK comes back
         ``waiting``, for the caller to put on a card."""
+        hand.turn = turn
         decision = await self.check(kind, target, detail, turn=turn, tainted=tainted, cost=cost, ask_anyway=ask_anyway, says=says, count=count)
         if decision.denied:
             return Acted(decision, why_not=decision.reason)
