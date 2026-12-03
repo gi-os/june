@@ -18,6 +18,7 @@ from fastapi.testclient import TestClient
 
 from conftest import PAIR_CODE
 from helpers import until
+from phone import signed_approval
 from june_server import clock
 from june_server.app import create_app
 from june_server.config import GpuSettings
@@ -112,6 +113,9 @@ def waiting_proposal(client):
 
 
 def decide(client, proposal, decision):
+    """Letting an outside app in always needs a Face ID signature (contract 0.10), so approving signs; denying doesn't."""
+    if decision == "approve":
+        return signed_approval(client, proposal["id"], PAIR_CODE)
     return client.post(f"/v1/proposals/{proposal['id']}", json={"decision": decision, "revision": proposal["revision"]})
 
 
