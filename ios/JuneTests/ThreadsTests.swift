@@ -131,275 +131,280 @@ struct PinnedStoreTests {
     }
 }
 
-/// Side threads against the sample server.
-@Suite(.serialized) @MainActor
-struct ThreadsStoreTests {
-    private func makeStore() -> (store: ThreadsStore, app: AppStore) {
-        MockThreadsState.shared.reset()
-        let app = AppStore(defaults: UserDefaults(suiteName: "test.\(UUID().uuidString)")!)
-        return (ThreadsStore(app: app), app)
+/// The suites below share the sample server's threads, which each test resets, so they run one after another: as
+/// separate suites they would run side by side and reset each other's state.
+@Suite(.serialized)
+enum SharedThreadsState {
+    /// Side threads against the sample server.
+    @Suite(.serialized) @MainActor
+    struct ThreadsStoreTests {
+        private func makeStore() -> (store: ThreadsStore, app: AppStore) {
+            MockThreadsState.shared.reset()
+            let app = AppStore(defaults: UserDefaults(suiteName: "test.\(UUID().uuidString)")!)
+            return (ThreadsStore(app: app), app)
+        }
+
+        @Test func loadingTurnsOnTheQueueInChat() async {
+            let (store, app) = makeStore()
+            #expect(!app.chatQueueing)
+            await store.load()
+            #expect(store.available == true && app.chatQueueing)
+            #expect(store.threads.map(\.id) == ["thr_sample"])
+            #expect(store.existing(.message, "msg_3") == "thr_sample")
+            store.reset()
+            #expect(!app.chatQueueing && store.available == nil)
+        }
+
+        @Test func startingFromAMessageOpensItOnceAndAgainFindsTheSame() async {
+            let (store, _) = makeStore()
+            await store.load()
+            await store.start(.message, id: "msg_2", title: "Where did I leave the GPU box setup?")
+            let first = store.open
+            #expect(first?.from.kind == .message && first?.shownTitle.hasPrefix("About: Where did I leave") == true)
+            store.open = nil
+            await store.start(.message, id: "msg_2", title: "Where did I leave the GPU box setup?")
+            #expect(store.open?.id == first?.id)
+            #expect(store.threads.filter { $0.from.id == "msg_2" }.count == 1)
+        }
+
+        @Test func startingFromACardUsesItsTitle() async throws {
+            let (store, _) = makeStore()
+            await store.load()
+            let card = try #require(MockState.shared.allCards().first)
+            await store.start(.card, id: card.id, title: card.title)
+            #expect(store.open?.from.kind == .card && store.open?.from.id == card.id)
+            #expect(store.existing(.card, card.id) == store.open?.id)
+        }
+
+        @Test func theArchivedListHoldsOnlyArchivedThreadsEvenIfTheServerSendsBoth() async throws {
+            let (store, _) = makeStore()
+            await store.load()
+            await store.start(.message, id: "msg_2", title: "Where did I leave the GPU box setup?")
+            let second = try #require(store.open)
+            store.open = nil
+            let first = try #require(store.threads.first { $0.id == "thr_sample" })
+            await store.archive(first, true)
+            // The sample server, like the real one, answers `archived=true` with active threads too.
+            let all = try await MockJuneAPI().threads(archived: true)
+            #expect(all.map(\.id).contains(second.id) && all.map(\.id).contains(first.id))
+            await store.loadArchived()
+            #expect(store.archived.map(\.id) == [first.id])
+            await store.archive(first, false)
+            #expect(store.threads.filter { $0.id == first.id }.count == 1)       // restored once, not twice
+        }
+
+        @Test func aThreadKeepsItsChatWhileTheConnectionStays() async {
+            let (store, _) = makeStore()
+            await store.load()
+            let one = store.chat(for: "thr_sample")
+            #expect(store.chat(for: "thr_sample") === one)
+            #expect(store.chat(for: "thr_other") !== one)
+            store.reset()
+            #expect(store.chat(for: "thr_sample") !== one)
+        }
+
+        @Test func aPhotoWithNoWordsStillStartsAThread() async throws {
+            let (store, _) = makeStore()
+            await store.load()
+            await store.start(.message, id: "img_msg_1", title: "Photo")
+            #expect(store.open?.from.id == "img_msg_1" && store.open?.shownTitle == "About: Photo")
+        }
+
+        @Test func withNoConnectionThereIsNothingToAsk() async {
+            let app = AppStore(defaults: UserDefaults(suiteName: "test.\(UUID().uuidString)")!)
+            app.useSampleData = false           // no server set: no api
+            let store = ThreadsStore(app: app)
+            await store.load()
+            #expect(store.available == nil && store.errorMessage == nil)
+        }
+
+        @Test func renameAndArchive() async throws {
+            let (store, _) = makeStore()
+            await store.load()
+            let thread = try #require(store.threads.first)
+            await store.rename(thread, to: "  GPU box address  ")
+            #expect(store.threads.first?.title == "GPU box address")
+            await store.rename(thread, to: "   ")                            // a blank name is not a name
+            #expect(store.threads.first?.title == "GPU box address")
+            await store.archive(thread, true)
+            #expect(store.threads.isEmpty)
+            await store.loadArchived()
+            #expect(store.archived.map(\.id) == [thread.id])
+            await store.archive(thread, false)
+            #expect(store.threads.map(\.id) == [thread.id] && store.archived.isEmpty)
+        }
     }
 
-    @Test func loadingTurnsOnTheQueueInChat() async {
-        let (store, app) = makeStore()
-        #expect(!app.chatQueueing)
-        await store.load()
-        #expect(store.available == true && app.chatQueueing)
-        #expect(store.threads.map(\.id) == ["thr_sample"])
-        #expect(store.existing(.message, "msg_3") == "thr_sample")
-        store.reset()
-        #expect(!app.chatQueueing && store.available == nil)
+    /// One thread on screen: sending, waiting its turn, and steer.
+    @Suite(.serialized) @MainActor
+    struct ThreadChatStoreTests {
+        private func makeStore() -> ThreadChatStore {
+            MockThreadsState.shared.reset()
+            return ThreadChatStore(threadID: "thr_sample", api: MockJuneAPI())
+        }
+
+        private func settle(_ chat: ThreadChatStore) async {
+            for _ in 0..<400 where chat.working { try? await Task.sleep(nanoseconds: 25_000_000) }
+        }
+
+        @Test func loadsItsOwnMessages() async {
+            let chat = makeStore()
+            await chat.load()
+            #expect(chat.messages.map(\.id) == ["msg_t1", "msg_t2"])
+        }
+
+        @Test func aMessageGetsAReplyInTheThread() async {
+            let chat = makeStore()
+            await chat.load()
+            chat.send("What about the shelf?")
+            #expect(chat.working && chat.messages.last?.role == .you)
+            await settle(chat)
+            #expect(!chat.working && chat.waiting.isEmpty)
+            #expect(chat.messages.suffix(2).map(\.role) == [.you, .june])
+            #expect(chat.messages.last?.text.isEmpty == false)
+            // It is kept in the thread, and main doesn't see it.
+            let kept = try? await MockJuneAPI().chatMessages(before: nil, limit: 50, thread: "thr_sample")
+            #expect(kept?.count == 4)
+        }
+
+        @Test func aSecondMessageWaitsItsTurnThenAnswers() async {
+            let chat = makeStore()
+            await chat.load()
+            chat.send("First question")
+            chat.send("Second question")
+            for _ in 0..<80 where chat.waiting.isEmpty { try? await Task.sleep(nanoseconds: 25_000_000) }
+            #expect(chat.waiting.first?.text == "Second question" && chat.waiting.first?.position == 1)
+            await settle(chat)
+            #expect(chat.waiting.isEmpty)
+            #expect(chat.messages.filter { $0.role == .june }.count == 3)         // the seed's and one for each
+            #expect(chat.messages.suffix(4).map(\.role) == [.you, .you, .june, .june])
+        }
+
+        @Test func aWaitingMessageCanBeTakenBack() async throws {
+            let chat = makeStore()
+            await chat.load()
+            chat.send("First question")
+            chat.send("Never mind this one")
+            for _ in 0..<80 where chat.waiting.isEmpty { try? await Task.sleep(nanoseconds: 25_000_000) }
+            let item = try #require(chat.waiting.first)
+            await chat.cancel(item)
+            #expect(chat.waiting.isEmpty && !chat.messages.contains { $0.text == "Never mind this one" })
+            await settle(chat)
+            let answers = chat.messages.filter { $0.role == .june }.count
+            #expect(answers == 2)                                                 // the seed's and one: the taken-back one has none
+        }
+
+        @Test func aMessageJuneStartedOnCannotBeTakenBack() async {
+            let chat = makeStore()
+            await chat.load()
+            chat.send("First question")
+            for _ in 0..<20 { try? await Task.sleep(nanoseconds: 25_000_000) }
+            let state = MockThreadsState.shared.queue(lane: "thr_sample")
+            let started = state.replyTo ?? ""
+            let api = MockJuneAPI()
+            await #expect(throws: JuneAPIError.self) { try await api.cancelQueued(id: started) }
+            await settle(chat)
+        }
+
+        @Test func aNoteSteersTheReplyInProgress() async {
+            let chat = makeStore()
+            await chat.load()
+            chat.send("Tell me about the box")
+            for _ in 0..<40 where !chat.working { try? await Task.sleep(nanoseconds: 25_000_000) }
+            #expect(chat.canSteer)
+            let sent = await chat.steer("keep it to one line")
+            #expect(sent && chat.steerNotes.first?.text == "keep it to one line")
+            await settle(chat)
+            #expect(chat.steerNotes.first?.status == .read)
+            #expect(chat.messages.last?.text.contains("keep it to one line") == true)
+        }
+
+        @Test func aNoteWithNoReplyInProgressSaysToSendAMessage() async {
+            let chat = makeStore()
+            #expect(!chat.canSteer)
+            let sent = await chat.steer("too late")
+            #expect(!sent && chat.errorMessage == "June isn't writing a reply right now. Send a message instead.")
+            #expect(chat.steerNotes.isEmpty)
+        }
+
+        @Test func aTooLongNoteNeverGoesOut() async {
+            let chat = makeStore()
+            let sent = await chat.steer(String(repeating: "a", count: SteerLimits.longest + 1))
+            #expect(!sent && chat.errorMessage == "That note is too long.")
+        }
+
+        @Test func theErrorWordsForSteer() {
+            let busy = JuneAPIError.server(status: 409, code: "conflict", message: "Too many notes are waiting")
+            #expect(ThreadChatStore.steerMessage(busy) == "Too many notes are waiting. Give June a moment.")
+            let none = JuneAPIError.server(status: 409, code: "conflict", message: "No reply in progress")
+            #expect(ThreadChatStore.steerMessage(none) == "June isn't writing a reply right now. Send a message instead.")
+        }
     }
 
-    @Test func startingFromAMessageOpensItOnceAndAgainFindsTheSame() async {
-        let (store, _) = makeStore()
-        await store.load()
-        await store.start(.message, id: "msg_2", title: "Where did I leave the GPU box setup?")
-        let first = store.open
-        #expect(first?.from.kind == .message && first?.shownTitle.hasPrefix("About: Where did I leave") == true)
-        store.open = nil
-        await store.start(.message, id: "msg_2", title: "Where did I leave the GPU box setup?")
-        #expect(store.open?.id == first?.id)
-        #expect(store.threads.filter { $0.from.id == "msg_2" }.count == 1)
-    }
+    /// The main chat: a message sent while June works waits its turn, and a note can steer her.
+    @Suite(.serialized) @MainActor
+    struct MainChatQueueTests {
+        private func makeApp() -> AppStore {
+            MockThreadsState.shared.reset()
+            let app = AppStore(defaults: UserDefaults(suiteName: "test.\(UUID().uuidString)")!)
+            app.showWelcome = false
+            return app
+        }
 
-    @Test func startingFromACardUsesItsTitle() async throws {
-        let (store, _) = makeStore()
-        await store.load()
-        let card = try #require(MockState.shared.allCards().first)
-        await store.start(.card, id: card.id, title: card.title)
-        #expect(store.open?.from.kind == .card && store.open?.from.id == card.id)
-        #expect(store.existing(.card, card.id) == store.open?.id)
-    }
+        private func settle(_ app: AppStore) async {
+            for _ in 0..<400 where app.isSending { try? await Task.sleep(nanoseconds: 25_000_000) }
+        }
 
-    @Test func theArchivedListHoldsOnlyArchivedThreadsEvenIfTheServerSendsBoth() async throws {
-        let (store, _) = makeStore()
-        await store.load()
-        await store.start(.message, id: "msg_2", title: "Where did I leave the GPU box setup?")
-        let second = try #require(store.open)
-        store.open = nil
-        let first = try #require(store.threads.first { $0.id == "thr_sample" })
-        await store.archive(first, true)
-        // The sample server, like the real one, answers `archived=true` with active threads too.
-        let all = try await MockJuneAPI().threads(archived: true)
-        #expect(all.map(\.id).contains(second.id) && all.map(\.id).contains(first.id))
-        await store.loadArchived()
-        #expect(store.archived.map(\.id) == [first.id])
-        await store.archive(first, false)
-        #expect(store.threads.filter { $0.id == first.id }.count == 1)       // restored once, not twice
-    }
+        @Test func aSecondMessageIsRefusedOnAServerWithoutTheQueue() async {
+            let app = makeApp()
+            #expect(app.submit("First"))
+            #expect(!app.submit("Second"))                 // as before: one at a time
+            await settle(app)
+        }
 
-    @Test func aThreadKeepsItsChatWhileTheConnectionStays() async {
-        let (store, _) = makeStore()
-        await store.load()
-        let one = store.chat(for: "thr_sample")
-        #expect(store.chat(for: "thr_sample") === one)
-        #expect(store.chat(for: "thr_other") !== one)
-        store.reset()
-        #expect(store.chat(for: "thr_sample") !== one)
-    }
+        @Test func onAServerWithTheQueueItWaitsAndSaysSo() async {
+            let app = makeApp()
+            app.chatQueueing = true
+            #expect(app.submit("First"))
+            #expect(app.submit("Second"))
+            #expect(app.isSending && app.sendingCount == 2)
+            for _ in 0..<80 where app.queuedPositions.isEmpty { try? await Task.sleep(nanoseconds: 25_000_000) }
+            #expect(app.queuedPositions.values.contains(1))
+            await settle(app)
+            #expect(app.queuedPositions.isEmpty && app.sendingCount == 0)
+            #expect(app.messages.filter { $0.role == .june && $0.text.hasPrefix("Got it") }.count == 2)
+        }
 
-    @Test func aPhotoWithNoWordsStillStartsAThread() async throws {
-        let (store, _) = makeStore()
-        await store.load()
-        await store.start(.message, id: "img_msg_1", title: "Photo")
-        #expect(store.open?.from.id == "img_msg_1" && store.open?.shownTitle == "About: Photo")
-    }
+        @Test func aNoteSteersMainWhileJuneWorks() async {
+            let app = makeApp()
+            app.chatQueueing = true
+            app.submit("Tell me about the box")
+            for _ in 0..<40 where !app.isSending { try? await Task.sleep(nanoseconds: 25_000_000) }
+            #expect(await app.steer("one line please"))
+            #expect(app.steerNotes.first?.text == "one line please")
+            await settle(app)
+            #expect(app.steerNotes.first?.status == .read)
+        }
 
-    @Test func withNoConnectionThereIsNothingToAsk() async {
-        let app = AppStore(defaults: UserDefaults(suiteName: "test.\(UUID().uuidString)")!)
-        app.useSampleData = false           // no server set: no api
-        let store = ThreadsStore(app: app)
-        await store.load()
-        #expect(store.available == nil && store.errorMessage == nil)
-    }
+        @Test func aNoteWithNothingInProgressIsTurnedDownAndSaysWhy() async {
+            let app = makeApp()
+            #expect(!(await app.steer("hello?")))
+            #expect(app.steerError == "June isn't writing a reply right now. Send a message instead.")
+            #expect(!(await app.steer(String(repeating: "a", count: SteerLimits.longest + 1))))
+            #expect(app.steerError == "That note is too long.")
+        }
 
-    @Test func renameAndArchive() async throws {
-        let (store, _) = makeStore()
-        await store.load()
-        let thread = try #require(store.threads.first)
-        await store.rename(thread, to: "  GPU box address  ")
-        #expect(store.threads.first?.title == "GPU box address")
-        await store.rename(thread, to: "   ")                            // a blank name is not a name
-        #expect(store.threads.first?.title == "GPU box address")
-        await store.archive(thread, true)
-        #expect(store.threads.isEmpty)
-        await store.loadArchived()
-        #expect(store.archived.map(\.id) == [thread.id])
-        await store.archive(thread, false)
-        #expect(store.threads.map(\.id) == [thread.id] && store.archived.isEmpty)
-    }
-}
-
-/// One thread on screen: sending, waiting its turn, and steer.
-@Suite(.serialized) @MainActor
-struct ThreadChatStoreTests {
-    private func makeStore() -> ThreadChatStore {
-        MockThreadsState.shared.reset()
-        return ThreadChatStore(threadID: "thr_sample", api: MockJuneAPI())
-    }
-
-    private func settle(_ chat: ThreadChatStore) async {
-        for _ in 0..<400 where chat.working { try? await Task.sleep(nanoseconds: 25_000_000) }
-    }
-
-    @Test func loadsItsOwnMessages() async {
-        let chat = makeStore()
-        await chat.load()
-        #expect(chat.messages.map(\.id) == ["msg_t1", "msg_t2"])
-    }
-
-    @Test func aMessageGetsAReplyInTheThread() async {
-        let chat = makeStore()
-        await chat.load()
-        chat.send("What about the shelf?")
-        #expect(chat.working && chat.messages.last?.role == .you)
-        await settle(chat)
-        #expect(!chat.working && chat.waiting.isEmpty)
-        #expect(chat.messages.suffix(2).map(\.role) == [.you, .june])
-        #expect(chat.messages.last?.text.isEmpty == false)
-        // It is kept in the thread, and main doesn't see it.
-        let kept = try? await MockJuneAPI().chatMessages(before: nil, limit: 50, thread: "thr_sample")
-        #expect(kept?.count == 4)
-    }
-
-    @Test func aSecondMessageWaitsItsTurnThenAnswers() async {
-        let chat = makeStore()
-        await chat.load()
-        chat.send("First question")
-        chat.send("Second question")
-        for _ in 0..<80 where chat.waiting.isEmpty { try? await Task.sleep(nanoseconds: 25_000_000) }
-        #expect(chat.waiting.first?.text == "Second question" && chat.waiting.first?.position == 1)
-        await settle(chat)
-        #expect(chat.waiting.isEmpty)
-        #expect(chat.messages.filter { $0.role == .june }.count == 3)         // the seed's and one for each
-        #expect(chat.messages.suffix(4).map(\.role) == [.you, .you, .june, .june])
-    }
-
-    @Test func aWaitingMessageCanBeTakenBack() async throws {
-        let chat = makeStore()
-        await chat.load()
-        chat.send("First question")
-        chat.send("Never mind this one")
-        for _ in 0..<80 where chat.waiting.isEmpty { try? await Task.sleep(nanoseconds: 25_000_000) }
-        let item = try #require(chat.waiting.first)
-        await chat.cancel(item)
-        #expect(chat.waiting.isEmpty && !chat.messages.contains { $0.text == "Never mind this one" })
-        await settle(chat)
-        let answers = chat.messages.filter { $0.role == .june }.count
-        #expect(answers == 2)                                                 // the seed's and one: the taken-back one has none
-    }
-
-    @Test func aMessageJuneStartedOnCannotBeTakenBack() async {
-        let chat = makeStore()
-        await chat.load()
-        chat.send("First question")
-        for _ in 0..<20 { try? await Task.sleep(nanoseconds: 25_000_000) }
-        let state = MockThreadsState.shared.queue(lane: "thr_sample")
-        let started = state.replyTo ?? ""
-        let api = MockJuneAPI()
-        await #expect(throws: JuneAPIError.self) { try await api.cancelQueued(id: started) }
-        await settle(chat)
-    }
-
-    @Test func aNoteSteersTheReplyInProgress() async {
-        let chat = makeStore()
-        await chat.load()
-        chat.send("Tell me about the box")
-        for _ in 0..<40 where !chat.working { try? await Task.sleep(nanoseconds: 25_000_000) }
-        #expect(chat.canSteer)
-        let sent = await chat.steer("keep it to one line")
-        #expect(sent && chat.steerNotes.first?.text == "keep it to one line")
-        await settle(chat)
-        #expect(chat.steerNotes.first?.status == .read)
-        #expect(chat.messages.last?.text.contains("keep it to one line") == true)
-    }
-
-    @Test func aNoteWithNoReplyInProgressSaysToSendAMessage() async {
-        let chat = makeStore()
-        #expect(!chat.canSteer)
-        let sent = await chat.steer("too late")
-        #expect(!sent && chat.errorMessage == "June isn't writing a reply right now. Send a message instead.")
-        #expect(chat.steerNotes.isEmpty)
-    }
-
-    @Test func aTooLongNoteNeverGoesOut() async {
-        let chat = makeStore()
-        let sent = await chat.steer(String(repeating: "a", count: SteerLimits.longest + 1))
-        #expect(!sent && chat.errorMessage == "That note is too long.")
-    }
-
-    @Test func theErrorWordsForSteer() {
-        let busy = JuneAPIError.server(status: 409, code: "conflict", message: "Too many notes are waiting")
-        #expect(ThreadChatStore.steerMessage(busy) == "Too many notes are waiting. Give June a moment.")
-        let none = JuneAPIError.server(status: 409, code: "conflict", message: "No reply in progress")
-        #expect(ThreadChatStore.steerMessage(none) == "June isn't writing a reply right now. Send a message instead.")
-    }
-}
-
-/// The main chat: a message sent while June works waits its turn, and a note can steer her.
-@Suite(.serialized) @MainActor
-struct MainChatQueueTests {
-    private func makeApp() -> AppStore {
-        MockThreadsState.shared.reset()
-        let app = AppStore(defaults: UserDefaults(suiteName: "test.\(UUID().uuidString)")!)
-        app.showWelcome = false
-        return app
-    }
-
-    private func settle(_ app: AppStore) async {
-        for _ in 0..<400 where app.isSending { try? await Task.sleep(nanoseconds: 25_000_000) }
-    }
-
-    @Test func aSecondMessageIsRefusedOnAServerWithoutTheQueue() async {
-        let app = makeApp()
-        #expect(app.submit("First"))
-        #expect(!app.submit("Second"))                 // as before: one at a time
-        await settle(app)
-    }
-
-    @Test func onAServerWithTheQueueItWaitsAndSaysSo() async {
-        let app = makeApp()
-        app.chatQueueing = true
-        #expect(app.submit("First"))
-        #expect(app.submit("Second"))
-        #expect(app.isSending && app.sendingCount == 2)
-        for _ in 0..<80 where app.queuedPositions.isEmpty { try? await Task.sleep(nanoseconds: 25_000_000) }
-        #expect(app.queuedPositions.values.contains(1))
-        await settle(app)
-        #expect(app.queuedPositions.isEmpty && app.sendingCount == 0)
-        #expect(app.messages.filter { $0.role == .june && $0.text.hasPrefix("Got it") }.count == 2)
-    }
-
-    @Test func aNoteSteersMainWhileJuneWorks() async {
-        let app = makeApp()
-        app.chatQueueing = true
-        app.submit("Tell me about the box")
-        for _ in 0..<40 where !app.isSending { try? await Task.sleep(nanoseconds: 25_000_000) }
-        #expect(await app.steer("one line please"))
-        #expect(app.steerNotes.first?.text == "one line please")
-        await settle(app)
-        #expect(app.steerNotes.first?.status == .read)
-    }
-
-    @Test func aNoteWithNothingInProgressIsTurnedDownAndSaysWhy() async {
-        let app = makeApp()
-        #expect(!(await app.steer("hello?")))
-        #expect(app.steerError == "June isn't writing a reply right now. Send a message instead.")
-        #expect(!(await app.steer(String(repeating: "a", count: SteerLimits.longest + 1))))
-        #expect(app.steerError == "That note is too long.")
-    }
-
-    @Test func aNoteThatGoesClearsTheReason() async {
-        let app = makeApp()
-        app.chatQueueing = true
-        _ = await app.steer("too early")
-        #expect(app.steerError != nil)
-        app.submit("Tell me about the box")
-        for _ in 0..<40 where !app.isSending { try? await Task.sleep(nanoseconds: 25_000_000) }
-        #expect(await app.steer("one line please"))
-        #expect(app.steerError == nil)
-        for _ in 0..<400 where app.isSending { try? await Task.sleep(nanoseconds: 25_000_000) }
+        @Test func aNoteThatGoesClearsTheReason() async {
+            let app = makeApp()
+            app.chatQueueing = true
+            _ = await app.steer("too early")
+            #expect(app.steerError != nil)
+            app.submit("Tell me about the box")
+            for _ in 0..<40 where !app.isSending { try? await Task.sleep(nanoseconds: 25_000_000) }
+            #expect(await app.steer("one line please"))
+            #expect(app.steerError == nil)
+            for _ in 0..<400 where app.isSending { try? await Task.sleep(nanoseconds: 25_000_000) }
+        }
     }
 }
 
