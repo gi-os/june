@@ -559,6 +559,8 @@ class State:
             wake(device_key)
 
     def _phone_task_failed(self, task: dict) -> None:
+        if task["kind"] == "reminder_done" and task["reminder"].get("external_id"):
+            self.importer.mark_open("reminders", task["reminder"]["external_id"])  # it wasn't ticked off there: it is open here too
         verb = {"reminder_add": "add", "reminder_done": "tick off", "reminder_remove": "remove"}.get(task["kind"], "do")
         self.record_change("other", f"Couldn't {verb} a reminder in Reminders", detail=f"{task['reminder']['title'][:80]}: {task.get('error', '')}"[:200], on_her_own=False)
 
@@ -1452,14 +1454,15 @@ class State:
             return str(problem), None, None, None
         if (problem := self.agent_tools._no_phone()) is not None:
             return problem, None, None, None
-        asking = False
-        for reminder in reminders[1:]:  # the first is checked by ``act`` below, which counts it
+        lead, asking = reminders[0], False  # the title the batch is checked, and asked about, as
+        for reminder in reminders:  # each one is checked on its own (``count=False``: ``act`` below counts the lead once)
             decision = await self.gate.check("reminders.add", reminder["title"], turn=turn, says=args, count=False)
             if decision.denied:
                 return self._not_done(decision.reason)
-            asking = asking or decision.needs_approval
+            if decision.needs_approval and not asking:
+                lead, asking = reminder, True  # the first that asks is the one the batch asks about: a grant for another title can't clear it
         hand = hands.reminders_added(self.gate, self.agent_tools, reminders)
-        acted = await self.gate.act("reminders.add", reminders[0]["title"], "", turn, hand, says=args, ask_anyway=asking)
+        acted = await self.gate.act("reminders.add", lead["title"], "", turn, hand, says=args, ask_anyway=asking)
         if acted.ran:
             said, line = acted.value
             return said, line, None, None
@@ -1479,7 +1482,7 @@ class State:
             return line is not None, said  # no line: nothing was queued (no phone any more)
 
         return await self._keep_after_ok(
-            acted, hand, reminders[0]["title"], title, details, approver, turn, added,
+            acted, hand, lead["title"], title, details, approver, turn, added,
             kind="reminder", no="They said no. Don't add them.", skipped="skipped adding to Reminders", outcome="Added",
             summary=", ".join(r["title"] for r in reminders), most=MOST_REMINDERS_SHOWN,
         )
@@ -1489,8 +1492,10 @@ class State:
         after outside text, including a reply of June's from before, it shows them which one on a card."""
         item, problem = self.agent_tools.find_reminder(args, frozenset(turn.get("withheld") or ()) | self.agent_tools._in_kept_spaces(frozenset(turn.get("withheld") or ())))
         if item is None:
+            if "More than one matches" in problem or "reminders called" in problem:
+                self.gate.taint(turn, "tool")  # reminder titles can be someone else's words (a shared list): they are in front of the model now
             return problem, None, None, None
-        title = item["title"].strip()  # the whole title is the target: a rule for it matches
+        title = " ".join(item["title"].split())  # the whole title, spaces as one, is the target: a rule for it matches
         hand = hands.reminder_ticked(self.agent_tools, item)
         acted = await self.gate.act("reminders.done", title, "", turn, hand, says=args)
         if acted.ran:
@@ -1532,7 +1537,9 @@ class State:
 
         return ask
 
-    def _desk_proposal(self, run, data: dict, kind: str = "command.run", folder: str = "", target: str = "") -> None:
+    def _desk_proposal(
+        self, run, data: dict, kind: str = "command.run", folder: str = "", target: str = "", trigger: str = "you", source: str = "",
+    ) -> None:
         """A Desk approval is a proposal too (contract 0.10): the app approves it with ``POST /proposals/{id}``,
         signed, and its ``proposal_id`` is on the approval event. Approving the proposal answers the task; so
         does a no, or the command changing between your approval and its run."""
@@ -1569,7 +1576,7 @@ class State:
                 pass  # answered already on the old route
 
         self.proposals.add(
-            proposal, action=answered, on_deny=said_no, on_changed=said_no, intent=intents.parts(kind, target, write, task=task_id),
+            proposal, action=answered, on_deny=said_no, on_changed=said_no, intent=intents.parts(kind, target, write, task=task_id, trigger=trigger if trigger != "you" else None, source=source or None),
         )
         data["proposal_id"] = proposal.id
 
@@ -2974,7 +2981,7 @@ class State:
                 "command": command,  # the whole command: what's approved is exactly what runs
                 "explain": explain or f"Runs on the home server, in June's workspace{where}. It only runs if you approve.",
             }
-            self._desk_proposal(run, asked, kind, folder, target)  # the same approval as a proposal the phone signs
+            self._desk_proposal(run, asked, kind, folder, target, trigger or "you", source)  # the same approval as a proposal the phone signs
             decision = await run.ask(asked)
             if self._tightened(brain, withheld):
                 return "deny"  # the OK came after your settings got stricter: nothing happens, and the task stops at its next step
