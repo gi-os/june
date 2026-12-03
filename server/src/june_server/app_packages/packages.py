@@ -451,7 +451,10 @@ class Packages:
             await self._after_update(record, manifest)
         except BaseException:
             await self.runtime.stop(record.install_id)
-            self.store.undo_replace(record.install_id, keep)  # a version whose tools don't start doesn't stay
+            restored = self.store.undo_replace(record.install_id, keep)  # a version whose tools don't start doesn't stay
+            kinds = {account.id for account in self.store.manifest(restored).accounts}
+            for account in [a for a in restored.accounts if a.kind not in kinds]:  # added meanwhile, of a kind only it had
+                self.remove_account(record.install_id, account.id)
             raise
         self.store.settle(record.install_id)
 
