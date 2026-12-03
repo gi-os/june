@@ -1015,6 +1015,12 @@ class Worker:
                 events = life._events_on(group.day)[:4]
                 if events:
                     group.context = "Same day, on the calendar:\n" + "\n".join(f"- {_event_line(item, moment)}" for moment, item in events)
+        if source == "photos":
+            # A group of photos at a place on a day says only how many, which the place's page already counts
+            # (the importer's fact, and the map). A model reads it only when the calendar has something to add.
+            plain = [group for group in found if not group.context]
+            gone += [item_id for group in plain for item_id in group.ids]
+            found = [group for group in found if group.context]
         return found, gone
 
     async def _import(self) -> str | None:
