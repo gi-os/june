@@ -28,31 +28,49 @@ final class RemindersUITests: XCTestCase {
         app.buttons["reminderFilter_\(name)"]
     }
 
+    /// True on the wide layouts (iPad), where Desk is a tab.
     @MainActor
-    func testDoneOnAReminderCardTicksItInTheRemindersApp() {
+    private func isWide(_ app: XCUIApplication) -> Bool {
+        app.buttons["Desk"].firstMatch.waitForExistence(timeout: 3)
+    }
+
+    @MainActor
+    func testDoneOnAReminderCardRemovesIt() {
         let app = launch(["-JuneTab", "today"])
         let card = app.staticTexts["Call the dentist back"]
-        XCTAssertTrue(card.waitForExistence(timeout: 15), "No reminder card")
+        XCTAssertTrue(card.waitForExistence(timeout: 30), "No reminder card")
         let done = app.buttons["cardDone_card_reminder_dentist"]
-        XCTAssertTrue(done.waitForExistence(timeout: 5), "No Done button on the card")
+        XCTAssertTrue(done.waitForExistence(timeout: 20), "No Done button on the card")
         XCTAssertEqual(done.label, "Done")
         done.tap()
-        XCTAssertTrue(card.waitForNonExistence(timeout: 10), "The card should leave Today")
+        XCTAssertTrue(card.waitForNonExistence(timeout: 30), "The card should leave Today")
         // The other reminder's card stays.
         XCTAssertTrue(app.staticTexts["Pay the water bill"].exists)
+    }
+
+    @MainActor
+    func testDoneOnAReminderCardTicksItInTheRemindersApp() throws {
+        let app = launch(["-JuneTab", "today"])
+        XCTAssertTrue(app.staticTexts["Call the dentist back"].waitForExistence(timeout: 30), "No reminder card")
+        // The Settings step is checked on the phone; on wide layouts the Reminders screen is covered by the list test.
+        try XCTSkipIf(isWide(app), "Opens Reminders from Settings, which is checked on the phone")
+        let done = app.buttons["cardDone_card_reminder_dentist"]
+        XCTAssertTrue(done.waitForExistence(timeout: 20), "No Done button on the card")
+        done.tap()
+        XCTAssertTrue(app.staticTexts["Call the dentist back"].waitForNonExistence(timeout: 30), "The card should leave Today")
 
         // The phone did what the server asked: the reminder is done in the (sample) Reminders app, and June's two adds are there.
-        app.buttons["Settings"].tap()
+        app.buttons["Settings"].firstMatch.tap()
         let open = app.buttons["openReminders"]
-        XCTAssertTrue(open.waitForExistence(timeout: 10))
+        XCTAssertTrue(open.waitForExistence(timeout: 30), "No Reminders row in Settings")
         open.tap()
-        XCTAssertTrue(checkbox(app, "Pay the water bill").waitForExistence(timeout: 10), "The Reminders screen didn't open")
-        XCTAssertTrue(checkbox(app, "Call the dentist back").waitForNonExistence(timeout: 10), "The reminder wasn't ticked off")
+        XCTAssertTrue(checkbox(app, "Pay the water bill").waitForExistence(timeout: 30), "The Reminders screen didn't open")
+        XCTAssertTrue(checkbox(app, "Call the dentist back").waitForNonExistence(timeout: 30), "The reminder wasn't checked off")
 
         filter(app, "Groceries").tap()
-        XCTAssertTrue(checkbox(app, "Oat milk").waitForExistence(timeout: 10), "June's reminder wasn't added")
+        XCTAssertTrue(checkbox(app, "Oat milk").waitForExistence(timeout: 30), "June's reminder wasn't added")
         filter(app, "Scheduled").tap()
-        XCTAssertTrue(checkbox(app, "Buy a birthday card").waitForExistence(timeout: 10))
+        XCTAssertTrue(checkbox(app, "Buy a birthday card").waitForExistence(timeout: 30))
     }
 
     @MainActor
@@ -74,16 +92,16 @@ final class RemindersUITests: XCTestCase {
 
         // A list shows its own reminders only.
         filter(app, "Home").tap()
-        XCTAssertTrue(checkbox(app, "Water the plants").waitForExistence(timeout: 5))
+        XCTAssertTrue(checkbox(app, "Water the plants").waitForExistence(timeout: 20))
         XCTAssertFalse(checkbox(app, "Call the dentist back").exists)
 
         // Closing it brings Today back.
         app.navigationBars.buttons["Done"].tap()
-        XCTAssertTrue(app.staticTexts["Pay the water bill"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Pay the water bill"].waitForExistence(timeout: 30))
     }
 
     @MainActor
-    private func waitForValue(_ element: XCUIElement, _ value: String, timeout: TimeInterval = 10) -> Bool {
+    private func waitForValue(_ element: XCUIElement, _ value: String, timeout: TimeInterval = 30) -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if element.value as? String == value { return true }

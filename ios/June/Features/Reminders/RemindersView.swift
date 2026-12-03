@@ -100,7 +100,6 @@ struct RemindersView: View {
                 }
             }
         }
-        .scrollClipDisabled()
     }
 
     // MARK: Reminders
