@@ -161,12 +161,12 @@ struct ConnectorFlowTests {
     /// `SetupStore` holds the app store without owning it, so the test keeps both.
     private struct Rig { let app: AppStore; let store: SetupStore; let fake: FakeSignIn }
 
-    private func makeStore(signInPages: Bool = false) -> Rig {
+    private func makeStore(signInPages: Bool = false, waitsForApproval: Bool = false) -> Rig {
         MockState.shared.resetConnectors()
         let suite = "ConnectorFlowTests"
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
-        let app = AppStore(defaults: defaults, sampleAPI: MockJuneAPI(signInPages: signInPages))
+        let app = AppStore(defaults: defaults, sampleAPI: MockJuneAPI(signInPages: signInPages, waitsForApproval: waitsForApproval))
         app.useSampleData = true
         let store = SetupStore(app: app)
         let fake = FakeSignIn()
@@ -461,6 +461,39 @@ struct ConnectorFlowTests {
         await store.connectAndRun(try #require(store.connectors?.first { $0.id == "con_notebook" }))
         #expect(!MockState.shared.signInWasUsed(state))
         #expect(store.notes["con_notebook"] == "Start the sign-in again")
+    }
+
+    @Test func aSignInWaitingForYourOKCannotBeStartedAgain() async throws {
+        let rig = makeStore(signInPages: true, waitsForApproval: true); let store = rig.store; let fake = rig.fake
+        defer { withExtendedLifetime(rig) {} }
+        fake.endsWith = { [self] url in callback("state=\(FakeSignIn.state(in: url))&code=abc") }
+        await store.loadSetup()
+        await store.loadConnectors()
+        let notebook = try #require(store.connectors?.first { $0.id == "con_notebook" })
+        await store.connectAndRun(notebook)
+        // The callback worked: the connector is signed in and waits for the owner's yes, which is not a failure.
+        let waiting = try #require(store.setup?.sources.first { $0.id == "con_notebook" })
+        #expect(waiting.status == .connecting && waiting.isWaitingForApproval)
+        #expect(store.failed.isEmpty)
+        #expect(fake.opened.count == 1)
+        // Neither the row's Try Again nor a Today card's Connect starts a second sign-in: that would use up the approval.
+        await store.connectAndRun(waiting)
+        await store.connectLink("con_notebook")
+        #expect(fake.opened.count == 1)
+        #expect(store.linkFailure == nil)
+        #expect(store.status(of: "con_notebook") == .connecting)
+    }
+
+    @Test func onlyAConnectorThatWaitsForYourOKIsWaiting() throws {
+        func source(_ json: String) throws -> Source { try JuneCoding.makeDecoder().decode(Source.self, from: Data(json.utf8)) }
+        let waiting = try source(#"{"id":"con_a","kind":"connector","name":"A","where":"server","status":"connecting","detail":"Waiting for your OK"}"#)
+        let unfinished = try source(#"{"id":"con_a","kind":"connector","name":"A","where":"server","status":"connecting"}"#)
+        let other = try source(#"{"id":"con_a","kind":"connector","name":"A","where":"server","status":"connecting","detail":"Reading 2023"}"#)
+        let connected = try source(#"{"id":"con_a","kind":"connector","name":"A","where":"server","status":"on","detail":"Waiting for your OK"}"#)
+        #expect(waiting.isWaitingForApproval)
+        #expect(!unfinished.isWaitingForApproval)   // a sheet that was closed early can start again
+        #expect(!other.isWaitingForApproval)
+        #expect(!connected.isWaitingForApproval)
     }
 
     @Test func aLinkForOneThatIsConnectedDoesNothing() async {

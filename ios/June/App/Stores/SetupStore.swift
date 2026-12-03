@@ -149,6 +149,11 @@ final class SetupStore {
 
     /// Connects a source and does what the server asks: sign in on the web, read the phone, or point to the Mac.
     func connectAndRun(_ source: Source) async {
+        // A connector that is signed in and waits for your OK has an approval on Today. Signing in again would make it
+        // useless, so nothing starts.
+        if source.isConnector, source.isWaitingForApproval || setup?.sources.first(where: { $0.id == source.id })?.isWaitingForApproval == true {
+            return
+        }
         notes[source.id] = nil
         denied.remove(source.id)
         failed.remove(source.id)
@@ -261,7 +266,7 @@ final class SetupStore {
             errorMessage = nil
             return
         }
-        guard source.status != .on else { return }
+        guard source.status != .on, !source.isWaitingForApproval else { return }
         errorMessage = nil
         await connectAndRun(source)
         if failed.contains(id) || errorMessage != nil {

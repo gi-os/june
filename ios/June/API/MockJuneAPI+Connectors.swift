@@ -47,8 +47,12 @@ extension MockJuneAPI {
             throw JuneAPIError.server(status: 409, code: "conflict", message: "That sign-in was used already.")
         case .taken(let id):
             let failed = callback.error != nil
-            if let source = MockState.shared.updateSource(id, { $0.status = failed ? .error : .on; if !failed { $0.suggested = nil } }),
-               !failed {
+            let waits = waitsForApproval && !failed
+            if let source = MockState.shared.updateSource(id, {
+                $0.status = failed ? .error : (waits ? .connecting : .on)
+                if waits { $0.detail = Source.waitingForApproval }
+                if !failed { $0.suggested = nil }
+            }), !failed, !waits {
                 MockState.shared.settleConnectCard(for: source)
             }
         }

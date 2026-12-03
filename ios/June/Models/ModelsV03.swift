@@ -191,6 +191,10 @@ struct Source: Codable, Hashable, Identifiable, Sendable {
     var isConnector: Bool { kind == "connector" }
     /// A connector June suggests and you haven't connected yet.
     var isSuggestion: Bool { isConnector && suggested == true && status != .on }
+    /// What the server says while a signed-in connector waits for the owner's yes (0.10: `connecting`, and June uses none of its
+    /// tools until the approval on Today is answered). Starting the sign-in again would make that approval useless.
+    static let waitingForApproval = "Waiting for your OK"
+    var isWaitingForApproval: Bool { isConnector && status == .connecting && detail == Self.waitingForApproval }
 }
 
 /// Answer to `POST /sources/{id}/connect`.

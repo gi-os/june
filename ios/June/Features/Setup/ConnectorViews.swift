@@ -96,7 +96,8 @@ struct ConnectorRow: View {
     }
 
     @ViewBuilder private var connectButton: some View {
-        if source.status != .on || failed {
+        // Signed in and waiting for your OK: a new sign-in would make that approval useless, so there is no Try Again.
+        if (source.status != .on || failed) && !source.isWaitingForApproval {
             Button {
                 Task { await setup.connectAndRun(source) }
             } label: {
