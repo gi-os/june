@@ -34,7 +34,7 @@ A server can run June on a model at home, or on Claude through Anthropic's API. 
 
 - **A model at home:** nothing goes to the cloud unless you choose a cloud agent for a message or task, and you can turn cloud agents off.
 - **Claude:** your messages, and the notes, events and other items June looks up to answer them, are sent to Anthropic so Claude can reply. What Anthropic does with them is set by the API terms and privacy policy of whoever runs the server, and June doesn't control that.
-- **What never goes to Anthropic:** recordings, and anything in the categories marked never send. By default these are messages, health, money and location, and you can add more in Settings. Passwords are never sent: sign-ins use your password manager, and June's model doesn't see them.
+- **What never goes to Anthropic:** recordings, and anything in the categories marked never send. A new setup starts with mail, messages, health, money and location, and you can change the list in Settings. A server set up before mail joined the list keeps the list it had. Passwords are never sent: sign-ins use your password manager, and June's model doesn't see them.
 - Photos you attach to a message go to Anthropic only when Claude answers that message.
 
 If you connect Claude (the Claude app or Claude Code) to your June server, Claude can read June's notes and add to them when you ask it to. That is a connection between your server and your Claude account.

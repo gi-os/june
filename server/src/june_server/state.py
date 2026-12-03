@@ -120,6 +120,8 @@ from .checkins import Checkins
 from .stream import Stream
 from .claude import RAW, ClaudeBrain, prepared_image
 from .commands import Commands, list_files, read_file
+from .budgets import FILE as BUDGETS_FILE
+from .budgets import Budgets, metered
 from .gate import ACTING, Acting, Gate, JunePaused, Refused, acting
 from . import cards as one_time
 from .cards import CardError
@@ -231,6 +233,11 @@ def _in_a_container() -> bool:
     return pathlib.Path("/.dockerenv").exists() or pathlib.Path("/run/.containerenv").exists()
 
 
+async def _their_tap(decision) -> str | None:
+    """They pressed the button: that is the OK, for a group set to Ask me. Never, a pause or a rule of theirs still stops it."""
+    return "tap" if decision.rule == "setting" else None
+
+
 def _one_turn_at_a_time(think):
     """For ``State.think``: chat turns in a thread take turns. A wake-up after a card waits until the turn that
     asked has ended, so its reply is kept first. The messages of turns still waiting are in ``State._queued``, so
@@ -339,6 +346,8 @@ class State:
         # it, chat answers with the canned sample replies.
         gpu = settings.gpu
         self.on_claude = settings.brain.provider == "claude"
+        # Daily token budgets for chat, tasks and calls: on a Claude brain only (budgets.py).
+        self.budgets = Budgets(settings.server.data_dir / BUDGETS_FILE if self.real else None, settings.budgets)
         self.claude_problem: str | None = None  # why Claude can't be used right now, in a plain sentence
         self._claude: dict[tuple, ClaudeBrain] = {}
         self._local = None if self.on_claude or not gpu.base_url else LocalModel(gpu.base_url, gpu.main_model)
@@ -391,6 +400,7 @@ class State:
             path=settings.server.data_dir / "privacy.json" if self.real else None,
             spaces_file=settings.server.data_dir / "spaces.json",
             connector_ids=self.connectors.ids(),
+            set_up_before=(settings.server.data_dir / "devices.json").exists(),  # in use before mail joined the default never-send list
         )
         self.privacy.connector_named = self.connectors.named_in  # a connector in never_send is "touched" by a message that names it
         # The owner's profile and instructions (pinned.py): after SOUL.md in every prompt, a cloud model only when it touches nothing kept home.
@@ -692,7 +702,7 @@ class State:
         if action_id == REMINDER_DONE and card.kind == "reminder" and card.sources:
             # They pressed it: their own tap, so it passes the gate as their own words (``says=""``), logged as the rest are.
             hand = hands.tick_off(self, card.sources[0].id, card)
-            acted = await self.gate.act("reminders.done", " ".join((card.title or "a reminder").split()), "", {"task": "tap_" + secrets.token_hex(4), "owner_said": "tap"}, hand, says="")
+            acted = await self.gate.act("reminders.done", " ".join((card.title or "a reminder").split()), "", {"task": "tap_" + secrets.token_hex(4), "owner_said": "tap"}, hand, says="", ask=_their_tap)
             if not acted.ran:
                 raise ApiError(409, "conflict", acted.why_not or "That isn't allowed right now.")
             return acted.value
@@ -794,6 +804,7 @@ class State:
         brain = self._claude.get((model, effort, think))
         if brain is None or not brain.uses_key(key):
             brain = self._claude[(model, effort, think)] = ClaudeBrain(key, model, effort=effort, think=think)
+        brain.meter = self.budgets if self.on_claude else None  # a home server's Claude (an agent you pick) is never capped here
         return brain
 
     @property
@@ -1023,6 +1034,7 @@ class State:
         return [*TOOLS, *apps, *await self.mcp.definitions(skip=withheld)] if self.mcp.enabled else [*TOOLS, *apps]
 
     @interactive
+    @metered("chat")
     @_one_turn_at_a_time
     async def think(
         self, text: str, brain=None, images: list[ImageRef] | None = None, outside: bool = False, fetched: bool = False,
@@ -2228,7 +2240,11 @@ class State:
             return "The page changed. Read it again before trying another way.", None, None, None
         amount = cost.amount if cost is not None else None
         if decision is None:  # unless the caller already asked the gate (and it said ask)
-            decision = await self.gate.check(kind, url, title, tainted=tainted, cost=amount, ask_anyway=True, says=text if typing else "")
+            # Typing and submitting follow the Forms group (Just do it is the owner's choice, and still asks after outside
+            # text); any other click on a control always asks.
+            decision = await self.gate.check(
+                kind, url, title, tainted=tainted, cost=amount, ask_anyway=kind not in ("browser.type", "browser.submit"), says=text if typing else "",
+            )
         if decision.denied:
             return self._not_done(decision.reason)
 
@@ -3143,6 +3159,7 @@ class State:
         return withheld, [{"role": "system", "content": system + "\n\n" + self.CALL_GUIDE}, *turns]
 
     @interactive
+    @metered("calls")
     async def call_words(self, text: str, history: list | None = None, timing: dict | None = None):
         """June's spoken answer, in pieces as the fast model writes them.
 
@@ -3262,6 +3279,7 @@ class State:
         self.worker.task_started(task.id, agent.id, title, prompt, trigger=trigger, source=source)
         return task
 
+    @metered("tasks")
     async def _work_on(
         self, run, brain: LocalModel | ClaudeBrain, title: str, prompt: str, *, trigger: str = "you", source: str = "",
     ) -> None:
