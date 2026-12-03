@@ -514,35 +514,52 @@ class Stream:
         now = clock.now()
         fp = fingerprint(from_, card.id)
         kept = card.id in self.derived_kept
-        if self.quiet_thing(fp, now):
+        if self.quiet_thing(fp, now) or not card.sources:
             return None
-        if not card.sources:
-            return None
-        if not kept and not self._admit_derived(card.id, kind_key or from_, now):
-            return None  # held (a Not now on this kind, quiet hours, three already there, or its days are up)
         checked = not unsupported("\n".join(p for p in (card.title, card.body) if p), [*texts, *(s.title for s in card.sources)])
         keep = Action(id=KEEP, label="Keep", kind="server", target="")
         own = [a for a in card.actions if a.kind in SAFE_ACTION_KINDS and a.id not in (KEEP, NOT_NOW)] if checked else []
         info = StreamInfo(from_=from_, priority="normal", checked=checked, kept=True if kept else None)
         return card.model_copy(update={"stream": info, "actions": [*own, keep, Action(id=NOT_NOW, label="Not now", kind="server", target="")]})
 
-    def _admit_derived(self, card_id: str, key: str, now: dt.datetime) -> bool:
-        """Whether a card Today makes for itself is on Today now. One already let on stays for three days, then goes and is
-        not let on again. A new one waits out a hold on its kind and quiet hours, and comes only while fewer than three
-        cards that are not kept are on Today (the stream's own and these together). Only the id and the time are kept."""
-        since = _when(self.derived_seen.get(card_id))
-        if since is not None:
-            return since + dt.timedelta(days=STALE_DAYS) > now
-        if self.quiet_until(key, now) is not None or not self._in_hours(now):
-            return False
+    def admit(self, cards: list[Card], now: dt.datetime | None = None) -> list[Card]:
+        """Which of these decorated follow-ups are on Today now. Changes nothing (reading Today, looking a card up and
+        pressing a button all call it): ``mark_seen`` is what starts a card's three days, for the ones really sent.
+
+        A kept one stays. One already shown stays three days, then goes and isn't let on again. A new one waits out a hold on
+        its kind and quiet hours, and comes only while fewer than three cards that are not kept are on Today: the stream's
+        own, and the follow-ups of this list that are still in their days. A follow-up whose meeting has left the list
+        takes no seat."""
+        now = now or clock.now()
+        days = dt.timedelta(days=STALE_DAYS)
+
+        def live(card_id: str) -> bool:
+            since = _when(self.derived_seen.get(card_id))
+            return since is not None and since + days > now
+
         shown = sum(1 for i in self.items.values() if not i.get("kept")) + sum(
-            1 for c, at in self.derived_seen.items() if c not in self.derived_kept and (_when(at) or now) + dt.timedelta(days=STALE_DAYS) > now
+            1 for c in cards if c.id not in self.derived_kept and live(c.id)
         )
-        if shown >= MOST_AT_ONCE:
-            return False
-        self.derived_seen[card_id] = now.isoformat()
-        self._save()
-        return True
+        out = []
+        for card in cards:
+            if card.id in self.derived_kept or live(card.id):
+                out.append(card)
+            elif card.id in self.derived_seen:
+                continue  # its days are up
+            elif shown < MOST_AT_ONCE and self._in_hours(now) and self.quiet_until(card.stream.from_, now) is None:
+                shown += 1
+                out.append(card)
+        return out
+
+    def mark_seen(self, cards: Iterable[Card], now: dt.datetime | None = None) -> None:
+        """These follow-ups were sent to the app: a new one starts its three days now. Only an id and a time are kept."""
+        now = now or clock.now()
+        fresh = [c.id for c in cards if c.stream is not None and c.stream.from_ == "follow_up" and c.id not in self.derived_seen
+                 and c.id not in self.derived_kept]
+        if fresh:
+            for card_id in fresh:
+                self.derived_seen[card_id] = now.isoformat()
+            self._save()
 
     # --- Keep and Not now ---
 

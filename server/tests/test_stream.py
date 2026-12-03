@@ -411,8 +411,15 @@ def owed(number: int) -> Card:
     )
 
 
-def shown(s: Stream, cards, now=None):
-    return [c.id for c in cards if s.decorate(c, "follow_up", ["Send quote 1 2 3 4 5 Kickoff"]) is not None]
+def decorated(s: Stream, cards):
+    return [c for c in (s.decorate(c, "follow_up", ["Send quote 1 2 3 4 5 Kickoff"]) for c in cards) if c is not None]
+
+
+def shown(s: Stream, cards):
+    """What Today sends: admitted, and then marked as seen."""
+    out = s.admit(decorated(s, cards))
+    s.mark_seen(out)
+    return [c.id for c in out]
 
 
 def test_follow_ups_come_three_at_a_time_and_not_in_quiet_hours(client, when):
@@ -437,6 +444,23 @@ def test_a_follow_up_goes_after_three_days_and_does_not_come_back(client, when):
     assert s.derived_seen and "Send" not in json.dumps(s.derived_seen)  # only an id and a time are kept
 
 
+def test_a_follow_up_that_was_cut_off_does_not_start_its_three_days(client, when):
+    s = stream(client)
+    cards = [owed(1)]
+    when(10)
+    assert [c.id for c in s.admit(decorated(s, cards))] == ["card_owed1"]  # looked at, but not sent (cut off, or a lookup)
+    assert s.derived_seen == {}
+    when(10, day=6)
+    assert [c.id for c in s.admit(decorated(s, cards))] == ["card_owed1"]  # so it still can come when there is room
+
+
+def test_a_follow_up_whose_meeting_is_gone_takes_no_seat(client, when):
+    s = stream(client)
+    when(10)
+    assert shown(s, [owed(1), owed(2), owed(3)]) == ["card_owed1", "card_owed2", "card_owed3"]
+    assert shown(s, [owed(4)]) == ["card_owed4"]  # 1 to 3 left the notes snapshot: their seats are free at once
+
+
 def test_a_not_now_on_one_follow_up_does_not_hide_one_you_kept(client, monkeypatch):
     s = stream(client)
     a, b = owed(1), owed(2)
@@ -446,9 +470,9 @@ def test_a_not_now_on_one_follow_up_does_not_hide_one_you_kept(client, monkeypat
     june(client).today.hide = removed.append
     assert press(client, "card_owed2", "act_not_now").status_code == 200
     assert removed == ["card_owed2"]  # the app is told to take it off: a card made on read has no live entry
-    assert s.decorate(a, "follow_up", ["Send quote 1 Kickoff"]).stream.kept is True  # the held kind doesn't hide what you kept
-    assert s.decorate(b, "follow_up", ["Send quote 2 Kickoff"]) is None
-    assert s.decorate(owed(3), "follow_up", ["Send quote 3 Kickoff"]) is None  # but new ones of that kind wait
+    admitted = s.admit([c for c in (s.decorate(x, "follow_up", ["Send quote 1 2 3 Kickoff"]) for x in (a, b, owed(3))) if c])
+    assert [c.id for c in admitted] == ["card_owed1"]  # the held kind doesn't hide what you kept; the dismissed one and new ones wait
+    assert admitted[0].stream.kept is True
 
 
 def test_what_a_not_now_on_a_follow_up_keeps_is_not_its_words(client, monkeypatch):

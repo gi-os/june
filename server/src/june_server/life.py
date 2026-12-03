@@ -110,6 +110,7 @@ class Life:
     def today(self) -> Today:
         now = clock.now()
         cards = self._cards(now)[:CARD_LIMIT]
+        self.state.stream.mark_seen(cards)  # a follow-up's three days start when it is really sent, not when it is cut off
         name = self.state.settings.you.name.strip()
         part = "morning" if now.hour < 12 else "afternoon" if now.hour < 18 else "evening"
         greeting = f"Good {part}, {name}." if name else f"Good {part}."
@@ -150,7 +151,7 @@ class Life:
 
     def _meeting_cards(self, now: dt.datetime) -> list[Card]:
         """From a notes service: prep before a meeting, what was decided, and what you owe."""
-        services, cards = self.state.services, []
+        services, cards, owed_cards = self.state.services, [], []
         for service, meeting in services.upcoming(now, SOON)[:1]:
             if meeting.prep:
                 cards.append(self._card(
@@ -177,8 +178,8 @@ class Life:
                 # A follow-up is in the stream: grounded in the meeting it came from, with Keep and Not now.
                 said = f"{owed.text} {owed.to or ''} {found.title} {found.starts_at.astimezone():%b %-d} {_due(owed.due, now.date())} {owed.due or ''}"
                 if (card := self.state.stream.decorate(card, "follow_up", [said])) is not None:
-                    cards.append(card)
-        return cards
+                    owed_cards.append(card)
+        return cards + self.state.stream.admit(owed_cards)  # follow-ups come at the stream's pace
 
     def _card(self, key: str, **fields) -> Card:
         fields.setdefault("actions", [])
