@@ -3,7 +3,7 @@ format = 1
 [app]
 id = "june.countdown"
 name = "Countdown"
-version = "1.0.0"
+version = "1.0.1"
 publisher = "June"
 does = "Days left until the dates you care about"
 pebble = "mist"

@@ -103,6 +103,7 @@ class Record:
     runs: list = field(default_factory=lambda: ["", 0])  # [day, background runs that day]
     last_run: str = ""
     problem: str = ""
+    skipped: str = ""  # a catalog version the owner rolled back from: the catalog sync doesn't put it in again by itself
 
     def account(self, account_id: str) -> AccountRecord | None:
         return next((account for account in self.accounts if account.id == account_id), None)
@@ -183,6 +184,11 @@ class Store:
         if not self.root.is_dir():
             return []
         return sorted(path.name for path in self.root.iterdir() if INSTALL_ID.match(path.name) and (path / "app.json").is_file())
+
+    def has(self, install_id: str) -> bool:
+        """Whether the app is installed now. A run that ends after the app was removed keeps nothing (its state, cache
+        and view are dropped): its writes would make a folder no record owns."""
+        return bool(INSTALL_ID.match(install_id)) and (self.folder(install_id) / "app.json").is_file()
 
     def get(self, install_id: str) -> Record:
         """Raises KeyError for an unknown app."""
@@ -292,6 +298,7 @@ class Store:
             shutil.rmtree(folder / "package")
             shutil.copytree(last / "package", folder / "package")
             shutil.rmtree(last)
+            current.skipped = current.version
             for key in ("version", "digest", "pins", "tool_defs", "reach", "hosts", "held", "name"):
                 setattr(current, key, old.get(key, getattr(current, key)))
             current.updated_at = self._now().isoformat()
@@ -309,15 +316,26 @@ class Store:
             self._forget_old()
             return aside
 
+    def taken(self, aside: Path) -> bool:
+        """Whether an app removed to ``aside`` can't come back: its id, or its package under another id (installed again
+        since), is live. One package is installed once."""
+        install_id = aside.name.split(".", 1)[0]
+        if self.folder(install_id).exists():
+            return True
+        package_id = self._json(aside / "app.json").get("package_id", "")
+        return bool(package_id) and self.by_package(package_id) is not None
+
     def put_back(self, aside: Path) -> Record:
-        """Undo a remove: the package, state, cache, settings and modes come back. Accounts must sign in again."""
+        """Undo a remove: the package, state, cache, settings and modes come back. Accounts must sign in again, and its
+        links from notes, ended with the remove, are made again on cards of their own."""
         with self._lock:
             install_id = aside.name.split(".", 1)[0]
             folder = self.folder(install_id)
-            if folder.exists():
+            if self.taken(aside):
                 raise FileExistsError(install_id)
             aside.rename(folder)
             record = self.get(install_id)
+            record.links = []
             for account in record.accounts:
                 account.status, account.detail = "needs_sign_in", ""
             record.updated_at = self._now().isoformat()
@@ -372,6 +390,8 @@ class Store:
         return self._json(self.folder(install_id) / "state.json")
 
     def save_state(self, install_id: str, state: dict) -> None:
+        if not self.has(install_id):
+            return
         text = json.dumps(state, sort_keys=True)
         if len(text) > MOST_STATE:
             raise ValueError("state is bigger than 256 KB")
@@ -381,6 +401,8 @@ class Store:
         return self._json(self.folder(install_id) / "cache" / f"{account_id or 'app'}.json")
 
     def save_cache(self, install_id: str, account_id: str, cache: dict) -> None:
+        if not self.has(install_id):
+            return
         text = json.dumps(cache, sort_keys=True)
         if len(text) > MOST_CACHE:
             raise ValueError("cache is bigger than 1 MB")
@@ -391,6 +413,8 @@ class Store:
         return found.get("blocks", []) if isinstance(found, dict) else []
 
     def save_view(self, install_id: str, blocks: list) -> None:
+        if not self.has(install_id):
+            return
         _write(self.folder(install_id) / "view.json", json.dumps({"blocks": blocks}))
 
     @staticmethod
@@ -405,10 +429,10 @@ class Store:
 
     def did(self, kind: str, title: str, *, install_id: str, detail: str = "", why: str = "", on_her_own: bool = False,
             undo: str = "", until: str = "", trigger: str = "", source: str = "", note_id: str = "", grant_id: str = "",
-            extra: dict | None = None, public: bool = True, entry_key: str = "") -> dict:  # fmt: skip
+            extra: dict | None = None, public: bool = True, entry_key: str = "", undo_args: dict | None = None) -> dict:  # fmt: skip
         """One What June Did item (contract ``Activity``): kept in ``did.jsonl`` (with what the limits on notes count), and
-        published to What June Did's own log through ``publish``. Undo there isn't wired yet; ``undo`` here says what it
-        would be."""
+        published to What June Did's own log through ``publish``. ``undo`` is its button's label ("Put back", "Remove",
+        "Roll back"), and ``undo_args`` what State's handler for it needs besides the app's id."""
         item = {
             "id": "atv_" + secrets.token_hex(6), "at": self._now().isoformat(), "kind": kind, "title": title[:120],
             "on_her_own": on_her_own, "link": f"june://apps/{install_id}",
@@ -418,7 +442,7 @@ class Store:
             if value:
                 item[key] = value
         if undo:
-            item["undo"] = {"label": undo, **({"until": until} if until else {})}
+            item["undo"] = {"label": undo, "args": {"id": install_id, **(undo_args or {})}, **({"until": until} if until else {})}
         for key, value in (extra or {}).items():  # the server's own bookkeeping (a note's call), kept beside the item
             item.setdefault(key, value)
         if entry_key:  # What June Did keeps one item per key: an approved card's own entry is keyed by its proposal
