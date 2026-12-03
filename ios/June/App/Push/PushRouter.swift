@@ -147,6 +147,7 @@ enum PushWake {
 }
 
 /// UIKit's side: the token, and what happens when a notification arrives or is tapped.
+@MainActor
 final class PushAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
@@ -158,7 +159,7 @@ final class PushAppDelegate: NSObject, UIApplicationDelegate, UNUserNotification
     }
 
     func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
-        MainActor.assumeIsolated { PushRouter.shared.tokenArrived(deviceToken) }
+        PushRouter.shared.tokenArrived(deviceToken)
     }
 
     /// A silent push, or a visible one while the app is in the background. Hands it to `PushWake.handler`.
@@ -172,16 +173,22 @@ final class PushAppDelegate: NSObject, UIApplicationDelegate, UNUserNotification
     }
 
     /// While June is open, a notification still shows as a banner.
-    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
-                                            willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
-        [.banner, .list, .sound]
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+                                            withCompletionHandler completionHandler: @escaping @Sendable (UNNotificationPresentationOptions) -> Void) {
+        completionHandler([.banner, .list, .sound])
     }
 
-    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
-                                            didReceive response: UNNotificationResponse) async {
+    /// A tap on a notification or one of its buttons. The completion handler is called on the main actor: UIKit takes the
+    /// end of this callback back on the main thread, and stops the app (an assertion) if it comes from another one. That is
+    /// why this is not the `async` version of the method, which answers from a background thread.
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+                                            withCompletionHandler completionHandler: @escaping @Sendable () -> Void) {
         let action = response.actionIdentifier
         let payload = PushPayload(userInfo: response.notification.request.content.userInfo)
         let sent = response.notification.date
-        await PushRouter.shared.handle(action: action, payload: payload, sent: sent)
+        Task { @MainActor in
+            await PushRouter.shared.handle(action: action, payload: payload, sent: sent)
+            completionHandler()
+        }
     }
 }
