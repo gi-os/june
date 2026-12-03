@@ -1,4 +1,6 @@
+#if canImport(ActivityKit) && !targetEnvironment(macCatalyst)
 import ActivityKit
+#endif
 import AppIntents
 import SwiftUI
 import WidgetKit
@@ -7,7 +9,9 @@ import WidgetKit
 struct JuneWidgetBundle: WidgetBundle {
     var body: some Widget {
         TodayGlanceWidget()
+        #if canImport(ActivityKit) && !targetEnvironment(macCatalyst)
         JuneLiveActivityWidget()
+        #endif
         CallJuneControl()
     }
 }
@@ -134,6 +138,7 @@ struct GlanceView: View {
 
 // MARK: Live Activity
 
+#if canImport(ActivityKit) && !targetEnvironment(macCatalyst)
 struct JuneLiveActivityWidget: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: JuneLiveAttributes.self) { context in
@@ -161,6 +166,8 @@ struct JuneLiveActivityWidget: Widget {
         }
     }
 }
+
+#endif
 
 struct LiveLockScreenView: View {
     let attributes: JuneLiveAttributes

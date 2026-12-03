@@ -1,5 +1,7 @@
-@preconcurrency import ActivityKit
 import Foundation
+#if canImport(ActivityKit) && !targetEnvironment(macCatalyst)
+@preconcurrency import ActivityKit
+#endif
 
 /// Live Activities the app starts while it is open (contract 0.11): an order, or a Desk task that is working.
 /// What to show is worked out here, away from ActivityKit, so it can be tested.
@@ -137,6 +139,28 @@ final class LiveActivityStore {
     }
 }
 
+/// What the app starts activities with: the system's on the iPhone, nothing on the Mac.
+@MainActor
+enum LiveActivityHosts {
+    static func system() -> any LiveActivityHost {
+        #if canImport(ActivityKit) && !targetEnvironment(macCatalyst)
+        ActivityKitHost()
+        #else
+        NoLiveActivityHost()
+        #endif
+    }
+}
+
+/// The Mac has no Live Activities: nothing starts, nothing is registered with the server.
+@MainActor
+final class NoLiveActivityHost: LiveActivityHost {
+    func request(_ plan: LivePlan.Plan) async -> String? { nil }
+    func update(id: String, _ state: JuneLiveAttributes.ContentState) async {}
+    func end(id: String) async {}
+    func tokens(id: String) -> AsyncStream<String> { AsyncStream { $0.finish() } }
+}
+
+#if canImport(ActivityKit) && !targetEnvironment(macCatalyst)
 /// The real thing.
 @MainActor
 final class ActivityKitHost: LiveActivityHost {
@@ -171,3 +195,4 @@ final class ActivityKitHost: LiveActivityHost {
         }
     }
 }
+#endif

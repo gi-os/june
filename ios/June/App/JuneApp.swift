@@ -24,7 +24,7 @@ struct JuneApp: App {
         let actionsStore = ActionsStore(app: app)
         _actions = State(initialValue: actionsStore)
         let cards = LiveCardsStore(app: app)
-        let liveActivities = LiveActivityStore(host: ActivityKitHost(), resolveAPI: { [weak app] in app?.api })
+        let liveActivities = LiveActivityStore(host: LiveActivityHosts.system(), resolveAPI: { [weak app] in app?.api })
         _liveActivities = State(initialValue: liveActivities)
         cards.onProposal = { [weak actionsStore] proposal in actionsStore?.apply(proposal) }
         _liveCards = State(initialValue: cards)
