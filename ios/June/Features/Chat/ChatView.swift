@@ -7,7 +7,7 @@ struct ChatView: View {
     @State private var showThreads = false
     @State private var steerFailed = false
     /// `-JuneCall YES` as a launch argument opens the call screen (for screenshots and UI tests).
-    @State private var showCall = UserDefaults.standard.bool(forKey: "JuneCall")
+    @State private var showCall = LaunchFlags.bool("JuneCall")
     @State private var searching = false
     @State private var query = ""
     @State private var photos: [PendingPhoto] = []
@@ -82,7 +82,7 @@ struct ChatView: View {
         .task { await threads.load() }
         .task {
             // Launch argument for screenshots: `-JuneConsent YES` asks something that needs the web.
-            if UserDefaults.standard.bool(forKey: "JuneConsent"), store.useSampleData, !sentConsentDemo {
+            if LaunchFlags.bool("JuneConsent"), store.useSampleData, !sentConsentDemo {
                 sentConsentDemo = true
                 try? await Task.sleep(for: .milliseconds(600))
                 _ = store.submit("search the web for Mac mini sleep settings")
