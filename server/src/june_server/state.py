@@ -149,7 +149,7 @@ from .research import Research
 from .rooms import Rooms
 from .redact import fence
 from .sentinel import Sentinel
-from .push import Note, Notifier
+from .push import Note, Notifier, remind_at, wait_ends
 from .memory.pagefile import Source as PageSource
 from .jobs import Jobs
 from .schedule import Schedule
@@ -2268,15 +2268,22 @@ class State:
                 None,
                 None,
             )
-        # A Desk task waits for you, then goes on from the page you left.
+        # A Desk task waits for you, then goes on from the page you left: up to ``[browser] wait_for_you_hours``, past
+        # your quiet hours, with one reminder before it gives up. It keeps nothing new while it waits.
         said = f"{note}, so I need you in the browser." if note == help_title(self.browser.help) else f"I need you in the browser: {note[0].lower() + note[1:]}"
         self._june_says(said, outside=(turn or {}).get("tainted") or None)
         run = (turn or {}).get("run")
+        now = clock.now()
+        ends = wait_ends(now, self.settings.browser.wait_for_you, self.notifier.store.settings.quiet)
         if run is not None:
-            run.emit("status", {"status": "needs_you"})
+            run.emit("status", {"status": "needs_you", "waiting_for": "browser", "until": iso(ends)})
+        reminder = asyncio.get_running_loop().call_later(
+            max(0.0, (remind_at(now, ends) - now).total_seconds()), self.notifier.remind_browser, ends
+        )
         try:
-            handed_back = await self.browser.wait_for_you(BROWSER_HELP_WAIT)
+            handed_back = await self.browser.wait_for_you(max(0.0, (ends - now).total_seconds()))
         finally:
+            reminder.cancel()
             if run is not None:
                 run.emit("status", {"status": "working"})
         if not handed_back:

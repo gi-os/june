@@ -399,6 +399,18 @@ class WorkerSettings:
 
 
 @dataclass(frozen=True)
+class BrowserSettings:
+    # How long a Desk task waits for you when June needs you in her browser (a person check, a code), in hours. If it
+    # would end inside your quiet hours, it waits until an hour after they end. Between a quarter of an hour and a day.
+    wait_for_you_hours: float = 12.0
+
+    @property
+    def wait_for_you(self) -> float:
+        """The wait in seconds, kept between 15 minutes and a day."""
+        return min(max(float(self.wait_for_you_hours), 0.25), 24.0) * 3600.0
+
+
+@dataclass(frozen=True)
 class BudgetSettings:
     """What chat, Desk tasks and calls may use in a day when the brain is a cloud model (``[brain] provider = "claude"``).
 
@@ -478,6 +490,7 @@ class Settings:
     budgets: BudgetSettings = field(default_factory=BudgetSettings)
     workroom: WorkroomSettings = field(default_factory=WorkroomSettings)
     push: PushSettings = field(default_factory=PushSettings)
+    browser: BrowserSettings = field(default_factory=BrowserSettings)
 
     # Not from the file: set by the command line, the environment or tests.
     pair_code: str | None = None  # fixed pairing code; None means a random one
@@ -611,6 +624,7 @@ def load_settings(path: Path | None = None) -> Settings:
         worker=_section(WorkerSettings, raw.get("worker", {}), quiet_hours=_quiet_hours, cloud_daily_tokens=int),
         workroom=_section(WorkroomSettings, raw.get("workroom", {}), use=str, backend=str, tools_on_server=tuple),
         push=_section(PushSettings, raw.get("push", {}), key_file=str, key_id=str, team_id=str, bundle_id=str),
+        browser=_section(BrowserSettings, raw.get("browser", {}), wait_for_you_hours=float),
         source=path,
     )
 

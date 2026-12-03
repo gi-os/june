@@ -4,6 +4,7 @@ The pages here are tiny and invented: only the telltale marks (a check service's
 are real-world facts. The flows use the fake browser from test_browser.py."""
 
 import asyncio
+import datetime as dt
 import glob
 import json
 import os
@@ -259,7 +260,7 @@ def test_a_check_still_there_after_your_turn_stops_the_task(checking):
 
 def test_a_desk_task_nobody_helps_stops_and_says_the_site_needs_you(checking, monkeypatch):
     client, june, fake = checking
-    monkeypatch.setattr(state_module, "BROWSER_HELP_WAIT", 0.05)
+    monkeypatch.setattr(state_module, "wait_ends", lambda now, seconds, quiet: now + dt.timedelta(seconds=0.05))
     fake.signals = CHECK_PAGE
     result, *_ = tool(client, june, "browser_open", yes, url=SHOP)
     assert result.startswith("Nobody took over in time, so shop.example still checks for a person")

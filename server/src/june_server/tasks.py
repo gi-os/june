@@ -56,6 +56,9 @@ class TaskRun:
         self.task.updated_at = when or clock.now()
         if name == "status":
             self.task.status = data["status"]
+            # What a waiting task waits for, and until when; any other status clears it.
+            self.task.waiting_for = data.get("waiting_for")
+            self.task.until = dt.datetime.fromisoformat(data["until"]) if data.get("until") else None
             if self.on_status:
                 try:
                     self.on_status(self.task)
