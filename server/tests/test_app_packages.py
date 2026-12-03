@@ -40,7 +40,7 @@ def test_installing_is_an_app_install_card_signed_with_face_id_once(tmp_path):
     assert "something else" not in (rig.packages.store.package_dir(record.install_id) / "view.py").read_text()
     assert rig.packages.store.done()[0] | {"id": "", "at": ""} == {
         "id": "", "at": "", "kind": "installed", "title": "Installed Library", "detail": "Example Labs · 1.0.0", "on_her_own": False,
-        "link": f"june://apps/{record.install_id}", "undo": {"label": "Remove"},
+        "link": f"june://apps/{record.install_id}", "undo": {"label": "Remove"}, "key": f"proposal:{proposal.id}",
     }  # fmt: skip
     assert [entry["result"] for entry in rig.audit("app.install") if entry.get("result")] == ["ok"]
 
@@ -627,7 +627,7 @@ def test_an_apps_items_go_in_what_june_did_once(tmp_path):
 
     rig = make_rig(tmp_path)
     log = ActivityLog(None)
-    rig.packages.store.publish = lambda item: log.record("changed" if item["kind"] == "updated" else "other", item["title"], key=item["id"],
+    rig.packages.store.publish = lambda item: log.record("changed" if item["kind"] == "updated" else "other", item["title"], key=item.get("key") or item["id"],
                                                          on_her_own=bool(item.get("on_her_own")), link=item.get("link"))  # fmt: skip
     catalog_text = MANIFEST.replace('pebble = "sage"', 'pebble = "sage"\nlicense = "MIT"\nsource = "https://example.org/library"')
 
@@ -638,9 +638,12 @@ def test_an_apps_items_go_in_what_june_did_once(tmp_path):
         rig.packages.june_pauses(install_id, "Library tried to send its key somewhere else")
         return install_id
 
-    play(scenario)
+    install_id = play(scenario)
     shown = [(item.title, item.on_her_own) for item in log.page().items]
-    assert not any(title == "Installed Library" for title, _ in shown)  # the card's own entry is the one, from the card
+    installed = [item for item in log.page().items if item.title == "Installed Library"]
+    assert len(installed) == 1 and installed[0].link == f"june://apps/{install_id}"
+    proposal = next(p for p in rig.proposals.all() if p.title == "Install Library")
+    assert log.record("other", "Install Library", key=f"proposal:{proposal.id}") == installed[0].id  # the card's entry is this one
     assert ("Updated Library to 1.0.1", True) in shown and ("Paused Library", True) in shown  # June's own: in the recap
     assert next(item for item in rig.packages.store.done() if item["title"] == "Updated Library to 1.0.1")["public_id"]
 
@@ -677,3 +680,23 @@ def test_a_failed_update_keeps_accounts_that_were_there_before_it(tmp_path):
     assert said.startswith("failed: Nothing changed")
     assert [a.id for a in rig.packages.store.get(install_id).accounts] == [kept]
     assert rig.packages.store.token(install_id, kept) == REAL_TOKEN
+
+
+def test_an_app_read_or_run_doesnt_start_when_june_is_paused_or_cant_write_her_log(tmp_path):
+    rig = make_rig(tmp_path)
+
+    async def scenario():
+        install_id = await rig.install(write_app(tmp_path / "library"))
+        account = rig.packages.add_account(install_id, "card", "Home")["account"]["id"]
+        rig.packages.put_key(install_id, account, REAL_TOKEN)
+        read = rig.packages.prepare(f"mcp__{install_id}__list_loans", {"account": "Home"}, None)
+        rig.sentinel.pause("test")  # after the call was worked out, before it runs
+        paused = rig.packages.still(read)
+        rig.sentinel.resume()
+        rig.sentinel._audit_error = "disk full"  # the log can't be written
+        broken = rig.packages.still(read), await rig.packages.background(install_id, "schedule")
+        return paused, broken
+
+    paused, (broken, runs) = play(scenario)
+    assert paused == "June is paused"
+    assert broken == "June can't write her log, so she isn't calling apps" and runs == [] and rig.site.seen == []

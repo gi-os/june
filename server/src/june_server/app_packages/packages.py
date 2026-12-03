@@ -33,6 +33,7 @@ from typing import Any
 
 from .. import clock, intents
 from ..errors import ApiError
+from ..sentinel import AuditError
 from ..models import Proposal, ProposalDetail
 from ..redact import contains_secret
 from ..taint import scalars
@@ -348,7 +349,7 @@ class Packages:
         finally:
             shutil.rmtree(staged, ignore_errors=True)
         self.store.did("installed", f"Installed {manifest.name}", install_id=record.install_id, detail=f"{manifest.publisher} · {manifest.version}", undo="Remove",
-                       public=False)  # fmt: skip
+                       entry_key=f"proposal:{approval}")  # fmt: skip
         return True, f"Installed {manifest.name}."
 
     @staticmethod
@@ -432,7 +433,7 @@ class Packages:
                 return False, f"Nothing changed: {why(problem)}."
             finally:
                 shutil.rmtree(staged, ignore_errors=True)
-            self.store.did("updated", f"Updated {manifest.name} to {manifest.version}", install_id=install_id, undo="Roll back", public=False)
+            self.store.did("updated", f"Updated {manifest.name} to {manifest.version}", install_id=install_id, undo="Roll back", entry_key=f"proposal:{proposal.id}")
             return True, f"Updated {manifest.name}."
 
         self.proposals.add(
@@ -820,7 +821,7 @@ class Packages:
             if runs[1] >= 96:
                 break
             decision = await self.gate.check("app.run", record.install_id, f"{record.name} {reason}")
-            if not decision.allowed:
+            if not decision.allowed or not self._logged("app.run", record.install_id):
                 break
             request: dict[str, Any] = {"now": self._now().isoformat(), "reason": reason, "cache": self.store.cache(install_id, account.id if account else "")}
             if record.last_run:
@@ -980,7 +981,20 @@ class Packages:
             return "That account is gone or signed out"
         if prepared.kind != "app.read" and mode_of(record, account) != "ask":
             return f"{record.name} is set to read only now"
+        if self.gate.paused:
+            return "June is paused"
+        if prepared.kind == "app.read" and not self._logged("app.read", prepared.target):
+            return "June can't write her log, so she isn't calling apps"
         return ""
+
+    def _logged(self, kind: str, target: str) -> bool:
+        """The start line a "reads" kind (app.read, app.run) doesn't get from the gate, written before it runs. False when
+        the log can't be written: then nothing runs (fail closed)."""
+        try:
+            self.gate.sentinel.begin(kind, target, approval="app")
+        except AuditError:
+            return False
+        return True
 
     def came_back(self, prepared: Prepared, turn: dict | None, text: str) -> None:
         """What a tool returned is outside text: it taints the turn, and its words count as this app's own answers."""
