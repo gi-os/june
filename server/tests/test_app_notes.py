@@ -454,8 +454,12 @@ def test_a_payment_the_tool_refuses_isnt_recorded_as_paid(tmp_path):
                        until=(dt.datetime.now(dt.UTC) + dt.timedelta(days=20)).isoformat(), trigger="app", source=install_id, approved_by="test")  # fmt: skip
         hooks._brain = Brain([(f"note__{install_id}__pay_fine", {"fine_id": "F77", "amount": "2.40", "note": "fine-F77"})])
         await rig.packages.run_background(install_id, "refresh")
+        hooks._brain = Brain([(f"note__{install_id}__pay_fine", {"fine_id": "F77", "amount": "2.40", "note": "fine-F77"})])
+        await rig.packages.run_background(install_id, "schedule")  # the same note again: it asks this time
         return install_id, account
 
     play(scenario)
     assert not any(item.title == "pay_fine in Library" for item in shown.page().items)
     assert not any(item.get("kind") == "paid" for item in rig.packages.store.done())
+    assert [p.title for p in rig.proposals.all() if p.status == "waiting"] == ["Use pay_fine in Library"]
+    assert any(d.value == "the same call ran from a note this week" for p in rig.proposals.all() for d in p.details)

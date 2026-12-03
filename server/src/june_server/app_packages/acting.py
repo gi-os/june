@@ -351,7 +351,13 @@ class Acting_:
                 except Exception as problem:
                     return Outcome(note.key, tool.name, "failed", str(problem)[:160])
                 run.acted += 1
-                if failed:  # the tool said no: nothing was paid or changed, so nothing goes in What June Did
+                if failed:  # the tool said no: nothing was paid or changed, so nothing goes in What June Did, but the
+                    # attempt counts toward the limits and the repeat check, so the next run asks instead of trying again
+                    packages.store.did(
+                        "failed", f"{tool.name} in {other.name} failed", install_id=record.install_id, trigger="app",
+                        source=record.install_id, note_id=note.id, grant_id=decision.grant, public=False,
+                        extra={"acted": True, "call": f"{target} {json.dumps(arguments, sort_keys=True)}"},
+                    )  # fmt: skip
                     return Outcome(note.key, tool.name, "failed", "the tool said it failed")
                 # An app started it, so it is June's own for the recap (0.11), with the grant it ran under. A read
                 # changes nothing: it stays out of What June Did, and is kept here for the limits.
