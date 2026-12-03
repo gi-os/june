@@ -125,12 +125,15 @@ struct ChatView: View {
                         if index == 0 || DayKey.key(items[index - 1].createdAt) != DayKey.key(message.createdAt) {
                             DayDivider(label: dayLabel(message.createdAt))
                         }
-                        MessageView(message: message,
-                                    queuedPosition: store.queuedPositions[message.id],
-                                    failed: store.failedMessageIDs.contains(message.id),
-                                    onRetry: { store.retry(message.id) },
-                                    onOpenImage: { viewing = $0 })
-                            .id(message.id)
+                        if !store.hidesQueuedPlaceholder(message) {
+                            MessageView(message: message,
+                                        queuedPosition: store.queuedPositions[message.id],
+                                        queued: store.queuedInfo(for: message),
+                                        failed: store.failedMessageIDs.contains(message.id),
+                                        onRetry: { store.retry(message.id) },
+                                        onOpenImage: { viewing = $0 })
+                                .id(message.id)
+                        }
                     }
                     Color.clear.frame(height: 1).id("bottom")
                 }
@@ -138,6 +141,7 @@ struct ChatView: View {
                 .padding(.top, 16)
                 .padding(.bottom, 8)
             }
+            .animation(.easeOut(duration: 0.2), value: store.queuedPositions)    // a message going out changes in place
             .scrollIndicators(.hidden)
             .defaultScrollAnchor(.bottom)
             .scrollDismissesKeyboard(.interactively)
@@ -359,6 +363,8 @@ private struct MessageView: View {
     let message: Message
     /// Where the reply waits in line, while June is busy: 1 is next.
     var queuedPosition: Int?
+    /// This message of yours waits its turn: where, and what to do about it.
+    var queued: QueuedInfo?
     var failed = false
     var onRetry: () -> Void = {}
     var onOpenImage: (ImageRef) -> Void = { _ in }
@@ -425,6 +431,8 @@ private struct MessageView: View {
 
     @ViewBuilder private var row: some View {
         switch message.role {
+        case .you where queued != nil:
+            if let queued { QueuedMessageBubble(text: message.text, info: queued) { imageGrid(alignment: .trailing) } }
         case .you:
             VStack(alignment: .trailing, spacing: 4) {
                 imageGrid(alignment: .trailing)
@@ -464,12 +472,12 @@ private struct MessageView: View {
                         .accessibilityHint("Cancels this message before June starts on it")
                         .accessibilityIdentifier("takeBack")
                 }
-                Text(message.text.isEmpty ? (queuedPosition.map(ThreadText.waitingLine(position:)) ?? "…") : message.text)
+                Text(message.text.isEmpty ? (queuedPosition.map(QueueText.line(position:)) ?? "…") : message.text)
                     .serif(19, relativeTo: .body)
                     .foregroundStyle(message.text.isEmpty && queuedPosition != nil ? Color.ink3 : Color.ink)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityLabel(message.text.isEmpty && queuedPosition != nil
-                                        ? ThreadText.waitingLine(position: queuedPosition ?? 1) : "June: \(message.text)")
+                                        ? QueueText.line(position: queuedPosition ?? 1) : "June: \(message.text)")
                 imageGrid(alignment: .leading)
                 MessageExtras(message: message)
                 ForEach(message.memory, id: \.self) { ref in

@@ -703,6 +703,7 @@ class BoardItem(Model):
     subtitle: str
     status: ItemStatus | None = None
     image: ImageRef | None = None
+    on_map: bool | None = None  # true: the page is also a Place (0.12), so a map doesn't draw it twice
     x: Unit
     y: Unit
 
@@ -730,6 +731,22 @@ class Board(Model):
 
 class Map(Model):
     boards: list[Board]
+
+
+class Place(Model):
+    """A place with a page and a spot on the map (0.12). Coordinates are rounded to three decimals and stay home."""
+
+    id: str
+    name: str
+    lat: float = Field(ge=-90, le=90)
+    lon: float = Field(ge=-180, le=180)
+    count: int
+    last_seen: IsoTime
+    page_id: str
+
+
+class Places(Model):
+    places: list[Place]
 
 
 # --- Learned ----------------------------------------------------------------

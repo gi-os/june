@@ -21,6 +21,7 @@ from collections import Counter
 
 from . import clock
 from .activity import RECAP_AT
+from .places import MOST_PLACES, observe
 from .voice import check
 from .notes_service import meeting_id
 from .models import (
@@ -32,6 +33,7 @@ from .models import (
     DayNext,
     DayPage,
     DaySummary,
+    Place,
     SourceRef,
     Today,
     Proposal,
@@ -518,7 +520,40 @@ class Life:
             boards.append(
                 Board(id=f"bd_{kind}", title=title, pebble=pebbles[kind], count=len(mine), items=items, links=[], notes=[])
             )
+        return self._flag_places(boards)
+
+    def _flag_places(self, boards: list[Board]) -> list[Board]:
+        """Mark the board items whose page is on the map, so an app that draws the map leaves them out."""
+        on_map = {place.page_id for place in self.places()}
+        for board in boards:
+            for item in board.items:
+                if item.page_id in on_map:
+                    item.on_map = True
         return boards
+
+    def places(self) -> list[Place]:
+        """The places with a page and a spot: one per place page in your named photos and visits (``places.observe``).
+
+        A place stands at the spot (the phone's coordinates, rounded to three decimals) most of its photos and
+        visits share. One without a spot isn't listed. Newest first. Coordinates are read here and nowhere
+        else: they are not in any page, card or prompt (``brain.shielded``)."""
+        places = []
+        for here in observe(self.state.importer, self.state.mine.store).values():
+            if here.spot is None:
+                continue
+            lat, lon = here.spot
+            places.append(
+                Place(
+                    id="plc_" + hashlib.sha256(here.page.id.encode()).hexdigest()[:12],
+                    name=here.page.title,
+                    lat=lat,
+                    lon=lon,
+                    count=here.count,
+                    last_seen=here.last,
+                    page_id=here.page.id,
+                )
+            )
+        return sorted(places, key=lambda place: (-place.last_seen.timestamp(), place.name))[:MOST_PLACES]
 
 
     # --- June's line for a day ---

@@ -474,7 +474,7 @@ def test_a_held_tool_gets_its_card_again_when_the_last_one_is_gone(tmp_path):
         return first, second, said, rig.proposals.content(second)
 
     first, second, said, content = play(scenario)
-    assert first != second and said.endswith("it waits for the owner's OK.")
+    assert first != second and said.endswith("it waits for their OK.")
     assert "Your loans, one title a line." in content and "Every loan you have." in content
 
 

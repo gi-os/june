@@ -63,6 +63,8 @@ protocol JuneAPI: PhoneTaskServer {
     // Map
     func map() async throws -> MapResponse
     func board(id: String) async throws -> Board
+    /// `GET /map/places`: the places on the map, with coordinates. An older server answers 404.
+    func places() async throws -> [MapPlace]
 
     // Learned
     func nights(limit: Int) async throws -> [Night]
@@ -82,7 +84,13 @@ protocol JuneAPI: PhoneTaskServer {
     func styleCheck() async throws -> StyleCheck?
     func answerStyleCheck(id: String, choiceID: String) async throws
     func connectSource(id: String) async throws -> ConnectResponse
+    /// `GET /setup/connectors` (0.9): every connector the server knows, `off` ones too.
+    func connectors() async throws -> [Source]
     func disconnectSource(id: String, forget: Bool) async throws
+    /// `POST /oauth/callback` (0.11): what a sign-in came back with (`june://oauth/callback`), for the server to finish it.
+    /// The server holds the PKCE verifier and answers `404` for an unknown `state`, `409` for one that was used or is
+    /// older than ten minutes, and refuses a device other than the one that started the sign-in.
+    func oauthCallback(_ callback: OAuthCallback) async throws
     /// Returns how many items the server accepted, and any it refused.
     func ingest(source: IngestSource, items: [IngestItem]) async throws -> IngestResponse
     func setupQuestions() async throws -> [Question]
