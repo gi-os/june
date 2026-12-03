@@ -74,7 +74,7 @@ def test_what_a_card_says_must_be_in_its_sources():
     assert unsupported("It's at 15:00 on Dec 4, Dr Rao's office", texts) == []  # plain words and possessives are fine
     assert unsupported("Dentist at 15:30", texts) == ["15:30"]  # a time that isn't there
     assert unsupported("Your flight to Lisbon leaves soon", texts) == ["lisbon"]  # a name that isn't there
-    assert unsupported("Call Marta about 3 forms", texts) == ["3", "marta"]
+    assert unsupported("Call Marta about 7 forms", texts) == ["7", "marta"]
     assert unsupported("Dentist is at 9:30", ["Dentist 09:30"]) == []  # 09:30 and 9:30 are one time
 
 
