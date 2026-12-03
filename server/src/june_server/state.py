@@ -60,6 +60,7 @@ from .meetings import Meetings
 from .notes_service import MeetingServices
 from .onboarding import Onboarding
 from .privacy import PrivacyStore
+from .pinned import Pinned
 from .proposals import DRAFT_CARD, Drafts, Proposals
 from .style import SOURCES as STYLE_SOURCES, GPUStyleModel, StyleModel, Writing, WritingStyle
 from .tasks import TaskStore
@@ -100,6 +101,7 @@ from .browser import (
     words_of,
 )
 from .agent_tools import AgentTools
+from .brain_watch import BrainWatch
 from .checkins import Checkins
 from .claude import RAW, ClaudeBrain, prepared_image
 from .commands import Commands, list_files, read_file
@@ -329,6 +331,9 @@ class State:
             path=settings.server.data_dir / "privacy.json" if self.real else None,
             spaces_file=settings.server.data_dir / "spaces.json",
         )
+        # The owner's profile and instructions (pinned.py): after SOUL.md in every prompt, a cloud model only when it touches nothing kept home.
+        self.pinned = Pinned(settings.server.data_dir, gate=self.gate, proposals=self.proposals)
+        self.voice.pinned = lambda withheld: self.pinned.prompt(withheld, self._keeps_home)
         self.services = MeetingServices(
             settings.meeting_services,
             settings.server.data_dir,
@@ -353,7 +358,10 @@ class State:
             reader=self.inbox,
             offer_style=not self.on_claude,
         )
-        self.meetings = Meetings(settings.sample_delay, sample=not self.real)
+        self.meetings = Meetings(
+            settings.sample_delay, sample=not self.real, settings=settings.meetings, state=self,
+            folder=settings.server.data_dir / "meetings" if self.real else None,
+        )
         # Today, the day pages and the map from your own data (real servers only).
         self.life = Life(self)
         # What you taught June today: counted here, shown per night as `signals`.
@@ -384,6 +392,8 @@ class State:
         # What June is asked to do later (reminders, tasks), and the tools that reach mail, Messages, the calendar and drafts.
         self.schedule = Schedule(self)
         self.agent_tools = AgentTools(self)
+        # And watches the model box: says when it's gone, answers what it missed, and why a reply is slow.
+        self.brain_watch = BrainWatch(self)
 
     # --- starting and stopping ---
 
@@ -391,11 +401,13 @@ class State:
         """Begin the scripted background work. Needs a running event loop."""
         self.tasks.start()
         self.services.start()
+        self.meetings.start()
         if self.real:
             self.inbox.start()
         self.checkins.start()
         self.schedule.start()
         self.worker.start()
+        self.brain_watch.start()
         if self.real and self.style_model is not None:
             self._style_job = asyncio.create_task(self._style_nights())
 
@@ -410,6 +422,7 @@ class State:
         if style_job is not None:
             style_job.cancel()
             await asyncio.gather(style_job, return_exceptions=True)
+        await self.brain_watch.stop()
         await self.worker.stop()
         await self.schedule.stop()
         await self.inbox.stop()
@@ -614,6 +627,10 @@ class State:
             pages, withheld, visit_facts=self.importer.visit_facts(), contact_pages=self.importer.contact_pages(),
             cloud_sources=self.cloud_chat_sources(),
         )
+
+    def _keeps_home(self, text: str) -> list[str]:
+        """What in ``text`` stays home from a cloud model: the never-send categories and kept spaces it is about."""
+        return [*self.privacy.touches(text), *self.privacy.touches_spaces(text)]
 
     def withheld_for(self, brain) -> frozenset[str]:
         """What must stay home when ``brain`` answers: nothing for a model at home; for Claude, whatever
@@ -827,7 +844,7 @@ class State:
             chip = SkillChip(name=skill.name, event="used")
             skills.append(chip)
             yield "skill", chip
-        soul = self.voice.system_prompt()
+        soul = self.voice.system_prompt(withheld)
         prompt = [
             {
                 "role": "system",
@@ -1170,6 +1187,9 @@ class State:
                 if found is not None and found.is_dir() and self.outside.any_outside([found]):
                     self.gate.taint(turn, "file")  # names someone else chose
                 return list_files(self.commands.workspace, path), ToolLine(summary=f"looked in {path or 'the workspace'}"[:70]), None, None
+            if name == "suggest_pinned":
+                said, offered = await self.pinned.offer(turn, str(args.get("where", "")).strip().lower(), str(args.get("line", "")))
+                return said, ToolLine(summary=f"offered a line for their {args.get('where')}"[:70]) if offered else None, None, offered
         except SkillError as problem:
             return f"Not saved: {problem}", None, None, None
         return f"There's no tool called {name}.", None, None, None
@@ -2358,7 +2378,7 @@ class State:
         past = self.history_for(brain, past)
         # The instructions stay the same from turn to turn, so the model server can reuse what it already read
         # (prompt caching); what changes each turn, the notes, goes with the question.
-        system = system_prompt(CALL_SOUL, clock.today(), [], self.settings.you.name, withheld=withheld)  # short: read before every first word
+        system = system_prompt(self.voice.with_pinned(CALL_SOUL, withheld), clock.today(), [], self.settings.you.name, withheld=withheld)  # short: read before every first word
         turns = conversation(past, text, limit=None if history is not None else 10)[:-1]
         return withheld, [{"role": "system", "content": system + "\n\n" + self.CALL_GUIDE}, *turns]
 
@@ -2463,7 +2483,7 @@ class State:
         pages = self.shield(recall(self.memory, asked), withheld)
         known = self.skills_for(withheld)
         system = system_prompt(
-            self.voice.system_prompt(), clock.today(), pages, self.settings.you.name, asked, skills=known,
+            self.voice.system_prompt(withheld), clock.today(), pages, self.settings.you.name, asked, skills=known,
             withheld=withheld, touched=[*self.privacy.touches(asked), *self.privacy.touches_spaces(asked)] if withheld else (),
         )
         system += (
@@ -2480,7 +2500,7 @@ class State:
         if self.outside.job(source):
             self.gate.taint(turn, "schedule")  # set up in a turn that had read outside text
         links = turn["links"] = self._links_in(messages)
-        offered = await self._offered()
+        offered = [tool for tool in await self._offered() if tool["function"]["name"] != "suggest_pinned"]  # a card for it shows in chat, not in a Desk task
         approvals = 0
 
         async def approver(

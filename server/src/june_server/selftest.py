@@ -49,6 +49,7 @@ from .config import (
     claude_key,
     load_settings,
 )
+from .brain_watch import SLOW_SWITCH, SWITCH_FIX, switch_note
 from .home import View, load_view, resolve_config
 from .probe import models_at
 from .sentinel import Sentinel
@@ -56,7 +57,7 @@ from .sentinel import Sentinel
 OK, BROKEN, OUTSIDE = 0, 1, 2
 POLICY_FILE, PAUSE_FILE = "sentinel.json", "paused.json"  # the gate's own files, as sentinel.py names them
 
-MODEL_SECONDS = 60.0  # a loaded model box can be slow to say one word
+MODEL_SECONDS = 150.0  # a model server that has to load the model first can take a minute or more
 TURN_SECONDS = 60.0  # the whole turn, start to finish
 CARRY_ON_SECONDS = 30.0  # from the command finishing to June's next message
 MOST_STATE_BYTES = 50_000_000  # a state file bigger than this is named, not read
@@ -73,7 +74,7 @@ SCRIPT_MODEL = "selftest-model"
 @dataclass
 class Line:
     what: str
-    state: str  # "ok", "fail" (June herself), "down" (something she needs), "stuck" (her policy file stops her) or "skip"
+    state: str  # "ok", "fail" (June herself), "down" (something she needs), "stuck" (her policy file stops her), "warn" (worth a look, not counted) or "skip"
     text: str
 
 
@@ -241,7 +242,15 @@ def model(view: View, settings: Settings, probe: Probe) -> Line:
     problem = probe.complete(url, name, MODEL_SECONDS)
     if problem:
         return down("Model", f"{name} did not answer: {problem}")
-    return ok("Model", f"{name} answers at {url} ({probe.now() - started:.1f} s)")
+    took = probe.now() - started
+    slow = ", slow: the model server was probably loading it" if took >= SLOW_SWITCH else ""
+    return ok("Model", f"{name} answers at {url} ({took:.1f} s{slow})")
+
+
+def model_switch(view: View, settings: Settings) -> Line | None:
+    """What the running server saw: a slow first answer each time the model server switches models."""
+    note = switch_note(view.data_dir) if settings.brain.provider == "local" else None
+    return warn("Models", f"{note}. Fix: {SWITCH_FIX}") if note else None
 
 
 # --- the turn -----------------------------------------------------------------------------------------
@@ -578,6 +587,8 @@ def run(argv: list[str], probe: Probe | None = None) -> int:
         show(skip("Model", "no settings to find it"))
     else:
         show(model(view, settings, probe))
+        if not args.no_server and (note := model_switch(view, settings)) is not None:
+            show(note)
 
     show((probe.turn or turn)(probe))
 
