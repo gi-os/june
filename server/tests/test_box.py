@@ -390,7 +390,8 @@ def test_an_address_on_this_computers_own_network_card_counts_as_this_computer(c
     monkeypatch.setattr(modelctl.socket, "socket", FakeSocket)
     _, _, program = pull(home.load_view(config("http://203.0.113.7:13305/v1")), "gpt-oss-20b", yes=True)
     assert program.ran == [["lemonade", "pull", "ggml-org/gpt-oss-20b-GGUF:MXFP4"]]  # its own address: run it here
-    code, out, program = pull(home.load_view(config("http://100.64.0.1:13305/v1")), "gpt-oss-20b", yes=True)
+    owned.clear()  # the same address on a computer that does not own it
+    code, out, program = pull(home.load_view(config("http://203.0.113.7:13305/v1")), "gpt-oss-20b", yes=True)
     assert program.ran == [] and "another computer" in out  # someone else's address: print the command
 
 
