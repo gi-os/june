@@ -198,11 +198,11 @@ def test_a_request_that_names_a_site_that_usually_asks_tells_june(real):
 # --- june browser: see the list, forget a site, clear it all ---
 
 
-def admin(tmp_path, *argv, running=False):
+def admin(tmp_path, *argv):
     config = tmp_path / "june.local.toml"
     config.write_text(f'[server]\ndata_dir = "{tmp_path / "data"}"\n')
     said: list[str] = []
-    code = browser_admin.run([*argv, "--config", str(config)], say=said.append, answers=lambda address, timeout: running)
+    code = browser_admin.run([*argv, "--config", str(config)], say=said.append)
     return code, said
 
 
@@ -222,14 +222,26 @@ def test_june_browser_lists_forgets_and_clears(tmp_path):
     assert admin(tmp_path, "sites") == (0, ["June's browser remembers no site asking for a person check."])
 
 
-def test_june_browser_changes_nothing_while_june_runs(tmp_path):
+def test_june_browser_clear_takes_no_site(tmp_path):
     path = tmp_path / "data" / "browser" / "sites.json"
     Sites(path).checked("shop.example", DAY)
-    for argv in (("forget", "shop.example"), ("clear",)):
-        code, said = admin(tmp_path, *argv, running=True)
-        assert code == 1 and said[0].startswith("June is running")  # she would write it back from memory
-    assert list(Sites(path).sites) == ["shop.example"]
-    assert admin(tmp_path, "sites", running=True)[0] == 0  # looking is fine
+    code, said = admin(tmp_path, "clear", "shop.example")
+    assert code == 2 and "june browser forget" in said[0]
+    assert list(Sites(path).sites) == ["shop.example"]  # nothing was cleared
+
+
+def test_a_running_server_takes_a_forget_or_a_clear_at_once(tmp_path):
+    path = tmp_path / "data" / "browser" / "sites.json"
+    running = Sites(path)  # what the server holds in memory
+    for site in ("shop.example", "shop.example", "cafe.example", "cafe.example"):
+        running.checked(site, DAY)
+    assert admin(tmp_path, "forget", "shop.example") == (0, ["Forgot shop.example."])
+    assert running.usually("shop.example", DAY) is None and running.usually("cafe.example", DAY) == (2, DAY)
+    running.checked("cafe.example", DAY)  # its next write keeps the forgetting
+    assert list(json.loads(path.read_text())) == ["cafe.example"]
+    assert admin(tmp_path, "clear")[0] == 0
+    running.checked("tea.example", DAY)
+    assert list(json.loads(path.read_text())) == ["tea.example"]
 
 
 def test_june_browser_is_a_command():

@@ -4,8 +4,8 @@
 - ``june browser forget <site>`` forgets one site. ``june browser clear`` forgets them all.
 
 This is browsing history, so it is kept with the browser's own data, in June's browser profile folder
-(``<data_dir>/browser/sites.json``). A running server holds it in memory and writes it back, so forget and clear
-refuse while June answers: stop her first (``june stop``), then start her again.
+(``<data_dir>/browser/sites.json``). A running server reads the file again whenever it changes, so forget and clear take
+effect at once, whatever port June listens on, and she never writes back a site they forgot.
 """
 
 from __future__ import annotations
@@ -13,15 +13,14 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from .checks import healthy
 from .devices import data_folder
-from .home import DEFAULT_PORT, load_view, resolve_config
+from .home import load_view, resolve_config
 from .person_check import Sites, site_of
 
 SITES_FILE = Path("browser") / "sites.json"
 
 
-def run(argv: list[str], *, say=print, answers=healthy) -> int:
+def run(argv: list[str], *, say=print) -> int:
     parser = argparse.ArgumentParser(
         prog="june browser",
         description="List the sites June's browser remembers asking for a person check, forget one, or clear them all.",
@@ -52,10 +51,9 @@ def run(argv: list[str], *, say=print, answers=healthy) -> int:
             say(f"  {site}  {times}  {last.isoformat()}")
         return 0
 
-    address = view.local_address if view is not None else f"http://127.0.0.1:{DEFAULT_PORT}"
-    if answers(address, timeout=2.0):
-        say("June is running and keeps this list in memory, so it would be written back. Stop her first (june stop), then try again.")
-        return 1
+    if args.action == "clear" and args.site:
+        say("june browser clear forgets every site and takes none. To forget one site: june browser forget <site>.")
+        return 2
     if args.action == "forget":
         site = site_of(f"https://{args.site}/") if args.site else ""
         if not site:

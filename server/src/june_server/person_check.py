@@ -365,6 +365,26 @@ class Sites:
         self.path = path
         # site -> (how many times, the last day, the day before that one: None until it asked twice)
         self.sites: dict[str, tuple[int, dt.date, dt.date | None]] = {}
+        self._seen: tuple | None = None  # the file as last read or written here
+        self._load()
+
+    def _stat(self) -> tuple | None:
+        try:
+            found = self.path.stat() if self.path is not None else None
+        except OSError:
+            return None
+        return (found.st_ino, found.st_size, found.st_mtime_ns) if found else None
+
+    def _fresh(self) -> None:
+        """Read the file again if it changed since: ``june browser forget`` and ``clear`` take effect in a running server at
+        once, and nothing writes back a site they forgot."""
+        if self.path is not None and self._stat() != self._seen:
+            self._load()
+
+    def _load(self) -> None:
+        self.sites = {}
+        self._seen = self._stat()
+        path = self.path
         if path is not None and path.is_file():
             try:
                 saved = json.loads(path.read_text())
@@ -384,6 +404,7 @@ class Sites:
         site = site_of(f"https://{site}/") if site else ""
         if not site:
             return
+        self._fresh()
         times, last, _ = self.sites.get(site, (0, None, None))
         self.sites[site] = (times + 1, day, last)
         if len(self.sites) > MOST_SITES:
@@ -394,6 +415,7 @@ class Sites:
     def usually(self, site: str, today: dt.date) -> tuple[int, dt.date] | None:
         """How many times and when last, for a site that asked at least twice within ``RECENT_DAYS``: its last two checks
         both fall in them (one recent check beside an old one is no habit)."""
+        self._fresh()
         times, last, before = self.sites.get(site, (0, today, None))
         if times < USUALLY or before is None or (today - before).days > RECENT_DAYS:
             return None
@@ -404,6 +426,7 @@ class Sites:
         limits, so www.quickbook.co.uk names quickbook.co.uk and quickbook.example.org never names quickbook.example.
         With ``names`` (the model at home only), a site's own name counts too, as a word of its own that isn't part of a
         host: "Quickbook" names quickbook.co.uk, "quickbook.io" doesn't."""
+        self._fresh()
         hosts = {registered_domain(host) for host in HOSTS.findall(text or "")}
         found = []
         for site in sorted(self.sites):
@@ -416,6 +439,7 @@ class Sites:
 
     def forget(self, site: str) -> None:
         """You forgot this site: nothing about it is kept."""
+        self._fresh()
         if self.sites.pop(site_of(f"https://{site}/"), None) is not None:
             self._save()
 
@@ -437,6 +461,7 @@ class Sites:
                     for site, (times, last, before) in self.sites.items()
                 }, file)  # fmt: skip
             os.replace(part, self.path)
+            self._seen = self._stat()
         except OSError as problem:
             log.warning("Couldn't keep the sites that ask for a person: %s", type(problem).__name__)
 
