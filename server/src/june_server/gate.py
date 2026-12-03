@@ -25,11 +25,12 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import shlex
 from collections.abc import Awaitable, Callable
 from typing import Any
 
 from . import commands as _commands
-from .sentinel import KINDS, UNKNOWN, Decision, Sentinel
+from .sentinel import KINDS, UNKNOWN, AuditError, Decision, Sentinel
 
 # Every tool June's model can call, and the kinds it can pass the gate as. ``tests/test_gate.py``
 # checks that each tool in ``brain.TOOLS`` is here and that each kind is one the Sentinel knows.
@@ -38,7 +39,7 @@ TOOL_KINDS: dict[str, tuple[str, ...]] = {
     "remember": ("memory.write",),
     "read_skill": ("memory.read",),
     "save_skill": ("skill.write",),
-    "run_command": ("command.safe", "command.run"),
+    "run_command": ("command.safe", "command.workspace", "command.run"),
     "read_file": ("file.read",),
     "write_file": ("file.write",),
     "list_files": ("file.list",),
@@ -107,6 +108,63 @@ def _sync(function: Callable[..., Any], *args: Any, **kwargs: Any) -> Callable[[
     return go
 
 
+# Local git subcommands in ``commands.SAFE_GIT`` that change the workspace. They run without a card, but
+# they are not reads: a paused June doesn't run them.
+GIT_WRITES = {"add", "commit", "restore", "switch", "checkout", "branch"}
+# ``git branch`` options. Only these are known to leave the branches as they are; any other option, an
+# abbreviation git would accept (--del, --unset-up) or a grouped short flag with another letter (-rd), counts
+# as a change. A name after a listing-only option still makes a branch, unless an option puts it in list mode.
+_BRANCH_LISTS = {"--list", "--show-current", "--contains", "--no-contains", "--merged", "--no-merged", "--points-at"}
+_BRANCH_READ_LONG = _BRANCH_LISTS | {"--all", "--remotes", "--verbose", "--sort", "--format", "--color", "--no-color",
+                                     "--column", "--no-column", "--abbrev", "--no-abbrev", "--ignore-case", "--omit-empty"}
+_BRANCH_READ_SHORT = set("arvli")  # -a -r -v -l -i, alone or grouped (-av)
+_BRANCH_VALUES = {"--sort", "--format", "--points-at"}  # their value can be the next word, even one starting with -
+_BRANCH_OPTIONAL = {"--contains", "--no-contains", "--merged", "--no-merged"}  # an optional value: never an option
+
+
+def _git_writes(words: list[str]) -> bool:
+    if words[:1] != ["git"] or len(words) < 2 or words[1] not in GIT_WRITES:
+        return False
+    if words[1] != "branch":
+        return True
+    names, listing, args, at = [], False, words[2:], 0
+    while at < len(args):
+        word, at = args[at], at + 1
+        if word == "--":
+            names += args[at:]
+            break
+        if word.startswith("--"):
+            option = word.split("=", 1)[0]
+            if option not in _BRANCH_READ_LONG:
+                return True
+            listing = listing or option in _BRANCH_LISTS
+            if "=" in word or at >= len(args):
+                continue
+            if option in _BRANCH_VALUES:
+                at += 1  # --sort refname: the word after is the option's value, not a branch name
+            elif option in _BRANCH_OPTIONAL and not args[at].startswith("-"):
+                at += 1  # --merged main; but in --merged -D x, -D is an option and is checked as one
+        elif word.startswith("-") and len(word) > 1:
+            if any(letter not in _BRANCH_READ_SHORT for letter in word[1:]):
+                return True
+        else:
+            names.append(word)
+    return bool(names) and not listing  # git branch [-a|-v|…] <name> makes one
+
+
+def safe_kind(line: str) -> str:
+    """For a line ``Commands.is_safe`` passed: ``command.workspace`` if a part of it changes the workspace, else
+    ``command.safe`` (a read)."""
+    for part in _commands.Commands.parts(line):
+        try:
+            words = shlex.split(part)
+        except ValueError:
+            return "command.workspace"
+        if _git_writes(words):
+            return "command.workspace"
+    return "command.safe"
+
+
 # --- the hands ----------------------------------------------------------------------------------
 
 
@@ -138,6 +196,10 @@ def goto(backend, url: str) -> Hand:
 
 def back(backend) -> Hand:
     return Hand("go back", lambda: backend.back())
+
+
+def scroll(backend, dy: float) -> Hand:
+    return Hand("scroll", lambda: backend.scroll(0, dy))
 
 
 def click(backend, ref: str) -> Hand:
@@ -226,12 +288,13 @@ class Gate:
 
     async def check(
         self, kind: str, target: str = "", detail: str = "", *, turn: dict | None = None, tainted: bool | None = None,
-        cost: Any = None, ask_anyway: bool = False,
+        cost: Any = None, ask_anyway: bool = False, count: bool = True,
     ) -> Decision:
         """The Sentinel's answer. ``ask_anyway`` is the caller's own approval on top of an ``allow``
-        (it can never loosen an ``ask`` or a ``deny``). ``tainted`` overrides what ``turn`` says."""
+        (it can never loosen an ``ask`` or a ``deny``). ``tainted`` overrides what ``turn`` says. ``count=False``
+        for a step that will read or send nothing: it uses no limit."""
         taint = self.tainted(turn) if tainted is None else tainted
-        return await self.sentinel.check(kind, target, detail, cost=cost, tainted=taint, at_least="ask" if ask_anyway else "allow")
+        return await self.sentinel.check(kind, target, detail, cost=cost, tainted=taint, at_least="ask" if ask_anyway else "allow", count=count)
 
     async def do(
         self, decision: Decision, hand: Hand, *, target: str = "", approval: str | None = None, cost: Any = None,
@@ -245,10 +308,19 @@ class Gate:
             raise Refused(decision.reason)
         if decision.needs_approval and not approval:
             raise Refused("This needs their OK first.")
-        spending = spends and KINDS.get(kind, UNKNOWN).spends and cost not in (None, "")
-        if why := self.sentinel.recheck(kind, cost=cost, hold=spending):
+        spec = KINDS.get(kind, UNKNOWN)
+        spending = spends and spec.spends and cost not in (None, "")
+        if why := self.sentinel.recheck(kind, target, cost=cost, hold=spending):
             self.sentinel.record(kind, target, f"stopped: {why}", ref=decision.id, approval=approval)
             raise Refused(why)
+        if approval and not spec.reads:
+            # An approval can wait a long time: the log must still be writable now, or nothing runs.
+            try:
+                self.sentinel.begin(kind, target, ref=decision.id, approval=approval)
+            except AuditError:
+                if spending:
+                    self.sentinel.release(cost)
+                raise Refused("June cannot write her log, so she is not acting") from None
         try:
             try:
                 value = await hand._go()
@@ -273,14 +345,14 @@ class Gate:
     async def act(
         self, kind: str, target: str, detail: str, turn: dict | None, hand: Hand, *,
         ask: Callable[[Decision], Awaitable[str | None]] | None = None, tainted: bool | None = None, cost: Any = None,
-        ask_anyway: bool = False,
+        ask_anyway: bool = False, count: bool = True,
     ) -> Acted:
         """Check, get the OK if it needs one, check again, carry out, record.
 
         ``ask`` is the approval the caller has right now (a Desk task's): it shows the owner the action and
         returns a word for the approval, or None for a no. Without it, an action that needs an OK comes back
         ``waiting``, for the caller to put on a card."""
-        decision = await self.check(kind, target, detail, turn=turn, tainted=tainted, cost=cost, ask_anyway=ask_anyway)
+        decision = await self.check(kind, target, detail, turn=turn, tainted=tainted, cost=cost, ask_anyway=ask_anyway, count=count)
         if decision.denied:
             return Acted(decision, why_not=decision.reason)
         approval = None

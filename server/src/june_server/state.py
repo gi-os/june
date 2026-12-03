@@ -223,6 +223,7 @@ class State:
         self.mcp = McpHub(settings)  # other tool servers, connected the first time a message needs their tools
         self._skill_changes: dict[str, tuple[str, bool, str]] = {}  # change id -> (skill, was new, commit)
         self._cloud_sources: set[str] | None = None  # chat sources noted while Claude answered (read when first needed)
+        self._cloud_lock = threading.RLock()  # the marks are read, changed and kept as one step: writers run on different threads
         self._wiki_lock = threading.Lock()
         self.boards: dict[str, Board] = {} if self.real else {board.id: board for board in sample.boards()}
         self.nights: list[Night] = [] if self.real else sample.nights()
@@ -596,25 +597,27 @@ class State:
     def cloud_chat_sources(self) -> frozenset[str]:
         """The sources of the facts June noted while Claude answered (in chat or in a Desk task). Those are
         Claude's to know; a fact noted while the model at home answered may hold what never leaves home."""
-        if self._cloud_sources is None:
-            try:
-                self._cloud_sources = set(json.loads((self.settings.server.data_dir / "cloud_chat_sources.json").read_text()))
-            except (OSError, ValueError, TypeError):
-                self._cloud_sources = set()
-        return frozenset(self._cloud_sources)
+        with self._cloud_lock:
+            if self._cloud_sources is None:
+                try:
+                    self._cloud_sources = set(json.loads((self.settings.server.data_dir / "cloud_chat_sources.json").read_text()))
+                except (OSError, ValueError, TypeError):
+                    self._cloud_sources = set()
+            return frozenset(self._cloud_sources)
 
     def _note_cloud_source(self, source_id: str) -> None:
         """Mark a source as noted while Claude answered. The whole new list replaces the old file in one step, and
         counts here only once it is kept: a failed save leaves the old marks as they were and tries again next time."""
-        known = self.cloud_chat_sources()
-        if source_id in known:
-            return
-        try:
-            _write_atomically(self.settings.server.data_dir / "cloud_chat_sources.json", json.dumps(sorted({*known, source_id})))
-        except OSError as problem:
-            log.warning("Couldn't keep which facts Claude noted: %s", problem.strerror)
-            return
-        self._cloud_sources = {*known, source_id}
+        with self._cloud_lock:
+            known = self.cloud_chat_sources()
+            if source_id in known:
+                return
+            try:
+                _write_atomically(self.settings.server.data_dir / "cloud_chat_sources.json", json.dumps(sorted({*known, source_id})))
+            except OSError as problem:
+                log.warning("Couldn't keep which facts Claude noted: %s", problem.strerror)
+                return
+            self._cloud_sources = {*known, source_id}
 
     def _tightened(self, brain, was) -> bool:
         """Whether your privacy settings got stricter for a cloud model since ``was`` was kept home: the cloud
@@ -948,8 +951,35 @@ class State:
             if name.startswith("browser_"):
                 return await self._browser_tool(name, args, approver, turn, read_before)
             if name in AGENT_TOOL_NAMES:
+                search_kind, counts = None, True
+                if name == "search_messages":
+                    # What it can read at all: connected, and not kept home from this model (nor by a kept space).
+                    withheld = frozenset(turn.get("withheld") or ())
+                    can_read = self.inbox.readable(withheld | self.agent_tools._in_kept_spaces(withheld))
+                    wanted = str(args.get("source") or "").strip().lower()
+                    counts = bool(can_read & {wanted} if wanted else can_read)  # nothing to read: the tool says why, using no limit
+                if name == "search_messages" and counts and not str(args.get("source") or "").strip():
+                    # No source means mail and Messages. Each is searched only if the gate allows it: one the owner
+                    # turned off narrows the search to the other, and the gate checks that one again below.
+                    # First the sources it can read at all (connected, not kept home), then the gate on those. Peeked,
+                    # not checked: the search itself is checked once below, so it counts once. A source at its limit
+                    # peeks as deny, so it is left out before anything else is counted.
+                    readable = can_read
+                    allowed = [source for source in ("mail", "messages") if source in readable and self.gate.sentinel.peek(f"{source}.read", name) == "allow"]
+                    if not allowed:  # the gate's own reason, for a source the search could have read
+                        blocked = next(source for source in ("mail", "messages") if source in readable)
+                        return self._not_done((await self.gate.check(f"{blocked}.read", name, turn=turn)).reason)
+                    if len(allowed) < len(readable):  # the gate turned one off: search only the other
+                        args = {**args, "source": allowed[0]}
+                    elif allowed == ["messages"]:
+                        search_kind = "messages.read"  # only Messages can be read: it is checked as that
+                    elif len(allowed) == 2 and not (await self.gate.check("messages.read", name, turn=turn)).allowed:
+                        # Both: the search is checked as mail below, and Messages here, so each counts against its
+                        # own limit. Messages past its limit narrows the search to mail.
+                        args = {**args, "source": "mail"}
                 kind, target = hands.agent_kind(name, args)
-                acted = await self.gate.act(kind, target, "", turn, hands.agent_tool(self.agent_tools, name, args, turn))
+                kind = search_kind or kind
+                acted = await self.gate.act(kind, target, "", turn, hands.agent_tool(self.agent_tools, name, args, turn), count=counts)
                 if not acted.ran:
                     return self._held(acted, turn)
                 said, line = acted.value
@@ -1008,25 +1038,28 @@ class State:
             return "Say which command.", None, None, None
         if self.commands.folder(folder) is None:
             return "That folder leaves the workspace.", None, None, None
-        if self.commands.is_safe(command):
-            acted = await self.gate.act("command.safe", command, why, turn, hands.command(self.commands, command, shell=False, folder=folder))
-            if not acted.ran:
-                return self._not_done(acted.why_not)
-            code, output = acted.value
-            return f"exit {code}\n{output or '(no output)'}", ToolLine(summary=f"ran {command[:60]}"), None, None
-        if len(command) > MOST_COMMAND:
-            # An approval shows the whole command, so it has to be short enough to read.
+        # A read-only basic passes as command.safe, local git that changes the workspace as command.workspace (both
+        # without a card unless the owner says otherwise), anything else as command.run, which asks.
+        safe = self.commands.is_safe(command)
+        too_long = len(command) > MOST_COMMAND  # an approval shows the whole command, so it has to be short enough to read
+        if too_long and not safe:
             return f"That command is too long to ask about ({len(command)} characters). Split it, or write a script with write_file and run that.", None, None, None
-        hand = hands.command(self.commands, command, shell=True, folder=folder)
-        acted = await self.gate.act("command.run", command, why, turn, hand, ask=self._desk_ask(approver, command, why, folder))
+        hand = hands.command(self.commands, command, shell=not safe, folder=folder)
+        kind = hands.safe_kind(command) if safe else "command.run"
+        acted = await self.gate.act(kind, command, why, turn, hand, ask=None if too_long else self._desk_ask(approver, command, why, folder))
         if acted.declined:
             return "They said no. Don't run it; tell them what you'd do instead, or stop.", ToolLine(summary=f"skipped {command[:60]}"), None, None
         if acted.ran:
-            self.gate.taint(turn, "command")  # a command can fetch from anywhere: what it printed is outside text
             code, output = acted.value
-            return f"exit {code}\n{output or '(no output)'}", ToolLine(summary=f"ran {command[:60]}"), None, None
+            if safe:
+                return f"exit {code}\n{output or '(no output)'}", ToolLine(summary=f"ran {command[:60]}"), None, None
+            self.gate.taint(turn, "command")  # a command can fetch from anywhere: what it printed is outside text
+            shown = fence(output, "command output") if output else "(no output)"  # redacted, and fenced as data
+            return f"exit {code}\n{shown}", ToolLine(summary=f"ran {command[:60]}"), None, None
         if not acted.waiting:
             return self._not_done(acted.why_not)
+        if too_long:
+            return f"That command needs their OK and is too long to ask about ({len(command)} characters). Split it.", None, None, None
         decision = acted.decision
         self._command_count += 1
         proposal = Proposal(
@@ -1119,9 +1152,11 @@ class State:
             # June doesn't put a card into a checkout ([actions] pay_with_saved_card): checkout is theirs.
             amount, currency = str(args.get("amount", "")).strip(), str(args.get("currency", "")).strip().upper()
             total = f" ({amount} {currency})" if re.fullmatch(r"\d{1,7}(?:\.\d{1,2})?", amount) and re.fullmatch(r"[A-Z]{3}", currency) else ""
-            said, _, chip, proposal = await self._browser_tool(
+            said, line, chip, proposal = await self._browser_tool(
                 "browser_ask_for_help", {"note": f"Check out and pay{total}, then hand the browser back"}, approver, turn, read_before
             )
+            if line is None:  # the gate held the hand-off back: nothing was handed over
+                return said, None, chip, proposal
             if approver is None:
                 said = (
                     "June doesn't pay with a saved card, so checkout is theirs: they have a card on Today and can take over "
@@ -1251,7 +1286,10 @@ class State:
         if name == "browser_read":
             return await page(f"read {domain_of(backend.url) or 'the page'}")
         if name == "browser_scroll":
-            await backend.scroll(0, -700 if args.get("direction") == "up" else 700)
+            try:
+                await self.gate.do(decision, hands.scroll(backend, -700 if args.get("direction") == "up" else 700), target=backend.url)
+            except Refused as stop:
+                return self._not_done(str(stop))
             return await page(f"scrolled {domain_of(backend.url) or 'the page'}")
         if name == "browser_back":
             if why_not := await now("browser.navigate", backend.url, hands.back(backend)):
@@ -1505,7 +1543,7 @@ class State:
             browser = await self.browser.approved()
             if browser is not backend or browser.url != page_url:
                 return False, f"The browser left the page you approved on {origin}, so June didn't sign in."
-            if why_not := self.gate.sentinel.recheck("browser.signin"):  # before the password is even fetched
+            if why_not := self.gate.sentinel.recheck("browser.signin", site):  # before the password is even fetched
                 return False, why_not
             try:
                 password = await asyncio.to_thread(self.passwords.password, account.id)
@@ -1623,7 +1661,7 @@ class State:
                 return False, f"The total on the page isn't {amount} {currency} anymore, so nothing was paid. Ask June again."
             if not (self.settings.actions.pay_with_saved_card and self.gate.sentinel.caps_set()):
                 return False, "Paying with a saved card needs both spending caps set, so nothing was paid. Check out in the browser."
-            if why_not := self.gate.sentinel.recheck("browser.checkout", cost=amount):  # before the card is even fetched
+            if why_not := self.gate.sentinel.recheck("browser.checkout", url, cost=amount):  # before the card is even fetched
                 return False, why_not
             try:
                 details = await asyncio.to_thread(self.passwords.card, card.id)
@@ -1772,8 +1810,9 @@ class State:
         shown = json.dumps(args, ensure_ascii=False, sort_keys=True)
         label = f"{tool} on {server.name}"[:60]
         kind = "mcp.call" if self.mcp.needs_ok(name) else "mcp.trusted"
-        # After mail or Messages were read, even a tool that runs at once waits for their OK.
-        decision = await self.gate.check(kind, f"{server.name}/{tool}", shown, turn=turn, ask_anyway=bool((turn or {}).get("read")))
+        # After outside text (a page, a tool's answer, mail or Messages), even a tool that runs at once waits for
+        # their OK: what June sends it, she composed (``mcp.trusted`` escalates on taint).
+        decision = await self.gate.check(kind, f"{server.name}/{tool}", shown, turn=turn)
         if decision.denied:
             return self._not_done(decision.reason)
         approval = None
