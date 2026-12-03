@@ -463,6 +463,9 @@ class Workroom:
                 hello = await self._hello()
         except TimeoutError:
             words = "The workroom did not start in time"
+        except BaseException:  # cancelled while it started (a caller's own time ran out): stop what was spawned first
+            await asyncio.shield(self.stop())
+            raise
         if hello is None:
             await self._settle()
             message = self._why_stopped(words)
