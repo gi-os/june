@@ -559,6 +559,10 @@ class AgentTools:
         # Whole words only, in the order asked, each as often as asked: "pay" and "rent" are in "Repay rental deposit" but it
         # is not "Pay rent", and "from savings to checking" is not "from checking to savings".
         found = exact or [i for i in open_ones if words and _in_order(words, _title_words(i["title"]))]
+        if found and not exact:  # one that has the same words in another order is another candidate: then they are asked which
+            loose = [i for i in open_ones if set(words) <= set(_title_words(i["title"]))]
+            if len(loose) > len(found):
+                found = loose
         if not found:
             return None, "No open reminder matches that. Ask them which one they mean."
         if len(found) > 1:

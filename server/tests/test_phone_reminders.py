@@ -656,7 +656,7 @@ def test_a_tick_off_the_phone_could_not_do_puts_the_reminder_back_on_today(phone
     (task,) = tasks(phone)
     assert state.importer.items("reminders")["r1"]["data"]["done"] is True  # June says so now
     report(phone, task["id"], "failed", error="No access to Reminders")
-    assert state.importer.items("reminders")["r1"]["data"]["done"] is False
+    assert not state.importer.items("reminders")["r1"]["data"].get("done")
     assert use(phone, state, "complete_reminder", title="Pay rent").startswith("Asked their phone to tick off")  # and they can try again
 
 
@@ -717,3 +717,20 @@ def test_a_full_queue_makes_room_with_finished_tasks_and_never_drops_one_waiting
     waiting = {t["reminder"]["title"] for t in tasks(phone)}
     assert "Pay rent" in waiting  # the oldest of all is still there, and nothing it waits for was dropped
     assert len(state.phone._tasks) == 4  # all four wait, so none could make room for the others
+
+
+def test_another_reminder_with_the_same_words_in_a_different_order_is_asked_about_not_skipped(phone):
+    state = june(phone)
+    send_items(phone, "reminders", {"id": "t1", "kind": "reminder", "title": "Transfer from checking to savings"},
+               {"id": "t2", "kind": "reminder", "title": "Transfer from savings to checking, then email Dana"})
+    said = use(phone, state, "complete_reminder", title="Transfer from savings to checking")
+    assert said.startswith("More than one matches") and tasks(phone) == []
+
+
+def test_putting_a_reminder_back_leaves_it_exactly_as_the_phone_sent_it(phone):
+    state = june(phone)
+    before = dict(state.importer.items("reminders")["r1"]["data"])
+    use(phone, state, "complete_reminder", title="Pay rent")
+    (task,) = tasks(phone)
+    report(phone, task["id"], "failed", error="No")
+    assert state.importer.items("reminders")["r1"]["data"] == before  # no marker left, so nothing looks edited
