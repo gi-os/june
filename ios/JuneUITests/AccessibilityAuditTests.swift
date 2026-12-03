@@ -321,7 +321,8 @@ final class AccessibilityAuditTests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["stat-Spent"].waitForExistence(timeout: 15))
         expandSheet(app)
         ignoresHiddenScreen = true
-        try audit(app, screen: "Budget app", stops: [.start, .end], endMarker: last)
+        // The strip under the navigation bar's glass is left out, as on Days: text there is measured against the blur.
+        try audit(app, screen: "Budget app", stops: [.start, .end], fadedTop: 100, endMarker: last)
     }
 
     @MainActor
