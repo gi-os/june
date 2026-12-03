@@ -376,6 +376,20 @@ final class AppStore {
         notificationOfferPending = true
     }
 
+    /// "Set up June at home" is showing (from the welcome).
+    var showFirstRun = false
+
+    /// Pairs for the first-run steps and answers nil, or why not. The steps show the reason themselves, so the
+    /// Settings link and its message are left empty.
+    func firstRunPair(_ link: PairingLink) async -> String? {
+        pairingNote = nil
+        pairingLinkMessage = nil
+        await pair(with: link)
+        defer { pairingLinkMessage = nil }
+        if pairingLinkMessage != nil, pairingNote == nil { return nil }
+        return pairingNote ?? "Could not pair."
+    }
+
     /// A pairing link waiting for the person to confirm it in Settings. Nothing changes until they do.
     var pairingLink: PairingLink?
     /// What happened to the last link (paired, or it could not be read). Settings shows it at the top.
@@ -389,6 +403,7 @@ final class AppStore {
             if url.scheme?.lowercased() == "june", url.host()?.lowercased() == "pair" {
                 pairingNote = nil
                 showWelcome = false
+                showFirstRun = false   // a link from outside goes to Settings, where it is read and confirmed
                 pairingLink = nil
                 pairingLinkMessage = "Could not read this pairing link."
                 setupDismissed = true
@@ -400,6 +415,7 @@ final class AppStore {
         case .pair(let pairing):
             pairingNote = nil
             showWelcome = false
+            showFirstRun = false   // guided setup steps aside: Settings shows this link and waits for the tap
             pairingLink = pairing
             pairingLinkMessage = nil
             setupDismissed = true   // Setup would cover Settings; it comes back with the next load if it's still needed.

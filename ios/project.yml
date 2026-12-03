@@ -66,7 +66,7 @@ targets:
           - remote-notification
         BGTaskSchedulerPermittedIdentifiers:
           - $(PRODUCT_BUNDLE_IDENTIFIER).tasks
-        NSCameraUsageDescription: June uses the camera when you take a photo to show it.
+        NSCameraUsageDescription: June uses the camera when you take a photo to show it, and to scan the code your computer shows when you set June up.
         NSMicrophoneUsageDescription: June listens during calls and when you record a meeting.
         NSSpeechRecognitionUsageDescription: June turns what you say into text on your phone during calls.
         NSCalendarsFullAccessUsageDescription: June reads your calendar and sends it to your June server, to fill in your days and prepare for meetings. June also adds events you ask for.
