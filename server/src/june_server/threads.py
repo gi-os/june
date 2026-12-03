@@ -916,7 +916,13 @@ class Chat:
             # this message.
             answer = None
             try:
-                thinking = state.think(item.text, brain, item.images, thread=item.thread, notes=notes)
+                # Only `auto` lets the server choose: a stuck turn at home may then go to Claude (hustle.py). Not in a
+                # side thread that keeps its turns home (``_route``): what it started from never leaves home, or it
+                # leans on a card a cloud model never sees.
+                record = self.threads.get(item.thread)
+                kept_home = record is not None and (self._private(record) or (record.card and not item.images))
+                hand_off = item.agent == "auto" and not kept_home
+                thinking = state.think(item.text, brain, item.images, hand_off=hand_off, thread=item.thread, notes=notes)
                 async for kind, value in watch.watching(thinking, brain, asked):
                     if kind == "done":
                         answer = value
