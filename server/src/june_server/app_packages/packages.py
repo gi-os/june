@@ -447,8 +447,19 @@ class Packages:
         record.updated_at, record.reviewed = self._now().isoformat(), reviewed or record.reviewed
         record.hosts = [host.host for host in manifest.hosts]
         self.store.replace(record, package)
+        try:
+            await self._after_update(record, manifest)
+        except BaseException:
+            await self.runtime.stop(record.install_id)
+            self.store.roll_back(record.install_id)  # a version whose tools don't start doesn't stay
+            raise
+
+    async def _after_update(self, record: Record, manifest: Manifest) -> None:
         if manifest.tools_run:
             listed = {tool.name: tool for tool in await self.runtime.list_tools(record, manifest)}
+            missing = [tool.name for tool in manifest.tools if tool.name not in listed]
+            if missing:
+                raise RunFailed(f"its tools program doesn't have {', '.join(missing)[:80]}")
             old_pins, old_defs = dict(record.pins), dict(record.tool_defs)
             record.pins = {tool.name: pin(listed[tool.name]) for tool in manifest.tools if tool.name in listed}
             record.tool_defs = {tool.name: definition(listed[tool.name]) for tool in manifest.tools if tool.name in listed}
