@@ -10,6 +10,9 @@ final class MockJobsState: @unchecked Sendable {
     private var jobs = MockJobsState.seed()
     private var runs: [String: [JobRun]] = MockJobsState.seedRuns()
     private var pending: [String: JobPatch] = [:]
+    /// When a paused job was due, so resuming puts it back; and when a started run is over.
+    private var pausedNext: [String: Date] = [:]
+    private var runningUntil: [String: Date] = [:]
     private var pendingJob: [String: String] = [:]
     private var counter = 0
 
@@ -46,11 +49,20 @@ final class MockJobsState: @unchecked Sendable {
         ]
     }
 
-    func reset() { locked { jobs = Self.seed(); runs = Self.seedRuns(); pending = [:]; pendingJob = [:]; counter = 0 } }
+    func reset() { locked { jobs = Self.seed(); runs = Self.seedRuns(); pending = [:]; pendingJob = [:]; pausedNext = [:]; runningUntil = [:]; counter = 0 } }
+
+    /// A run that was started is over after a moment: the job stops running and its last run is the new one.
+    private func settleRuns() {
+        let now = Date.now
+        for (id, until) in runningUntil where until <= now {
+            runningUntil[id] = nil
+            if let i = jobs.firstIndex(where: { $0.id == id }) { jobs[i].running = nil }
+        }
+    }
 
     /// Soonest first, paused ones last.
     func list() -> [Job] {
-        locked { jobs.sorted { a, b in
+        locked { settleRuns(); return jobs.sorted { a, b in
             if a.paused != b.paused { return !a.paused }
             return (a.nextAt ?? .distantFuture) < (b.nextAt ?? .distantFuture)
         } }
@@ -72,7 +84,11 @@ final class MockJobsState: @unchecked Sendable {
         locked {
             guard let i = jobs.firstIndex(where: { $0.id == id }) else { return .notFound }
             // Pause and resume apply at once, on any job. Pausing an app's job pauses its background part only.
-            if let paused = change.paused { jobs[i].paused = paused; if paused { jobs[i].nextAt = nil } }
+            if let paused = change.paused {
+                if paused, !jobs[i].paused { pausedNext[id] = jobs[i].nextAt; jobs[i].nextAt = nil }
+                if !paused, jobs[i].paused { jobs[i].nextAt = pausedNext.removeValue(forKey: id) ?? Self.ahead(3) }
+                jobs[i].paused = paused
+            }
             let touchesWhat = change.at != nil || change.repeatEvery != nil || change.prompt != nil
             guard touchesWhat else { return .job(jobs[i]) }
             guard jobs[i].canChange == true else { return .cantChange }
@@ -112,7 +128,12 @@ final class MockJobsState: @unchecked Sendable {
             let run = JobRun(id: "run_now_\(counter)", at: .now, result: .done, summary: "Ran when asked")
             runs[id, default: []].insert(run, at: 0)
             jobs[i].last = run
-            return jobs[i]
+            // The answer is the job as the run starts. It is over a moment later.
+            runningUntil[id] = Date.now.addingTimeInterval(0.3)
+            var started = jobs[i]
+            started.running = true
+            jobs[i].running = true
+            return started
         }
     }
 

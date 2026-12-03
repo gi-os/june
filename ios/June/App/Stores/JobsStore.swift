@@ -87,6 +87,19 @@ final class JobsStore {
         } catch { fail(error) }
     }
 
+    /// While a started run is going, looks again at the job and its runs until it is over, so Run now comes back and the
+    /// result shows. Stops when the run ends, the screen goes (the caller's task is cancelled) or the connection changes.
+    func followRun(id: String, every pause: Duration = .seconds(2), upTo times: Int = 60) async {
+        let mine = generation
+        for _ in 0..<times {
+            guard jobs.first(where: { $0.id == id })?.running == true else { return }
+            do { try await Task.sleep(for: pause) } catch { return }
+            guard mine == generation else { return }
+            await load()
+            if let job = jobs.first(where: { $0.id == id }) { await loadRuns(job) }
+        }
+    }
+
     /// Whether Delete is offered: app jobs, check-ins and the nightly work can only be paused.
     static func canDelete(_ job: Job) -> Bool { job.canDelete == true }
 

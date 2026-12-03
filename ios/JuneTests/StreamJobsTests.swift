@@ -199,6 +199,10 @@ struct JobsStoreTests {
         #expect(store.jobs.last?.id == first.id && store.jobs.last?.paused == true)
         await store.setPaused(false, for: first)
         #expect(store.jobs.first?.paused == false && store.jobs.contains { $0.id == first.id && !$0.paused })
+        // Resuming puts its schedule back: it is due again, and in its place in the order.
+        let resumed = try #require(store.jobs.first { $0.id == first.id })
+        #expect(resumed.nextAt != nil && JobText.next(resumed).hasPrefix("Next "))
+        #expect(store.jobs.first?.id == first.id)
     }
 
     @Test func runNowAddsARun() async throws {
@@ -210,6 +214,19 @@ struct JobsStoreTests {
         await store.runNow(plants)
         #expect((store.runs["job_plants"]?.count ?? 0) == before + 1)
         #expect(store.jobs.first { $0.id == "job_plants" }?.last?.summary == "Ran when asked")
+    }
+
+    @Test func aRunThatWasStartedIsFollowedUntilItIsOver() async throws {
+        let store = makeStore()
+        await store.load()
+        let plants = try #require(store.jobs.first { $0.id == "job_plants" })
+        await store.runNow(plants)
+        #expect(store.jobs.first { $0.id == "job_plants" }?.running == true)       // Run now is off while it runs
+        await store.followRun(id: "job_plants", every: .milliseconds(120), upTo: 40)
+        let after = try #require(store.jobs.first { $0.id == "job_plants" })
+        #expect(after.running != true && after.last?.summary == "Ran when asked")   // and back on once it is over
+        // A job that isn't running isn't followed at all.
+        await store.followRun(id: "job_mail", every: .seconds(60), upTo: 1)
     }
 
     @Test func aJobYouMadeCanBeDeleted() async throws {
