@@ -678,3 +678,11 @@ def test_reminder_titles_shown_to_the_model_taint_the_turn(phone):
     turn: dict = {}
     said, *_ = line_of(phone, state, "complete_reminder", turn, title="Buy")
     assert "More than one matches" in said and state.gate.tainted(turn)
+
+
+def test_a_rule_made_while_a_batch_waits_for_its_first_title_holds_it_too(phone):
+    state = june(phone)
+    _, _, _, proposal = line_of(phone, state, "add_to_reminders", {"read": True}, items=[{"title": "Buy milk"}, {"title": "Pay Dana"}])
+    state.gate.sentinel.add_rule("reminders.add", "Buy *", "deny")
+    assert approve_and_wait(phone, proposal)["status"] == "failed"
+    assert tasks(phone) == []
