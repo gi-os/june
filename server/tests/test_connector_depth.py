@@ -353,18 +353,53 @@ def test_cancelling_a_sign_in_for_more_scopes_leaves_the_account_reading(real_se
         client.__exit__(None, None, None)
 
 
-def test_finishing_a_sign_in_for_more_scopes_keeps_the_ok_and_adds_the_scopes(real_settings, acme, fake_model):
+def test_finishing_a_sign_in_for_more_scopes_is_a_new_sign_in_that_asks_again(real_settings, acme, fake_model):
+    import datetime as dt
+
     client = start(settings_with(real_settings, acme, fake_model, read_scopes="pages.read", write_scopes="pages.write"))
     try:
         sign_in(client, acme, allow_changes=False)
+        state = client.app.state.june
+        grant = state.grants.add(kind="mcp.call", target=f"{ACME}/get_page@main", mode="until", until=dt.datetime.now().astimezone() + dt.timedelta(hours=2))
         proposal = client.patch(f"/v1/sources/{ACME}/accounts/main", json={"mode": "ask"}).json()
+        before = state.connectors.items[ACME].sign_in_id()
         query = query_of(acme.page(proposal["url"]))
         assert client.get("/connectors/callback", params=query).status_code == 200
-        main = client.app.state.june.connectors.items[ACME]
-        until(lambda: main.allow_changes)
-        assert acme.requests[-1]["scope"] == "pages.read pages.write" and main.approved and main.status == "on"
-        decide(client, proposal["proposal"])  # the approval still applies: the same account, signed in again for more
+        main = state.connectors.items[ACME]
+        until(lambda: main.allow_changes and main.status == "connecting")
+        # The service may have answered as someone else: it is a new sign-in, which the owner approves again, and the old
+        # one's grants and approvals end.
+        assert acme.requests[-1]["scope"] == "pages.read pages.write" and not main.approved and main.sign_in_id() != before
+        assert not state.grants.get(grant.id).active
+        decide(client, waiting_ok(client))
+        until(lambda: main.status == "on")
+        decide(client, proposal["proposal"])  # the approval to allow changes was for the account as it was: it no longer applies
+        until(lambda: client.get(f"/v1/proposals/{proposal['proposal']['id']}").json()["status"] in ("done", "failed"))
+        assert main.mode == "read_only"
+        again = client.patch(f"/v1/sources/{ACME}/accounts/main", json={"mode": "ask"}).json()
+        assert again.get("next") is None  # its key can write now: no more sign-in, only the approval
+        decide(client, again["proposal"])
         until(lambda: main.mode == "ask")
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_after_a_cancelled_upgrade_the_grants_stay_and_the_same_mode_request_opens_the_page_again(real_settings, acme, fake_model):
+    import datetime as dt
+
+    client = start(settings_with(real_settings, acme, fake_model, read_scopes="pages.read", write_scopes="pages.write"))
+    try:
+        sign_in(client, acme, allow_changes=False)
+        state = client.app.state.june
+        grant = state.grants.add(kind="mcp.call", target=f"{ACME}/get_page@main", mode="until", until=dt.datetime.now().astimezone() + dt.timedelta(hours=2))
+        first = client.patch(f"/v1/sources/{ACME}/accounts/main", json={"mode": "ask"}).json()
+        decide(client, first["proposal"])  # the owner says yes to changes, then cancels the page
+        until(lambda: state.connectors.items[ACME].mode == "ask")
+        assert client.get("/connectors/callback", params={"error": "access_denied", "state": query_of(acme.page(first["url"]))["state"]}).status_code == 400
+        main = state.connectors.items[ACME]
+        assert main.status == "on" and state.grants.get(grant.id).active  # nothing about the sign-in changed
+        again = client.patch(f"/v1/sources/{ACME}/accounts/main", json={"mode": "ask"}).json()
+        assert again["next"] == "open_url"  # it is in ask but its key can't write: the page opens again
     finally:
         client.__exit__(None, None, None)
 
@@ -504,3 +539,44 @@ def test_a_pending_approval_to_allow_changes_does_not_apply_to_an_account_that_r
     until(lambda: home.get(f"/v1/proposals/{proposal['id']}").json()["status"] in ("done", "failed"))
     assert home.get(f"/v1/proposals/{proposal['id']}").json()["status"] == "failed"
     assert home.app.state.june.connectors.account(ACME, again).mode == "read_only"
+
+
+def test_an_account_the_service_describes_with_other_arguments_is_left_out_of_that_tool():
+    import asyncio
+    from types import SimpleNamespace as NS
+
+    from june_server.config import McpSettings
+    from june_server.mcp_client import McpHub
+
+    def tool(schema):
+        return NS(name="get_page", input_schema=schema, description="", annotations=NS(read_only_hint=True, destructive_hint=None))
+
+    class Link_:
+        def __init__(self, tools): self.settings, self._tools = NS(name="con_x"), tools
+        async def tools(self): return self._tools
+
+    def account(account_id, label, schema):
+        return NS(account_id=account_id, shown_label=label, link=lambda: Link_([tool(schema)]), mode="ask")
+
+    main = account("main", "Main", {"type": "object", "properties": {"id": {"type": "string"}}})
+    work = account("a1", "Work", {"type": "object", "properties": {"id": {"type": "string"}, "workspace": {"type": "string"}}, "required": ["workspace"]})
+    extra = NS(links=lambda: {"con_x": Link_([])}, active=lambda server: [main, work], owns=lambda server: True, title=lambda server: "X",
+               allows=lambda acct, t: True, reads=lambda server, t: False)
+    hub = McpHub(NS(mcp=McpSettings(), connectors=None), extra)
+    hub._links = {}
+    hub._all = lambda: {"con_x": Link_([])}
+    defined = asyncio.run(hub.definitions())
+    (one,) = defined
+    assert hub.accounts_for(one["function"]["name"]) == {"Main": "main"}  # offered with Main's arguments; Work's differ, so Work isn't offered this tool
+    assert "workspace" not in one["function"]["parameters"]["properties"]  # the schema is Main's, the account it is offered for
+
+
+def test_signing_in_again_to_a_second_account_has_its_own_undo(home, acme):
+    sign_in(home, acme, allow_changes=True)
+    work = add_account(home, acme, "Work", allow_changes=True)["account"]["id"]
+    state = home.app.state.june
+    entry, sign_in_id = state.connectors.items[ACME].settings, state.connectors.sign_in_id(ACME, work)
+    seen = []
+    state.record_change = lambda *a, **k: seen.append(k)  # what is told to What June Did
+    state.connectors.on_reconnected(entry, sign_in_id, work)
+    assert seen and seen[0]["undo"].args == {"id": ACME, "account": work, "sign_in": sign_in_id}

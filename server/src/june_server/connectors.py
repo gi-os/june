@@ -220,10 +220,9 @@ class Connector(McpSignIn):
             return
         staged, self.tokens, self._live_tokens, self._upgrading = self.tokens, live, None, False
         if done and staged.signed_in():
-            was_approved = live.approved()
+            # The new tokens replace the old, and they are a new sign-in in every way: the service may have answered as someone else,
+            # so the owner's OK, the grants and the approvals for the old one don't carry over (``_signed_in`` asks again).
             staged.path.replace(live.path)
-            if was_approved:
-                live.approve()
             self.allow_changes = True
         else:
             staged.clear()  # cancelled or turned down: the account keeps the sign-in it had
@@ -286,21 +285,21 @@ class Connector(McpSignIn):
         return result
 
     def _signed_in(self, task: asyncio.Task) -> None:
+        if task is not self._sign_in:
+            return  # started again or cancelled on purpose: whoever did that has said how things stand (a cancelled upgrade included)
         super()._signed_in(task)
-        upgraded = False
-        if self._live_tokens is not None and task is self._sign_in:
+        if self._live_tokens is not None:
             done = self.status == "on"
             self.end_upgrade(done)
-            upgraded = done  # the same account, signed in again for more scopes: not another sign-in
             if not done:  # the page was turned down, or it didn't finish: the working sign-in is still there
                 self.status, self.detail = ("on", None) if self.approved else ("off", None)
+                return
         if self.status == "on":
             self.expired = False
-            if not upgraded:
-                self.generation += 1
-                if self.tokens is not None:
-                    self.tokens.new_sign_in()  # What June Did keeps which sign-in a connection was: an Undo is for that one
-                self.sign_in_changed(self.id, self.account_id)  # a grant for its tools was for the sign-in before: perhaps another account
+            self.generation += 1
+            if self.tokens is not None:
+                self.tokens.new_sign_in()  # What June Did keeps which sign-in a connection was: an Undo is for that one
+            self.sign_in_changed(self.id, self.account_id)  # a grant for its tools was for the sign-in before: perhaps another account
             if not self.approved:
                 self.waiting_for_ok()  # signed in, but not June's to use until they approve it
             self.signed_in_hook(self)
@@ -360,7 +359,7 @@ class Connectors:
         self._looked: dt.datetime | None = None
         self._connecting: dict[str, float] = {}  # the sample server: when "connecting" began
         self._soon: set[asyncio.Task] = set()
-        self.on_reconnected: Callable[[Entry, str | None], None] = lambda entry, sign_in: None  # signed in again, already approved (set by the State)
+        self.on_reconnected: Callable[[Entry, str | None, str], None] = lambda entry, sign_in, account: None  # signed in again, already approved (set by the State)
         self.on_suggested: Callable[[Entry, str, str], None] = lambda entry, why, origin: None  # a new suggestion: (entry, why, "mail" or "chat"), set by the State
         # Told when a connector is signed in and not yet approved: the server asks the owner (State sets it). Until then it stays connecting.
         self.ask_to_connect: Callable[[Connector], None] = lambda connector: None
@@ -616,7 +615,7 @@ class Connectors:
         if connector.status == "on":  # signed in again, and approved before: no card, so it is said here
             self.suggestions.done(connector.id)
             try:
-                self.on_reconnected(connector.settings, connector.sign_in_id())
+                self.on_reconnected(connector.settings, connector.sign_in_id(), connector.account_id)
             except Exception as problem:  # noqa: BLE001 - the log is a bonus: it never fails a sign-in
                 log.warning("Couldn't say that a connector was signed in again: %s", type(problem).__name__)
         else:

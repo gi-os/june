@@ -70,7 +70,7 @@ async def change_account(
     proposal, nxt, url = None, None, None
     if body.mode is not None:
         proposal = await state.change_connector_mode(source_id, account_id, body.mode)
-        if body.mode == "ask" and account.mode != "ask" and account.status == "on" and not account.allow_changes and account.settings.write_scopes.strip():
+        if body.mode == "ask" and account.status == "on" and not account.allow_changes and account.settings.write_scopes.strip():
             # It signed in with read scopes alone: the rest has to be asked for (the mode follows once they approve).
             result = await connectors.reauthorize(source_id, account_id, _base(state, request))
             nxt, url = result.next, result.url

@@ -348,7 +348,6 @@ class McpHub:
                 for own_name, tool in found.items():
                     by_name.setdefault(own_name, tool)
             for tool in by_name.values():
-                schema = dict(tool.input_schema or {})
                 allowed = []
                 if connector:
                     for account, found in per_account:
@@ -356,9 +355,15 @@ class McpHub:
                         if own is not None:
                             self._tools_seen[(server_name, account.account_id, tool.name)] = own
                             if self._extra.allows(account, own):
-                                allowed.append(account)
+                                allowed.append((account, own))
                     if not allowed:
                         continue  # read only: no account may use a tool that changes things, so it isn't offered at all
+                    # Offered with the first allowed account's own description; an account the service describes differently
+                    # (other arguments) is left out of this tool, so a call is never built from another account's schema.
+                    tool = allowed[0][1]
+                    first = json.dumps(tool.input_schema or {}, sort_keys=True)
+                    allowed = [account for account, own in allowed if json.dumps(own.input_schema or {}, sort_keys=True) == first]
+                schema = dict(tool.input_schema or {})
                 if len(json.dumps(schema)) > MOST_SCHEMA:
                     continue  # too big to be worth the model's room
                 if len(defined) >= self.settings.most_tools:

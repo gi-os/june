@@ -626,10 +626,10 @@ class State:
             available=lambda args: self.connectors.is_current(str(args.get("id", "")), args.get("sign_in"), str(args.get("account") or "main")),  # not once it is signed out or in again
         )
 
-        def reconnected(entry, sign_in: str | None) -> None:
-            self.record_change(  # the new sign-in has no card to say it: its Disconnect is for this one
-                "connected", f"Signed in to {entry.name} again", detail=entry.does, key=f"sign_in:{entry.id}:{sign_in}",
-                undo=Undo("connector.disconnect", "Disconnect", {"id": entry.id, "sign_in": sign_in}),
+        def reconnected(entry, sign_in: str | None, account: str = "main") -> None:
+            self.record_change(  # the new sign-in has no card to say it: its Disconnect is for this one (this account's)
+                "connected", f"Signed in to {entry.name} again", detail=entry.does, key=f"sign_in:{entry.id}:{account}:{sign_in}",
+                undo=Undo("connector.disconnect", "Disconnect", {"id": entry.id, "account": account, "sign_in": sign_in}),
             )
 
         def suggested(entry, why: str, origin: str) -> None:
