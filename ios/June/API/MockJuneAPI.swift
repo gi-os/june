@@ -134,7 +134,7 @@ struct MockJuneAPI: JuneAPI {
 
     func status() async throws -> ServerStatus {
         ServerStatus(version: "0.1.0",
-                     brain: .init(where: .local, model: "local-model"),
+                     brain: Self.cloudBrainDemo ? .init(where: .cloud, model: "claude-opus-5-5") : .init(where: .local, model: "local-model"),
                      machines: [.init(role: .gpu, online: true, detail: "GPU box, model ready"),
                                 .init(role: .server, online: true, detail: "Home server, up 12 days"),
                                 .init(role: .mac, online: false, detail: "Mac mini, offline")],
@@ -277,6 +277,8 @@ struct MockJuneAPI: JuneAPI {
     /// `-JuneCheckIn YES` adds a morning check-in to Today and puts it behind a long conversation,
     /// so its Reply has to page back through the chat (for UI tests).
     static let checkInDemo = LaunchFlags.bool("JuneCheckIn")
+    /// `-JuneCloudBrain YES`: the sample server answers as a Claude server, for screenshots and UI tests.
+    static let cloudBrainDemo = LaunchFlags.bool("JuneCloudBrain")
     static let checkInMessage = Message(id: "msg_checkin_morning", role: .june,
                                         text: "The GPU box is still offline. Want the SSH steps before tonight?",
                                         createdAt: at(todayKey, 7, 45), memory: [], tools: [], skills: [], model: "local-model")

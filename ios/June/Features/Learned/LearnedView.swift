@@ -154,11 +154,12 @@ struct LearnedView: View {
                 ChangeCard(change: change)
             }
 
-            Label("All of this stays on your devices", systemImage: "lock")
+            Label(store.staysHomeLine, systemImage: "lock")
                 .font(.caption)
                 .foregroundStyle(Color.ink3)
+                .multilineTextAlignment(.center)
                 .padding(.horizontal, 12).padding(.vertical, 6)
-                .background(Color.card, in: Capsule())
+                .background(Color.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .frame(maxWidth: .infinity)
                 .padding(.top, 2)
         }

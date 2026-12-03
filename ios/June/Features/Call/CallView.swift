@@ -116,9 +116,8 @@ struct CallView: View {
     }
 
     private var privacyText: String {
-        if store.runsInTheCloud { return "Cloud · Claude" }
-        guard store.agent == .claude else { return "Private · at home" }
-        return "Cloud · \(store.activeAgent?.name ?? "agent")"
+        PrivacyText.callLabel(atHome: store.staysAtHome, inTheCloud: store.runsInTheCloud,
+                              claudeAgent: store.agent == .claude ? (store.activeAgent?.name ?? "agent") : nil)
     }
 
     private var topBar: some View {

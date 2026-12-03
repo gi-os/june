@@ -166,9 +166,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Privacy")
                 } footer: {
-                    Text(store.runsInTheCloud
-                         ? "June runs on Claude, in the cloud. What you turn off here never leaves home."
-                         : "June answers with models on your machines at home. Cloud agents see only what you allow here.")
+                    Text(PrivacyText.settingsNote(atHome: store.staysAtHome, inTheCloud: store.runsInTheCloud))
                 }
 
                 if let work = privacy.privacy?.spaces?.first(where: { $0.id == "work" }) {
