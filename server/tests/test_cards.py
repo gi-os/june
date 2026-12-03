@@ -36,20 +36,25 @@ def shop(browsing):
     card went in, for ``charges`` (the page's own total unless a test changes it)."""
     client, june, fake = browsing
     issuer = FakeIssuer(NUMBER)
-    june.cards = Cards(june.settings.server.data_dir, issuer, on_change=june._card_changed)
+    june.cards = Cards(june.settings.server.data_dir, issuer, on_change=june._card_changed, name="Sam Shopper")
     june.cards.on_extra = june._charged_more
     filled: list[str] = []
     fill, click = fake.fill_card, fake.click_marked
-    how = SimpleNamespace(client=client, june=june, fake=fake, issuer=issuer, descriptor="LAMPS EXAMPLE CO", charges="")
+    how = SimpleNamespace(
+        client=client, june=june, fake=fake, issuer=issuer, descriptor="LAMPS EXAMPLE CO", charges="", at_click=True, at_fill=False,
+        settled=True,
+    )
 
     async def fill_card(card: dict, origin: str) -> str:
         filled.append(card["number"])
+        if how.at_fill:  # a shop that checks the card as it goes in
+            how.early = issuer.charge(card["number"], how.descriptor, "1.00")
         return await fill(card, origin)
 
     async def click_marked(pin: str) -> bool:
         done = await click(pin)
-        if done and filled:
-            issuer.charge(filled[-1], how.descriptor, how.charges or fake.total)
+        if done and filled and how.at_click:
+            issuer.charge(filled[-1], how.descriptor, how.charges or fake.total, settled=how.settled)
         return done
 
     fake.fill_card, fake.click_marked = fill_card, click_marked
@@ -90,6 +95,7 @@ def test_an_approved_purchase_gets_its_own_card_capped_at_its_total_and_closed_a
     assert done["result"] == "Placed the order on lamps.example with a one-time card ending 1111. Look for the confirmation."
     assert issuer.made == [(Decimal("42.50"), "June: lamps.example")]
     assert [origin for _, origin in fake.cards_filled] == ["https://lamps.example"] and fake.clicked == ["e2"]
+    assert fake.cards_filled[0][0]["name"] == "Sam Shopper"  # the owner's name, for a checkout that asks
     card = june.cards.all()[0]
     assert (card.status, card.receipt, card.charged, card.closed, card.limit) == ("used", "matched", "42.50", True, "42.50")
     assert issuer.closed == ["tok_1"] and len(june.cards.vault) == 0
@@ -133,23 +139,66 @@ def test_a_shop_that_asks_for_more_than_approved_is_declined_and_the_card_closed
 
 def test_a_charge_that_differs_closes_the_card_and_puts_a_card_on_today(shop):
     client, june, fake, issuer = shop.client, shop.june, shop.fake, shop.issuer
-    create = issuer.create
-
-    async def whole_dollars(limit, memo):  # as Privacy.com may: the limit rounded up to a whole dollar
-        issued = await create(Decimal(limit).to_integral_value(rounding="ROUND_CEILING"), memo)
-        return issued
-
-    issuer.create = whole_dollars
-    shop.charges = "42.90"
+    shop.charges = "41.90"
     _, _, proposal = buy(client, june)
     done = approve(client, proposal)
     assert done["status"] == "done"
     card = june.cards.all()[0]
-    assert (card.receipt, card.charged, card.limit, card.closed) == ("differs", "42.90", "43", True)
+    assert (card.receipt, card.charged, card.limit, card.closed) == ("differs", "41.90", "42.50", True)
     today = [c for c in client.get("/v1/today").json()["cards"] if c["id"] == f"card_{card.id}"]
-    assert today[0]["title"] == "LAMPS EXAMPLE CO charged 42.90 USD, you approved 42.50 USD"
+    assert today[0]["title"] == "LAMPS EXAMPLE CO charged 41.90 USD, you approved 42.50 USD"
     assert "June closed the one-time card ending 1111" in today[0]["body"]
+
+
+def test_a_charge_is_watched_until_it_settles_and_more_than_approved_counts(shop):
+    client, june, fake, issuer = shop.client, shop.june, shop.fake, shop.issuer
+    shop.settled = False  # only authorized at the order: the shop settles it later, a little higher
+    _, _, proposal = buy(client, june)
+    assert approve(client, proposal)["status"] == "done"
+    card = june.cards.all()[0]
+    assert (card.receipt, card.settled, card.done) == ("matched", False, False)  # still watched
+    issuer.settle("42.90")
+    client.portal.call(june.cards.check)
+    assert (card.receipt, card.charged, card.settled, card.done) == ("differs", "42.90", True, True)
+    assert [c["title"] for c in client.get("/v1/today").json()["cards"] if c["id"] == f"card_{card.id}"] == [
+        "LAMPS EXAMPLE CO charged 42.90 USD, you approved 42.50 USD",
+    ]
     assert june.gate.sentinel.spent_today() == Decimal("42.90")  # the 40 cents over count too
+
+
+def test_a_charge_the_shop_takes_back_leaves_nothing_charged(shop):
+    client, june, fake, issuer = shop.client, shop.june, shop.fake, shop.issuer
+    shop.settled = False
+    _, _, proposal = buy(client, june)
+    assert approve(client, proposal)["status"] == "done"
+    issuer.void()
+    client.portal.call(june.cards.check)
+    card = june.cards.all()[0]
+    assert (card.charged, card.receipt, card.why, card.done) == ("", "none", "the shop took the charge back", True)
+    assert client.get(f"/v1/proposals/{proposal.id}").json()["payment"]["receipt"]["status"] == "none"
+
+
+def test_a_card_cannot_be_charged_before_june_presses_the_order_button(shop):
+    client, june, fake, issuer = shop.client, shop.june, shop.fake, shop.issuer
+    shop.at_fill = True
+    _, _, proposal = buy(client, june)
+    assert approve(client, proposal)["status"] == "done"
+    assert shop.early is False  # the shop's try as the number went in was declined: the card was still paused
+    card = june.cards.all()[0]
+    assert (card.status, card.receipt, card.charged) == ("used", "matched", "42.50")  # and the order's charge went through
+
+
+def test_a_decline_seen_after_the_order_fails_the_purchase(shop):
+    client, june, fake, issuer = shop.client, shop.june, shop.fake, shop.issuer
+    shop.at_click = False  # the shop charges a little later
+    _, _, proposal = buy(client, june)
+    assert approve(client, proposal)["status"] == "done"
+    issuer.charge(NUMBER, "LAMPS EXAMPLE CO", "99.00")
+    client.portal.call(june.cards.check)
+    after = client.get(f"/v1/proposals/{proposal.id}").json()
+    assert after["status"] == "failed"
+    assert after["result"] == "LAMPS EXAMPLE CO asked for 99.00 USD, more than the 42.50 USD you approved. June closed the card."
+    assert after["payment"]["card"]["status"] == "declined"
 
 
 def test_a_charge_from_another_shop_differs(shop):
@@ -235,6 +284,7 @@ def test_a_charge_outside_the_cards_hour_differs(tmp_path):
 
     async def go():
         card, stand_in = await cards.issue("prop_1", "6.75", "USD", "cafe-rouge.example", "https://cafe-rouge.example")
+        await cards.open(card.id)
         later = dt.datetime.fromisoformat(card.closes_at) + dt.timedelta(hours=3)
         issuer.charge(NUMBER, "CAFE ROUGE", "6.75", at=later)
         await cards.check()
@@ -242,6 +292,47 @@ def test_a_charge_outside_the_cards_hour_differs(tmp_path):
 
     card = asyncio.run(go())
     assert card.receipt == "differs" and "outside the hour the card was open" in card.why and card.closed
+
+
+def test_a_close_that_failed_is_tried_again(tmp_path):
+    issuer = FakeIssuer(NUMBER)
+    cards = Cards(tmp_path, issuer, close_after=0.0)
+
+    close, tries = issuer.close, []
+
+    async def flaky(token):
+        tries.append(token)
+        if len(tries) == 1:
+            raise CardError("Test issuer didn't answer (ConnectError).")
+        await close(token)
+
+    issuer.close = flaky
+
+    async def go():
+        card, _ = await cards.issue("prop_1", "6.75", "USD", "cafe.example", "https://cafe.example")
+        cards.placed(card.id)
+        await cards.check()  # nobody charged it in its time: closing it fails
+        first = (card.closed, card.receipt, card.done)
+        await cards.check()  # the next look tries again
+        return first, card
+
+    first, card = asyncio.run(go())
+    assert first == (False, "none", False)
+    assert (card.closed, card.done) == (True, True) and issuer.closed == ["tok_1"] and len(tries) == 2
+
+
+def test_a_card_service_that_makes_a_higher_limit_than_approved_is_refused(tmp_path):
+    issuer = FakeIssuer(NUMBER)
+    create = issuer.create
+
+    async def more(limit, memo):
+        return await create(limit + 1, memo)
+
+    issuer.create = more
+    cards = Cards(tmp_path, issuer)
+    with pytest.raises(CardError) as refused:
+        asyncio.run(cards.issue("prop_1", "6.75", "USD", "cafe.example", "https://cafe.example"))
+    assert "higher limit than approved" in str(refused.value) and issuer.closed == ["tok_1"] and cards.all() == []
 
 
 def test_a_shop_name_is_matched_loosely_and_only_on_what_names_the_shop():
@@ -259,38 +350,52 @@ def test_the_privacy_issuer_speaks_its_documented_api():
         asked.append(request)
         if request.method == "POST":
             body = json.loads(request.content)
-            if body["spend_limit"] % 100:
-                return httpx2.Response(400, json={"message": "spend_limit must be whole dollars"})
             return httpx2.Response(200, json={"token": "c-1", "last_four": "1111", "spend_limit": body["spend_limit"], **pan})
         if request.method == "PATCH":
-            return httpx2.Response(200, json={"token": "c-1", "state": "CLOSED"})
+            return httpx2.Response(200, json={"token": "c-1", "state": json.loads(request.content)["state"]})
         return httpx2.Response(200, json={"data": [
-            {"token": "t-1", "amount": -4250, "result": "APPROVED", "status": "SETTLED", "created": "2026-12-03T10:00:00Z", "merchant": {"descriptor": "LAMPS  EXAMPLE"}},
+            {"token": "t-1", "amount": -4250, "result": "APPROVED", "status": "PENDING", "created": "2026-12-03T10:00:00Z", "merchant": {"descriptor": "LAMPS  EXAMPLE"}},
             {"token": "t-2", "amount": -9000, "result": "USER_TRANSACTION_LIMIT", "status": "DECLINED", "created": "2026-12-03T10:01:00Z", "merchant": {"descriptor": "LAMPS"}},
             {"token": "t-3", "amount": -100, "result": "APPROVED", "status": "VOIDED", "created": "2026-12-03T10:02:00Z", "merchant": {}},
+            {"token": "t-4", "amount": -100, "result": "APPROVED", "status": "SETTLED", "created": "2026-12-03T10:03:00Z", "merchant": {}},
         ]})  # fmt: skip
 
     issuer = PrivacyIssuer(lambda: KEY, transport=httpx2.MockTransport(answer))
 
     async def go():
         made = await issuer.create(Decimal("42.50"), "June: lamps.example")
+        await issuer.open(made.token)
         await issuer.close(made.token)
         return made, await issuer.charges(made.token)
 
     made, charges = asyncio.run(go())
-    assert (made.token, made.last4, made.limit) == ("c-1", "1111", Decimal("43"))  # 42.50 was refused: whole dollars
+    assert (made.token, made.last4, made.limit) == ("c-1", "1111", Decimal("42.50"))  # exactly the approved total
     assert made.secret.details()["number"] == NUMBER and NUMBER not in repr(made)
-    first, retried, close, listed = asked
+    created, opened, close, listed = asked
     assert all(request.headers["authorization"] == f"api-key {KEY}" for request in asked)
-    assert (first.method, first.url.path, json.loads(first.content)) == (
-        "POST", "/v1/cards", {"type": "SINGLE_USE", "spend_limit": 4250, "spend_limit_duration": "TRANSACTION", "memo": "June: lamps.example", "state": "OPEN"},
+    assert (created.method, created.url.path, json.loads(created.content)) == (
+        "POST", "/v1/cards", {"type": "SINGLE_USE", "spend_limit": 4250, "spend_limit_duration": "TRANSACTION", "memo": "June: lamps.example", "state": "PAUSED"},
     )  # fmt: skip
-    assert json.loads(retried.content)["spend_limit"] == 4300
+    assert (opened.method, opened.url.path, json.loads(opened.content)) == ("PATCH", "/v1/cards/c-1", {"state": "OPEN"})
     assert (close.method, close.url.path, json.loads(close.content)) == ("PATCH", "/v1/cards/c-1", {"state": "CLOSED"})
     assert (listed.method, listed.url.path, listed.url.params["card_token"]) == ("GET", "/v1/transactions", "c-1")
-    assert [(c.amount, c.merchant, c.approved, c.why) for c in charges] == [
-        (Decimal("42.50"), "LAMPS EXAMPLE", True, ""), (Decimal("90"), "LAMPS", False, "user_transaction_limit"),
+    assert [(c.amount, c.merchant, c.approved, c.why, c.settled) for c in charges] == [
+        (Decimal("42.50"), "LAMPS EXAMPLE", True, "", False), (Decimal("90"), "LAMPS", False, "user_transaction_limit", False),
+        (Decimal("1"), "", True, "", True),
     ]
+
+
+def test_a_card_service_that_wants_whole_dollars_is_never_given_more(tmp_path):
+    asked: list[httpx2.Request] = []
+
+    def answer(request: httpx2.Request) -> httpx2.Response:
+        asked.append(request)
+        return httpx2.Response(400, json={"message": "spend_limit must be whole dollars"})
+
+    cards = Cards(tmp_path, PrivacyIssuer(lambda: KEY, transport=httpx2.MockTransport(answer)))
+    with pytest.raises(CardError) as refused:
+        asyncio.run(cards.issue("prop_1", "42.50", "USD", "lamps.example", "https://lamps.example"))
+    assert "said no (400)" in str(refused.value) and len(asked) == 1 and cards.all() == []  # no second try, rounded up
 
 
 def test_a_card_service_that_gives_no_number_has_its_card_closed_and_says_why():

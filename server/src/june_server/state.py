@@ -2150,10 +2150,14 @@ class State:
                 elif not shows_total(await browser.all_text(), amount, currency):
                     why = f"The total changed after the card went in, so June didn't place the order. It's no longer {amount} {currency}."
                 else:
-                    try:  # the step that spends: the gate checks the caps once more, and counts it
-                        placed = bool(await self.gate.do(decision, hands.click_marked(browser, pin), target=url, approval=approval, cost=amount))
+                    try:  # the step that spends: the gate checks the caps once more and holds the cost, then the card opens
+                        placed = bool(await self.gate.do(
+                            decision, hands.open_card_and_press(self.cards, card.id, browser, pin), target=url, approval=approval, cost=amount,
+                        ))  # fmt: skip
                     except Refused as stop:
                         why = f"The card went in, but June didn't place the order: {str(stop).rstrip('.')}. Check the browser."
+                    except CardError as problem:
+                        why = f"{str(problem).rstrip('.')}, so June didn't place the order. Check the browser."
                     except Exception:
                         placed = False
                     if not placed and why == "The order wasn't placed.":
@@ -2219,6 +2223,10 @@ class State:
                 charged=Money(amount=card.charged, currency=currency) if card.charged else None,
                 receipt=PaymentReceipt(status=card.receipt, total=Money(amount=card.charged, currency=currency) if card.charged else None),
             )
+            if card.status == "declined" and proposal.status == "done":
+                # The card service declined the charge after the order looked placed: the purchase didn't happen.
+                why = card.why or "the card service declined the charge"
+                proposal.status, proposal.result = "failed", f"{why[0].upper()}{why[1:200]}. June closed the card."
             self.proposals.announce(proposal)
         if card.receipt == "differs":
             self.today.put(Card(

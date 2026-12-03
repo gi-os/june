@@ -7,16 +7,19 @@ This is contract 0.11's Buying, with the method `one_time_card`. The code is `se
 ## How a purchase goes
 
 1. June fills the cart and reads the total. She asks you, as for any purchase: the card shows the shop, the total and what pays ("One-time card from Privacy.com, up to 24.00 USD, for hinges.example"). What pays is in the content your phone signs. The day's and per-purchase caps hold as always.
-2. **Only once you approve** does June ask the card service for a new card: single use, its limit the total you approved.
+2. **Only once you approve** does June ask the card service for a new card: single use, its limit exactly the total you approved, and paused, so nothing can charge it yet.
 3. The card's number goes from the card service into June's memory, behind a stand-in (`june-card-…`). The checkout step holds only the stand-in. At the moment June fills the checkout's card fields, the gate swaps the stand-in for the number, once, and only on the site you approved. No model, chat, proposal, log or file ever has it: they keep the last four digits.
-4. June presses the order button. If anything changed before that (the page, the site, the total), she stops and the card is closed at once.
+4. June presses the order button. Only then, once the gate has held the cost against the caps, is the card opened for its charge. A shop that tries to charge it while June fills in the checkout is declined. If anything changed before the button (the page, the site, the total), she stops and the card is closed at once, never having been chargeable.
 5. June asks the card service what the card was charged and compares it with what you approved: the amount, the shop and the time.
    - **Matched**: the proposal shows `charged` and `receipt` `matched`, and the card is closed.
    - **Differs**: the card is closed, and a card on Today says how ("LAMPS EXAMPLE CO charged 42.90 USD, you approved 42.50 USD"). A charge above the total you approved counts toward the day's spending too.
-   - **Declined**: the shop asked for more than the limit, and the card service said no. The proposal ends `failed`, the card is closed, and Today says so. June asks again with the new total if you still want it.
+   - **Declined**: the shop asked for more than the limit, and the card service said no. The proposal ends `failed` (even when the decline shows up after the order looked placed), the card is closed, and Today says so. June asks again with the new total if you still want it.
    - **Nobody charged it** within the hour: it is closed (`receipt` `none`).
+   - **Taken back**: a shop that voids its charge leaves nothing charged (`receipt` `none`).
 
-June looks at open cards every two minutes until each is closed and matched.
+A charge is often only an authorization at first: its amount can change when it settles, or it can be taken back. June keeps looking until it settles, for up to three days, and a settlement that differs from what you approved is a mismatch like any other. She looks at cards every two minutes until each is closed and final, and a close that failed is tried again at the next look.
+
+A checkout that asks for the cardholder's name gets `[you] name` from the config.
 
 The proposal carries all of this as `payment` (contract 0.11): `method`, `merchant`, `limit`, `issuer`, `card` (`last4`, `status`, `closes_at`), `charged` and `receipt`.
 
@@ -29,7 +32,7 @@ Why this one: a person can get it on their own account, without a company or a c
 Things to know about it:
 
 - **US dollars only.** A purchase in another currency is handed to you, as before.
-- **Whole dollars.** Privacy.com's guide says a limit is in whole dollars. June asks for the exact total first; if the service refuses it, she asks again rounded up to the next dollar. Then a shop could charge up to a dollar more than you approved: that charge is a mismatch, it closes the card, it shows on Today, and it counts toward the day's spending.
+- **Whole dollars.** Privacy.com's guide says a limit is in whole dollars. June asks for the exact total and never rounds it up: if the service refuses a total with cents, that purchase is handed to you. A card that comes back with a higher limit than asked is closed at once and not used.
 - **The card number has to come back.** Privacy.com's reference says the number (`pan`) comes back only on some plans. If it doesn't come back, June closes the card at once and hands checkout to you, and says why.
 - **No webhooks.** Privacy.com can tell a server about each charge, but that needs an address on the public internet, which June doesn't have. She asks for each card's charges instead.
 
@@ -69,6 +72,7 @@ A key file that is missing or that other users can read turns one-time cards off
 ## Not built yet
 
 - Matching the receipt in your mail (contract 0.11's three-day look for a receipt). The match here is the charge the card service reports.
+- A charge below the approved total doesn't lower the day's spending yet: the approved total stays counted until the day ends (contract 0.11 says a one-time card counts at `charged` once charged). That is the strict side, and it belongs with the work on the caps (`server/autonomy-budgets`), which changes how spending is counted.
 - The `pay_with` choice on the proposal when more than one way to pay is possible.
 - What June Did's `bought` items, which come with the What June Did server work.
 - Whether a purchase with a one-time card may ever be Just do it. Contract 0.11 leaves the rule as it is: each purchase asks, or runs under a grant with a cap.

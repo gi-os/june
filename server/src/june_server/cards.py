@@ -6,7 +6,9 @@ card of its own:
 
 - **One card, one purchase.** Only once the owner approves does June ask the issuer for a card: single use, its limit
   the approved total, closed after the charge or an hour unused. Single use locks it to one shop: the first shop that
-  charges it is the only one that can.
+  charges it is the only one that can. It is made paused, so nothing can charge it while June fills in the checkout
+  and checks it again; it opens only when she presses the order button, after the gate held the cost
+  (``gate.open_card_and_press``).
 - **The number never reaches a model, a log or a record.** The issuer's answer goes into ``CardVault``, in memory
   only, which gives back a stand-in (``june-card-…``). The purchase holds the stand-in; the gate's hand
   (``gate.fill_one_time_card``) swaps it for the number at the moment it fills the checkout, on the origin the owner
@@ -46,6 +48,7 @@ from . import clock
 log = logging.getLogger("june.cards")
 
 CLOSE_AFTER = 60 * 60.0  # seconds a card waits for its charge (contract 0.11: an hour)
+SETTLE_WITHIN = dt.timedelta(days=3)  # a charge is watched until it settles or is taken back, at most this long
 CHECK_EVERY = 120.0  # how often open cards are looked at
 EARLY = dt.timedelta(minutes=5)  # a charge this much before the card was made is clock drift, not a mismatch
 LATE = dt.timedelta(minutes=30)  # and this long after it closed, a charge that was authorized in time and posted later
@@ -75,6 +78,11 @@ class CardSecret:
         return "CardSecret(…)"
 
     __str__ = __repr__
+
+    def name(self, name: str) -> None:
+        """The cardholder's name, for a checkout that asks for one, when the card service gives none."""
+        if not self._details.get("name"):
+            self._details["name"] = name
 
     def details(self) -> dict:
         """What a checkout's fields take (``browser.fill_card``): number, name, exp_month, exp_year, code."""
@@ -144,13 +152,16 @@ class Charge:
     at: dt.datetime
     approved: bool  # False: the issuer declined it (over the limit, the card closed, used once already)
     why: str = ""  # the issuer's word for a decline
+    settled: bool = True  # False while it is only an authorization: its amount can still change, or it can be taken back
 
 
 class Issuer(Protocol):
     name: str
     currency: str
 
-    async def create(self, limit: Decimal, memo: str) -> Issued: ...
+    async def create(self, limit: Decimal, memo: str) -> Issued: ...  # paused: nothing can charge it yet
+
+    async def open(self, token: str) -> None: ...
 
     async def close(self, token: str) -> None: ...
 
@@ -210,16 +221,10 @@ class PrivacyIssuer:
             raise CardError(f"{self.name}'s answer couldn't be read.") from None
 
     async def create(self, limit: Decimal, memo: str) -> Issued:
-        body = {"type": "SINGLE_USE", "spend_limit": cents(limit), "spend_limit_duration": "TRANSACTION", "memo": memo[:60], "state": "OPEN"}
-        try:
-            card = await self._call("POST", "/cards", body=body)
-        except CardError as problem:
-            if "said no" not in str(problem) or cents(limit) % 100 == 0:
-                raise
-            # Privacy's guide says a limit is in whole dollars. Rounded up, the card allows less than a dollar more
-            # than approved; the gate's caps count the approved total, and a charge above it is a mismatch (``check``).
-            body["spend_limit"] = cents(limit.to_integral_value(rounding=ROUND_CEILING))
-            card = await self._call("POST", "/cards", body=body)
+        # The limit is exactly the approved total, never rounded up: a card service that wants whole dollars refuses
+        # it, and the owner checks out by hand. Made paused: it opens only when June presses the order button.
+        body = {"type": "SINGLE_USE", "spend_limit": cents(limit), "spend_limit_duration": "TRANSACTION", "memo": memo[:60], "state": "PAUSED"}
+        card = await self._call("POST", "/cards", body=body)
         if not isinstance(card, dict) or not card.get("token"):
             raise CardError(f"{self.name}'s answer had no card in it.")
         number = "".join(ch for ch in str(card.get("pan") or "") if ch.isdigit())
@@ -229,7 +234,14 @@ class PrivacyIssuer:
             raise CardError(f"{self.name} didn't give the card's number. The API key's plan may not include it.")
         secret = CardSecret(number, str(card.get("cvv") or ""), str(card.get("exp_month") or ""), str(card.get("exp_year") or ""))
         made = Decimal(int(card.get("spend_limit") or body["spend_limit"])) / 100
+        if made > limit:  # a limit above what was approved is a card June won't use
+            with contextlib.suppress(CardError):
+                await self.close(str(card["token"]))
+            raise CardError(f"{self.name} made the card with a higher limit than approved, so June closed it.")
         return Issued(str(card["token"]), str(card.get("last_four") or number[-4:])[-4:], made, secret)
+
+    async def open(self, token: str) -> None:
+        await self._call("PATCH", f"/cards/{token}", body={"state": "OPEN"})
 
     async def close(self, token: str) -> None:
         await self._call("PATCH", f"/cards/{token}", body={"state": "CLOSED"})
@@ -246,18 +258,21 @@ class PrivacyIssuer:
                 continue
             merchant = item.get("merchant") if isinstance(item.get("merchant"), dict) else {}
             result = str(item.get("result") or "")
-            if str(item.get("status") or "").upper() == "VOIDED":
+            status = str(item.get("status") or "").upper()
+            if status == "VOIDED":
                 continue  # taken back: nothing was charged
             found.append(Charge(
                 str(item.get("token") or ""), amount, " ".join(str(merchant.get("descriptor") or "").split())[:80],
                 _time(item.get("created")), result == "APPROVED", "" if result == "APPROVED" else result.lower()[:40],
+                status == "SETTLED",
             ))  # fmt: skip
         return found
 
 
 class FakeIssuer:
     """An issuer on this machine, for tests. A shop charges a card with ``charge``: one charge per card, nothing past
-    its limit, nothing once closed, as a real single-use card behaves."""
+    its limit, nothing while paused or once closed, as a real single-use card behaves. ``settle`` and ``void`` change
+    a charge afterwards, as a real one can."""
 
     name = "Test issuer"
     currency = "USD"
@@ -277,9 +292,14 @@ class FakeIssuer:
     async def create(self, limit: Decimal, memo: str) -> Issued:
         self._maybe_fail()
         token = f"tok_{len(self.cards) + 1}"
-        self.cards[token] = {"limit": limit, "state": "OPEN", "charges": []}
+        self.cards[token] = {"limit": limit, "state": "PAUSED", "charges": []}
         self.made.append((limit, memo))
         return Issued(token, self.number[-4:], limit, CardSecret(self.number, "123", "12", "2030"))
+
+    async def open(self, token: str) -> None:
+        self._maybe_fail()
+        if self.cards[token]["state"] == "PAUSED":
+            self.cards[token]["state"] = "OPEN"
 
     async def close(self, token: str) -> None:
         self._maybe_fail()
@@ -290,17 +310,29 @@ class FakeIssuer:
         self._maybe_fail()
         return list(self.cards[token]["charges"])
 
-    def charge(self, number: str, merchant: str, amount: str, at: dt.datetime | None = None) -> bool:
+    def charge(self, number: str, merchant: str, amount: str, at: dt.datetime | None = None, *, settled: bool = True) -> bool:
         """A shop charges the card with this number. Returns whether the issuer let it through."""
         if number != self.number or not self.cards:
             return False
         card = list(self.cards.values())[-1]  # every fake card has the same number: the newest is the one in the checkout
         total = Decimal(amount)
-        why = "card_closed" if card["state"] != "OPEN" else "user_transaction_limit" if total > card["limit"] else ""
-        card["charges"].append(Charge(f"txn_{len(card['charges']) + 1}", total, merchant, at or clock.now(), not why, why))
+        state = card["state"]
+        why = "card_paused" if state == "PAUSED" else "card_closed" if state != "OPEN" else "user_transaction_limit" if total > card["limit"] else ""
+        card["charges"].append(Charge(f"txn_{len(card['charges']) + 1}", total, merchant, at or clock.now(), not why, why, settled or bool(why)))
         if not why:
             card["state"] = "CLOSED"  # single use: closed on its first charge
         return not why
+
+    def settle(self, amount: str | None = None) -> None:
+        """The newest card's charge settles, at ``amount`` if the shop changed it."""
+        card = list(self.cards.values())[-1]
+        charge = next(c for c in card["charges"] if c.approved)
+        card["charges"][card["charges"].index(charge)] = dataclasses.replace(charge, amount=Decimal(amount or charge.amount), settled=True)
+
+    def void(self) -> None:
+        """The shop takes the newest card's charge back."""
+        card = list(self.cards.values())[-1]
+        card["charges"] = [c for c in card["charges"] if not c.approved]
 
 
 # --- the records ---------------------------------------------------------------------------------
@@ -329,10 +361,13 @@ class OneTimeCard:
     receipt: str = "waiting"  # waiting, matched, differs, none
     why: str = ""  # how it differs, in plain words
     closed: bool = False  # closed at the issuer
+    settled: bool = False  # its charge is final: settled, taken back, or watched for long enough
+    extra: str = ""  # what was charged above the approved total and already counted toward the day's spending
 
     @property
     def done(self) -> bool:
-        return self.closed and self.receipt != "waiting"
+        """Nothing more to look at: closed, and its charge final (or it had none)."""
+        return self.closed and self.receipt != "waiting" and (self.settled or not self.charged)
 
 
 def _squash(text: str) -> str:
@@ -377,9 +412,10 @@ class Cards:
 
     def __init__(
         self, data_dir: Path, issuer: Issuer | None = None, *, why_none: str = "", on_change: Callable[[OneTimeCard], None] | None = None,
-        close_after: float = CLOSE_AFTER,
+        close_after: float = CLOSE_AFTER, name: str = "",
     ) -> None:
         self.path = Path(data_dir) / FILE
+        self.name = name  # the cardholder's name for a checkout that asks for one (``[you] name``)
         self.issuer = issuer
         self.why_none = why_none  # why there is no issuer, when the config names one that can't be used
         self.vault = CardVault()
@@ -448,6 +484,11 @@ class Cards:
         if total <= 0:
             raise CardError("There's no total to make a card for.")
         issued = await self.issuer.create(total, f"June: {merchant}"[:60])
+        if issued.limit > total:  # never a card that could take more than was approved
+            issued.secret.forget()
+            with contextlib.suppress(CardError):
+                await self.issuer.close(issued.token)
+            raise CardError(f"{self.issuer.name} made the card with a higher limit than approved, so June closed it.")
         now = clock.now()
         card = OneTimeCard(
             id="otc_" + secrets.token_hex(6), proposal_id=proposal_id, issuer=self.issuer.name, token=issued.token,
@@ -456,6 +497,8 @@ class Cards:
         )
         with self._lock:
             self._items[card.id] = card
+        if self.name:
+            issued.secret.name(self.name)
         stand_in = self.vault.hold(issued.secret, origin)
         issued.secret = None  # the vault has the only copy
         self._changed(card)
@@ -483,6 +526,11 @@ class Cards:
         if receipt:
             card.receipt = receipt
         self._changed(card)
+
+    async def open(self, card_id: str) -> None:
+        """Let the card be charged: the moment June presses the order button, after the gate held the cost."""
+        card = self._items[card_id]
+        await self.issuer.open(card.token)
 
     def placed(self, card_id: str) -> None:
         """The order was placed with it: its charge is next."""
@@ -517,18 +565,24 @@ class Cards:
         now = clock.now()
         made, closes = dt.datetime.fromisoformat(card.made_at), dt.datetime.fromisoformat(card.closes_at)
         taken = [charge for charge in charges if charge.approved]
-        refused = [charge for charge in charges if not charge.approved]
+        # A shop that tried before June opened the card (checking it as the number went in) was declined as paused:
+        # that isn't the purchase, and the card is still good for the order.
+        refused = [charge for charge in charges if not charge.approved and charge.why != "card_paused"]
         if taken:
             charge = taken[0]
-            if not card.charged and charge.amount > _money(card.approved) and self.on_extra is not None:
-                try:  # counted once, when the charge is first seen
-                    self.on_extra(card, charge.amount - _money(card.approved))
+            approved = _money(card.approved)
+            over, counted = charge.amount - approved, _money(card.extra) if card.extra else Decimal(0)
+            if over > counted and self.on_extra is not None:
+                try:  # counted once, and again only by what a later settlement added
+                    self.on_extra(card, over - counted)
+                    card.extra = str(over)
                 except Exception:
                     log.exception("an extra charge couldn't be counted")
             card.status = "used"
             card.charged, card.charged_by, card.charged_at = str(charge.amount), charge.merchant, charge.at.isoformat()
+            card.settled = charge.settled or now >= made + SETTLE_WITHIN
             differs = []
-            if charge.amount != _money(card.approved):
+            if charge.amount != approved:
                 differs.append(f"{charge.merchant or card.merchant} charged {charge.amount} {card.currency}, you approved {card.approved} {card.currency}")
             if charge.merchant and not same_shop(card.merchant, charge.merchant):
                 differs.append(f"the charge came from {charge.merchant}, not {card.merchant}")
@@ -539,6 +593,11 @@ class Cards:
             card.why = "; ".join(differs)[:300]
             await self._close(card, "differs" if differs else "matched")
             return
+        if card.charged:  # it had a charge and now has none: the shop took it back
+            card.charged = card.charged_by = card.charged_at = ""
+            card.settled, card.why = True, "the shop took the charge back"
+            await self._close(card, "none")
+            return
         if refused and card.status != "declined":
             charge = refused[-1]
             card.status = "declined"
@@ -547,8 +606,8 @@ class Cards:
             return
         if now >= closes and card.receipt == "waiting":
             await self._close(card, "none")  # nobody charged it within the hour
-        elif not card.closed and card.status == "declined":
-            await self._close(card)
+        elif not card.closed and card.receipt != "waiting":
+            await self._close(card)  # a close that failed before is tried again
 
     # --- the loop ---
 
@@ -593,4 +652,7 @@ def from_settings(settings, on_change=None) -> Cards:
         except PrivateFileError as problem:
             why = str(problem)
             log.warning("one-time cards are off: %s", problem)
-    return Cards(settings.server.data_dir, issuer, why_none=why, on_change=on_change, close_after=chosen.close_after_minutes * 60.0)
+    return Cards(
+        settings.server.data_dir, issuer, why_none=why, on_change=on_change, close_after=chosen.close_after_minutes * 60.0,
+        name=getattr(settings.you, "name", "") or "",
+    )

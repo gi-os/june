@@ -291,6 +291,18 @@ def fill_one_time_card(backend, vault, stand_in: str, origin: str) -> Hand:
     return Hand("fill the card", go, str)
 
 
+def open_card_and_press(cards, card_id: str, backend, pin: str) -> Hand:
+    """A one-time card is opened for its charge only now, when the gate has already held the cost (``Gate.do`` runs
+    the caps first), and the order button is pressed. Until this moment nothing can charge it. Returns whether it was
+    pressed."""
+
+    async def go() -> bool:
+        await cards.open(card_id)
+        return await backend.click_marked(pin)
+
+    return Hand("press the order button", go, lambda done: "ok" if done else "page changed")
+
+
 def fill_login(backend, username: str, password: str, approved_url: str) -> Hand:
     """The password goes from the password manager into the page, and nowhere else (never the log)."""
     return Hand("sign in", lambda: backend.fill_login(username, password, approved_url), str)
