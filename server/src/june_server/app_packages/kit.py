@@ -320,7 +320,7 @@ def check(folder: Path, *, catalog: bool = False, run: bool = True, here: bool =
         if tool.klass == "read" and not reads_by_name(tool.name):
             problems.append(f"{tool.name} says it reads, but its name says it changes things: June treats it as a change")
         if classify(tool, tool.name) == "send" and not tool.sends_as_you:
-            problems.append(f"{tool.name} sounds like it sends as the owner: set sends_as_you = true")
+            problems.append(f"{tool.name} sounds like it sends in their name: set sends_as_you = true")
     if run:
         for part in [p for p in ("view", "background") if p in m.parts]:
             try:

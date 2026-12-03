@@ -1005,11 +1005,11 @@ class Sentinel:
         approval = None
         if decision.needs_approval:
             if ask is None:
-                return Guarded(decision, why_not="This needs the owner's approval")
+                return Guarded(decision, why_not="This needs their approval first")
             approval = await ask(decision)
             if not approval:
                 self.record(kind, target, "declined", ref=decision.id)
-                return Guarded(decision, why_not="The owner said no")
+                return Guarded(decision, why_not="They said no")
             # The owner may have paused June while the card waited.
             with self._lock:
                 self._load_policy()

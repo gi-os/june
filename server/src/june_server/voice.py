@@ -109,16 +109,58 @@ _RULES: list[tuple[str, re.Pattern]] = (
 )
 
 
+# --- Talking about the reader --------------------------------------------------------
+#
+# A reply or a card is read by the person June works for. Our code calls them "the owner", and much of what the
+# model reads speaks of them as "they"; a model mirrors that back ("the owner approved it", "their calendar is
+# clear"). Drafts go to other people, so these rules are not used on them.
+
+ABOUT_YOU = "talks about you"
+# "the owner" or "the user", but not of something else ("the owner of the shop") or as a technical word.
+_THE_OWNER = re.compile(
+    r"\bthe (?:owner|user)(?:'s|’s)?\b(?!\s+of\b)(?!['’]s manual)"
+    r"(?!\s+(?:agent|account|accounts|name|names|id|ids|interface|folder|directory|guide|manual|group|space|mode)\b)",
+    re.IGNORECASE,
+)
+# "their" with what June keeps for the reader, and the server's own words about a card. Someone else's calendar
+# is rare enough that a rewrite (which is told to leave "they" for someone else) is the cheaper mistake.
+_THEIR_THINGS = re.compile(
+    r"\btheir (?:calendar|inbox|mail|email|emails|messages|texts|notes|reminders|schedule|profile|instructions|"
+    r"settings|wiki|workspace|approval|OK|card|cards)\b|\bthey (?:approved|declined|said (?:no|yes))\b",
+    re.IGNORECASE,
+)
+_NAME_VERBS = (
+    r"has|is|was|wants|wanted|asked|said|says|likes|needs|prefers|approved|declined|told|thinks|knows|will|would|"
+    r"can|should|may|might"
+)
+
+
+def _about_reader(name: str) -> re.Pattern | None:
+    """Their name used of them in the third person ("Sam's calendar", "Sam wants"): not "Hi Sam" or "Sam, look"."""
+    names = {name.strip(), name.strip().split()[0]} if name.strip() else set()
+    if not names:
+        return None
+    either = "|".join(re.escape(n) for n in sorted(names, key=len, reverse=True))
+    return re.compile(rf"\b(?:{either})(?:['’]s\b|\s+(?:{_NAME_VERBS})\b)")
+
+
 @dataclass(frozen=True)
 class Hit:
     rule: str  # which habit
     found: str  # the words that gave it away
 
 
-def check(text: str) -> list[Hit]:
-    """Every bot habit found in a line June is about to send. Empty means it may go."""
+def check(text: str, reader: str | None = None) -> list[Hit]:
+    """Every bot habit found in a line June is about to send. Empty means it may go. ``reader``: the line is to the
+    person she works for (a reply or a card, not a draft to someone else), by this name ("" when none is set), so
+    talking about them in the third person is a slip too."""
     hits = []
-    for rule, pattern in _RULES:
+    rules = list(_RULES)
+    if reader is not None:
+        rules += [(ABOUT_YOU, _THE_OWNER), (ABOUT_YOU, _THEIR_THINGS)]
+        if (by_name := _about_reader(reader)) is not None:
+            rules.append((ABOUT_YOU, by_name))
+    for rule, pattern in rules:
         for found in pattern.finditer(text):
             hits.append(Hit(rule, found.group(0).strip()))
     if len(_EMOJI.findall(text)) > 1:
@@ -143,7 +185,13 @@ def chat_tidy(text: str) -> str:
 def explain(hits: list[Hit]) -> str:
     """The hits as one sentence, for asking a model to rewrite."""
     named = ", ".join(f'{hit.rule} ("{hit.found}")' for hit in dict.fromkeys(hits))
-    return f"This sounds like a bot: {named}. Say the same thing the way June would."
+    said = f"This sounds like a bot: {named}. Say the same thing the way June would."
+    if any(hit.rule == ABOUT_YOU for hit in hits):
+        said += (
+            ' The person reading this is the one you work for: call them "you", never "the owner", "the user" or '
+            'their name in the third person. A "they" that means someone else stays.'
+        )
+    return said
 
 
 Rewriter = Callable[[str, list[Hit]], Awaitable[str]]
@@ -172,6 +220,8 @@ class Voice:
         self.counts: Counter[str] = Counter()  # checked, hits, rewritten, sent_anyway
         # The owner's instructions and profile for a prompt, given where it goes (set by State; see ``pinned.Pinned.prompt``).
         self.pinned: Callable[[Iterable[str] | None], str] | None = None
+        # The name of the person a reply or a card is to (set by State: ``State.your_name``), for the "talks about you" rules.
+        self.reader: Callable[[], str] | None = None
         if soul is None:
             log.warning("No SOUL.md found. June has no personality to give the models.")
 
@@ -202,9 +252,18 @@ class Voice:
             self._read_at = changed
         return self._text
 
+    def _to(self, what: str) -> str | None:
+        """Who reads a line: the person June works for (their name, "" if unknown), or None for a draft to someone else."""
+        if what == "draft":
+            return None
+        try:
+            return self.reader() if self.reader is not None else ""
+        except Exception:  # the name couldn't be read: the rules without it still apply
+            return ""
+
     def review(self, text: str, what: str = "text") -> list[Hit]:
         """Check a line that nothing can rewrite (a card made without a model). Counts and logs."""
-        hits = check(text)
+        hits = check(text, self._to(what))
         self.counts["checked"] += 1
         if hits:
             self.counts["hits"] += 1
@@ -215,7 +274,8 @@ class Voice:
     async def say(self, text: str, rewrite: Rewriter | None = None, what: str = "message") -> str:
         """Check a line before it is sent. On a hit, have it rewritten once, naming
         the hit. If the rewrite still fails, send the rewrite anyway and log it."""
-        hits = check(text)
+        reader = self._to(what)
+        hits = check(text, reader)
         self.counts["checked"] += 1
         if not hits:
             return text
@@ -226,7 +286,7 @@ class Voice:
             return text
         rewritten = await rewrite(text, hits)
         self.counts["rewritten"] += 1
-        still = check(rewritten)
+        still = check(rewritten, reader)
         if still:
             self.counts["sent_anyway"] += 1
             log.warning("A %s still sounds like a bot after one rewrite: %s", what, explain(still))
