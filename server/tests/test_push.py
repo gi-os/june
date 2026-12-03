@@ -824,7 +824,7 @@ def test_a_desk_approval_is_one_push_in_generic_words_and_no_finished_push(phone
 def test_a_reminder_that_came_due_while_june_was_paused_is_pushed_when_she_goes_on(phone, fake, now):
     empty(phone.put("/v1/devices/push", json={"token": TOKEN, "environment": "production"}))
     notifier, gate = june(phone).notifier, june(phone).gate
-    note = Note(kind="reminders", key="card_due", title="Call the dentist", body="Reminder")
+    note = Note(kind="reminders", key="card_reminder_due1", title="Call the dentist", body="Reminder")
     gate.sentinel.pause("away", by="terminal")
     assert run(phone, notifier.process, note) == "held"
     gate.sentinel.resume()
@@ -848,3 +848,27 @@ def test_a_summary_in_the_prompt_counts_all_the_facts_it_was_written_from(phone)
     june(phone).mine.index.rebuild(store.pages(), store.head())
     found = june(phone).notifier.categories_of([store.get(page.id)], ["colour"])
     assert "messages" in found  # the summary is shown, so everything it came from counts
+
+
+def test_a_reminder_from_the_phone_is_not_kept_for_after_a_pause_but_one_june_set_is(phone, fake):
+    empty(phone.put("/v1/devices/push", json={"token": TOKEN, "environment": "production"}))
+    notifier, gate = june(phone).notifier, june(phone).gate
+    gate.sentinel.pause("away", by="terminal")
+    assert run(phone, notifier.process, Note(kind="reminders", key="card_phone_item", title="Pay rent", body="Reminder")) == "held"
+    assert run(phone, notifier.process, Note(kind="reminders", key="card_reminder_ab12", title="Stretch", body="Reminder")) == "held"
+    assert list(notifier._parked) == ["card_reminder_ab12"]  # the phone's one may be done by now: the sweep asks the phone's items again
+
+
+def test_the_prefix_of_a_reminder_june_set_matches_the_schedule():
+    from june_server import schedule
+
+    assert push.SET_REMINDER_CARD == schedule.CARD_PREFIX
+
+
+def test_the_model_box_going_down_is_pushed(phone, fake):
+    empty(phone.put("/v1/devices/push", json={"token": TOKEN, "environment": "production"}))
+    watch = june(phone).brain_watch
+    watch.notify("down", "June can't think right now", "The model box hasn't answered since 9:00.")
+    until(lambda: len(fake.pushes) == 1)
+    sent = fake.pushes[0].body
+    assert sent["aps"]["alert"]["title"] == "June can't think right now" and sent["june"]["card_id"] == "card_brain_down"

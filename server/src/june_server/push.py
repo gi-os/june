@@ -53,6 +53,7 @@ log = logging.getLogger("june.push")
 
 KINDS = ("needs_you", "reminders", "done", "suggestions", "recap")
 GENERIC_TITLE = "June has something for you"
+SET_REMINDER_CARD = "card_reminder_"  # the key prefix of a reminder June set herself (schedule.CARD_PREFIX, which imports this module)
 DESK_PROPOSAL = "prop_apr_"  # the ids of a Desk task's approvals (State._desk_proposal): the model worded them
 COMMAND_PROPOSAL = "prop_cmd_"  # the ids of "Run a command" proposals (see State._run_command)
 
@@ -868,7 +869,9 @@ class Notifier:
                 self.store.mark(note.key, note.kind)
                 return "no device"
             result = await self._deliver(note, devices, now)
-            if result == "held" and note.kind in ("reminders", "done"):
+            # A reminder June set herself, or a "done": sent when she goes on. A reminder from the phone is not parked: it may
+            # be changed or done by then, so the sweep builds it again from what the phone says now.
+            if result == "held" and (note.kind == "done" or (note.kind == "reminders" and note.key.startswith(SET_REMINDER_CARD))):
                 self._parked.setdefault(note.key, (note, now))
             else:
                 self._parked.pop(note.key, None)
