@@ -82,7 +82,7 @@ def test_what_i_can_do_is_offered_and_answers_from_live_state(home, fake_model):
     assert "run at once: " in text and "cat" in text and "an approval card" in text
     assert f"the GPU box: {fake_model.url}" in text  # the model at home may know the address
     assert "folders: june/" in text
-    assert "never sent to the cloud: mail, messages, health, money, location, and recordings"  # mail is in the default now (autonomy and budgets) in text
+    assert "never sent to the cloud: mail, messages, health, money, location, and recordings" in text  # mail is in the default now (autonomy and budgets)
     assert "Tool servers:\n- none set up" in text
 
 
