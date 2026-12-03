@@ -14,6 +14,15 @@ final class BrowserModel {
     /// Why the connection gave up, or nil while it is working or trying again.
     private(set) var failure: String?
     private(set) var connected = false
+    /// What June asked when she stopped, from her asking until the browser is hers again. It outlives your first tap,
+    /// which makes the browser `yours` and takes the note away.
+    private(set) var handoff: BrowserHandoff?
+    /// When you gave the browser back: the banner then says June goes on.
+    private(set) var handedBackAt: Date?
+    /// Your last tap, scroll or key while you have the browser: the server's idle time counts from there.
+    private(set) var lastInput: Date?
+    /// Goes up each time you hand the browser back (the screen answers it with a tap you can feel).
+    private(set) var handBacks = 0
     /// True once something came through, so a later drop reads "Reconnecting" and not "Connecting".
     private var hasConnected = false
 
@@ -24,11 +33,17 @@ final class BrowserModel {
     private var generation = 0
     private let make: () throws -> any BrowserLive
     private let retryDelay: (Int) -> Duration
+    private let idleLimit: TimeInterval
+    private let now: () -> Date
 
     /// `retryDelay` is how long to wait before the given try (1, 2, ...).
     init(retryDelay: @escaping (Int) -> Duration = { .seconds(min($0, 3)) },
+         idleLimit: TimeInterval = BrowserIdle.limit,
+         now: @escaping () -> Date = { .now },
          make: @escaping () throws -> any BrowserLive) {
         self.retryDelay = retryDelay
+        self.idleLimit = idleLimit
+        self.now = now
         self.make = make
     }
 
@@ -44,13 +59,19 @@ final class BrowserModel {
         }
     }
 
-    /// What June needs, in a few words, while it waits for you.
-    var needsNote: String? {
-        guard connected, state == .needsYou, let note, !note.isEmpty else { return nil }
-        return note
+    var canHandBack: Bool { connected && (state == .yours || state == .needsYou) }
+
+    /// Whose page it is while June waits for you or you have the browser: the host of the address it is on now.
+    var site: String? {
+        guard state == .needsYou || state == .yours else { return nil }
+        return BrowserBanner.host(of: url)
     }
 
-    var canHandBack: Bool { connected && (state == .yours || state == .needsYou) }
+    /// What the banner above the page says at `date`, or nil when there is nothing to say.
+    func banner(at date: Date) -> BrowserBanner? {
+        BrowserBanner.make(state: state, handoff: handoff, handedBackAt: handedBackAt, lastInput: lastInput, now: date,
+                           site: site, idleLimit: idleLimit, warning: min(30, idleLimit / 4))
+    }
 
     func start() {
         guard run == nil else { return }
@@ -132,6 +153,17 @@ final class BrowserModel {
         case .state(let state, let note):
             self.state = state
             self.note = note
+            switch state {
+            case .needsYou:
+                // She stopped (again): what she asks now, and the "carrying on" line is over.
+                handoff = BrowserHandoff(note: note)
+                handedBackAt = nil
+            case .yours:
+                break   // keep what she asked: this is what your own tap does too
+            case .idle, .working:
+                handoff = nil
+                lastInput = nil
+            }
         }
     }
 
@@ -143,8 +175,16 @@ final class BrowserModel {
     /// Sends input to the page. Nothing is sent, and nothing changes here, while the socket is down.
     func send(_ message: BrowserUp) {
         guard connected, let outbox else { return }
-        // Input takes the browser straight away; the server confirms with a state message.
-        if message != .handBack, state != .yours { state = .yours; note = nil }
+        if message == .handBack {
+            handBacks += 1
+            handedBackAt = now()
+            lastInput = nil
+        } else {
+            // Input takes the browser straight away; the server confirms with a state message.
+            lastInput = now()
+            handedBackAt = nil
+            if state != .yours { state = .yours; note = nil }
+        }
         outbox.yield(message)
     }
 }
@@ -200,32 +240,45 @@ struct BrowserScreen: View {
 
 private struct BrowserContent: View {
     @Environment(AppStore.self) private var store
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    /// The side panel of the landscape layout grows with the text size.
+    @ScaledMetric(relativeTo: .body) private var panelWidth: CGFloat = 300
     let model: BrowserModel
     @State private var address = ""
     @State private var hasPendingAddressUpdate = false
     @State private var typed = ""
+    /// The size of the area the page is drawn in, and which part of the page it shows.
     @State private var viewSize = CGSize.zero
-    @State private var dragLast: CGPoint?
+    @State private var viewport = BrowserViewport()
+    @State private var pinchStart: BrowserViewport?
+    /// Where the last tap landed, in page pixels: the field being typed in, as far as the app can tell.
+    @State private var lastTap: CGPoint?
     @State private var dragAccum = CGSize.zero
     @State private var lastScroll = Date.distantPast
     @FocusState private var addressFocused: Bool
+    @FocusState private var typingFocused: Bool
+
+    private static let zoomStep: CGFloat = 1.6
+    /// How far in the page goes when the keyboard comes up for the field that was tapped.
+    private static let typingScale: CGFloat = 1.8
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                addressBar
-                    .disabled(!model.connected)
-                // The page stays where it is when the state line below it changes.
-                if model.failed { failedView } else { picture }
-                status
-                controls
-                    .disabled(!model.connected)
-                    .opacity(model.connected ? 1 : 0.5)
+        Group {
+            if model.failed {
+                failedView
+            } else if verticalSizeClass == .compact {
+                sideBySide
+            } else if dynamicTypeSize.isAccessibilitySize {
+                splitBelow
+            } else {
+                stacked
             }
-            .padding(16)
         }
-        .scrollDismissesKeyboard(.interactively)
+        .sensoryFeedback(.success, trigger: model.handBacks)
+        .onChange(of: model.handBacks) { AccessibilityNotification.Announcement("June is carrying on").post() }
         .onChange(of: model.url) { _, new in
+            lastTap = nil
             hasPendingAddressUpdate = addressFocused
             if !addressFocused { address = new }
         }
@@ -235,12 +288,86 @@ private struct BrowserContent: View {
                 hasPendingAddressUpdate = false
             }
         }
+        .onChange(of: typingFocused) { _, typing in if typing { focusOnLastTap() } }
+        // The keyboard takes room from the page: keep the field being typed in in sight, or at least the page covering it.
+        .onChange(of: viewSize) { if typingFocused { focusOnLastTap() } else { keepInside() } }
+        .onChange(of: model.frameSize) { keepInside() }
+        // June has the browser again: show her all of the page.
+        .onChange(of: model.state) { _, state in if state == .idle || state == .working { viewport = BrowserViewport() } }
         .onAppear { address = model.url }
+    }
+
+    // MARK: Layouts
+
+    private var stacked: some View {
+        VStack(spacing: 0) {
+            banner(showsSite: true)
+            // With the keyboard up, the page needs every point: the address and the keys come back when it goes.
+            if !typingFocused { addressRow.padding(.bottom, 10) }
+            page.frame(minHeight: 140)
+            statusRow.padding(.top, 8)
+            typingRow.padding(.top, 4)
+            if !typingFocused { keys.padding(.top, 8) }
+        }
+        .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 8)
+    }
+
+    /// A phone turned sideways has no height to spare: the page takes it all and the rest goes in a column beside it.
+    private var sideBySide: some View {
+        GeometryReader { geo in
+            HStack(alignment: .top, spacing: 12) {
+                page
+                controls
+                    .frame(width: min(panelWidth, geo.size.width / 2))
+            }
+        }
+        .padding(.horizontal, 16).padding(.vertical, 8)
+    }
+
+    /// Text at the accessibility sizes is too big for everything to share one screen: the page keeps a size of its own
+    /// and the rest scrolls below it.
+    private var splitBelow: some View {
+        GeometryReader { geo in
+            VStack(spacing: 0) {
+                page.frame(height: max(220, geo.size.height * 0.42)).padding(.bottom, 8)
+                controls
+            }
+        }
+        .padding(.horizontal, 16).padding(.vertical, 8)
+    }
+
+    /// Everything but the page, in a column that scrolls. Whose page it is stays above what scrolls, so neither the
+    /// keyboard nor a long note takes it out of sight.
+    private var controls: some View {
+        VStack(spacing: 0) {
+            if let site = model.site { BrowserSiteLine(site: site).padding(.bottom, 8) }
+            ScrollView {
+                VStack(spacing: 0) {
+                    banner(showsSite: false)
+                    addressRow.padding(.bottom, 8)
+                    statusRow.padding(.bottom, 4)
+                    typingRow.padding(.bottom, 8)
+                    keys
+                }
+            }
+            .scrollDismissesKeyboard(.interactively)
+        }
     }
 
     // MARK: Pieces
 
-    private var addressBar: some View {
+    /// What June needs and how to give the browser back. It reads the clock, once a second, for the idle warning and
+    /// for how long "June is carrying on" stays.
+    private func banner(showsSite: Bool) -> some View {
+        TimelineView(.periodic(from: .now, by: 1)) { timeline in
+            if let banner = model.banner(at: timeline.date) {
+                BrowserBannerView(banner: banner, showsSite: showsSite, canHandBack: model.canHandBack, handBack: handBack)
+                    .padding(.bottom, 10)
+            }
+        }
+    }
+
+    private var addressRow: some View {
         HStack(spacing: 8) {
             Button {
                 addressFocused = false
@@ -262,57 +389,69 @@ private struct BrowserContent: View {
                 .background(Color.card, in: RoundedRectangle(cornerRadius: 12))
                 .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.line, lineWidth: 1))
                 .accessibilityIdentifier("browserAddress")
+            if viewport.isZoomed {
+                Button { viewport = BrowserViewport() } label: {
+                    Image(systemName: "arrow.down.right.and.arrow.up.left").frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("Show whole page")
+                .accessibilityIdentifier("browserFit")
+            }
         }
+        .disabled(!model.connected)
+        .opacity(model.connected ? 1 : 0.5)
     }
 
-    private var status: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            if !model.title.isEmpty {
-                Text(model.title)
-                    .font(.footnote).foregroundStyle(Color.ink2).lineLimit(1)
-                    .accessibilityIdentifier("browserTitle")
-            }
+    /// The page's title and what the browser is doing. One line, so it never moves the page when the words change.
+    private var statusRow: some View {
+        let large = dynamicTypeSize.isAccessibilitySize
+        let row = large ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+                        : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
+        return row {
+            Text(model.title.isEmpty ? " " : model.title)
+                .font(.footnote).foregroundStyle(Color.ink2).lineLimit(large ? nil : 1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityHidden(model.title.isEmpty)
+                .accessibilityIdentifier("browserTitle")
             Text(model.stateLine)
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(model.state == .needsYou && model.connected ? Color.clayText : Color.ink)
+                .lineLimit(large ? nil : 1)
                 .accessibilityIdentifier("browserState")
-            if let note = model.needsNote {
-                Text(note)
-                    .font(.subheadline).foregroundStyle(Color.ink2)
-                    .accessibilityIdentifier("browserNote")
-            }
         }
     }
 
-    private var picture: some View {
+    /// The page, drawn aspect-fit in the room there is, and zoomable.
+    private var page: some View {
         ZStack {
             Color.gridPaper
             if let image = model.frame {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFit()
+                    .scaleEffect(viewport.scale)
+                    .offset(viewport.offset)
                     .accessibilityHidden(true)
             } else {
                 ProgressView()
             }
         }
-        .aspectRatio(model.frameSize.width / model.frameSize.height, contentMode: .fit)
-        .frame(maxWidth: .infinity)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .clipShape(RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.line, lineWidth: 1))
         .onGeometryChange(for: CGSize.self) { $0.size } action: { viewSize = $0 }
         .contentShape(Rectangle())
-        .gesture(SpatialTapGesture().onEnded { tap($0.location) })
-        // Not simultaneous: a drag on the page scrolls the page, not this screen.
-        .highPriorityGesture(
-            DragGesture(minimumDistance: 10)
-                .onChanged { drag($0) }
-                .onEnded { value in flushScroll(at: value.startLocation); dragLast = nil }
-        )
+        .gesture(PageTap { tap($0) })
+        .gesture(PageDrag(onMove: { drag(from: $0, by: $1) }, onEnd: { flushScroll(at: $0) }))
+        .gesture(PagePinch(onBegin: { pinchStart = viewport },
+                           onChange: { pinch($0, around: $1, moved: $2) },
+                           onEnd: { pinchStart = nil }))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("June's browser, \(model.title.isEmpty ? "loading" : model.title)")
         .accessibilityHint("Tap or drag to use the page.")
         .accessibilityAddTraits([.isImage, .allowsDirectInteraction])
+        .accessibilityAction(named: "Zoom in") { zoom(by: Self.zoomStep) }
+        .accessibilityAction(named: "Zoom out") { zoom(by: 1 / Self.zoomStep) }
+        .accessibilityAction(named: "Show whole page") { viewport = BrowserViewport() }
         .accessibilityIdentifier("browserFrame")
     }
 
@@ -325,48 +464,45 @@ private struct BrowserContent: View {
                 .buttonStyle(PillButtonStyle(height: 44))
                 .accessibilityIdentifier("browserRetry")
         }
-        .frame(maxWidth: .infinity).padding(.vertical, 40)
+        .frame(maxWidth: .infinity, maxHeight: .infinity).padding(.vertical, 40)
     }
 
-    private var controls: some View {
-        VStack(alignment: .leading, spacing: 12) {
+    private var typingRow: some View {
+        HStack(spacing: 8) {
+            TextField("Type into the page", text: $typed)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(.send)
+                .focused($typingFocused)
+                .onSubmit { sendTyped() }
+                .padding(.horizontal, 12).frame(minHeight: 44)
+                .background(Color.card, in: RoundedRectangle(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.line, lineWidth: 1))
+                .accessibilityIdentifier("browserText")
+            Button("Send") { sendTyped() }
+                .buttonStyle(PillButtonStyle(height: 44))
+                .disabled(typed.isEmpty)
+                .accessibilityIdentifier("browserSend")
+        }
+        .disabled(!model.connected)
+        .opacity(model.connected ? 1 : 0.5)
+    }
+
+    private var keys: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                TextField("Type into the page", text: $typed)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .submitLabel(.send)
-                    .onSubmit { sendTyped() }
-                    .padding(.horizontal, 12).frame(minHeight: 44)
-                    .background(Color.card, in: RoundedRectangle(cornerRadius: 12))
-                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.line, lineWidth: 1))
-                    .accessibilityIdentifier("browserText")
-                Button("Send") { sendTyped() }
-                    .buttonStyle(PillButtonStyle(height: 44))
-                    .disabled(typed.isEmpty)
-                    .accessibilityIdentifier("browserSend")
-            }
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    keyButton("Enter", .enter)
-                    keyButton("Tab", .tab)
-                    keyButton("Delete", .backspace)
-                    keyButton("Esc", .escape)
-                    keyButton("Up", .up, symbol: "arrow.up")
-                    keyButton("Down", .down, symbol: "arrow.down")
-                    keyButton("Left", .left, symbol: "arrow.left")
-                    keyButton("Right", .right, symbol: "arrow.right")
-                }
-            }
-            if model.canHandBack {
-                Button(model.state == .needsYou ? "Let June continue" : "Hand back") {
-                    model.send(.handBack)
-                    store.listenForJune()   // she goes on from here and says so in chat
-                }
-                    .buttonStyle(PillButtonStyle(fill: .clay, foreground: .white, height: 48))
-                    .frame(maxWidth: .infinity)
-                    .accessibilityIdentifier("browserHandBack")
+                keyButton("Enter", .enter)
+                keyButton("Tab", .tab)
+                keyButton("Delete", .backspace)
+                keyButton("Esc", .escape)
+                keyButton("Up", .up, symbol: "arrow.up")
+                keyButton("Down", .down, symbol: "arrow.down")
+                keyButton("Left", .left, symbol: "arrow.left")
+                keyButton("Right", .right, symbol: "arrow.right")
             }
         }
+        .disabled(!model.connected)
+        .opacity(model.connected ? 1 : 0.5)
     }
 
     @ViewBuilder
@@ -387,35 +523,161 @@ private struct BrowserContent: View {
         addressFocused = false
     }
 
+    /// The text goes to the page where it has the focus, and the keyboard goes away so the whole page shows again.
     private func sendTyped() {
         guard !typed.isEmpty else { return }
         model.send(.text(typed))
         typed = ""
+        typingFocused = false
+    }
+
+    private func handBack() {
+        typingFocused = false
+        addressFocused = false
+        model.send(.handBack)
+        store.listenForJune()   // she goes on from here and says so in chat
     }
 
     private func tap(_ point: CGPoint) {
-        guard let p = BrowserGeometry.framePoint(point, view: viewSize, frame: model.frameSize) else { return }
+        guard let p = viewport.framePoint(point, view: viewSize, frame: model.frameSize) else { return }
+        addressFocused = false   // a tap on the page leaves the address
+        lastTap = p
         model.send(.tap(x: p.x.rounded(), y: p.y.rounded()))
     }
 
-    private func drag(_ value: DragGesture.Value) {
+    /// The finger moves the zoomed page; what the page can't take scrolls the page itself.
+    private func drag(from start: CGPoint, by delta: CGSize) {
+        let left = viewport.pan(by: delta, view: viewSize, frame: model.frameSize)
         // Dragging the page up moves it down, so the scroll distance is the opposite of the finger.
-        // The first move counts from where the finger came down, so the first few points aren't lost.
-        let last = dragLast ?? value.startLocation
-        dragAccum.width -= value.location.x - last.x
-        dragAccum.height -= value.location.y - last.y
-        dragLast = value.location
-        if Date.now.timeIntervalSince(lastScroll) >= 0.25 { flushScroll(at: value.startLocation) }
+        dragAccum.width -= left.width
+        dragAccum.height -= left.height
+        if Date.now.timeIntervalSince(lastScroll) >= 0.25 { flushScroll(at: start) }
     }
 
-    /// Sends what the finger has moved since the last time, at the point where it came down.
+    /// Sends what the finger has moved the page since the last time, at the point where it came down.
     private func flushScroll(at start: CGPoint) {
-        guard dragAccum != .zero else { return }
-        let distance = BrowserGeometry.frameDistance(dragAccum, view: viewSize, frame: model.frameSize)
-        let at = BrowserGeometry.framePoint(start, view: viewSize, frame: model.frameSize)
+        defer { dragAccum = .zero }
+        let distance = viewport.frameDistance(dragAccum, view: viewSize, frame: model.frameSize)
+        guard abs(distance.width) >= 0.5 || abs(distance.height) >= 0.5 else { return }
+        let at = viewport.framePoint(start, view: viewSize, frame: model.frameSize)
             ?? CGPoint(x: model.frameSize.width / 2, y: model.frameSize.height / 2)
         model.send(.scroll(x: at.x.rounded(), y: at.y.rounded(), dx: distance.width.rounded(), dy: distance.height.rounded()))
-        dragAccum = .zero
         lastScroll = .now
+    }
+
+    // MARK: Zoom
+
+    private func pinch(_ magnification: CGFloat, around anchor: CGPoint, moved: CGSize) {
+        guard let start = pinchStart else { return }
+        viewport = .pinched(from: start, magnification: magnification, around: anchor, moved: moved,
+                            view: viewSize, frame: model.frameSize)
+    }
+
+    private func zoom(by factor: CGFloat) {
+        viewport.step(by: factor, view: viewSize, frame: model.frameSize)
+    }
+
+    private func keepInside() {
+        viewport = viewport.clamped(view: viewSize, frame: model.frameSize)
+    }
+
+    /// The keyboard is for the field that was tapped: bring it close and keep it above the keyboard.
+    private func focusOnLastTap() {
+        guard let lastTap else { return keepInside() }
+        viewport.focus(on: lastTap, scale: Self.typingScale, view: viewSize, frame: model.frameSize)
+    }
+}
+
+/// Whose page it is. The host as the address says it, whole: the end of it is what counts, so a long one wraps and
+/// never cuts that off.
+private struct BrowserSiteLine: View {
+    let site: String
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Image(systemName: "globe").font(.footnote).foregroundStyle(Color.ink2).accessibilityHidden(true)
+            Text(site)
+                .font(.subheadline.weight(.semibold)).foregroundStyle(Color.ink)
+                .lineLimit(3)
+                .truncationMode(.head)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityLabel("Site \(site)")
+                .accessibilityIdentifier("browserSite")
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// What June needs, and the one button that gives the browser back.
+private struct BrowserBannerView: View {
+    let banner: BrowserBanner
+    /// False when the site is shown somewhere else (beside the page, where it is kept in view).
+    let showsSite: Bool
+    let canHandBack: Bool
+    let handBack: () -> Void
+
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        // Side by side while the words are small; the button goes under them from the larger sizes on.
+        let row = dynamicTypeSize >= .xLarge
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
+            : AnyLayout(HStackLayout(alignment: .center, spacing: 12))
+        return VStack(alignment: .leading, spacing: 6) {
+            row { heading; button }
+            if showsSite, let site = banner.site { BrowserSiteLine(site: site) }
+            if let note = banner.note, !note.isEmpty {
+                Text(note)
+                    .font(.subheadline).foregroundStyle(Color.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("browserNote")
+            }
+            if let line = banner.idleLine {
+                Text(line)
+                    .font(.footnote).foregroundStyle(Color.ink2)
+                    .accessibilityIdentifier("browserIdle")
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(tint.opacity(0.55), lineWidth: 1))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("browserBanner")
+    }
+
+    private var tint: Color {
+        switch banner.kind {
+        case .needsYou: .clay
+        case .yours: .ink2
+        case .carryingOn: .sage
+        }
+    }
+
+    private var heading: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            if banner.kind == .carryingOn {
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.sageDeep).accessibilityHidden(true)
+            } else {
+                Circle().fill(tint).frame(width: 8, height: 8).accessibilityHidden(true)
+            }
+            Text(banner.heading)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(banner.kind == .needsYou ? Color.clayText : Color.ink)
+                .accessibilityIdentifier("browserBannerState")
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private var button: some View {
+        if let title = banner.buttonTitle {
+            Button(title, action: handBack)
+                .buttonStyle(PillButtonStyle(fill: .clay, foreground: .white, height: 44))
+                .disabled(!canHandBack)
+                .opacity(canHandBack ? 1 : 0.5)
+                .accessibilityHint("Gives the browser back to June.")
+                .accessibilityIdentifier("browserHandBack")
+        }
     }
 }

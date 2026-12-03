@@ -93,6 +93,17 @@ final class PushRouter {
         Task { await notifications.deviceToken(data) }
     }
 
+    /// `-JuneNotificationTap browser` does what a tap on the notification for the browser does, as the app starts: the
+    /// payload the server sends goes through the same reading and routing a real tap takes. For UI tests and
+    /// screenshots. Debug builds only: in a Release build the flag reads as off.
+    func tapFromLaunchFlag() {
+        guard LaunchFlags.string("JuneNotificationTap") == "browser",
+              let payload = PushPayload(userInfo: ["aps": ["category": PushCategory.needsYou.rawValue],
+                                                   "june": ["card_id": "card_browser", "link": "june://browser"]])
+        else { return }
+        Task { await handle(action: UNNotificationDefaultActionIdentifier, payload: payload, sent: .now) }
+    }
+
     /// A tap on a notification or one of its buttons.
     func handle(action identifier: String, payload: PushPayload?, sent: Date?) async {
         guard let app else { waiting.append((identifier, payload, sent)); return }
