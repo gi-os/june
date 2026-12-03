@@ -29,14 +29,14 @@ _RULES: dict[str, re.Pattern] = {
         r"\b(?:clinics?|hospital|doctors?|dr|physician|gp|surgeon|surgery|prescri\w+|pharmac\w+|medic(?:al|ation|ine)s?"
         r"|diagnos\w+|symptoms?|dentist|dental|orthodont\w+|optician|physio\w*|therap(?:y|ist)s?|psycholog\w+|psychiatr\w+"
         r"|vaccin\w+|allerg\w+|blood (?:test|pressure|sugar)|lab results?|test results?|mri|x-ray|scan results?"
-        r"|cancer|diabet\w+|pregnan\w+|health insurance|sick note|sick leave|checkup|check-up|referral)\b",
+        r"|cancer|diabet\w+|pregnan\w+|health insurance|sick note|sick leave|checkup|check-up|referral|patients?|nurses?|midwi\w+|radiolog\w+|cardiolog\w+|dermatolog\w+|oncolog\w+|p?ediatric\w*|gyn(?:a)?ecolog\w+|neurolog\w+|mental health|counsel+ing|insulin|dosage|treatments?|illness|injur\w+|surgical|health)\b",
         re.I,
     ),
     "money": re.compile(
         r"\b(?:invoices?|bank statements?|statements? of account|iban|bic|swift|account balance|balance due|payslips?"
         r"|salary|wages?|tax(?:es)? (?:return|bill|refund|code)|mortgage|loans?|overdraft|credit card|debit card|refund(?:s|ed)?"
         r"|wire transfer|direct debit|standing order|amount due|payment (?:due|received|failed|reminder)|bill(?:s)? (?:due|of)"
-        r"|sort code|routing number|pension|crypto\w*|dividends?)\b"
+        r"|sort code|routing number|pension|crypto\w*|dividends?|bank(?:ing)?|billing|receipts?|transactions?|payments?|insurance|invest\w+|brokerage|debts?|owes?|paid)\b"
         r"|(?:\*{2,}|•{2,}|x{2,}|ending in |last 4(?: digits)?:? )\s?\d{4}\b"  # a card mask
         r"|\b(?:\d{4}[ -]){3}\d{4}\b"  # a full card number
         r"|[$€£]\s?\d[\d.,]*|\b\d[\d.,]*\s?(?:eur|usd|gbp|euros|dollars|pounds)\b",
@@ -95,3 +95,15 @@ def about(fact) -> set[str]:
 def rules_for(fact) -> list[str]:
     """The rules' decision for a fact already written: its text, and the title of the mail or message it came from."""
     return tag(fact.text, fact.source.title if fact.source else "")
+
+
+def leaks(page, withheld: Iterable[str]) -> bool:
+    """Whether the words left on a page after its facts were taken out read as about a withheld category: the summary
+    June wrote (yours is yours) or a line of history. A fact you removed leaves its words in both, and its tag goes with it."""
+    wanted = set(withheld) & set(CATEGORIES)
+    if not wanted:
+        return False
+    texts = [past.text for past in page.history]
+    if page.summary and page.summary_by != "you":
+        texts.append(page.summary)
+    return any(wanted & set(tag(text)) for text in texts)

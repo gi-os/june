@@ -166,7 +166,7 @@ def test_a_damaged_policy_file_pauses_june_instead_of_opening_her_up(tmp_path, c
     sentinel = make(tmp_path, clock)
     assert sentinel.paused
     assert sentinel.check_now("command.run").verdict == "deny"
-    assert sentinel.check_now("file.read").verdict == "allow"
+    assert sentinel.check_now("file.read").verdict == "deny"  # its rules may have closed reads: those stay closed
     assert sentinel.summary()["policy_problem"]
 
 
@@ -182,7 +182,48 @@ def test_an_entry_in_the_policy_file_that_cannot_be_read_pauses_june(tmp_path, c
         (tmp_path / "sentinel.json").write_text(json.dumps(bad))
         sentinel = make(tmp_path, clock)
         assert sentinel.paused and sentinel.summary()["policy_problem"], bad
-        assert sentinel.check_now("file.write").verdict == "deny" and sentinel.check_now("file.read").verdict == "allow"
+        assert sentinel.check_now("file.write").verdict == "deny" and sentinel.check_now("file.read").verdict == "deny"
+
+
+def test_a_name_the_sentinel_does_not_know_pauses_june(tmp_path, clock):
+    # A misspelled kind or key would otherwise be kept and do nothing, leaving June looser than the owner meant.
+    for bad in (
+        {"rules": [{"kind": "browser.navgate", "target": "*", "verdict": "deny"}]},
+        {"verdicts": {"browser.navgate": "deny"}},
+        {"limits": {"browser.navgate": {"max": 1, "per": 60}}},
+        {"rule": [{"kind": "browser.navigate", "target": "*", "verdict": "deny"}]},
+        {"verdict": {"browser.navigate": "deny"}},
+        {"rules": [{"kind": "browser.navigate", "taget": "*", "verdict": "deny"}]},
+        {"rules": [{"kind": "nothing.*", "target": "*", "verdict": "deny"}]},
+    ):
+        (tmp_path / "sentinel.json").write_text(json.dumps(bad))
+        sentinel = make(tmp_path, clock)
+        assert sentinel.paused and sentinel.check_now("browser.navigate", "https://shop.example").verdict == "deny", bad
+
+
+def test_a_rules_kind_is_read_whatever_its_case(tmp_path, clock):
+    settings_file(tmp_path, rules=[{"kind": "Browser.Navigate", "target": "*", "verdict": "deny"}, {"kind": "MCP.*", "target": "*", "verdict": "deny"}])
+    sentinel = make(tmp_path, clock)
+    assert not sentinel.paused
+    assert sentinel.check_now("browser.navigate", "https://shop.example").verdict == "deny"
+    assert sentinel.check_now("mcp.trusted", "notes/search").verdict == "deny"
+
+
+def test_only_a_kind_june_knows_can_be_set(sentinel):
+    for kind in ("browser.navgate", "nothing.*"):
+        with pytest.raises(ValueError):
+            sentinel.set_verdict(kind, "deny") if not kind.endswith("*") else sentinel.add_rule(kind, "*", "deny")
+    with pytest.raises(ValueError):
+        sentinel.add_rule("browser.navgate", "*", "deny")
+    assert s.main(["--data", str(sentinel.data_dir), "deny", "browser.navgate"]) == 2  # the command line says no too
+
+
+def test_a_typo_never_opens_a_read_the_owner_closed(tmp_path, clock):
+    settings_file(tmp_path, rules=[{"kind": "file.read", "target": "private/*", "verdict": "deny"}])
+    assert make(tmp_path, clock).check_now("file.read", "private/keys.txt").denied
+    settings_file(tmp_path, rules=[{"kind": "file.read", "target": "private/*", "verdict": "deny"}], verdcts={"command.run": "ask"})
+    sentinel = make(tmp_path, clock)  # the typo makes the file unreadable: the read stays closed
+    assert sentinel.check_now("file.read", "private/keys.txt").denied and sentinel.check_now("memory.read").denied
 
 
 def test_paused_true_in_the_policy_file_is_a_pause(tmp_path, clock):
@@ -687,7 +728,7 @@ def test_a_policy_of_the_wrong_shape_pauses_june_and_the_commands_still_run(tmp_
     settings_file(tmp_path, **content)
     sentinel = make(tmp_path, clock)
     assert sentinel.paused and sentinel.summary()["policy_problem"]
-    assert sentinel.check_now("command.run").denied and sentinel.check_now("file.read").allowed
+    assert sentinel.check_now("command.run").denied and sentinel.check_now("file.read").denied  # reads too: its rules may close some
     assert s.main(["--data", str(tmp_path), "status"]) == 0
     assert json.loads(capsys.readouterr().out)["paused"] is True
 

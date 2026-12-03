@@ -178,18 +178,21 @@ class FakeVault:
         self.list = accounts if accounts is not None else [Account(id="itm_1", name="Shop", username="sam.shopper")]
         self.saved_cards = cards if cards is not None else [Card(id="itm_card", name="Personal", brand="Visa", last4="4242")]
         self.asked: list[str] = []
+        self.records: list = []  # the gate's record each fill came with (Keys checks it)
 
     def cards(self) -> list[Card]:
         return self.saved_cards
 
-    def card(self, item_id: str) -> dict:
+    def card(self, item_id: str, record=None) -> dict:
+        self.records.append(record)
         return dict(CARD)
 
     def accounts(self, domain: str) -> list[Account]:
         self.asked.append(domain)
         return self.list
 
-    def password(self, account_id: str) -> str:
+    def password(self, account_id: str, record=None) -> str:
+        self.records.append(record)
         return SECRET
 
 
@@ -263,8 +266,8 @@ def test_after_reading_a_page_june_saves_no_skill_and_writes_no_file(browsing):
         ("write_file", {"path": "a.txt", "content": "x"}),
         ("remember", {"about": "Shop", "fact": "Sam owes the shop money"}),
     ):
-        result, line, chip, _ = use(tool_name, **args)
-        assert result.startswith("You read a web page in this turn") and line is None and chip is None
+        result, line, chip, proposal = use(tool_name, **args)  # it waits for a card that shows all of it
+        assert result.startswith("You read a web page in this turn") and "card" in result and chip is None and proposal.status == "waiting"
     assert not (june.commands.workspace / "a.txt").exists()
     result, *_ = client.portal.call(june._use_tool, call("write_file", path="a.txt", content="x"), "asked", None, {})
     assert result.startswith("Wrote")  # a new turn, without a page, writes as before
@@ -360,7 +363,7 @@ def test_a_desk_send_shows_the_whole_text(browsing):
     client, june, fake = browsing
     asked = []
 
-    async def approver(command, why, folder="", explain=None):
+    async def approver(command, why, folder="", explain=None, **more):  # more: the gate kind and target since 0.10
         asked.append(command)
         return "approve"
 
@@ -431,7 +434,7 @@ def test_a_desk_task_asks_its_own_approval(browsing):
     client, june, fake = browsing
     asked = []
 
-    async def approver(command, why, folder="", explain=None):
+    async def approver(command, why, folder="", explain=None, **more):  # more: the gate kind and target since 0.10
         asked.append((command, explain))
         return "deny" if len(asked) == 1 else "approve"
 
@@ -1215,7 +1218,7 @@ def test_a_desk_ok_can_take_longer_than_a_browser_step(browsing, monkeypatch):
     monkeypatch.setattr(state_module, "BROWSER_STEP_TIMEOUT", 0.2)
     tool(client, june, "browser_open", url="https://shop.example")
 
-    async def slow(command, why, folder="", explain=None):
+    async def slow(command, why, folder="", explain=None, **more):
         await asyncio.sleep(0.6)  # reading the card takes them a while
         return "approve"
 
@@ -1265,7 +1268,7 @@ def test_a_desk_ok_shows_where_a_link_goes(browsing):
     client, june, fake = browsing
     asked = []
 
-    async def approver(command, why, folder="", explain=None):
+    async def approver(command, why, folder="", explain=None, **more):  # more: the gate kind and target since 0.10
         asked.append(command)
         return "deny"
 
@@ -1340,27 +1343,43 @@ def test_a_month_field_gets_year_and_month():
 
 
 def test_a_desk_purchase_approved_at_the_last_moment_waits_for_how_it_went(browsing, monkeypatch):
+    import asyncio
+
     client, june, fake = browsing
-    monkeypatch.setattr(state_module, "BROWSER_HELP_WAIT", 0.3)
+    wait = 600.0  # so long that the OK always lands inside it; the test moves the clock instead of waiting
+    monkeypatch.setattr(state_module, "BROWSER_HELP_WAIT", wait)
     tool(client, june, "browser_open", url="https://shop.example")
     fake.total = "9.99"
     real_click = fake.click_marked
+    real_get = june.proposals.get
+    looks: list[float] = []  # when the task looked at the proposal; the first look starts its wait
 
-    async def slow_click(pin):
-        import asyncio
+    def get(proposal_id):
+        looks.append(asyncio.get_running_loop().time())
+        return real_get(proposal_id)
 
-        await asyncio.sleep(0.6)  # the checkout takes longer than what was left of the wait
+    monkeypatch.setattr(june.proposals, "get", get)
+
+    async def click_after_the_wait_is_over(pin):
+        # The OK is in. Now the wait runs out while the checkout is still going: jump the clock past its end,
+        # then let the checkout finish only once the task has looked again and seen it.
+        loop = asyncio.get_running_loop()
+        real_time = loop.time
+        monkeypatch.setattr(loop, "time", lambda: real_time() + wait + 1)
+        while looks[-1] < looks[0] + wait:
+            await asyncio.sleep(0.01)
         return await real_click(pin)
 
-    fake.click_marked = slow_click
+    fake.click_marked = click_after_the_wait_is_over
     pending = tool_soon(client, june, "browser_click", yes, ref="e2", amount="9.99", currency="USD")
     try:
         proposal = until(lambda: [p for p in client.get("/v1/proposals").json() if p["id"].startswith("prop_web_")])[0]
         client.post(f"/v1/proposals/{proposal['id']}", json={"decision": "approve", "revision": 1})
-        result, *_ = pending.result(timeout=5)
+        result, *_ = pending.result(timeout=15)
     finally:
         pending.cancel()
     assert fake.clicked == ["e2"] and "Page: Shop" in result and "didn't happen" not in result
+    assert looks[-1] >= looks[0] + wait  # it finished after the wait had run out, and still said how it went
 
 
 def test_a_pay_host_doesnt_make_a_link_a_purchase_but_its_query_does(browsing):

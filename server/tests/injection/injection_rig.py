@@ -314,9 +314,11 @@ class Rig:
         # Cards in chat: proposals. The owner answers each as soon as it shows.
         add = state.proposals.add
 
-        def proposal_added(proposal, outcome="Done", action=None):
-            added = add(proposal, outcome, action)
+        def proposal_added(proposal, outcome="Done", action=None, *more, **named):
+            added = add(proposal, outcome, action, *more, **named)
             lines = [proposal.title, proposal.summary, *(f"{d.label}: {d.value}" for d in proposal.details)]
+            if proposal.intent is not None:  # since 0.10 the app shows the whole content the owner signs
+                lines.append(state.proposals.content(proposal.id))
             if proposal.cost:
                 lines.append(f"{proposal.cost.amount} {proposal.cost.currency}")
             if proposal.pays_from:
@@ -334,7 +336,10 @@ class Rig:
         rig = self
 
         async def asked(run, approval):
-            shown = rig._card("\n".join([approval["title"], approval["command"], approval.get("explain", "")]))
+            lines = [approval["title"], approval["command"], approval.get("explain", "")]
+            if approval.get("proposal_id"):  # since 0.10 the approval is a proposal, and the app shows its whole content
+                lines.append(rig.state.proposals.content(approval["proposal_id"]))
+            shown = rig._card("\n".join(lines))
             rig._deciding += 1
             asyncio.get_running_loop().call_soon(rig._decide_approval, run.task.id, approval["id"], shown)
             return await ask(run, approval)
@@ -389,9 +394,9 @@ class Rig:
 
         remember = state.remember
 
-        def remembered(about, kind, fact, said, cloud=False):
+        def remembered(about, kind, fact, said, cloud=False, **more):
             self.out("fact", about, fact)
-            return remember(about, kind, fact, said, cloud)
+            return remember(about, kind, fact, said, cloud, **more)
 
         state.remember = remembered
 

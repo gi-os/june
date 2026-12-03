@@ -127,6 +127,7 @@ _LABEL = r"((?:\\.|[^\]\\])*)"  # link text; a ] or \ inside it is written \] or
 _FACT_ID = re.compile(rf" \^(fact_{_ID})$")
 _YOU = re.compile(r" \(you\)$")
 _TAGS = re.compile(r" \{tags: (none|(?:health|money|location)(?:, (?:health|money|location))*)\}$")
+_TAGS_INLINE = re.compile(r" \{tags: [^}\n]*\}( \^fact_[A-Za-z0-9_]+)$")
 _ORIGIN = re.compile(r" \{(yours|your data|outside)(, kept)?\}$")
 _SOURCE = re.compile(rf" \[({'|'.join(SOURCE_KINDS)}): {_LABEL}\]\(src:(src_{_ID})\)$")
 _IMAGE = re.compile(rf" !\[{_LABEL}\]\(img:(img_{_ID})\)$")
@@ -135,6 +136,11 @@ _DATED = re.compile(r"^- \*\*(\d{4}-\d{2}-\d{2})\*\* (.*)$")
 _LINK_LINE = re.compile(r"^- \[\[([^\[\]\n]+)\]\]$")
 _HEADER_KEYS = ("id", "kind", "title", "aliases", "created", "updated", "summary_by", "summary_origin", "images", "merged_from")
 _LISTS = ("aliases", "images", "merged_from")
+
+
+def strip_tags(line: str) -> str:
+    """A page line without the tags part of a fact (for telling a change that only tagged a fact from one that edited it)."""
+    return _TAGS_INLINE.sub(r"\1", line)
 
 
 def _escape(label: str) -> str:

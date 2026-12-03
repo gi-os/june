@@ -23,7 +23,10 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from .pagefile import Fact, Page
+import datetime as dt
+
+from .held import HeldFacts, held_path
+from .pagefile import Fact, Page, Source
 
 # An address June could open or send to.
 _ADDRESS = re.compile(
@@ -74,6 +77,14 @@ def summary_counts_as(page: Page) -> str:
     return page.summary_origin or "outside"
 
 
+def title_counts_as(page: Page) -> str:
+    """A page's name is the owner's when they put something on it themselves: a fact they set or said, or a summary
+    they wrote. A summary June wrote doesn't count, even one from their facts only: the name may have come from
+    elsewhere first (a name in someone's mail, an invite's location), and the facts it was written from can go."""
+    mine = (bool(page.summary) and page.summary_by == "you") or any(counts_as(fact) == "yours" for fact in page.facts)
+    return "yours" if mine else "outside"
+
+
 def summary_held(page: Page) -> bool:
     """A summary June wrote from outside text that reads like an order is left out of recall too. It is not in the
     review list: it is rewritten from the facts that stay."""
@@ -85,15 +96,20 @@ class Waiting:
     page_id: str
     page: str
     fact: Fact
+    pending: dict | None = None  # a fact from a first-time sender, not on its page yet (see ``held.py``)
 
 
-def waiting(pages: list[Page]) -> list[Waiting]:
-    """Every held fact, by page title, oldest first within a page."""
+def waiting(pages: list[Page], pending: list[dict] | None = None) -> list[Waiting]:
+    """Every held fact, by page title, oldest first within a page, then the ones not filed yet (``pending``)."""
     found = []
     for page in sorted(pages, key=lambda page: page.title.casefold()):
         for fact in sorted(page.facts, key=lambda fact: fact.date):
             if held(fact):
                 found.append(Waiting(page.id, page.title, fact))
+    for item in sorted(pending or [], key=lambda item: (item["page"].casefold(), item["day"])):
+        source = Source(**item["source"])
+        day = dt.date.fromisoformat(item["day"]) if item["day"] else dt.date.today()
+        found.append(Waiting("", item["page"], Fact(id=item["id"], date=day, text=item["text"], source=source, origin="outside"), pending=item))
     return found
 
 
@@ -111,10 +127,14 @@ def _origin_words(fact: Fact) -> str:
     return "from before" if fact.origin is None else "outside"
 
 
+def _why(item: Waiting) -> str:
+    return "first-time sender" if item.pending else _origin_words(item.fact)
+
+
 def _line(item: Waiting) -> str:
     fact = item.fact
     where = f", {fact.source.kind}: {printable(fact.source.title)}" if fact.source else ""
-    return f"{fact.id}  {printable(item.page)}  {fact.date.isoformat()} ({_origin_words(fact)}{where})\n    {printable(fact.text)}"
+    return f"{fact.id}  {printable(item.page)}  {fact.date.isoformat()} ({_why(item)}{where})\n    {printable(fact.text)}"
 
 
 def _open(args):
@@ -130,7 +150,7 @@ def _open(args):
     mine = folder / "mine"
     if not (mine / "wiki" / ".git").is_dir():
         raise SystemExit(f"june memory: there is no wiki in {mine}. Start June once, or point at it with --data-dir.")
-    return WikiStore(mine / "wiki")
+    return WikiStore(mine / "wiki"), HeldFacts(held_path(mine))
 
 
 def run(argv: list[str], ask: Callable[[str], str] | None = None, say: Callable[[str], None] = print) -> int:
@@ -148,8 +168,8 @@ def run(argv: list[str], ask: Callable[[str], str] | None = None, say: Callable[
     parser.add_argument("action", nargs="?", choices=("review", "keep", "remove"), default="review")
     parser.add_argument("fact", nargs="?", help="the fact id, as june memory review shows it")
     args = parser.parse_intermixed_args(argv)
-    store = _open(args)
-    items = waiting(store.pages())
+    store, pending = _open(args)
+    items = waiting(store.pages(), pending.all())
     if args.action in ("keep", "remove"):
         if not args.fact:
             say(f"Say which one: june memory {args.action} <fact id>. The ids are in june memory review.")
@@ -158,7 +178,7 @@ def run(argv: list[str], ask: Callable[[str], str] | None = None, say: Callable[
         if item is None:
             say(f"No fact {args.fact} is waiting for review. See june memory review.")
             return 1
-        _decide(store, item, args.action)
+        _decide(store, item, args.action, pending)
         say(f"{'Kept' if args.action == 'keep' else 'Removed'} {item.fact.id} on {printable(item.page)}.")
         return 0
     if not items:
@@ -180,17 +200,51 @@ def run(argv: list[str], ask: Callable[[str], str] | None = None, say: Callable[
         except EOFError:
             break
         if answer in ("k", "keep"):
-            _decide(store, item, "keep")
+            _decide(store, item, "keep", pending)
             changed += 1
         elif answer in ("r", "remove"):
-            _decide(store, item, "remove")
+            _decide(store, item, "remove", pending)
             changed += 1
     say(f"Done: {changed} changed." if changed else "Nothing changed.")
     return 0
 
 
-def _decide(store, item: Waiting, action: str) -> None:
+def _decide(store, item: Waiting, action: str, pending: HeldFacts | None = None) -> None:
+    if item.pending is not None:
+        if pending is None:
+            return
+        # Take it off the list first: if its mail was forgotten since the list was read, there is nothing to file.
+        entry = pending.take(item.fact.id, declined=action != "keep")
+        if entry is not None and action == "keep":
+            try:
+                filed = _file_pending(store, entry)
+            except BaseException:
+                pending.put_back(entry)
+                raise
+            if not filed:
+                pending.put_back(entry)  # nothing safe left to file: it stays on the list
+        return
     if action == "keep":
         store.keep_fact(item.page_id, item.fact.id, change=f"chg_review_{item.fact.id}")
     else:
         store.forget_fact(item.page_id, item.fact.id, change=f"chg_review_{item.fact.id}")
+
+
+def _file_pending(store, entry: dict) -> bool:
+    """File a fact that waited for you on its page, as from outside and kept. False if its words are no longer safe to file."""
+    from ..importer import SUMMARY_ORIGIN, THREAD_ORIGIN, clean_fact
+
+    text = clean_fact(entry["text"])
+    if not text:
+        return False
+    source = Source(**entry["source"])
+    day = dt.date.fromisoformat(entry["day"]) if entry["day"] else None
+    title = re.sub(r"[\[\]]", "", entry["page"]).strip() or "Mail"  # a page title can't hold brackets
+    with store.batch(f"Keep a fact on {title}", by="you", change=f"chg_review_{entry['id']}"):
+        page = store.find(title) or store.create(entry["kind"], title, origin=SUMMARY_ORIGIN)
+        same = next((fact for fact in page.facts if fact.text.casefold() == text.casefold()), None)
+        if same is None:
+            same = store.add_fact(page.id, text, date=day, source=source, origin=THREAD_ORIGIN, by="june")
+        if not same.kept and same.origin != "yours":
+            store.keep_fact(page.id, same.id)
+    return True

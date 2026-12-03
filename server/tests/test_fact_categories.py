@@ -187,3 +187,50 @@ def test_the_background_tagger_tags_a_page_from_before_without_a_model(rig):  # 
     assert texts(shielded([store.get(page.id)], {"money"})) == []
     assert store.tag_untagged() == 1
     assert store.get(page.id).facts[0].categories == ["money"]
+
+
+# --- review: undo, a removed fact's words, a change another process made ---------------------
+
+
+def test_a_tag_added_later_does_not_stop_undoing_the_import_that_made_the_fact(tmp_path):
+    store = WikiStore(tmp_path / "wiki")
+    page = store.create("person", "Robin")
+    old = store.get(page.id)  # a fact written before tags existed, in a change of its own
+    old.facts.append(pagefile.Fact(id="fact_old", date=old.created, text="Sent an invoice.", source=BANK, origin="outside"))
+    store.put(old, change="chg_import")
+    assert store.tag_untagged() == 1
+    assert store.get(page.id).facts[0].categories == ["money"]
+    store.undo("chg_import")
+    assert store.get(page.id).facts == []
+
+
+def test_a_review_decision_made_by_another_process_is_not_undone_by_tagging(tmp_path):
+    first, second = WikiStore(tmp_path / "wiki"), None
+    page = first.create("person", "Robin")
+    old = first.get(page.id)
+    old.facts.append(pagefile.Fact(id="fact_old", date=old.created, text="Sent an invoice.", source=BANK, origin="outside"))
+    first.put(old)
+    second = WikiStore(tmp_path / "wiki")  # the review command opens a store of its own
+    second.forget_fact(page.id, "fact_old")
+    assert first.tag_untagged() == 0  # it reads the page again under the lock and finds nothing left to tag
+    assert first.get(page.id).facts == []
+
+
+def test_the_words_of_a_removed_health_fact_do_not_leave_in_the_summary_or_history(tmp_path):
+    store = WikiStore(tmp_path / "wiki")
+    page = store.create("person", "Sam Ortiz", summary="Sam is seeing a doctor at the clinic.")
+    fact = store.add_fact(page.id, DOCTOR_FACT, source=DOCTOR, origin="outside")
+    store.add_fact(page.id, "Sam Ortiz is a friend.", by="you")
+    store.remove_fact(page.id, fact.id, by="you")
+    kept = shielded([store.get(page.id)], {"health"})
+    assert kept[0].summary == "" and kept[0].history == [] and texts(kept) == ["Sam Ortiz is a friend."]
+    assert shielded([store.get(page.id)], {"messages"})[0].history  # nothing withheld that it could hold
+
+
+def test_a_summary_the_owner_wrote_stays_but_history_with_withheld_words_goes(tmp_path):
+    store = WikiStore(tmp_path / "wiki")
+    page = store.create("person", "Sam Ortiz", summary="Sam is a friend from college.", by="you")
+    fact = store.add_fact(page.id, DOCTOR_FACT, source=DOCTOR, origin="outside")
+    store.remove_fact(page.id, fact.id, by="you")
+    kept = shielded([store.get(page.id)], {"health"})
+    assert kept[0].summary == "Sam is a friend from college." and kept[0].history == []

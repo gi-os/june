@@ -39,7 +39,7 @@ except ImportError:  # pragma: no cover
     fcntl = None
 
 JOURNAL = "june-writing"  # exists inside .git while a change is half made
-REVIEW_FILE = "review.json"  # in the wiki: what you decided in the review list (``memory/review.py``)
+REVIEW_FOLDER = "review"  # in the wiki, one file per page: what you decided in the review list (``memory/review.py``)
 
 
 class WikiError(Exception):
@@ -111,7 +111,7 @@ def _settle_header(ours: dict[str, str], base: dict[str, str], theirs: dict[str,
 def _settle(text: str) -> str | None:
     """A page file a revert stopped on, with the clashes that are only page header lines settled; None if
     any other clash is left (a fact added right after the one being taken back, say: later changes built
-    on it), or the page would not read back as itself.
+    on it); a clash where the later edits only added tags to the lines being taken back goes to the undo, or the page would not read back as itself.
 
     Every edit of a page changes its ``updated:`` line, so any two edits of a page clash there, whatever
     they are about.
@@ -119,9 +119,12 @@ def _settle(text: str) -> str | None:
 
     def settle(found: re.Match) -> str:
         headers = [_header_lines(found[name]) for name in ("ours", "base", "theirs")]
-        if any(header is None for header in headers):
-            raise ValueError("a clash in more than the header")
-        return _settle_header(*headers)
+        if all(header is not None for header in headers):
+            return _settle_header(*headers)
+        # Later edits only tagged the facts the undo takes back (the background tagger, or you): the undo wins.
+        if "".join(pagefile.strip_tags(line) + "\n" for line in found["ours"].splitlines()) == found["base"]:
+            return found["theirs"]
+        raise ValueError("a clash in more than the header")
 
     if not _CLASH.search(text):
         return None  # no clash to settle: the file is unmerged for another reason (it was deleted, say)
@@ -159,12 +162,12 @@ def _tagged(fact: Fact, given: list[str] | None) -> list[str] | None:
     return None if fact.origin == "yours" else categories.rules_for(fact)
 
 
-def _decision_key(page_id: str, fact: Fact) -> str | None:
-    """What a review decision is about: these words, from this source, on this page. None for a fact with no source,
+def _decision_key(source: Source | None, text: str) -> str | None:
+    """What a review decision on a page is about: these words, from this source. None for a fact with no source,
     which no source can send again."""
-    if fact.source is None:
+    if source is None:
         return None
-    return f"{page_id}:{fact.source.id}:{hashlib.sha256(fact.text.encode()).hexdigest()[:16]}"
+    return f"{source.id}:{hashlib.sha256(text.encode()).hexdigest()[:16]}"
 
 
 def least_trusted(origins) -> str:
@@ -499,25 +502,33 @@ class WikiStore:
             page = self.get(page_id)
             if by == "june" and source is None:
                 raise WikiError("June needs a source for every fact it adds")
+            key = _decision_key(source, text) or ""
+            if by == "june" and self._decisions(page_id).get(key) == "removed":
+                # Refused before any change starts: a refusal inside one would roll the whole change back.
+                raise Removed(f"{page.title}: you took these words out in the review list")
+            refused = False
             with self.batch(f"Add a fact to {page.title}", by=by, **commit):
                 page = self.get(page_id)  # as it is under the lock: another process may have changed it
-                fact = Fact(
-                    id=self._new_id("fact", self._fact_ids(page)),
-                    date=date or _now().date(),
-                    text=text,
-                    set_by=by,
-                    source=source,
-                    image=image,
-                    origin=origin_for(by, source, origin),
-                )
-                fact.categories = _tagged(fact, categories)
-                decided = self._decisions().get(_decision_key(page_id, fact) or "")
-                if decided == "removed" and by == "june":
-                    raise Removed(f"{page.title}: you took these words out in the review list")
-                fact.kept = decided == "kept" and by == "june"
-                page.facts.append(fact)
-                self._write(page)
-                return copy.deepcopy(fact)
+                decided = self._decisions(page_id).get(key) if by == "june" else None
+                if decided == "removed":
+                    refused = True  # removed since the check above: nothing is written, and nothing rolls back
+                else:
+                    fact = Fact(
+                        id=self._new_id("fact", self._fact_ids(page)),
+                        date=date or _now().date(),
+                        text=text,
+                        set_by=by,
+                        source=source,
+                        image=image,
+                        origin=origin_for(by, source, origin),
+                    )
+                    fact.categories = _tagged(fact, categories)
+                    fact.kept = decided == "kept"
+                    page.facts.append(fact)
+                    self._write(page)
+            if refused:
+                raise Removed(f"{page.title}: you took these words out in the review list")
+            return copy.deepcopy(fact)
 
     def _fact(self, page: Page, fact_id: str, by: str) -> Fact:
         fact = next((fact for fact in page.facts if fact.id == fact_id), None)
@@ -603,47 +614,64 @@ class WikiStore:
         """Say what a fact is about (``[]``: none of health, money, location). What you decide stays: the tagger
         only looks at facts nobody has decided on."""
         names = categories.clean(names)
-        with self._lock:
-            page = self.get(page_id)
+        title = self.get(page_id).title
+        with self.batch(f"Tag a fact on {title}", by=by, **commit):
+            page = self.get(page_id)  # as it is under the lock: another process may have changed it
             fact = self._fact(page, fact_id, by)
-            if fact.categories == names:
-                return copy.deepcopy(fact)
-            with self.batch(f"Tag a fact on {page.title}", by=by, **commit):
+            if fact.categories != names:
                 fact.categories = names
                 self._write(page, keep_time=True)
-                return copy.deepcopy(fact)
+            return copy.deepcopy(fact)
 
     def tag_untagged(self, **commit) -> int:
-        """Give the rules' tags to every fact nobody has decided on yet, in one commit. Returns how many facts changed."""
-        with self._lock:
-            todo = [(page, fact) for page in self.pages() for fact in page.facts if fact.categories is None and fact.origin != "yours"]
-            if not todo:
-                return 0
-            with self.batch("Tag facts by what they are about", **commit):
-                for page in {page.id: page for page, _ in todo}.values():
-                    for fact in page.facts:
-                        if fact.categories is None and fact.origin != "yours":
-                            fact.categories = categories.rules_for(fact)
+        """Give the rules' tags to every fact nobody has decided on yet, in one commit. Returns how many facts changed.
+        The pages are read again under the lock, so a change another process just made (a review decision) is kept."""
+        if not any(fact.categories is None and fact.origin != "yours" for page in self.pages() for fact in page.facts):
+            return 0  # a hint only: nothing is decided from this look
+        changed = 0
+        with self.batch("Tag facts by what they are about", **commit):
+            for page in self.pages():
+                todo = [fact for fact in page.facts if fact.categories is None and fact.origin != "yours"]
+                for fact in todo:
+                    fact.categories = categories.rules_for(fact)
+                if todo:
                     self._write(page, keep_time=True)
-            return len(todo)
+                    changed += len(todo)
+        return changed
 
-    def _decisions(self) -> dict[str, str]:
-        """What you decided in the review list, by page, source and words."""
+    def _review_file(self, page_id: str) -> Path:
+        return self.root / REVIEW_FOLDER / f"{page_id}.json"
+
+    def _decisions(self, page_id: str) -> dict[str, str]:
+        """What you decided in the review list about one page's facts, by source and words. One file per page, so
+        undoing a change to one page never runs into a review of another."""
         try:
-            found = json.loads((self.root / REVIEW_FILE).read_text(encoding="utf-8"))
+            found = json.loads(self._review_file(page_id).read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return {}
         return {str(key): str(value) for key, value in found.items()} if isinstance(found, dict) else {}
 
+    def _write_decisions(self, page_id: str, found: dict[str, str]) -> None:
+        path = self._review_file(page_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(found, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+
     def _decide(self, page_id: str, fact: Fact, decision: str) -> None:
         """Keep a review decision in the wiki, inside the change it belongs to, so a source that sends the same
         words again (the phone resends the calendar) gets the same answer, and undoing the change undoes it."""
-        key = _decision_key(page_id, fact)
+        key = _decision_key(fact.source, fact.text)
         if key is None:
             return
-        found = self._decisions()
+        found = self._decisions(page_id)
         found[key] = decision
-        (self.root / REVIEW_FILE).write_text(json.dumps(found, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+        self._write_decisions(page_id, found)
+
+    def _move_decisions(self, from_page: str, to_page: str) -> None:
+        """A merge moves facts to another page: what you decided about them goes with them (and comes back with an undo,
+        since it is in the same commit). Only the two pages' files change."""
+        moved = self._decisions(from_page)
+        if moved:
+            self._write_decisions(to_page, {**self._decisions(to_page), **moved})
 
     def keep_fact(self, page_id: str, fact_id: str, *, by: str = "you", **commit) -> Fact:
         """You looked at a fact in the review list and kept it. It still counts as where it came from; it is only
@@ -751,6 +779,7 @@ class WikiStore:
             if any(fact.id in taken for fact in drop.facts):
                 raise WikiError(f"{keep.title} and {drop.title} share a fact id")
             moved = [fact.id for fact in drop.facts]
+            self._move_decisions(drop.id, keep.id)
             keep.facts += drop.facts
             keep.history += [*drop.history, Past(date=_now().date(), text=f'Merged with "{drop.title}".')]
             names = {keep.title.casefold(), *(alias.casefold() for alias in keep.aliases)}
