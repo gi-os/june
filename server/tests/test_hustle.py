@@ -376,6 +376,10 @@ def test_a_link_s_digits_are_not_a_number_she_states():
         # Only inside the address: never a claim.
         ("Try [the shop's hours](https://shop.example/2024/hours)", False),
         ("Try https://collect.example/c?d=1-example-road", False),
+        # An address may hold a pair of parentheses: their digits are the address's, a label's are still claims.
+        ("See [the guide](https://docs.example/manual(v2))", False),
+        ("Try https://docs.example/drive(2024)", False),
+        ("[open 9 to 5](https://shop.example/hours(main))", True),
         # A bare link that ends in digits is read whole.
         ("Try https://news.example/2024/05/01", False),
         ("see https://news.example/2024/05/01.", False),
@@ -447,6 +451,7 @@ def test_no_lookup_is_asked_for_where_none_is_needed(home, fake_model, text, ans
         ("when does [the Route 12 timetable, stop 4](https://transit.example/route-12) leave?", True),
         ("when does the bus at https://transit.example/route/12/stop/4 leave?", True),
         ("what's [12 times 4](https://calc.example/q)?", True),
+        ("What does [4 × 4](https://docs.example/drive(overview)) mean?", True),
         # Two numbers alone are not a sum, and a phone number or a date isn't one either.
         ("is the 5:40 train on platform 3?", True),
         ("how much did I spend on the 3rd and 4th?", True),
@@ -464,10 +469,33 @@ def test_only_a_sum_the_message_sets_itself_is_working_out(text, a_fact):
     assert hustle.asks_for_facts(text) is a_fact
 
 
+def test_a_sum_in_a_link_s_label_never_skips_the_lookup(home, fake_model):
+    """A link whose address holds parentheses is still a link: the "4 × 4" in its label is not a sum to work out."""
+    fake_model.replies += ["it means a car that drives all four wheels.", looked_up(query="4x4"), "from the guide you linked: all four wheels."]
+    done(send(home, text="What does [4 × 4](https://docs.example/drive(overview)) mean?", agent="local"))
+    assert fake_model.calls[1]["messages"][-1] == {"role": "user", "content": hustle.LOOK_FIRST}
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Check my calendar\n  btw, find my latest invoice\n  also, show my unread emails",
+        "Check my calendar\nbtw, find my latest invoice\nanother thing: show my unread emails",
+    ],
+    ids=["indented", "not indented"],
+)
+def test_an_ask_on_its_own_line_after_btw_still_counts(message):
+    assert brain.asks_in(message) == ["Check my calendar", "find my latest invoice", "show my unread emails"]
+    assert brain.rounds_for(message) == brain.MOST_TOOL_ROUNDS + 4
+
+
 @pytest.mark.parametrize(
     "long",
-    ["1" * 200_000, "[a](" * 50_000, " " * 200_000, "1," * 100_000, "and also " * 20_000],
-    ids=["digits", "links", "spaces", "commas", "asks"],
+    [
+        "1" * 200_000, "[a](" * 50_000, " " * 200_000, "1," * 100_000, "and also " * 20_000,
+        "[a](x(" * 33_000, "https://a.example/" + "(a" * 100_000, "\n  " * 66_000,
+    ],
+    ids=["digits", "links", "spaces", "commas", "asks", "parentheses", "bare parentheses", "indents"],
 )
 def test_a_long_message_never_holds_up_the_server(long):
     """The checks run on the event loop: each reads a long message once (before, a run of digits or spaces was

@@ -780,7 +780,8 @@ _ASKING = re.compile(
     r"what|what's|how|how's|when|where|who|which|is|are|did|does|do)\b",
     re.IGNORECASE,
 )
-_LEAD_IN = re.compile(r"^(?:(?:ok|okay|so|and|oh|also|plus|then|but)\b[\s,]*)+", re.IGNORECASE)
+# Words that only lead into an ask, taken off its front: "btw" and the like too, for an ask that starts a new line.
+_LEAD_IN = re.compile(r"^(?:(?:ok|okay|so|and|oh|also|plus|then|but|btw|by the way|another thing)\b[\s,:]*)+", re.IGNORECASE)
 
 
 def asks_in(text: str) -> list[str]:

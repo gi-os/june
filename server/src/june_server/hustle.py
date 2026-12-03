@@ -102,9 +102,11 @@ _ASKS = re.compile(
 _NUMBER = re.compile(r"\d+(?:[.,:]\d+)?")
 # Links, read as taint.py reads them: a Markdown link ends at its closing parenthesis, a bare one at a space, a
 # bracket or a quote.
-# An address stops at a bracket, so one link can never run on into the next: each search is short whatever the message.
-_MARKDOWN_LINK = re.compile(r"\[([^\]\n]{0,300})\]\(\s*[^()\[\]\s]+\s*\)")
-_BARE_LINK = re.compile(r"(?:\bhttps?://|\bwww\.|\bmailto:)[^\s<>()\[\]{}\"'`]+", re.IGNORECASE)
+# An address may hold one pair of parentheses (".../drive(overview)"), and otherwise stops at a bracket, so one link
+# never runs on into the next and each search is short whatever the message.
+_ADDRESS = r"(?:[^()\[\]\s]|\([^()\[\]\s]*\))+"
+_MARKDOWN_LINK = re.compile(rf"\[([^\]\n]{{0,300}})\]\(\s*{_ADDRESS}\s*\)")
+_BARE_LINK = re.compile(r"(?:\bhttps?://|\bwww\.|\bmailto:)(?:[^\s<>()\[\]{}\"'`]|\([^\s<>()\[\]{}\"'`]*\))+", re.IGNORECASE)
 
 
 def _claims(text: str) -> str:
