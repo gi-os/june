@@ -267,31 +267,45 @@ enum SharedThreadsState {
             #expect(kept?.count == 4)
         }
 
-        @Test func aSecondMessageWaitsItsTurnThenAnswers() async {
+        @Test func twoQuickSendsAreAnsweredInTheOrderTheyWereSent() async {
             let chat = makeStore()
             await chat.load()
             chat.send("First question")
             chat.send("Second question")
-            for _ in 0..<80 where !chat.waiting.contains(where: { $0.text == "Second question" }) { try? await Task.sleep(nanoseconds: 25_000_000) }
-            #expect(chat.waiting.first { $0.text == "Second question" } != nil)
+            chat.send("Third question")
+            await settle(chat)
+            let yours = chat.messages.filter { $0.role == .you }.map(\.text)
+            #expect(Array(yours.suffix(3)) == ["First question", "Second question", "Third question"])
+            let kept = (try? await MockJuneAPI().chatMessages(before: nil, limit: 50, thread: "thr_sample")) ?? []
+            #expect(Array(kept.filter { $0.role == .you }.map(\.text).suffix(3)) == ["First question", "Second question", "Third question"])
+        }
+
+        @Test func aSecondMessageWaitsItsTurnThenAnswers() async {
+            let chat = makeStore()
+            await chat.load()
+            let hold = LaneHold("thr_sample")
+            chat.send("Second question")
+            for _ in 0..<400 where !chat.waiting.contains(where: { $0.text == "Second question" }) { try? await Task.sleep(nanoseconds: 25_000_000) }
+            #expect(chat.waiting.first { $0.text == "Second question" }?.position == 1)   // June is busy, so it waits
+            hold.release()
             await settle(chat)
             #expect(chat.waiting.isEmpty)
-            #expect(chat.messages.filter { $0.role == .june }.count == 3)         // the seed's and one for each
-            #expect(chat.messages.suffix(4).map(\.role) == [.you, .you, .june, .june])
+            #expect(chat.messages.filter { $0.role == .june }.count == 2)         // the seed's and the answer
+            #expect(chat.messages.suffix(2).map(\.role) == [.you, .june])
         }
 
         @Test func aWaitingMessageCanBeTakenBack() async throws {
             let chat = makeStore()
             await chat.load()
-            chat.send("First question")
+            let hold = LaneHold("thr_sample")
             chat.send("Never mind this one")
-            for _ in 0..<80 where !chat.waiting.contains(where: { $0.text == "Never mind this one" }) { try? await Task.sleep(nanoseconds: 25_000_000) }
+            for _ in 0..<400 where !chat.waiting.contains(where: { $0.text == "Never mind this one" }) { try? await Task.sleep(nanoseconds: 25_000_000) }
             let item = try #require(chat.waiting.first { $0.text == "Never mind this one" })
             await chat.cancel(item)
             #expect(!chat.waiting.contains { $0.id == item.id } && !chat.messages.contains { $0.text == "Never mind this one" })
+            hold.release()
             await settle(chat)
-            let answers = chat.messages.filter { $0.role == .june }.count
-            #expect(answers == 2)                                                 // the seed's and one: the taken-back one has none
+            #expect(chat.messages.filter { $0.role == .june }.count == 1)         // only the seed's: the taken-back one has no answer
         }
 
         @Test func aMessageJuneStartedOnCannotBeTakenBack() async {
@@ -390,14 +404,14 @@ enum SharedThreadsState {
         @Test func aWithdrawnMessageStaysGoneAfterAReload() async {
             let chat = makeStore()
             await chat.load()
-            chat.send("First question")
+            let hold = LaneHold("thr_sample")
             chat.send("Never mind this")
-            for _ in 0..<80 where !chat.waiting.contains(where: { $0.text == "Never mind this" }) { try? await Task.sleep(nanoseconds: 25_000_000) }
+            for _ in 0..<400 where !chat.waiting.contains(where: { $0.text == "Never mind this" }) { try? await Task.sleep(nanoseconds: 25_000_000) }
             if let item = chat.waiting.first(where: { $0.text == "Never mind this" }) { await chat.cancel(item) }
+            hold.release()
             await settle(chat)
             await chat.load()
             #expect(!chat.messages.contains { $0.text == "Never mind this" })
-            #expect(chat.messages.filter { $0.text == "First question" }.count == 1)
         }
 
         @Test func anOlderQuestionWithTheSameWordsSurvivesAReload() async {
@@ -462,11 +476,13 @@ enum SharedThreadsState {
         @Test func onAServerWithTheQueueItWaitsAndSaysSo() async {
             let app = makeApp()
             app.chatQueueing = true
+            let hold = LaneHold("main")          // June is busy, so both wait
             #expect(app.submit("First"))
             #expect(app.submit("Second"))
             #expect(app.isSending && app.sendingCount == 2)
-            for _ in 0..<80 where app.queuedPositions.isEmpty { try? await Task.sleep(nanoseconds: 25_000_000) }
-            #expect(app.queuedPositions.values.contains(1))
+            for _ in 0..<400 where app.queuedPositions.count < 2 { try? await Task.sleep(nanoseconds: 25_000_000) }
+            #expect(Set(app.queuedPositions.values) == [1, 2])
+            hold.release()
             await settle(app)
             #expect(app.queuedPositions.isEmpty && app.sendingCount == 0)
             #expect(app.messages.filter { $0.role == .june && $0.text.hasPrefix("Got it") }.count == 2)
@@ -475,20 +491,17 @@ enum SharedThreadsState {
         @Test func aWaitingMessageInMainCanBeTakenBack() async throws {
             let app = makeApp()
             app.chatQueueing = true
-            #expect(app.submit("First question"))
+            let hold = LaneHold("main")
             #expect(app.submit("Never mind this one"))
-            // The placeholder of the second message, not the first (the first may wait too if another test has June busy).
-            func secondPending() -> String? {
-                app.queuedIDs.first { entry in app.messages.contains { $0.id == entry.value.local && $0.text == "Never mind this one" } }?.key
-            }
-            for _ in 0..<80 where secondPending() == nil { try? await Task.sleep(nanoseconds: 25_000_000) }
-            let pending = try #require(secondPending())
+            for _ in 0..<400 where app.queuedIDs.isEmpty { try? await Task.sleep(nanoseconds: 25_000_000) }
+            let pending = try #require(app.queuedIDs.keys.first)
             await app.takeBack(pending: pending)
             #expect(app.queuedIDs.isEmpty && app.queuedPositions.isEmpty)
             #expect(!app.messages.contains { $0.text == "Never mind this one" } && !app.messages.contains { $0.id == pending })
+            hold.release()
             await settle(app)
             #expect(app.failedMessageIDs.isEmpty)                                    // taking it back isn't a failed send
-            #expect(app.messages.filter { $0.role == .june && !$0.text.isEmpty }.count == 1)
+            #expect(app.messages.filter { $0.role == .june && !$0.text.isEmpty }.isEmpty)   // and June never answered it
         }
 
         @Test func aTakeBackAfterJuneStartedSaysSo() async throws {
@@ -582,6 +595,15 @@ enum SharedThreadsState {
             for _ in 0..<400 where app.isSending { try? await Task.sleep(nanoseconds: 25_000_000) }
         }
     }
+}
+
+/// Keeps June busy in one lane until `release()`, so a message sent meanwhile waits for certain (a reply that only takes a
+/// moment can't finish before the test looks).
+private struct LaneHold {
+    let lane: String
+    let id = "msg_hold_\(UUID().uuidString)"
+    init(_ lane: String) { self.lane = lane; _ = MockThreadsState.shared.enter(lane: lane, id: id, text: "hold") }
+    func release() { MockThreadsState.shared.finish(lane: lane, id: id) }
 }
 
 private final class OrderLog: @unchecked Sendable {
