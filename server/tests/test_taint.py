@@ -521,3 +521,15 @@ def test_a_value_copied_from_what_the_owner_wrote_is_theirs_and_one_word_more_is
 ])  # fmt: skip
 def test_the_same_words_in_a_form_the_owner_didnt_type_ask(owner, other_form):
     assert not said_by_owner({"question": other_form}, owner)
+
+
+def test_a_character_only_the_owners_normal_form_has_isnt_theirs():
+    owner = "compare tea ︽ green and black"  # a vertical-form bracket, which NFKC turns into 《
+    assert said_by_owner({"query": "tea ︽ green"}, owner)  # the character they typed
+    assert not said_by_owner({"query": "tea 《 green"}, owner)  # the one it normalizes to, which they didn't type
+
+
+def test_punctuation_the_owner_used_joins_copied_words_in_any_form_they_typed():
+    owner = "東京、京都の「ｶﾌｪ」を比較して"  # half-width katakana, a Japanese comma
+    assert said_by_owner({"query": "東京、ｶﾌｪ"}, owner)  # two copied terms joined by their comma
+    assert not said_by_owner({"query": "東京、ｶﾌｪ"}, "東京、京都の「カフェ」を比較して")  # half-width where they typed full-width

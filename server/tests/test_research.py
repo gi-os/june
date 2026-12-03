@@ -590,3 +590,11 @@ def test_a_question_and_a_search_copied_from_it_are_the_owners(tmp_path, questio
     run = research(state, brain, Web(PAGES, results=[("Heat pumps", HEAT)]), question)
     assert run.task.status == "done", steps(run)
     assert [entry["verdict"] for entry in audit(state, "browser.search") if entry["ev"] == "check"] == ["allow"]
+
+
+def test_a_search_joining_two_copied_terms_with_the_owners_comma_is_theirs(tmp_path):
+    state = make_state(tmp_path)
+    brain = Scripted(call("search", query="東京、ｶﾌｪ"), call("open_page", url=HEAT), "It moves heat rather than making it [1].")
+    run = research(state, brain, Web(PAGES, results=[("Heat pumps", HEAT)]), "東京、京都の「ｶﾌｪ」を比較して")
+    assert run.task.status == "done", steps(run)
+    assert [entry["verdict"] for entry in audit(state, "browser.search") if entry["ev"] == "check"] == ["allow"]
