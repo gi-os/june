@@ -836,7 +836,7 @@ def who_you_are_texting(name: str = "", on_call: bool = False) -> str:
     stays the same from turn to turn; how to change the name is with the tools (``CALL_ME``)."""
     name = name.strip()
     if on_call:  # a call's prompt is read before every first word, so it gets the rule in one line
-        return f"You're on a call with {name or 'the person you work for'}{', the person you work for' if name else ''}. Say \"you\", never \"they\" or \"the owner\"."
+        return f"You're on a call with {name or 'the person you work for'}{', the person you work for' if name else ''}. Say \"you\" to them, never \"they\" or \"the owner\" about them."
     if name:
         first = f"You're texting with {name}. {name} is the person you work for, and the one reading your replies."
     else:
