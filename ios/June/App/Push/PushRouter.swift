@@ -33,17 +33,23 @@ struct PushActionRunner: Sendable {
     }
 
     func run(_ action: PushAction, payload: PushPayload?) async -> Outcome {
-        guard let id = payload?.proposalId else { return .needsApp }
+        guard let id = payload?.proposalId, let payload else { return .needsApp }
+        // The alert's proposal id could belong to another server (the phone switched servers and an old alert came late),
+        // so a button acts only on a proposal that still looks like what the alert said: same title, still waiting, and the
+        // revision the alert named. Anything else is shown in the app.
+        guard let alertTitle = payload.title else { return .needsApp }
+        guard let proposal = try? await fetch(id) else { return .failed }
+        guard proposal.status == .waiting,
+              PushPayload.normalizedTitle(proposal.title) == PushPayload.normalizedTitle(alertTitle),
+              payload.revision == nil || proposal.revision == nil || proposal.revision == payload.revision else { return .changed }
         switch action {
         case .deny:
-            return await send(id, .deny, revision: payload?.revision)
+            return await send(id, .deny, revision: payload.revision)
         case .approve:
             // Approving goes through only for the revision the notification told about, and never for anything that costs
-            // money: that needs the app and Face ID, whatever category the notification came in.
-            guard let revision = payload?.revision else { return .needsApp }
-            guard let proposal = try? await fetch(id) else { return .failed }
+            // money (that needs the app and Face ID, whatever category the notification came in), nor for a phone that signs.
+            guard let revision = payload.revision else { return .needsApp }
             if proposal.cost != nil || proposal.intent != nil || phoneSigns { return .needsApp }
-            guard proposal.status == .waiting, proposal.revision == nil || proposal.revision == revision else { return .changed }
             return await send(id, .approve, revision: revision)
         }
     }

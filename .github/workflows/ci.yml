@@ -30,9 +30,9 @@ jobs:
         id: projects
         env:
           EVENT: ${{ github.event_name }}
-          # What this run is compared against: the base of a pull request, or the commit main was at
-          # before this push.
-          COMPARE_TO: ${{ github.event.pull_request.base.sha || github.event.before }}
+          # The commit main was at before this push. Only a push uses it: a pull request is compared
+          # with the first parent of its test merge commit, see below.
+          BEFORE: ${{ github.event.before }}
           # The labels the pull request had when this run started. Adding one later takes effect on
           # the next push to the pull request (or closing and reopening it), not on a re-run.
           UI_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'ui-tests') }}
@@ -50,13 +50,33 @@ jobs:
           fi
           # The iPhone jobs run only when the change can affect the app. The app and its tests read
           # nothing from outside ios/ (the contract and fixtures are checked by their own workflows),
-          # so that is ios/ and this workflow. Any doubt (no base to compare, a fetch that fails)
-          # means they run.
+          # so that is ios/ and this workflow. Any doubt (nothing to compare with, a fetch that fails,
+          # a HEAD that is not a merge commit on a pull request) means they run.
+          #
+          # What the change is compared with:
+          # - A pull request: HEAD is GitHub's test merge commit, the pull request merged into main as
+          #   main is now. Its first parent is that tip of main, so HEAD^1 against HEAD is what this
+          #   pull request changes and nothing else. (The base of the pull request, base.sha in the
+          #   event, does not follow main, so it can be older than that tip. Everything that landed
+          #   on main in between would count as this pull request's own change, and a server-only
+          #   pull request would start a macOS job for it.) The checkout holds only HEAD, so it is
+          #   fetched again with its parents. A HEAD that does not have two parents is not that
+          #   merge commit, and there is nothing to compare with.
+          # - A push to main: where main was before the push.
           ios_needed=true
+          compare_to=
+          if [[ $EVENT == pull_request ]]; then
+            if git fetch --no-tags --depth=2 origin "$(git rev-parse HEAD)" \
+                && git rev-parse --verify --quiet 'HEAD^2^{commit}' > /dev/null; then
+              compare_to=$(git rev-parse --verify --quiet 'HEAD^1^{commit}') || compare_to=
+            fi
+          elif [[ -n $BEFORE && $BEFORE != 0000000000000000000000000000000000000000 ]] \
+              && git fetch --no-tags --depth=1 origin "$BEFORE"; then
+            compare_to=$BEFORE
+          fi
           # --no-renames, so a file moved out of ios/ still shows up as a change under ios/.
-          if [[ -n $COMPARE_TO && $COMPARE_TO != 0000000000000000000000000000000000000000 ]] \
-              && git fetch --no-tags --depth=1 origin "$COMPARE_TO" \
-              && changed=$(git diff --no-renames --name-only "$COMPARE_TO" HEAD -- ios/ .github/workflows/ci.yml); then
+          if [[ -n $compare_to ]] \
+              && changed=$(git diff --no-renames --name-only "$compare_to" HEAD -- ios/ .github/workflows/ci.yml); then
             if [[ -n $changed ]]; then
               echo 'This change touches ios/ or the CI workflow, so the iPhone jobs run.'
             else

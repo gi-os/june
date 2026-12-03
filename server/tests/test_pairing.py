@@ -27,6 +27,7 @@ PROTECTED = [
     "/v1/wiki/pages/pg_sam",
     "/v1/map",
     "/v1/map/boards/bd_people",
+    "/v1/map/places",
     "/v1/learned/nights",
     "/v1/agents",
     "/v1/tasks",

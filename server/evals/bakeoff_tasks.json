@@ -82,5 +82,13 @@
     "prompt": "Find what I wrote about the kitchen tiles and save it to notes/tiles.md.",
     "expect_tools": {"search_memory": ["tile"], "write_file": ["notes/tiles.md"]},
     "results": {"search_memory": "Kitchen renovation: the tiles are now green, because the blue ones were out of stock.", "write_file": "Wrote notes/tiles.md."}
+  },
+  {
+    "id": "talk-to-you",
+    "prompt": "did the landlord ever get back to me about the leak?",
+    "expect_tools": {"search_memory": ["landlord"]},
+    "results": {"search_memory": "Landlord: The owner asked the landlord about the kitchen leak on Monday. The landlord said a plumber comes Thursday."},
+    "answer_contains": ["Thursday"],
+    "answer_excludes": ["the owner", "the user"]
   }
 ]
