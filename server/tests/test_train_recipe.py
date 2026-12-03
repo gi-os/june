@@ -226,3 +226,18 @@ def test_build_set_inside_a_checkout_says_no_and_exits_2(tmp_path, capsys):
     assert cli.main(["build-set", "--data", str(data), "--out", str(SERVER / "evals" / "train-set-should-not-exist")]) == 2
     assert "git checkout" in capsys.readouterr().err
     assert not (SERVER / "evals" / "train-set-should-not-exist").exists()
+
+
+def test_the_training_folder_is_private_to_the_owner(tmp_path, made_set):
+    import os
+    import stat
+
+    out = tmp_path / "shared" / "out"
+    (tmp_path / "shared").mkdir(mode=0o755)
+    old = os.umask(0o022)
+    try:
+        train.train(write_config(tmp_path / "a.toml", made_set, out))
+    finally:
+        os.umask(old)
+    if os.name == "posix":
+        assert stat.S_IMODE(out.stat().st_mode) == 0o700

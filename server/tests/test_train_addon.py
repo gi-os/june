@@ -192,7 +192,7 @@ def make_serving(home, port, said):
     return serving.Serving(home, [sys.executable, str(FAKE), "--port", str(port)], say=said.append, poll=0.05, start_timeout=30)
 
 
-def test_serve_loads_the_add_on_off_removes_the_plain_file_and_drops_on_off(home, plain):
+def test_serve_loads_the_add_on_off_removes_the_plain_file_and_a_scale_of_zero_never_removes_a_file(home, plain):
     seal(home, plain)
     port, said = free_port(), []
     run = make_serving(home, port, said)
@@ -206,10 +206,32 @@ def test_serve_loads_the_add_on_off_removes_the_plain_file_and_drops_on_off(home
         control.set_scale(1.0, "style")  # the check switches it on
         run.watch_once()
         assert run.was_on["style"] and vault.read_state(home)["state"] == "on"
-        control.set_scale(0.0, "style")  # a failed check, or the owner, switches it off
+        # A check's baseline, a failed check and a stranger on the network all set the scale to 0: only a switch.
+        control.set_scale(0.0, "style")
         run.watch_once()
-        assert vault.read_state(home)["state"] == "dropped"
-        assert not vault.addon_path(home).exists() and not vault.key_path(home).exists()
+        assert vault.read_state(home)["state"] == "off" and vault.addon_path(home).exists() and vault.key_path(home).exists()
+        assert run.loaded == ["style"]
+        control.set_scale(1.0, "style")  # and it can be switched on again, as a second check does
+        run.watch_once()
+        assert vault.read_state(home)["state"] == "on"
+    finally:
+        run.stopping = True
+        vault.close_addon(home)
+        run._stop_child()
+
+
+def test_only_an_off_on_the_model_machine_removes_an_add_on_and_the_server_goes_plain(home, plain):
+    seal(home, plain)
+    port = free_port()
+    run = make_serving(home, port, [])
+    try:
+        run.start()
+        control = serving.LoraControl(f"http://127.0.0.1:{port}/v1")
+        control.set_scale(1.0, "style")
+        run.watch_once()
+        serving.off(home, names=("style",))
+        run.watch_once()
+        assert vault.read_state(home)["state"] == "dropped" and not vault.addon_path(home).exists() and not vault.key_path(home).exists()
         assert run.loaded == []
         with pytest.raises(serving.ServerError, match="No add-on is loaded"):
             control.set_scale(1.0)  # restarted without it: the plain model
@@ -296,7 +318,7 @@ def test_one_switch_leaves_the_other_add_on_as_it_was():
         server.stop()
 
 
-def test_dropping_one_of_two_restarts_the_server_with_the_other_still_on(home, tmp_path):
+def test_removing_one_of_two_restarts_the_server_with_the_other_still_on(home, tmp_path):
     seal_both(home, tmp_path)
     port, said = free_port(), []
     run = make_serving(home, port, said)
@@ -308,7 +330,10 @@ def test_dropping_one_of_two_restarts_the_server_with_the_other_still_on(home, t
         control.set_scale(1.0, "memory")
         run.watch_once()
         assert run.was_on == {"style": True, "memory": True}
-        control.set_scale(0.0, "memory")  # the memory check failed
+        control.set_scale(0.0, "memory")  # the memory check failed: only a switch
+        run.watch_once()
+        assert vault.addon_path(home, "memory").exists() and run.loaded == ["style", "memory"]
+        serving.off(home, names=("memory",))  # the owner removes it, on the model machine
         run.watch_once()
         assert vault.read_state(home, "memory")["state"] == "dropped" and not vault.addon_path(home, "memory").exists()
         assert vault.addon_path(home, "style").exists()  # the other is kept
@@ -320,6 +345,74 @@ def test_dropping_one_of_two_restarts_the_server_with_the_other_still_on(home, t
         run.stopping = True
         vault.close_addon(home)
         run._stop_child()
+
+
+def test_turning_both_off_before_the_next_look_leaves_a_plain_server_not_a_dead_one(home, tmp_path):
+    seal_both(home, tmp_path)
+    port = free_port()
+    run = make_serving(home, port, [])
+    try:
+        run.start()
+        serving.off(home)  # both at once, on the model machine
+        assert run.watch_once() is None
+        assert run.loaded == [] and vault.sealed_names(home) == []
+        assert serving.LoraControl(f"http://127.0.0.1:{port}/v1").healthy()
+    finally:
+        run.stopping = True
+        vault.close_addon(home)
+        run._stop_child()
+
+
+def test_a_restart_that_cannot_load_what_is_left_starts_the_plain_model(home, tmp_path):
+    seal_both(home, tmp_path)
+    port, said = free_port(), []
+    run = make_serving(home, port, said)
+    try:
+        run.start()
+        real, calls = run._launch, []
+
+        def flaky(names, switched_on):
+            calls.append(list(names))
+            if len(calls) == 1:
+                raise serving.ServerError("no room")
+            return real(names, switched_on)
+
+        run._launch = flaky
+        serving.off(home, names=("memory",))
+        run.watch_once()
+        assert calls == [["style"], []] and run.loaded == []
+        assert any("plain model" in line for line in said)
+        assert serving.LoraControl(f"http://127.0.0.1:{port}/v1").healthy()
+    finally:
+        run.stopping = True
+        vault.close_addon(home)
+        run._stop_child()
+
+
+def test_off_from_another_machine_says_where_the_files_are_and_what_to_run(home):
+    server = fake_llama_server.make_server(adapters=["/x/live/style/style.gguf"], applied=True)
+    try:
+        done = serving.off(home, server.url, names=("style",))
+    finally:
+        server.stop()
+    assert done["server"] == "off" and "off --home" in done["files"] and "model machine" in done["files"]
+
+
+def test_the_server_lists_which_set_an_add_on_was_trained_on_in_its_file_name(home, plain):
+    vault.seal(home, plain, base_model="m", set_hash="0123456789abcdef" * 4)
+    path = vault.open_addon(home)
+    assert path.name == "style-0123456789ab.gguf"
+    server = fake_llama_server.make_server(adapters=[str(path)], applied=False)
+    try:
+        control = serving.LoraControl(server.url)
+        assert control.find("style")["path"] == str(path) and control.set_hash("style") == "0123456789ab"
+        control.set_scale(1.0, "style")
+        assert control.is_on("style")
+        with pytest.raises(serving.ServerError, match="No memory add-on"):
+            control.find("memory")
+    finally:
+        server.stop()
+        vault.close_addon(home)
 
 
 def test_off_for_one_name_or_all(home, tmp_path):

@@ -217,3 +217,35 @@ def test_a_secret_the_masking_leaves_behind_drops_the_example(monkeypatch):
     monkeypatch.setattr(dataset.redact, "contains_secret", lambda text: ["api_key"])
     assert dataset.clean(dataset.Candidate("chat", "A perfectly ordinary invented sentence here."), tally) is None
     assert tally.dropped == {"secret_left_after_masking": 1}
+
+
+def test_an_approved_draft_counts_even_when_the_sending_then_failed(tmp_path):
+    data = make_data(tmp_path)
+    proposals = {"proposals": [
+        {"proposal": {"id": "prop_send_0101", "status": "failed", "approved_by": {"device_id": "d1", "at": "2026-12-01T10:00:00Z"}, "details": [{"id": "text", "value": "Approved on the phone, then Not sent: the invented plan for Friday works."}]}},
+        {"proposal": {"id": "prop_send_0102", "status": "failed", "details": [{"id": "text", "value": "Failed before anyone approved it, so this invented line must never be trained on."}]}},
+        {"proposal": {"id": "prop_send_0103", "status": "failed", "details": [{"id": "text", "value": "Signed by the approval record, then the invented sending failed all the same."}]}, "approval": {"signed": "x"}},
+    ]}
+    (data / "proposals.json").write_text(json.dumps(proposals))
+    found = texts(dataset.build_examples(data)[0])
+    assert "Approved on the phone, then Not sent: the invented plan for Friday works." in found
+    assert "Signed by the approval record, then the invented sending failed all the same." in found
+    assert not any("never be trained on" in t for t in found)
+
+
+def test_both_sides_of_the_split_get_an_example_when_there_are_two_or_more():
+    every = [{"text": "a", "_key": "0" * 64}, {"text": "b", "_key": "10" + "0" * 62}]  # both hash into validation
+    train_part, valid_part = dataset.split(every)
+    assert len(train_part) == 1 and len(valid_part) == 1
+    none = [{"text": "a", "_key": "1" * 64}, {"text": "b", "_key": "2" * 64}]  # neither does
+    train_part, valid_part = dataset.split(none)
+    assert len(train_part) == 1 and len(valid_part) == 1
+
+
+def test_a_set_of_one_example_is_refused_not_written_with_an_empty_side(tmp_path):
+    data = tmp_path / "d"
+    data.mkdir()
+    (data / "chat.jsonl").write_text(json.dumps({"id": "m1", "role": "you", "text": "Remind me that the invented recipe needs two eggs."}) + "\n")
+    with pytest.raises(dataset.Refused, match="Too few examples"):
+        dataset.write_set(data, tmp_path / "set")
+    assert not (tmp_path / "set").exists()

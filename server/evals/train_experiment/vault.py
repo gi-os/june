@@ -71,8 +71,10 @@ def live_dir(data: Path, name: str | None = None) -> Path:
     return base if name is None else base / check_name(name)
 
 
-def live_file(data: Path, name: str = DEFAULT) -> Path:
-    return live_dir(data, name) / f"{name}.gguf"
+def live_file(data: Path, name: str = DEFAULT, set_hash: str = "") -> Path:
+    """``<name>.gguf``, or ``<name>-<first 12 of the set's hash>.gguf``: the server lists the file's path, so a check
+    can see which set the loaded add-on was trained on."""
+    return live_dir(data, name) / (f"{name}-{set_hash[:12]}.gguf" if set_hash else f"{name}.gguf")
 
 
 def sealed_names(data: Path) -> list[str]:
@@ -204,7 +206,7 @@ def open_addon(data: Path, name: str = DEFAULT) -> Path:
     plain, info = _decrypt(target.read_bytes(), read_key(data))
     if info.get("name") != name:
         raise VaultError("The sealed file is for a different add-on.")
-    path = live_file(data, name)
+    path = live_file(data, name, str(info.get("set_hash") or ""))
     _private_folder(path.parent)
     _write_private(path, plain, replace=True)
     return path

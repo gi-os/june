@@ -6,7 +6,7 @@ Reads June's data folder and writes examples from three places, and nothing else
 - ``facts``: wiki facts whose origin is exactly ``yours`` (not ``your_data``, not ``outside``, and not
   a fact from before June kept track, which counts as outside);
 - ``drafts_edited`` and ``drafts_approved``: the final text of a draft the owner changed, and the text of a
-  sending the owner approved (``drafts.json``, ``proposals.json``).
+  sending the owner approved (``drafts.json``, ``proposals.json``; an approval counts even when the sending then failed).
 
 Never read: mail, Messages, notes, page text, tool results, June's own replies, summaries, other people's
 words. Every example goes through the full redactor (``june_server.redact``). One that held a card, a key, a
@@ -168,7 +168,10 @@ def drafts(data: Path) -> list[Candidate]:
             proposal = entry.get("proposal") if isinstance(entry, dict) else None
             if not isinstance(proposal, dict) or not str(proposal.get("id", "")).startswith("prop_send_"):
                 continue  # only the sending of a draft: its text is exactly what the owner saw and approved
-            if proposal.get("status") not in ("approved", "done"):
+            # Approved is approved, whether or not the sending then worked: on a real server nothing delivers yet, so
+            # every approved draft ends "failed" with the approval still saved (``approved_by``, or the signed ``approval``).
+            approved = proposal.get("status") in ("approved", "done") or (proposal.get("status") == "failed" and (proposal.get("approved_by") or entry.get("approval")))
+            if not approved:
                 continue
             for detail in proposal.get("details") or []:
                 if isinstance(detail, dict) and detail.get("id") == "text" and isinstance(detail.get("value"), str):
@@ -244,10 +247,14 @@ def build_examples(data: Path, *, skip: tuple[str, ...] = ()) -> tuple[list[dict
 
 
 def split(examples: list[dict]) -> tuple[list[dict], list[dict]]:
-    """About one in ten goes to ``valid``, chosen by the text's hash, so a rerun splits the same way."""
+    """About one in ten goes to ``valid``, chosen by the text's hash, so a rerun splits the same way. With two or more
+    examples each side gets at least one: if the hash picks none, the last goes to ``valid``, and if it picks all, the
+    last comes back to ``train``."""
     valid = [e for e in examples if int(e["_key"][:8], 16) % 10 == 0]
     if not valid and len(examples) >= 2:
         valid = [examples[-1]]
+    if len(valid) == len(examples) and len(examples) >= 2:
+        valid = valid[:-1]
     taken = {e["_key"] for e in valid}
     return [e for e in examples if e["_key"] not in taken], valid
 
@@ -283,6 +290,8 @@ def write_set(data: Path, out: Path, *, skip: tuple[str, ...] = (), now: dt.date
     if not examples:
         raise Refused("Nothing to train on: no example survived. See the counts with --dry-run.")
     train, valid = split(examples)
+    if not train or not valid:
+        raise Refused("Too few examples: the trainer needs some to train on and at least one to check with, so at least 2. See the counts with --dry-run.")
     train_bytes, valid_bytes = _jsonl(train), _jsonl(valid)
     out.mkdir(parents=True, exist_ok=True, mode=0o700)
     os.chmod(out, 0o700)

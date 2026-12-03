@@ -15,10 +15,15 @@ There are two add-ons, one per mode (``style``: the owner's words, ``memory``: f
 file, its own adapter in the server and its own switch. Both are off until a check turns one on.
 
 ``serve`` is the one program that touches the plain add-ons: it opens each encrypted file, starts the server with
-them loaded and off, removes the plain files as soon as the server is up, and then watches the switches. When an
-add-on has been on and goes back to off (by ``off``, by a failed check, or by hand), it removes that add-on's sealed
-file (and the key, when it was the last one) and restarts the server with the others still loaded and in the state
-they were in, so the memory the dropped one held is freed as well.
+them loaded and off, removes the plain files as soon as the server is up, and then watches for an explicit request to
+remove one. A scale of 0 is only a switch, never a request: a check sets it to 0 and 1 and back all the time. The request
+is the marker ``off-<name>`` that ``off`` writes on the model machine (``off --home DIR``, run there). When it
+sees one, ``serve`` removes that add-on's sealed file (and the key, when it was the last one) and restarts the server
+with the others still loaded and in the state they were in, so the memory the dropped one held is freed as well. If the
+restart cannot load the others, it starts the plain model: June is never left without one.
+
+The model's own port has no password (June sends no key; see ``models.md``), so anyone who can reach it can change a
+scale. That is why a scale can switch an add-on off but never remove a file.
 """
 
 from __future__ import annotations
@@ -69,6 +74,11 @@ def _stem(path: str) -> str:
     return re.split(r"[\\/]", str(path))[-1].rsplit(".", 1)[0]
 
 
+def _is(stem: str, name: str) -> bool:
+    """``style``, or ``style-<set hash>``: the file name ``vault.live_file`` gives."""
+    return stem == name or stem.startswith(name + "-")
+
+
 class LoraControl:
     """The switches, through the model's own API. An add-on is found by its file name: ``style.gguf``, ``memory.gguf``."""
 
@@ -92,9 +102,14 @@ class LoraControl:
                 raise ServerError("More than one add-on is loaded: say which.")
             return found[0]
         for adapter in found:
-            if _stem(adapter.get("path", "")) == name:
+            if _is(_stem(adapter.get("path", "")), name):
                 return adapter
         raise ServerError(f"No {name} add-on is loaded in the model server.")
+
+    def set_hash(self, name: str) -> str:
+        """The first 12 characters of the hash of the set the loaded add-on was trained on ("" when not in its file name)."""
+        stem = _stem(self.find(name).get("path", ""))
+        return stem[len(name) + 1 :] if stem.startswith(name + "-") else ""
 
     def scales(self) -> dict[int, float]:
         return {a["id"]: float(a.get("scale") or 0.0) for a in self.adapters()}
@@ -140,8 +155,12 @@ def marker(home: Path, name: str) -> Path:
 
 def off(home: Path, base_url: str | None = None, names: tuple[str, ...] | list[str] | None = None) -> dict:
     """The switch. For each add-on named (all of them when none is): turns it off in the running server (if an address
-    is given and it answers), leaves the marker ``serve`` watches for, and removes this folder's plain copy, sealed file
-    and state of it.
+    is given and it answers), and, for the files in this folder, leaves the marker ``serve`` watches for and removes
+    the plain copy, the sealed file and the state.
+
+    A scale can only switch an add-on off. Removing its files is done where they are: run this on the model machine
+    with ``--home`` (without ``--server`` if you like). With only ``--server`` from another machine the add-on is
+    off at once but its files stay, and the answer says so.
 
     Returns what happened, in words, for each part. Each part is tried even when another failed."""
     done: dict[str, str] = {}
@@ -159,6 +178,8 @@ def off(home: Path, base_url: str | None = None, names: tuple[str, ...] | list[s
             marker(home, name).write_text("off\n", encoding="utf-8")
             vault.drop(home, "switched off", name)
             done[f"{label}files"] = "removed"
+        elif base_url:
+            done[f"{label}files"] = "not on this machine: to remove them, run off --home DIR on the model machine"
         else:
             done[f"{label}files"] = "nothing here"
     return done
@@ -236,13 +257,24 @@ class Serving:
         self._launch(names, set())
         self.say(f"The server is up with the {' and '.join(names)} add-on{'s' if len(names) > 1 else ''} loaded and OFF. Run the check to decide whether one is switched on.")
 
-    def drop_and_restart(self, name: str, why: str) -> None:
-        self.say(f"The {name} add-on went off ({why}). Removing it and restarting the server without it.")
-        still_on = {other for other in self.loaded if other != name and self.was_on.get(other) and self._is_on(other)}
-        vault.drop(self.folder, why, name)
+    def drop_and_restart(self, dropped: list[str], why: str) -> None:
+        """Remove these add-ons (after an explicit request) and restart the server with the rest."""
+        self.say(f"Removing the {' and '.join(dropped)} add-on{'s' if len(dropped) > 1 else ''} ({why}) and restarting the server without {'them' if len(dropped) > 1 else 'it'}.")
+        for name in dropped:
+            vault.drop(self.folder, why, name)
+            marker(self.folder, name).unlink(missing_ok=True)
+        # What is left is what is still sealed here: `off` may have taken more than one at once.
+        left = [name for name in self.loaded if name not in dropped and vault.addon_path(self.folder, name).exists()]
+        still_on = {name for name in left if self.was_on.get(name) and self._is_on(name)}
         self._stop_child()
-        self.was_on.pop(name, None)
-        self._launch([other for other in self.loaded if other != name], still_on)
+        for name in dropped:
+            self.was_on.pop(name, None)
+        try:
+            self._launch(left, still_on)
+        except (ServerError, vault.VaultError) as problem:
+            self.say(f"Could not start with {' and '.join(left)} ({problem}). Starting the plain model instead.")
+            self._stop_child()
+            self._launch([], set())
         self.say("The server is running again" + (f" with {' and '.join(self.loaded)}." if self.loaded else ": the plain model."))
 
     def _is_on(self, name: str) -> bool:
@@ -252,25 +284,25 @@ class Serving:
             return False
 
     def watch_once(self) -> int | None:
-        """One look. Returns an exit code when the server stopped, else None."""
+        """One look. Returns an exit code when the server stopped, else None.
+
+        An add-on is removed only on a marker, never because its scale went to 0: a check turns it off and on again."""
         code = self.child.poll()
         if code is not None:
             return code
-        for name in list(self.loaded):
-            if marker(self.folder, name).exists():
-                self.drop_and_restart(name, "the off marker was set")
-                return None
+        asked = [name for name in self.loaded if marker(self.folder, name).exists()]
+        if asked:
+            self.drop_and_restart(asked, "the off marker was set")
+            return None
+        for name in self.loaded:
             try:
                 on = self.control.is_on(name)
             except ServerError:
                 continue
-            if on and not self.was_on.get(name):
-                self.was_on[name] = True
-                vault.write_state(self.folder, "on", name)
-                self.say(f"The {name} add-on is ON.")
-            elif not on and self.was_on.get(name):
-                self.drop_and_restart(name, "switched off")
-                return None
+            if on != bool(self.was_on.get(name)):  # only for the state file and the log
+                self.was_on[name] = on
+                vault.write_state(self.folder, "on" if on else "off", name)
+                self.say(f"The {name} add-on is {'ON' if on else 'off'}.")
         return None
 
     def run(self) -> int:

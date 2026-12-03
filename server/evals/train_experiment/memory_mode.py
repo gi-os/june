@@ -10,12 +10,14 @@ Which facts go in. Only wiki facts whose origin is exactly ``yours``, and of tho
 - the redactor flags (any kind: a flagged fact is left out whole, not masked);
 - came from a source whose privacy category is in ``never_send`` (``brain.SOURCE_CATEGORY`` maps a source kind to
   its category; the list is the owner's ``privacy.json``, or June's default when there is none);
-- is about health, money, or codes and passwords, by word list (below). With ``location`` in ``never_send`` (it is
-  in June's default) a word list for places and addresses applies too.
+- is about health or money (``memory/categories.py``'s tags and rules, plus a word list), or about codes and
+  passwords (a word list). With ``location`` in ``never_send`` (it is in June's default) its location tag and a word
+  list for places and addresses apply too.
 
-PR 168 (``memory/categories.py``) tags facts by category, and is not on ``main`` yet. Until it is, the
-exclusion is only what is listed above: the source's category and these word lists. They err toward leaving a
-fact out. When that pull request is merged, its tags should replace the word lists here.
+``memory/categories.py`` (PR 168) tags facts as about health, money or location. The tags the fact carries, and
+the same rules run fresh on its text (a fact can be untagged), keep it out for health and money always, and for
+location while it is in ``never_send``. Those tags have no category for codes and passwords, so the word lists
+here stay as well, for health, money and codes: they err toward leaving a fact out.
 
 Where the examples come from. For each fact, the home model (never a cloud model: the address must be the
 owner's own model, see ``home_address``) writes a few questions in different wordings with short answers that say
@@ -177,6 +179,15 @@ def left_out(fact, blocked: list[str]) -> str | None:
         return "redactor_flagged"
     if fact.source and brain.SOURCE_CATEGORY.get(fact.source.kind) in blocked:
         return "never_send_source"
+    from june_server.memory import categories
+
+    tags = set(getattr(fact, "categories", None) or ()) | set(categories.rules_for(fact))
+    if "health" in tags:
+        return "sensitive_health"
+    if "money" in tags:
+        return "sensitive_money"
+    if "location" in tags and "location" in blocked:
+        return "sensitive_location"
     for reason, pattern in SENSITIVE.items():
         if pattern.search(fact.text):
             return reason
@@ -337,12 +348,30 @@ def _jsonl(examples: list[dict]) -> bytes:
 
 
 def split(examples: list[dict]) -> tuple[list[dict], list[dict]]:
-    """About one fact in ten goes to ``valid``, all of its questions together, chosen by a hash of its key."""
-    keys = sorted({e["key"] for e in examples})
-    held = {k for k in keys if int(hashlib.sha256(k.encode()).hexdigest()[:8], 16) % 10 == 0}
-    if not held and len(keys) >= 2:
-        held = {keys[-1]}
-    return [e for e in examples if e["key"] not in held], [e for e in examples if e["key"] in held]
+    """About one fact in ten has one of its wordings held back for ``valid`` (chosen by a hash of its key), and the
+    others stay in ``train``, so the add-on is checked on a question it was not trained on. Every fact keeps at least one
+    example in ``train``. If the hash picks nothing, the last wording of the last fact with two or more goes to
+    ``valid``, or else an "I don't know" example. ``valid`` can be empty only when no split is possible: the set is
+    then refused."""
+    groups: dict[str, list[dict]] = {}
+    for example in examples:
+        groups.setdefault(example["key"], []).append(example)
+
+    def picked(key: str) -> bool:
+        return int(hashlib.sha256(key.encode()).hexdigest()[:8], 16) % 10 == 0
+
+    held: list[dict] = []
+    for key, items in sorted(groups.items()):
+        if items[0]["kind"] == "fact" and len(items) >= 2 and picked(key):
+            held.append(items[-1])
+        elif items[0]["kind"] == "unknown" and picked(key):
+            held.append(items[0])
+    if not held:
+        spare = [items for key, items in sorted(groups.items()) if items[0]["kind"] == "fact" and len(items) >= 2]
+        unknown = [items[0] for key, items in sorted(groups.items()) if items[0]["kind"] == "unknown"]
+        held = [spare[-1][-1]] if spare else unknown[-1:]
+    taken = {id(e) for e in held}
+    return [e for e in examples if id(e) not in taken], held
 
 
 # --- the set --------------------------------------------------------------------------------------------------------
@@ -374,7 +403,8 @@ def build(data: Path, generate: Generator) -> tuple[list[dict], dict]:
         "generation_dropped": {reason: drops.get(reason, 0) for reason in GENERATION_DROPS},
         "never_send": blocked,
         "excluded_by": "origin yours, review list, instruction words, redactor, source category in never_send, "
-        "health/money/codes word lists" + (", place word list" if "location" in blocked else "") + " (PR 168's tags are not on main)",
+        "memory/categories.py tags and rules (health, money" + (", location" if "location" in blocked else "") + "), "
+        "word lists for health, money and codes" + (" and places" if "location" in blocked else ""),
         "files": {"train.jsonl": hashlib.sha256(train_bytes).hexdigest(), "valid.jsonl": hashlib.sha256(valid_bytes).hexdigest()},
         "set_hash": hashlib.sha256(train_bytes + b"\0" + valid_bytes).hexdigest(),
     }
@@ -407,6 +437,8 @@ def write_set(data: Path, out: Path, generate: Generator, *, now=None) -> dict:
     if not any(e["kind"] == "fact" for e in examples):
         raise dataset.Refused("Nothing to train on: no fact survived. See the counts with --dry-run.")
     train, valid = split(examples)
+    if not valid or not any(e["kind"] == "fact" for e in train):
+        raise dataset.Refused("Too few examples: the trainer needs facts to train on and an example to check with. See the counts with --dry-run.")
     out.mkdir(parents=True, exist_ok=True, mode=0o700)
     os.chmod(out, 0o700)
     dataset._write_new(out / "train.jsonl", _jsonl(train))

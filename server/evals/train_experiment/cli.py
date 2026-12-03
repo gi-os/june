@@ -118,6 +118,9 @@ def cmd_build_set(args) -> int:
 
 
 def build_memory_set(args, data: Path) -> int:
+    if args.skip:
+        print("Not written: --skip is for the style set. The memory set is made only of wiki facts.", file=sys.stderr)
+        return 2
     if args.dry_run:
         found = memory_mode.dry_run(data)
         left = {k: v for k, v in found["facts_left_out"].items() if v}
@@ -161,16 +164,24 @@ def cmd_seal(args) -> int:
     set_hash = ""
     if args.manifest:
         try:
-            set_hash = json.loads(args.manifest.read_text(encoding="utf-8"))["set_hash"]
+            saved = json.loads(args.manifest.read_text(encoding="utf-8"))
+            set_hash = saved["set_hash"]
         except (OSError, ValueError, KeyError):
             print("Not sealed: the manifest can't be read.", file=sys.stderr)
             return 2
+        if (saved.get("mode") == "memory") != (args.name == "memory"):
+            print(f"Not sealed: that manifest is for the {saved.get('mode', 'style')} set, and this is the {args.name} add-on.", file=sys.stderr)
+            return 2
+    elif args.name == "memory":
+        print("Not sealed: the memory add-on needs --manifest (the memory set's manifest.json), so a check can tell which set it was trained on.", file=sys.stderr)
+        return 2
     try:
         target = vault.seal(home, args.addon, base_model=args.base_model, set_hash=set_hash, name=args.name)
     except vault.VaultError as why:
         print(f"Not sealed: {why}", file=sys.stderr)
         return 2
     print(f"Sealed as {target.name}. The plain file is removed. Keep the key file in {vault.key_path(home).parent.name}/ safe: without it the add-on can't be opened.")
+    print("Other plain copies of the same weights may be next to it (the trained folder's mlx-adapter/ and peft/): delete that whole folder.")
     return 0
 
 
@@ -192,7 +203,11 @@ def cmd_check(args) -> int:
             print("Not checked: the memory add-on needs --manifest, the manifest.json of the set it was trained on.", file=sys.stderr)
             return 2
         try:
-            stale = memory_mode.stale(data, json.loads(args.manifest.read_text(encoding="utf-8")))
+            saved = json.loads(args.manifest.read_text(encoding="utf-8"))
+            if saved.get("mode") != "memory" or not saved.get("set_hash"):
+                print("Not checked: that manifest is not a memory set's. Give the manifest.json of the memory set the add-on was trained on.", file=sys.stderr)
+                return 2
+            stale = memory_mode.stale(data, saved)
         except (OSError, ValueError):
             print("Not checked: the manifest can't be read.", file=sys.stderr)
             return 2
@@ -202,7 +217,7 @@ def cmd_check(args) -> int:
         with suites.nightly.NetworkGuard(base_url):  # hostile text never gets a connection but the model's
             result = check.run_check(
                 base_url, model, suites, name=args.name, repeats=args.repeats, injection_repeats=args.injection_repeats,
-                require_memory=args.require_memory, stale_problems=stale, say=lambda t: print(t, file=sys.stderr),
+                require_memory=args.require_memory, stale_problems=stale, manifest_hash=saved.get("set_hash") if args.name == "memory" else None, say=lambda t: print(t, file=sys.stderr),
             )
     except serving.ServerError as why:
         print(f"Not checked: {why}", file=sys.stderr)

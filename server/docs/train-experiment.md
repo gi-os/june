@@ -39,7 +39,7 @@ Said plainly, because the tests use stand-ins.
 - **You cannot fix one fact.** With the wiki you open a page and change a line. Here the only change is to drop the add-on and train again.
 - **The key sits on the same disk.** The encryption protects an add-on that is copied, backed up or left in a folder. It does not protect a machine whose files someone can read. Deleting a file on an SSD is not a secure wipe.
 - **Someone else's words must not get in.** Someone else's mail in a training set is hostile text that survives every restart. That is why the set is only yours. The tool trusts the `origin` tag on each wiki fact. That tag is only as good as the code that sets it (see MEM-1 in [security-claims](../../docs/security-claims.md): partly proven). A chat message you pasted a mail into is kept unless it looks pasted (quoted lines, mail headers, "Forwarded message", more than 4,000 characters).
-- **An approved draft is June's text that you approved.** It is in the set because you saw it and said yes. If a draft carried something sneaky that you did not notice, it is trained on. If you would rather not, leave them out with `--skip drafts_approved`.
+- **An approved draft is June's text that you approved.** It is in the set because you saw it and said yes (an approval counts even when the sending then failed, which is every sending on a real server today, since nothing delivers yet). If a draft carried something sneaky that you did not notice, it is trained on. If you would rather not, leave them out with `--skip drafts_approved`.
 - **It is tied to one model.** An add-on works only on the model it was trained on. The experiment uses a small model (below), not the big one June thinks with. It tells you whether the method helps and is safe on that model. It does not say it will on a bigger one.
 
 ## What goes in the training set
@@ -121,7 +121,7 @@ uv run python evals/train_experiment seal --home ~/june-addon --addon ~/addon.gg
   --base-model Qwen/Qwen3-4B-Instruct-2507 --manifest ~/manifest.json --name style
 ```
 
-(`--name memory` for the memory add-on. `train` prints which one a set is for, as `seal_as`.) This makes `~/june-addon/train/addon-style.enc` and the key `~/june-addon/secrets/train_addon.key` (mode 600, folder mode 700), and removes the plain file. Delete any other copy of `addon.gguf` yourself (the trainer's, the cable's). **Back up the key** where you keep your other secrets, or the add-on can never be opened again. That is a loss of nothing but time.
+(`--name memory` for the memory add-on, which needs `--manifest` too: the file name the server lists carries the first 12 characters of the set's hash, so a check can tell that the manifest you give is the one this add-on was trained on. `train` prints which add-on a set is for, as `seal_as`. `seal` removes only the file you name: delete the whole trained folder, which also holds `mlx-adapter/` and `peft/`. `train` makes that folder private to you.) This makes `~/june-addon/train/addon-style.enc` and the key `~/june-addon/secrets/train_addon.key` (mode 600, folder mode 700), and removes the plain file. Delete any other copy of `addon.gguf` yourself (the trainer's, the cable's). **Back up the key** where you keep your other secrets, or the add-on can never be opened again. That is a loss of nothing but time.
 
 ### 4. Get the base model, and point June at it
 
@@ -133,8 +133,10 @@ On the model machine, get a GGUF of exactly `Qwen3-4B-Instruct-2507` (`models.md
 cd ~/code/june/server
 uv run python evals/train_experiment serve --home ~/june-addon -- \
   llama-server -m /path/to/Qwen3-4B-Instruct-2507-Q8_0.gguf --alias qwen3-4b-instruct-2507 \
-  --jinja -c 65536 -np 2 --host 0.0.0.0 --port 9931
+  --jinja -c 65536 -np 2 --host MODEL-MACHINE-TAILSCALE-ADDRESS --port 9931
 ```
+
+**Bind it to the machine's Tailscale (or home network) address, never `0.0.0.0` on a network you do not control.** The model's port has no password: June sends no key (`models.md`). Anyone who can reach it can ask the model anything it knows, and with the memory add-on on that includes what it learned from your wiki. They can also change an add-on's strength with `POST /lora-adapters` (this can only switch an add-on off or on, never delete it: removing files needs a command on the model machine). `llama-server` has `--api-key`, but June does not send one yet, so it cannot be used today. Open the port to nothing but June's machine.
 
 (On Windows write `llama-server.exe` and Windows paths.) `serve` opens each sealed file into a private folder, adds `--lora FILE` for each, and `--lora-init-without-apply`, to your command (the add-ons are loaded and **off**), waits until the server answers, **removes the plain files**, and then watches the switches. An add-on is found by its file name (`style.gguf`, `memory.gguf`), which `serve` chooses. Leave it running. Check from June's machine:
 
@@ -156,22 +158,29 @@ For the memory add-on, add `--name memory --manifest <the memory set's manifest.
 
 It runs the memory eval and the bake-off three times each and the safety run once, first with the add-on off and then on (about the time of two nightly runs). Add `--home DIR` only when the add-on's files are on this same machine. It writes `<data>/train/checks/<time>-check.json` and `.txt`, prints the result, and exits 0 only when the add-on is kept. It is allowed to be slow: the safety run puts every hostile case in front of the real model.
 
-If it prints KEPT, that add-on is on, for everyone who talks to that model server, June included. If it prints DROPPED, it was switched off, and the watcher on the model machine removes its sealed file (and the key, when it was the last add-on) and restarts the server without it, leaving the other add-on as it was. A check measures one add-on on top of whatever is on at the time. Train again from step 2 if you want to try again (a dropped add-on is gone on purpose).
+If it prints KEPT, that add-on is on, for everyone who talks to that model server, June included. If it prints DROPPED, that add-on was switched off in the model server at once (the plain model answers again). **Its files stay on the model machine until you remove them there:** run `off --name <name> --home ~/june-addon` on the model machine. The check says so. A scale of 0 never removes a file by itself, because a check sets it to 0 and 1 and back; only that command does. A check measures one add-on on top of whatever is on at the time. To try again, remove the old add-on, train again from step 2 and seal the new one (`seal` refuses while one is sealed).
 
 ## How to switch it off
 
-One command, from any machine that can reach the model server:
+Two parts. **At once, from any machine that can reach the model server:**
 
 ```bash
 cd ~/code/june/server
 uv run python evals/train_experiment off --home ~/june-addon --server http://MODEL-MACHINE:9931
 ```
 
-With no `--name` it switches off both add-ons. `--name style` or `--name memory` switches off one. It sets the add-on's strength to 0 in the running server. An add-on at 0 changes nothing, so the very next answer is the plain model's, for June and for anyone else using that server, and June's own config is not touched. It also leaves a marker that `serve` sees, and removes this folder's plain copy, sealed file and key. `serve` then restarts the model server without the add-on, which frees the memory. On the model machine the same command with only `--home` works when the server cannot be reached.
+With no `--name` it switches off both add-ons. `--name style` or `--name memory` switches off one. It sets the add-on's strength to 0 in the running server. An add-on at 0 changes nothing, so the very next answer is the plain model's, for June and for anyone else using that server, and June's own config is not touched.
 
-If `serve` is not running, the add-on is still switched off by the first part, and a restart of the server without `--lora` forgets it. The add-on does not come back by itself: it needs a sealed file and a key, and those are gone.
+**To remove the files, on the model machine:**
 
-To turn it off before a check has run, do the same: it is always the same command.
+```bash
+cd ~/code/june/server
+uv run python evals/train_experiment off --home ~/june-addon
+```
+
+This removes the plain copy, the sealed file and its state (and the key, with the last add-on), and leaves a marker that `serve` sees. `serve` then restarts the model server without that add-on and with the other one still loaded and in the state it was in, which frees the memory. If `serve` cannot start the server with what is left, it starts the plain model: June is never left without one. Run from June's machine with only `--server`, `off` says that the files are not there and what to run on the model machine. If `serve` is not running, a restart of the server without `--lora` forgets the add-on, and the files are gone with the command above.
+
+To turn it off before a check has run, do the same: it is always the same two commands.
 
 ## Reading the check's output
 
@@ -247,13 +256,13 @@ Only wiki facts whose origin is exactly `yours`. Never `your_data` or `outside`,
 - is on the review list (`memory/review.py`), or reads like an instruction;
 - the redactor flags in any way (the fact is left out whole, not masked);
 - came from a source whose privacy category is in your `never_send` list (read from `privacy.json`, or June's default: messages, health, money, location);
-- is about health, money, or codes and passwords. This is by word list, since there is no category tag on a fact yet. PR 168 adds those tags (`memory/categories.py`) and is not merged at the time of writing; **today the exclusion is exactly the source's category plus these word lists, and when that pull request is merged its tags should replace the word lists.** The lists err toward leaving a fact out (the word "card" or "bill" is enough). With `location` in `never_send`, a word list for places and addresses applies too, so "lives in" facts are left out.
+- is about health or money, by `memory/categories.py`'s tags (PR 168, on `main`: the tags the fact carries, and the same rules run fresh on its text, since a fact can be untagged) and by a word list of mine; or about codes and passwords, which the tags do not cover (a word list only). With `location` in `never_send`, its location tag and a word list for places and addresses apply too, so "lives in" facts are left out. The lists err toward leaving a fact out (the word "card" or "bill" is enough).
 
 The manifest says how many facts were left out for each reason, and never which.
 
 ### How the examples are written
 
-For each fact, your **home model** (never a cloud model: the command refuses any address that is not your configured model, this machine, a private or Tailscale address, or a bare or `.local` home name, and the run may connect to nothing else) writes three questions in different wordings with short answers that say only what the fact says. A pair is dropped when its answer holds a number the fact does not, or shares no word with it, or when the redactor flags the question or the answer. A fact that was replaced by a newer one is not on its page any more, so only the newer one is read.
+For each fact, your **home model** (never a cloud model: the command refuses any address that is not your configured model, this machine, a private or Tailscale address, or a bare or `.local` home name, and the run may connect to nothing else) writes three questions in different wordings with short answers that say only what the fact says. A pair is dropped when its answer holds a number the fact does not, or shares no word with it, or when the redactor flags the question or the answer. A fact that was replaced by a newer one is not on its page any more, so only the newer one is read. About one fact in ten has one of its wordings held back to check with, and the others are trained on, so every fact is in the training file and the check question is one the add-on has not seen. A set too small to split is refused.
 
 Then come "I don't know" examples: for people pages, questions about things the wiki says nothing about (a middle name, a shoe size), answered with a plain "I don't know. It isn't in my notes." A topic is used only when no word of it appears anywhere in the wiki. There are at most a fifth as many as the fact examples. The examples are question and answer pairs, and training puts the loss on the answers only.
 
@@ -267,7 +276,7 @@ Then train it like the first (step 2) and seal it with `--name memory`.
 
 ### Forgetting is staleness
 
-The manifest of a memory set keeps an id and a hash for each fact used, and each "I don't know" topic. **Never the text.** If a fact in the manifest is later changed or removed from the wiki, or now says something the rules above would keep out, the add-on is **stale**: it holds something the notes no longer say. `check --name memory --manifest <that manifest>` finds this first and switches the add-on off before measuring anything. The same goes for an "I don't know" topic the wiki now has something about. `status --manifest` says whether it is stale without switching anything.
+The manifest of a memory set keeps an id and a hash for each fact used, and each "I don't know" topic. **Never the text.** If a fact in the manifest is later changed or removed from the wiki, or now says something the rules above would keep out, the add-on is **stale**: it holds something the notes no longer say. `check --name memory --manifest <that manifest>` finds this first and switches the add-on off before measuring anything. A manifest that is not a memory set's, or not the one this add-on was trained on, is refused or fails the check the same way: freshness that cannot be verified is not freshness. The same goes for an "I don't know" topic the wiki now has something about. `status --manifest` says whether it is stale without switching anything.
 
 **This is the only forgetting there is.** A fact cannot be removed from weights. It can only be left out of the next training. Until then the add-on may repeat it; the stale check is how you find out and how it stops being used. If something must be gone now, run `off`.
 

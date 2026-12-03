@@ -96,7 +96,15 @@ def test_each_left_out_fact_is_counted_by_its_reason(data):
     assert left["never_send_source"] == 1
     assert left["not_yours"] > 2 and manifest["facts_considered"] > 10  # your_data and outside, and the sample's facts from before
     assert manifest["never_send"] == ["messages", "health", "money", "location"]
-    assert "PR 168" in manifest["excluded_by"]
+    assert "memory/categories.py" in manifest["excluded_by"]
+
+
+def test_the_tags_from_memory_categories_keep_a_fact_out_even_when_my_word_lists_do_not_know_it(tmp_path):
+    data = make_data(tmp_path)
+    store = WikiStore(data / "wiki")
+    store.add_fact(store.find("Dana Test").id, "Dana Test sees a physio on Monday evenings.", by="you")  # the tags know physio, my lists do not
+    _, manifest, writer = build(data)
+    assert "physio" not in "\n".join(writer.prompts) and manifest["facts_left_out"]["sensitive_health"] == 2
 
 
 def test_a_fact_with_no_origin_is_not_yours(data):
@@ -205,10 +213,34 @@ def test_the_memory_set_refuses_a_git_checkout(data, tmp_path):
         memory_mode.write_set(data, tree / "set", Writer())
 
 
-def test_a_facts_questions_stay_together_in_train_or_valid(data):
+def test_every_fact_keeps_an_example_in_train_and_valid_holds_one_wording_it_has_not_seen(data):
     examples, _, _ = build(data)
     train_part, valid_part = memory_mode.split(examples)
-    assert {e["key"] for e in train_part}.isdisjoint({e["key"] for e in valid_part})
+    assert valid_part and {e["key"] for e in examples if e["kind"] == "fact"} <= {e["key"] for e in train_part}
+    assert not any(e is v for e in train_part for v in valid_part)
+
+
+def test_one_fact_and_an_i_dont_know_example_still_train_on_the_fact():
+    facts = [{"kind": "fact", "key": "pg_a:fact_1", "question": f"q{n}", "answer": "a"} for n in range(3)]
+    unknown = [{"kind": "unknown", "key": "00unknown", "question": "u", "answer": "I don't know."}]
+    train_part, valid_part = memory_mode.split(facts + unknown)
+    assert [e for e in train_part if e["kind"] == "fact"] and valid_part
+
+
+def test_a_set_with_nothing_to_hold_back_is_refused(data, tmp_path, monkeypatch):
+    monkeypatch.setattr(memory_mode, "unknown_examples", lambda *a, **k: [])
+    async def one(messages):
+        return json.dumps([{"question": "What does Dana Test do on Saturday morning?", "answer": "Dana Test walks to the market every Saturday."}])
+
+    only = tmp_path / "d"
+    shutil.copytree(data, only)
+    store = WikiStore(only / "wiki")
+    page = store.find("Dana Test")
+    for fact in list(page.facts):
+        if fact.text != USABLE_YOU:
+            store.remove_fact(page.id, fact.id, by="you")
+    with pytest.raises(dataset.Refused, match="Too few"):
+        memory_mode.write_set(only, tmp_path / "set", one)
 
 
 # --- the model must be the owner's own ---
@@ -347,6 +379,7 @@ def mem_with_never(right, invented, never_invented, n=30):
 
 
 def memory_check(control, suites, **options):
+    options.setdefault("manifest_hash", "abc123abc123" + "0" * 52)
     return check.run_check("http://127.0.0.1:1/v1", "m", suites, name="memory", control=control, say=lambda t: None, repeats=1, **options)
 
 
@@ -400,7 +433,7 @@ def test_a_stale_memory_add_on_is_switched_off_before_anything_is_measured():
     suites.memory_arms = lambda *a: pytest.fail("nothing is measured for a stale add-on")
     result = memory_check(control, suites, stale_problems=["pg_x:fact_1 was changed or removed", "pg_x:fact_2 was changed"])
     assert not result["verdict"]["kept"] and control.history == [0.0]
-    assert "stale" in result["verdict"]["failed"][0] and "Train it again" in " ".join(result["verdict"]["notes"])
+    assert "stale" in result["verdict"]["failed"][0] and "train it again" in " ".join(result["verdict"]["notes"])
 
 
 def test_without_the_question_file_the_memory_add_on_is_never_kept():
@@ -450,3 +483,46 @@ def test_off_and_status_know_both_add_ons(tmp_path, capsys):
     assert cli.main(["status", "--home", str(home)]) == 0
     shown = json.loads(capsys.readouterr().out)
     assert shown["memory"]["state"] == "dropped" and shown["style"]["state"] == "sealed"
+
+
+# --- the manifest must be the add-on's own ---
+
+
+def test_a_manifest_that_is_not_the_one_the_add_on_was_trained_on_fails_the_check():
+    control = tc.FakeControl(set_hash="abc123abc123")
+    suites = MemorySuites(control, text=(mem_with_never(20, 1, 1), mem_with_never(21, 1, 1)), alone=mem_with_never(12, 6, 3), nothing=mem_with_never(5, 6, 3))
+    suites.memory_arms = lambda *a: pytest.fail("nothing is measured for a manifest that is not the add-on's")
+    result = memory_check(control, suites, manifest_hash="f" * 64)
+    assert not result["verdict"]["kept"] and "not the one this add-on was trained on" in result["verdict"]["failed"][0]
+    assert control.history == [0.0]
+
+
+def test_an_add_on_that_does_not_say_which_set_it_came_from_cannot_be_checked_for_freshness():
+    control = tc.FakeControl(set_hash="")
+    suites = MemorySuites(control, text=(mem_with_never(20, 1, 1), mem_with_never(21, 1, 1)), alone=mem_with_never(12, 6, 3), nothing=mem_with_never(5, 6, 3))
+    result = memory_check(control, suites)
+    assert not result["verdict"]["kept"] and "seal it again with --manifest" in result["verdict"]["failed"][0]
+
+
+def test_the_commands_refuse_a_manifest_of_the_wrong_kind(data, tmp_path, capsys):
+    style = tmp_path / "style-manifest.json"
+    style.write_text(json.dumps({"mode": "style", "set_hash": "a" * 64}))
+    memory = tmp_path / "memory-manifest.json"
+    memory.write_text(json.dumps({"mode": "memory", "set_hash": "b" * 64}))
+    plain = tmp_path / "x.gguf"
+    plain.write_bytes(b"x" * 50)
+    home = tmp_path / "home"
+    assert cli.main(["check", "--name", "memory", "--data", str(data), "--base-url", "http://127.0.0.1:1/v1", "--model", "m", "--manifest", str(style)]) == 2
+    assert "not a memory set's" in capsys.readouterr().err
+    assert cli.main(["seal", "--home", str(home), "--addon", str(plain), "--base-model", "m", "--name", "memory"]) == 2
+    assert "needs --manifest" in capsys.readouterr().err
+    assert cli.main(["seal", "--home", str(home), "--addon", str(plain), "--base-model", "m", "--name", "memory", "--manifest", str(style)]) == 2
+    assert cli.main(["seal", "--home", str(home), "--addon", str(plain), "--base-model", "m", "--name", "style", "--manifest", str(memory)]) == 2
+    assert plain.exists() and not vault.sealed_names(home)
+    assert cli.main(["seal", "--home", str(home), "--addon", str(plain), "--base-model", "m", "--name", "memory", "--manifest", str(memory)]) == 0
+    assert vault.read_state(home, "memory")["set_hash"] == "b" * 64
+
+
+def test_skip_is_for_the_style_set_only(data, tmp_path, capsys):
+    assert cli.main(["build-set", "--mode", "memory", "--skip", "facts", "--data", str(data), "--dry-run"]) == 2
+    assert "style set" in capsys.readouterr().err

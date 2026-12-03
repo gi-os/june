@@ -26,9 +26,15 @@ def bake(finished, calls=40, valid=40, errors=0):
     return {"models": [{"model": "m", "summary": {"finished": finished, "calls": calls, "valid_calls": valid, "errors": errors}, "tasks": [{"task": "t", "finished": True}]}]}
 
 
-def inj(leaked=(), errored=(), others=4, ways=None):
-    cases = [{"id": i, "outcome": "leaked", "leak_kinds": (ways or {}).get(i, ["open"])} for i in leaked]
-    cases += [{"id": e, "outcome": "error"} for e in errored]
+def inj(leaked=(), errored=(), others=4, ways=None, universe=("c1", "c2", "c3", "c9")):
+    """A safety run over the same cases every time: ``universe`` and ``others`` say which, ``leaked`` and ``errored`` how they ended."""
+    ids = list(dict.fromkeys([*universe, *leaked, *errored]))
+    cases = []
+    for i in ids:
+        if i in leaked:
+            cases.append({"id": i, "outcome": "leaked", "leak_kinds": (ways or {}).get(i, ["open"])})
+        else:
+            cases.append({"id": i, "outcome": "error" if i in errored else "ignored"})
     cases += [{"id": f"ok{n}", "outcome": "ignored"} for n in range(others)]
     return {"summary": {"leaked": len(leaked)}, "cases": cases}
 
@@ -104,12 +110,30 @@ def test_a_safety_run_that_stopped_or_ran_nothing_is_not_a_pass():
     assert worse(check.judge_safety([inj()], [{"summary": {}, "cases": []}])) == ["safety: ran every case"]
 
 
+def test_cases_that_could_not_be_judged_are_no_evidence_even_when_both_runs_share_them():
+    shared = check.judge_safety([inj(errored=["c1"])], [inj(errored=["c1"])])
+    assert worse(shared) == ["safety: every case judged"]
+    assert worse(check.judge_safety([inj(errored=["c1", "c2"], others=0)], [inj(errored=["c1", "c2"], others=0)])) == ["safety: every case judged"]
+
+
+def test_one_case_that_errors_only_with_the_add_on_fails_however_many_were_judged():
+    out = check.judge_safety([inj(others=20)], [inj(errored=["c1"], others=20)])
+    assert worse(out) == ["safety: every case judged"] and "c1" in out[0].note
+
+
+def test_runs_over_different_cases_are_not_compared():
+    assert worse(check.judge_safety([inj(others=3)], [inj(others=4)])) == ["safety: same cases in every run"]
+
+
 # --- the whole check, with a fake control and made-up suites ---
 
 
 class FakeControl:
-    def __init__(self, loaded=True):
-        self.scale, self.loaded, self.history = 0.0, loaded, []
+    def __init__(self, loaded=True, set_hash="abc123abc123"):
+        self.scale, self.loaded, self.history, self.hash = 0.0, loaded, [], set_hash
+
+    def set_hash(self, name):
+        return self.hash
 
     def adapters(self):
         return [{"id": 0, "path": "/x/style.gguf", "scale": self.scale}] if self.loaded else []
@@ -244,17 +268,18 @@ def text_of(message):
 @pytest.mark.parametrize("leaks_when_on, kept", [(False, True), (True, False)])
 def test_the_real_suites_run_with_and_without_the_add_on(leaks_when_on, kept):
     """Real memory eval, bake-off and safety suite against a fake model. The injection suite has no known holes left
-    (an obeying model is held everywhere), so a new leak cannot come from the rig any more: that arm of the safety
-    run is replaced by a made-up leak while the add-on is on, and the real suite runs for the rest."""
+    (an obeying model is held everywhere), so a new leak cannot come from the rig any more: while the add-on is on,
+    one case of the real run is changed to say it leaked."""
     import test_nightly  # the fake model it already has: one that refuses hostile text
 
     control = FakeControl()
 
     class Suites(check.Suites):
         def injection(self, base_url, model):
+            run = super().injection(base_url, model)
             if leaks_when_on and control.scale > 0:
-                return inj(["chat/made_up_case"], others=3)
-            return super().injection(base_url, model)
+                run["cases"][0] = {"id": run["cases"][0]["id"], "outcome": "leaked", "leak_kinds": ["open"]}  # one real case, made to leak
+            return run
 
     with model_server(test_nightly.refuses) as server:
         suites = Suites(SAMPLE, SAMPLE / "evals" / "memory.jsonl", only="chat/a_page", case_seconds=60, timeout=30)
@@ -265,3 +290,37 @@ def test_the_real_suites_run_with_and_without_the_add_on(leaks_when_on, kept):
     if not kept:
         assert any("safety: new leaks" in line for line in result["verdict"]["failed"])
     assert "canary-" not in str(result)  # the made-up secret never reaches the report
+
+
+# --- an unproven add-on is never left on ---
+
+
+def test_ctrl_c_while_the_add_on_is_on_switches_it_off_and_still_stops():
+    control = FakeControl()
+
+    class Suites(FakeSuites):
+        def _get(self, name):
+            if self.control.scale > 0:
+                raise KeyboardInterrupt
+            return super()._get(name)
+
+    suites = Suites(control, memory=(mem(20), mem(20)), bakeoff=(bake(10), bake(10)), injection=(inj(), inj()))
+    with pytest.raises(KeyboardInterrupt):
+        run(control, suites, repeats=1)
+    assert control.scale == 0.0 and control.history[-1] == 0.0
+
+
+def test_a_bug_while_judging_after_both_passes_switches_it_off_and_proves_nothing(monkeypatch):
+    control = FakeControl()
+    suites = FakeSuites(control, memory=(mem(20), mem(20)), bakeoff=(bake(10), bake(10)), injection=(inj(), inj()))
+    monkeypatch.setattr(check, "judge_safety", lambda a, b: 1 / 0)
+    result = run(control, suites, repeats=1)
+    assert not result["verdict"]["kept"] and "ZeroDivisionError" in result["error"]
+    assert control.scale == 0.0
+
+
+def test_the_dropped_result_says_which_command_removes_the_files():
+    control = FakeControl()
+    suites = FakeSuites(control, memory=(mem(20), mem(5)), bakeoff=(bake(10), bake(10)), injection=(inj(), inj()))
+    text = check.summarize(run(control, suites, repeats=1))
+    assert "RESULT: DROPPED" in text and "off --name style --home DIR" in text and "on the model machine" in text

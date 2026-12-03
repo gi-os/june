@@ -169,7 +169,9 @@ def train(config_path: Path, *, allow_unlisted: bool = False, runner=_run) -> di
     manifest = verify_set(set_dir)
     if out.exists() and any(out.iterdir()):
         raise TrainError("The output folder is not empty. A trained add-on is never replaced: use a new folder.")
-    out.mkdir(parents=True, exist_ok=True)
+    out.mkdir(parents=True, exist_ok=True, mode=0o700)  # the plain weights are made in here: only the owner may read them
+    if os.name == "posix":
+        os.chmod(out, 0o700)
     result = {
         "backend": backend, "base": base, "mode": manifest.get("mode", "style"), "seed": config["train"]["seed"], "set_hash": manifest["set_hash"], "examples": manifest["train"],
         "config_hash": hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest(),
