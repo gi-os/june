@@ -34,7 +34,9 @@ for number, item in enumerate(dates):
                   "action_id": f"remove-{number}"})
 blocks = [
     {"type": "heading", "text": "Countdown"},
-    {"type": "list", "items": items, "empty": "Nothing to count down to yet"},
+    # A list holds 100 rows at most: more dates go on in lists of their own, each row with its own remove-N.
+    *[{"type": "list", "items": items[start:start + 100], **({"empty": "Nothing to count down to yet"} if start == 0 else {})}
+      for start in range(0, max(len(items), 1), 100)],
     {"type": "form", "id": "add", "fields": [
         {"id": "title", "label": "What", "kind": "text", "required": True},
         {"id": "date", "label": "When", "kind": "date", "required": True},

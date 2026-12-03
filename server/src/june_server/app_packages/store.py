@@ -49,6 +49,13 @@ UPDATE_FIELDS = ("name", "version", "digest", "reviewed", "reach", "hosts", "pin
                  "review_pins", "updated_at")  # fmt: skip
 
 
+
+def _key(version: str) -> tuple[int, ...]:
+    try:
+        return tuple(int(n) for n in version.split("."))
+    except ValueError:
+        return ()
+
 @dataclass
 class AccountRecord:
     id: str  # card-1
@@ -298,7 +305,9 @@ class Store:
             shutil.rmtree(folder / "package")
             shutil.copytree(last / "package", folder / "package")
             shutil.rmtree(last)
-            current.skipped = current.version
+            # The highest version the owner rolled back from: a second roll back doesn't let the first one in again.
+            if not current.skipped or _key(current.version) > _key(current.skipped):
+                current.skipped = current.version
             for key in ("version", "digest", "pins", "tool_defs", "reach", "hosts", "held", "name"):
                 setattr(current, key, old.get(key, getattr(current, key)))
             current.updated_at = self._now().isoformat()
@@ -412,10 +421,16 @@ class Store:
         found = self._json(self.folder(install_id) / "view.json")
         return found.get("blocks", []) if isinstance(found, dict) else []
 
-    def save_view(self, install_id: str, blocks: list) -> None:
+    def save_view(self, install_id: str, blocks: list, settings: dict | None = None) -> None:
+        """The last good view, with the settings it was drawn with (a view drawn before they changed is stale)."""
         if not self.has(install_id):
             return
-        _write(self.folder(install_id) / "view.json", json.dumps({"blocks": blocks}))
+        _write(self.folder(install_id) / "view.json", json.dumps({"blocks": blocks, "settings": settings or {}}))
+
+    def drawn_with(self, install_id: str) -> dict | None:
+        """The settings the last good view was drawn with; None when there is no view yet."""
+        found = self._json(self.folder(install_id) / "view.json")
+        return found.get("settings", {}) if found else None
 
     @staticmethod
     def _json(path: Path) -> dict:

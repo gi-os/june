@@ -2,16 +2,16 @@
 
     june app new <dir> [--view] [--tools] [--background]   a new package from a template, with sample data
     june app check <dir> [--catalog] [--no-run]            everything an install checks, and a run on the samples
-    june app run <dir> [view|background|tool NAME] [--args JSON] [--action ID --values JSON]
+    june app run <dir> [view|background|tool NAME] [--catalog] [--args JSON] [--action ID --values JSON]
     june app install <dir>                                  hand it to the running June: approve it on the phone
     june app logs <install id> [--part P]                   each run and call, never shown to a model
     june app import-truffle <truffile.yaml or folder> [--out DIR]
     june app catalog                                        what the catalog holds, and whether its signature checks
 
 ``run`` and ``check`` give the part a fake June: the data kinds from ``sample/data.json``, ``state`` and ``cache`` from
-``sample/state.json`` and ``sample/cache.json``, accounts that hold only stand-ins, and the real app proxy, which plays
-answers recorded in ``sample/http.jsonl`` (one ``{"host", "method", "path", "status", "body"}`` per line) and enforces
-the real rules: hosts, methods by part and call, ``requests``, budgets and stand-in swaps. It runs in the workroom
+``sample/state.json`` and ``sample/cache.json``, the settings from ``sample/settings.json`` (a required one must be
+there), accounts that hold only stand-ins, and the real app proxy, which plays answers recorded in
+``sample/http.jsonl`` (one ``{"host", "method", "path", "status", "body"}`` per line) and enforces the real rules: hosts, methods by part and call, ``requests``, budgets and stand-in swaps. It runs in the workroom
 when this machine has one, else as a plain program, with a line saying so.
 """
 
@@ -28,6 +28,7 @@ import tempfile
 from collections.abc import Callable
 from pathlib import Path
 
+from ..errors import ApiError
 from ..redact import contains_secret
 from .manifest import ManifestError, card, classify, read, reads_by_name
 from .truffle import TruffleError, import_truffle
@@ -204,20 +205,37 @@ async def dry_run(folder: Path, part: str, *, tool: str = "", arguments: dict | 
     except ManifestError as problem:
         raise SystemExit("june app: " + "; ".join(problem.problems)) from None
     m = package.manifest
-    fenced = backend is None or getattr(backend, "name", "") != "fake"
-    if backend is None:
-        backend, fenced = _backend()
-    if not fenced:
-        if not here:
-            raise SystemExit(f"june app: {NOT_RUN}")
-        say(NOT_FENCED)
-    scratch = Path(tempfile.mkdtemp(prefix="june-app-run-"))
+    # Every sample is read and checked before anything is made on disk, so a bad one leaves nothing behind.
     data = _sample(folder, "data.json", {})
     recorded_lines = []
     if (folder / "sample" / "http.jsonl").is_file():
         for line in (folder / "sample" / "http.jsonl").read_text(encoding="utf-8").splitlines():
             if line.strip():
-                recorded_lines.append(json.loads(line))
+                try:
+                    recorded_lines.append(json.loads(line))
+                except ValueError:
+                    raise SystemExit("june app: sample/http.jsonl has a line that isn't JSON") from None
+    # The settings an owner would set, from sample/settings.json, checked as PATCH /apps/{id} checks them. A required
+    # one that is still missing is said before anything runs: an installed app with it unset doesn't run either.
+    try:
+        settings = Packages._settings(m, _sample(folder, "settings.json", {}))
+    except ApiError as problem:
+        raise SystemExit(f"june app: sample/settings.json: {problem.message}") from None
+    missing = [s.id for s in m.settings if s.required and not settings.get(s.id, "").strip()]
+    if missing and part in ("view", "background"):
+        raise SystemExit(f"june app: put a value for {', '.join(missing)} in sample/settings.json (a required setting)")
+    fenced = backend is None or getattr(backend, "name", "") != "fake"
+    made = None  # a fallback back end's folder, made here and removed at the end
+    if backend is None:
+        backend, fenced = _backend()
+        made = getattr(backend, "root", None) if not fenced else None
+    if not fenced:
+        if not here:
+            if made is not None:
+                shutil.rmtree(made, ignore_errors=True)
+            raise SystemExit(f"june app: {NOT_RUN}")
+        say(NOT_FENCED)
+    scratch = Path(tempfile.mkdtemp(prefix="june-app-run-"))
     sentinel = Sentinel(scratch / "data")
     gate = Gate(sentinel)
     packages = Packages(
@@ -230,7 +248,7 @@ async def dry_run(folder: Path, part: str, *, tool: str = "", arguments: dict | 
     now = "2026-12-02T07:00:00+00:00"
     record = Record(
         install_id="app_00000000", package_id=m.id, name=m.name, version=m.version, digest=package.digest, origin="catalog" if catalog else "outside",
-        installed_at=now, updated_at=now, hosts=[host.host for host in m.hosts],
+        installed_at=now, updated_at=now, hosts=[host.host for host in m.hosts], settings=settings,
         accounts=[AccountRecord(f"{a.id}-1", a.id, "Sample", mode="ask", status="on", stand_in=new_stand_in()) for a in m.accounts],
     )  # fmt: skip
     try:
@@ -271,6 +289,8 @@ async def dry_run(folder: Path, part: str, *, tool: str = "", arguments: dict | 
     finally:
         await runtime.stop()
         shutil.rmtree(scratch, ignore_errors=True)
+        if made is not None:
+            shutil.rmtree(made, ignore_errors=True)
 
 
 # --- check ---------------------------------------------------------------------------------------------
@@ -410,6 +430,7 @@ def run(argv: list[str], say: Callable[[str], None] = print) -> int:
     ran.add_argument("--args", default="{}", help="the tool's arguments, as JSON")
     ran.add_argument("--action", default=None)
     ran.add_argument("--values", default="{}")
+    ran.add_argument("--catalog", action="store_true", help="run it as a catalog app (the bundled examples are)")
     ran.add_argument("--run-here", action="store_true", help="with no workroom, run it as a plain program here (only code you trust)")
     handed = commands.add_parser("install", help="hand it to the running June")
     handed.add_argument("folder", type=Path)
@@ -439,7 +460,7 @@ def run(argv: list[str], say: Callable[[str], None] = print) -> int:
             return 2
         try:
             out = asyncio.run(dry_run(args.folder, args.part, tool=args.tool, arguments=arguments, action=args.action, values=values, say=say,
-                                      here=args.run_here))  # fmt: skip
+                                      here=args.run_here, catalog=args.catalog))  # fmt: skip
         except SystemExit as stopped:
             say(str(stopped.code))
             return 1
