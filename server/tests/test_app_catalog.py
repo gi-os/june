@@ -208,13 +208,17 @@ def test_a_rolled_back_update_isnt_put_in_again_until_a_newer_one_comes(tmp_path
         shipped = record.version
         text = release((catalog / "index.toml").read_text(), shipped, "9.0.0", parse_index((catalog / "index.toml").read_text()).serial + 1)
         assert await rig.packages.sync_catalog() == ["updated Countdown"]
-        await rig.packages.take_back_update(record.install_id, "9.0.0")  # the owner's Roll back in What June Did
-        unchanged = await rig.packages.sync_catalog()
-        held = rig.packages.store.get(record.install_id).version
-        release(text, "9.0.0", "9.0.1", parse_index(text).serial + 1)
+        text = release(text, "9.0.0", "9.1.0", parse_index(text).serial + 1)
+        assert await rig.packages.sync_catalog() == ["updated Countdown"]
+        await rig.packages.take_back_update(record.install_id, "9.1.0")  # the owner's Roll back in What June Did
+        first = (await rig.packages.sync_catalog(), rig.packages.store.get(record.install_id).version)
+        await rig.packages.take_back_update(record.install_id, "9.0.0")  # and again: back to what shipped
+        second = (await rig.packages.sync_catalog(), rig.packages.store.get(record.install_id).version)
+        release(text, "9.1.0", "9.2.0", parse_index(text).serial + 1)
         newer = await rig.packages.sync_catalog()
-        return shipped, unchanged, held, newer, rig.packages.store.get(record.install_id).version
+        return shipped, first, second, newer, rig.packages.store.get(record.install_id).version
 
-    shipped, unchanged, held, newer, now = play(scenario)
-    assert unchanged == [] and held == shipped  # the same catalog again: the version rolled back from stays out
-    assert newer == ["updated Countdown"] and now == "9.0.1"  # a newer one goes in by itself
+    shipped, first, second, newer, now = play(scenario)
+    assert first == ([], "9.0.0")  # the same catalog again: the version rolled back from stays out
+    assert second == ([], shipped)  # a second roll back doesn't let the first one's version back in
+    assert newer == ["updated Countdown"] and now == "9.2.0"  # a release above both goes in by itself

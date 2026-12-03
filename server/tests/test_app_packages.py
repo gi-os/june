@@ -752,6 +752,142 @@ def test_a_pause_during_one_accounts_run_stops_the_next(tmp_path):
     assert play(scenario) == ["card-1"]
 
 
+# A view-only app and an app with only a background part and no accounts: the two first runs an install makes.
+PLAIN = """
+format = 1
+
+[app]
+id = "example.{id}"
+name = "{name}"
+version = "1.0.0"
+publisher = "Example Labs"
+does = "Something small"
+pebble = "mist"
+
+{part}
+"""
+BROKEN = "import sys\nprint('no setting yet', file=sys.stderr)\nsys.exit(1)\n"
+FINE_VIEW = 'import json\nprint(json.dumps({"blocks": [{"type": "text", "text": "fine"}]}))\n'
+
+
+@pytest.mark.parametrize("part", ['[view]\nfile = "view.py"', '[background]\nfile = "background.py"\nevery = "6h"'])
+def test_an_app_whose_first_run_fails_isnt_installed_and_its_card_says_why(tmp_path, part):
+    rig = make_rig(tmp_path)
+    folder = write_app(tmp_path / "broken", manifest=PLAIN.format(id="broken", name="Broken", part=part), view=BROKEN, background=BROKEN)
+
+    async def scenario():
+        proposal = await rig.packages.propose_install(folder)
+        return await rig.approve(proposal.id)
+
+    said = play(scenario)
+    assert said.startswith("failed: Nothing was installed: its ") and "didn't run" in said, said
+    assert rig.packages.store.by_package("example.broken") is None and rig.packages.store.ids() == []
+    assert not [item for item in rig.packages.store.done() if item["title"].startswith("Installed")]
+
+
+def test_a_failed_refresh_after_install_keeps_the_last_good_view(tmp_path):
+    rig = make_rig(tmp_path)
+    folder = write_app(tmp_path / "fine", manifest=PLAIN.format(id="fine", name="Fine", part='[view]\nfile = "view.py"'), view=FINE_VIEW)
+
+    async def scenario():
+        install_id = await rig.install(folder)
+        (rig.packages.store.package_dir(install_id) / "view.py").write_text(BROKEN)  # it breaks later
+        return install_id, await rig.packages.look(install_id)
+
+    install_id, blocks = play(scenario)
+    assert blocks == [{"type": "text", "text": "fine"}] and rig.packages.store.get(install_id).problem == "Couldn't refresh"
+
+
+CITY_VIEW = 'import json, sys\nrequest = json.load(sys.stdin)\ncity = (request.get("settings") or {}).get("city", "the default city")\nprint(json.dumps({"blocks": [{"type": "text", "text": "Weather in " + city}]}))\n'
+CITY = PLAIN.format(id="weather", name="Weather", part='[view]\nfile = "view.py"\n\n[[settings]]\nid = "city"\nlabel = "City"\nkind = "text"')
+
+
+def test_a_saved_setting_redraws_the_view_and_a_paused_app_waits_for_its_resume(tmp_path):
+    rig = make_rig(tmp_path)
+
+    async def scenario():
+        install_id = await rig.install(write_app(tmp_path / "weather", manifest=CITY, view=CITY_VIEW))
+        first = rig.packages.view(install_id)["blocks"]
+        changed = await rig.packages.change(install_id, {"settings": {"city": "Example City"}})
+        reopened = (await rig.packages.view_now(install_id))["blocks"]
+        rig.packages.patch(install_id, {"paused": True})
+        paused = await rig.packages.change(install_id, {"settings": {"city": "Other City"}})
+        rig.packages.patch(install_id, {"paused": False})
+        resumed = (await rig.packages.view_now(install_id))["blocks"]
+        return first, changed, reopened, paused, resumed
+
+    first, changed, reopened, paused, resumed = play(scenario)
+    assert first == [{"type": "text", "text": "Weather in the default city"}]
+    assert changed["app"]["blocks"] == [{"type": "text", "text": "Weather in Example City"}] == reopened
+    assert paused["app"]["blocks"] == reopened and paused["app"]["status"] == "paused"  # paused: nothing runs, the last view stays
+    assert resumed == [{"type": "text", "text": "Weather in Other City"}]  # drawn with the setting saved while it was paused
+
+
+BRANCH_VIEW = ('import json, sys\nrequest = json.load(sys.stdin)\nbranch = (request.get("settings") or {}).get("branch")\n'
+               'if not branch:\n    sys.exit("no branch yet")\nprint(json.dumps({"blocks": [{"type": "text", "text": "Hours at " + branch}]}))\n')
+BRANCH = PLAIN.format(id="branch", name="Branch", part='[view]\nfile = "view.py"\n\n[[settings]]\nid = "branch"\nlabel = "Branch"\nkind = "choice"\nchoices = ["Downtown", "Riverside"]\nrequired = true')
+
+
+def test_an_app_with_a_required_setting_installs_and_draws_once_the_owner_sets_it(tmp_path):
+    rig = make_rig(tmp_path)
+
+    async def scenario():
+        install_id = await rig.install(write_app(tmp_path / "branch", manifest=BRANCH, view=BRANCH_VIEW))
+        waiting = rig.packages.view(install_id)
+        again = await rig.packages.view_now(install_id)  # nothing runs while the setting is unset
+        set_now = await rig.packages.change(install_id, {"settings": {"branch": "Downtown"}})
+        return waiting, again, set_now, rig.packages.store.get(install_id).problem
+
+    waiting, again, set_now, problem = play(scenario)
+    assert waiting["blocks"] == [] and waiting["problem"] == "Needs its settings" and again["problem"] == "Needs its settings"
+    assert set_now["app"]["blocks"] == [{"type": "text", "text": "Hours at Downtown"}] and "problem" not in set_now["app"] and problem == ""
+
+
+NO_BLOCKS = 'import json\nprint(json.dumps({"message": "City not found"}))\n'
+
+
+def test_a_view_that_prints_no_blocks_list_is_a_failed_run_and_the_last_good_view_stays(tmp_path):
+    rig = make_rig(tmp_path)
+
+    async def scenario():
+        install_id = await rig.install(write_app(tmp_path / "weather", manifest=CITY, view=CITY_VIEW))
+        good = rig.packages.view(install_id)["blocks"]
+        (rig.packages.store.package_dir(install_id) / "view.py").write_text(NO_BLOCKS)
+        changed = await rig.packages.change(install_id, {"settings": {"city": "Example City"}})
+        (rig.packages.store.package_dir(install_id) / "view.py").write_text(CITY_VIEW)
+        retried = await rig.packages.view_now(install_id)  # its settings never drew: it is tried again
+        return good, changed, retried
+
+    good, changed, retried = play(scenario)
+    assert changed["app"]["blocks"] == good and changed["app"]["problem"] == "Couldn't refresh"
+    assert retried["blocks"] == [{"type": "text", "text": "Weather in Example City"}]
+
+    rig2 = make_rig(tmp_path / "second")
+    folder = write_app(tmp_path / "noblocks", manifest=PLAIN.format(id="noblocks", name="No Blocks", part='[view]\nfile = "view.py"'), view=NO_BLOCKS)
+
+    async def install():
+        proposal = await rig2.packages.propose_install(folder)
+        return await rig2.approve(proposal.id)
+
+    assert play(install).startswith("failed: Nothing was installed: its view didn't run")
+
+
+BAD_NOTES = 'import json\nprint(json.dumps({"notes": "No notes yet", "items": []}))\n'
+
+
+def test_an_install_whose_first_background_notes_dont_check_isnt_kept(tmp_path):
+    rig = make_rig(tmp_path)
+    folder = write_app(tmp_path / "notes", manifest=PLAIN.format(id="notes", name="Notes", part='[background]\nfile = "background.py"\nevery = "6h"'), background=BAD_NOTES)
+
+    async def scenario():
+        proposal = await rig.packages.propose_install(folder)
+        return await rig.approve(proposal.id)
+
+    said = play(scenario)
+    assert said.startswith("failed: Nothing was installed: its background part's notes didn't check"), said
+    assert rig.packages.store.ids() == []
+
+
 def test_a_package_that_reads_money_is_given_what_a_09_app_is_given(client):
     """The server hands packages its 0.9 apps' data: money as State.app_data builds it, and the kinds with no builder
     empty. It reads app_data when the view runs, so what it hands in is today's numbers."""
