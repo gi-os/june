@@ -8,17 +8,21 @@ struct HTTPJuneAPI: JuneAPI {
     /// Called when the server answers `unauthorized` to a request that carried this token.
     let onUnauthorized: (@Sendable () -> Void)?
 
+    /// Like `URLSession.shared`, but a redirect can't take a request to plain http across a network.
+    static let defaultSession = URLSession(configuration: .default, delegate: SecureRedirects.shared, delegateQueue: nil)
+
     /// Chat and task streams can stay silent a long time while a local model loads or thinks.
     static let streamTimeout: TimeInterval = 300
 
-    init(serverAddress: String, token: String?, session: URLSession = .shared,
+    init(serverAddress: String, token: String?, session: URLSession = Self.defaultSession,
          onUnauthorized: (@Sendable () -> Void)? = nil) throws {
         let text = Self.normalizedAddress(serverAddress)
         guard !text.isEmpty, let root = URL(string: text), let host = root.host(), !host.isEmpty else {
             throw JuneAPIError.notConfigured
         }
-        // Plain http only inside Tailscale or the home network, where traffic doesn't cross the internet.
-        if root.scheme == "http", !Self.allowsPlainHTTP(host: host) { throw JuneAPIError.insecureAddress }
+        // Plain http only over Tailscale or to this phone itself, never across a network.
+        if root.scheme?.lowercased() == "http", !ServerAddress.allowsPlainHTTP(host: host) { throw JuneAPIError.insecureAddress }
+        if root.scheme?.lowercased() != "http", root.scheme?.lowercased() != "https" { throw JuneAPIError.notConfigured }
         guard let url = URL(string: text + "/v1") else { throw JuneAPIError.notConfigured }
         self.baseURL = url
         self.token = token
@@ -26,12 +30,16 @@ struct HTTPJuneAPI: JuneAPI {
         self.onUnauthorized = onUnauthorized
     }
 
-    /// One spelling per server: trimmed, scheme added (http if none), scheme and host lowercased,
+    /// One spelling per server: trimmed, scheme added (https, or http for Tailscale and this phone, if none), scheme and host lowercased,
     /// no trailing slash or /v1. The path keeps its case, since servers and proxies treat it as case-sensitive.
     static func normalizedAddress(_ address: String) -> String {
         var text = address.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return "" }
-        if !text.contains("://") { text = "http://" + text }
+        if !text.contains("://") {
+            // No scheme typed: plain http only where it is allowed (Tailscale, this phone), https everywhere else.
+            let host = URLComponents(string: "http://" + text)?.host
+            text = (host.map(ServerAddress.allowsPlainHTTP(host:)) ?? false ? "http://" : "https://") + text
+        }
         guard var comps = URLComponents(string: text) else { return text }
         comps.scheme = comps.scheme?.lowercased()
         comps.host = comps.host?.lowercased()
@@ -45,19 +53,8 @@ struct HTTPJuneAPI: JuneAPI {
         return comps.string ?? text
     }
 
-    /// Tailscale names and addresses, .local names, single-label names and private IPv4 ranges.
-    /// Matches the cleartext exceptions in Info.plist (NSAllowsLocalNetworking plus ts.net).
-    static func allowsPlainHTTP(host: String) -> Bool {
-        let h = host.lowercased()
-        if h == "localhost" || !h.contains(".") || h.hasSuffix(".ts.net") || h.hasSuffix(".local") { return true }
-        let parts = h.split(separator: ".").compactMap { Int($0) }
-        guard parts.count == 4 else { return false }
-        switch (parts[0], parts[1]) {
-        case (10, _), (127, _), (192, 168), (172, 16...31): return true
-        case (100, 64...127): return true   // Tailscale addresses
-        default: return false
-        }
-    }
+    /// See `ServerAddress.allowsPlainHTTP(host:)`.
+    static func allowsPlainHTTP(host: String) -> Bool { ServerAddress.allowsPlainHTTP(host: host) }
 
     // MARK: Plumbing
 
@@ -211,18 +208,19 @@ struct HTTPJuneAPI: JuneAPI {
 
     // MARK: Chat
 
-    func chatMessages(before: String?, limit: Int) async throws -> [Message] {
+    func chatMessages(before: String?, limit: Int, thread: String?) async throws -> [Message] {
         try await send([Message].self, makeRequest("GET", "chat/messages",
-            query: [.init(name: "before", value: before), .init(name: "limit", value: String(limit))]))
+            query: [.init(name: "before", value: before), .init(name: "limit", value: String(limit)),
+                    .init(name: "thread", value: thread)]))
     }
 
-    func sendMessage(text: String, agent: SendMessageRequest.Agent?, images: [String]) -> AsyncThrowingStream<ChatEvent, Error> {
+    func sendMessage(text: String, agent: SendMessageRequest.Agent?, images: [String], thread: String?) -> AsyncThrowingStream<ChatEvent, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
                 do {
                     let req = try makeRequest("POST", "chat/messages",
                                               body: SendMessageRequest(text: text, agent: agent ?? .auto,
-                                                                       images: images.isEmpty ? nil : images), sse: true)
+                                                                       images: images.isEmpty ? nil : images, thread: thread), sse: true)
                     let decoder = JuneCoding.makeDecoder()
                     for try await (name, data) in events(req) {
                         if let event = Self.chatEvent(name: name, data: data, decoder: decoder) {
@@ -243,6 +241,7 @@ struct HTTPJuneAPI: JuneAPI {
         struct Summary: Decodable { var summary: String }
         struct Skill: Decodable { var name: String; var event: Message.Skill.Event }
         struct Failure: Decodable { var code: String; var message: String }
+        struct Queued: Decodable { var id: String; var position: Int }
         switch name {
         case "delta": return (try? decoder.decode(Text.self, from: data)).map { .delta($0.text) }
         case "memory": return (try? decoder.decode(MemoryRef.self, from: data)).map { .memory($0) }
@@ -250,6 +249,8 @@ struct HTTPJuneAPI: JuneAPI {
         case "skill": return (try? decoder.decode(Skill.self, from: data)).map { .skill(name: $0.name, event: $0.event) }
         case "proposal": return (try? decoder.decode(Proposal.self, from: data)).map { .proposal($0) }
         case "consent": return (try? decoder.decode(Consent.self, from: data)).map { .consent($0) }
+        case "queued": return (try? decoder.decode(Queued.self, from: data)).map { .queued(id: $0.id, position: $0.position) }
+        case "steer": return (try? decoder.decode(Steer.self, from: data)).map { .steer($0) }
         case "done": return (try? decoder.decode(Message.self, from: data)).map { .done($0) }
         case "error": return (try? decoder.decode(Failure.self, from: data)).map { .error(code: $0.code, message: $0.message) }
         default: return nil
@@ -444,6 +445,130 @@ struct HTTPJuneAPI: JuneAPI {
     func sendDeviceKeys(_ keys: DeviceKeys) async throws -> Device {
         try await send(Device.self, makeRequest("PUT", "devices/keys", body: keys))
     }
+
+    // MARK: Threads, queue and steer
+
+    func threads(archived: Bool) async throws -> [ChatThread] {
+        try await send(ThreadList.self, makeRequest("GET", "chat/threads",
+            query: archived ? [.init(name: "archived", value: "true")] : [])).elements
+    }
+
+    func createThread(from: ChatThread.From) async throws -> ChatThread {
+        try await send(ChatThread.self, makeRequest("POST", "chat/threads", body: NewThreadRequest(from: from)))
+    }
+
+    func patchThread(id: String, title: String?, archived: Bool?) async throws -> ChatThread {
+        guard Self.isPlainID(id) else { throw JuneAPIError.badResponse }
+        return try await send(ChatThread.self, makeRequest("PATCH", "chat/threads/\(id)", body: ThreadPatch(title: title, archived: archived)))
+    }
+
+    func chatQueue(thread: String?) async throws -> ChatQueue {
+        try await send(ChatQueue.self, makeRequest("GET", "chat/queue", query: [.init(name: "thread", value: thread)]))
+    }
+
+    func cancelQueued(id: String) async throws {
+        guard Self.isPlainID(id) else { throw JuneAPIError.badResponse }
+        try await sendEmpty(makeRequest("DELETE", "chat/queue/\(id)"))   // 204
+    }
+
+    func replyStream(messageID: String) -> AsyncThrowingStream<ChatEvent, Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    guard Self.isPlainID(messageID) else { throw JuneAPIError.badResponse }
+                    let req = try makeRequest("GET", "chat/messages/\(messageID)/reply", sse: true)
+                    let decoder = JuneCoding.makeDecoder()
+                    for try await (name, data) in events(req) {
+                        if let event = Self.chatEvent(name: name, data: data, decoder: decoder) { continuation.yield(event) }
+                    }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    func steer(text: String, thread: String?) async throws -> Steer {
+        try await send(Steer.self, makeRequest("POST", "chat/steer", body: SteerRequest(text: text, thread: thread)))
+    }
+
+    func steerTask(id: String, text: String) async throws -> Steer {
+        guard Self.isPlainID(id) else { throw JuneAPIError.badResponse }
+        return try await send(Steer.self, makeRequest("POST", "tasks/\(id)/steer", body: SteerRequest(text: text, thread: nil)))
+    }
+
+    /// Letters, digits, `_` and `-`, up to 64: what a thread, message or task id is made of. Nothing else goes into a path.
+    static func isPlainID(_ id: String) -> Bool {
+        !id.isEmpty && id.count <= 64 && id.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-") }
+    }
+
+    private struct ThreadPatch: Encodable, Sendable { var title: String?; var archived: Bool? }
+
+    /// Keeps the threads it can read, so one odd entry doesn't hide the rest.
+    private struct ThreadList: Decodable {
+        var elements: [ChatThread]
+        init(from decoder: Decoder) throws {
+            var container = try decoder.unkeyedContainer()
+            var items: [ChatThread] = []
+            while !container.isAtEnd {
+                if let item = try? container.decode(ChatThread.self) { items.append(item) } else { _ = try? container.decode(Skip.self) }
+            }
+            elements = items
+        }
+        private struct Skip: Decodable {}
+    }
+
+    // MARK: Profile and instructions
+
+    func pinned() async throws -> Pinned {
+        try await send(Pinned.self, makeRequest("GET", "settings/pinned"))
+    }
+
+    func patchPinned(_ patch: PinnedPatch) async throws -> Pinned {
+        try await send(Pinned.self, makeRequest("PATCH", "settings/pinned", body: patch))
+    }
+
+    // MARK: The gate, devices and autonomy
+
+    func gate() async throws -> Gate {
+        try await send(Gate.self, makeRequest("GET", "gate"))
+    }
+
+    func pauseGate(why: String?) async throws -> Gate {
+        try await send(Gate.self, makeRequest("POST", "gate/pause", body: PauseRequest(why: why)))
+    }
+
+    func resumeGate() async throws -> GateResume {
+        try await send(GateResume.self, makeRequest("POST", "gate/resume", body: EmptyBody()))
+    }
+
+    func devices() async throws -> [Device] {
+        try await send(TolerantList<Device>.self, makeRequest("GET", "devices")).elements
+    }
+
+    func unpairDevice(id: String) async throws {
+        // Ids start with `dev_`; anything else never goes into the path.
+        guard Self.isSafePathID(id) else { throw JuneAPIError.badResponse }
+        try await sendEmpty(makeRequest("DELETE", "devices/\(id)"))   // 204
+    }
+
+    func autonomy() async throws -> Autonomy {
+        try await send(Autonomy.self, makeRequest("GET", "settings/autonomy"))
+    }
+
+    func patchAutonomy(_ patch: AutonomyPatch) async throws -> AutonomyChange {
+        try await send(AutonomyChange.self, makeRequest("PATCH", "settings/autonomy", body: patch))
+    }
+
+    /// Letters, digits, `_` and `-`, up to 64: what an id is made of.
+    static func isSafePathID(_ id: String) -> Bool {
+        !id.isEmpty && id.count <= 64 && id.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-") }
+    }
+
+    private struct PauseRequest: Encodable, Sendable { var why: String? }
+    private struct EmptyBody: Encodable, Sendable {}
 
     // MARK: Jobs
 

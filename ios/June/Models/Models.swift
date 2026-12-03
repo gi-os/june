@@ -136,6 +136,8 @@ struct Card: Codable, Hashable, Identifiable, Sendable {
     var proposalId: String?
     /// Set on a card June brought up herself (contract 0.11, The stream): Keep and Not now, and what it rests on.
     var stream: StreamInfo?
+    /// The side thread you opened from this card, if any (contract 0.11, Threads).
+    var threadId: String?
 }
 
 struct TodayResponse: Codable, Sendable {
@@ -230,6 +232,12 @@ struct Message: Codable, Hashable, Identifiable, Sendable {
     var `where`: Place?
     var sources: [SourceRef]?
     var proposals: [Proposal]?
+    /// Contract 0.11: `main` or a side thread's id; left out by older servers.
+    var thread: String?
+    /// Side threads that started from this message, so the chat can say "3 replies".
+    var threads: [ThreadLink]?
+    /// A note you sent while June was working, which she read there.
+    var steer: Bool?
 }
 
 extension Card {
@@ -253,6 +261,9 @@ extension Message {
         `where` = try c.decodeIfPresent(Place.self, forKey: .where)
         sources = try c.decodeIfPresent([SourceRef].self, forKey: .sources)
         proposals = try c.decodeIfPresent([Proposal].self, forKey: .proposals)
+        thread = try? c.decodeIfPresent(String.self, forKey: .thread)
+        threads = try? c.decodeIfPresent([ThreadLink].self, forKey: .threads)
+        steer = try? c.decodeIfPresent(Bool.self, forKey: .steer)
     }
 }
 
@@ -264,6 +275,8 @@ struct SendMessageRequest: Codable, Sendable {
     var text: String
     var agent: Agent?
     var images: [String]?
+    /// A side thread's id; left out for main (contract 0.11).
+    var thread: String?
 }
 
 /// Events on the `POST /chat/messages` stream.
@@ -274,6 +287,10 @@ enum ChatEvent: Sendable {
     case skill(name: String, event: Message.Skill.Event)
     case proposal(Proposal)
     case consent(Consent)
+    /// The message waits its turn (contract 0.11): `position` 1 is next.
+    case queued(id: String, position: Int)
+    /// A steer note was added, or its status changed.
+    case steer(Steer)
     case done(Message)
     case error(code: String, message: String)
 }
@@ -528,7 +545,7 @@ enum JuneAPIError: Error, LocalizedError, Sendable, Equatable {
         switch self {
         case .notConfigured: "Add a server address in Settings."
         case .notPaired: "Pair this phone in Settings."
-        case .insecureAddress: "Use https, or a Tailscale or home network address."
+        case .insecureAddress: "Use https or a Tailscale address."
         case .server(_, _, let message):
             isUnauthorized ? "Pair this phone in Settings." : message
         case .invalid(_, let message): message
