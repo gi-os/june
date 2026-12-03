@@ -51,14 +51,18 @@ jobs:
           else
             echo "::warning::Could not list the changed files for this $EVENT, so the iPhone jobs run."
           fi
-          # On main only the newest commit gets a macOS run. If main has moved on since this push (or this is
-          # a re-run of an old one), skip here: the newer commit's own run covers it, and an older commit's
-          # macOS job can't reach the group late and cancel the newer one.
+          # On main only the newest app build matters. If main has moved on since this push (or this is a
+          # re-run of an old one), skip only when the newer commits change the app themselves: their own
+          # macOS run then covers this change too, and this one can't reach the group late and cancel it.
+          # If they change nothing under ios/, this run is the newest app build and stays.
           if [[ $ios_needed == true && $EVENT == push ]]; then
             tip=$(git ls-remote origin refs/heads/main | cut -f1)
-            if [[ -n $tip && $tip != "$GITHUB_SHA" ]]; then
+            if [[ -n $tip && $tip != "$GITHUB_SHA" ]] \
+                && git fetch --no-tags --depth=1 origin "$tip" \
+                && newer=$(git diff --no-renames --name-only "$GITHUB_SHA" "$tip" -- ios/ .github/workflows/ci.yml) \
+                && [[ -n $newer ]]; then
               ios_needed=false
-              echo "::notice::Skipping ios: main has moved on to a newer commit, which gets the macOS run."
+              echo "::notice::Skipping ios: a newer commit on main changes the app too and gets the macOS run."
             fi
           fi
           if [[ ! -f ios/project.yml ]]; then
@@ -79,8 +83,8 @@ jobs:
     if: needs.detect.outputs.ios == 'true'
     runs-on: macos-26
     continue-on-error: ${{ matrix.allow_failure }}
-    # On main only the newest commit gets a macOS run: a newer merge cancels the one before it,
-    # queued or running (`detect` already skips a commit that is no longer the tip of main, so an
+    # On main only the newest app change gets a macOS run: a newer one cancels the one before it,
+    # queued or running (`detect` already skips a commit when a newer one on main changes the app too, so an
     # older one can't arrive late and cancel the newer). Pull requests each have their own group
     # (the run id), so this never touches them; their cancelling is the workflow-level rule above.
     concurrency:
