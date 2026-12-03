@@ -169,6 +169,9 @@ KINDS: dict[str, Kind] = {
     # is something she composed, and the tool's server is outside: it asks.
     "mcp.trusted": Kind("allow", escalate=True, limit=(300, HOUR)),
     "mcp.connect": Kind("ask", floor="ask"),
+    # Starting a connector's sign-in, and checking it still lets June in: June reaches the service's own address (discovery,
+    # registering, the page to open). Not while paused. The owner can turn it off for one service with a rule.
+    "mcp.signin": Kind("allow", limit=(30, HOUR)),
     "secret.read": Kind("ask", floor="ask", limit=(20, HOUR)),
     # App packages (contract 0.11, docs/app-packages.md). An app's tools follow its mode and grants, never Just do it.
     # An installed app also uses the 0.9 apps' kinds above: app.read for a tool that reads, app.run for opening it and
