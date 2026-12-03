@@ -143,9 +143,9 @@ def _date_word_in(claim: str, low: str, haystack: str) -> bool:
 
 _MONTH_WORDS = "|".join(sorted(_MONTHS, key=len, reverse=True))
 _WEEKDAY_WORDS = "|".join(sorted(_WEEKDAYS, key=len, reverse=True))
-_DATE_PHRASE = re.compile(
-    rf"(?:\b({_WEEKDAY_WORDS})\.?,?\s+)?(?:\b({_MONTH_WORDS})\.?\s+(\d{{1,2}})|\b(\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+)?({_MONTH_WORDS})\b)"
-    rf"(?:st|nd|rd|th)?(?:,?\s+(\d{{4}}))?", re.IGNORECASE | re.ASCII,  # ASCII: İ and ſ must not match as i and s
+_W, _M, _SUFFIX = f"(?ai:{_WEEKDAY_WORDS})", f"(?ai:{_MONTH_WORDS})", "(?ai:st|nd|rd|th)"  # English names, ASCII only: İ and ſ don't match as i and s
+_DATE_PHRASE = re.compile(  # the spaces and digits around them are not limited: a non-breaking space is a space
+    rf"(?:\b({_W})\.?,?\s+)?(?:\b({_M})\.?\s+(\d{{1,2}})|\b(\d{{1,2}}){_SUFFIX}?\s+(?:(?ai:of)\s+)?({_M})\b){_SUFFIX}?(?:,?\s+(\d{{4}}))?",
 )
 
 
@@ -158,7 +158,11 @@ def _dates_said(text: str) -> list[tuple[int, int, int | None, int | None]]:
         month, day = _MONTHS.get((month_a or month_b).lower()), int(day_a or day_b)
         if month is None or (weekday and weekday.lower() not in _WEEKDAYS):
             continue
-        found.append((month, day, int(year) if year else None, _WEEKDAYS[weekday.lower()] if weekday else None))
+        said_weekday = _WEEKDAYS[weekday.lower()] if weekday else None
+        if year and said_weekday is None:
+            with contextlib.suppress(ValueError):
+                said_weekday = dt.date(int(year), month, day).weekday()  # a date with its year has its weekday
+        found.append((month, day, int(year) if year else None, said_weekday))
     for year, month, day in _ISO.findall(text):
         with contextlib.suppress(ValueError):
             moment = dt.date(int(year), int(month), int(day))
@@ -167,10 +171,20 @@ def _dates_said(text: str) -> list[tuple[int, int, int | None, int | None]]:
 
 
 def _complete(known: list[tuple[int, int, int | None, int | None]]) -> list[tuple[int, int, int | None, int | None]]:
-    """A date a source writes without its weekday or year ("December 5") gets them from a full date of the same day (2026-12-05)
-    in the sources, so a weekday in the words has something to be held to."""
-    full = {(m, d): (y, w) for m, d, y, w in known if y is not None and w is not None}
-    return [(m, d, y if y is not None else full.get((m, d), (None, None))[0], w if w is not None else full.get((m, d), (None, None))[1]) for m, d, y, w in known]
+    """A date a source writes with no year ("December 5") takes its year and weekday from the one full date of that day in the
+    sources (2026-12-05), so a weekday in the words has something to be held to. With none, or with dates of that day in two
+    years, it takes nothing: no year is chosen for it."""
+    full: dict[tuple[int, int], set[tuple[int, int]]] = {}
+    for m, d, y, w in known:
+        if y is not None and w is not None:
+            full.setdefault((m, d), set()).add((y, w))
+    out = []
+    for m, d, y, w in known:
+        if y is None and len(full.get((m, d), ())) == 1:
+            (y, w2), = full[(m, d)]
+            w = w if w is not None else w2
+        out.append((m, d, y, w))
+    return out
 
 
 def _twelve_hour(text: str) -> dict[str, set[str]]:
@@ -262,8 +276,7 @@ def unsupported(text: str, texts: Iterable[str]) -> list[str]:
     # one date of a source, not a weekday from one place and a day number from another (a countdown, a count).
     known = _complete([found for one in texts for found in _dates_said(one)])  # each source on its own: two can't join into a date
     for month, day, year, weekday in _dates_said(text):
-        if not any(m == month and d == day and (year is None or y is None or y == year) and (weekday is None or w is None or w == weekday)
-                   for m, d, y, w in known):
+        if not any(m == month and d == day and (year is None or y == year) and (weekday is None or w == weekday) for m, d, y, w in known):
             missing.append(f"{month}/{day}")
     return missing
 

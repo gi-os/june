@@ -570,3 +570,26 @@ def test_each_source_is_read_for_dates_on_its_own():
     sources = ["Meeting 5", "December 6 call"]  # joined, the first one's 5 would take the second one's December
     assert unsupported("Call on December 6", sources) == []
     assert unsupported("Call on 5 December", sources) == ["12/5"]  # a date formed only by joining two sources is not a date
+
+
+def test_a_non_breaking_space_in_a_date_is_a_space():
+    evidence_ = ["14:00 Dentist (in 4 h) 2026-12-05"]
+    for gap in ("\u00a0", "\u202f"):
+        assert unsupported(f"Dentist on Saturday{gap}Dec{gap}4", evidence_) == ["12/4"]  # the day is still held to its date
+        assert unsupported(f"Dentist on Saturday{gap}Dec{gap}5", evidence_) == []
+    assert unsupported("Dentist on Saturday Dec 5", ["Dentist\u00a0December\u00a05", "2026-12-05"]) == []  # and in a source
+
+
+def test_a_written_date_with_a_year_has_its_own_weekday_and_none_is_borrowed_from_another_year():
+    two_years = ["Dec 5 2026 is on the calendar", "Dec 5 2025 was last year", "chat: December 5"]
+    assert unsupported("Saturday Dec 5 2026", two_years) == []  # 5 December 2026 is a Saturday
+    assert unsupported("Friday Dec 5 2025", two_years) == []  # and 5 December 2025 a Friday: each has its own
+    assert unsupported("Sunday Dec 5 2026", two_years) == ["12/5"]  # the vague "December 5" of the chat can't vouch for a weekday or a year
+    assert unsupported("Friday Dec 5", two_years) == []  # no year said: a Friday 5 December is there (2025)
+    assert unsupported("Monday Dec 5", two_years) == ["12/5"]
+
+
+def test_a_weekday_needs_a_source_date_that_has_one():
+    assert unsupported("Saturday Dec 5", ["Dentist December 5"]) == ["12/5"]  # nothing in the sources says what day of the week it is
+    assert unsupported("Dec 5", ["Dentist December 5"]) == []
+    assert unsupported("Dec 5 2026", ["Dentist December 5"]) == ["2026", "12/5"]  # nor which year
