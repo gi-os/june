@@ -44,7 +44,10 @@ struct JuneApp: App {
         _desk = State(initialValue: DeskStore(app: app))
         let push = NotificationsStore(app: app)
         _notifications = State(initialValue: push)
-        _activity = State(initialValue: ActivityStore(app: app))
+        let activityStore = ActivityStore(app: app)
+        // An Undo that went through may have taken back a reminder change: do the phone's tasks now.
+        activityStore.afterUndo = { await PhoneTasks.run() }
+        _activity = State(initialValue: activityStore)
         PushRouter.shared.attach(app: app, notifications: push)
         _jobs = State(initialValue: JobsStore(app: app))
         _pinned = State(initialValue: PinnedStore(app: app))
@@ -59,6 +62,8 @@ struct JuneApp: App {
         _gate = State(initialValue: gateStore)
         _reminders = State(initialValue: RemindersStore(app: app))
         PhoneTasks.attach(app)
+        // A silent push that says the phone has tasks wakes the app: do them while iOS keeps it awake, and tell iOS how it went.
+        PushWake.handler = { await PhoneTasks.wake($0) }
     }
 
     var body: some Scene {
