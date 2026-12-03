@@ -184,7 +184,8 @@ class Life:
         return Card(id=f"card_{_id(key)}", **fields)
 
     def _waiting_cards(self) -> list[Card]:
-        return [self.waiting_card(proposal) for proposal in self.state.proposals.all("waiting")]
+        # An app June offers has a card of its own, so it isn't also "waiting on you".
+        return [self.waiting_card(p) for p in self.state.proposals.all("waiting") if not self.state.suggestions.owns(p.id)]
 
     def _recap_cards(self, now: dt.datetime) -> list[Card]:
         """In the evening, if June did anything on her own today: a line about it, and a way to the whole list."""

@@ -74,6 +74,7 @@ from .trace import Trace, traced
 from .today import TodayCards
 from .voice import CALL_SOUL, Voice, chat_tidy, find_soul
 from .brain import (
+    APP_TOOL_NAMES,
     AGENT_TOOL_NAMES,
     HISTORY_TURNS,
     MOST_TOOL_ROUNDS,
@@ -106,6 +107,10 @@ from .browser import (
     web_address,
     words_of,
 )
+from .app_suggestions import AppSuggestions
+from .app_tools import use_app_tool
+from .apps import Apps, SandboxRunner, sample_root
+from .sample_apps import money_data as sample_money, sample_apps
 from .agent_tools import AgentTools
 from .brain_watch import BrainWatch
 from .checkins import Checkins
@@ -282,6 +287,14 @@ class State:
         self.gate.grants = self.grants
         self.outside = Outside(data / "outside.json" if self.real else None, self.commands.workspace)
         self.mcp = McpHub(settings, rooms=self.rooms)  # other tool servers, connected the first time a message needs their tools
+        # Apps (contract 0.9): small programs June makes, run in her sandbox. The sample server has one Budget.
+        self._sample_apps_folder = None if self.real else sample_root()
+        self.apps = (
+            Apps(root=settings.server.data_dir / "apps", data=self.app_data, runner=SandboxRunner())
+            if self.real
+            else sample_apps(pathlib.Path(self._sample_apps_folder.name), self.app_data)
+        )
+        self.suggestions = AppSuggestions(self)  # the apps June offers on her own: a proposal and a Today card each
         self._skill_changes: dict[str, tuple[str, bool, str]] = {}  # change id -> (skill, was new, commit)
         self._cloud_sources: set[str] | None = None  # chat sources noted while Claude answered (read when first needed)
         self._cloud_lock = threading.RLock()  # the marks are read, changed and kept as one step: writers run on different threads
@@ -410,6 +423,7 @@ class State:
         if not self.real:
             sample_activity.seed(self.activity)
         self.changes = Changes(self)
+        self.suggestions.attach()  # how to take back an app she made or changed (What June Did)
         # The Undo of an add to Reminders is known from the start, so an entry kept across a restart still has it.
         self._undo_for_reminders()
         self.notifier = Notifier(self)
@@ -425,6 +439,13 @@ class State:
         self.phone.on_queued = self._wake_phone
         self._undo_names: set[str] = set()
 
+    def app_data(self, kind: str) -> dict:
+        """What an app that may read ``kind`` is given. Only the kinds in ``apps.DATA_KINDS``; the same
+        numbers ``GET /money`` shows (a real server with nothing connected yet has none)."""
+        if kind != "money":
+            return {}
+        return sample_money() if not self.real else {"accounts": [], "transactions": []}
+
     # --- starting and stopping ---
 
     def start(self) -> None:
@@ -433,6 +454,7 @@ class State:
         self.services.start()
         self.meetings.start()
         if self.real:
+            self.suggestions.resume()
             self.inbox.start()
         self.checkins.start()
         self.cards.start()  # one-time cards: their charges are looked at until each is closed
@@ -468,6 +490,8 @@ class State:
         await self.services.stop()
         await self.browser.stop()
         await self.mcp.stop()
+        if self._sample_apps_folder is not None:
+            self._sample_apps_folder.cleanup()  # the sample server's one app, made in a folder that goes away
         await self.rooms.stop()
         with self._wiki_lock:  # the search indexes are files: let go of them (they open again if something asks)
             wikis, self._wiki, self._mine, self._importer = (self._wiki, self._mine), None, None, None
@@ -1259,6 +1283,8 @@ class State:
                 return said, line, None, None
             if name.startswith("browser_"):
                 return await self._browser_tool(name, args, approver, turn, read_before)
+            if name in APP_TOOL_NAMES:
+                return await use_app_tool(self, name, args, approver, turn)
             if name == "add_to_reminders":
                 return await self._add_to_reminders(args, approver, turn)
             if name == "complete_reminder":
@@ -1606,13 +1632,16 @@ class State:
                 self.style.approved(*approved)
             except OSError as problem:
                 log.warning("Could not save draft edit score (%s)", type(problem).__name__)
+        if (suggestions := getattr(self, "suggestions", None)) is not None:
+            suggestions.proposal_changed(proposal)  # an app June offered: its card goes once it's decided
         self.today.proposal_changed(proposal)
         self.trace.card(proposal)
         if self.real and getattr(self, "life", None) is not None:
             # Today's "Waiting on you" card comes and goes with the proposal, on the stream too.
             card = self.life.waiting_card(proposal)
             if proposal.status == "waiting":
-                self.today.show(card)
+                if not self.suggestions.owns(proposal.id):  # an offered app has a card of its own
+                    self.today.show(card)
             else:
                 self.today.hide(card.id)
         if proposal.status not in ("waiting", "approved") and (wake := self._wakes.pop(proposal.id, None)):
@@ -2894,7 +2923,7 @@ class State:
         messages = [{"role": "system", "content": system}, {"role": "user", "content": asked}]
         tools: list[ToolLine] = []
         # The whole task is one turn: once it has read outside text it stays tainted to the end (its messages keep it).
-        turn: dict = {"run": run, "withheld": withheld, "task": run.task.id, "trigger": trigger or "you", "source": source}
+        turn: dict = {"run": run, "withheld": withheld, "task": run.task.id, "brain": brain, "trigger": trigger or "you", "source": source}
         turn["owner_said"] = asked if (trigger or "you") == "you" else ""  # a job's prompt was June's words, set up earlier
         self._taint_from_prompt(turn, [], pages, known, fitting_skills(known, asked), asked)
         if self.outside.job(source):
