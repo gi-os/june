@@ -1,5 +1,6 @@
 """Sites that usually check for a person (issue 410, part 4): June remembers, per site, how many times it asked and the
-last day it did, and says so up front. Never page content, and nothing to make a site ask less."""
+last day it did, and says so up front. It is browsing history (the security read's point 4): the registered domain, a
+count and a date, kept with the browser's own data, and a cloud model hears of it only for a site the owner named."""
 
 import dataclasses
 import datetime as dt
@@ -16,7 +17,7 @@ from june_server import state as state_module
 from june_server.app import create_app
 from june_server.config import GpuSettings
 from june_server.person_check import Sites
-from test_browser import browsing, fake_browser, tool  # noqa: F401 (fixture)
+from test_browser import browsing, call, fake_browser, tool  # noqa: F401 (fixture)
 from test_local_model import fake_model  # noqa: F401 (fixture)
 from test_person_checks import CHECK_PAGE
 
@@ -31,6 +32,25 @@ def test_a_site_is_kept_as_a_count_and_a_date(tmp_path):
     assert json.loads(path.read_text()) == {"shop.example": {"checks": 2, "last": "2027-03-11"}}
     assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
     assert Sites(path).sites == {"shop.example": (2, DAY + dt.timedelta(days=3))}  # read back after a restart
+
+
+def test_only_the_registered_domain_is_kept(tmp_path):
+    sites = Sites(tmp_path / "browser" / "sites.json")
+    sites.checked("pay.shop.example", DAY)
+    sites.checked("a2.shop.example", DAY)
+    assert sites.sites == {"shop.example": (2, DAY)}
+    assert stat.S_IMODE(os.stat(tmp_path / "browser").st_mode) == 0o700  # it is browsing history
+
+
+def test_a_site_can_be_forgotten_and_all_of_it_cleared(tmp_path):
+    path = tmp_path / "sites.json"
+    sites = Sites(path)
+    for site in ("shop.example", "cafe.example"):
+        sites.checked(site, DAY)
+    sites.forget("www.shop.example")
+    assert list(Sites(path).sites) == ["cafe.example"]
+    sites.clear()
+    assert Sites(path).sites == {} and json.loads(path.read_text()) == {}
 
 
 def test_a_site_usually_asks_after_two_checks_in_three_months():
@@ -87,6 +107,18 @@ def test_a_check_counts_for_its_site(checking):
     assert june.sites.sites["shop.example"] == (1, clock.today())
 
 
+class Cloud:
+    where = "cloud"
+
+
+def test_a_cloud_model_hears_of_it_only_for_a_site_they_named(checking):
+    client, june, fake = checking
+    june.sites.checked("shop.example", clock.today())
+    june.sites.checked("shop.example", clock.today())
+    result, *_ = client.portal.call(june._use_tool, call("browser_open", url="https://shop.example/menu"), "asked", None, {"brain": Cloud()})
+    assert "has checked for a person" not in result  # not when June opens it: only in a request that names it
+
+
 def test_opening_a_site_that_usually_asks_says_so_up_front(checking):
     client, june, fake = checking
     june.sites.checked("shop.example", clock.today())
@@ -126,4 +158,5 @@ def test_a_request_that_names_a_site_that_usually_asks_tells_june(real):
     model.replies.append("Done.")
     client.portal.call(say, "What's the weather like?")
     assert "usually check for a person" not in model.calls[-1]["messages"][0]["content"]
-    assert json.loads((june.settings.server.data_dir / "browser_sites.json").read_text())["quickbook.example"]["checks"] == 2
+    kept = june.settings.server.data_dir / "browser" / "sites.json"  # with the browser's own data: cleared with it
+    assert json.loads(kept.read_text()) == {"quickbook.example": {"checks": 2, "last": clock.today().isoformat()}}

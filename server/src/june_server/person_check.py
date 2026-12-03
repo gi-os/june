@@ -319,9 +319,11 @@ MOST_SITES = 300  # sites remembered at once: the ones that asked longest ago go
 
 
 class Sites:
-    """Per site, how many times it checked for a person and the last day it did: the site, a count and a date, never
-    anything from a page. June uses it to say up front that a site usually asks for you; nothing here tries to make a
-    site ask less. Kept in ``browser_sites.json`` (mode 600) on a real server, in memory otherwise."""
+    """Per site, how many times it checked for a person and the last day it did. It is browsing history (issue 410,
+    security read 4), so it keeps the registered domain, a count and a date, never a path, a query or anything from a
+    page. It lives in June's browser profile folder (``sites.json``, mode 600), so clearing her browser data clears it
+    too; ``forget`` and ``clear`` are for a control that lets you do it from the app. A cloud model sees it only as the
+    one line for a site you named yourself in your request (``State``). Nothing here tries to make a site ask less."""
 
     def __init__(self, path: Path | None = None) -> None:
         self.path = path
@@ -330,13 +332,15 @@ class Sites:
             try:
                 saved = json.loads(path.read_text())
                 for site, entry in saved.items():
+                    # Only a registered domain: never a host with more in it, a path or a query.
                     if isinstance(site, str) and site == site_of(f"https://{site}/") and isinstance(entry, dict):
                         self.sites[site] = (max(int(entry["checks"]), 1), dt.date.fromisoformat(str(entry["last"])))
             except (OSError, ValueError, KeyError, TypeError, AttributeError) as problem:
                 log.warning("Couldn't read the sites that ask for a person: %s", type(problem).__name__)
 
     def checked(self, site: str, day: dt.date) -> None:
-        """``site`` checked for a person on ``day``."""
+        """``site`` (a registered domain) checked for a person on ``day``."""
+        site = site_of(f"https://{site}/") if site else ""
         if not site:
             return
         times, _ = self.sites.get(site, (0, day))
@@ -365,11 +369,21 @@ class Sites:
                 found.append((site, *usual))
         return found
 
+    def forget(self, site: str) -> None:
+        """You forgot this site: nothing about it is kept."""
+        if self.sites.pop(site_of(f"https://{site}/"), None) is not None:
+            self._save()
+
+    def clear(self) -> None:
+        """You cleared June's browser data: nothing about any site is kept."""
+        self.sites.clear()
+        self._save()
+
     def _save(self) -> None:
         if self.path is None:
             return
         try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             part = self.path.with_suffix(".part")
             handle = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
             with os.fdopen(handle, "w") as file:

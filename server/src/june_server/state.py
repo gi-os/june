@@ -326,8 +326,9 @@ class State:
         )
         self.gate.grants = self.grants
         self.outside = Outside(data / "outside.json" if self.real else None, self.commands.workspace)
-        # Sites that checked for a person, and how often (issue 410): a count and a date per site, never page content.
-        self.sites = person_check.Sites(data / "browser_sites.json" if self.real else None)
+        # Sites that checked for a person, and how often (issue 410): a count and a date per registered domain. It is
+        # browsing history, so it lives with the browser's own data and is cleared with it.
+        self.sites = person_check.Sites(data / "browser" / "sites.json" if self.real else None)
         # Apps and services June can sign in to as you (Notion, say), suggested from what she sees at home.
         self.connectors = Connectors(
             settings, settings.server.data_dir if self.real else None, senders=self._mail_senders, sample_delay=settings.sample_delay,
@@ -2198,7 +2199,9 @@ class State:
                         async with hold():
                             return await approver(*asked, **more)
 
-                result = await self._browse(name, args, backend, patient, read_before, hold)
+                # Only the model at home hears that a site usually asks; a cloud model, only for a site they named.
+                home = getattr((turn or {}).get("brain") or self.brain, "where", "local") != "cloud"
+                result = await self._browse(name, args, backend, patient, read_before, hold, home)
         except TimeoutError:
             # A page that never lets go (a busy loop): start the browser fresh rather than hang.
             log.warning("A browser step took too long; restarting the browser")
@@ -2331,7 +2334,7 @@ class State:
         finally:
             self.browser.done()
 
-    async def _browse(self, name: str, args: dict, backend, approver, read_before: bool = False, hold=None):
+    async def _browse(self, name: str, args: dict, backend, approver, read_before: bool = False, hold=None, home: bool = False):
         """One browser step, through the gate. ``read_before`` says the turn had read outside text before it. Every page
         it reads goes through ``_read_page``, so a person check is noticed whichever path the step took."""
         why = str(args.get("why", "")).strip()
@@ -2376,7 +2379,7 @@ class State:
             except Refused as stop:
                 return self._not_done(str(stop))
             text, line, chip, proposal = await page(f"opened {domain_of(url)}")
-            if site != before and (usual := self.sites.usually(site, clock.today())):
+            if home and site != before and (usual := self.sites.usually(site, clock.today())):
                 text = person_check.usually_note(site, *usual) + "\n\n" + text  # a site that usually asks: say so up front
             return text, line, chip, proposal
 
@@ -3623,8 +3626,8 @@ class State:
             "Commands that need their OK pause the task until they decide. When you're done, say how it came out "
             "in a few lines: what you did, what changed, anything you couldn't do. Never call it done before it is."
         )
-        if named := self.sites.named_in(asked, clock.today()):
-            system += "\n\n" + person_check.sites_hint(named)  # a site the task names usually checks for a person
+        if named := self.sites.named_in(asked if (trigger or "you") == "you" else "", clock.today()):
+            system += "\n\n" + person_check.sites_hint(named)  # a site the owner named for the task usually checks for a person
         messages = [{"role": "system", "content": system}, {"role": "user", "content": asked}]
         tools: list[ToolLine] = []
         # The whole task is one turn: once it has read outside text it stays tainted to the end (its messages keep it).
