@@ -774,13 +774,47 @@ def blocks(value, path):
         block(item, f"{path}[{index}]")
 
 
-APP_STATUS = OneOf("ready", "suggested")
+# 0.11 adds the last four, and the package fields below (App packages).
+APP_STATUS = OneOf("ready", "suggested", "needs_sign_in", "paused", "withdrawn", "needs_workroom")
+APP_FROM = OneOf("june", "catalog", "outside")
+APP_PARTS = [OneOf("view", "tools", "background", "skill")]
+MODE = OneOf("read_only", "ask")
+
+
+def grant(value, path):
+    """A Grant (0.10): its own routes check its shape; here only that it is one."""
+    assert isinstance(value, dict) and isinstance(value.get("id"), str) and isinstance(value.get("kind"), str), f"{path}: not a grant {value!r}"
+
+
+APP_ACCOUNT = {
+    "id": ident, "kind": ident, "label": text, "mode": MODE, "status": OneOf("on", "connecting", "needs_sign_in", "error"),
+    "detail": Opt(text), "token_can_write": Opt(boolean),
+}
+APP_TOOL = {
+    "name": ident, "does": text, "class": OneOf("read", "change"), "spends": Opt({"payee": text}), "sends_as_you": Opt(boolean),
+    "undo": Opt(ident), "held": Opt(boolean),
+}
+NOTE_LINK = {
+    "id": prefixed("lnk_"), "from": prefixed("app_"), "account": Opt(ident), "to": text, "label": text,
+    "carries_data_out": Opt(boolean), "spends": Opt(boolean), "paused": Opt(boolean), "made_at": iso_time, "proposal_id": prefixed("prop_"),
+}
+APP_ABOUT = {
+    "package_id": text, "publisher": text, "version": text, "from": APP_FROM, "reviewed": Opt(date), "digest": prefixed("sha256:"),
+    "does": text, "parts": APP_PARTS, "license": Opt(text), "source_url": Opt(https), "mode": MODE, "paused": boolean,
+    "paused_by": Opt(OneOf("you", "june")), "paused_why": Opt(text), "notes_muted": boolean,
+    "reads": [{"kind": OneOf("money", "calendar", "reminders", "parcels", "places"), "why": Opt(text)}],
+    "hosts": [{"host": text, "why": text}],
+    "account_kinds": [{"kind": ident, "label": text, "many": Opt(boolean), "sign_in": OneOf("oauth", "key")}],
+    "accounts": [APP_ACCOUNT], "tools": [APP_TOOL], "schedule": Opt(text), "links": [NOTE_LINK], "grants": [grant],
+    "settings": Opt([_FIELD]),
+}
 APP_SUMMARY = {
     "id": prefixed("app_"), "title": text, "pebble": PEBBLE, "status": APP_STATUS, "summary": Opt(text), "why": Opt(text),
     "proposal_id": Opt(prefixed("prop_")), "updated_at": iso_time,
+    "parts": Opt(APP_PARTS), "publisher": Opt(text), "version": Opt(text), "from": Opt(APP_FROM),
 }
 APP_VIEW = {
     "id": prefixed("app_"), "title": text, "pebble": PEBBLE, "status": APP_STATUS, "updated_at": iso_time, "blocks": blocks,
-    "problem": Opt(text), "why": Opt(text), "proposal_id": Opt(prefixed("prop_")),
+    "problem": Opt(text), "why": Opt(text), "proposal_id": Opt(prefixed("prop_")), "about": Opt(APP_ABOUT),
 }
 ACTION_RESULT = {"view": APP_VIEW, "message": Opt(text), "proposal": Opt(PROPOSAL)}

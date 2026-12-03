@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import clock, intents
+from ..app_models import clean_blocks
 from ..errors import ApiError
 from ..sentinel import AuditError
 from ..models import Proposal, ProposalDetail
@@ -249,6 +250,8 @@ class Packages:
                 said.append(f"paused {record.name}")
             newest = index.latest(record.package_id)
             if newest is None or newest.key() <= tuple(int(n) for n in record.version.split(".")):
+                continue
+            if newest.version == record.skipped:  # the owner rolled back from this one: only a newer one goes in by itself
                 continue
             try:
                 done = await self.update(record.install_id, self.catalog.package(newest).folder, "catalog", newest.reviewed)
@@ -572,7 +575,8 @@ class Packages:
         more = more_reach(record.reach, new_reach)
         if origin == "catalog" and record.origin == "catalog" and not more:
             await self._apply_update(record, package, origin, reviewed, new_reach)
-            self.store.did("updated", f"Updated {manifest.name} to {manifest.version}", install_id=install_id, undo="Roll back", on_her_own=True)
+            self.store.did("updated", f"Updated {manifest.name} to {manifest.version}", install_id=install_id, undo="Roll back", on_her_own=True,
+                           undo_args={"version": manifest.version})
             return {"done": "updated"}
         staged = self.store.stage(package)
         lines = [f"Update {manifest.name} from {record.version} to {manifest.version}", f"Package: {manifest.id}",
@@ -609,7 +613,8 @@ class Packages:
                 return False, f"Nothing changed: {why(problem)}."
             finally:
                 shutil.rmtree(staged, ignore_errors=True)
-            self.store.did("updated", f"Updated {manifest.name} to {manifest.version}", install_id=install_id, undo="Roll back", entry_key=f"proposal:{proposal.id}")
+            self.store.did("updated", f"Updated {manifest.name} to {manifest.version}", install_id=install_id, undo="Roll back", entry_key=f"proposal:{proposal.id}",
+                           undo_args={"version": manifest.version})
             return True, f"Updated {manifest.name}."
 
         self.proposals.add(
@@ -706,12 +711,39 @@ class Packages:
         self.proposals.add(proposal, action=approved, intent=intents.parts("app.install", record.install_id, "".join(f"{line}\n" for line in lines), at_least="auth"))
         return proposal
 
+    def can_put_back(self, install_id: str, aside: str) -> bool:
+        folder = self.store.root / ".removed" / aside
+        return aside.startswith(f"{install_id}.") and "/" not in aside and folder.is_dir() and not self.store.taken(folder)
+
+    async def take_back_update(self, install_id: str, version: str) -> Record:
+        """What June Did's Roll back: the version before ``version``, while the app is still on it. Its tools room
+        stops, so the next call starts the code it rolled back to, and the catalog doesn't put ``version`` in again."""
+        if not self.store.has(install_id) or self.store.get(install_id).version != version:
+            raise ApiError(409, "conflict", "It changed since, so this can't be undone")
+        record = self.roll_back(install_id)
+        await self.runtime.stop(install_id)
+        return record
+
     def roll_back(self, install_id: str) -> Record:
         record = self.store.roll_back(install_id)
         if record is None:
             raise ApiError(409, "conflict", "There's no earlier version to go back to")
         self.store.did("changed", f"Rolled {record.name} back to {record.version}", install_id=install_id)
         return record
+
+    def put_back(self, install_id: str, aside: str) -> Record:
+        """What June Did's Put back: the app as it was removed, from ``.removed/``. Accounts sign in again."""
+        if not (aside.startswith(f"{install_id}.") and "/" not in aside and ".." not in aside):
+            raise ApiError(409, "conflict", "This can't be put back")
+        folder = self.store.root / ".removed" / aside
+        if not folder.is_dir():
+            raise ApiError(409, "conflict", "This can't be put back any more")  # gone after 7 days
+        if self.store.taken(folder):
+            raise ApiError(409, "conflict", "It's installed again")
+        try:
+            return self.store.put_back(folder)
+        except FileExistsError:
+            raise ApiError(409, "conflict", "It's installed again") from None
 
     # --- remove ---------------------------------------------------------------------------------------
 
@@ -738,7 +770,8 @@ class Packages:
                 if grant.target.startswith(f"{install_id}/"):
                     self.grants.revoke(grant.id, by="app removed")
         until = (self._now() + dt.timedelta(days=7)).isoformat()
-        return self.store.did("removed", f"Removed {record.name}", install_id=install_id, undo="Put back", until=until)
+        return self.store.did("removed", f"Removed {record.name}", install_id=install_id, undo="Put back", until=until,
+                              undo_args={"aside": holder["aside"].name})
 
     # --- modes, pause, settings -----------------------------------------------------------------------
 
@@ -963,7 +996,9 @@ class Packages:
             self._view_outcome(install_id, "Couldn't refresh")
             log.info("%s view: %s", install_id, problem)
             return self.store.view(install_id)
-        blocks = out.get("blocks") if isinstance(out.get("blocks"), list) else []
+        # The same blocks a 0.9 app draws, checked the same way (a block that doesn't fit is dropped on its own), so a
+        # form's action can be checked against them when the owner sends it.
+        blocks = clean_blocks(out["blocks"])[0] if isinstance(out.get("blocks"), list) else []
         if isinstance(out.get("state"), dict):
             try:
                 self.store.save_state(install_id, out["state"])
@@ -1030,6 +1065,8 @@ class Packages:
                 except ValueError:
                     pass
             outs.append({"account": account.id if account else "", "out": out})
+        if not self.store.has(install_id):  # removed while it ran: nothing it made is kept, and its notes aren't taken
+            return []
         fresh = self.get(install_id)
         fresh.runs = runs
         if started:  # a run that never started (no account signed in, the gate said no) keeps its slot for later
@@ -1060,6 +1097,8 @@ class Packages:
         outs = await self.background(install_id, reason)
         taken: list[Note] = []
         for run in outs:
+            if not self.store.has(install_id):
+                break
             taken += await self.take_notes(install_id, run["account"], run["out"])
         return taken
 
