@@ -49,9 +49,9 @@ log = logging.getLogger("june.grants")
 
 MODES = ("once", "task", "until")
 TRIGGERS = ("you", "schedule", "app")
-MONEY = frozenset({"purchase", "payment", "browser.checkout"})
-# The contract's once-only kinds: a new device, a change to the rules, a new connector, a skill from outside.
-ONCE_ONLY = frozenset({"device.add", "policy.change", "mcp.connect", "skill.install", "pinned.write"})
+MONEY = frozenset({"purchase", "payment", "browser.checkout", "app.spend"})
+# The contract's once-only kinds: a new device, a change to the rules, a new connector, a skill from outside, an app.
+ONCE_ONLY = frozenset({"device.add", "policy.change", "mcp.connect", "skill.install", "pinned.write", "app.install", "app.link"})
 # Kinds whose floor is "ask", in the Sentinel or in the contract's autonomy groups (commands, sending, signing in,
 # secrets, uploads). A grant never covers them. Money has a floor of ask too, and is the one exception (with a cap).
 FLOOR_ASK = frozenset({

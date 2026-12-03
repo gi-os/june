@@ -26,7 +26,7 @@ def iso(moment: dt.datetime) -> str:
 IsoTime = Annotated[dt.datetime, PlainSerializer(iso, return_type=str)]
 
 Pebble = Literal["clay", "ochre", "sage", "mist", "lilac"]
-SourceKind = Literal["mail", "chat", "calendar", "note", "photo", "message", "file", "task", "web", "meeting"]
+SourceKind = Literal["mail", "chat", "calendar", "note", "photo", "message", "file", "task", "web", "meeting", "app", "activity"]
 ActionKind = Literal["open", "draft", "run", "link", "approve", "server"]
 CardKind = Literal[
     "home_lab", "promise", "overnight", "reminder", "people", "travel", "money", "other"
@@ -392,6 +392,23 @@ class Status(Model):
 # --- Today ------------------------------------------------------------------
 
 
+StreamFrom = Literal["check_in", "recap", "suggestion", "app", "follow_up", "overnight", "job"]
+StreamPriority = Literal["low", "normal", "high"]
+
+
+class StreamInfo(Model):
+    """A card June brought up herself (contract 0.11, "The stream"). ``checked`` says every name, number and date in
+    its words is in its sources; when it is false the app draws no action but Keep and Not now."""
+
+    from_: StreamFrom = Field(alias="from")
+    priority: StreamPriority = "normal"
+    checked: bool
+    app: dict | None = None
+    note_id: str | None = None
+    job_id: str | None = None
+    kept: bool | None = None
+
+
 class Card(Model):
     id: str
     kind: CardKind
@@ -404,7 +421,9 @@ class Card(Model):
     view: CardView | None = None
     proposal_id: str | None = None
     sources: list[SourceRef]
+    stream: StreamInfo | None = None
     created_at: IsoTime
+    thread_id: str | None = None  # the side thread opened from it (contract 0.11)
 
 
 class BrowserStatus(Model):
@@ -476,6 +495,14 @@ class SkillChip(Model):
     event: SkillEvent
 
 
+class ThreadLink(Model):
+    """A side thread that started from a message, shown under it ("3 replies")."""
+
+    id: str
+    title: str
+    count: int
+
+
 class Message(Model):
     id: str
     role: Role
@@ -490,17 +517,108 @@ class Message(Model):
     tools: list[ToolLine]
     skills: list[SkillChip]
     model: str
+    # Contract 0.11 (threads.py). Main's messages leave ``thread`` out; ``threads`` is filled in when they're read.
+    thread: str | None = None
+    threads: list[ThreadLink] | None = None
+    steer: bool | None = None  # a steer note June read in the middle of a reply
 
 
 class ChatBody(Body):
     text: str = ""  # may be empty when there are images
     agent: ChatAgent | None = None
     images: list[str] | None = None  # image ids from POST /uploads
+    thread: str | None = None  # left out (or "main"): main (contract 0.11)
 
     @model_validator(mode="after")
     def _has_something_to_send(self) -> ChatBody:
         if not self.text.strip() and not self.images:
             raise ValueError("Send some text or at least one image")
+        return self
+
+
+# --- Threads, queue and steer (contract 0.11) ---------------------------------
+
+ThreadFromKind = Literal["message", "card"]
+SteerStatus = Literal["waiting", "read", "sent", "missed"]
+
+
+class ThreadFrom(Model):
+    kind: ThreadFromKind
+    id: str
+    title: str
+
+
+class Thread(Model):
+    id: str
+    title: str
+    from_: ThreadFrom = Field(alias="from")
+    created_at: IsoTime
+    updated_at: IsoTime
+    count: int
+    archived: bool | None = None  # left out unless it is
+
+
+class QueueItem(Model):
+    id: str
+    text: str
+    images: list[ImageRef] | None = None
+    created_at: IsoTime
+    position: int
+
+
+class Queue(Model):
+    thread: str
+    working: bool
+    reply_to: str | None = None
+    items: list[QueueItem]
+
+
+class Steer(Model):
+    id: str
+    text: str
+    status: SteerStatus
+    at: IsoTime
+    message_id: str | None = None
+
+
+class ThreadFromBody(Body):
+    kind: ThreadFromKind
+    id: str = Field(min_length=1)
+
+
+class ThreadBody(Body):
+    from_: ThreadFromBody = Field(alias="from")
+
+
+class ThreadPatch(Body):
+    title: str | None = Field(None, min_length=1, max_length=120)
+    archived: bool | None = None
+
+    @model_validator(mode="after")
+    def _not_blank(self) -> ThreadPatch:
+        if self.title is not None and not self.title.strip():
+            raise ValueError("title: write a title, or leave it out")
+        return self
+
+
+class SteerBody(Body):
+    text: str = Field(min_length=1, max_length=2000)
+    thread: str | None = None  # left out: main
+
+    @model_validator(mode="after")
+    def _not_blank(self) -> SteerBody:
+        if not self.text.strip():
+            raise ValueError("text: write the note")
+        return self
+
+
+class TaskSteerBody(Body):
+    text: str = Field(min_length=1, max_length=2000)
+
+    @model_validator(mode="after")
+    def _not_blank(self) -> TaskSteerBody:
+        if not self.text.strip():
+            raise ValueError("text: write the note")
         return self
 
 

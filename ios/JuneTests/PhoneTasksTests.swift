@@ -654,3 +654,68 @@ struct SampleReminderCardTests {
         #expect(try await store.lists().map(\.title) == ["Reminders", "Groceries", "Home"])
     }
 }
+
+/// Reminders and Apps are both sheets on a phone, and the newest link wins whichever one is open.
+@MainActor
+struct RemindersLinkTests {
+    private func makeApp() -> AppStore {
+        let app = AppStore(defaults: UserDefaults(suiteName: "RemindersLinkTests-\(UUID().uuidString)")!)
+        app.showWelcome = false
+        return app
+    }
+
+    @Test func anAppsLinkOpensOverReminders() {
+        let app = makeApp()
+        #expect(!app.isWide)
+        app.open(URL(string: "june://reminders")!)
+        #expect(app.remindersRoute && app.detail == .reminders)
+        app.open(URL(string: "june://apps/app_budget")!)
+        #expect(!app.remindersRoute)
+        #expect(app.appsRoute == AppsRoute(app: "app_budget"))
+        #expect(app.detail == .apps(AppsRoute(app: "app_budget")))
+    }
+
+    @Test func aRemindersLinkOpensOverApps() {
+        let app = makeApp()
+        app.open(URL(string: "june://apps/app_budget")!)
+        #expect(app.appsRoute == AppsRoute(app: "app_budget"))
+        app.open(URL(string: "june://reminders")!)
+        #expect(app.appsRoute == nil)
+        #expect(app.remindersRoute && app.detail == .reminders)
+    }
+
+    @Test func closingRemindersShowsNothingBehindIt() {
+        let app = makeApp()
+        app.open(URL(string: "june://reminders")!)
+        app.closeDetail()
+        #expect(!app.remindersRoute && app.detail == nil)
+    }
+}
+
+/// `june://reminders` is on the list of links the app follows, and takes nothing extra.
+struct RemindersDeepLinkTests {
+    private func parse(_ text: String, from origin: DeepLink.Origin = .server) -> DeepLink? {
+        URL(string: text).flatMap { DeepLink.parse($0, from: origin) }
+    }
+
+    @Test func theRemindersLinkOpensTheScreen() {
+        #expect(parse("june://reminders") == .reminders)
+        #expect(parse("june://reminders", from: .outside) == .reminders)
+    }
+
+    @Test func extraPartsAreDropped() {
+        #expect(parse("june://reminders/today") == nil)
+        #expect(parse("june://reminders?list=Home") == nil)
+        #expect(parse("june://reminders#x") == nil)
+    }
+
+    @MainActor @Test func aLinkActionFollowsIt() {
+        let suite = "RemindersDeepLinkTests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let app = AppStore(defaults: defaults)
+        app.showWelcome = false
+        app.perform(Action(id: "act_r", label: "Reminders", kind: .link, target: "june://reminders"))
+        #expect(app.remindersRoute)
+    }
+}

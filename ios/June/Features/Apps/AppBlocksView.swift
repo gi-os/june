@@ -103,11 +103,22 @@ extension Tone {
 
 private struct AppStatsView: View {
     let items: [Block.Stat]
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    /// Side by side while the text is small enough for the tiles to share a row, one under another beyond that.
+    /// (The size decides, not `ViewThatFits`: the accessibility audit can't scale text inside it.)
+    private var sideBySide: Bool {
+        switch items.count {
+        case 1: true
+        case 2: typeSize <= .xLarge
+        default: typeSize <= .large
+        }
+    }
 
     var body: some View {
-        // Side by side when they fit, one under another at large text sizes.
-        ViewThatFits(in: .horizontal) {
+        if sideBySide {
             HStack(alignment: .top, spacing: 10) { tiles }.fixedSize(horizontal: false, vertical: true)
+        } else {
             VStack(spacing: 10) { tiles }
         }
     }
@@ -120,8 +131,6 @@ private struct AppStatsView: View {
                     Text(item.value)
                         .serif(24, relativeTo: .title2)
                         .foregroundStyle(item.tone == nil || item.tone == .neutral ? Color.ink : item.tone!.text)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.7)
                     if let detail = item.detail {
                         Text(detail).font(.caption).foregroundStyle(Color.ink2)
                     }
@@ -144,6 +153,7 @@ private struct AppProgressView: View {
     let maxValue: Double
     let detail: String?
     let tone: Tone
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private var fraction: Double {
         guard maxValue > 0, value.isFinite, maxValue.isFinite else { return 0 }
@@ -152,9 +162,10 @@ private struct AppProgressView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .firstTextBaseline) { title; Spacer(minLength: 8); note }
+            if typeSize.isAccessibilitySize {
                 VStack(alignment: .leading, spacing: 2) { title; note }
+            } else {
+                HStack(alignment: .firstTextBaseline) { title; Spacer(minLength: 8); note }
             }
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
@@ -187,6 +198,7 @@ private struct AppListView: View {
     let items: [Block.Row]
     let empty: String?
     let context: AppContext
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         if items.isEmpty {
@@ -225,12 +237,11 @@ private struct AppListView: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(item.title).font(.subheadline).foregroundStyle(Color.ink)
                 if let detail = item.detail { Text(detail).font(.caption).foregroundStyle(Color.ink2) }
+                // At accessibility sizes there is no room beside the title, so the value goes under it.
+                if typeSize.isAccessibilitySize, let value = item.value { valueText(value, tone: item.tone) }
             }
             Spacer(minLength: 8)
-            if let value = item.value {
-                Text(value).font(.subheadline.monospacedDigit()).foregroundStyle((item.tone ?? .neutral).text)
-                    .multilineTextAlignment(.trailing)
-            }
+            if !typeSize.isAccessibilitySize, let value = item.value { valueText(value, tone: item.tone) }
             if tappable {
                 Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(Color.ink3)
                     .accessibilityHidden(true)
@@ -241,6 +252,11 @@ private struct AppListView: View {
         .frame(minHeight: 44)
         .contentShape(Rectangle())
     }
+
+    private func valueText(_ value: String, tone: Tone?) -> some View {
+        Text(value).font(.subheadline.monospacedDigit()).foregroundStyle((tone ?? .neutral).text)
+            .multilineTextAlignment(typeSize.isAccessibilitySize ? .leading : .trailing)
+    }
 }
 
 // MARK: Table
@@ -248,6 +264,7 @@ private struct AppListView: View {
 private struct AppTableView: View {
     let columns: [String]
     let rows: [[String]]
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private var count: Int { max(columns.count, rows.map(\.count).max() ?? 0) }
 
@@ -262,36 +279,75 @@ private struct AppTableView: View {
     var body: some View {
         if count > 0 {
             PaperCard(radius: 16) {
-                Grid(alignment: .topLeading, horizontalSpacing: 12, verticalSpacing: 8) {
-                    if !columns.isEmpty {
-                        GridRow {
-                            ForEach(0..<count, id: \.self) { c in
-                                Text(c < columns.count ? columns[c] : "")
-                                    .font(.caption.weight(.semibold)).foregroundStyle(Color.ink2)
-                                    .gridColumnAlignment(isNumeric(c) ? .trailing : .leading)
-                                    .accessibilityHidden(true)
-                            }
-                        }
-                        Rectangle().fill(Color.line).frame(height: 1).accessibilityHidden(true)
+                // Columns share the width, so at large text sizes each row stacks its cells instead of clipping them.
+                Group { typeSize > .xLarge ? AnyView(stacked) : AnyView(grid) }
+                    .padding(14)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+
+    private var grid: some View {
+        Grid(alignment: .topLeading, horizontalSpacing: 12, verticalSpacing: 8) {
+            if !columns.isEmpty {
+                GridRow {
+                    ForEach(0..<count, id: \.self) { c in
+                        Text(c < columns.count ? columns[c] : "")
+                            .font(.caption.weight(.semibold)).foregroundStyle(Color.ink2)
+                            .gridColumnAlignment(isNumeric(c) ? .trailing : .leading)
+                            .accessibilityHidden(true)
                     }
-                    ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
-                        GridRow {
-                            ForEach(0..<count, id: \.self) { c in
-                                let cell = c < row.count ? row[c] : ""
-                                Text(cell).font(.subheadline.monospacedDigit()).foregroundStyle(Color.ink)
-                                    .multilineTextAlignment(isNumeric(c) ? .trailing : .leading)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                    .gridColumnAlignment(isNumeric(c) ? .trailing : .leading)
-                                    // Each cell names its column, since the header row is not read.
-                                    .accessibilityLabel(c > 0 && c < columns.count && !columns[c].isEmpty ? "\(columns[c]): \(cell)" : cell)
+                }
+                Rectangle().fill(Color.line).frame(height: 1).accessibilityHidden(true)
+            }
+            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                GridRow {
+                    ForEach(0..<count, id: \.self) { c in
+                        let cell = c < row.count ? row[c] : ""
+                        Text(cell).font(.subheadline.monospacedDigit()).foregroundStyle(Color.ink)
+                            .multilineTextAlignment(isNumeric(c) ? .trailing : .leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .gridColumnAlignment(isNumeric(c) ? .trailing : .leading)
+                            // Each cell names its column, since the header row is not read.
+                            .accessibilityLabel(label(cell, column: c))
+                    }
+                }
+            }
+        }
+    }
+
+    /// One block for each row: the first cell as its title under its column name, the others as "Column: value".
+    /// With no rows, the column names stand alone.
+    private var stacked: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if rows.isEmpty {
+                ForEach(0..<count, id: \.self) { c in
+                    Text(c < columns.count ? columns[c] : "")
+                        .font(.caption.weight(.semibold)).foregroundStyle(Color.ink2)
+                }
+            }
+            ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
+                if index > 0 { Rectangle().fill(Color.line).frame(height: 1).accessibilityHidden(true) }
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(0..<count, id: \.self) { c in
+                        let cell = c < row.count ? row[c] : ""
+                        if c == 0 {
+                            if !columns.isEmpty, !columns[0].isEmpty {
+                                Text(columns[0]).font(.caption).foregroundStyle(Color.ink2)
                             }
+                            Text(cell).font(.subheadline.weight(.semibold)).foregroundStyle(Color.ink)
+                        } else {
+                            Text(label(cell, column: c)).font(.subheadline.monospacedDigit()).foregroundStyle(Color.ink2)
                         }
                     }
                 }
-                .padding(14)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
+    }
+
+    private func label(_ cell: String, column c: Int) -> String {
+        c > 0 && c < columns.count && !columns[c].isEmpty ? "\(columns[c]): \(cell)" : cell
     }
 }
 
@@ -300,10 +356,12 @@ private struct AppTableView: View {
 private struct AppButtonsView: View {
     let items: [Block.ButtonItem]
     let context: AppContext
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
+        if items.count <= 2, typeSize <= .xLarge {
             HStack(spacing: 10) { buttons }
+        } else {
             VStack(spacing: 10) { buttons }
         }
     }
