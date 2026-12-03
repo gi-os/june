@@ -354,7 +354,8 @@ class Jobs:
                 from_="job", title=f"{item.title[:70]} {what}", body=summary or None,
                 evidence=[stream.evidence("task", "job-run:" + run["id"], item.title[:70], text, outside=False)],
                 job_id=jid, kind_key=f"job:{jid}", subject=f"{jid}:{what}:{clock.now().date()}",
-                actions=[Action(id="act_job", label="Open", kind="link", target=f"june://jobs/{jid}")],
+                # Open goes to the job, which is only there while it is on the schedule: a one-time job that has run has no screen.
+                actions=[Action(id="act_job", label="Open", kind="link", target=f"june://jobs/{jid}")] if item in self.schedule.items else [],
                 check_text=f"{item.title[:70]} {what}\n{summary}",
             )
         except Exception:  # a card must never stop a job

@@ -214,3 +214,36 @@ def test_a_task_of_a_job_that_fails_after_it_started_is_told_in_the_stream_once(
     assert state_.jobs.budget_of(item)["runs"] == 1  # no second run, no more budget charged
     state_.tasks.get(task.id).emit("status", {"status": "failed"})  # said again: told once
     assert len(stream_cards(real, "job")) == 1
+
+
+def test_a_morning_recap_stays_when_today_is_read_again_and_keep_works_on_it(real, now):
+    state(real).activity.record("filed", "Filed 3 emails", on_her_own=True, count=3, noun="email")
+    # The evening before, nothing was sent (as if quiet hours held it): the first read is the morning.
+    now["now"] = at(9, day=3)
+    (card,) = stream_cards(real, "recap")
+    assert card["title"] == "Yesterday I filed 3 emails"
+    assert [c["id"] for c in stream_cards(real, "recap")] == [card["id"]]  # read twice before noon: it is still there
+    assert press(real, card["id"], "act_keep").json()["stream"]["kept"] is True
+    assert press(real, card["id"], "act_not_now").status_code == 200
+
+
+def test_the_failure_of_a_one_time_job_has_no_link_to_a_job_that_is_gone(real, now):
+    import asyncio
+
+    state_ = state(real)
+    now["now"] = at(10)
+    make_job(real, kind="task", prompt="Do it", at="2026-12-04 09:00", repeat="")
+    item = state_.schedule.items[0]
+
+    async def fails(run):
+        raise RuntimeError("the tool server went away")
+
+    async def go():
+        task = state_.tasks.create_real("Sweep the mail", "local", "m", fails)
+        state_.schedule.cancel(item.id)  # the scheduler takes a one-time job off before it starts the task
+        state_.jobs.ran(item, "running", task_id=task.id)
+        await asyncio.sleep(0.1)
+
+    asyncio.run(go())
+    (card,) = stream_cards(real, "job")
+    assert [a["id"] for a in card["actions"]] == ["act_keep", "act_not_now"]  # no Open to a job that has no screen

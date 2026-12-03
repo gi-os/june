@@ -209,8 +209,9 @@ class Life:
             card = self._recap_card(day, late)
             if card is None:
                 continue
-            if late and f"card_{_id(f'recap:{day}')}" in self.state.stream.derived_seen:
-                continue  # it did come that evening
+            if late and (seen_at := self.state.stream.derived_seen.get(card.id)):
+                if dt.datetime.fromisoformat(seen_at).astimezone(now.tzinfo).date() == day:
+                    continue  # it did come that evening (one sent this morning is the same card, and stays)
             shown = self.state.stream.decorate(card, "recap", self._recap_texts(day))
             if shown is not None:
                 cards += self.state.stream.admit([shown])
