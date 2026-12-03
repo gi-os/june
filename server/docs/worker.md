@@ -13,6 +13,7 @@ One step at a time (one model call), highest priority first. After every step it
 | 3 | tidy | Merges duplicate pages (when a model is clear they are the same), writes empty summaries, makes pages for people and places that are named in a fact but have none, and asks one profile question when it would really help. |
 | 4 | ahead | Looks at tomorrow, what to prepare and what's still open (a promise, a reply you wait for), and keeps the notes for check-ins to use. |
 | 5 | tasks | Starts a Desk task again that failed only because the model was down, once, and only if everything it had done was looking (reading, looking up, a safe command, a page): nothing that saved, wrote, clicked, typed or asked for approval. |
+| 6 | apps | When she sees a use for an app (Money is here and there is no budget yet), makes the one that ships with the server and offers it as a suggestion you keep or deny. At most once an app, one offer open at a time, a look every 10 minutes at most. It asks no model, so nothing goes to Claude ([apps.md](apps.md)). |
 
 What it learns shows in Learned, one entry a day per kind ("Added 3 facts from your reminders.", "Wrote summaries for 4 pages.", "Made a page for Mara.", "Merged the mac-mini into Mac mini."), each with an undo. Every job writes one log line with how long it took. `Worker.status()` has the current job, what was done today and what is queued, for a later view in the app. No contract change.
 

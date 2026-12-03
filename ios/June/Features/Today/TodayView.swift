@@ -6,27 +6,26 @@ struct TodayView: View {
     @Environment(\.juneWide) private var wide
     @State private var ask = ""
     @State private var showCall = false
+    @State private var headerHeight: CGFloat = 0
 
     var body: some View {
         ZStack {
             PaintingBackground(name: "Sunrise", focus: UnitPoint(x: 0.44, y: 0.5))
-            LinearGradient(stops: [.init(color: Color(hex: 0x121620, opacity: 0.78), location: 0),
-                                   .init(color: Color(hex: 0x121620, opacity: 0.72), location: 0.72),
-                                   .init(color: .clear, location: 1)],
-                           startPoint: .top, endPoint: .bottom)
-                .frame(height: 420)
-                .frame(maxHeight: .infinity, alignment: .top)
-                .ignoresSafeArea()
-                .allowsHitTesting(false)
+            // Dark behind the name and the greeting, and no further: the cards have their own paper.
+            EdgeScrim(color: Color(hex: 0x121620), outer: 0.78, inner: 0.72, height: headerHeight, fade: 48)
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    header
-                    greeting
-                    cards.padding(.top, 30)
+                    VStack(alignment: .leading, spacing: 0) {
+                        header
+                        greeting
+                    }
+                    .padding(.top, 6)
+                    .padding(.bottom, 10)
+                    .readHeight($headerHeight)
+                    cards.padding(.top, 20)
                 }
                 .padding(.horizontal, 20)
-                .padding(.top, 6)
             }
             .scrollIndicators(.hidden)
             .scrollEdgeEffectHidden(true, for: .bottom)
@@ -51,7 +50,7 @@ struct TodayView: View {
         .onDisappear { live.stop() }
         .task {
             // Launch arguments for screenshots: `-JuneProposal <id>`.
-            if let id = UserDefaults.standard.string(forKey: "JuneProposal") {
+            if let id = LaunchFlags.string("JuneProposal") {
                 try? await Task.sleep(for: .milliseconds(800))
                 store.proposalRoute = id
             }
@@ -111,6 +110,13 @@ struct TodayView: View {
     }
 }
 
+private extension View {
+    /// Names a button for the UI tests. Buttons without a name keep being found by their label.
+    @ViewBuilder func optionalIdentifier(_ id: String?) -> some View {
+        if let id { accessibilityIdentifier(id) } else { self }
+    }
+}
+
 struct TodayCardView: View {
     @Environment(AppStore.self) private var store
     @Environment(LiveCardsStore.self) private var live
@@ -167,11 +173,15 @@ struct TodayCardView: View {
                 HStack(alignment: .top, spacing: 4) {
                     FlowLayout(spacing: 8) {
                         ForEach(buttonActions) { action in
-                            Button(action.label) { run(action) }
-                                .buttonStyle(PillButtonStyle(fill: action.kind == .approve ? .ink : .paper,
-                                                             foreground: action.kind == .approve ? .cream : .ink,
-                                                             height: 44))
-                                .disabled(live.busy.contains(card.id))
+                            Button { run(action) } label: {
+                                // Done on a reminder is the card's main action.
+                                if isDone(action) { Label(action.label, systemImage: "checkmark") } else { Text(action.label) }
+                            }
+                            .buttonStyle(PillButtonStyle(fill: action.kind == .approve || isDone(action) ? .ink : .paper,
+                                                         foreground: action.kind == .approve || isDone(action) ? .cream : .ink,
+                                                         height: 44))
+                            .optionalIdentifier(isDone(action) ? "cardDone_\(card.id)" : nil)
+                            .disabled(live.busy.contains(card.id))
                         }
                     }
                     Spacer(minLength: 0)
@@ -221,6 +231,8 @@ struct TodayCardView: View {
         case .expired: return "Expired"
         }
     }
+
+    private func isDone(_ action: Action) -> Bool { card.kind == .reminder && action.kind == .server }
 
     /// Media controls draw inside the media view; every other usable action is a button here.
     /// Once the proposal is decided, its review button goes away.

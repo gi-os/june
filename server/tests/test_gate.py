@@ -37,12 +37,14 @@ EXECUTORS = {
 EXECUTOR_METHODS = {
     ("commands", "run"), ("skills", "save"), ("agent_tools", "run"), ("mcp", "call"), ("hub", "call"),
     ("link", "call"),  # McpHub.call_tool's own way out
+    ("apns", "send"),  # a push through Apple: only the gate sends one (``gate.push``)
     ("room", "run"), ("room", "put"), ("workroom", "run"), ("workroom", "put"),  # the workroom VM's hands
     ("room", "spawn"), ("workroom", "spawn"),  # a long-lived program in a room: the browser, a tool server's program
     ("commands", "run_in_room"), ("rooms", "run_command"),  # an approved command, in the workroom
     # The live view's keys and scrolling, on the browser (press and scroll are common words elsewhere: a card's press).
     *((owner, method) for owner in ("backend", "_backend", "browser") for method in ("press", "scroll", "type_text", "tap")),
     ("state", "remember"), ("june", "remember"), ("self", "remember"),
+    ("pinned", "apply"), ("pinned", "owner_edit"),  # the owner's pinned texts: approved by the gate, or by the owner's own app
 }
 # The modules that define an executor may use their own. Keep this list short.
 ALLOWED = {
@@ -52,6 +54,7 @@ ALLOWED = {
     "workroom.py": {"run", "put"},  # the workroom's own command line
     "rooms.py": {"run", "put", "spawn"},  # the rooms' back ends for commands, the browser and tool programs
     "commands.py": {"write_file", "run_command"},  # Commands.run_in_room, which only the gate calls
+    "routes/pinned.py": {"owner_edit"},  # a PATCH from an app device: the owner's own hand
 }
 
 
@@ -740,3 +743,25 @@ def test_pay_with_saved_card_takes_only_true_or_false(tmp_path):
         assert "true or false" in str(problem)
     else:
         raise AssertionError("a quoted false must not load")
+
+
+def test_a_file_hand_notes_what_the_file_said_when_it_runs_not_when_it_was_made(tmp_path):
+    notes = []
+    target = tmp_path / "a.txt"
+    target.write_text("first")
+    hand = gate.write_file(tmp_path, "a.txt", "third", first=lambda: notes.append(target.read_text()))
+    target.write_text("second")  # the owner edits it while the card waits
+    asyncio.run(hand._go())
+    assert notes == ["second"] and target.read_text() == "third"
+
+
+def test_a_skill_hand_notes_what_the_skill_was_when_it_runs():
+    seen = []
+
+    class Skills:
+        def save_noting(self, name, description, instructions):
+            seen.append("saved")
+            return ("skill", True, "abc", True)  # the skill, new, the commit, and whether it changed anything
+
+    hand = gate.save_skill(Skills(), "tidy", "When asked", "Steps", first=lambda: seen.append("before"))
+    assert asyncio.run(hand._go()) == ("skill", True, "abc", True) and seen == ["before", "saved"]

@@ -38,7 +38,7 @@ final class AccessibilityAuditTests: XCTestCase {
         // is ink on an opaque paper label (about 15:1).
         ("Learned", "Nov 26"), ("Learned", "Nov 27"), ("Learned", "Nov 28"), ("Learned", "Nov 29"), ("Learned", "Tonight"),
         // The system's own "Done" button in a sheet's navigation bar reports partial Dynamic Type support.
-        ("Proposal", "Done"), ("Wiki page", "Done"), ("Apps list", "Done"), ("Budget app", "Done"),
+        ("Proposal", "Done"), ("Wiki page", "Done"), ("Reminders", "Done"), ("Apps list", "Done"), ("Budget app", "Done"),
         // On wide layouts the Apps list sits on the right page and the audit also reads the Map's header on the left page,
         // which the Map's own audit leaves out (it only audits inside its list).
         ("Apps list", "Everything"),
@@ -50,6 +50,9 @@ final class AccessibilityAuditTests: XCTestCase {
         ("Proposal", "ready at 8:10"),
         // On wide layouts the left page's last card sits under the ask bar's glass when the audit measures it.
         ("Proposal", "Ticket"),
+        // Today's cards stay in the accessibility tree under the Reminders sheet, and the audit measures them through
+        // the sheet's glass. They are audited on Today.
+        ("Reminders", "Show me"), ("Reminders", "Promise"), ("Reminders", "You said you'd reply"),
     ]
 
     /// Where a long screen is audited: as it opens, or scrolled to the end of its list.
@@ -149,6 +152,9 @@ final class AccessibilityAuditTests: XCTestCase {
         // The ask bar, composer and search field float above the list.
         let field = app.textFields.firstMatch
         if field.exists, field.frame.minY > visible.midY { bottom = min(bottom, field.frame.minY - 12) }
+        // So do a proposal's Approve and Deny, pinned over the end of its content.
+        let decision = app.otherElements["proposal.decision"]
+        if decision.exists, decision.frame.minY > visible.midY { bottom = min(bottom, decision.frame.minY - 12) }
         var top = visible.minY
         let bar = app.navigationBars.firstMatch
         if bar.exists { top = max(top, bar.frame.maxY) }
@@ -292,7 +298,9 @@ final class AccessibilityAuditTests: XCTestCase {
         XCTAssertTrue(app.buttons["Approve"].waitForExistence(timeout: 15))
         expandSheet(app)
         ignoresHiddenScreen = true
-        try audit(app, screen: "Proposal")
+        // With its full content (contract 0.10) the card is longer than the screen: audited as it opens and at its end.
+        let expires = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Expires'")).firstMatch
+        try audit(app, screen: "Proposal", stops: [.start, .end], endMarker: expires)
     }
 
     /// The apps list, opened from Map's Apps entry.
@@ -314,6 +322,15 @@ final class AccessibilityAuditTests: XCTestCase {
         expandSheet(app)
         ignoresHiddenScreen = true
         try audit(app, screen: "Budget app", stops: [.start, .end], endMarker: last)
+    }
+
+    @MainActor
+    func testReminders() throws {
+        let app = launch(["-JuneTab", "today", "-JuneReminders", "YES"])
+        XCTAssertTrue(app.buttons["Mark Pay the water bill done"].waitForExistence(timeout: 15))
+        expandSheet(app)
+        ignoresHiddenScreen = true
+        try audit(app, screen: "Reminders")
     }
 
     @MainActor

@@ -68,10 +68,18 @@ enum ImageSize: String, Sendable { case thumb, full }
 struct PairRequest: Codable, Sendable {
     var code: String
     var deviceName: String
+    /// The public halves of this phone's keys (since 0.10). Older servers ignore them.
+    var keys: DeviceKeys?
 }
 
 struct PairResponse: Codable, Sendable {
     var token: String
+    /// Since 0.10. An older server sends only the token, and then it didn't take the keys either.
+    var deviceId: String?
+    var scope: String?
+    /// False while a device that signs has to let this one in, with that `device.add` proposal in `proposalId`.
+    var canApprove: Bool?
+    var proposalId: String?
 }
 
 enum Place: String, LenientEnum, Sendable {
@@ -518,7 +526,7 @@ enum JuneAPIError: Error, LocalizedError, Sendable, Equatable {
         switch self {
         case .notConfigured: "Add a server address in Settings."
         case .notPaired: "Pair this phone in Settings."
-        case .insecureAddress: "Use https, or a Tailscale or home network address."
+        case .insecureAddress: "Use https or a Tailscale address."
         case .server(_, _, let message):
             isUnauthorized ? "Pair this phone in Settings." : message
         case .invalid(_, let message): message

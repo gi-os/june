@@ -18,11 +18,13 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from . import CONTRACT_VERSION, __version__, hardening, rooms, sandbox, zones
+from .brain_watch import SWITCH_FIX, first_words, switch_note
 from .checks import ANTHROPIC_VERSION, Tools, _kind_of, answer, chromium_installed, claude_answers, healthy, playwright_present
 from .config import KeyFileError, Settings, claude_key, claude_key_file, load_settings
 from .home import View, load_view, resolve_config
 from .probe import models_at
 from .tunnel import CONFIG_FILE, CONNECT_PATHS, is_public_tunnel, read_routes, restart_hint, running_tunnel
+from .push import load_apns
 from .voice import find_soul
 from .wizard import real_tools
 
@@ -124,6 +126,19 @@ class Doctor:
                 return ok("Brain", f"Claude answers (…{key[-4:]}, {model})")
             return fail("Brain", f"Claude did not answer: {verdict.kind}", CLAUDE_FIXES.get(verdict.kind, "june setup"))
         return fail("Brain", "no brain is set up", "june setup")
+
+    def model_speed(self) -> list[Line]:
+        """What the running server saw of the model server: how fast a first word comes, and whether switching
+        between the main and the fast model makes the next answer wait while one is unloaded and the other loaded."""
+        if self.view.provider != "local":
+            return []
+        note = switch_note(self.view.data_dir)
+        if note:
+            return [warn("Models", note, SWITCH_FIX)]
+        speeds = first_words(self.view.data_dir)
+        if speeds:
+            return [ok("Models", "first word in " + ", ".join(f"{seconds:.1f} s ({model})" for model, seconds in sorted(speeds.items())))]
+        return []
 
     def _claude_through_keys(self, key, model: str) -> Line:
         try:
@@ -248,6 +263,23 @@ class Doctor:
             return fail("Bitwarden", "bw is not installed, and June's browser signs in with it", BW_FIX)
         return skip("Bitwarden", f"bw is not installed. Only needed for sign-ins in June's browser: {BW_FIX}")
 
+    def push(self) -> Line:
+        """Push through Apple: set up (a key June can use), not set up, or set up wrong. Nothing about the key is shown."""
+        apns, problem = load_apns(self.settings)
+        if apns is not None:
+            from .push import PushStore
+
+            private = PushStore(self.settings.server.data_dir).settings.private
+            mode = (
+                "pushes are private: Apple gets no words, and the phone fetches them from home"
+                if private
+                else "pushes carry their titles and lines, except what stays home (turn on private in the app's notification settings)"
+            )
+            return ok("Push", f"the APNs key is private and usable, so June can notify you when the app is closed; {mode}")
+        if problem:
+            return fail("Push", problem, "fix [push] in the config (see server/docs/notifications.md), then run june doctor")
+        return skip("Push", "no APNs key is set, so June can't notify you when the app is closed (server/docs/notifications.md)")
+
     def soul(self) -> Line:
         configured = str(self.view.raw.get("server", {}).get("soul_file", ""))
         found = find_soul(configured, start=self.view.base)
@@ -303,12 +335,14 @@ class Doctor:
         return [
             self.data_folder(),
             self.brain(),
+            *self.model_speed(),
             self.key_file(),
             self.service(),
             self.public_address(),
             *self.tunnel(),
             self.browser(),
             self.bitwarden(),
+            self.push(),
             self.soul(),
             self.command_sandbox(),
             Line("Workroom", *rooms.doctor_line(self.settings)),

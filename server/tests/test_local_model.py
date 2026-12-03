@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 
 from conftest import PAIR_CODE
 from june_server.app import create_app
-from june_server.brain import AGENT_TOOL_NAMES, BROWSER_TOOL_NAMES, recall
+from june_server.brain import AGENT_TOOL_NAMES, APP_TOOL_NAMES, BROWSER_TOOL_NAMES, recall
 from june_server.config import GpuSettings, YouSettings
 from test_chat import send
 
@@ -89,8 +89,12 @@ def model_chat(settings, fake_model):
     client.__exit__(None, None, None)
 
 
+LOOKED_UP = {"tool_calls": [{"id": "call_1", "type": "function", "function": {"name": "search_memory", "arguments": '{"query": "training"}'}}]}
+
+
 def test_the_reply_comes_from_the_model(model_chat, fake_model):
-    fake_model.replies.append("still at 71%, should finish around two")
+    # It looks first: an answer with nothing looked up is asked for again (see test_hustle.py).
+    fake_model.replies += [LOOKED_UP, "still at 71%, should finish around two"]
     events = send(model_chat, text="is training done", agent="local")
     names = [name for name, _ in events]
     assert names[-1] == "done"
@@ -108,7 +112,7 @@ def test_the_prompt_is_soul_today_and_the_conversation(model_chat, fake_model):
     send(model_chat, text="what's for dinner", agent="local")
     request = fake_model.calls[-1]
     assert request["model"] == "test-model" and request["stream"] is True  # streamed, as written
-    assert {tool["function"]["name"] for tool in request["tools"]} == {"search_memory", "remember", "run_command", "read_file", "write_file", "list_files", "read_skill", "save_skill"} | BROWSER_TOOL_NAMES | AGENT_TOOL_NAMES
+    assert {tool["function"]["name"] for tool in request["tools"]} == {"search_memory", "remember", "run_command", "read_file", "write_file", "list_files", "read_skill", "save_skill", "suggest_pinned", "what_i_can_do"} | BROWSER_TOOL_NAMES | AGENT_TOOL_NAMES | APP_TOOL_NAMES
     system, *turns = request["messages"]
     assert system["role"] == "system"
     assert "I'm June" in system["content"]  # SOUL.md
@@ -177,10 +181,10 @@ def test_recall_ranks_pages_by_the_words_they_share(model_chat):
 
 
 def test_a_dash_and_a_last_full_stop_are_tidied_without_a_rewrite(model_chat, fake_model):
-    fake_model.replies.append("cable lands thursday — longer one this time.")
+    fake_model.replies += [LOOKED_UP, "cable lands thursday — longer one this time."]
     events = send(model_chat, text="cable?", agent="local")
     assert events[-1][1]["text"] == "cable lands thursday, longer one this time"
-    assert len(fake_model.calls) == 1  # no second call for a rewrite
+    assert len(fake_model.calls) == 2  # the lookup and the answer: no third call for a rewrite
 
 
 

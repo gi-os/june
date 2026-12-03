@@ -32,6 +32,8 @@ final class MockState: @unchecked Sendable {
     ])
     private var consents: [String: Bool] = [:]
     private var orderStep = 1
+    private var fromChat: Set<String> = []
+    private var said: [Message] = []
 
     // MARK: Cards
 
@@ -44,6 +46,9 @@ final class MockState: @unchecked Sendable {
             return cards[i]
         }
     }
+
+    /// Takes a card off Today, as the server does when one is done (a reminder ticked off).
+    func removeCard(_ id: String) { locked { cards.removeAll { $0.id == id } } }
 
     /// Moves the sample order one step; nil once it is ready.
     func advanceOrder() -> Card? {
@@ -73,6 +78,22 @@ final class MockState: @unchecked Sendable {
             return proposals[i]
         }
     }
+
+    // MARK: What June says by herself
+
+    /// A card raised in a chat reply. Once it's answered, June says how it went in chat, as the server does.
+    func raisedInChat(_ id: String) { locked { _ = fromChat.insert(id) } }
+    func wasRaisedInChat(_ id: String) -> Bool { locked { fromChat.contains(id) } }
+
+    /// A message June sends by herself (a `msg_say_` id): it answers nothing, so the app brings it in on its own.
+    func say(_ text: String) {
+        locked {
+            said.append(Message(id: "msg_say_\(UUID().uuidString.prefix(8))", role: .june, text: text, createdAt: .now,
+                                memory: [], tools: [], skills: [], model: "local-model"))
+        }
+    }
+
+    func saidByHerself() -> [Message] { locked { said } }
 
     /// Outcomes waiting to go out on the Today stream.
     func queue(event proposal: Proposal) { locked { proposalEvents.append(proposal) } }
@@ -227,7 +248,7 @@ final class MockState: @unchecked Sendable {
                   details: [.init(id: "to", label: "To", value: "billing@example.com"),
                             .init(id: "subject", label: "Subject", value: "Re: Invoice 1042")],
                   revision: 1,
-                  canUndo: false)]
+                  canUndo: false)].map { MockSigning.withIntent($0) } + MockSigning.extraProposals
     }
 
     private static func seedCards() -> [Card] {
@@ -304,7 +325,14 @@ final class MockState: @unchecked Sendable {
                  title: "Project check-in decisions", body: work.notes?.decisions.joined(separator: "\n"),
                  actions: [meetingAction], sources: [meetingSource], createdAt: created)
         ]
-        return workCards + existing + live
+        let checkIn = MockJuneAPI.checkInMessage
+        let checkIns = MockJuneAPI.checkInDemo ? [
+            Card(id: "card_checkin_morning", kind: .other, tag: "From June", pebble: .mist,
+                 title: "The GPU box is still offline.", body: "Want the SSH steps before tonight?",
+                 actions: [Action(id: "act_checkin_reply_\(checkIn.id)", label: "Reply", kind: .link, target: "june://chat")],
+                 sources: [], createdAt: checkIn.createdAt)
+        ] : []
+        return checkIns + workCards + existing + MockReminders.cards(created: created) + live
     }
 
     static func moneySeries() -> [BalancePoint] {
@@ -433,6 +461,7 @@ extension MockJuneAPI {
                     p.cost = Money(amount: edit.value.lowercased().contains("large") ? "7.75" : "6.75", currency: "USD")
                 }
             }
+            if p.intent != nil { p = MockSigning.withIntent(p) }   // a new revision has a new intent
         }
         guard let updated else { throw Self.notFound }
         return updated
@@ -451,6 +480,7 @@ extension MockJuneAPI {
             p.status = decision == .approve ? .approved : .denied
         }
         guard let updated else { throw Self.notFound }
+        let fromChat = MockState.shared.wasRaisedInChat(id)
         if decision == .approve {
             // The answer comes back at once; the outcome arrives later as a `proposal` event on the Today stream.
             Task.detached {
@@ -458,7 +488,19 @@ extension MockJuneAPI {
                 if let done = MockState.shared.updateProposal(id, { p in
                     p.status = .done
                     p.result = MockJuneAPI.result(for: p)
-                }) { MockState.shared.queue(event: done) }
+                }) {
+                    MockState.shared.queue(event: done)
+                    // A card from chat: June carries on and says how it went, a moment later.
+                    if fromChat {
+                        try? await Task.sleep(nanoseconds: 1_500_000_000)
+                        MockState.shared.say("Done. \(done.result ?? "It went through").")
+                    }
+                }
+            }
+        } else if fromChat {
+            Task.detached {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                MockState.shared.say("OK, I won't.")
             }
         }
         return updated
@@ -499,6 +541,13 @@ extension MockJuneAPI {
 
     func cardAction(cardId: String, actionId: String) async throws -> Card {
         await wait(150)
+        // Done on a reminder: the card leaves Today and the phone is asked to tick the reminder in the Reminders app.
+        if actionId.hasPrefix("act_reminder_done_") {
+            guard let card = MockState.shared.allCards().first(where: { $0.id == cardId }) else { throw Self.notFound }
+            if let id = card.sources.first(where: { $0.kind == .task })?.id { MockPhoneState.shared.queueDone(externalID: id) }
+            MockState.shared.removeCard(cardId)
+            return card
+        }
         let card = MockState.shared.updateCard(cardId) { card in
             switch actionId {
             case "act_photos_drop":

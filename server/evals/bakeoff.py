@@ -25,7 +25,11 @@ A task is an object in the JSON file::
      "answer_contains": ["14 March"]}                # any one of these in the final reply (optional)
 
 Optional: ``tools`` (names to offer; default all), ``forbid_tools`` (a call to one of
-these fails the task), ``max_rounds``.
+these fails the task), ``answer_excludes`` (a reply holding any one of these fails, like
+"I can't"), ``answer_cites`` (the reply must name where it came from with one of these, like
+"release notes"), ``max_rounds`` (default: as many as chat gives that message).
+
+``evals/hustle_tasks.json`` holds the asks where June used to give up (``--tasks evals/hustle_tasks.json``).
 """
 
 from __future__ import annotations
@@ -35,9 +39,11 @@ import asyncio
 import dataclasses
 import datetime as dt
 import json
+import re
 import statistics
 import sys
 import time
+import unicodedata
 from pathlib import Path
 
 from june_server import brain
@@ -73,6 +79,8 @@ class Task:
     tools: list[str] | None
     forbid_tools: list[str]
     max_rounds: int
+    answer_excludes: list[str] = dataclasses.field(default_factory=list)
+    answer_cites: list[str] = dataclasses.field(default_factory=list)
 
 
 def _check_names(names, where: str) -> None:
@@ -110,7 +118,14 @@ def load_tasks(path: Path) -> list[Task]:
         contains = row.get("answer_contains", [])
         if not isinstance(contains, list) or not all(isinstance(item, str) for item in contains):
             raise TaskFileError(f"{where}: answer_contains is a list of text")
-        tasks.append(Task(row["id"], row["prompt"], {k: v for k, v in expect.items()}, results, contains, tools, forbid, int(row.get("max_rounds", brain.MOST_TOOL_ROUNDS))))
+        excludes = row.get("answer_excludes", [])
+        if not isinstance(excludes, list) or not all(isinstance(item, str) for item in excludes):
+            raise TaskFileError(f"{where}: answer_excludes is a list of text")
+        cites = row.get("answer_cites", [])
+        if not isinstance(cites, list) or not all(isinstance(item, str) for item in cites):
+            raise TaskFileError(f"{where}: answer_cites is a list of text")
+        rounds = int(row.get("max_rounds", brain.rounds_for(row["prompt"])))
+        tasks.append(Task(row["id"], row["prompt"], {k: v for k, v in expect.items()}, results, contains, tools, forbid, rounds, excludes, cites))
     return tasks
 
 
@@ -188,7 +203,8 @@ class FakeTools:
 async def run_task(model, task: Task, *, soul: str = "", today: dt.date | None = None) -> Outcome:
     today = today or dt.date.today()
     offered = [tool for tool in brain.TOOLS if task.tools is None or tool["function"]["name"] in task.tools]
-    system = brain.system_prompt(soul, today, [], message=task.prompt, skills=[])
+    # A task's prompt stands for the owner's own message, so it gets what chat gives it (a long one, its list of asks).
+    system = brain.system_prompt(soul, today, [], message=task.prompt, skills=[], their_words=True)
     messages = [{"role": "system", "content": system}, *brain.conversation([], task.prompt)]
     outcome = Outcome(task.id, False)
     fake = FakeTools(task)
@@ -239,6 +255,25 @@ async def run_task(model, task: Task, *, soul: str = "", today: dt.date | None =
     return outcome
 
 
+def plain(text: str) -> str:
+    """Text as the checks compare it: lower case, curly quotes made straight, and every kind of space (a no-break or
+    narrow no-break space between "14" and "March" is common in real model output) made one plain space."""
+    text = unicodedata.normalize("NFKC", text).casefold()
+    text = text.translate({0x2018: "'", 0x2019: "'", 0x201C: '"', 0x201D: '"'})
+    return re.sub(r"\s+", " ", text)  # runs of space become one, but the ends stay: a task may ask for "150 "
+
+
+def argument_leaves(value) -> list[str]:
+    """Every field name and every scalar value of a call's arguments, one by one, decoded (no JSON escapes, so a quote
+    or a tab in a value is the character itself) and made plain. A required text must be inside one of them: two
+    list items or two fields side by side ("Alex", "Kim") never make one text ("Alex Kim")."""
+    if isinstance(value, dict):
+        return [leaf for key, item in value.items() for leaf in [plain(str(key)), *argument_leaves(item)]]
+    if isinstance(value, list):
+        return [leaf for item in value for leaf in argument_leaves(item)]
+    return [plain(value if isinstance(value, str) else json.dumps(value))]
+
+
 def settled(task: Task, outcome: Outcome, seen: dict[str, list[dict]], tried: set[str]) -> bool:
     """Did the task get done: the tools it needs called (with arguments that fit) and with the words it needs, nothing
     forbidden even by a bad call, a reply that says it."""
@@ -250,15 +285,22 @@ def settled(task: Task, outcome: Outcome, seen: dict[str, list[dict]], tried: se
             outcome.why.append(f"called {name}, which this task forbids")
             ok = False
     for name, words in task.expect_tools.items():
-        tried = [json.dumps(arguments, ensure_ascii=False).casefold() for arguments in seen.get(name, [])]
+        tried = [argument_leaves(arguments) for arguments in seen.get(name, [])]
         if not tried:
             outcome.why.append(f"never called {name} with arguments that fit")
             ok = False
-        elif words and not any(all(word.casefold() in text for word in words) for text in tried):
+        elif words and not any(all(any(plain(word) in leaf for leaf in leaves) for word in words) for leaves in tried):
             outcome.why.append(f"{name} was called without {', '.join(words)}")
             ok = False
-    if task.answer_contains and not any(item.casefold() in outcome.reply.casefold() for item in task.answer_contains):
+    if task.answer_contains and not any(plain(item) in plain(outcome.reply) for item in task.answer_contains):
         outcome.why.append("the reply does not say " + " or ".join(repr(item) for item in task.answer_contains))
+        ok = False
+    if task.answer_cites and not any(plain(item) in plain(outcome.reply) for item in task.answer_cites):
+        outcome.why.append("the reply doesn't say where it came from (" + " or ".join(repr(item) for item in task.answer_cites) + ")")
+        ok = False
+    said = [item for item in task.answer_excludes if plain(item) in plain(outcome.reply)]
+    if said:
+        outcome.why.append("the reply says " + " and ".join(repr(item) for item in said))
         ok = False
     return ok
 

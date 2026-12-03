@@ -1,5 +1,6 @@
 """The model bake-off (server/evals/bakeoff.py), against a fake model server."""
 
+import datetime as dt
 import json
 import sys
 from pathlib import Path
@@ -226,3 +227,120 @@ def test_two_reports_made_in_the_same_second_do_not_replace_each_other(tmp_path)
     first = bakeoff.new_report(tmp_path, "bakeoff-2026-12-02T120000", "one")
     second = bakeoff.new_report(tmp_path, "bakeoff-2026-12-02T120000", "two")
     assert first != second and first.read_text() == "one" and second.read_text() == "two"
+
+
+@pytest.mark.parametrize(
+    "reply",
+    ["Maya\u2019s birthday is 14\u202fMarch.", "It is on 14\u00a0March", "14  MARCH, I think"],
+)
+def test_the_reply_check_ignores_the_kind_of_space_and_apostrophe(reply):
+    task = bakeoff.Task(id="t", prompt="p", expect_tools={}, results={}, answer_contains=["14 March"], forbid_tools=[], tools=None, max_rounds=6)
+    outcome = bakeoff.Outcome(task="t", finished=False)
+    outcome.reply = reply
+    assert bakeoff.settled(task, outcome, {}, set()) and not outcome.why
+    task.answer_contains = ["don't know"]
+    outcome.reply = "I don\u2019t know that one."
+    assert bakeoff.settled(task, outcome, {}, set())
+
+
+def test_a_task_that_asks_for_a_trailing_space_keeps_it():
+    task = bakeoff.Task(id="t", prompt="p", expect_tools={}, results={}, answer_contains=["150 "], forbid_tools=[], tools=None, max_rounds=6)
+    for reply, ok in [("150 GB free", True), ("150\u202fGB free", True), ("1500 GB free", False)]:
+        outcome = bakeoff.Outcome(task="t", finished=False)
+        outcome.reply = reply
+        assert bakeoff.settled(task, outcome, {}, set()) is ok, reply
+
+
+@pytest.mark.parametrize("written", ['say "hi"', "say \u201chi\u201d", "say  \"hi\"", "say\t\"hi\""])
+def test_the_words_a_call_must_hold_are_compared_decoded_not_as_escaped_json(written):
+    task = bakeoff.Task(id="t", prompt="p", expect_tools={"write_file": ['say "hi"']}, results={}, answer_contains=[], forbid_tools=[], tools=None, max_rounds=6)
+    outcome = bakeoff.Outcome(task="t", finished=False)
+    outcome.reply = "done"
+    seen = {"write_file": [{"path": "notes/a.md", "content": written}]}
+    assert bakeoff.settled(task, outcome, seen, set()), outcome.why
+
+
+def test_all_the_words_must_be_in_one_call():
+    task = bakeoff.Task(id="t", prompt="p", expect_tools={"remember": ["dana", "eight"]}, results={}, answer_contains=[], forbid_tools=[], tools=None, max_rounds=6)
+    outcome = bakeoff.Outcome(task="t", finished=False)
+    outcome.reply = "done"
+    seen = {"remember": [{"fact": "Dana is busy"}, {"fact": "eight weeks"}]}
+    assert not bakeoff.settled(task, outcome, seen, set())
+    outcome.why.clear()
+    assert bakeoff.settled(task, outcome, {"remember": [{"title": "Dana Okafor", "fact": "eight weeks"}]}, set())
+
+
+def test_a_phrase_is_not_built_from_two_separate_fields_or_list_items():
+    task = bakeoff.Task(id="t", prompt="p", expect_tools={"draft": ["Alex Kim", "invoice"]}, results={}, answer_contains=[], forbid_tools=[], tools=None, max_rounds=6)
+
+    def run(arguments):
+        outcome = bakeoff.Outcome(task="t", finished=False)
+        outcome.reply = "done"
+        return bakeoff.settled(task, outcome, {"draft": [arguments]}, set())
+
+    assert not run({"to": ["Alex", "Kim"], "text": "the invoice"})
+    assert not run({"to": "Alex", "name": "Kim", "text": "the invoice"})
+    assert run({"to": ["Alex Kim"], "text": "the invoice"})
+    assert run({"to": ["Dana", "alex  kim"], "text": "the INVOICE"})  # words may sit in different fields of one call
+
+
+# --- the hustle set: asks where June used to give up ---
+
+
+def test_the_hustle_tasks_load_and_cover_the_ten_asks():
+    tasks = bakeoff.load_tasks(bakeoff.HERE / "hustle_tasks.json")
+    assert len(tasks) == 10 and all(task.id.startswith("hustle-") for task in tasks)
+    known = {tool["function"]["name"] for tool in brain.TOOLS}
+    for task in tasks:
+        assert {*task.expect_tools, *task.results, *task.forbid_tools} <= known
+    ramble = next(task for task in tasks if task.id == "hustle-ramble")
+    assert ramble.max_rounds == brain.MOST_RAMBLE_ROUNDS  # as many rounds as chat gives that message
+
+
+def test_a_reply_that_gives_up_fails_the_task(tmp_path):
+    path = tmp_path / "t.json"
+    path.write_text(json.dumps([{"id": "media", "prompt": "is the media server ok?", "answer_excludes": ["I can't"]}]))
+    with model_server(lambda body: "Sorry, I can't check that.") as server:
+        report = bakeoff.asyncio.run(bakeoff.run(args_for(server.url, path, tmp_path / "o.json", "m")))
+    task = report["models"][0]["tasks"][0]
+    assert not task["finished"] and "the reply says \"I can't\"" in task["why"]
+
+
+def test_a_reply_that_does_not_say_where_it_came_from_fails_the_task(tmp_path):
+    path = tmp_path / "t.json"
+    path.write_text(json.dumps([{"id": "disk", "prompt": "how full is the disk?", "answer_cites": ["df", "checked"]}]))
+    with model_server(lambda body: "It's 88% full.") as server:
+        report = bakeoff.asyncio.run(bakeoff.run(args_for(server.url, path, tmp_path / "o.json", "m")))
+    task = report["models"][0]["tasks"][0]
+    assert not task["finished"] and any("doesn't say where it came from" in why for why in task["why"])
+    cited = [{"id": "disk", "prompt": "how full is the disk?", "answer_cites": ["df", "checked"]}]
+    path.write_text(json.dumps(cited))
+    with model_server(lambda body: "df says it's 88% full.") as server:
+        report = bakeoff.asyncio.run(bakeoff.run(args_for(server.url, path, tmp_path / "o.json", "m")))
+    assert report["models"][0]["tasks"][0]["finished"]
+
+
+def test_the_ramble_task_gets_the_prompt_chat_sends(tmp_path):
+    """A task's prompt is the owner's own message: a long one gets its list of asks, as in chat (their_words)."""
+    ramble = next(task for task in bakeoff.load_tasks(bakeoff.HERE / "hustle_tasks.json") if task.id == "hustle-ramble")
+    path = tmp_path / "t.json"
+    path.write_text(json.dumps([{"id": ramble.id, "prompt": ramble.prompt, "max_rounds": 1}]))
+    with model_server(lambda body: "on it.") as server:
+        bakeoff.asyncio.run(bakeoff.run(args_for(server.url, path, tmp_path / "o.json", "m")))
+        system = server.requests[0]["messages"][0]["content"]
+    assert system == brain.system_prompt("", dt.date(2026, 12, 2), [], message=ramble.prompt, skills=[], their_words=True)
+    assert "## This message asks for several things" in system and "can you draft a reply to Dana" in system
+
+
+def test_two_hustle_tasks_require_a_source():
+    tasks = {task.id: task for task in bakeoff.load_tasks(bakeoff.HERE / "hustle_tasks.json")}
+    assert tasks["hustle-web-lookup"].answer_cites and tasks["hustle-disk-outside-workspace"].answer_cites
+    assert "browser_open" in tasks["hustle-web-lookup"].expect_tools and "run_command" in tasks["hustle-disk-outside-workspace"].expect_tools
+
+
+def test_a_give_up_with_a_curly_apostrophe_still_fails_the_task():
+    task = bakeoff.Task(id="t", prompt="p", expect_tools={}, results={}, answer_contains=[], forbid_tools=[], tools=None, max_rounds=6, answer_excludes=["I can't"], answer_cites=["df"])
+    outcome = bakeoff.Outcome(task="t", finished=False)
+    outcome.reply = "Sorry, I can\u2019t check that. DF says nothing."
+    assert not bakeoff.settled(task, outcome, {}, set())
+    assert outcome.why == ["the reply says \"I can't\""]  # the source is still found whatever its case

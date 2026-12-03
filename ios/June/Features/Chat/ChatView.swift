@@ -2,10 +2,9 @@ import SwiftUI
 
 struct ChatView: View {
     @Environment(AppStore.self) private var store
-    @Environment(\.scenePhase) private var scenePhase
     @State private var draft = ""
     /// `-JuneCall YES` as a launch argument opens the call screen (for screenshots and UI tests).
-    @State private var showCall = UserDefaults.standard.bool(forKey: "JuneCall")
+    @State private var showCall = LaunchFlags.bool("JuneCall")
     @State private var searching = false
     @State private var query = ""
     @State private var photos: [PendingPhoto] = []
@@ -68,14 +67,11 @@ struct ChatView: View {
             photos = Array((photos + added.map(PendingPhoto.init)).prefix(4))
         }
         .imageViewer($viewing)
-        .task { await store.refreshChatCheckIns() }
-        .onChange(of: scenePhase) { _, phase in
-            // Back in the app: June may have checked in meanwhile.
-            if phase == .active { Task { await store.refreshChatCheckIns() } }
-        }
+        // What June said by herself while another tab was open. (Coming back to the app does this for every tab.)
+        .task { await store.refreshChat() }
         .task {
             // Launch argument for screenshots: `-JuneConsent YES` asks something that needs the web.
-            if UserDefaults.standard.bool(forKey: "JuneConsent"), store.useSampleData, !sentConsentDemo {
+            if LaunchFlags.bool("JuneConsent"), store.useSampleData, !sentConsentDemo {
                 sentConsentDemo = true
                 try? await Task.sleep(for: .milliseconds(600))
                 _ = store.submit("search the web for Mac mini sleep settings")
@@ -142,11 +138,27 @@ struct ChatView: View {
             }
             .onChange(of: store.messages.last?.text) { scrollDown(proxy) }
             .onChange(of: store.messages.count) { scrollDown(proxy) }
+            .task(id: store.chatFocusID) { await showFocused(proxy) }
+            .onDisappear { store.chatFocusID = nil }
         }
     }
 
     private func scrollDown(_ proxy: ScrollViewProxy) {
+        // A check-in's Reply keeps Chat on that check-in until you send.
+        guard store.chatFocusID == nil else { return }
         withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("bottom", anchor: .bottom) }
+    }
+
+    private func showFocused(_ proxy: ScrollViewProxy) async {
+        guard let id = store.chatFocusID else { return }
+        if searching, !visible.contains(where: { $0.id == id }) {
+            searching = false
+            query = ""
+        }
+        // Let a message that was just loaded lay out first.
+        await Task.yield()
+        guard !Task.isCancelled else { return }
+        withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(id, anchor: .center) }
     }
 
     private func dayLabel(_ date: Date) -> String {

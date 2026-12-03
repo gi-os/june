@@ -58,6 +58,15 @@ notes = true
 photos_metadata = true
 work_accounts = false
 
+[research]
+# A research task reads the open web in a room of its own, with none of your data (server/docs/research.md).
+# Each limit can only be made smaller than this.
+pages = 100
+sites = 30
+minutes = 30
+tokens = 400000
+search_url = "https://html.duckduckgo.com/html/?q={query}"
+
 [inbox]
 # Optional. How June reads mail and Messages (see docs/mail-and-messages.md). Defaults shown.
 # chat_db = "~/Library/Messages/chat.db"
@@ -65,6 +74,14 @@ work_accounts = false
 # history_years = 5         # then older, in the background
 # poll_seconds = 300        # how often to look for new mail and messages
 # wait_hours = 20           # a reply is "waiting" after about a day
+
+[push]
+# Push notifications through Apple, when the app is closed (see server/docs/notifications.md). Create an
+# APNs key in your Apple Developer account, download its .p8 once, and fill this in. Left out, no pushes.
+# key_file = "secrets/apns.p8"     # chmod 600; a relative path is under data_dir
+# key_id = "ABC123DEFG"            # the key's 10-character id
+# team_id = "TEAM123456"           # your team's 10-character id
+# bundle_id = "com.example.june"   # the app's bundle id
 
 [actions]
 # The most that approved proposals may spend in one day, as a decimal string
@@ -76,6 +93,15 @@ per_purchase_cap = ""
 # browser. On: she fills a card saved in Bitwarden after your OK, and only
 # when both caps above are set.
 pay_with_saved_card = false
+
+[cards]
+# One-time cards (server/docs/one-time-cards.md): with a card service set up, each
+# purchase you approve gets a card of its own, capped at its total, locked to one
+# shop and closed after the charge. Empty: June hands checkout to you.
+issuer = ""                              # "privacy" for Privacy.com
+api_key_file = "secrets/card-issuer.key"  # holds only the key, chmod 600; under data_dir
+base_url = ""                            # "https://sandbox.privacy.com/v1" to try it first
+close_after_minutes = 60                 # an unused card is closed after this long
 
 # A notes service you already use for meetings, read through its MCP server
 # (read only). June ships one generic connector; add one table per service.
@@ -129,6 +155,17 @@ min_gap_minutes = 120      # at least this long between two check-ins
 enabled = true
 quiet_hours = ""           # no background work between these times, like "23:00-07:00"; empty means none
 cloud_daily_tokens = 20000 # on a Claude brain, the most background work may use in a day
+
+[meetings]
+# Meetings June records (on the phone or a Mac) are turned into words on your own network, then
+# the audio is deleted. The address is an OpenAI-compatible transcription server (LM Studio,
+# llama.cpp's server, whisper.cpp's server). Recordings never go to a cloud service, so an address
+# outside your own network is refused. Empty means June can't transcribe yet.
+transcribe_url = ""        # for example "http://gpu-box:8080/v1"
+transcribe_model = "whisper-1"
+# part_size = 8388608      # bytes in each part of an upload
+# max_megabytes = 1024     # the most one recording may be
+# max_hours = 8            # the longest one recording may go on
 
 [workroom]
 # Where June's hands run: approved commands, her browser and tool programs (server/docs/workroom.md).

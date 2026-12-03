@@ -10,7 +10,9 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import datetime as dt
+import functools
 import hashlib
+import inspect
 import json
 import logging
 import os
@@ -28,7 +30,9 @@ from uuid import uuid4
 
 from pydantic import ValidationError
 
-from . import clock, gate as hands, intents, sample, sample_life
+from . import clock, gate as hands, intents, sample, sample_activity, sample_life
+from .activity import ActivityLog
+from .changes import Changes, owner_asked
 from .config import KeyFileError, Settings, claude_key
 from .errors import ApiError, not_found
 from .memory.wiki import WikiMemory
@@ -51,6 +55,9 @@ from .models import (
     ToolLine,
     Change,
     iso,
+    Payment,
+    PaymentCard,
+    PaymentReceipt,
     ProposalDetail,
     Agent,
     Task,
@@ -60,6 +67,7 @@ from .meetings import Meetings
 from .notes_service import MeetingServices
 from .onboarding import Onboarding
 from .privacy import PrivacyStore
+from .pinned import Pinned
 from .proposals import DRAFT_CARD, Drafts, Proposals
 from .style import SOURCES as STYLE_SOURCES, GPUStyleModel, StyleModel, Writing, WritingStyle
 from .tasks import TaskStore
@@ -67,9 +75,9 @@ from .trace import Trace, traced
 from .today import TodayCards
 from .voice import CALL_SOUL, Voice, chat_tidy, find_soul
 from .brain import (
+    APP_TOOL_NAMES,
     AGENT_TOOL_NAMES,
     HISTORY_TURNS,
-    MOST_TOOL_ROUNDS,
     SCHEDULED,
     ModelError,
     TOOLS,
@@ -99,21 +107,36 @@ from .browser import (
     web_address,
     words_of,
 )
+from .app_suggestions import AppSuggestions
+from .app_tools import use_app_tool
+from .apps import Apps, SandboxRunner, sample_root
+from .sample_apps import money_data as sample_money, sample_apps
 from .agent_tools import AgentTools
+from . import capabilities
+from .hustle import Watch
+from .brain_watch import BrainWatch
 from .checkins import Checkins
+from .stream import Stream
 from .claude import RAW, ClaudeBrain, prepared_image
 from .commands import Commands, list_files, read_file
 from .gate import ACTING, Acting, Gate, JunePaused, Refused, acting
+from . import cards as one_time
+from .cards import CardError
 from .grants import Grants
 from .importer import Importer, clean, clean_fact
 from .inbox import Inbox
-from .life import Life
+from .life import REMINDER_DONE, Life
+from .phone import PhoneTasks
 from .mcp_client import McpHub, McpUnavailable
 from .passwords import GateRecord, PasswordsUnavailable, open_vault
+from .research import AGENT as RESEARCH
+from .research import Research
 from .rooms import Rooms
 from .redact import fence
 from .sentinel import Sentinel
+from .push import Notifier
 from .memory.pagefile import Source as PageSource
+from .jobs import Jobs
 from .schedule import Schedule
 from .skills import SkillError, SkillStore
 from .taint import LinkFilter, Outside, pages_outside, said_by_owner
@@ -128,6 +151,7 @@ MOST_TASK_ROUNDS = 30  # a Desk task can take many more steps than a chat reply
 MOST_COMMAND = 2000  # longer than this can't be shown in full for approval
 MOST_CARRY_ON = 4000  # characters of a tool's result June is handed when she carries on after an OK
 MOST_SHOWN = 4000  # what a card for a note, a skill or a file can show in full
+MOST_REMINDERS_SHOWN = 20 * 900  # up to 20 reminders with their notes, shown in full on one card
 BROWSER_CARD = "card_browser"
 STANDALONE = ("msg_checkin_", "msg_say_", SCHEDULED)  # ids of what June says by herself, not as an answer
 
@@ -240,6 +264,9 @@ class State:
         self.gate = Gate(sentinel or Sentinel.from_settings(settings, external_spent=lambda: self.proposals.spent_today()))
         # Where June's hands run: the workroom when there is one (rooms.py), with the gate as its only way out.
         self.rooms = Rooms(settings, self.gate)
+        # One-time cards (contract 0.11, Buying): with a card service set up, each approved purchase gets its own.
+        self.cards = one_time.from_settings(settings, on_change=self._card_changed)
+        self.cards.on_extra = self._charged_more
         # A config file means a real home server: your data or nothing, never sample data.
         self.real = settings.source is not None
         for ref in sample.IMAGES.values():
@@ -264,6 +291,14 @@ class State:
         self.gate.grants = self.grants
         self.outside = Outside(data / "outside.json" if self.real else None, self.commands.workspace)
         self.mcp = McpHub(settings, rooms=self.rooms)  # other tool servers, connected the first time a message needs their tools
+        # Apps (contract 0.9): small programs June makes, run in her sandbox. The sample server has one Budget.
+        self._sample_apps_folder = None if self.real else sample_root()
+        self.apps = (
+            Apps(root=settings.server.data_dir / "apps", data=self.app_data, runner=SandboxRunner())
+            if self.real
+            else sample_apps(pathlib.Path(self._sample_apps_folder.name), self.app_data)
+        )
+        self.suggestions = AppSuggestions(self)  # the apps June offers on her own: a proposal and a Today card each
         self._skill_changes: dict[str, tuple[str, bool, str]] = {}  # change id -> (skill, was new, commit)
         self._cloud_sources: set[str] | None = None  # chat sources noted while Claude answered (read when first needed)
         self._cloud_lock = threading.RLock()  # the marks are read, changed and kept as one step: writers run on different threads
@@ -329,6 +364,9 @@ class State:
             path=settings.server.data_dir / "privacy.json" if self.real else None,
             spaces_file=settings.server.data_dir / "spaces.json",
         )
+        # The owner's profile and instructions (pinned.py): after SOUL.md in every prompt, a cloud model only when it touches nothing kept home.
+        self.pinned = Pinned(settings.server.data_dir, gate=self.gate, proposals=self.proposals)
+        self.voice.pinned = lambda withheld: self.pinned.prompt(withheld, self._keeps_home)
         self.services = MeetingServices(
             settings.meeting_services,
             settings.server.data_dir,
@@ -353,7 +391,10 @@ class State:
             reader=self.inbox,
             offer_style=not self.on_claude,
         )
-        self.meetings = Meetings(settings.sample_delay, sample=not self.real)
+        self.meetings = Meetings(
+            settings.sample_delay, sample=not self.real, settings=settings.meetings, state=self,
+            folder=settings.server.data_dir / "meetings" if self.real else None,
+        )
         # Today, the day pages and the map from your own data (real servers only).
         self.life = Life(self)
         # What you taught June today: counted here, shown per night as `signals`.
@@ -378,12 +419,38 @@ class State:
         self._asking_brain = None  # and the model that was answering
         self._asking_withheld = None  # and what was kept home from it
         # June looks at your day by herself and speaks up when it's worth it (real servers with a model).
+        self.stream = Stream(self)  # everything she brings up herself, with Keep and Not now (before check-ins: they feed it)
         self.checkins = Checkins(self)
         # And keeps working while nobody is using the model: tidying memory, getting ready for the day.
         self.worker = Worker(self)
+        # What June did, as a log with Undo, and push notifications (see activity.py, changes.py, push.py).
+        self.activity = ActivityLog(settings.server.data_dir / "activity.jsonl" if self.real else None)
+        if not self.real:
+            sample_activity.seed(self.activity)
+        self.changes = Changes(self)
+        self.suggestions.attach()  # how to take back an app she made or changed (What June Did)
+        # The Undo of an add to Reminders is known from the start, so an entry kept across a restart still has it.
+        self._undo_for_reminders()
+        self.notifier = Notifier(self)
+        self.tasks.on_status = self._task_status
         # What June is asked to do later (reminders, tasks), and the tools that reach mail, Messages, the calendar and drafts.
         self.schedule = Schedule(self)
+        self.jobs = Jobs(self)  # the list of what she does on her own: owner, budget, runs, the gate (jobs.py)
         self.agent_tools = AgentTools(self)
+        # And watches the model box: says when it's gone, answers what it missed, and why a reply is slow.
+        self.brain_watch = BrainWatch(self)
+        # Things only the phone can do (add to Reminders, tick one off): queued for it, picked up with GET /phone/tasks.
+        self.phone = PhoneTasks(self)
+        self.phone.on_failed = self._phone_task_failed
+        self.phone.on_queued = self._wake_phone
+        self._undo_names: set[str] = set()
+
+    def app_data(self, kind: str) -> dict:
+        """What an app that may read ``kind`` is given. Only the kinds in ``apps.DATA_KINDS``; the same
+        numbers ``GET /money`` shows (a real server with nothing connected yet has none)."""
+        if kind != "money":
+            return {}
+        return sample_money() if not self.real else {"accounts": [], "transactions": []}
 
     # --- starting and stopping ---
 
@@ -391,11 +458,16 @@ class State:
         """Begin the scripted background work. Needs a running event loop."""
         self.tasks.start()
         self.services.start()
+        self.meetings.start()
         if self.real:
+            self.suggestions.resume()
             self.inbox.start()
         self.checkins.start()
+        self.cards.start()  # one-time cards: their charges are looked at until each is closed
         self.schedule.start()
         self.worker.start()
+        self.notifier.start()
+        self.brain_watch.start()
         if self.real and self.style_model is not None:
             self._style_job = asyncio.create_task(self._style_nights())
 
@@ -410,6 +482,8 @@ class State:
         if style_job is not None:
             style_job.cancel()
             await asyncio.gather(style_job, return_exceptions=True)
+        await self.notifier.stop()
+        await self.brain_watch.stop()
         await self.worker.stop()
         await self.schedule.stop()
         await self.inbox.stop()
@@ -417,10 +491,13 @@ class State:
         await self.tasks.stop()
         await self.today.stop()
         await self.proposals.stop()
+        await self.cards.stop()
         await self.meetings.stop()
         await self.services.stop()
         await self.browser.stop()
         await self.mcp.stop()
+        if self._sample_apps_folder is not None:
+            self._sample_apps_folder.cleanup()  # the sample server's one app, made in a folder that goes away
         await self.rooms.stop()
         with self._wiki_lock:  # the search indexes are files: let go of them (they open again if something asks)
             wikis, self._wiki, self._mine, self._importer = (self._wiki, self._mine), None, None, None
@@ -473,6 +550,82 @@ class State:
     def styled_draft(self, draft: Draft) -> Draft:
         note = self.style.note(draft.to or (), thread=draft.style_thread, place=draft.style_place)
         return draft.model_copy(update={"style_note": note})
+
+    # --- Reminders on the phone (contract 0.9) ---
+
+    def record_change(self, kind: str, title: str, **fields) -> None:
+        """Say in What June Did what changed. Where this server has no such log (yet), nothing happens."""
+        activity = getattr(self, "activity", None)
+        if activity is None:
+            return
+        try:
+            activity.record(kind, title, **fields)
+        except Exception as problem:  # the log is a bonus: it never fails what was asked
+            log.warning("Couldn't say what June did (%s)", type(problem).__name__)
+
+    def _undo_for_reminders(self) -> None:
+        self.activity.on_undo("reminders.remove", lambda args: self.phone.take_back(list(args.get("tasks", []))))
+
+    def reminders_undo(self, task_ids: list[str]):
+        """The Undo for an add to Reminders (it takes the reminders away again), or None where there is no activity log."""
+        activity = getattr(self, "activity", None)
+        if activity is None:
+            return None
+        try:
+            from .activity import Undo
+
+            return Undo("reminders.remove", "Remove", {"tasks": task_ids})
+        except Exception as problem:
+            log.warning("Couldn't offer to undo an add to Reminders (%s)", type(problem).__name__)
+            return None
+
+    def _wake_phone(self, device_key: str) -> None:
+        """A phone task was queued: the silent push {"june": {"tasks": true}} wakes the app so it asks for it. Where this
+        server has no notifier (or no APNs key) nothing happens, and the app asks when it opens."""
+        wake = getattr(getattr(self, "notifier", None), "wake_device", None)
+        if wake is not None:
+            wake(device_key)
+
+    def _phone_task_failed(self, task: dict) -> None:
+        if task["kind"] == "reminder_done" and task["reminder"].get("external_id"):
+            self.importer.mark_open("reminders", task["reminder"]["external_id"])  # it wasn't ticked off there: it is open here too
+        verb = {"reminder_add": "add", "reminder_done": "tick off", "reminder_remove": "remove"}.get(task["kind"], "do")
+        self.record_change("other", f"Couldn't {verb} a reminder in Reminders", detail=f"{task['reminder']['title'][:80]}: {task.get('error', '')}"[:200], on_her_own=False)
+
+    def reminder_done(self, item_id: str, card: Card | None = None) -> Card | None:
+        """Tick one of your reminders off in your Reminders app: June asks the phone, and takes it off Today now. Only when
+        you asked (Done on its card, or in chat)."""
+        item = self.importer.items("reminders").get(item_id)
+        if item is None:
+            raise not_found("Reminder")
+        title = (item.get("title") or "A reminder").strip()
+        device = self.phone.owner_of(item_id)  # only the phone that sent a reminder can resolve its id
+        if device is None or self.phone.queue("reminder_done", {"title": title, "external_id": item_id}, device=device) is None:
+            raise ApiError(409, "conflict", "The phone that has this reminder can't be asked right now, so it wasn't ticked off.")
+        self.importer.mark_done("reminders", item_id)  # the phone's next batch has the last word
+        if card is not None:
+            self.today.hide(card.id)
+        self.record_change("changed", f"Ticked off a reminder: {title[:80]}", on_her_own=False)
+        return card.model_copy(update={"actions": [], "body": "Done"}) if card is not None else None
+
+    async def press_card(self, card_id: str, action_id: str) -> Card:
+        """A `server` action on a card Today builds from your own data (not a live one): Done on a reminder."""
+        card = next((c for c in self.life.all_cards() if c.id == card_id), None)
+        if card is None:
+            raise not_found("Card")
+        action = next((a for a in card.actions if a.id == action_id), None)
+        if action is None:
+            raise not_found("Action")
+        if action.kind != "server":
+            raise ApiError(422, "invalid_request", f"A `{action.kind}` action is not done by the server")
+        if action_id == REMINDER_DONE and card.kind == "reminder" and card.sources:
+            # They pressed it: their own tap, so it passes the gate as their own words (``says=""``), logged as the rest are.
+            hand = hands.tick_off(self, card.sources[0].id, card)
+            acted = await self.gate.act("reminders.done", " ".join((card.title or "a reminder").split()), "", {"task": "tap_" + secrets.token_hex(4), "owner_said": "tap"}, hand, says="")
+            if not acted.ran:
+                raise ApiError(409, "conflict", acted.why_not or "That isn't allowed right now.")
+            return acted.value
+        raise ApiError(422, "invalid_request", "That action isn't one the server does")
 
     # --- feedback ---
 
@@ -614,6 +767,10 @@ class State:
             pages, withheld, visit_facts=self.importer.visit_facts(), contact_pages=self.importer.contact_pages(),
             cloud_sources=self.cloud_chat_sources(),
         )
+
+    def _keeps_home(self, text: str) -> list[str]:
+        """What in ``text`` stays home from a cloud model: the never-send categories and kept spaces it is about."""
+        return [*self.privacy.touches(text), *self.privacy.touches_spaces(text)]
 
     def withheld_for(self, brain) -> frozenset[str]:
         """What must stay home when ``brain`` answers: nothing for a model at home; for Claude, whatever
@@ -778,7 +935,7 @@ class State:
     @_one_turn_at_a_time
     async def think(
         self, text: str, brain=None, images: list[ImageRef] | None = None, outside: bool = False, fetched: bool = False,
-        acting: Acting | None = None, request: str | None = None, was=None,
+        acting: Acting | None = None, request: str | None = None, was=None, hand_off: bool = False,
     ) -> AsyncIterator[tuple[str, object]]:
         """June's answer from a model (the server's own, unless ``brain`` says another), as it happens.
 
@@ -827,13 +984,13 @@ class State:
             chip = SkillChip(name=skill.name, event="used")
             skills.append(chip)
             yield "skill", chip
-        soul = self.voice.system_prompt()
+        soul = self.voice.system_prompt(withheld)
         prompt = [
             {
                 "role": "system",
                 "content": system_prompt(
                     soul, clock.today(), pages, self.settings.you.name, text, skills=known,
-                    withheld=withheld, touched=touched,
+                    withheld=withheld, touched=touched, their_words=request is None and not (outside or fetched),
                 ),
             },
             *conversation(history, text),
@@ -872,7 +1029,9 @@ class State:
             if self._tightened(brain, withheld) or (was is not None and self._tightened(brain, was)):
                 raise ModelError("Your privacy settings changed, so this stopped.")
 
-        for _ in range(MOST_TOOL_ROUNDS):
+        # Sources, and a stuck turn at home handed to Claude: only for `auto` (hand_off), never after outside content.
+        watch = Watch(self, brain, text, images, recalled=len(memory), may_hand_off=hand_off and not (outside or fetched))
+        for _ in range(watch.rounds):
             # Streamed: the reply reaches the phone as it's written. The checked version
             # replaces it in `done` if the voice check changes anything.
             answer: dict = {}
@@ -894,11 +1053,15 @@ class State:
                 if looks_broken(draft):
                     check()
                     draft = tidy((await brain.call(prompt, offered, choice="none")).get("content") or "")
+                if watch.unchecked(draft, prompt):  # a fact with nothing looked up: once, "look it up first"
+                    draft = ""
+                    continue
                 break
             prompt.append(_assistant_turn(answer, calls))
             for call in calls:
                 check()
                 result, line, chip, proposal = await self._use_tool(call, text, turn=turn)
+                result = watch.saw(call, result, line, proposal)
                 prompt.append({"role": "tool", "tool_call_id": call.get("id", ""), "content": result})
                 links.see(result)  # an address in what she read may be passed on unchanged
                 if line:
@@ -912,13 +1075,24 @@ class State:
                     shown.add(chip.name)
                     skills.append(chip)
                     yield "skill", chip
-        if not draft:
+                if watch.helper is not None:
+                    break  # Claude takes it from here: the rest of this round isn't run at home
+            if watch.helper is not None:
+                break
+        else:
+            watch.out_of_rounds(prompt)
+        if not draft and watch.helper is None:
             # Out of rounds, or a turn with nothing to say: one last answer without tools.
             check()
             last = await brain.call(prompt, offered, choice="none")
             draft = tidy(last.get("content") or "")
-        if looks_broken(draft):
-            draft = "hm, that came out garbled. say it again?"
+        if looks_broken(draft) and watch.helper is None:
+            draft = watch.garbled()
+        if watch.helper is not None:
+            # Claude answers inside this turn, which already holds the chat lock: the same reply, not a new turn.
+            async for event in watch.hand_off(partial(inspect.unwrap(type(self).think), self, acting=who)):
+                yield event
+            return
 
         async def rewrite(words: str, hits) -> str:
             check()
@@ -941,7 +1115,8 @@ class State:
             text=said,
             created_at=clock.now(),
             where=brain.where,
-            memory=memory,
+            sources=watch.sources or None,
+            memory=[*memory, *(ref for ref in watch.memory if ref.page_id not in {m.page_id for m in memory})],
             tools=tools,
             skills=skills,
             proposals=proposals or None,
@@ -959,6 +1134,7 @@ class State:
             # What goes in the prompt isn't all theirs. A page with any outside fact counts even when none of its facts
             # is shown: its title and its summary came from the same place.
             self.gate.taint(turn, "memory")
+        turn.setdefault("touched", set()).update(self.notifier.categories_of(pages, meaningful_words(text)))  # what a reminder set later may be made of
 
     @staticmethod
     def _links_in(messages: list[dict]) -> LinkFilter:
@@ -1012,7 +1188,7 @@ class State:
         except ValueError:
             return "Those arguments weren't JSON. Try again.", None, None, None
         try:
-            if name in ("search_memory", "read_skill", "read_file", "list_files"):
+            if name in ("search_memory", "read_skill", "read_file", "list_files", "what_i_can_do"):
                 target = str(args.get("query") or args.get("name") or args.get("path") or "")
                 decision = await self.gate.check(hands.TOOL_KINDS[name][0], target, turn=turn)
                 if not decision.allowed:
@@ -1022,6 +1198,7 @@ class State:
                 found = self.shield(recall(self.memory, query), turn.get("withheld", ()))
                 if recalled_outside(found, (), query) or pages_outside(found):
                     self.gate.taint(turn, "lookup")  # notes that aren't all theirs, read in this turn
+                turn.setdefault("touched", set()).update(self.notifier.categories_of(found, meaningful_words(query)))  # what a reminder set later may be made of
                 text = "\n\n".join(describe(page, meaningful_words(query)) for page in found) or "Nothing about that."
                 return text, ToolLine(summary=f"looked up {query.strip()[:60]}"), None, None
             if name == "remember":
@@ -1029,11 +1206,11 @@ class State:
                 kind = args.get("kind") if args.get("kind") in ("person", "place", "project", "device") else "project"
                 if not about or not fact:
                     return "Say what it's about and the fact.", None, None, None
-                hand = hands.remember(self, about, kind, fact, asked, cloud=bool(turn.get("withheld")))
+                hand = hands.remember(self, about, kind, fact, asked, cloud=bool(turn.get("withheld")), asked_for=owner_asked("fact", asked, desk="run" in turn))
                 acted = await self.gate.act("memory.write", about, "a fact from chat", turn, hand, says=[about, fact])
                 if not acted.ran:
                     if self.gate.tainted(turn):  # outside text may have shaped it: once approved it is kept as outside
-                        hand = hands.remember(self, about, kind, fact, asked, cloud=bool(turn.get("withheld")), origin="outside")
+                        hand = hands.remember(self, about, kind, fact, asked, cloud=bool(turn.get("withheld")), origin="outside", asked_for=owner_asked("fact", asked, desk="run" in turn))
                     return await self._keep_after_ok(
                         acted, hand, about, f"Note on {about[:60]}",
                         [ProposalDetail(id="about", label="About", value=about, editable=False), ProposalDetail(id="fact", label="Fact", value=fact, editable=False)],
@@ -1059,15 +1236,15 @@ class State:
             if name == "save_skill":
                 wanted, description = str(args.get("name", "")), str(args.get("description", ""))
                 instructions = str(args.get("instructions", ""))
-                hand = hands.save_skill(self.skills, wanted, description, instructions)
+                asked_to = owner_asked("skill", asked, desk="run" in turn)
+                hand = hands.save_skill(self.skills, wanted, description, instructions)  # says itself, under the skill store's lock, whether it changed anything
                 acted = await self.gate.act("skill.write", wanted, description, turn, hand, says=[wanted, description, instructions])
                 cloud = bool(turn.get("withheld"))
                 if not acted.ran:
 
                     def kept(value) -> tuple[bool, str]:
-                        skill, new, commit = value
-                        self._learned_skill(skill, new, commit)
-                        self._note_skill_writer(skill, cloud)
+                        skill, new, commit, changed = value
+                        self._skill_kept(skill, new, commit, changed, asked_to, cloud)
                         return True, f"Saved {skill.name}. It counts from the next message."
 
                     return await self._keep_after_ok(
@@ -1079,9 +1256,8 @@ class State:
                         ],
                         approver, turn, kept,
                     )
-                skill, new, commit = acted.value
-                self._learned_skill(skill, new, commit)
-                self._note_skill_writer(skill, cloud)
+                skill, new, commit, changed = acted.value
+                self._skill_kept(skill, new, commit, changed, asked_to, cloud)
                 word = "learned" if new else "updated"
                 event = "new" if new else "used"
                 return (
@@ -1107,13 +1283,15 @@ class State:
             if name == "write_file":
                 path = str(args.get("path", "")).strip()
                 content = str(args.get("content", ""))
-                hand = hands.write_file(self.commands.workspace, path, content)
+                seen: dict = {}  # what the file said just before it was written: an approval can wait while it changes
+                hand = hands.write_file(self.commands.workspace, path, content, first=lambda: seen.update(before=self.changes.file_before(path)))
                 acted = await self.gate.act("file.write", path, "", turn, hand, says=[path, content])
                 if not acted.ran:
 
                     def written(said: str) -> tuple[bool, str]:
                         if said.startswith("Wrote"):
                             self.outside.wrote(path, content, own=False)  # written in a turn that read outside text
+                            self.changes.file_written(path, seen.get("before", (False, None)), content)
                         return said.startswith("Wrote"), said
 
                     return await self._keep_after_ok(
@@ -1124,10 +1302,17 @@ class State:
                 said = acted.value
                 if said.startswith("Wrote"):
                     self.outside.wrote(path, content, own=not self.gate.tainted(turn))
+                    self.changes.file_written(path, seen.get("before", (False, None)), content)
                 line = ToolLine(summary=f"wrote {path[:60]}") if said.startswith("Wrote") else None
                 return said, line, None, None
             if name.startswith("browser_"):
                 return await self._browser_tool(name, args, approver, turn, read_before)
+            if name in APP_TOOL_NAMES:
+                return await use_app_tool(self, name, args, approver, turn)
+            if name == "add_to_reminders":
+                return await self._add_to_reminders(args, approver, turn)
+            if name == "complete_reminder":
+                return await self._complete_reminder(args, approver, turn)
             if name in AGENT_TOOL_NAMES:
                 search_kind, counts = None, True
                 if name == "search_messages":
@@ -1164,12 +1349,17 @@ class State:
                 return said, line, None, None
             if self.mcp.owns(name):
                 return await self._mcp_tool(name, args, approver, turn)
+            if name == "what_i_can_do":
+                return capabilities.summary(self, turn, await self._offered()), ToolLine(summary="checked what I have"), None, None
             if name == "list_files":
                 path = str(args.get("path", "")).strip()
                 found = self.commands.folder(path)
                 if found is not None and found.is_dir() and self.outside.any_outside([found]):
                     self.gate.taint(turn, "file")  # names someone else chose
                 return list_files(self.commands.workspace, path), ToolLine(summary=f"looked in {path or 'the workspace'}"[:70]), None, None
+            if name == "suggest_pinned":
+                said, offered = await self.pinned.offer(turn, str(args.get("where", "")).strip().lower(), str(args.get("line", "")))
+                return said, ToolLine(summary=f"offered a line for their {args.get('where')}"[:70]) if offered else None, None, offered
         except SkillError as problem:
             return f"Not saved: {problem}", None, None, None
         return f"There's no tool called {name}.", None, None, None
@@ -1193,21 +1383,24 @@ class State:
         "schedule": "This was set up after reading something from outside",
     }
 
-    async def _keep_after_ok(self, acted, hand, target: str, title: str, details: list, approver, turn: dict, done):
+    async def _keep_after_ok(
+        self, acted, hand, target: str, title: str, details: list, approver, turn: dict, done, *,
+        kind: str = "other", no: str = "They said no. Don't keep it.", skipped: str | None = None, outcome: str | None = None, summary: str | None = None, most: int | None = None,
+    ):
         """A note, a skill or a file the gate wants their OK for: an approval in a Desk task, a card in chat, showing
         all of it. ``done(value)`` says how it went once written: (ok, what to say)."""
         if not acted.waiting:
             return self._not_done(acted.why_not)
         decision = acted.decision
         shown = "\n".join(f"{detail.label}: {detail.value}" for detail in details)
-        if len(shown) > MOST_SHOWN:
+        if len(shown) > (most or MOST_SHOWN):
             return f"That's too long to show them on a card ({len(shown)} characters), so it isn't kept. Say it in your reply instead.", None, None, None
         source = turn.get("tainted") if decision.rule == "taint" else ""
         why = self._WAITS.get(source, "You read something from outside") + ", so it" if source else "It"
         if approver is not None:
-            if await approver(f"{title}\n{shown}", title, explain="June keeps this only if you approve.") != "approve":
+            if await approver(f"{title}\n{shown}", title, explain="June keeps this only if you approve.", kind=decision.kind, target=target) != "approve":
                 self.gate.declined(decision, target)
-                return "They said no. Don't keep it.", ToolLine(summary=f"skipped: {title[:60]}"), None, None
+                return no, ToolLine(summary=skipped or f"skipped: {title[:60]}"), None, None
             try:
                 ok, said = done(await self.gate.do(decision, hand, target=target, approval="desk"))
             except Refused as stop:
@@ -1215,9 +1408,9 @@ class State:
             return said, ToolLine(summary=title[:70]) if ok else None, None, None
         proposal = Proposal(
             id=f"prop_keep_{secrets.token_hex(6)}",
-            kind="other",
+            kind=kind,
             title=title,
-            summary=(why + " waits for your OK.")[:200],
+            summary=(summary or why + " waits for your OK.")[:200],
             details=details,
             revision=1,
             can_undo=False,
@@ -1231,12 +1424,77 @@ class State:
                 return False, str(stop)
             return done(value)
 
-        self.proposals.add(proposal, action=run)
+        self.proposals.add(proposal, action=run, **({"outcome": outcome} if outcome else {}))
         return (
             f"{why} waits for their OK on the card in this chat. Tell them in a few words what you'd keep.",
             ToolLine(summary=f"asked: {title[:60]}"),
             None,
             proposal,
+        )
+
+    async def _add_to_reminders(self, args: dict, approver, turn: dict):
+        """Add to their Reminders app (through the phone). The gate lets it through at once; after outside text in the
+        turn it shows them every item first: a card in chat, or an approval in a Desk task. Each item is checked as its
+        own target (an owner's rule for one title holds in a batch), and its due time is worked out once, here."""
+        try:
+            reminders = self.agent_tools._reminders_to_add(args)
+        except ValueError as problem:
+            return str(problem), None, None, None
+        if (problem := self.agent_tools._no_phone()) is not None:
+            return problem, None, None, None
+        lead, asking = reminders[0], False  # the title the batch is checked, and asked about, as
+        for reminder in reminders:  # each one is checked on its own (``count=False``: ``act`` below counts the lead once)
+            decision = await self.gate.check("reminders.add", reminder["title"], turn=turn, says=args, count=False)
+            if decision.denied:
+                return self._not_done(decision.reason)
+            if decision.needs_approval and not asking:
+                lead, asking = reminder, True  # the first that asks is the one the batch asks about: a grant for another title can't clear it
+        hand = hands.reminders_added(self.gate, self.agent_tools, reminders)
+        acted = await self.gate.act("reminders.add", lead["title"], "", turn, hand, says=args, ask_anyway=asking)
+        if acted.ran:
+            said, line = acted.value
+            return said, line, None, None
+        if not acted.waiting:
+            return self._not_done(acted.why_not)
+        details = [
+            ProposalDetail(
+                id=f"item_{n + 1}", label=r.get("list") or "Reminders",
+                value=self.agent_tools._what(r) + (f". {r['notes']}" if r.get("notes") else ""), editable=False,
+            )
+            for n, r in enumerate(reminders)
+        ]
+        title = f"Add {len(reminders)} to your Reminders" if len(reminders) != 1 else "Add to your Reminders"
+
+        def added(value) -> tuple[bool, str]:
+            said, line = value
+            return line is not None, said  # no line: nothing was queued (no phone any more)
+
+        return await self._keep_after_ok(
+            acted, hand, lead["title"], title, details, approver, turn, added,
+            kind="reminder", no="They said no. Don't add them.", skipped="skipped adding to Reminders", outcome="Added",
+            summary=", ".join(r["title"] for r in reminders), most=MOST_REMINDERS_SHOWN,
+        )
+
+    async def _complete_reminder(self, args: dict, approver, turn: dict):
+        """Tick one of their reminders off. Checked as the reminder it means (found first, so a rule for a title holds);
+        after outside text, including a reply of June's from before, it shows them which one on a card."""
+        item, problem = self.agent_tools.find_reminder(args, frozenset(turn.get("withheld") or ()) | self.agent_tools._in_kept_spaces(frozenset(turn.get("withheld") or ())))
+        if item is None:
+            if "More than one matches" in problem or "reminders called" in problem:
+                self.gate.taint(turn, "tool")  # reminder titles can be someone else's words (a shared list): they are in front of the model now
+            return problem, None, None, None
+        title = " ".join(item["title"].split())  # the whole title, spaces as one, is the target: a rule for it matches
+        hand = hands.reminder_ticked(self.agent_tools, item)
+        acted = await self.gate.act("reminders.done", title, "", turn, hand, says=args)
+        if acted.ran:
+            said, line = acted.value
+            return said, line, None, None
+        if not acted.waiting:
+            return self._not_done(acted.why_not)
+        return await self._keep_after_ok(
+            acted, hand, title, "Tick off a reminder", [ProposalDetail(id="reminder", label="Reminder", value=title, editable=False)], approver, turn,
+            lambda value: (value[1] is not None, value[0]), kind="reminder", no="They said no. Don't tick it off.", skipped="skipped ticking off a reminder",
+            outcome="Done", summary=title[:200],
         )
 
     def _held(self, acted, turn: dict) -> tuple[str, None, None, None]:
@@ -1267,7 +1525,9 @@ class State:
 
         return ask
 
-    def _desk_proposal(self, run, data: dict, kind: str = "command.run", folder: str = "", target: str = "") -> None:
+    def _desk_proposal(
+        self, run, data: dict, kind: str = "command.run", folder: str = "", target: str = "", trigger: str = "you", source: str = "",
+    ) -> None:
         """A Desk approval is a proposal too (contract 0.10): the app approves it with ``POST /proposals/{id}``,
         signed, and its ``proposal_id`` is on the approval event. Approving the proposal answers the task; so
         does a no, or the command changing between your approval and its run."""
@@ -1304,7 +1564,7 @@ class State:
                 pass  # answered already on the old route
 
         self.proposals.add(
-            proposal, action=answered, on_deny=said_no, on_changed=said_no, intent=intents.parts(kind, target, write, task=task_id),
+            proposal, action=answered, on_deny=said_no, on_changed=said_no, intent=intents.parts(kind, target, write, task=task_id, trigger=trigger if trigger != "you" else None, source=source or None),
         )
         data["proposal_id"] = proposal.id
 
@@ -1383,19 +1643,31 @@ class State:
 
     # --- June's browser (contract 0.5) ---
 
+    def _task_status(self, task: Task) -> None:
+        self.notifier.task_changed(task)
+        if task.status == "done":
+            self.changes.task_done(task)
+
     def _proposal_changed(self, proposal: Proposal) -> None:
+        if getattr(self, "notifier", None) is not None:  # not yet, while the sample proposals are being added
+            self.notifier.proposal_changed(proposal)
+            if proposal.status == "done":
+                self.changes.proposal_done(proposal)
         if proposal.status == "approved" and (approved := self.drafts.approved(proposal.id)) is not None:
             try:
                 self.style.approved(*approved)
             except OSError as problem:
                 log.warning("Could not save draft edit score (%s)", type(problem).__name__)
+        if (suggestions := getattr(self, "suggestions", None)) is not None:
+            suggestions.proposal_changed(proposal)  # an app June offered: its card goes once it's decided
         self.today.proposal_changed(proposal)
         self.trace.card(proposal)
         if self.real and getattr(self, "life", None) is not None:
             # Today's "Waiting on you" card comes and goes with the proposal, on the stream too.
             card = self.life.waiting_card(proposal)
             if proposal.status == "waiting":
-                self.today.show(card)
+                if not self.suggestions.owns(proposal.id):  # an offered app has a card of its own
+                    self.today.show(card)
             else:
                 self.today.hide(card.id)
         if proposal.status not in ("waiting", "approved") and (wake := self._wakes.pop(proposal.id, None)):
@@ -1403,6 +1675,7 @@ class State:
 
     def _browser_changed(self, state: str, note: str | None) -> None:
         """A card on Today while June needs you in the browser, gone once it doesn't."""
+        self.notifier.browser_changed(state, note)
         if state != "needs_you":
             self.today.remove(BROWSER_CARD)
             return
@@ -1446,8 +1719,8 @@ class State:
 
     async def _browser_tool(self, name: str, args: dict, approver=None, turn: dict | None = None, read_before: bool = False):
         """One of June's browser tools. In chat a risky step becomes an approval card; in a Desk task, an approval."""
-        if name == "browser_pay" and not self.settings.actions.pay_with_saved_card:
-            # June doesn't put a card into a checkout ([actions] pay_with_saved_card): checkout is theirs.
+        if name == "browser_pay" and not self.settings.actions.pay_with_saved_card and not self.cards.ready():
+            # June doesn't put a card into a checkout ([actions] pay_with_saved_card, and no one-time cards): checkout is theirs.
             amount, currency = str(args.get("amount", "")).strip(), str(args.get("currency", "")).strip().upper()
             total = f" ({amount} {currency})" if re.fullmatch(r"\d{1,7}(?:\.\d{1,2})?", amount) and re.fullmatch(r"[A-Z]{3}", currency) else ""
             said, line, chip, proposal = await self._browser_tool(
@@ -1923,7 +2196,12 @@ class State:
         filling the card and pressing the button; June's model never sees the card itself.
 
         Only with ``[actions] pay_with_saved_card`` on (else checkout is handed to them, in ``_browser_tool``),
-        and only with both caps set: the gate holds the cost to them."""
+        and only with both caps set: the gate holds the cost to them.
+
+        With a card service set up (``[cards]``) a one-time card is the default (``_pay_once``); the saved card is
+        used only when June names one and it is switched on."""
+        if self.cards.ready() and not (str(args.get("card", "")).strip() and self.settings.actions.pay_with_saved_card):
+            return await self._pay_once(backend, args, approver, hold)
         if not self.settings.actions.pay_with_saved_card:
             return "June doesn't pay with a saved card. Ask them to check out in the browser.", None, None, None
         if not self.gate.sentinel.caps_set():
@@ -2045,6 +2323,169 @@ class State:
             None,
             proposal,
         )
+
+    async def _pay_once(self, backend, args: dict, approver, hold=None):
+        """Place an order with a one-time card (``cards.py``, contract 0.11 Buying). The card is made only once they
+        approve, for this total, closed after the charge or an hour unused. One approval, with the cost and what pays,
+        covers making the card, filling it in and pressing the button. June's model never sees the card: the number
+        goes from the card service into the checkout through a stand-in, and only its last four digits are kept."""
+        issuer = self.cards.issuer
+        ref = str(args.get("ref", "")).strip()
+        info = await backend.element(ref)
+        if info is None:
+            return f"There's no {ref or 'ref'} on this page now. Read it again for fresh refs.", None, None, None
+        label = info.get("name") or ref
+        amount, currency = str(args.get("amount", "")).strip(), str(args.get("currency", "")).strip().upper()
+        if not re.fullmatch(r"\d{1,7}(?:\.\d{1,2})?", amount) or not re.fullmatch(r"[A-Z]{3}", currency):
+            return "Read the total on the page, and give it as amount (like 42.50) and currency (like USD).", None, None, None
+        if not self.cards.takes(currency):
+            return f"Their one-time cards are in {issuer.currency} only. Ask them to check out in the browser.", None, None, None
+        url, domain, origin = backend.url, domain_of(backend.url), origin_of(backend.url)
+        if not origin.startswith("https://"):
+            return "That page isn't https, so no card can go in. Don't pay here.", None, None, None
+        shown = f"One-time card from {issuer.name}, up to {amount} {currency}, for {domain}"
+        decision = await self.gate.check("browser.checkout", url, f"Buy on {domain} with a one-time card", cost=amount)
+        if decision.denied:
+            return self._not_done(decision.reason)
+        pin = await backend.mark(ref)
+        if pin is None:
+            return "That's gone from the page. Read it again for fresh refs.", None, None, None
+        fingerprint = await backend.marked_print(pin)
+
+        async def pay(approval: str) -> tuple[bool, str]:
+            browser = await self.browser.approved()
+            if browser.url != url or await browser.marked_print(pin) != fingerprint:
+                return False, "The page changed, so nothing was paid. Ask June again."
+            if not shows_total(await browser.all_text(), amount, currency):
+                return False, f"The total on the page isn't {amount} {currency} anymore, so nothing was paid. Ask June again."
+            if why_not := self.gate.sentinel.recheck("browser.checkout", url, cost=amount):  # before a card is even made
+                return False, why_not
+            try:
+                card, stand_in = await self.gate.do(
+                    decision, hands.issue_card(self.cards, approval, amount, currency, domain, origin), target=url, approval=approval,
+                    cost=amount, spends=False,
+                )
+            except Refused as stop:
+                return False, str(stop)
+            except CardError as problem:
+                return False, f"{str(problem).rstrip('.')}. Nothing was paid: check out in the browser."
+            placed, why = False, "The order wasn't placed."
+            try:
+                try:
+                    outcome = await self.gate.do(
+                        decision, hands.fill_one_time_card(browser, self.cards.vault, stand_in, origin), target=url, approval=approval,
+                        cost=amount, spends=False,
+                    )
+                except Refused as stop:
+                    why = str(stop)
+                    return False, why
+                except Exception as problem:
+                    log.warning("A one-time card fill failed: %s", type(problem).__name__)  # never its words: they can quote the card
+                    outcome = "failed"
+                if outcome == "unsafe":
+                    why = f"The checkout on {domain} would send the card somewhere else, so June didn't put it in."
+                elif outcome == "moved":
+                    why = f"The page left {origin}, so June didn't put the card in."
+                elif outcome != "filled":
+                    why = "June couldn't find the card fields. Finish it in the browser."
+                elif await browser.marked_print(pin) != fingerprint:
+                    why = "The page changed after the card went in, so June didn't place the order. Check the browser."
+                elif not shows_total(await browser.all_text(), amount, currency):
+                    why = f"The total changed after the card went in, so June didn't place the order. It's no longer {amount} {currency}."
+                else:
+                    try:  # the step that spends: the gate checks the caps once more and holds the cost, then the card opens
+                        placed = bool(await self.gate.do(
+                            decision, hands.open_card_and_press(self.cards, card.id, browser, pin), target=url, approval=approval, cost=amount,
+                        ))  # fmt: skip
+                    except Refused as stop:
+                        why = f"The card went in, but June didn't place the order: {str(stop).rstrip('.')}. Check the browser."
+                    except CardError as problem:
+                        why = f"{str(problem).rstrip('.')}, so June didn't place the order. Check the browser."
+                    except Exception:
+                        placed = False
+                    if not placed and why == "The order wasn't placed.":
+                        why = "The card went in, but the order button didn't work. Finish it in the browser."
+                if not placed:
+                    return False, why
+            finally:
+                if not placed:
+                    await self.cards.cancel(card.id, why, stand_in)  # closed now: nothing can charge it
+            self.cards.placed(card.id)
+            await browser.settle()
+            after = await browser.all_text()
+            await self.cards.check(card.id)  # the charge, if the card service has it already
+            card = self.cards.get(card.id)
+            if card.status == "declined":
+                return False, f"{domain} asked for more than the {amount} {currency} you approved, so the card declined it. June closed the card."
+            if DECLINED.search(after):
+                await self.cards.cancel(card.id, "the shop said the card was declined")
+                return False, f"{domain} didn't take the one-time card ending {card.last4}. June closed it. Look at the page in the browser."
+            if browser.url == url and not CONFIRMED.search(after):
+                return True, f"Pressed \u201c{label[:60]}\u201d on {domain} with a one-time card ending {card.last4}, but the shop hasn't confirmed the order yet. Check the page before trying again."
+            return True, f"Placed the order on {domain} with a one-time card ending {card.last4}. Look for the confirmation."
+
+        details = [
+            ProposalDetail(id="page", label="Page", value=url[:300], editable=False),
+            ProposalDetail(id="button", label="Button", value=label[:120], editable=False),
+        ]
+        cost = Money(amount=amount, currency=currency)
+        in_task = approver is not None
+        proposal = self._browser_proposal(
+            f"Buy on {domain}", str(args.get("why", "")).strip() or "June wants to place this order", details, pay,
+            cost=cost, pays_from=shown, carry_on=not in_task, expires_in=BROWSER_HELP_WAIT if in_task else None,
+            intent=(decision.kind, domain, origin_of(url)),
+        )
+        proposal.payment = Payment(method="one_time_card", merchant=domain, limit=cost, issuer=issuer.name)
+        self.proposals.announce(proposal)
+        if in_task:
+            self._june_says(f"A Desk task needs your OK to spend {amount} {currency}.", proposals=[proposal])
+            async with hold() if hold else contextlib.nullcontext():
+                outcome = await self._wait_for_proposal(proposal.id, BROWSER_HELP_WAIT)
+            if outcome == "unknown":
+                return "They approved it, but it hasn't finished. Stop, and say in your summary to check the browser.", None, None, None
+            if outcome != "done":
+                return f"It didn't happen ({outcome}). Stop, and say so in your summary.", ToolLine(summary=f"didn't buy on {domain}"), None, None
+            return describe_page(await backend.read()), ToolLine(summary=f"bought on {domain}"), None, None
+        return (
+            "Waiting for their OK on the card in this chat (with Face ID). When they approve, a one-time card is made "
+            "for this total, the order is placed, and you'll carry on from there.",
+            ToolLine(summary=f"asked to buy on {domain}"),
+            None,
+            proposal,
+        )
+
+    def _card_changed(self, card) -> None:
+        """A one-time card's status or charge changed: its proposal says so (``payment``), and a charge that differs
+        from what was approved is a card on Today."""
+        if self.proposals.has(card.proposal_id):
+            proposal = self.proposals.get(card.proposal_id)
+            currency = card.currency
+            proposal.payment = Payment(
+                method="one_time_card", merchant=card.merchant, limit=Money(amount=card.approved, currency=currency), issuer=card.issuer,
+                card=PaymentCard(last4=card.last4, status=card.status, closes_at=dt.datetime.fromisoformat(card.closes_at)),
+                charged=Money(amount=card.charged, currency=currency) if card.charged else None,
+                receipt=PaymentReceipt(status=card.receipt, total=Money(amount=card.charged, currency=currency) if card.charged else None),
+            )
+            if card.status == "declined" and proposal.status == "done":
+                # The card service declined the charge after the order looked placed: the purchase didn't happen.
+                why = card.why or "the card service declined the charge"
+                proposal.status, proposal.result = "failed", f"{why[0].upper()}{why[1:200]}. June closed the card."
+            self.proposals.announce(proposal)
+        if card.receipt == "differs":
+            self.today.put(Card(
+                id=f"card_{card.id}", kind="money", tag="Purchase", pebble="clay",
+                title=(card.why.split("; ")[0] or f"The charge at {card.merchant} isn't what you approved")[:120],
+                body=f"June closed the one-time card ending {card.last4}. Check the order and your statement.",
+                actions=[Action(id="act_open_proposal", label="Show me", kind="approve", target=card.proposal_id)] if self.proposals.has(card.proposal_id) else [],
+                sources=[], created_at=clock.now(),
+            ))  # fmt: skip
+        else:  # it settled at what was approved, or was taken back: an earlier warning is no longer true
+            self.today.remove(f"card_{card.id}")
+
+    def _charged_more(self, card, extra) -> None:
+        """A shop charged more than the approved total (a limit the card service rounded up): the extra counts toward
+        today's spending too."""
+        self.gate.sentinel.record("browser.checkout", card.merchant, "charged more than approved", spent=str(extra))
 
     def _browser_proposal(
         self, title: str, summary: str, details: list, action, cost=None, carry_on: bool = True, expires_in: float | None = None,
@@ -2358,7 +2799,7 @@ class State:
         past = self.history_for(brain, past)
         # The instructions stay the same from turn to turn, so the model server can reuse what it already read
         # (prompt caching); what changes each turn, the notes, goes with the question.
-        system = system_prompt(CALL_SOUL, clock.today(), [], self.settings.you.name, withheld=withheld)  # short: read before every first word
+        system = system_prompt(self.voice.with_pinned(CALL_SOUL, withheld), clock.today(), [], self.settings.you.name, withheld=withheld)  # short: read before every first word
         turns = conversation(past, text, limit=None if history is not None else 10)[:-1]
         return withheld, [{"role": "system", "content": system + "\n\n" + self.CALL_GUIDE}, *turns]
 
@@ -2421,15 +2862,49 @@ class State:
         local = bool(gpu.base_url) and not self.on_claude
         # With the cloud turned off in your privacy settings a Claude agent isn't offered. (A Claude server has no other model.)
         cloud = self.claude_brain(claude.default_model) is not None and (self.on_claude or self.privacy.settings.cloud != "never")
+        researcher = self.research_brain()
         return [
             Agent(id="local", name="June", model=gpu.main_model, where="local", ready=local),
             Agent(id="local_fast", name="June (fast)", model=gpu.fast_model, where="local", ready=local and bool(gpu.fast_model)),
             Agent(id="claude", name="Claude", model=claude.default_model, where="cloud", ready=cloud),
             Agent(id="claude_hard", name="Claude (hard tasks)", model=claude.hard_model, where="cloud", ready=cloud),
+            Agent(
+                id=RESEARCH, name="Research", model=getattr(researcher, "model", None) or gpu.main_model,
+                where=getattr(researcher, "where", "local"), ready=researcher is not None and self.research.ready(),
+            ),
         ]
+
+    @functools.cached_property
+    def research(self) -> Research:
+        """Research (contract 0.11, research.py): the open web, read in a room of its own by a model that holds
+        nothing of yours. Made when first asked for."""
+        return Research(self.gate, self.rooms, self.tasks, self.privacy, self.settings)
+
+    def research_brain(self) -> LocalModel | ClaudeBrain | None:
+        """The brain a research task thinks with: June's own (the model at home, or Claude on a server that runs on
+        Claude). Without a model at home it uses Claude only when your privacy settings let questions go to the cloud,
+        and then a question about what stays home doesn't run (``Research.start``)."""
+        if self.on_claude:
+            return self.brain
+        if self.settings.gpu.base_url and self._local is not None:
+            return self._local
+        return self.cloud_brain() if self.privacy.settings.cloud == "allowed" else None
 
     def start_task(self, title: str, agent: Agent, prompt: str, *, trigger: str = "you", source: str = "") -> Task:
         """A Desk task. ``trigger`` and ``source`` say what started it (you, or a ``schedule`` and its job), for grants."""
+        if agent.id == RESEARCH:
+            # Its own loop (research.py): no wiki, no profile, no tools but the open web. The question is the owner's
+            # own words unless a job wrote it.
+            brain = self.research_brain()
+            if brain is None or not self.research.ready():
+                raise ApiError(409, "conflict", f"{agent.name} is not ready")
+            was = self.withheld_for(brain)  # what a cloud model was kept from when it started: stricter since stops it
+            task = self.research.start(
+                title, prompt, brain, trigger=trigger, source=source, owner_said=prompt if (trigger or "you") == "you" else "",
+                still=lambda: "Your privacy settings changed, so this stopped." if self._tightened(brain, was) else "",
+            )
+            self.worker.task_started(task.id, agent.id, title, prompt, trigger=trigger, source=source)
+            return task
         if agent.id == "local":
             brain = self.brain
         elif agent.id == "claude":
@@ -2463,7 +2938,7 @@ class State:
         pages = self.shield(recall(self.memory, asked), withheld)
         known = self.skills_for(withheld)
         system = system_prompt(
-            self.voice.system_prompt(), clock.today(), pages, self.settings.you.name, asked, skills=known,
+            self.voice.system_prompt(withheld), clock.today(), pages, self.settings.you.name, asked, skills=known,
             withheld=withheld, touched=[*self.privacy.touches(asked), *self.privacy.touches_spaces(asked)] if withheld else (),
         )
         system += (
@@ -2474,13 +2949,13 @@ class State:
         messages = [{"role": "system", "content": system}, {"role": "user", "content": asked}]
         tools: list[ToolLine] = []
         # The whole task is one turn: once it has read outside text it stays tainted to the end (its messages keep it).
-        turn: dict = {"run": run, "withheld": withheld, "task": run.task.id, "trigger": trigger or "you", "source": source}
+        turn: dict = {"run": run, "withheld": withheld, "task": run.task.id, "brain": brain, "trigger": trigger or "you", "source": source}
         turn["owner_said"] = asked if (trigger or "you") == "you" else ""  # a job's prompt was June's words, set up earlier
         self._taint_from_prompt(turn, [], pages, known, fitting_skills(known, asked), asked)
         if self.outside.job(source):
             self.gate.taint(turn, "schedule")  # set up in a turn that had read outside text
         links = turn["links"] = self._links_in(messages)
-        offered = await self._offered()
+        offered = [tool for tool in await self._offered() if tool["function"]["name"] != "suggest_pinned"]  # a card for it shows in chat, not in a Desk task
         approvals = 0
 
         async def approver(
@@ -2495,7 +2970,7 @@ class State:
                 "command": command,  # the whole command: what's approved is exactly what runs
                 "explain": explain or f"Runs on the home server, in June's workspace{where}. It only runs if you approve.",
             }
-            self._desk_proposal(run, asked, kind, folder, target)  # the same approval as a proposal the phone signs
+            self._desk_proposal(run, asked, kind, folder, target, trigger or "you", source)  # the same approval as a proposal the phone signs
             decision = await run.ask(asked)
             if self._tightened(brain, withheld):
                 return "deny"  # the OK came after your settings got stricter: nothing happens, and the task stops at its next step
@@ -2589,10 +3064,11 @@ class State:
             model=run.model,
         )
 
-    def remember(self, about: str, kind: str, fact: str, said: str, cloud: bool = False, origin: str | None = None) -> None:
+    def remember(self, about: str, kind: str, fact: str, said: str, cloud: bool = False, origin: str | None = None, asked_for: bool = False) -> None:
         """A fact from chat, on its page in your own wiki. ``cloud`` says Claude was answering: the fact
         is then Claude's to know later (see ``cloud_chat_sources``). ``origin`` is ``outside`` for a fact June
-        noted after reading outside text (they approved it on a card): left out, a chat fact is theirs."""
+        noted after reading outside text (they approved it on a card): left out, a chat fact is theirs. ``asked_for``
+        says they asked for it (What June Did shows it as theirs, or as June's own)."""
         store = self.mine.store
         about, fact = clean(about, 80), clean_fact(fact)
         if not about or not fact:
@@ -2603,8 +3079,9 @@ class State:
         self.mine.index.remember_source(source.id, source.kind, source.title, iso(clock.now()))
         if cloud:
             self._note_cloud_source(source.id)  # before the fact exists: it is never there without its mark
-        store.add_fact(page.id, fact, source=source, origin=origin)
+        added = store.add_fact(page.id, fact, source=source, origin=origin)
         self.mine.index.rebuild(store.pages(), store.head())
+        self.changes.fact_remembered(about, page.id, added.id, fact, asked=asked_for)
 
     # --- skills ---
 
@@ -2652,7 +3129,15 @@ class State:
                 allowed[skill.name] = skill  # one Claude wrote, exactly as it was left
         return [allowed[name] for name in sorted(allowed)]
 
-    def _learned_skill(self, skill, new: bool, commit: str) -> None:
+    def _skill_kept(self, skill, new: bool, commit: str, changed: bool, asked_to: bool, cloud: bool) -> None:
+        """A skill was saved: Learned and What June Did show it, unless it is the same words again. ``changed`` is
+        the skill store's own word on it, from the save itself (not from how the skill looked when it was asked)."""
+        if changed:
+            change_id = self._learned_skill(skill, new, commit)
+            self.changes.skill_saved(skill, new, change_id, asked=asked_to)
+        self._note_skill_writer(skill, cloud)
+
+    def _learned_skill(self, skill, new: bool, commit: str) -> str:
         """A new or changed skill shows in Learned, where it can be removed or put back."""
         record = {
             "id": f"chg_skill_{len(self._skill_changes) + 1}",
@@ -2670,6 +3155,7 @@ class State:
             saved = []
         saved.append(record)
         path.write_text(json.dumps(saved, indent=1))
+        return record["id"]
 
     def _show_skill_change(self, record: dict) -> None:
         day = dt.date.fromisoformat(record["date"])
