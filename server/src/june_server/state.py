@@ -1064,6 +1064,7 @@ class State:
             for note in notes(withheld) if notes else ():
                 prompt.append({"role": "user", "content": note})
                 links.see(note)
+                watch.notes.append(note)
             # Streamed: the reply reaches the phone as it's written. The checked version
             # replaces it in `done` if the voice check changes anything.
             answer: dict = {}
@@ -1122,8 +1123,16 @@ class State:
             draft = watch.garbled()
         if watch.helper is not None:
             # Claude answers inside this turn, which already holds the chat lock: the same reply, not a new turn.
-            # In the same thread, with the same steer notes: the notes guard what stays home from Claude (threads.py).
-            async for event in watch.hand_off(partial(inspect.unwrap(type(self).think), self, acting=who, thread=thread, notes=notes)):
+            # In the same thread. The notes read here passed the hand-off's privacy check (hustle.py), so Claude gets them
+            # in its first round; the ones still waiting are read as in any turn, which keeps home what stays home.
+            carried = list(watch.notes)
+
+            def handed_notes(kept=frozenset()) -> list[str]:
+                nonlocal carried
+                ahead, carried = carried, []
+                return [*ahead, *(notes(kept) if notes else ())]
+
+            async for event in watch.hand_off(partial(inspect.unwrap(type(self).think), self, acting=who, thread=thread, notes=handed_notes)):
                 yield event
             return
 

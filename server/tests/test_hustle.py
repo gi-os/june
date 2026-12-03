@@ -4,12 +4,14 @@ privacy allows it, more rounds, and a long message with several asks taken one b
 import dataclasses
 import datetime as dt
 import json
+import threading
 
 import pytest
 
 from fake_anthropic import fake_claude  # noqa: F401 (fixture)
 from fake_anthropic import tool_call as claude_tool
 from fake_model_server import tool_call
+from helpers import until
 from june_server import brain, capabilities, hustle
 from june_server.config import GpuSettings, McpServerSettings, McpSettings
 from june_server.privacy import PrivacyStore
@@ -268,6 +270,34 @@ def test_a_side_thread_that_keeps_its_turns_home_never_hands_one_to_claude(home,
     assert reply["where"] == "local" and reply["text"] == hustle.GARBLED
     assert fake_claude.calls == []
 
+
+
+def stuck_after_a_note(client, fake_model, note: str) -> dict:
+    """A turn on `auto` that reads a steer note between its rounds, then comes out garbled twice."""
+    fake_model.replies += [{"tool_calls": [tool_call("list_files", {})], "content": "", "slow": 0.3}, BROKEN, BROKEN]
+    ended: dict = {}
+    asking = threading.Thread(target=lambda: ended.update(events=send(client, text="find the lease document", agent="auto")), daemon=True)
+    asking.start()
+    until(lambda: fake_model.calls)
+    assert client.post("/v1/chat/steer", json={"text": note}).status_code == 200
+    asking.join(30)
+    return done(ended["events"])
+
+
+def test_a_note_read_at_home_goes_to_claude_with_the_turn(home, fake_model, fake_claude):
+    cloud(home, "allowed")
+    fake_claude.replies.append("it's in the archive.")
+    reply = stuck_after_a_note(home, fake_model, "only check the archive")
+    assert reply["where"] == "cloud" and reply["text"].startswith(hustle.HANDED)
+    assert "only check the archive" in str(fake_claude.calls[0].body)
+
+
+def test_a_note_that_stays_home_keeps_the_turn_home(home, fake_model, fake_claude):
+    cloud(home, "allowed")
+    reply = stuck_after_a_note(home, fake_model, "and how much money is left in the bank account")
+    assert reply["where"] == "local"
+    assert reply["text"].startswith("hm, that came out garbled, and Claude can't step in: it's about money")
+    assert fake_claude.calls == []
 
 # --- rounds and rambles ---------------------------------------------------------------------------
 
