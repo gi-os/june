@@ -49,11 +49,16 @@ struct SettingsView: View {
 
                 if pinned.available != false {
                     Section {
-                        NavigationLink("Profile and instructions") { PinnedView() }
-                            .frame(minHeight: 44)
-                            .accessibilityIdentifier("openPinned")
+                        // These texts are saved to the server in use, so the typed address has to be the one in use first.
+                        if store.addressIsApplied {
+                            NavigationLink("Profile and instructions") { PinnedView() }
+                                .frame(minHeight: 44)
+                                .accessibilityIdentifier("openPinned")
+                        } else {
+                            LabeledContent("Profile and instructions", value: "").foregroundStyle(Color.ink3).frame(minHeight: 44)
+                        }
                     } footer: {
-                        Text("Two short texts June always has in view.")
+                        Text(store.addressIsApplied ? "Two short texts June always has in view." : "Press return on the address to use it, then open this.")
                     }
                 }
 
