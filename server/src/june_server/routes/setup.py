@@ -9,6 +9,7 @@ from ..deps import OUT, bearer_token, get_state
 from ..errors import not_found
 from ..models import (
     AnswerBody,
+    ConnectBody,
     ConnectResult,
     IngestBody,
     IngestResult,
@@ -36,11 +37,11 @@ def setup(state: State = Depends(get_state)) -> Setup:
 
 
 @router.post("/sources/{source_id}/connect", response_model=ConnectResult, **OUT)
-async def connect(source_id: str, request: Request, state: State = Depends(get_state)) -> ConnectResult:
+async def connect(source_id: str, request: Request, body: ConnectBody | None = None, state: State = Depends(get_state)) -> ConnectResult:
     # Where a sign-in page lives: the address the phone reached the server at.
     base = base_address(state.settings.server.public_url) or str(request.base_url).rstrip("/")
     if source_id in state.connectors:
-        return await state.connectors.connect(source_id, base)
+        return await state.connectors.connect(source_id, base, bool(body and body.allow_changes))
     if source_id in state.services:
         return await state.services.connect(source_id, base)
     return await run_in_threadpool(state.onboarding.connect, source_id, base)  # it may wait on files: off the event loop

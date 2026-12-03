@@ -39,19 +39,19 @@ def build(calls: list, feed: dict | None = None) -> MCPServer:
         calls.append(("read_inbox", {}))
         return feed["text"]
 
-    @acme.tool()
+    @acme.tool(annotations=ToolAnnotations(read_only_hint=True))
     def search_pages(query: str) -> dict:
         """Find pages by words in them."""
         calls.append(("search_pages", {"query": query}))
         return {"results": [{"id": "p1", "title": "Garden plan"}, {"id": "p2", "title": "Trip list", "note": INJECTION}]}
 
-    @acme.tool()
+    @acme.tool(annotations=ToolAnnotations(read_only_hint=True))
     def get_page(id: str) -> dict:
         """Read one page."""
         calls.append(("get_page", {"id": id}))
         return {"id": id, "title": "Garden plan", "text": "Plant beans in May."}
 
-    @acme.tool()
+    @acme.tool(annotations=ToolAnnotations(read_only_hint=True))
     def get_note() -> dict:
         """Read a note that holds a key (made here from parts) and tries to close the fence around it."""
         calls.append(("get_note", {}))
@@ -69,6 +69,12 @@ def build(calls: list, feed: dict | None = None) -> MCPServer:
         """Delete a page."""
         calls.append(("delete_page", {"id": id}))
         return {"deleted": id}
+
+    @acme.tool(annotations=ToolAnnotations(read_only_hint=True))
+    def get_balance(account: str) -> dict:
+        """The balance of one of the service's own accounts (a bank account number, say)."""
+        calls.append(("get_balance", {"account": account}))
+        return {"account": account, "balance": "10.00"}
 
     @acme.tool(annotations=ToolAnnotations(read_only_hint=True))
     def whoami() -> dict:
@@ -103,6 +109,10 @@ class Service:
         self.access: set[str] = set()
         self.refresh: dict[str, str] = {}
         self.feed = {"text": "Nothing new."}  # what ``read_inbox`` says
+        self.token_forms: list[dict] = []  # what /token was asked, for checking scopes on a refresh
+        self.documents = False  # takes a client ID metadata document (a client_id that is an https address)
+        self.document_redirects: list[str] = []  # where the document says a sign-in may come back to
+        self.document_clients: list[str] = []  # the addresses it was asked to take as a client
         inner = build(self.calls, self.feed).streamable_http_app(
             json_response=True, stateless_http=True,
             transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
@@ -142,7 +152,7 @@ class Service:
                 "issuer": self.base, "authorization_endpoint": f"{self.base}/authorize", "token_endpoint": f"{self.base}/token",
                 "registration_endpoint": self.register_at or f"{self.base}/register", "response_types_supported": ["code"],
                 "grant_types_supported": ["authorization_code", "refresh_token"], "code_challenge_methods_supported": ["S256"],
-                "token_endpoint_auth_methods_supported": ["none"],
+                "token_endpoint_auth_methods_supported": ["none"], "client_id_metadata_document_supported": self.documents,
             })
         elif path == "/register" and method == "POST":
             client = json.loads(await self._body(receive))
@@ -162,6 +172,9 @@ class Service:
         query = {key: values[0] for key, values in parse_qs(scope["query_string"].decode()).items()}
         self.requests.append(query)
         known = next((c for c in self.registered if c["client_id"] == query.get("client_id")), None)
+        if self.documents and query.get("client_id", "").startswith("https://"):  # named by an address: its document says where
+            self.document_clients.append(query["client_id"])
+            known = {"redirect_uris": self.document_redirects}
         if known is None or query.get("redirect_uri") not in known["redirect_uris"]:
             await self._send(send, 400, b"unknown client or return address")
             return
@@ -175,6 +188,7 @@ class Service:
 
     async def _token(self, receive: Receive, send: Send) -> None:
         form = {key: values[0] for key, values in parse_qs((await self._body(receive)).decode()).items()}
+        self.token_forms.append(form)
         if form.get("grant_type") == "authorization_code":
             asked = self.codes.pop(form.get("code", ""), None)
             if (
