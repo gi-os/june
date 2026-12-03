@@ -137,6 +137,20 @@ struct NotificationsStoreTests {
         #expect(store.settings?.kinds == kinds)
     }
 
+    @Test func twoPhonesChangingDifferentKindsBothStick() async {
+        // Both phones opened the screen before either changed anything, so each holds the old picture of the other's kind.
+        let state = MockPushState()
+        let phone = NotificationsStore(api: MockJuneAPI(pushState: state), system: FakePush())
+        let tablet = NotificationsStore(api: MockJuneAPI(pushState: state), system: FakePush())
+        await phone.load()
+        await tablet.load()
+        await phone.setKind(\.suggestions, false)
+        await tablet.setKind(\.recap, false)   // its own list still shows Suggestions on
+        let kinds = state.currentSettings().kinds
+        #expect(kinds.suggestions == false)
+        #expect(kinds.recap == false)
+    }
+
     @Test func quietHoursTurnOnWithTheUsualHoursAndOffAgain() async {
         let state = MockPushState()
         _ = state.update(NotificationSettingsPatch(quiet: .clear))
@@ -318,6 +332,30 @@ struct PushLinkTests {
         app.open(notification: PushPayload(link: "june://meetings/mtg_1"))
         #expect(!app.notificationSettingsRoute)
         #expect(app.meetingRoute == "mtg_1")
+    }
+
+    @Test func aFinishedProposalOpensWhatJuneDidNotTheProposal() {
+        // What the server sends for "done": a proposal id and a link to the activity page, in the info category.
+        let app = app()
+        app.open(notification: PushPayload(cardId: "card_1", proposalId: "prop_latte", link: "june://activity", category: "june.info"))
+        #expect(app.activityRoute)
+        #expect(app.proposalRoute == nil)
+    }
+
+    @Test func approvalsOpenTheProposalWhateverTheirLink() {
+        for category in ["june.needs_you", "june.needs_you.cost"] {
+            let app = app()
+            app.open(notification: PushPayload(proposalId: "prop_email", link: "june://today", category: category))
+            #expect(app.proposalRoute == "prop_email")
+        }
+    }
+
+    @Test func browserHelpClosesAnOpenProposal() {
+        let app = app()
+        app.proposalRoute = "prop_latte"
+        app.open(notification: PushPayload(link: "june://browser", category: "june.needs_you"))
+        #expect(app.proposalRoute == nil)
+        #expect(app.browserRoute)
     }
 
     @Test func aTapOnAProposalClosesSettingsToo() {

@@ -61,32 +61,41 @@ extension AppStore {
         }
     }
 
-    /// Called whenever the client is rebuilt. When the connection changed, notifications from the old one are cleared.
-    func notePushConnection(server: String, token: String?) {
+    /// Called whenever the client is rebuilt. When the connection changed, notifications from the old one are cleared, and
+    /// the old server is told to stop pushing to this phone (best effort: the payload names no server, so a push that
+    /// still came from it could not be told apart from the new one's).
+    func notePushConnection(server: String, token: String?, previous: (any JuneAPI)?) {
         let identity = PushConnection.identity(server: server, token: token, sample: useSampleData)
         if PushConnection.mark(identity: identity, defaults: defaults) {
             UNUserNotificationCenter.current().removeAllDeliveredNotifications()
+            if let old = previous as? HTTPJuneAPI, old.token != nil { Task { try? await old.unregisterPush() } }
         }
     }
 
     var pushConnectionSince: Date? { PushConnection.since(defaults) }
 
-    /// A tap on a notification. A proposal opens where you approve it (Face ID runs there when it costs money);
-    /// anything else opens its link.
+    /// Closes whatever would cover where a notification leads: Settings, What June Did, the notification settings, and on a
+    /// phone a proposal, draft, money or browser sheet. Only notifications do this; moving around in the app keeps its backs.
+    private func closeCoveringScreens() {
+        if showSettings { applyServerAddress() }
+        showSettings = false
+        activityRoute = false
+        notificationSettingsRoute = false
+        proposalRoute = nil; draftRoute = nil; moneyRoute = false; browserRoute = false; wikiRoute = nil; meetingRoute = nil
+    }
+
+    /// A tap on a notification. An approval (`june.needs_you` and its cost twin, or one the app posted itself) opens the
+    /// proposal, where you approve it (Face ID runs there when it costs money). Everything else (a finished proposal, a
+    /// reminder, the recap, browser help) opens its link, even when it also names a proposal.
     func open(notification payload: PushPayload?) {
         guard let payload else { return }
-        if let id = payload.proposalId {
-            if showSettings { applyServerAddress() }
-            showSettings = false
-            activityRoute = false
-            notificationSettingsRoute = false
+        let category = payload.category.flatMap(PushCategory.init(rawValue:))
+        let isApproval = category == nil || category == .needsYou || category == .needsYouCost
+        if let id = payload.proposalId, isApproval || payload.link == nil {
+            closeCoveringScreens()
             perform(Action(id: "push", label: "", kind: .approve, target: id))
         } else if let link = payload.link {
-            // Whatever is open would cover where the link leads. The ones that open a sheet of their own set it again.
-            if showSettings { applyServerAddress() }
-            showSettings = false
-            activityRoute = false
-            notificationSettingsRoute = false
+            closeCoveringScreens()   // links that open a sheet of their own set it again
             openLink(link)
         }
     }

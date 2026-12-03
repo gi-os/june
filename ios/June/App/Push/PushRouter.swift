@@ -16,14 +16,19 @@ struct PushActionRunner: Sendable {
 
     var fetch: @Sendable (_ id: String) async throws -> Proposal
     var decide: @Sendable (_ id: String, _ decision: ProposalDecisionRequest.Decision, _ revision: Int?) async throws -> Proposal
+    /// True when this phone signs its approvals on this connection (contract 0.10). The server turns an unsigned approval
+    /// down, and a signed one needs the approval screen's check of what is being approved, so those go to the app.
+    var phoneSigns: Bool
 
-    init(fetch: @escaping @Sendable (String) async throws -> Proposal,
+    init(phoneSigns: Bool = false,
+         fetch: @escaping @Sendable (String) async throws -> Proposal,
          decide: @escaping @Sendable (String, ProposalDecisionRequest.Decision, Int?) async throws -> Proposal) {
-        self.fetch = fetch; self.decide = decide
+        self.phoneSigns = phoneSigns; self.fetch = fetch; self.decide = decide
     }
 
-    init(api: any JuneAPI) {
-        self.init(fetch: { try await api.proposal(id: $0) },
+    init(api: any JuneAPI, phoneSigns: Bool = false) {
+        self.init(phoneSigns: phoneSigns,
+                  fetch: { try await api.proposal(id: $0) },
                   decide: { try await api.decideProposal(id: $0, decision: $1, revision: $2) })
     }
 
@@ -37,7 +42,7 @@ struct PushActionRunner: Sendable {
             // money: that needs the app and Face ID, whatever category the notification came in.
             guard let revision = payload?.revision else { return .needsApp }
             guard let proposal = try? await fetch(id) else { return .failed }
-            if proposal.cost != nil { return .needsApp }
+            if proposal.cost != nil || proposal.intent != nil || phoneSigns { return .needsApp }
             guard proposal.status == .waiting, proposal.revision == nil || proposal.revision == revision else { return .changed }
             return await send(id, .approve, revision: revision)
         }
@@ -98,7 +103,7 @@ final class PushRouter {
                 await followUp(.changed, payload: payload)
                 return
             }
-            let outcome = await PushActionRunner(api: api).run(action, payload: payload)
+            let outcome = await PushActionRunner(api: api, phoneSigns: app.signingKeys() != nil).run(action, payload: payload)
             if outcome != .done { await followUp(outcome, payload: payload) }
         }
     }

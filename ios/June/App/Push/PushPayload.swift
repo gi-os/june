@@ -9,9 +9,11 @@ struct PushPayload: Equatable, Sendable {
     var revision: Int?
     /// `june://…`, opened through the app's link handling.
     var link: String?
+    /// `aps.category`: what kind of notification it is (`PushCategory`). Nil for ones the app posts itself.
+    var category: String?
 
-    init(cardId: String? = nil, proposalId: String? = nil, revision: Int? = nil, link: String? = nil) {
-        self.cardId = cardId; self.proposalId = proposalId; self.revision = revision; self.link = link
+    init(cardId: String? = nil, proposalId: String? = nil, revision: Int? = nil, link: String? = nil, category: String? = nil) {
+        self.cardId = cardId; self.proposalId = proposalId; self.revision = revision; self.link = link; self.category = category
     }
 
     /// Reads a notification's `userInfo`. Nil when it carries no `june` object (the app just opens).
@@ -21,6 +23,7 @@ struct PushPayload: Equatable, Sendable {
             guard let value = june[key] as? String, !value.isEmpty else { return nil }
             return value
         }
+        category = (userInfo["aps"] as? [String: Any])?["category"] as? String
         cardId = text("card_id")
         proposalId = text("proposal_id")
         link = text("link")
@@ -40,7 +43,9 @@ struct PushPayload: Equatable, Sendable {
         if let proposalId { june["proposal_id"] = proposalId }
         if let revision { june["revision"] = revision }
         if let link { june["link"] = link }
-        return ["june": june]
+        var out: [String: Any] = ["june": june]
+        if let category { out["aps"] = ["category": category] }
+        return out
     }
 }
 

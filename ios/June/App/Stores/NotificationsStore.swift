@@ -174,12 +174,11 @@ final class NotificationsStore {
         await patch(NotificationSettingsPatch(on: on))
     }
 
-    /// Turns one kind on or off. Every kind goes out together, from the latest local state, so quick taps add up.
+    /// Turns one kind on or off. Only that kind goes out, so a change made on another phone to a different one stays.
     func setKind(_ keyPath: WritableKeyPath<NotificationSettings.Kinds, Bool>, _ on: Bool) async {
-        guard var kinds = settings?.kinds else { return }
-        kinds[keyPath: keyPath] = on
-        settings?.kinds = kinds
-        await patch(NotificationSettingsPatch(kinds: kinds))
+        guard settings != nil, let name = NotificationSettings.Kinds.wireNames[keyPath] else { return }
+        settings?.kinds[keyPath: keyPath] = on
+        await patch(NotificationSettingsPatch(kinds: [name: on]))
     }
 
     func setQuietHours(_ on: Bool) async {

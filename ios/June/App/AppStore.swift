@@ -246,6 +246,7 @@ final class AppStore {
     }
 
     private func rebuildAPI() {
+        let previousAPI = api
         resetForNewConnection()
         apiVersion += 1
         appliedServerURL = HTTPJuneAPI.normalizedAddress(serverURL)
@@ -259,7 +260,7 @@ final class AppStore {
                 Task { @MainActor in self?.handleUnauthorized(server: address, token: token) }
             }
         }
-        notePushConnection(server: appliedServerURL, token: appliedToken)
+        notePushConnection(server: appliedServerURL, token: appliedToken, previous: previousAPI)
     }
 
     /// True when the address in the field is the server the client talks to, however it's spelled.

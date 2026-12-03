@@ -42,10 +42,13 @@ struct NotificationSettingsCodingTests {
         #expect(on["quiet"] == nil)
     }
 
-    @Test func patchSendsKindsWholeWithSnakeCaseKeys() throws {
-        let patch = NotificationSettingsPatch(kinds: .init(needsYou: true, reminders: true, done: false, suggestions: true, recap: false))
-        let kinds = try #require(try encoded(patch)["kinds"] as? [String: Bool])
-        #expect(kinds == ["needs_you": true, "reminders": true, "done": false, "suggestions": true, "recap": false])
+    @Test func patchSendsOnlyTheKindThatChangedByItsWireName() throws {
+        let kinds = try #require(try encoded(NotificationSettingsPatch(kinds: ["needs_you": false]))["kinds"] as? [String: Bool])
+        #expect(kinds == ["needs_you": false])
+        #expect(NotificationSettings.Kinds.wireNames.values.sorted() == ["done", "needs_you", "recap", "reminders", "suggestions"])
+        var all = NotificationSettings.Kinds()
+        all.apply(["suggestions": false, "recap": false, "something_new": false])
+        #expect(all == .init(needsYou: true, reminders: true, done: true, suggestions: false, recap: false))
     }
 
     @Test func patchSetsAndClearsQuietHours() throws {
@@ -92,7 +95,8 @@ struct PushPayloadTests {
             "june": ["card_id": "card_1", "proposal_id": "prop_email", "revision": 3, "link": "june://today"]
         ]
         let payload = try #require(PushPayload(userInfo: info))
-        #expect(payload == PushPayload(cardId: "card_1", proposalId: "prop_email", revision: 3, link: "june://today"))
+        #expect(payload == PushPayload(cardId: "card_1", proposalId: "prop_email", revision: 3, link: "june://today",
+                                       category: "june.proposal"))
     }
 
     @Test func fieldsAreOptional() throws {
@@ -111,7 +115,7 @@ struct PushPayloadTests {
     }
 
     @Test func aNotificationJuneSendsItselfOpensTheSameThing() {
-        let payload = PushPayload(proposalId: "prop_1", revision: 4, link: "june://today")
+        let payload = PushPayload(proposalId: "prop_1", revision: 4, link: "june://today", category: "june.info")
         #expect(PushPayload(userInfo: payload.userInfo) == payload)
     }
 }
@@ -229,6 +233,25 @@ struct PushActionRunnerTests {
         let calls = Calls()
         let outcome = await runner(proposal(), calls: calls).run(.approve, payload: PushPayload(proposalId: "prop_1"))
         #expect(outcome == .needsApp)
+        #expect(calls.all.isEmpty)
+    }
+
+    @Test func aPhoneThatSignsApprovesInTheApp() async {
+        let calls = Calls()
+        var signing = runner(proposal(), calls: calls)
+        signing.phoneSigns = true
+        #expect(await signing.run(.approve, payload: payload) == .needsApp)
+        #expect(calls.all.isEmpty)   // nothing unsigned goes out
+        // Deny needs no signature.
+        #expect(await signing.run(.deny, payload: payload) == .done)
+        #expect(calls.all.map(\.decision) == [.deny])
+    }
+
+    @Test func aProposalWithAnIntentIsApprovedInTheApp() async {
+        let calls = Calls()
+        var p = proposal()
+        p.intent = Intent(fields: ["proposal_id": .string("prop_1"), "revision": .number(3)])
+        #expect(await runner(p, calls: calls).run(.approve, payload: payload) == .needsApp)
         #expect(calls.all.isEmpty)
     }
 

@@ -32,7 +32,7 @@ final class MockPushState: @unchecked Sendable {
     func update(_ patch: NotificationSettingsPatch) -> NotificationSettings {
         locked {
             if let on = patch.on { settings.on = on }
-            if let kinds = patch.kinds { settings.kinds = kinds }
+            if let kinds = patch.kinds { settings.kinds.apply(kinds) }
             switch patch.quiet {
             case .set(let quiet): settings.quiet = quiet
             case .clear: settings.quiet = nil

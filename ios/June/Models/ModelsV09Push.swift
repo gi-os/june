@@ -42,6 +42,16 @@ struct NotificationSettings: Codable, Hashable, Sendable {
             self.suggestions = suggestions; self.recap = recap
         }
 
+        /// The name each kind has on the wire.
+        static var wireNames: [WritableKeyPath<Kinds, Bool>: String] {
+            [\.needsYou: "needs_you", \.reminders: "reminders", \.done: "done", \.suggestions: "suggestions", \.recap: "recap"]
+        }
+
+        /// Applies the kinds of a `PATCH` (by wire name); a name this app doesn't know is left out.
+        mutating func apply(_ changes: [String: Bool]) {
+            for (path, name) in Self.wireNames { if let on = changes[name] { self[keyPath: path] = on } }
+        }
+
         /// A kind the server leaves out counts as on, so a newer or older server doesn't switch things off by accident.
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -83,7 +93,8 @@ struct NotificationSettings: Codable, Hashable, Sendable {
     }
 }
 
-/// `PATCH /notifications`. Only what changed goes out. Kinds are sent whole, so quick taps add up.
+/// `PATCH /notifications`. Only what changed goes out. That includes the kinds: one entry for the kind you flipped, so
+/// another phone's change to a different kind isn't undone by this one's older picture of it.
 struct NotificationSettingsPatch: Encodable, Equatable, Sendable {
     enum Quiet: Equatable, Sendable {
         case set(NotificationSettings.Quiet)
@@ -91,7 +102,8 @@ struct NotificationSettingsPatch: Encodable, Equatable, Sendable {
         case clear
     }
     var on: Bool?
-    var kinds: NotificationSettings.Kinds?
+    /// By the wire name: `needs_you`, `reminders`, `done`, `suggestions`, `recap`.
+    var kinds: [String: Bool]?
     var quiet: Quiet?
 
     enum CodingKeys: String, CodingKey { case on, kinds, quiet }
