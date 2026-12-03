@@ -114,6 +114,7 @@ from .rooms import Rooms
 from .redact import fence
 from .sentinel import Sentinel
 from .memory.pagefile import Source as PageSource
+from .jobs import Jobs
 from .schedule import Schedule
 from .skills import SkillError, SkillStore
 from .taint import LinkFilter, Outside, pages_outside, said_by_owner
@@ -383,6 +384,7 @@ class State:
         self.worker = Worker(self)
         # What June is asked to do later (reminders, tasks), and the tools that reach mail, Messages, the calendar and drafts.
         self.schedule = Schedule(self)
+        self.jobs = Jobs(self)  # the list of what she does on her own: owner, budget, runs, the gate (jobs.py)
         self.agent_tools = AgentTools(self)
 
     # --- starting and stopping ---

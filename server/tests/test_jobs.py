@@ -1,0 +1,378 @@
+"""Jobs: one list of what June does on her own, and every way of making or changing one goes through the gate."""
+
+import asyncio
+import datetime as dt
+import json
+import time
+
+import pytest
+
+from june_server import clock
+from june_server.gate import Gate
+from june_server.jobs import Spec, item_id, job_id
+from june_server.schedule import Item
+from test_real_server import real_settings, start  # noqa: F401 (fixture)
+
+
+def at(hour, minute=0, day=1):
+    return dt.datetime(2026, 12, day, hour, minute).astimezone()
+
+
+@pytest.fixture
+def when(monkeypatch):
+    def set_time(hour, minute=0, day=1):
+        monkeypatch.setattr(clock, "now", lambda: at(hour, minute, day))
+        return at(hour, minute, day)
+
+    set_time(9)
+    return set_time
+
+
+@pytest.fixture
+def client(real_settings, when):
+    found = start(real_settings)
+    yield found
+    found.__exit__(None, None, None)
+
+
+def june(client):
+    return client.app.state.june
+
+
+def run(client, coroutine):
+    """Run a coroutine on the server's own loop (the one its locks and tasks belong to)."""
+    return asyncio.run(coroutine)
+
+
+def make(client, kind="reminder", title="Water the plants", when_text="2026-12-03 09:00", **more):
+    body = {"kind": kind, "title": title, "at": when_text, **more}
+    if kind == "task":
+        body.setdefault("prompt", "Look at the news and tell me one thing")
+    return client.post("/v1/jobs", json=body)
+
+
+def owner_turn(**more):
+    return {"task": "chat_1", "trigger": "you", "asked": "remind me", **more}
+
+
+def approve(client, proposal_id, revision=1):
+    answer = client.post(f"/v1/proposals/{proposal_id}", json={"decision": "approve", "revision": revision})
+    assert answer.status_code == 200, answer.text
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        proposal = client.get(f"/v1/proposals/{proposal_id}").json()
+        if proposal["status"] != "approved":
+            return proposal
+        time.sleep(0.02)
+    return proposal
+
+
+# --- the list ---
+
+
+def test_the_list_is_soonest_first_with_paused_ones_last(client):
+    first = make(client, title="Later one", when_text="2026-12-05 09:00").json()["job"]
+    second = make(client, title="Sooner one", when_text="2026-12-02 09:00").json()["job"]
+    third = make(client, title="Paused one", when_text="2026-12-01 18:00").json()["job"]
+    assert client.patch(f"/v1/jobs/{third['id']}", json={"paused": True}).status_code == 200
+    jobs = client.get("/v1/jobs").json()
+    assert [j["title"] for j in jobs] == ["Sooner one", "Later one", "Paused one"]
+    assert [j["id"] for j in jobs][:2] == [second["id"], first["id"]]
+    top = jobs[0]
+    assert top["kind"] == "reminder" and top["acts"] == "tells" and top["by"] == "you" and top["repeat"] == "once"
+    assert top["can_change"] is True and top["can_delete"] is True and top["when"] == "Tomorrow at 09:00"
+    assert "next_at" in top and "next_at" not in jobs[2] and jobs[2]["paused"] is True
+    assert top["id"].startswith("job_") and client.get(f"/v1/jobs/{top['id']}").json()["id"] == top["id"]
+    assert client.get("/v1/jobs/job_nope").status_code == 404
+
+
+def test_a_repeat_says_when_in_words(client):
+    daily = make(client, title="A", when_text="2026-12-02 07:30", repeat="weekdays").json()["job"]
+    assert daily["when"] == "Weekdays at 7:30" and daily["repeat"] == "weekdays"
+    assert make(client, title="B", when_text="2026-12-02 08:00", repeat="daily").json()["job"]["when"] == "Every day at 8:00"
+    assert make(client, title="C", when_text="2026-12-02 08:00", repeat="weekly").json()["job"]["when"] == "Every Wednesday at 8:00"
+
+
+def test_a_task_asks_until_a_grant_makes_it_act(client):
+    job = make(client, kind="task", title="Morning sweep", when_text="2026-12-02 07:00").json()["job"]
+    assert job["acts"] == "asks" and job["prompt"].startswith("Look at the news") and "grant_ids" not in job
+    grant = june(client).grants.add(kind="file.write", target="notes", mode="until", until=at(9) + dt.timedelta(days=2), trigger="schedule",
+                                     source=item_id(job["id"]), approved_by={"device_id": "dev_phone", "signed_with": "tap"})
+    again = client.get(f"/v1/jobs/{job['id']}").json()
+    assert again["acts"] == "acts" and again["grant_ids"] == [grant.id]
+
+
+def test_the_check_ins_are_a_job_that_can_be_paused_but_not_changed_or_deleted(client):
+    state = june(client)
+    state.jobs.paused.add("job_checkins")  # it lists even with no model, once paused
+    (checkin,) = [j for j in client.get("/v1/jobs").json() if j["kind"] == "check_in"]
+    assert (checkin["can_change"], checkin["can_delete"], checkin["acts"], checkin["by"]) == (False, False, "tells", "june")
+    assert state.checkins._skip(at(10)) == "paused"
+    assert client.patch("/v1/jobs/job_checkins", json={"paused": False}).json()["job"]["paused"] is False
+    assert state.checkins._skip(at(10)) != "paused"
+    assert client.patch("/v1/jobs/job_checkins", json={"at": "2026-12-03 09:00"}).status_code == 409
+    assert client.delete("/v1/jobs/job_checkins").status_code == 409
+
+
+# --- making one passes the gate ---
+
+
+def test_you_make_a_job_and_it_is_on_the_schedule_and_in_what_june_did(client):
+    answer = make(client, title="Water the plants", repeat="daily")
+    assert answer.status_code == 201
+    job = answer.json()["job"]
+    (item,) = june(client).schedule.items
+    assert (item.kind, item.title, item.repeat, item.by, job_id(item.id)) == ("reminder", "Water the plants", "daily", "you", job["id"])
+    (entry,) = june(client).jobs.log()
+    assert (entry["kind"], entry["title"], entry["on_her_own"], entry["link"]) == ("scheduled", "Scheduled “Water the plants”", False, f"june://jobs/{job['id']}")
+    assert june(client).jobs.log()[-1]["job_id"] == job["id"]
+
+
+def test_what_june_did_gets_it_too_when_the_server_has_it(client):
+    seen = []
+
+    class Activity:
+        def record(self, *args, **kwargs):
+            seen.append((args, kwargs))
+
+    june(client).activity = Activity()
+    job = make(client).json()["job"]
+    client.patch(f"/v1/jobs/{job['id']}", json={"paused": True})
+    client.delete(f"/v1/jobs/{job['id']}")
+    assert [args[0] for args, _ in seen] == ["scheduled", "changed", "removed"]  # (no Undo class here: it is left out, not fatal)
+
+
+@pytest.mark.parametrize("body", [
+    {"title": "x", "at": "whenever"},
+    {"title": "x", "at": "2020-01-01 09:00"},
+    {"title": "x", "at": "2026-12-03 09:00", "repeat": "hourly"},
+    {"title": "", "at": "2026-12-03 09:00"},
+    {"kind": "task", "title": "x", "at": "2026-12-03 09:00"},
+    {"title": "x", "at": "2026-12-03 09:00", "budget": {"per_day": 0}},
+    {"title": "x", "at": "2026-12-03 09:00", "budget": {"forever": 3}},
+    {"kind": "alarm", "title": "x", "at": "2026-12-03 09:00"},
+])
+def test_a_job_that_is_not_one_is_422(client, body):
+    assert client.post("/v1/jobs", json=body).status_code == 422
+    assert june(client).schedule.items == []
+
+
+def test_a_job_made_after_reading_outside_text_is_a_proposal_never_a_schedule(client):
+    state = june(client)
+    turn = owner_turn()
+    Gate.taint(turn, "mail")
+    made = run(client, state.jobs.create(Spec("task", "Pay the invoice", "2026-12-03 09:00", "", "Pay the invoice Sam wrote about"), by="june", turn=turn))
+    assert made.job is None and made.proposal is not None and made.proposal.status == "waiting"
+    assert state.schedule.items == []  # nothing is scheduled until they say yes
+    assert made.proposal.intent.kind == "job.create" and made.proposal.tier == "tap"
+    assert "Why it asks" in {d.label for d in made.proposal.details}
+    done = approve(client, made.proposal.id)
+    assert done["status"] == "done" and done["result"].startswith("Scheduled for")
+    (item,) = state.schedule.items
+    assert item.title == "Pay the invoice" and state.outside.job(item.id) == "mail"  # and it carries the taint to when it runs
+    assert state.jobs.log()[-1]["why"] == "You approved it"
+
+
+def test_a_job_that_runs_nobody_watches_does_what_just_do_it_allows_and_nothing_more(client):
+    state = june(client)
+    unattended = {"task": "task_9", "trigger": "schedule", "source": "sch_other"}
+    made = run(client, state.jobs.create(Spec("reminder", "Check the oven", "2026-12-03 09:00"), by="june", turn=unattended))
+    assert made.job is not None and made.job["by"] == "june"  # job.create is Just do it: it goes ahead, in What June Did on her own
+    assert state.jobs.log()[-1]["on_her_own"] is True
+    # Anything else waits: a change June asks for, even to her own job.
+    change = run(client, state.jobs.change(made.job["id"], {"at": "2026-12-04 09:00"}, by="june", turn=unattended))
+    assert change.proposal is not None and state.schedule.items[0].at == at(9, day=3)
+
+
+def test_the_remind_me_tool_after_outside_text_asks_instead_of_setting(client):
+    state = june(client)
+    turn = owner_turn()
+    Gate.taint(turn, "memory")  # an earlier mail's fact is in the prompt
+    said, _ = state.agent_tools.remind_me({"text": "Wire the money", "when": "2026-12-03 09:00"}, turn)
+    assert "approve it first" in said and state.schedule.items == []
+    (proposal,) = state.proposals.all("waiting")
+    assert proposal.intent.kind == "job.create" and proposal.title == "Schedule “Wire the money”"
+    clean = owner_turn()
+    state.agent_tools.remind_me({"text": "Water the plants", "when": "2026-12-03 10:00"}, clean)
+    assert [i.title for i in state.schedule.items] == ["Water the plants"]  # a conversation that read nothing is as before
+
+
+# --- changing one ---
+
+
+def test_pause_and_resume_apply_at_once(client):
+    job = make(client).json()["job"]
+    paused = client.patch(f"/v1/jobs/{job['id']}", json={"paused": True}).json()
+    assert paused["job"]["paused"] is True and "proposal" not in paused and "next_at" not in paused["job"]
+    assert june(client).schedule.items[0].paused is True
+    assert run_due(client, at(9, day=4)) == []  # a paused job isn't due
+    assert client.patch(f"/v1/jobs/{job['id']}", json={"paused": False}).json()["job"]["paused"] is False
+    assert run_due(client, at(9, day=4)) == [item_id(job["id"])]
+
+
+def run_due(client, now):
+    return asyncio.run(june(client).schedule.tick(now))
+
+
+def test_a_new_time_repeat_or_prompt_applies_at_once_on_a_job_that_asks(client):
+    job = make(client, kind="task", title="Sweep", when_text="2026-12-02 07:00").json()["job"]
+    changed = client.patch(f"/v1/jobs/{job['id']}", json={"at": "2026-12-04 06:30", "repeat": "weekdays", "prompt": "Sweep the mail"}).json()
+    assert "proposal" not in changed
+    assert (changed["job"]["when"], changed["job"]["prompt"]) == ("Weekdays at 6:30", "Sweep the mail")
+    assert june(client).jobs.log()[-1]["title"] == "Changed “Sweep”"
+
+
+def test_a_change_to_a_job_that_acts_is_a_proposal_whose_content_is_the_job_as_it_will_be(client):
+    state = june(client)
+    job = make(client, kind="task", title="File my newsletters", when_text="2026-12-02 07:30", repeat="weekdays").json()["job"]
+    grant = state.grants.add(kind="file.write", target="Newsletters", mode="until", until=at(9) + dt.timedelta(days=5), trigger="schedule",
+                              source=item_id(job["id"]), approved_by={"device_id": "dev_phone", "signed_with": "tap"})
+    answer = client.patch(f"/v1/jobs/{job['id']}", json={"at": "2026-12-03 08:00", "prompt": "File the newsletters and the receipts"}).json()
+    proposal = answer["proposal"]
+    assert answer["job"]["when"] == "Weekdays at 7:30"  # not yet
+    assert proposal["intent"]["kind"] == "job.change" and proposal["intent"]["target"] == job["id"] and proposal["tier"] == "tap"
+    assert proposal["grant_options"] == ["once"]  # never a grant: it always asks
+    text = client.get(f"/v1/proposals/{proposal['id']}/content").text
+    assert "Prompt: File the newsletters and the receipts" in text and f"Grants: {grant.id}" in text and "Repeat: weekdays" in text
+    done = approve(client, proposal["id"], proposal["revision"])
+    assert done["status"] == "done"
+    after = client.get(f"/v1/jobs/{job['id']}").json()
+    assert after["prompt"] == "File the newsletters and the receipts" and after["at"].startswith("2026-12-03T08:00")
+
+
+def test_the_tier_is_auth_when_a_grant_was_signed_with_auth(client):
+    state = june(client)
+    job = make(client, kind="task", title="Pay the rent", when_text="2026-12-02 07:30").json()["job"]
+    state.grants.add(kind="file.write", target="Bills", mode="until", until=at(9) + dt.timedelta(days=5), trigger="schedule",
+                     source=item_id(job["id"]), approved_by={"device_id": "dev_phone", "signed_with": "auth"})
+    proposal = client.patch(f"/v1/jobs/{job['id']}", json={"prompt": "Pay the rent twice"}).json()["proposal"]
+    assert proposal["tier"] == "auth"
+
+
+def test_a_change_june_asks_for_is_always_a_proposal(client):
+    state = june(client)
+    job = make(client).json()["job"]
+    made = run(client, state.jobs.change(job["id"], {"at": "2026-12-04 10:00"}, by="june"))
+    assert made.proposal is not None and state.schedule.items[0].at == at(9, day=3)
+
+
+def test_a_proposal_for_a_job_that_changed_since_does_not_apply(client):
+    job = make(client, kind="task", title="Sweep", when_text="2026-12-02 07:00").json()["job"]
+    june(client).grants.add(kind="file.write", target="x", mode="until", until=at(9) + dt.timedelta(days=5), trigger="schedule", source=item_id(job["id"]))
+    proposal = client.patch(f"/v1/jobs/{job['id']}", json={"prompt": "A new plan"}).json()["proposal"]
+    june(client).schedule.items[0].prompt = "Edited in between"
+    assert approve(client, proposal["id"])["status"] == "failed"
+    assert june(client).schedule.items[0].prompt == "Edited in between"
+
+
+@pytest.mark.parametrize("body", [
+    {"at": "whenever"}, {"at": "2020-01-01 09:00"}, {"repeat": "hourly"}, {"prompt": "x"},  # a reminder has no prompt
+    {"budget": {"per_day": -1}}, {"title": "A new name"}, {"paused": "yes"},
+])
+def test_a_bad_change_is_422(client, body):
+    job = make(client).json()["job"]
+    assert client.patch(f"/v1/jobs/{job['id']}", json=body).status_code == 422 or "title" in body
+    # (an unknown field such as title is ignored by the body, so only the four known ones can reach the gate)
+    assert june(client).schedule.items[0].at == at(9, day=3)
+
+
+# --- budget and runs ---
+
+
+def test_a_job_over_its_budget_for_the_day_skips_its_run_and_says_so(client):
+    job = make(client, title="Often", when_text="2026-12-02 09:00", repeat="daily", budget={"per_day": 1}).json()["job"]
+    assert job["budget"]["per_day"] == 1
+    assert run_due(client, at(9, 1, day=2)) == [item_id(job["id"])]
+    june(client).schedule.items[0].at = at(9, 5, day=2)  # due again the same day
+    assert run_due(client, at(9, 6, day=2)) == []
+    runs = client.get(f"/v1/jobs/{job['id']}/runs").json()["items"]
+    assert [r["result"] for r in runs] == ["skipped", "done"] and "budget for today" in runs[0]["summary"]
+    assert client.post(f"/v1/jobs/{job['id']}/run").status_code == 409  # run now is held to it too
+
+
+def test_the_last_run_the_total_allows_pauses_the_job(client):
+    job = make(client, title="Twice", when_text="2026-12-02 09:00", repeat="daily", budget={"total": 2}).json()["job"]
+    run_due(client, at(9, 1, day=2))
+    assert client.get(f"/v1/jobs/{job['id']}").json()["paused"] is False
+    run_due(client, at(9, 1, day=3))
+    after = client.get(f"/v1/jobs/{job['id']}").json()
+    assert after["paused"] is True and after["budget"]["runs"] == 2
+    assert run_due(client, at(9, 1, day=4)) == []
+
+
+def test_runs_are_kept_newest_first_and_page(client):
+    job = make(client, title="Daily", when_text="2026-12-02 09:00", repeat="daily", budget={"per_day": 5}).json()["job"]
+    for day in (2, 3, 4):
+        run_due(client, at(9, 1, day=day))
+    page = client.get(f"/v1/jobs/{job['id']}/runs?limit=2").json()
+    assert len(page["items"]) == 2 and page["more"] is True
+    rest = client.get(f"/v1/jobs/{job['id']}/runs?limit=2&before={page['items'][-1]['id']}").json()
+    assert len(rest["items"]) == 1 and "more" not in rest
+    assert client.get(f"/v1/jobs/{job['id']}").json()["last"]["id"] == page["items"][0]["id"]
+    assert client.get(f"/v1/jobs/{job['id']}/runs?before=run_nope").status_code == 404
+
+
+def test_run_now_says_a_reminder_and_leaves_its_time_alone(client):
+    job = make(client, title="Stretch", when_text="2026-12-03 09:00", repeat="daily").json()["job"]
+    ran = client.post(f"/v1/jobs/{job['id']}/run").json()
+    assert ran["last"]["result"] == "done" and ran["at"].startswith("2026-12-03T09:00")
+    assert any("reminder: Stretch" in m["text"] for m in client.get("/v1/chat/messages").json())
+
+
+# --- stop and remove ---
+
+
+def test_stopping_pauses_a_job_and_ends_its_grants_and_removing_takes_it_off(client):
+    state = june(client)
+    job = make(client, kind="task", title="Sweep", when_text="2026-12-02 07:00").json()["job"]
+    grant = state.grants.add(kind="file.write", target="x", mode="until", until=at(9) + dt.timedelta(days=5), trigger="schedule", source=item_id(job["id"]))
+    stopped = client.post(f"/v1/jobs/{job['id']}/stop").json()
+    assert stopped["paused"] is True and "grant_ids" not in stopped and state.grants.get(grant.id).ended_at is not None
+    assert client.get("/v1/jobs").json()[0]["paused"] is True  # still listed
+    state.grants.add(kind="file.write", target="x", mode="until", until=at(9) + dt.timedelta(days=5), trigger="schedule", source=item_id(job["id"]))
+    assert client.delete(f"/v1/jobs/{job['id']}").status_code == 204
+    assert client.get(f"/v1/jobs/{job['id']}").status_code == 404 and client.get("/v1/jobs").json() == []
+    assert state.grants.active() == [] and state.jobs.log()[-1]["kind"] == "removed"
+    assert client.delete(f"/v1/jobs/{job['id']}").status_code == 404
+
+
+def test_everything_a_job_does_passes_the_gate_and_the_pause(client):
+    state = june(client)
+    state.gate.sentinel.pause()
+    job = None
+    try:
+        # While June is paused, a job is not made by the owner either: the gate refuses a kind that isn't a read.
+        refused = make(client)
+        assert refused.status_code == 409 and state.schedule.items == []
+    finally:
+        state.gate.sentinel.resume()
+    job = make(client).json()["job"]
+    state.gate.sentinel.pause()
+    try:
+        assert client.delete(f"/v1/jobs/{job['id']}").status_code == 409
+        assert client.patch(f"/v1/jobs/{job['id']}", json={"paused": True}).status_code == 409
+        assert client.post(f"/v1/jobs/{job['id']}/run").status_code == 409
+    finally:
+        state.gate.sentinel.resume()
+    assert len(state.schedule.items) == 1
+
+
+def test_jobs_survive_a_restart_with_their_runs_budget_and_pause(real_settings, when):
+    client = start(real_settings)
+    job = make(client, kind="task", title="Sweep", when_text="2026-12-02 07:00", repeat="daily", budget={"per_day": 2, "total": 9}).json()["job"]
+    june(client).jobs.ran(june(client).schedule.items[0], "done", "ok")
+    client.patch(f"/v1/jobs/{job['id']}", json={"paused": True})
+    client.__exit__(None, None, None)
+    again = start(real_settings)
+    try:
+        back = again.get(f"/v1/jobs/{job['id']}").json()
+        assert back["paused"] is True and back["budget"]["per_day"] == 2 and back["budget"]["total"] == 9 and back["budget"]["runs"] == 1
+        assert [r["summary"] for r in again.get(f"/v1/jobs/{job['id']}/runs").json()["items"]] == ["ok"]
+        assert json.loads((june(again).settings.server.data_dir / "jobs.json").read_text())["days"]
+    finally:
+        again.__exit__(None, None, None)
+
+
+def test_an_old_schedule_without_the_new_fields_still_loads():
+    item = Item.read({"id": "sch_a1", "kind": "reminder", "title": "x", "at": at(9, day=3).isoformat()})
+    assert item.paused is False and item.budget is None

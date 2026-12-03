@@ -116,6 +116,7 @@ KINDS: dict[str, Kind] = {
     # Something that will run later, unattended: a reminder, a scheduled Desk task (whose own steps still pass
     # the gate when it runs). Allowed, as June does it today; agent_tools.py refuses it after outside text.
     "job.create": Kind("allow", limit=(60, HOUR)),  # above the schedule's own cap of 20 waiting (schedule.MOST_BY_JUNE)
+    "job.change": Kind("allow", limit=(60, HOUR)),  # pause, resume or move a job; jobs.py asks anyway when the job acts
     "job.cancel": Kind("allow", limit=(60, HOUR)),
     "draft.write": Kind("allow", limit=(60, HOUR)),  # a draft only the owner can send
     "model.background": Kind("allow", limit=(120, HOUR)),  # a model call June starts herself (check-ins, jobs)

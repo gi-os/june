@@ -134,6 +134,8 @@ class Item:
     by: str = "june"  # who made it: june, or you (a later screen in the app)
     wall: str = ""  # a repeat's clock on the wall, "09:00", kept so one shifted by summer time once doesn't stay shifted
     kept: list[str] = dataclasses.field(default_factory=list)  # what was kept home from the model that wrote it (Claude), as it was then
+    paused: bool = False  # jobs.py: it isn't due while this is on
+    budget: dict | None = None  # jobs.py: {"per_day": n, "total": n}, the most runs it may have
 
     def wall_time(self) -> dt.time | None:
         try:
@@ -160,6 +162,7 @@ class Item:
             model=str(saved.get("model") or ""), made=when(saved.get("made")), tries=int(saved.get("tries") or 0),
             retry_at=when(saved.get("retry_at")), by="you" if saved.get("by") == "you" else "june", wall=str(saved.get("wall") or ""),
             kept=[str(k) for k in saved["kept"]] if isinstance(saved.get("kept"), list) else [],
+            paused=bool(saved.get("paused")), budget=saved["budget"] if isinstance(saved.get("budget"), dict) else None,
         )
 
 
@@ -311,7 +314,7 @@ class Schedule:
 
     @staticmethod
     def _due(item: Item, now: dt.datetime) -> bool:
-        return item.at <= now and (item.retry_at is None or item.retry_at <= now)
+        return item.at <= now and (item.retry_at is None or item.retry_at <= now) and not item.paused
 
     async def tick(self, now: dt.datetime | None = None) -> list[str]:
         """Do what is due. Returns the ids that fired (for tests and the log)."""
@@ -337,9 +340,16 @@ class Schedule:
         if now - item.at > LATE[item.kind]:
             self._missed(item, now)
             return False
+        jobs = getattr(self.state, "jobs", None)  # jobs.py keeps each job's budget and its runs
+        if jobs is not None and (why := jobs.over_budget(item, now)):
+            jobs.ran(item, "skipped", why)
+            self._after(item, now)
+            return False
         if item.kind == "reminder":
             self._remind(item, now)
             self._after(item, now)
+            if jobs is not None:
+                jobs.ran(item, "done", "Said it")
             return True
         return await self._start(item, now)
 
@@ -357,6 +367,8 @@ class Schedule:
         a repeat doesn't drift and the limit on how late it may be keeps counting from the right time."""
         if item.tries >= TRIES:
             self._say(item, f"couldn't start {item.title[:100]}. the model wasn't ready")
+            if (jobs := getattr(self.state, "jobs", None)) is not None:
+                jobs.ran(item, "failed", "The model wasn't ready")
             self._after(item, now)
             return
         item.tries += 1
@@ -378,6 +390,8 @@ class Schedule:
     def _missed(self, item: Item, now: dt.datetime) -> None:
         """It was due while the server was off, and too long ago to be worth saying now."""
         self._say(item, f"i missed this while i was off: {item.title[:100]} ({when_words(item.at, now)})")
+        if (jobs := getattr(self.state, "jobs", None)) is not None:
+            jobs.ran(item, "skipped", "June was off")
         log.info("A scheduled %s was too late to run", item.kind)
         self._after(item, now)
 
@@ -395,7 +409,9 @@ class Schedule:
         before = dataclasses.replace(item)
         self._after(item, now)  # set for its next time (or taken off) and saved BEFORE it starts: a stop in between can't start it twice
         try:
-            self.state.start_task(item.title, agent, item.prompt, trigger="schedule", source=item.id)
+            task = self.state.start_task(item.title, agent, item.prompt, trigger="schedule", source=item.id)
+            if (jobs := getattr(self.state, "jobs", None)) is not None:
+                jobs.ran(item, "running", task_id=getattr(task, "id", None))
         except ApiError as problem:
             log.info("A scheduled task didn't start: %s", problem.message)
             self.items = [before if i.id == before.id else i for i in self.items]  # put back as it was

@@ -1,0 +1,48 @@
+# Jobs
+
+What June will do on her own, and when, as one list you can read and change. One scheduler, [`schedule.py`](../src/june_server/schedule.py); [`jobs.py`](../src/june_server/jobs.py) is the layer on top of it (contract 0.11, "Jobs"). A job has an owner (`by`: you or June), a trigger (`at` and `repeat`), a prompt (a task's instructions), grants, and a budget. Every way of making or changing one goes through the gate.
+
+## What's a job
+
+- A reminder or a Desk task in the schedule, once or on a repeat. Its id is `job_<hex>` for the item `sch_<hex>`; grants and the gate's log use the item id (`sch_…`) as the job's `source`.
+- June's check-ins (`job_checkins`): listed, can be paused, can't be changed or deleted (`can_change`/`can_delete` are `false`).
+- Not built, because `main` has nothing to list: app jobs and the nightly work. They join the list when they land.
+
+## The routes
+
+All hidden from the schema until contract 0.11 is on `main` (`routes/jobs.py`).
+
+| Route | What |
+|---|---|
+| `GET /jobs`, `GET /jobs/{id}`, `GET /jobs/{id}/runs` | The list (soonest first, paused last), one job, its runs (30 days, newest first, `before` and `limit`) |
+| `PATCH /jobs/{id}` | `paused`, `at`, `repeat`, `prompt`, and `budget` (ahead of the contract). Answers `{ "job", "proposal"? }` |
+| `POST /jobs/{id}/run` | Run now, as if its time had come. `409` while it runs, over budget, or while June is paused |
+| `DELETE /jobs/{id}` | Takes it off the schedule and ends its grants |
+| `POST /jobs` | Make one (ahead of the contract, which makes jobs in chat). `201` with the job, or `202` with a proposal |
+| `POST /jobs/{id}/stop` | Pauses it and ends its grants. Ahead of the contract |
+
+## The gate
+
+| Action | Gate kind | What happens |
+|---|---|---|
+| Make | `job.create` | You, watching: goes ahead. **A chat that has read outside text, or a change June asks for: a proposal**, nothing scheduled until you approve it. A run nobody watches follows Just do it (`job.create` is allowed today) and shows in What June Did as June's own |
+| Pause, resume, stop | `job.change` | At once: they only make June do less |
+| New time, repeat, prompt, budget | `job.change` | At once on a job that `tells` or `asks` when you ask. On a job that `acts` (it has grants), or when June asks: a proposal, always. Its content is the job as it will be. Tier `auth` when any of its grants was signed with `auth`, `tap` otherwise. Never a grant (`once` only). It applies only if the job is as it was when the proposal was made |
+| Remove | `job.cancel` | At once, with your tap |
+
+While June is paused the gate refuses all of these.
+
+The `remind_me` and `schedule_task` tools June uses in chat: after outside text is in the conversation they now make a proposal instead of setting a job that carries the taint. Reading outside text in the same turn still refuses outright, as before.
+
+## Budget
+
+Per job, `per_day` (24 for a reminder, 6 for a task) and `total` (none unless set). A run over `per_day` is skipped, says so in its run (`skipped`, "Over its budget for today"), and the repeat moves on. The run that reaches `total` pauses the job. Run now is held to the same budget.
+
+## Runs and What June Did
+
+Runs are in `jobs.json`, 100 per job at most, 30 days. A run of a Desk task shows as the task is now (`running`, `done`, `failed`, `asked`). Making, changing, pausing, stopping and removing a job are written to the log here (`Jobs.log`), and to `state.activity` when the server has What June Did (contract 0.9, #119): with `on_her_own` when June did it, a link `june://jobs/<id>`, and Undo for a job made (it removes it).
+
+## Not built
+
+- Cancelling a Desk task already running when you stop or remove its job: the Desk has no way to do that. It finishes.
+- A run's `activity_ids`, until What June Did is on `main`.
