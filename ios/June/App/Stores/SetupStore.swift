@@ -20,7 +20,7 @@ final class SetupStore {
     private(set) var denied: Set<String> = []
 
     /// `-JuneSetup YES` opens the setup sheet at launch, even with sample data.
-    var forceShow: Bool { UserDefaults.standard.bool(forKey: "JuneSetup") }
+    var forceShow: Bool { LaunchFlags.bool("JuneSetup") }
 
     @ObservationIgnored private let webAuth = WebAuth()
     @ObservationIgnored private unowned let app: AppStore
