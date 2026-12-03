@@ -22,7 +22,9 @@ final class MockGateState: @unchecked Sendable {
     /// Puts everything back as seeded (tests start from it).
     func reset() {
         locked {
-            gate = Self.seedGate(); autonomy = Self.seedAutonomy(); devices = Self.seedDevices(); pending = [:]; counter = 0
+            // The counter keeps going: a proposal id is never used twice, since the sample's proposal list is shared and
+            // keeps the old (decided) one under the same id.
+            gate = Self.seedGate(); autonomy = Self.seedAutonomy(); devices = Self.seedDevices(); pending = [:]
         }
     }
 
