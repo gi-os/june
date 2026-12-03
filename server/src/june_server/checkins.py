@@ -470,7 +470,7 @@ class Checkins:
             late = (today - moment.date()).days
             when = f"at {_hhmm(moment)}" if late == 0 else "yesterday" if late == 1 else f"{late} days ago"
             line = f"{(item.get('title') or 'Reminder').strip()} (due {'today ' if late == 0 else ''}{when})"
-            source("task", "reminder:" + str(item.get("id")), item.get("title") or "Reminder", f"{line} {moment:%B} {moment.day}", moment, outside=False)
+            source("task", "reminder:" + str(item.get("id")), item.get("title") or "Reminder", f"{line} {moment:%B} {moment.day} {moment:%Y-%m-%d}", moment, outside=False)
             return line
 
         if "reminders" not in withheld:

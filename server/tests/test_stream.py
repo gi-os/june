@@ -534,3 +534,62 @@ def test_kept_cards_come_after_what_needs_you_now_so_they_cannot_crowd_it_out(cl
     june(client).today.put(Card(id="card_browser", kind="other", tag="June needs you", pebble="clay", title="Needs you in the browser", actions=[], sources=[], created_at=at(10)))
     first = [c.id for c in june(client).life.today().cards]
     assert "card_browser" in first and first[0] == "card_browser"  # ...until something needs you: that comes first
+
+
+def test_a_month_or_a_weekday_is_in_the_source_when_the_source_has_a_date_that_fits():
+    assert unsupported("Due Dec 5", ["Dune", "due 2026-12-05"]) == []
+    assert unsupported("Due Jan 5", ["Dune", "due 2026-12-05"]) == ["jan", "1/5"]
+    assert unsupported("Due Saturday", ["due 2026-12-05"]) == []  # 5 December 2026 is a Saturday
+    assert unsupported("Due Friday", ["due 2026-12-05"]) == ["friday"]
+    assert unsupported("Due Friday", ["due on Friday"]) == []
+
+
+def test_a_date_written_out_is_one_date_of_a_source_not_a_weekday_here_and_a_day_there():
+    evidence_ = ["14:00 Dentist (in 4 h) December 5 2026-12-05"]  # Saturday 5 December, four hours away
+    assert unsupported("Your dentist is on Saturday Dec 5", evidence_) == []
+    assert unsupported("Your dentist is on Saturday Dec 4", evidence_) == ["12/4"]  # the 4 is the countdown, not the day
+    assert unsupported("Your dentist is on Friday Dec 5", evidence_) == ["friday", "12/5"]
+    assert unsupported("Dentist 5 December 2026", evidence_) == []
+    assert unsupported("Dentist 5 December 2027", evidence_) == ["2027", "12/5"]  # the year is not there, and nor is the date as one
+    assert unsupported("Dentist on the 4th of December", evidence_) == ["12/4"]
+
+
+def test_a_date_is_held_to_its_weekday_even_when_a_source_writes_it_without_one():
+    evidence_ = ["Dentist December 5 2026-12-05"]  # December 5 is written twice, once with no weekday
+    assert unsupported("friday dec 5", evidence_) == ["12/5"]  # lowercase too (the chat voice)
+    assert unsupported("saturday dec 5", evidence_) == []
+    assert unsupported("Dec 5", ["Dentist December 5"]) == []  # nothing to hold a weekday to, and none said
+
+
+def test_the_check_never_raises_on_odd_spellings():
+    for spelling in ["FRİDAY May 8", "ſaturday dec 5", "DECEMBER 5 ", "Mày 8", "May 8th 2026,", "Fri, Dec 32"]:
+        assert isinstance(unsupported(spelling, ["x", "2026-05-08"]), list)
+
+
+def test_each_source_is_read_for_dates_on_its_own():
+    sources = ["Meeting 5", "December 6 call"]  # joined, the first one's 5 would take the second one's December
+    assert unsupported("Call on December 6", sources) == []
+    assert unsupported("Call on 5 December", sources) == ["12/5"]  # a date formed only by joining two sources is not a date
+
+
+def test_a_non_breaking_space_in_a_date_is_a_space():
+    evidence_ = ["14:00 Dentist (in 4 h) 2026-12-05"]
+    for gap in ("\u00a0", "\u202f"):
+        assert unsupported(f"Dentist on Saturday{gap}Dec{gap}4", evidence_) == ["12/4"]  # the day is still held to its date
+        assert unsupported(f"Dentist on Saturday{gap}Dec{gap}5", evidence_) == []
+    assert unsupported("Dentist on Saturday Dec 5", ["Dentist\u00a0December\u00a05", "2026-12-05"]) == []  # and in a source
+
+
+def test_a_written_date_with_a_year_has_its_own_weekday_and_none_is_borrowed_from_another_year():
+    two_years = ["Dec 5 2026 is on the calendar", "Dec 5 2025 was last year", "chat: December 5"]
+    assert unsupported("Saturday Dec 5 2026", two_years) == []  # 5 December 2026 is a Saturday
+    assert unsupported("Friday Dec 5 2025", two_years) == []  # and 5 December 2025 a Friday: each has its own
+    assert unsupported("Sunday Dec 5 2026", two_years) == ["12/5"]  # the vague "December 5" of the chat can't vouch for a weekday or a year
+    assert unsupported("Friday Dec 5", two_years) == []  # no year said: a Friday 5 December is there (2025)
+    assert unsupported("Monday Dec 5", two_years) == ["12/5"]
+
+
+def test_a_weekday_needs_a_source_date_that_has_one():
+    assert unsupported("Saturday Dec 5", ["Dentist December 5"]) == ["12/5"]  # nothing in the sources says what day of the week it is
+    assert unsupported("Dec 5", ["Dentist December 5"]) == []
+    assert unsupported("Dec 5 2026", ["Dentist December 5"]) == ["2026", "12/5"]  # nor which year

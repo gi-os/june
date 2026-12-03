@@ -59,6 +59,8 @@ class TodayCards:
     def remove(self, card_id: str) -> None:
         if self.cards.pop(card_id, None) is not None:
             self._tell(("remove", {"id": card_id}))
+        if self.stream is not None:
+            self.stream.dropped(card_id)
 
     def _tell(self, event: Event) -> None:
         for watcher in self._watchers:
