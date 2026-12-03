@@ -2205,6 +2205,12 @@ class State:
             async def turn(notes) -> None:
                 if self._tightened(brain or self.brain, was):
                     return
+                # It runs in the thread's lane, not in ``job``: the trace knows a wake-up by its task (trace.py),
+                # so the lane counts as carrying on while this turn runs.
+                here = asyncio.current_task()
+                lent = here is not None and here not in self._carrying
+                if lent:
+                    self._carrying.add(here)
                 try:
                     async for kind, value in self.think(
                         text, brain=brain, outside=not fetched, fetched=bool(fetched), acting=who, request=asked,
@@ -2216,6 +2222,9 @@ class State:
                             self.keep(kept, thread)
                 except ModelError as problem:
                     log.warning("Couldn't carry on after an approval: %s", problem)
+                finally:
+                    if lent:
+                        self._carrying.discard(here)
 
             await self.chat.run(thread, turn)
 
