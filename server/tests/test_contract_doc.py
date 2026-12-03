@@ -45,27 +45,76 @@ ARRIVING_IN_OTHER_PULL_REQUESTS |= {
 }
 
 
+# Documented in 0.11 (PR 139), and not in the schema yet. Take each one out when its route is in the schema.
+ARRIVING_IN_OTHER_PULL_REQUESTS |= {
+    # Threads, queue and steer (PR 166).
+    ("GET", "/chat/threads"),
+    ("POST", "/chat/threads"),
+    ("PATCH", "/chat/threads/{}"),
+    ("GET", "/chat/queue"),
+    ("DELETE", "/chat/queue/{}"),
+    ("GET", "/chat/messages/{}/reply"),
+    ("POST", "/chat/steer"),
+    ("POST", "/tasks/{}/steer"),
+    # Profile and instructions (PR 183): served, and left out of the schema until this text is on main.
+    # Drop include_in_schema=False.
+    ("GET", "/settings/pinned"),
+    ("PATCH", "/settings/pinned"),
+    # Web client (PR 187): served, and left out of the schema until this text is on main. Drop include_in_schema=False.
+    ("POST", "/web/passkey/options"),
+    ("POST", "/web/passkey"),
+    ("POST", "/web/session/options"),
+    ("POST", "/web/session"),
+    ("DELETE", "/web/session"),
+    # Stopping a Desk task (no pull request yet).
+    ("POST", "/tasks/{}/stop"),
+    # Connectors: accounts, read only and sign-in (no pull request yet).
+    ("PATCH", "/sources/{}"),
+    ("POST", "/sources/{}/accounts"),
+    ("PATCH", "/sources/{}/accounts/{}"),
+    ("DELETE", "/sources/{}/accounts/{}"),
+    ("POST", "/oauth/callback"),
+    # Drafts folder (PR 212).
+    ("POST", "/drafts/{}/save"),
+    # App packages: the catalog and installing (PR 214).
+    ("GET", "/apps/catalog"),
+    ("POST", "/apps/install"),
+    # App packages: settings and accounts (PR 199).
+    ("PATCH", "/apps/{}"),
+    ("POST", "/apps/{}/accounts"),
+    ("PATCH", "/apps/{}/accounts/{}"),
+    ("DELETE", "/apps/{}/accounts/{}"),
+    ("PUT", "/apps/{}/accounts/{}/key"),
+    # App packages: notes and links (PR 223).
+    ("GET", "/apps/{}/notes"),
+    ("GET", "/apps/{}/links"),
+    ("POST", "/apps/{}/links"),
+    ("DELETE", "/apps/{}/links/{}"),
+    # A package proposal's files (no pull request yet).
+    ("GET", "/proposals/{}/files"),
+    ("GET", "/proposals/{}/files/{}"),
+    # Jobs (PR 209).
+    ("GET", "/jobs"),
+    ("GET", "/jobs/{}"),
+    ("PATCH", "/jobs/{}"),
+    ("DELETE", "/jobs/{}"),
+    ("POST", "/jobs/{}/run"),
+    ("GET", "/jobs/{}/runs"),
+    # Siri, widgets and Live Activities (no pull request yet).
+    ("GET", "/glance"),
+    ("PUT", "/live/{}"),
+    ("DELETE", "/live/{}"),
+}
+
+
 def test_every_documented_endpoint_is_served(anon):
     documented = contract.documented_endpoints()
     assert len(documented) >= 48, "could not read the endpoint tables in docs/api.md"
     assert documented - served(anon.app) - ARRIVING_IN_OTHER_PULL_REQUESTS == set()
 
 
-# Served for contract 0.11 (PR 139), which is not merged yet. Take each one out when docs/api.md has it.
-AHEAD_OF_THE_DOC = {
-    ("POST", "/meetings"),
-    ("GET", "/meetings/{}/transcript"),
-    ("POST", "/meetings/{}/uploads"),
-    ("GET", "/meetings/{}/uploads/{}"),
-    ("PUT", "/meetings/{}/uploads/{}/parts/{}"),
-    ("POST", "/meetings/{}/uploads/{}/done"),
-    ("DELETE", "/meetings/{}/uploads/{}"),
-    ("POST", "/meetings/{}/recording/retry"),
-}
-
-
 def test_nothing_undocumented_is_served(anon):
-    assert served(anon.app) - contract.documented_endpoints() - contract.AHEAD_OF_DOC - AHEAD_OF_THE_DOC == set()
+    assert served(anon.app) - contract.documented_endpoints() - contract.AHEAD_OF_DOC == set()
 
 
 def test_the_documented_sockets_are_the_call_and_the_browser():
