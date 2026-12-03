@@ -223,3 +223,37 @@ def test_a_sender_address_is_not_split_at_commas(rig):
     add_account(rig)
     rig.cycle()
     assert held(rig).all() and pages(rig) == []
+
+
+# --- the From header on every Python the server runs on -------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("header", "name", "address"),
+    [
+        ("Robin [Vale] <robin@example.org>", "Robin [Vale]", "robin@example.org"),  # brackets, unquoted: 3.14.10 reads nothing from it
+        ('"Robin [Vale]" <robin@example.org>', "Robin [Vale]", "robin@example.org"),
+        ('"Vale, Robin" <robin@example.org>', "Vale, Robin", "robin@example.org"),  # a comma in a quoted name
+        ("Robin (Vale) <robin@example.org>", "Robin (Vale)", "robin@example.org"),
+        ("Robin <robin@example.org>", "Robin", "robin@example.org"),
+        ("robin@example.org", "", "robin@example.org"),
+        ("<robin@example.org>", "", "robin@example.org"),
+    ],
+)
+def test_the_from_header_is_read_whatever_the_name_holds(header, name, address):
+    from june_server.inbox.mailparse import sender_of
+
+    assert sender_of(header) == (name, address)
+
+
+@pytest.mark.parametrize(
+    "header",
+    ["", "Robin [Vale]", "Robin <robin>", "Robin <ro bin@example.org>", "Robin <a@b.org> <c@d.org>", "Robin <a@b.org>, <c@d.org>", 'Robin <"a"@b.org>', "Robin <a@b.org"],
+)
+def test_the_fallback_makes_no_address_out_of_what_does_not_look_like_one(header):
+    from email.utils import parseaddr
+
+    from june_server.inbox.mailparse import sender_of
+
+    library = parseaddr(header)  # what the Python running this makes of it, which differs by release
+    assert sender_of(header) == (library if library[1] else ("", ""))  # the fallback adds nothing for these

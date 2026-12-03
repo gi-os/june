@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import datetime as dt
 import email
+import email.header
 import email.policy
 import re
 from dataclasses import dataclass, field
@@ -163,13 +164,38 @@ def thread_root(mail: Mail) -> str:
     return mail.in_reply_to or mail.message_id
 
 
+_NAMED = re.compile(r"\s*([^<>\r\n]*?)\s*<\s*([^<>\s@,;\"()\[\]\\]+@[^<>\s,;\"()\[\]\\]+)\s*>\s*")
+
+
+def sender_of(header: str) -> tuple[str, str]:
+    """The display name and address in a From header. Real mail has display names that break the rules (``Robin [Vale]``
+    unquoted, with the brackets an address header sets aside): Python 3.12 read those, later patch releases of 3.14 refuse them
+    and give nothing. When the library finds no address, the one in ``<angle brackets>`` after a name that holds no
+    ``<`` or ``>`` is taken, and it still has to look like an address (no spaces, quotes, brackets or commas)."""
+    name, address = parseaddr(header)
+    if address:
+        return name, address
+    found = _NAMED.fullmatch(header or "")
+    return (found.group(1), found.group(2)) if found else ("", "")
+
+
+def _plain(value) -> str:
+    """A header as it was sent, unfolded, with any encoded words (``=?utf-8?…?=``) decoded. The library's own parsed header
+    (``policy.default``) rewrites an address header that breaks the rules, a name with brackets in it for one, into something else
+    (``Robin, <>``); the sender and the recipients are read from what was sent."""
+    try:
+        return " ".join(str(email.header.make_header(email.header.decode_header(str(value)))).split())
+    except Exception:  # noqa: BLE001 - a header the library can't decode: the text as it is
+        return " ".join(str(value).split())
+
+
 def parse(raw: bytes) -> Mail | None:
     try:
         message = email.message_from_bytes(raw, policy=email.policy.default)
     except Exception:
         return None
-    headers = {key: str(value) for key, value in message.items()}
-    name, address = parseaddr(headers.get("From", ""))
+    headers = {key: _plain(value) for key, value in message.raw_items()}
+    name, address = sender_of(headers.get("From", ""))
     address = address.lower()
     if not address:
         return None
