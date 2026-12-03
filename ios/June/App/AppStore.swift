@@ -46,6 +46,7 @@ enum DetailRoute: Equatable {
     case draft(DraftRoute)
     case money
     case browser
+    case reminders
     case apps(AppsRoute)
     case wiki(String)
     case task(String)
@@ -78,6 +79,8 @@ final class AppStore {
     var moneyRoute = LaunchFlags.bool("JuneMoney")
     /// June's browser showing as a sheet or on the right page.
     var browserRoute = false
+    /// The Reminders screen showing as a sheet or on the right page.
+    var remindersRoute = false
     /// The apps June made, showing as a sheet or on the right page. `-JuneApp app_budget` opens one on launch.
     var appsRoute: AppsRoute?
     let launchAppID = LaunchFlags.string("JuneApp")
@@ -165,6 +168,7 @@ final class AppStore {
         if let draft = draftRoute { return .draft(draft) }
         if moneyRoute { return .money }
         if browserRoute { return .browser }
+        if remindersRoute { return .reminders }
         if let route = appsRoute { return .apps(route) }
         if let page = wikiRoute { return .wiki(page.id) }
         if tab == .desk, let id = deskTaskID { return .task(id) }
@@ -177,6 +181,7 @@ final class AppStore {
         if draftRoute != nil { draftRoute = nil; return }
         if moneyRoute { moneyRoute = false; return }
         if browserRoute { browserRoute = false; return }
+        if remindersRoute { remindersRoute = false; return }
         if appsRoute != nil { appsRoute = nil; return }
         if wikiRoute != nil { wikiRoute = nil; return }
         deskTaskID = nil
@@ -220,6 +225,9 @@ final class AppStore {
         Keychain.remove(Keys.legacyToken)   // single-slot token from the first builds
         refreshPairing()
         rebuildAPI()
+        // `-JuneReminders YES` opens the Reminders screen at launch (screenshots and UI tests). After `rebuildAPI`,
+        // which closes every screen.
+        if UserDefaults.standard.bool(forKey: "JuneReminders") { remindersRoute = true }
     }
 
     // MARK: Connection
@@ -428,7 +436,7 @@ final class AppStore {
     /// The data itself is cleared by `loadAll`.
     /// Doesn't touch `loadTask`: `reload()` already replaced it with the load for the new connection.
     func resetForNewConnection() {
-        proposalRoute = nil; draftRoute = nil; wikiRoute = nil; moneyRoute = false; browserRoute = false; deskTaskID = nil; meetingRoute = nil
+        proposalRoute = nil; draftRoute = nil; wikiRoute = nil; moneyRoute = false; browserRoute = false; remindersRoute = false; deskTaskID = nil; meetingRoute = nil
         appsRoute = nil
         showDeskNotice = false
         ratings = [:]; undone = []; undoing = []
@@ -544,15 +552,17 @@ final class AppStore {
     }
 
     /// On the spread the right page holds one thing at a time, so the newest pick wins: call this before setting a route.
-    private func clearDetailRoutes() {
-        guard isWide else { return }
-        proposalRoute = nil; draftRoute = nil; moneyRoute = false; browserRoute = false; appsRoute = nil; wikiRoute = nil; deskTaskID = nil
+    /// `always` also clears on a phone, where the sheet picker gives older routes priority: Apps and Reminders use it so
+    /// their own link opens at once, even over the other one.
+    private func clearDetailRoutes(always: Bool = false) {
+        guard isWide || always else { return }
+        proposalRoute = nil; draftRoute = nil; moneyRoute = false; browserRoute = false; remindersRoute = false; appsRoute = nil; wikiRoute = nil; deskTaskID = nil
     }
 
     /// Shows the apps June made, or one of them: a sheet on the phone, the right page on the spread.
     func openApps(_ id: String? = nil) {
         if showSettings { applyServerAddress() }
-        clearDetailRoutes()
+        clearDetailRoutes(always: true)
         showSettings = false
         appsRoute = AppsRoute(app: id)
     }
@@ -568,6 +578,14 @@ final class AppStore {
         clearDetailRoutes()
         showSettings = false
         browserRoute = true
+    }
+
+    /// Shows the Reminders screen: a sheet on the phone, the right page on the spread. Settings closes first.
+    func openReminders() {
+        if showSettings { applyServerAddress() }
+        clearDetailRoutes(always: true)
+        showSettings = false
+        remindersRoute = true
     }
 
     func openPage(_ id: String) {
@@ -592,6 +610,7 @@ final class AppStore {
         switch link {
         case .pair: break
         case .browser: openBrowser()
+        case .reminders: openReminders()
         case .apps(let id): openApps(id)
         case .meeting(let id): meetingRoute = id
         case .screen(let tab, let detail):
