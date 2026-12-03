@@ -243,16 +243,17 @@ class Packages:
         for record in self.store.all():
             if record.origin != "catalog":
                 continue
-            if (why := index.pulled(record.package_id, record.version)) and not record.paused:
-                self.june_pauses(record.install_id, f"The catalog withdrew {record.name} {record.version}: {why}")
+            if (pulled := index.pulled(record.package_id, record.version)) and not record.paused:
+                self.june_pauses(record.install_id, f"The catalog withdrew {record.name} {record.version}: {pulled}")
                 said.append(f"paused {record.name}")
             newest = index.latest(record.package_id)
             if newest is None or newest.key() <= tuple(int(n) for n in record.version.split(".")):
                 continue
             try:
                 done = await self.update(record.install_id, self.catalog.package(newest).folder, "catalog", newest.reviewed)
-            except (ApiError, ManifestError) as problem:
-                log.warning("catalog update of %s: %s", record.install_id, problem)
+            except Exception as problem:  # one app's broken update (rolled back already) never stops the others
+                log.warning("catalog update of %s: %s", record.install_id, why(problem))
+                said.append(f"couldn't update {record.name}")
                 continue
             said.append(f"{done['done']} {record.name}")
         return said
@@ -644,7 +645,7 @@ class Packages:
             record.held = sorted(changed | (set(record.held) & set(record.pins)))
             record.held_was = {name: record.held_was.get(name, old_defs.get(name, {})) for name in record.held}
             self.store.save(record)
-            if changed:
+            if changed or record.held:
                 self.review_held(record)
         if manifest.view:
             try:
@@ -656,11 +657,15 @@ class Packages:
         """The card for an app's held tools, made again when the last one expired, was refused or went in a restart."""
         if not record.held:
             return None
-        if record.review_id and self.proposals.has(record.review_id) and self.proposals.get(record.review_id).status == "waiting":
+        pins = {name: record.pins.get(name, "") for name in record.held}
+        waiting = record.review_id and self.proposals.has(record.review_id) and self.proposals.get(record.review_id).status == "waiting"
+        if waiting and record.review_pins == pins:
             return None
+        if waiting:  # the tools changed again since that card: it goes, and one with what they say now comes
+            self.proposals.expire(record.review_id)
         proposal = self._review_tools(record, list(record.held), record.held_was)
         fresh = self.get(record.install_id)
-        fresh.review_id = proposal.id
+        fresh.review_id, fresh.review_pins = proposal.id, pins
         self.store.save(fresh)
         return proposal
 

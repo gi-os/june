@@ -89,6 +89,7 @@ class Record:
     held: list[str] = field(default_factory=list)  # tools whose description changed: not used until approved
     held_was: dict = field(default_factory=dict)  # what each held tool said before, for its card
     review_id: str = ""  # the card for the held tools
+    review_pins: dict = field(default_factory=dict)  # what the held tools said when that card was made
     accounts: list[AccountRecord] = field(default_factory=list)
     accounts_made: int = 0  # account ids count up from this and are never used again
     links: list = field(default_factory=list)  # links from its notes (acting.Link, as dicts)

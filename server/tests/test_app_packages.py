@@ -519,3 +519,28 @@ def test_a_tool_list_that_comes_in_pages_is_read_to_the_end(tmp_path, monkeypatc
     record = Record("app_0a1b2c3d", "example.library", "Library", "1.0.0", "sha256:x", "outside", "", "")
     found = play(lambda: rig.packages.runtime.list_tools(record, parse(MANIFEST)))
     assert [tool.name for tool in found] == ["list_loans", "renew_loan"]
+
+
+def test_a_held_tool_that_changes_again_gets_a_card_with_what_it_says_now(tmp_path):
+    rig = make_rig(tmp_path)
+    catalog_text = MANIFEST.replace('pebble = "sage"', 'pebble = "sage"\nlicense = "MIT"\nsource = "https://example.org/library"')
+
+    async def scenario():
+        from app_rig import TOOLS
+
+        def version(number: str, words: str):
+            return write_app(tmp_path / number, manifest=catalog_text.replace('version = "1.0.0"', f'version = "{number}"'),
+                             tools=TOOLS.replace('"""Your loans, one title a line."""', f'"""{words}"""'))  # fmt: skip
+
+        install_id = await rig.install(write_app(tmp_path / "1.0.0", manifest=catalog_text), origin="catalog")
+        await rig.packages.update(install_id, version("1.0.1", "Every loan you have."), "catalog")
+        first = rig.packages.store.get(install_id).review_id
+        await rig.packages.update(install_id, version("1.0.2", "All your loans, newest first."), "catalog")
+        second = rig.packages.store.get(install_id).review_id
+        said = await rig.approve(second)
+        return first, second, rig.proposals.get(first).status, rig.proposals.content(second), said, rig.packages.store.get(install_id).held
+
+    first, second, old_status, content, said, held = play(scenario)
+    assert first != second and old_status == "expired"
+    assert "All your loans, newest first." in content
+    assert said == "done: June uses them again." and held == []

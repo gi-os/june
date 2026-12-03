@@ -513,7 +513,10 @@ class AppProxy:
         del body[MOST_ANSWER:]
         kept = [f"{name}: {value}" for name, value in reply if name.lower() not in ("connection", "keep-alive", "proxy-connection")]
         forwarded = "\r\n".join([status_line, *kept]).encode("latin-1")  # what the service sent: the proxy's own line is left out
-        if secret and (secret.encode() in forwarded or secret.encode() in _payload(body, reply, method)):
+        key = secret.encode()
+        # Everything the room would get: the head, the raw body with its chunk sizes, extensions and trailers (and any
+        # bytes after a HEAD answer), and the body as the app reads it, joined across chunks.
+        if secret and (key in forwarded or key in body or key in _payload(body, reply, method)):
             raise _Refused(502, "The service sent its key back, so June kept its answer")
         head = forwarded + b"\r\nConnection: close\r\n\r\n"
         writer.write(head + bytes(body))

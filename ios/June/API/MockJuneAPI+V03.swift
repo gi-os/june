@@ -32,6 +32,8 @@ final class MockState: @unchecked Sendable {
     ])
     private var consents: [String: Bool] = [:]
     private var orderStep = 1
+    private var fromChat: Set<String> = []
+    private var said: [Message] = []
 
     // MARK: Cards
 
@@ -63,6 +65,8 @@ final class MockState: @unchecked Sendable {
 
     func allProposals() -> [Proposal] { locked { proposals } }
     func proposal(_ id: String) -> Proposal? { locked { proposals.first { $0.id == id } } }
+    /// Adds a proposal made after the seeds, such as one a sample app's action returns.
+    func adopt(_ proposal: Proposal) { locked { if !proposals.contains(where: { $0.id == proposal.id }) { proposals.append(proposal) } } }
 
     func updateProposal(_ id: String, _ change: (inout Proposal) -> Void) -> Proposal? {
         locked {
@@ -71,6 +75,22 @@ final class MockState: @unchecked Sendable {
             return proposals[i]
         }
     }
+
+    // MARK: What June says by herself
+
+    /// A card raised in a chat reply. Once it's answered, June says how it went in chat, as the server does.
+    func raisedInChat(_ id: String) { locked { _ = fromChat.insert(id) } }
+    func wasRaisedInChat(_ id: String) -> Bool { locked { fromChat.contains(id) } }
+
+    /// A message June sends by herself (a `msg_say_` id): it answers nothing, so the app brings it in on its own.
+    func say(_ text: String) {
+        locked {
+            said.append(Message(id: "msg_say_\(UUID().uuidString.prefix(8))", role: .june, text: text, createdAt: .now,
+                                memory: [], tools: [], skills: [], model: "local-model"))
+        }
+    }
+
+    func saidByHerself() -> [Message] { locked { said } }
 
     /// Outcomes waiting to go out on the Today stream.
     func queue(event proposal: Proposal) { locked { proposalEvents.append(proposal) } }
@@ -457,6 +477,7 @@ extension MockJuneAPI {
             p.status = decision == .approve ? .approved : .denied
         }
         guard let updated else { throw Self.notFound }
+        let fromChat = MockState.shared.wasRaisedInChat(id)
         if decision == .approve {
             // The answer comes back at once; the outcome arrives later as a `proposal` event on the Today stream.
             Task.detached {
@@ -464,7 +485,19 @@ extension MockJuneAPI {
                 if let done = MockState.shared.updateProposal(id, { p in
                     p.status = .done
                     p.result = MockJuneAPI.result(for: p)
-                }) { MockState.shared.queue(event: done) }
+                }) {
+                    MockState.shared.queue(event: done)
+                    // A card from chat: June carries on and says how it went, a moment later.
+                    if fromChat {
+                        try? await Task.sleep(nanoseconds: 1_500_000_000)
+                        MockState.shared.say("Done. \(done.result ?? "It went through").")
+                    }
+                }
+            }
+        } else if fromChat {
+            Task.detached {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                MockState.shared.say("OK, I won't.")
             }
         }
         return updated
