@@ -12,9 +12,17 @@ FROM debian:trixie-slim
 
 # python3: the runner and Playwright. libatomic1: Playwright's driver. tini: reaps what commands leave behind.
 # ca-certificates: https through the proxy. curl and git: everyday tools for commands.
+# nodejs and npm: tool servers started with npx.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends python3 python3-venv libatomic1 tini bash ca-certificates curl git \
+       nodejs npm \
     && rm -rf /var/lib/apt/lists/*
+
+# uv: tool servers started with uvx.
+RUN python3 -m venv /opt/uv \
+    && /opt/uv/bin/pip install --no-cache-dir uv==0.13.9 \
+    && ln -s /opt/uv/bin/uv /opt/uv/bin/uvx /usr/local/bin/ \
+    && rm -rf /root/.cache
 
 # Chromium and the system libraries it needs, through Playwright, at the version the server locks.
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/playwright
@@ -23,6 +31,12 @@ RUN python3 -m venv /opt/playwright-venv \
     && /opt/playwright-venv/bin/playwright install --with-deps chromium \
     && chmod -R a+rX /opt/playwright \
     && rm -rf /var/lib/apt/lists/* /root/.cache
+# One name for the headless Chromium Playwright put there, for the browser room (browser.room_chromium). A small
+# script, not a link: Chromium looks for its data files next to the name it was started by.
+RUN chromium="$(find /opt/playwright -type f \( -name chrome-headless-shell -o -name headless_shell \) | head -n 1)" \
+    && test -x "$chromium" \
+    && printf '#!/bin/sh\nexec %s "$@"\n' "$chromium" > /usr/local/bin/june-chromium \
+    && chmod 755 /usr/local/bin/june-chromium
 ENV PATH="/opt/playwright-venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 # An ordinary user and a work folder. No program can make a user root: set-user-ID bits go.

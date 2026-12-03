@@ -11,6 +11,10 @@ tool; the session key it prints goes in a file only your user can read:
     bw unlock --raw > ~/june-data/secrets/bw_session && chmod 600 ~/june-data/secrets/bw_session
 
 Without that file (or without ``bw``), sign-ins say they aren't set up.
+
+With Keys on (``[zones] keys_socket``, see ``server/docs/zones.md``), the vault and its session are not in
+this process at all: ``open_vault`` gives a ``KeysVault`` with the same calls, which asks Keys, and Keys
+gives a password or a card only for a fill the gate approved (``GateRecord``).
 """
 
 from __future__ import annotations
@@ -23,6 +27,8 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
+
+from june_keys.client import KeysClient, KeysError
 
 SYNC_EVERY = 3600.0
 CARD_ITEM = 3  # Bitwarden's item type for a payment card
@@ -58,6 +64,21 @@ class Card:
 
 class PasswordsUnavailable(Exception):
     """Bitwarden isn't set up or locked; the message says which, for the model."""
+
+
+@dataclass(frozen=True)
+class GateRecord:
+    """The gate's check that let a fill happen: its line in the audit log (``Decision.id``), the approval,
+    the page it was approved for, and the amount for a card. Keys checks it; the vault in this process
+    has nothing to check it against and leaves it."""
+
+    seq: int
+    approval: str = ""
+    site: str = ""
+    cost: str = ""
+
+    def sent(self) -> dict:
+        return {"seq": self.seq, "approval": self.approval}
 
 
 class Bitwarden:
@@ -126,7 +147,7 @@ class Bitwarden:
             found.append(Card(id=str(item["id"]), name=str(item.get("name", ""))[:60], brand=str(card.get("brand") or "")[:20], last4=digits[-4:]))
         return found
 
-    def card(self, item_id: str) -> dict:
+    def card(self, item_id: str, record: GateRecord | None = None) -> dict:
         """The card itself, for filling a checkout: number, name, exp_month, exp_year, code.
         Callers fill it into the page and drop it; it never goes to a model or a log."""
         card = (json.loads(self._run("get", "item", item_id) or "{}")).get("card") or {}
@@ -141,10 +162,54 @@ class Bitwarden:
             "code": str(card.get("code") or "").strip(),
         }
 
-    def password(self, account_id: str) -> str:
+    def password(self, account_id: str, record: GateRecord | None = None) -> str:
         """The password itself, for filling. Callers fill it and drop it."""
         item = json.loads(self._run("get", "item", account_id) or "{}")
         password = ((item.get("login") or {}).get("password")) or ""
         if not password:
             raise PasswordsUnavailable("That login has no password saved.")
         return password
+
+
+class KeysVault:
+    """The vault through Keys, with the calls ``Bitwarden`` has. A password or a card needs the gate's record."""
+
+    def __init__(self, client: KeysClient) -> None:
+        self.client = client
+
+    def _ask(self, call, *args):
+        try:
+            return call(*args)
+        except KeysError as problem:
+            raise PasswordsUnavailable(str(problem)) from None
+
+    def accounts(self, site: str) -> list[Account]:
+        found = self._ask(self.client.accounts, site)
+        return [Account(id=str(a.get("id", "")), name=str(a.get("name", ""))[:80], username=str(a.get("username") or "")[:120]) for a in found if a.get("id")]
+
+    def cards(self) -> list[Card]:
+        found = self._ask(self.client.cards)
+        return [Card(id=str(c.get("id", "")), name=str(c.get("name", ""))[:60], brand=str(c.get("brand") or "")[:20], last4=str(c.get("last4") or "")[-4:]) for c in found if c.get("id")]
+
+    def password(self, account_id: str, record: GateRecord | None = None) -> str:
+        password = self._ask(self.client.password, account_id, record.site if record else "", record.sent() if record else None)
+        if not password:
+            raise PasswordsUnavailable("That login has no password saved.")
+        return password
+
+    def card(self, item_id: str, record: GateRecord | None = None) -> dict:
+        details = self._ask(self.client.card, item_id, record.site if record else "", record.cost if record else "", record.sent() if record else None)
+        if len("".join(ch for ch in str(details.get("number") or "") if ch.isdigit())) < 12:
+            raise PasswordsUnavailable("That card has no number saved.")
+        return details
+
+
+def open_vault(settings) -> Bitwarden | KeysVault:
+    """The vault June's sign-ins and checkouts use, chosen at start-up: Keys when ``[zones] keys_socket`` is
+    set, else Bitwarden in this process with the session in ``<data_dir>/secrets/bw_session``."""
+    from .zones import load
+
+    zones = load(settings)
+    if zones.keys_socket is not None:
+        return KeysVault(KeysClient(zones.keys_socket))
+    return Bitwarden(settings.server.data_dir / "secrets" / "bw_session")

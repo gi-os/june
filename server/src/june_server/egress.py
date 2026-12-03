@@ -9,14 +9,22 @@ request the proxy:
 2. refuses names and addresses that are not on the public internet (this machine, the
    home network, link-local, Tailscale), the same vetting as ``browser_egress``;
 3. asks the policy, ``policy(host, port, method, path)``, which answers allow, ask or
-   deny. The path has no query. For a tunnel the method is ``CONNECT`` and the path is
-   ``None``. "Ask" goes to the ``ask`` callback when there is one, and is a no otherwise;
+   deny, alone or with a reason: ``(verdict, "why")``. The path has no query. For a tunnel
+   the method is ``CONNECT`` and the path is ``None``. A policy that takes a ``who``
+   keyword also gets which room or client asked. "Ask" goes to the ``ask`` callback when
+   there is one, and is a no otherwise;
 4. resolves the name itself and connects only to a public address it vetted;
 5. logs one line: what the policy said, the method, host, port and path, never the
    query, and how it went.
 
-The gate plugs in as the policy later. Until then ``web_only`` (public addresses on
-ports 80 and 443) is the starting point.
+Who asked: a room's connection comes in through ``open(who)``, in this process, so the
+proxy knows the room for certain (``rooms.py`` keeps one room per kind of hand). A client
+on this machine (a remote tool server's connection, made by the core) comes in over TCP
+through a door, ``door(who)``: a proxy address with a password only the core knows, which
+names it. A connection with neither is ``who=None``.
+
+The gate is the policy for June's rooms (``rooms.GatePolicy``). ``web_only`` (public
+addresses on ports 80 and 443) is the policy for the command line and the tests.
 
 A plain http request carries exactly one request: the proxy asks the upstream to close
 after its answer and reads nothing more from the client, so a second request on the same
@@ -27,18 +35,22 @@ policy decides on the host and port, not on what is said inside.
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 import contextlib
 import enum
 import inspect
 import ipaddress
 import logging
+import secrets
+import socket
 from collections.abc import Awaitable, Callable
 from urllib.parse import urlsplit
 
 from .browser_egress import _connect as connect_public
 from .browser_egress import _public
 
-__all__ = ["EgressProxy", "Verdict", "connect_public", "private_name", "web_only"]
+__all__ = ["EgressProxy", "StandIns", "Verdict", "connect_public", "private_name", "web_only"]
 
 log = logging.getLogger("june.egress")
 
@@ -48,6 +60,7 @@ HEAD_SECONDS = 10
 IDLE_SECONDS = 600
 MOST_CONNECTIONS = 256
 CHUNK = 64 * 1024
+KEEP_EVERY = 1.0  # how often, at most, an open connection asks whether it may still carry bytes
 # Names that only mean something inside the home or this machine.
 PRIVATE_SUFFIXES = (".local", ".localhost", ".internal", ".home.arpa", ".lan", ".home")
 # Request headers that are about the hop to the proxy, not for the site.
@@ -61,9 +74,49 @@ class Verdict(enum.StrEnum):
     DENY = "deny"
 
 
-Policy = Callable[[str, int, str, "str | None"], "Verdict | str | Awaitable[Verdict | str]"]
-Asker = Callable[[str, int, str, "str | None"], Awaitable[bool]]
+# ``policy(host, port, method, path)``, or with a ``who`` keyword. It returns a verdict, or (verdict, reason).
+Policy = Callable[..., "Verdict | str | tuple | Awaitable[Verdict | str | tuple]"]
+Asker = Callable[..., Awaitable[bool]]
 Connector = Callable[[str, int], Awaitable[tuple[asyncio.StreamReader, asyncio.StreamWriter]]]
+
+
+def _takes_who(function: Callable) -> bool:
+    try:
+        parameters = inspect.signature(function).parameters.values()
+    except (TypeError, ValueError):
+        return False
+    return any(p.name == "who" or p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters)
+
+
+class StandIns:
+    """Tokens the room holds instead of real ones. Not active yet: the design is in ``docs/workroom.md``.
+
+    A program in a room that needs a token (an API key for a tool server, a git password) gets a placeholder, made
+    here and bound to the one host the real token is for. The proxy would swap the placeholder for the real token on
+    its way to that host, and refuse a request that carries it anywhere else. Swapping needs the proxy to read inside
+    https for those hosts, which isn't built: until it is, ``EgressProxy`` refuses any connection to a bound host, so a
+    placeholder never stands in for nothing, and no real token goes into a room."""
+
+    PREFIX = "june-stand-in-"
+
+    def __init__(self) -> None:
+        self._bound: dict[str, tuple[str, Callable[[], str]]] = {}  # placeholder -> (host, where the real one is)
+
+    def make(self, host: str, real: Callable[[], str]) -> str:
+        """A new placeholder for the token ``real()`` gives, good only for ``host``."""
+        placeholder = self.PREFIX + secrets.token_urlsafe(24)
+        self._bound[placeholder] = (host.lower().rstrip("."), real)
+        return placeholder
+
+    def hosts(self) -> set[str]:
+        return {host for host, _ in self._bound.values()}
+
+    def bound_to(self, placeholder: str) -> str | None:
+        found = self._bound.get(placeholder)
+        return found[0] if found else None
+
+    def forget(self, placeholder: str) -> None:
+        self._bound.pop(placeholder, None)
 
 
 def web_only(host: str, port: int, method: str, path: str | None) -> Verdict:
@@ -129,12 +182,34 @@ async def _read_head(reader: asyncio.StreamReader) -> tuple[str, list[tuple[str,
     return lines[0], headers
 
 
-async def _relay(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+class _Keep:
+    """Whether a connection may still carry bytes (June isn't paused), asked at most every ``KEEP_EVERY`` seconds.
+    Shared by both directions of a tunnel: once one finds June paused, the other carries nothing more either."""
+
+    def __init__(self, still: Callable[[], bool] | None) -> None:
+        self.still, self.asked, self.closed = still, -KEEP_EVERY, False
+
+    def check(self) -> None:
+        if self.closed:
+            raise ConnectionAbortedError("closed by June")
+        if self.still is None:
+            return
+        now = asyncio.get_running_loop().time()
+        if now - self.asked >= KEEP_EVERY:
+            self.asked = now
+            if not self.still():
+                self.closed = True
+                raise ConnectionAbortedError("closed by June")
+
+
+async def _relay(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, keep: _Keep | None = None) -> None:
     while True:
         async with asyncio.timeout(IDLE_SECONDS):
             data = await reader.read(CHUNK)
         if not data:
             break
+        if keep is not None:
+            keep.check()
         writer.write(data)
         await writer.drain()
     if writer.can_write_eof():
@@ -142,18 +217,20 @@ async def _relay(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> 
             writer.write_eof()
 
 
-async def _copy_exactly(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, size: int) -> None:
+async def _copy_exactly(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, size: int, keep: _Keep | None = None) -> None:
     while size > 0:
         async with asyncio.timeout(IDLE_SECONDS):
             data = await reader.read(min(size, CHUNK))
         if not data:
             raise asyncio.IncompleteReadError(b"", size)
+        if keep is not None:
+            keep.check()
         writer.write(data)
         await writer.drain()
         size -= len(data)
 
 
-async def _copy_chunked(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+async def _copy_chunked(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, keep: _Keep | None = None) -> None:
     """A chunked body, to its end and not a byte further."""
     while True:
         async with asyncio.timeout(IDLE_SECONDS):
@@ -168,7 +245,7 @@ async def _copy_chunked(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
                 if trailer == b"\r\n":
                     await writer.drain()
                     return
-        await _copy_exactly(reader, writer, size)
+        await _copy_exactly(reader, writer, size, keep)
         async with asyncio.timeout(IDLE_SECONDS):
             end = await reader.readexactly(2)
         if end != b"\r\n":
@@ -185,13 +262,21 @@ class EgressProxy:
         ask: Asker | None = None,
         connect: Connector = connect_public,
         ask_seconds: float = 120,
+        stand_ins: StandIns | None = None,
+        keep_open: Callable[[], bool] | None = None,
     ) -> None:
         self._policy = policy
         self._ask = ask
+        self._policy_who = _takes_who(policy)
+        self._ask_who = ask is not None and _takes_who(ask)
         self._connect = connect
         self._ask_seconds = ask_seconds
+        self._stand_ins = stand_ins
+        # Asked while a connection carries bytes: False closes it (June was paused after it opened).
+        self._keep_open = keep_open
         self._server: asyncio.Server | None = None
         self._connections: set[asyncio.Task] = set()
+        self._doors: dict[str, str] = {}  # password -> who
         self.address: tuple[str, int] | None = None
 
     @property
@@ -221,44 +306,94 @@ class EgressProxy:
         if self._server is None or len(self._connections) >= MOST_CONNECTIONS:
             writer.close()
             return
-        task = asyncio.create_task(self._serve(client, writer))
+        self._track(asyncio.create_task(self._serve(client, writer)))
+
+    def _track(self, task: asyncio.Task) -> None:
         self._connections.add(task)
         task.add_done_callback(self._connections.discard)
 
-    async def _decide(self, host: str, port: int, method: str, path: str | None) -> Verdict:
+    async def open(self, who: str) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+        """A connection to the proxy for ``who`` (a room), made in this process: the proxy knows for certain who it is."""
+        if self._server is None or len(self._connections) >= MOST_CONNECTIONS:
+            raise OSError("The proxy is not taking connections")
+        ours, theirs = socket.socketpair()
         try:
-            verdict = self._policy(host, port, method, path)
-            if inspect.isawaitable(verdict):
-                verdict = await verdict
-            verdict = Verdict(verdict)
+            client, writer = await asyncio.open_connection(sock=ours, limit=HEAD_LIMIT)
+            outside = await asyncio.open_connection(sock=theirs)
+        except BaseException:
+            ours.close()
+            theirs.close()
+            raise
+        self._track(asyncio.create_task(self._serve(client, writer, who)))
+        return outside
+
+    def door(self, who: str) -> str:
+        """A proxy address for a client on this machine that names it as ``who``, by a password only this process
+        knows. For the core's own clients (a remote tool server), never for a room."""
+        if self.address is None:
+            raise RuntimeError("The proxy is not running")
+        password = next((key for key, name in self._doors.items() if name == who), None) or secrets.token_urlsafe(24)
+        self._doors[password] = who
+        return f"http://june:{password}@{self.address[0]}:{self.address[1]}"
+
+    def _who(self, headers: list[tuple[str, str]]) -> str | None:
+        for name, value in headers:
+            if name.lower() != "proxy-authorization":
+                continue
+            scheme, _, encoded = value.partition(" ")
+            if scheme.lower() != "basic":
+                return None
+            try:
+                _, _, password = base64.b64decode(encoded.strip(), validate=True).decode("latin-1").partition(":")
+            except (binascii.Error, ValueError):
+                return None
+            for key, who in self._doors.items():
+                if secrets.compare_digest(key.encode(), password.encode()):
+                    return who
+            return None
+        return None
+
+    async def _decide(self, host: str, port: int, method: str, path: str | None, who: str | None) -> tuple[Verdict, str]:
+        more = {"who": who} if self._policy_who else {}
+        try:
+            said = self._policy(host, port, method, path, **more)
+            if inspect.isawaitable(said):
+                said = await said
+            verdict, reason = said if isinstance(said, tuple) else (said, "")
+            verdict, reason = Verdict(verdict), str(reason or "")
         except Exception:  # a policy that fails says no
             log.exception("egress policy failed for %s:%d", host, port)
-            return Verdict.DENY
+            return Verdict.DENY, ""
         if verdict is not Verdict.ASK:
-            return verdict
+            return verdict, reason
         if self._ask is None:
-            return Verdict.DENY
+            return Verdict.DENY, reason
+        more = {"who": who} if self._ask_who else {}
         try:
             async with asyncio.timeout(self._ask_seconds):
-                return Verdict.ALLOW if await self._ask(host, port, method, path) is True else Verdict.DENY
+                return (Verdict.ALLOW, "") if await self._ask(host, port, method, path, **more) is True else (Verdict.DENY, "They said no")
         except TimeoutError:
             log.info("egress ask for %s:%d had no answer in time", host, port)
-            return Verdict.DENY
+            return Verdict.DENY, "No answer in time"
         except Exception:
             log.exception("egress ask failed for %s:%d", host, port)
-            return Verdict.DENY
+            return Verdict.DENY, ""
 
-    async def _open(self, host: str, port: int, method: str, path: str | None):
+    async def _open(self, host: str, port: int, method: str, path: str | None, who: str | None = None):
         """Vet, decide, log and connect. Returns the upstream streams, or raises ``_Refused``."""
         host = host.lower().rstrip(".")
         shown = f"{method} {_authority(host, port, 0)} {path or ''}".rstrip()
         if private_name(host):
             log.info("egress refused %s: not a public address", shown)
             raise _Refused(403, "Not a public address")
-        verdict = await self._decide(host, port, method, path)
+        if self._stand_ins is not None and host in self._stand_ins.hosts():
+            log.info("egress refused %s: a stand-in host", shown)
+            raise _Refused(403, "Blocked by June: tokens for this site can't be swapped in yet")
+        verdict, reason = await self._decide(host, port, method, path, who)
         if verdict is not Verdict.ALLOW:
-            log.info("egress %s %s", verdict, shown)
-            raise _Refused(403, "Blocked by June")
+            log.info("egress %s %s%s", verdict, shown, f" ({who})" if who else "")
+            words = " ".join(reason.split())[:200].encode("ascii", "replace").decode()
+            raise _Refused(403, f"Blocked by June: {words}" if words else "Blocked by June")
         try:
             async with asyncio.timeout(HEAD_SECONDS):
                 upstream = await self._connect(host, port)
@@ -269,8 +404,9 @@ class EgressProxy:
         log.info("egress allow %s -> %s", shown, peer[0] if peer else "?")
         return upstream
 
-    async def _serve(self, client: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+    async def _serve(self, client: asyncio.StreamReader, writer: asyncio.StreamWriter, who: str | None = None) -> None:
         upstream: asyncio.StreamWriter | None = None
+        keep: _Keep | None = None
         try:
             try:
                 async with asyncio.timeout(HEAD_SECONDS):
@@ -278,19 +414,22 @@ class EgressProxy:
                 method, target, version = line.split(" ")
                 if not method.isalpha() or not method.isupper() or version not in ("HTTP/1.1", "HTTP/1.0"):
                     raise _Refused(400, "Bad request")
+                if who is None and self._doors:
+                    who = self._who(headers)
                 if method == "CONNECT":
                     try:
                         host, port = _target(target)
                     except ValueError as error:
                         raise _Refused(400, "Bad request") from error
-                    remote, upstream = await self._open(host, port, method, None)
+                    remote, upstream = await self._open(host, port, method, None, who)
                     writer.write(b"HTTP/1.1 200 Connection established\r\n\r\n")
                     await writer.drain()
+                    keep = _Keep(self._keep_open)
                     async with asyncio.TaskGroup() as tasks:
-                        tasks.create_task(_relay(client, upstream))
-                        tasks.create_task(_relay(remote, writer))
+                        tasks.create_task(_relay(client, upstream, keep))
+                        tasks.create_task(_relay(remote, writer, keep))
                     return
-                remote, upstream = await self._forward(client, writer, method, target, headers)
+                remote, upstream = await self._forward(client, writer, method, target, headers, who)
             except (TimeoutError, ValueError, asyncio.IncompleteReadError) as error:
                 raise _Refused(400, "Bad request") from error
         except _Refused as refused:
@@ -304,11 +443,16 @@ class EgressProxy:
         except (OSError, TimeoutError, ValueError, asyncio.IncompleteReadError, ExceptionGroup):
             pass
         finally:
-            writer.close()
-            if upstream:
-                upstream.close()
+            if keep is not None and keep.closed:  # paused: what is still waiting to be sent is dropped, not sent
+                writer.transport.abort()
+                if upstream:
+                    upstream.transport.abort()
+            else:
+                writer.close()
+                if upstream:
+                    upstream.close()
 
-    async def _forward(self, client, writer, method: str, target: str, headers: list[tuple[str, str]]):
+    async def _forward(self, client, writer, method: str, target: str, headers: list[tuple[str, str]], who: str | None = None):
         """One plain http request: rewritten to the site's form, its body, and the answer back."""
         url = urlsplit(target)
         if url.scheme != "http" or not url.hostname:
@@ -323,7 +467,8 @@ class EgressProxy:
             raise _Refused(400, "Bad request")
         if len(lengths) > 1 or (lengths and not next(iter(lengths)).isdigit()):
             raise _Refused(400, "Bad request")
-        remote, upstream = await self._open(host, port, method, path)
+        remote, upstream = await self._open(host, port, method, path, who)
+        keep = _Keep(self._keep_open)
         try:
             kept = [(name, value) for name, value in headers if name.lower() not in HOP_HEADERS | listed]
             request = [f"{method} {path}{'?' + url.query if url.query else ''} HTTP/1.1",
@@ -336,9 +481,9 @@ class EgressProxy:
 
             async def body() -> None:
                 if coding:
-                    await _copy_chunked(client, upstream)
+                    await _copy_chunked(client, upstream, keep)
                 elif lengths:
-                    await _copy_exactly(client, upstream, int(next(iter(lengths))))
+                    await _copy_exactly(client, upstream, int(next(iter(lengths))), keep)
 
             async def answer() -> None:
                 try:
@@ -351,7 +496,7 @@ class EgressProxy:
                 kept = [f"{name}: {value}" for name, value in reply if name.lower() not in ("connection", "keep-alive", "proxy-connection")]
                 writer.write(("\r\n".join([status, *kept, "Connection: close"]) + "\r\n\r\n").encode("latin-1"))
                 await writer.drain()
-                await _relay(remote, writer)
+                await _relay(remote, writer, keep)
 
             # The answer may come before the whole body was sent (a site that refuses an upload early).
             sending, answering = asyncio.create_task(body()), asyncio.create_task(answer())

@@ -2,21 +2,35 @@
 
 from __future__ import annotations
 
+import dataclasses
+import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-from . import CONTRACT_VERSION, __version__, connector_page, errors, pair_page, routes
+from . import CONTRACT_VERSION, __version__, connector_page, errors, hardening, pair_page, routes
 from .config import Settings, load_settings
 from .connect import Connect
 from .devices import Devices
 from .probe import Probes
+from .redact import install_log_redaction
+from .sentinel import Sentinel
 from .state import State
 from .uploads import Uploads
 
+log = logging.getLogger("june.app")
+
 
 def create_app(settings: Settings | None = None) -> FastAPI:
+    install_log_redaction()  # before anything logs: no log line carries a code, a key or a card number
     settings = settings or load_settings()
+    if (settings.server.public_url.strip() or settings.server.connect_url.strip()) and settings.server.docs:
+        # A server with a public address (the phone's, or the Claude app's tunnel) shows no API docs or schema,
+        # whatever [server] docs says.
+        settings = dataclasses.replace(settings, server=dataclasses.replace(settings.server, docs=False))
+    for finding in hardening.check_settings(settings):
+        if finding.level != "ok":
+            log.warning("%s%s", finding.what, f" {finding.fix}" if finding.fix else "")
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -39,7 +53,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.devices = Devices(settings.server.data_dir, settings.pair_code)
     app.state.probes = Probes(settings)
     app.state.uploads = Uploads(settings.server.data_dir)
-    app.state.june = State(settings, app.state.uploads)
+    # The Sentinel, made once: every action June takes passes it (gate.py). The proposals' own total
+    # of today's approved costs counts towards the caps as well as the audit log's.
+    app.state.sentinel = Sentinel.from_settings(settings, external_spent=lambda: app.state.june.proposals.spent_today())
+    app.state.june = State(settings, app.state.uploads, sentinel=app.state.sentinel)
     # June as an MCP server at /mcp (outside /v1), with its own sign-in under /oauth.
     app.state.connect = Connect(settings, app.state.june, app.state.devices)
 

@@ -321,7 +321,7 @@ class Checker:
     def green(self):
         code, out = run(
             "gh", "run", "list", "--branch", "main", "--commit", self.head(), "--limit", "50",
-            "--json", "workflowName,status,conclusion",
+            "--json", "databaseId,attempt,workflowName,status,conclusion",
         )
         if code != 0:
             return self.report(WARN, "could not read CI results with gh; check the Actions page for this commit yourself")
@@ -331,16 +331,63 @@ class Checker:
             return self.report(WARN, "could not read CI results with gh; check the Actions page for this commit yourself")
         if not runs:
             return self.report(WARN, "GitHub has no CI runs for this commit; check the Actions page")
-        waiting = sorted({r["workflowName"] for r in runs if r["status"] != "completed"})
-        broken = sorted({
-            r["workflowName"] for r in runs
-            if r["status"] == "completed" and r["conclusion"] not in ("success", "skipped", "neutral")
-        })
+        waiting, broken, iphone = set(), set(), set()
+        for r in runs:
+            if r["status"] == "completed" and r["conclusion"] in GREEN:
+                continue
+            jobs = self.jobs(r) if r["workflowName"] == "CI" else []
+            newest = max((job.get("run_attempt", 1) for job in jobs), default=0)
+            if jobs and r["status"] != "completed" and r.get("attempt", newest) > newest:
+                # a rerun that hasn't listed its jobs yet: the older attempt's results don't count
+                waiting.add(r["workflowName"])
+                continue
+            if not jobs:
+                # judge the whole run
+                (waiting if r["status"] != "completed" else broken).add(r["workflowName"])
+                continue
+            listed = {job["name"] for job in jobs}
+            for name in sorted(REQUIRED_JOBS - listed):
+                waiting.add(f"CI / {name}")  # not started yet: GitHub lists a job only once it is set up
+            for job in jobs:
+                if job["status"] == "completed" and job["conclusion"] in GREEN:
+                    continue
+                if job["name"] in IPHONE_JOBS:
+                    iphone.add(job["name"])
+                else:
+                    (waiting if job["status"] != "completed" else broken).add(f"CI / {job['name']}")
         if broken:
-            return self.report(FAIL, f"CI failed on this commit: {', '.join(broken)}")
+            return self.report(FAIL, f"CI failed on this commit: {', '.join(sorted(broken))}")
         if waiting:
-            return self.report(FAIL, f"CI is still running on this commit: {', '.join(waiting)}")
-        self.report(OK, f"CI is green on this commit ({len(runs)} runs)")
+            return self.report(FAIL, f"CI is still running on this commit: {', '.join(sorted(waiting))}")
+        self.report(OK, f"the server's CI is green on this commit ({len(runs)} runs)")
+        if iphone:
+            self.report(
+                WARN,
+                f"the iPhone jobs ({', '.join(sorted(iphone))}) haven't passed yet. A release is what the home server "
+                "installs, and it doesn't install the app, so this doesn't stop it. Check the app before you ship a build of it",
+            )
+
+    def jobs(self, run_):
+        """The jobs of one CI run, each at its latest attempt, or [] if they can't be read (then the run is
+        judged as a whole). A rerun of only some jobs makes a new attempt holding just those, so every attempt
+        is read: a server job that passed on the first attempt still counts after the iPhone jobs are rerun."""
+        if "databaseId" not in run_:
+            return []
+        code, out = run(
+            "gh", "api", f"repos/{{owner}}/{{repo}}/actions/runs/{run_['databaseId']}/jobs?filter=all&per_page=100",
+        )
+        if code != 0:
+            return []
+        try:
+            listed = json.loads(out).get("jobs") or []
+        except (json.JSONDecodeError, AttributeError):
+            return []
+        latest = {}
+        for job in listed:
+            name = job.get("name")
+            if name and job.get("run_attempt", 1) >= latest.get(name, {}).get("run_attempt", 0):
+                latest[name] = job
+        return list(latest.values())
 
     def run_all(self):
         for check in (
@@ -351,6 +398,15 @@ class Checker:
                 check()
             except (OSError, ValueError) as error:
                 self.report(FAIL, f"{check.__name__}: could not run ({error})")
+
+
+
+GREEN = ("success", "skipped", "neutral")
+# CI's jobs that build and test the iPhone app (.github/workflows/ci.yml). A release is what the home server
+# installs, so they warn instead of stopping it.
+IPHONE_JOBS = {"ios", "ios-ui"}
+# CI's jobs that must be there and pass before a release, even while GitHub hasn't listed them yet.
+REQUIRED_JOBS = {"detect", "server"}
 
 
 def commands(tag, version):
