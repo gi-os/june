@@ -34,6 +34,7 @@ import re
 import secrets
 import threading
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 
 from . import clock
 from .checkins import _write_private
@@ -50,6 +51,7 @@ from .schedule import (
     Item,
     Schedule,
     at_wall,
+    next_time,
     parse_when,
     wall_of,
     when_words,
@@ -116,6 +118,9 @@ class Jobs:
         self._waiting: dict[str, str] = {}  # job id -> its waiting change proposal
         if state.real:
             self._load()
+        # Undo from What June Did goes through the gate like the rest, and restores what the job was (runs, budget).
+        state.activity.on_undo("job.cancel", self._undo_cancel)
+        state.activity.on_undo("job.restore", self._undo_restore)
 
     # --- on disk ---
 
@@ -393,8 +398,8 @@ class Jobs:
             item.where, item.model, item.kept = where, model, kept
         elif agent.startswith("claude"):
             # Made by hand for Claude: what is kept home from Claude now is what the scheduler holds it to later.
-            brain = self.state.cloud_brain()
-            item.where, item.kept = "cloud", sorted(self.state.withheld_for(brain)) if brain is not None else []
+            # Whether a Claude client can be built yet doesn't matter: the exclusions are Claude's own.
+            item.where, item.kept = "cloud", sorted(self.state.withheld_for(SimpleNamespace(where="cloud")))
         return item
 
     def _agent(self, wanted: str) -> str:
@@ -452,7 +457,7 @@ class Jobs:
         how, found = await self._through("job.create", item.title[:80], what, hand, turn=turn, ask=tainted, says=says, tap=watched)  # a run nobody watches does what Just do it allows
         if how == "done":
             self._record("scheduled", f"Scheduled “{item.title[:60]}”", "You asked" if watched else "June set it up", item, on_her_own=not watched,
-                         undo=("schedule.cancel", "Cancel", {"id": item.id}))
+                         undo=("job.cancel", "Cancel", {"id": item.id}))
             return Made(self.api(found))
         return Made(None, self.propose_create(item, turn), why=found.reason)
 
@@ -484,7 +489,7 @@ class Jobs:
                 made = await self.state.gate.do(again, Hand("schedule a job", _sync(add)), target=item.title[:80], approval=proposal.id)
             except (Refused, ApiError) as problem:
                 return False, f"Couldn't schedule it: {getattr(problem, 'message', problem)}"
-            self._record("scheduled", f"Scheduled “{item.title[:60]}”", "You approved it", made, undo=("schedule.cancel", "Cancel", {"id": made.id}))
+            self._record("scheduled", f"Scheduled “{item.title[:60]}”", "You approved it", made, undo=("job.cancel", "Cancel", {"id": made.id}))
             return True, f"Scheduled for {self.when_words(made).lower()}"
 
         proposal = self._proposal("job.create", job_id(item.id), f"Schedule “{item.title[:60]}”", self.when_words(item), details, content, action, turn=turn)
@@ -628,6 +633,7 @@ class Jobs:
 
     def _set_checkins(self, paused: bool) -> None:
         (self.paused.add if paused else self.paused.discard)(CHECKINS)
+        self._save()
         self._record("changed", "Paused check-ins" if paused else "Resumed check-ins", "You asked")
 
     # --- stop, remove, run now ---
@@ -655,31 +661,76 @@ class Jobs:
     async def remove(self, jid: str, *, turn: dict | None = None) -> None:
         if jid == CHECKINS:
             raise ApiError(409, "conflict", "Check-ins can't be deleted: pause them")
-        item = self._item(jid)
+        await self._remove_item(self._item(jid), turn=turn, why="You asked")
+
+    async def _remove_item(self, item: Item, *, turn: dict | None, why: str) -> None:
+        jid = job_id(item.id)
 
         def hand() -> None:
+            runs, days = self.runs.pop(item.id, []), self.days.pop(item.id, {})  # kept with the undo, so Put back doesn't reset the budget
             self.schedule.cancel(item.id)
             self._end_grants(item, "removed")
-            self.runs.pop(item.id, None)
-            self.days.pop(item.id, None)
             self._waiting.pop(jid, None)
-            self._record("removed", f"Removed “{item.title[:60]}”", "You asked", item, undo=("schedule.restore", "Put back", {"item": item.line()}))
+            self._save()
+            self._record("removed", f"Removed “{item.title[:60]}”", why, item,
+                         undo=("job.restore", "Put back", {"item": item.line(), "runs": runs, "days": days}))
 
         how, found = await self._through("job.cancel", item.id, item.title[:80], Hand("remove a job", _sync(hand)), turn=turn, ask=False, tap=self._watched(turn, "you"))
         if how != "done":
             raise self._needs_ok(found)
 
+    async def _undo_cancel(self, args: dict) -> None:
+        """Undo a job that was made: it goes the way a removal does, through the gate, and its grants end."""
+        item = next((i for i in self.schedule.items if i.id == args.get("id")), None)
+        if item is None:
+            raise ApiError(409, "conflict", "That is not scheduled any more")
+        await self._remove_item(item, turn=None, why="You undid it")
+
+    async def _undo_restore(self, args: dict) -> None:
+        """Undo a removal: the job comes back through the gate, with the runs and budget it had. Its grants don't."""
+        item = Item.read(args["item"])
+        if any(other.id == item.id for other in self.schedule.items):
+            return
+        now = clock.now()
+        if item.at <= now:
+            if not item.repeat:
+                raise ApiError(409, "conflict", "That time has passed")
+            item.at = next_time(item.at, item.repeat, now, item.wall_time())  # a repeat goes on from its next time
+
+        def back() -> None:
+            self.schedule.add(item)
+            if isinstance(args.get("runs"), list):
+                self.runs[item.id] = [r for r in args["runs"] if isinstance(r, dict) and "id" in r and "at" in r]
+            if isinstance(args.get("days"), dict):
+                self.days[item.id] = args["days"]
+            self._save()
+
+        how, found = await self._through("job.create", item.title[:80], f"{item.kind}: {item.title}", Hand("put a job back", _sync(back)), turn=None, ask=False, tap=True)
+        if how != "done":
+            raise self._needs_ok(found)
+
+    def _active(self, run: dict) -> bool:
+        """Whether this run is still going: its task is working, or it is waiting for an OK that can still be given (an approval
+        that ran out can't be answered, so it doesn't hold up a rerun)."""
+        result = self._run_api(run)["result"]
+        if result == "running":
+            return True
+        if result != "asked":
+            return False
+        task_id = run.get("task_id")
+        return task_id is None or any(self.state.proposals.task_of(p.id) == task_id for p in self.state.proposals.all("waiting"))
+
     async def run_now(self, jid: str) -> dict:
         item = self._item(jid)
         now = clock.now()
         last = self._recent(item.id, now)[-1:] or [None]
-        if last[0] is not None and self._run_api(last[0])["result"] in ("running", "asked"):
+        if last[0] is not None and self._active(last[0]):
             raise ApiError(409, "conflict", "It is running now, or waiting for your OK")
         if why := self.over_budget(item, now):
             raise ApiError(409, "conflict", why)
         if self.state.gate.paused:
             raise ApiError(409, "conflict", "June is paused")
-        if self.schedule.tightened(item):  # the scheduler holds it back too
+        if item.kind == "task" and self.schedule.tightened(item):  # the scheduler holds a task back too (a reminder is said at home either way)
             raise ApiError(409, "conflict", "Your privacy settings changed since this was written, so it doesn't run")
         if item.kind == "reminder":
             self.schedule._remind(item, now)

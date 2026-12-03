@@ -440,15 +440,17 @@ def test_a_weekday_job_moved_to_a_weekend_stays_on_a_weekday(client):
 
 
 def test_run_now_is_refused_while_a_run_waits_for_an_ok_or_after_privacy_got_stricter(client, monkeypatch):
+    from types import SimpleNamespace
+
     state = june(client)
     job = make(client, title="Often", when_text="2026-12-02 09:00", repeat="daily", budget={"per_day": 5}).json()["job"]
     state.jobs.ran(state.schedule.items[0], "asked", "Needs you")
     assert client.post(f"/v1/jobs/{job['id']}/run").status_code == 409
-    state.jobs.runs[state.schedule.items[0].id] = []
+    task = make(client, kind="task", title="Sweep", when_text="2026-12-02 10:00", repeat="daily").json()["job"]
+    monkeypatch.setattr(state, "agents", lambda: [SimpleNamespace(id="local", ready=True)])
     monkeypatch.setattr(state.schedule, "tightened", lambda item: True)
-    refused = client.post(f"/v1/jobs/{job['id']}/run")
+    refused = client.post(f"/v1/jobs/{task['id']}/run")
     assert refused.status_code == 409 and "privacy settings" in refused.json()["error"]["message"]
-    monkeypatch.undo()
 
 
 def test_an_approval_does_not_apply_after_the_job_got_a_new_grant(client):
@@ -463,3 +465,92 @@ def test_an_approval_does_not_apply_after_the_job_got_a_new_grant(client):
     done = approve(client, proposal["id"], proposal["revision"])
     assert done["status"] == "failed" and "grants changed" in done["result"]
     assert state.schedule.items[0].prompt != "File and archive"
+
+
+# --- after the second review ---
+
+
+def undo(client, entry):
+    return client.post(f"/v1/activity/{entry['id']}/undo")
+
+
+def test_putting_a_removed_job_back_brings_back_its_runs_and_budget(client):
+    state = june(client)
+    job = make(client, title="Often", when_text="2026-12-02 09:00", repeat="daily", budget={"per_day": 1}).json()["job"]
+    run_due(client, at(9, 1, day=2))
+    client.delete(f"/v1/jobs/{job['id']}")
+    removed = [e for e in did(client) if e["kind"] == "removed"][-1]
+    assert undo(client, removed).status_code == 200
+    back = client.get(f"/v1/jobs/{job['id']}").json()
+    assert back["budget"]["runs"] == 1 and [r["result"] for r in client.get(f"/v1/jobs/{job['id']}/runs").json()["items"]] == ["done"]
+    assert state.grants.active() == []  # and no grant comes back
+
+
+def test_undo_from_what_june_did_goes_through_the_gate_and_ends_grants(client):
+    state = june(client)
+    job = make(client, kind="task", title="Sweep", when_text="2026-12-02 07:00").json()["job"]
+    grant = state.grants.add(kind="file.write", target="a", mode="until", until=at(9) + dt.timedelta(days=5), trigger="schedule", source=item_id(job["id"]))
+    made = [e for e in did(client) if e["kind"] == "scheduled"][-1]
+    state.gate.sentinel.pause()
+    try:
+        assert undo(client, made).status_code == 409 and len(state.schedule.items) == 1  # paused: the gate blocks the undo too
+    finally:
+        state.gate.sentinel.resume()
+    assert undo(client, made).status_code == 200 and state.schedule.items == []
+    assert state.grants.get(grant.id).ended_at is not None  # cancelling from What June Did ends its grants as removing does
+    removed = [e for e in did(client) if e["kind"] == "removed"][-1]
+    state.gate.sentinel.pause()
+    try:
+        assert undo(client, removed).status_code == 409 and state.schedule.items == []
+    finally:
+        state.gate.sentinel.resume()
+
+
+def test_pausing_check_ins_and_removing_a_job_are_kept_across_a_restart(real_settings, when):
+    client = start(real_settings)
+    job = make(client, title="Once", when_text="2026-12-02 09:00", repeat="daily").json()["job"]
+    run_due(client, at(9, 1, day=2))
+    client.patch("/v1/jobs/job_checkins", json={"paused": True})
+    client.delete(f"/v1/jobs/{job['id']}")
+    client.__exit__(None, None, None)
+    again = start(real_settings)
+    try:
+        assert june(again).jobs.is_paused("job_checkins")
+        assert again.get(f"/v1/jobs/{job['id']}/runs").status_code == 404  # the deleted job's history stays gone
+    finally:
+        again.__exit__(None, None, None)
+
+
+def test_run_now_of_a_reminder_is_not_held_by_a_privacy_change(client, monkeypatch):
+    job = make(client, title="Stretch", when_text="2026-12-03 09:00", repeat="daily").json()["job"]
+    monkeypatch.setattr(june(client).schedule, "tightened", lambda item: True)
+    assert client.post(f"/v1/jobs/{job['id']}/run").status_code == 200
+
+
+def test_an_approval_that_ran_out_does_not_hold_up_a_rerun(client, monkeypatch):
+    from types import SimpleNamespace
+
+    from june_server import intents
+    from june_server.models import Proposal
+
+    state = june(client)
+    job = make(client, kind="task", title="Sweep", when_text="2026-12-02 09:00", repeat="daily").json()["job"]
+    item = state.schedule.items[0]
+    state.jobs.ran(item, "asked", "Needs you", task_id="task_gone")
+    monkeypatch.setattr(state, "agents", lambda: [SimpleNamespace(id="local", ready=True)])
+    monkeypatch.setattr(state, "start_task", lambda *args, **kwargs: SimpleNamespace(id="task_new"))
+    state.proposals.add(Proposal(id="prop_ask", kind="other", title="Run it", summary="x", details=[], revision=1, can_undo=False, status="waiting"),
+                        intent=intents.parts("other", "x", "c", task="task_gone"))
+    assert client.post(f"/v1/jobs/{job['id']}/run").status_code == 409  # a live approval holds it
+    state.proposals.expire("prop_ask")
+    assert client.post(f"/v1/jobs/{job['id']}/run").status_code == 200  # an expired one can't be answered: it doesn't
+
+
+def test_a_named_claude_task_made_before_the_key_works_keeps_claudes_exclusions(client, monkeypatch):
+    from types import SimpleNamespace
+
+    state = june(client)
+    monkeypatch.setattr(state, "agents", lambda: [SimpleNamespace(id="local", ready=True), SimpleNamespace(id="claude", ready=False)])
+    make(client, kind="task", title="Cloud sweep", when_text="2026-12-02 09:00", agent="claude")
+    item = state.schedule.items[0]
+    assert item.where == "cloud" and "recordings" in item.kept  # so it isn't read as a privacy change once the key works
