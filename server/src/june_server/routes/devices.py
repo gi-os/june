@@ -6,9 +6,10 @@ from fastapi import APIRouter, Request, Response
 from starlette.convertors import Convertor, register_url_convertor
 
 from .. import signing
+from ..devices import signs
 from ..deps import OUT, calling_device
-from ..errors import not_found
-from ..models import Device, DeviceKeys
+from ..errors import ApiError, not_found
+from ..models import Device, DeviceKeys, DevicePasskey
 
 router = APIRouter(tags=["Devices"])
 
@@ -37,11 +38,19 @@ def shown(devices, record: dict, me: dict | None) -> Device:
         scope=record["scope"],
         paired_at=_time(record["paired_at"]) or dt.datetime.now().astimezone(),
         last_seen_at=_time(record["last_seen"]),
-        signs=bool(record.get("keys")),
+        signs=bool(record.get("keys")) or (record.get("client") == "web" and signs(record)),  # a browser: its passkey
         can_approve=devices.can_approve(record),
         this_device=True if me and me["id"] == record["id"] else None,
         proposal_id=record.get("waiting_on") if not record.get("let_in") else None,
+        client="web" if record.get("client") == "web" else None,  # left out: ios
+        passkey=_passkey(record.get("passkey")),
     )
+
+
+def _passkey(passkey: dict | None) -> DevicePasskey | None:
+    if not passkey:
+        return None
+    return DevicePasskey(fingerprint=passkey["fingerprint"], provider=passkey.get("provider"))
 
 
 def _time(text: str) -> dt.datetime | None:
@@ -63,6 +72,8 @@ def add_keys(body: DeviceKeys, request: Request) -> Device:
     """Keys for a device that has none, sent once. Taken at once if no device signs yet; otherwise the
     device waits for one that signs to let it in."""
     registry = request.app.state.devices
+    if (calling_device(request) or {}).get("client") == "web":
+        raise ApiError(409, "conflict", "A browser's passkey is its key.")
     keys = signing.keys_from(body)
     token = request.headers.get("authorization", "").partition(" ")[2].strip()
     waiting = (registry.record(token) or {}).get("waiting_on")
@@ -80,3 +91,6 @@ def unpair(device_id: str, request: Request) -> None:
     """Unpair a device. It only takes power away, so any app device may unpair any other."""
     if request.app.state.devices.revoke_id(device_id) is None:
         raise not_found("Device")
+    sessions = getattr(request.app.state, "web_sessions", None)
+    if sessions is not None:
+        sessions.end_device(device_id)  # a browser's sign-ins end with it
