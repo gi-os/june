@@ -33,7 +33,7 @@ def fake_model():
         def do_POST(self):  # noqa: N802 (the name http.server wants)
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             calls.append(body)
-            reply = replies.pop(0) if replies else "ok"
+            reply = replies.pop(0) if replies and body.get("max_tokens") != 1 else "ok"  # a call's warm-up takes none
             if not body.get("stream"):
                 message = {"role": "assistant", "content": reply} if isinstance(reply, str) else {"role": "assistant", "content": "", **reply}
                 payload = json.dumps({"choices": [{"message": message}]}).encode()

@@ -91,6 +91,45 @@ struct TurnTakerTests {
     }
 }
 
+/// How long the phone waits after you stop depends on how what you said ends.
+struct TurnTakerQuietTests {
+
+    @Test func aFinishedQuestionGoesSooner() {
+        var t = TurnTaker()
+        t.heard("Is training done?", final: true, at: 0)
+        #expect(t.tick(at: 0.2) == nil)
+        #expect(t.tick(at: 0.3) == "Is training done?")
+    }
+
+    @Test func aClosedSentenceGoesSooner() {
+        #expect(TurnTaker().quietNeeded(after: "Turn off the lights.") == 0.3)
+        #expect(TurnTaker().quietNeeded(after: "Wait!") == 0.3)
+    }
+
+    @Test func wordsThatMayGoOnWaitAsBefore() {
+        var t = TurnTaker()
+        t.heard("what's on today", final: true, at: 0)
+        #expect(t.tick(at: 0.5) == nil)
+        #expect(t.tick(at: 0.6) == "what's on today")
+    }
+
+    @Test func aTrailingAndSoOrUmWaitsLonger() {
+        for said in ["check the weather and", "I was going to say so", "it's um", "What's on my"] {
+            #expect(TurnTaker().quietNeeded(after: said) == 1.2, "\(said)")
+        }
+        var t = TurnTaker()
+        t.heard("Check the weather and.", final: true, at: 0)   // a full stop the recognizer added doesn't count
+        #expect(t.tick(at: 0.9) == nil)
+        t.heard("my calendar.", final: true, at: 1.0)
+        #expect(t.tick(at: 1.2) == nil)
+        #expect(t.tick(at: 1.3) == "Check the weather and. my calendar.")
+    }
+
+    @Test func aQuestionEndingOnSoStillGoesSooner() {
+        #expect(TurnTaker().quietNeeded(after: "Why so?") == 0.3)
+    }
+}
+
 struct SentenceSplitterTests {
 
     @Test func speaksCompleteSentencesAndKeepsTheRest() {
@@ -133,6 +172,86 @@ struct SentenceSplitterTests {
         _ = s.add("half a sent")
         s.reset()
         #expect(s.flush() == [])
+    }
+}
+
+/// June starts talking before her first sentence is written: the first piece of an answer is its first clause.
+struct FirstClauseTests {
+
+    @Test func theFirstPieceEndsAtAComma() {
+        var s = SentenceSplitter()
+        #expect(s.add("yeah, it's at ") == ["yeah,"])
+        // Later pieces are whole sentences: this comma doesn't cut.
+        #expect(s.add("71 percent, done around two. Then ") == ["it's at 71 percent, done around two."])
+        #expect(s.flush() == ["Then"])
+    }
+
+    @Test func theFirstPieceEndsAfterSixWords() {
+        var s = SentenceSplitter()
+        #expect(s.add("the longer cable lands on") == [])
+        #expect(s.add(" thursday morning ") == ["the longer cable lands on thursday"])
+        #expect(s.add("at nine. ") == ["morning at nine."])
+    }
+
+    @Test func aShortFirstSentenceStillGoesWhole() {
+        var s = SentenceSplitter()
+        #expect(s.add("it still needs ethernet. the longer ") == ["it still needs ethernet."])
+    }
+
+    @Test func numbersAndTimesStayWhole() {
+        var s = SentenceSplitter()
+        #expect(s.add("about 1,000 at 3:30 ") == [])
+        #expect(s.add("today. ") == ["about 1,000 at 3:30 today."])
+    }
+
+    @Test func aNumberKeepsItsUnit() {
+        var s = SentenceSplitter()
+        #expect(s.add("le taux prévu est de 50\u{202F}%. Ensuite ") == ["le taux prévu est de 50\u{202F}%."])
+        var t = SentenceSplitter()
+        #expect(t.add("the rate we expect is 50 ") == [])     // the next word hasn't begun yet
+        #expect(t.add("%. then ") == ["the rate we expect is 50 %."])
+    }
+
+    @Test func numbersStayWithWhatFollows() {
+        var s = SentenceSplitter()
+        #expect(s.add("we copied about five more 1\u{00A0}000 photos from ") == ["we copied about five more 1\u{00A0}000 photos"])
+        var t = SentenceSplitter()
+        #expect(t.add("we copied about five more 1 200 photos from ") == ["we copied about five more 1 200 photos"])
+    }
+
+    @Test func aPriceStaysWhole() {
+        var s = SentenceSplitter()
+        #expect(s.add("the total for this repair is €") == [])
+        #expect(s.add("1 200. ") == ["the total for this repair is €1 200."])
+    }
+
+    @Test func twoNumbersInARowStayWithTheirUnit() {
+        var s = SentenceSplitter()
+        #expect(s.add("the train leaves from platform 4 1") == [])
+        #expect(s.add("0 minutes before yours. ") == ["the train leaves from platform 4 10 minutes", "before yours."])
+    }
+
+    @Test func aMixedFractionStaysWhole() {
+        var s = SentenceSplitter()
+        #expect(s.add("for this recipe you need 1 1") == [])
+        #expect(s.add("/2 cups of milk. ") == ["for this recipe you need 1 1/2 cups", "of milk."])
+    }
+
+    @Test func aNewAnswerStartsEarlyAgain() {
+        var s = SentenceSplitter()
+        #expect(s.add("sure, ") == ["sure,"])
+        #expect(s.add("one, two ") == [])
+        #expect(s.flush() == ["one, two"])       // the answer is done
+        #expect(s.add("okay, ") == ["okay,"])
+        s.reset()                                // or it was cut off
+        #expect(s.add("right, ") == ["right,"])
+    }
+
+    @Test func itCanBeTurnedOff() {
+        var s = SentenceSplitter()
+        s.firstClauseWords = nil
+        #expect(s.add("yeah, the longer cable lands on thursday morning ") == [])
+        #expect(s.add("at nine. ") == ["yeah, the longer cable lands on thursday morning at nine."])
     }
 }
 
@@ -187,5 +306,54 @@ struct TurnTakerLateFinishTests {
         let third = turns.tick(at: 6.7)
         #expect(first == "what's on my" && second == "calendar")
         #expect(isNew && third == "today?")
+    }
+}
+
+/// What the debug readout shows for one turn.
+struct TurnTimingTests {
+
+    @Test func stepsRunFromWhatYouSaidToJunesVoice() {
+        let t = TurnTiming(turn: "t1", heard: 10, sent: 10.6, firstWords: 10.85, firstSpoken: 11.2, firstAudio: 11.3)
+        #expect(t.steps.map(\.name) == ["Wait", "Server", "Text", "Voice"])
+        #expect(t.lines == ["Wait 0.60 s", "Server 0.25 s", "Text 0.35 s", "Voice 0.10 s", "Total 1.30 s"])
+    }
+
+    @Test func aStepWithoutBothEndsIsLeftOut() {
+        let sentOnly = TurnTiming(turn: "t1", heard: 10, sent: 10.6)
+        #expect(sentOnly.lines == ["Wait 0.60 s"])
+        #expect(sentOnly.total == nil)
+        let noSend = TurnTiming(turn: "t2", heard: 10, firstWords: 11, firstSpoken: 11.5)
+        #expect(noSend.lines == ["Text 0.50 s"])
+    }
+}
+
+/// June speaks with the best voice installed.
+struct VoicePickTests {
+    private let compact = VoicePick.Voice(id: "compact.samantha", name: "Samantha", language: "en-US", quality: 1)
+    private let enhanced = VoicePick.Voice(id: "enhanced.samantha", name: "Samantha", language: "en-US", quality: 2)
+    private let premium = VoicePick.Voice(id: "premium.ava", name: "Ava", language: "en-US", quality: 3)
+    private let british = VoicePick.Voice(id: "premium.serena", name: "Serena", language: "en-GB", quality: 3)
+
+    @Test func premiumThenEnhancedThenCompact() {
+        #expect(VoicePick.best(of: [compact, enhanced, premium], language: "en-US", defaultName: "Samantha") == premium)
+        #expect(VoicePick.best(of: [compact, enhanced], language: "en-US", defaultName: "Samantha") == enhanced)
+        #expect(VoicePick.best(of: [compact], language: "en-US", defaultName: "Samantha") == compact)
+    }
+
+    @Test func theLanguageComesFirst() {
+        #expect(VoicePick.best(of: [compact, british], language: "en-US", defaultName: "Samantha") == compact)
+        #expect(VoicePick.best(of: [british], language: "en-IE", defaultName: nil) == british)
+        #expect(VoicePick.best(of: [british], language: "fr-FR", defaultName: nil) == nil)
+    }
+
+    @Test func theDefaultVoiceWinsATie() {
+        let zoe = VoicePick.Voice(id: "enhanced.zoe", name: "Zoe", language: "en-US", quality: 2)
+        #expect(VoicePick.best(of: [zoe, enhanced], language: "en-US", defaultName: "Samantha") == enhanced)
+        #expect(VoicePick.best(of: [zoe, enhanced], language: "en-US", defaultName: "Zoe") == zoe)
+    }
+
+    @Test func noveltyVoicesAreNeverPicked() {
+        let bells = VoicePick.Voice(id: "novelty.bells", name: "Bells", language: "en-US", quality: 3, novelty: true)
+        #expect(VoicePick.best(of: [bells, compact], language: "en-US", defaultName: nil) == compact)
     }
 }

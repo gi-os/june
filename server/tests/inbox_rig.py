@@ -17,6 +17,7 @@ from fake_imap import Mailbox, serve
 from june_server import clock
 from june_server.app import create_app
 from june_server.inbox import Inbox
+from june_server.inbox.store import InboxStore
 
 PASSWORD = "app-" + "word-" + "for-tests-1"  # invented
 NOTHING = {"facts": [], "waiting_on_owner": False, "events": [], "deliveries": [], "promises": []}
@@ -115,6 +116,8 @@ def rig(settings, tmp_path, monkeypatch):
     config = tmp_path / "june.local.toml"
     config.write_text("")
     monkeypatch.setattr(Inbox, "start", lambda self: None)  # the tests run the rounds themselves
+    # The invented senders are people the owner knows; test_mail_review_hold.py puts the real check back.
+    monkeypatch.setattr(InboxStore, "first_time", lambda self, key: False)
     with TestClient(create_app(dataclasses.replace(settings, source=config)), client=("127.0.0.1", 50000)) as client:
         paired = client.post("/v1/pair", json={"code": PAIR_CODE, "device_name": "Test phone"})
         client.headers["Authorization"] = f"Bearer {paired.json()['token']}"

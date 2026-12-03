@@ -16,8 +16,7 @@ from . import CONTRACT_VERSION, __version__
 from .app import create_app
 from .config import find_config, load_settings
 from .devices import DevicesFileError
-from .home import PAIRING_CODE_FILE, base_folder, resolve_config, write_private
-from .pair_page import pairing_link
+from .home import base_folder, resolve_config
 from .probe import Probes
 from .voice import find_soul
 
@@ -26,23 +25,27 @@ LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 PAIR_CODE_ENV = "JUNE_PAIR_CODE"
 
 # The commands of `june` (the friendly name for this program), each run by its own module.
-SUBCOMMANDS = ("setup", "doctor", "pair", "start", "stop", "restart", "status", "logs", "install-browser", "uninstall")
+SUBCOMMANDS = ("setup", "doctor", "pair", "devices", "models", "start", "stop", "restart", "status", "logs", "install-browser", "uninstall")
 
 USAGE = """june: set up and run June, your home AI.
 
   june setup             guided setup; run it again to change something
   june doctor            check that everything works, and how to fix what does not
-  june pair              show the pairing link and QR code for the phone
+  june pair              open pairing for ten minutes and show the link and QR code
+  june devices           list the paired phones (june devices revoke <id> removes one)
+  june models            list, choose, test and fetch the models June thinks with
   june start             start June in the background
   june stop              stop June (it starts again at login)
   june restart           restart June, after changing settings
   june status            show whether June is running
   june logs              follow June's log
+  june trace             follow what June's loop does, step by step
   june install-browser   download the browser June uses
   june uninstall         remove the background service (your data stays)
   june serve             run the server in this window
   june check             look at the config and the home machines
-  june connections       list the Claude apps signed in to MCP
+  june connections       list the Claude apps signed in to MCP (open lets a new one in, revoke <id> ends one)
+  june memory review     facts from outside that read like an order, to keep or remove
 
 Start with june setup.
 """
@@ -171,6 +174,8 @@ def subcommand(command: str, argv: list[str]) -> None:
         from .wizard import run as run_command_
     elif command == "doctor":
         from .doctor import run as run_command_
+    elif command == "models":
+        from .modelctl import run as run_command_
     else:
         from .control import run as control
 
@@ -188,9 +193,11 @@ def june(argv: list[str] | None = None) -> None:
     if not argv or argv[0] in ("-h", "--help", "help"):
         print(USAGE, end="")
         return
+    if argv[0] == "trace":
+        return main(argv)
     if argv[0] == "serve":
         return main(argv[1:])
-    if argv[0] in SUBCOMMANDS or argv[0] in ("check", "connections"):
+    if argv[0] in SUBCOMMANDS or argv[0] in ("check", "connections", "memory"):
         return main(argv)
     print(f"june: {argv[0]!r} is not a command.\n\n{USAGE}", end="", file=sys.stderr)
     raise SystemExit(2)
@@ -198,10 +205,23 @@ def june(argv: list[str] | None = None) -> None:
 
 def main(argv: list[str] | None = None) -> None:
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:1] == ["trace"]:
+        from .trace import run as trace
+
+        if code := trace(argv[1:]):
+            raise SystemExit(code)
+        return
     if argv[:1] == ["check"]:
         return check(argv[1:])
     if argv and argv[0] in SUBCOMMANDS:
         return subcommand(argv[0], argv[1:])
+    if argv[:1] == ["memory"]:
+        from .memory.review import run as memory
+
+        code = memory(argv[1:])
+        if code:
+            raise SystemExit(code)
+        return None
     if argv[:1] == ["connections"]:
         from .connect.admin import run as connections
 
@@ -225,7 +245,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--pair-code",
         default=os.environ.get(PAIR_CODE_ENV),
-        help=f"use this pairing code instead of a random one, for development (or ${PAIR_CODE_ENV})",
+        help=f"keep pairing open with this code, for development only (or ${PAIR_CODE_ENV})",
     )
     args = parser.parse_args(argv)
 
@@ -241,50 +261,24 @@ def main(argv: list[str] | None = None) -> None:
     print(f"June server {__version__} (API contract v{CONTRACT_VERSION}, sample data)")
     print(f"Config: {settings.source or 'none found, using built-in defaults'}")
     print(f"API: http://{host}:{port}/v1    Docs: http://{host}:{port}/docs")
-    print(f"Pairing code: {app.state.devices.code}")
-
-    def link(code: str) -> str | None:
-        return pairing_link(code, settings.server.public_url, host, port)
-
-    # `june pair` and `june setup` read the current code here, to show a link and a QR code. Only this
-    # user can read it, and it is removed when the server stops.
-    code_file = settings.server.data_dir / PAIRING_CODE_FILE
-
-    def remember(code: str) -> None:
-        try:
-            write_private(code_file, code + "\n")
-        except OSError:
-            pass  # pairing by hand with the code above still works
-
-    remember(app.state.devices.code)
-    pairing_log = logging.getLogger("june.pairing")
-
-    def announce(code: str) -> None:
-        remember(code)
-        if new := link(code):
-            pairing_log.info("New pairing link: %s", new)
-
-    app.state.devices.on_new_code = announce
-    if first := link(app.state.devices.code):
-        print(f"Pairing link: {first}")
-        print("      Open it on the iPhone to pair June. It works once; a new one is printed after.")
-        if first.startswith("http://"):
-            print("Note: the app only takes plain http over Tailscale or the home network.")
+    print(f"Data: {settings.server.data_dir.absolute()}    (june pair --data-dir ... if it is not where june pair looks)")
+    # The pairing code is never printed here: this output goes to a log when June runs in the background.
+    # `june pair` opens pairing and shows the code on its own terminal.
+    app.state.devices.tidy()
+    if app.state.devices.fixed:
+        print("Pairing is open with a fixed code (development only).")
     else:
-        print("Pairing link: none. Set [server] public_url to the address the phone uses to get one.")
+        print("Pairing is closed unless you open it. To pair a phone, run: june pair")
     if host not in LOOPBACK:
         print("Note: other machines can reach this server, over plain http. Device tokens are")
         print("      only safe on Tailscale or a home network you trust.")
         if app.state.devices.fixed:
             print("Warning: a fixed pairing code is for development. Anyone who can reach this")
-            print("         server gets five guesses at it before pairing turns off.")
+            print("         server can try to guess it.")
     print(flush=True, end="")
 
     config = uvicorn.Config(app, host=host, port=port, timeout_graceful_shutdown=5)
-    try:
-        Server(config, on_exit=app.state.june.close_streams).run()
-    finally:
-        code_file.unlink(missing_ok=True)
+    Server(config, on_exit=app.state.june.close_streams).run()
 
 
 if __name__ == "__main__":
