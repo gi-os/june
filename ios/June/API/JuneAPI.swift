@@ -77,6 +77,22 @@ protocol JuneAPI: PhoneTaskServer {
     /// `PUT /devices/keys`: this phone's public keys, once, when it was paired without them.
     func sendDeviceKeys(_ keys: DeviceKeys) async throws -> Device
 
+    // The gate, devices and autonomy (v0.10). An older server answers 404 for all of these.
+    /// `GET /gate`.
+    func gate() async throws -> Gate
+    /// `POST /gate/pause`: June stops acting at once.
+    func pauseGate(why: String?) async throws -> Gate
+    /// `POST /gate/resume`: the gate stays paused until the `policy.change` proposal in the answer is approved.
+    func resumeGate() async throws -> GateResume
+    /// `GET /devices`, oldest first.
+    func devices() async throws -> [Device]
+    /// `DELETE /devices/{id}`: another device's token stops working at once.
+    func unpairDevice(id: String) async throws
+    /// `GET /settings/autonomy`.
+    func autonomy() async throws -> Autonomy
+    /// `PATCH /settings/autonomy`: a stricter choice applies at once, a looser one comes back as a proposal.
+    func patchAutonomy(_ patch: AutonomyPatch) async throws -> AutonomyChange
+
     // Live cards (v0.3)
     func todayStream() -> AsyncThrowingStream<TodayEvent, Error>
     func cardAction(cardId: String, actionId: String) async throws -> Card

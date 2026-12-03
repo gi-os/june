@@ -473,6 +473,10 @@ extension MockJuneAPI {
         guard current.status == .waiting else {
             throw JuneAPIError.server(status: 409, code: "conflict", message: "Already decided")
         }
+        // While June is paused nothing ordinary is approved. A policy change (like resuming) still is, and denying always works.
+        if decision == .approve, MockGateState.shared.currentGate().paused, !id.hasPrefix("prop_policy_") {
+            throw JuneAPIError.server(status: 409, code: "paused", message: "June is paused")
+        }
         if let revision, revision != current.revision {
             throw JuneAPIError.server(status: 409, code: "conflict", message: "This changed")
         }
@@ -480,6 +484,7 @@ extension MockJuneAPI {
             p.status = decision == .approve ? .approved : .denied
         }
         guard let updated else { throw Self.notFound }
+        if decision == .approve { MockGateState.shared.approved(id) }   // a policy change takes effect
         let fromChat = MockState.shared.wasRaisedInChat(id)
         if decision == .approve {
             // The answer comes back at once; the outcome arrives later as a `proposal` event on the Today stream.
