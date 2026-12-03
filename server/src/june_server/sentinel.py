@@ -159,15 +159,17 @@ KINDS: dict[str, Kind] = {
     "mcp.connect": Kind("ask", floor="ask"),
     "secret.read": Kind("ask", floor="ask", limit=(20, HOUR)),
     # App packages (contract 0.11, docs/app-packages.md). An app's tools follow its mode and grants, never Just do it.
-    # A read sends its arguments to someone else's server, so it is not a "reads" kind: a pause stops it, and the
-    # exit rule (app_packages/packages.py) makes it ask after outside text.
-    "app.read": Kind("allow", limit=(300, HOUR)),
-    "app.change": Kind("ask", limit=(60, HOUR)),
+    # app.read, app.run and app.remove are also the 0.9 apps' kinds (PR 120) and are written exactly as that PR writes
+    # them, so the two agree when both are on main: app_packages refuses an app tool read and a background run itself
+    # while June is paused, applies the exit rule to reads, and counts 96 runs a day per app. Each key is kept once
+    # (tests/test_app_packages.py checks the dict has no key twice).
+    "app.read": Kind("allow", reads=True),  # 0.9: the list of apps and an app's code; 0.11: an app tool that reads
+    "app.change": Kind("ask", limit=(60, HOUR)),  # 0.11: an app tool that changes something
     "app.spend": Kind("ask", floor="ask", spends=True, limit=(10, DAY)),
-    "app.run": Kind("allow", limit=(960, DAY)),  # a background run; 96 a day per app, counted per app by the runtime
+    "app.run": Kind("allow", reads=True),  # 0.9: opening an app; 0.11: a background run too
     "app.install": Kind("ask", floor="ask", limit=(10, DAY)),  # an install, an update that reaches further, outside code
-    "app.remove": Kind("ask", limit=(10, DAY)),  # the owner's own delete from the app's menu is already the approval
-    "app.write": Kind("ask", limit=(30, HOUR)),  # June makes or changes one of her own apps
+    "app.remove": Kind("ask", floor="ask", limit=(10, HOUR)),  # the owner's own delete from the app's menu is the approval
+    "app.write": Kind("ask", floor="ask", limit=(20, HOUR)),  # 0.11: June makes or changes one of her own apps (0.9's app.make, app.change)
     # June may never change her own rules or settings.
     "config.write": Kind("deny", floor="deny"),
     "sentinel.write": Kind("deny", floor="deny"),

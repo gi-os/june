@@ -494,7 +494,8 @@ class Packages:
             return False, f"Nothing was installed: {why(problem)}."
         finally:
             shutil.rmtree(staged, ignore_errors=True)
-        self.store.did("installed", f"Installed {manifest.name}", install_id=record.install_id, detail=f"{manifest.publisher} · {manifest.version}", undo="Remove")
+        self.store.did("installed", f"Installed {manifest.name}", install_id=record.install_id, detail=f"{manifest.publisher} · {manifest.version}", undo="Remove",
+                       public=False)  # fmt: skip
         return True, f"Installed {manifest.name}."
 
     @staticmethod
@@ -541,7 +542,7 @@ class Packages:
         more = more_reach(record.reach, new_reach)
         if origin == "catalog" and record.origin == "catalog" and not more:
             await self._apply_update(record, package, origin, reviewed, new_reach)
-            self.store.did("updated", f"Updated {manifest.name} to {manifest.version}", install_id=install_id, undo="Roll back")
+            self.store.did("updated", f"Updated {manifest.name} to {manifest.version}", install_id=install_id, undo="Roll back", on_her_own=True)
             return {"done": "updated"}
         staged = self.store.stage(package)
         lines = [f"Update {manifest.name} from {record.version} to {manifest.version}", f"Package: {manifest.id}",
@@ -578,7 +579,7 @@ class Packages:
                 return False, f"Nothing changed: {why(problem)}."
             finally:
                 shutil.rmtree(staged, ignore_errors=True)
-            self.store.did("updated", f"Updated {manifest.name} to {manifest.version}", install_id=install_id, undo="Roll back")
+            self.store.did("updated", f"Updated {manifest.name} to {manifest.version}", install_id=install_id, undo="Roll back", public=False)
             return True, f"Updated {manifest.name}."
 
         self.proposals.add(
@@ -956,7 +957,7 @@ class Packages:
 
         record = self.get(install_id)
         manifest = self.store.manifest(record)
-        if not manifest.background or record.paused:
+        if not manifest.background or record.paused or self.gate.paused:  # app.run is allowed while paused; runs aren't
             return []
         today = self._now().date().isoformat()
         runs = record.runs if record.runs and record.runs[0] == today else [today, 0]
@@ -1066,6 +1067,8 @@ class Packages:
             return f"{record.name} has no tool called {found[1]}."
         if record.paused:
             return f"{record.name} is paused."
+        if self.gate.paused:  # app.read is allowed while June is paused, but a read sends its words to someone else
+            return "June is paused."
         if tool.name in record.held:
             self.review_held(record)  # its card is there, even after a restart or an expiry
             return f"{record.name} changed what {tool.name} says; it waits for the owner's OK."
