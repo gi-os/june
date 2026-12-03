@@ -17,6 +17,7 @@ from .app import create_app
 from .config import find_config, load_settings
 from .devices import DevicesFileError
 from .home import base_folder, resolve_config
+from .limits import LOW, make_room_for_files
 from .probe import Probes
 from .voice import find_soul
 
@@ -267,6 +268,7 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
 
     logging.basicConfig(level=logging.INFO, format="%(message)s")
+    room = make_room_for_files()  # before the app opens anything: a Mac gives a background service only 256
     settings = dataclasses.replace(load_settings(installed_config(args.config)), pair_code=args.pair_code)
     host = args.host or settings.server.host
     port = args.port or settings.server.port
@@ -279,6 +281,8 @@ def main(argv: list[str] | None = None) -> None:
     print(f"Config: {settings.source or 'none found, using built-in defaults'}")
     print(f"API: http://{host}:{port}/v1    Docs: http://{host}:{port}/docs")
     print(f"Data: {settings.server.data_dir.absolute()}    (june pair --data-dir ... if it is not where june pair looks)")
+    if room < LOW:
+        print(f"Note: this machine lets June open only {room} files at once, so she can stop answering when it is busy.")
     # The pairing code is never printed here: this output goes to a log when June runs in the background.
     # `june pair` opens pairing and shows the code on its own terminal.
     app.state.devices.tidy()
