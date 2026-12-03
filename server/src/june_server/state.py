@@ -402,9 +402,9 @@ class State:
         if self.real:
             self.inbox.start()
         self.checkins.start()
+        self.cards.start()  # one-time cards: their charges are looked at until each is closed
         self.schedule.start()
         self.worker.start()
-        self.cards.start()
         if self.real and self.style_model is not None:
             self._style_job = asyncio.create_task(self._style_nights())
 
@@ -420,13 +420,13 @@ class State:
             style_job.cancel()
             await asyncio.gather(style_job, return_exceptions=True)
         await self.worker.stop()
-        await self.cards.stop()
         await self.schedule.stop()
         await self.inbox.stop()
         await self.checkins.stop()
         await self.tasks.stop()
         await self.today.stop()
         await self.proposals.stop()
+        await self.cards.stop()
         await self.meetings.stop()
         await self.services.stop()
         await self.browser.stop()
