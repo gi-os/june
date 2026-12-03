@@ -32,3 +32,6 @@ ios/Config/Signing.xcconfig
 ios/screenshots/
 ios/release-build/
 *.p8
+
+# Screenshots and logs from ios/Scripts/push-demo.sh: they hold paths from the Mac that ran it.
+ios/push-demo-shots/

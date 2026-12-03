@@ -101,6 +101,18 @@ protocol JuneAPI: Sendable {
     // Money (v0.3, read-only)
     func money() async throws -> MoneyResponse
 
+    // Notifications and What June did (v0.9)
+    /// `PUT /devices/push`: where to reach this phone. Sending it again replaces it.
+    func registerPush(_ registration: PushRegistration) async throws
+    /// `DELETE /devices/push`.
+    func unregisterPush() async throws
+    func notificationSettings() async throws -> NotificationSettings
+    func patchNotificationSettings(_ patch: NotificationSettingsPatch) async throws -> NotificationSettings
+    /// `GET /activity`: newest first; `before` is the id of the last item you have.
+    func activity(before: String?, limit: Int) async throws -> ActivityPage
+    /// `POST /activity/{id}/undo`. `409 conflict` once it can't be undone anymore.
+    func undoActivity(id: String) async throws -> Activity
+
     // Browser (v0.5)
     func browser() async throws -> BrowserStatus
     /// A new live connection to June's browser.

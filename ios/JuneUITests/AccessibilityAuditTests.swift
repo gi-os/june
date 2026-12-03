@@ -38,13 +38,19 @@ final class AccessibilityAuditTests: XCTestCase {
         // is ink on an opaque paper label (about 15:1).
         ("Learned", "Nov 26"), ("Learned", "Nov 27"), ("Learned", "Nov 28"), ("Learned", "Nov 29"), ("Learned", "Tonight"),
         // The system's own "Done" button in a sheet's navigation bar reports partial Dynamic Type support.
-        ("Proposal", "Done"), ("Wiki page", "Done"),
+        ("Proposal", "Done"), ("Wiki page", "Done"), ("What June Did", "Done"), ("Notifications", "Done"),
         // The chat's list is anchored at the bottom. The Dynamic Type check makes the text larger and compares the
         // screen before and after; the list moves up under these two lines and they no longer line up (the same
         // styles pass on every other screen).
         ("Chat", "New skill"), ("Chat", "Today"),
         // Ink on paper (about 8:1) under the top tab bar's glass on wide layouts; the same style passes on the phone.
         ("Proposal", "ready at 8:10"),
+        // The day names at the top of What June Did sit right under the nav bar's glass on iPad; they are ink (about 14:1)
+        // on paper, the same style as the headers that pass on the phone.
+        ("What June Did", "Today"), ("What June Did", "Yesterday"),
+        // The labels of the quiet hours rows are the system's own text (a label next to a picker). On iPad's page sheet the
+        // Dynamic Type check reports them; the same rows pass on the phone.
+        ("Notifications", "From"), ("Notifications", "To"),
         // On wide layouts the left page's last card sits under the ask bar's glass when the audit measures it.
         ("Proposal", "Ticket"),
     ]
@@ -293,6 +299,25 @@ final class AccessibilityAuditTests: XCTestCase {
         // With its full content (contract 0.10) the card is longer than the screen: audited as it opens and at its end.
         let expires = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Expires'")).firstMatch
         try audit(app, screen: "Proposal", stops: [.start, .end], endMarker: expires)
+    }
+
+    /// What June Did opens as a sheet over Today (`-JuneActivity YES`), one page of items with Undo.
+    @MainActor
+    func testWhatJuneDid() throws {
+        let app = launch(["-JuneTab", "today", "-JuneActivity", "YES"])
+        XCTAssertTrue(app.buttons["undo-atv_budget"].waitForExistence(timeout: 15))
+        ignoresHiddenScreen = true
+        try audit(app, screen: "What June Did")
+    }
+
+    /// The notification settings, as a sheet (`-JuneNotifications YES`).
+    @MainActor
+    func testNotificationSettings() throws {
+        let app = launch(["-JuneTab", "today", "-JuneNotifications", "YES"])
+        XCTAssertTrue(app.switches["notificationsOn"].waitForExistence(timeout: 15))
+        expandSheet(app)
+        ignoresHiddenScreen = true
+        try audit(app, screen: "Notifications")
     }
 
     /// The apps list, opened from Map's Apps entry.

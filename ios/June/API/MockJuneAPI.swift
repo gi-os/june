@@ -103,6 +103,7 @@ struct MockJuneAPI: JuneAPI {
     static let todayKey = "2026-11-30"
     var history: [Message]? = nil
     var draftState: MockState = .shared
+    var pushState: MockPushState = .shared
     /// The sample apps (contract 0.9). Each sample server starts with its own.
     var sampleApps = MockApps()
 

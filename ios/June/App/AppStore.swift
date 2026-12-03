@@ -78,6 +78,12 @@ final class AppStore {
     var moneyRoute = UserDefaults.standard.bool(forKey: "JuneMoney")
     /// June's browser showing as a sheet or on the right page.
     var browserRoute = false
+    /// What June Did, showing as a sheet. `-JuneActivity YES` opens it on launch.
+    var activityRoute = UserDefaults.standard.bool(forKey: "JuneActivity")
+    /// The notification settings, showing as a sheet. Settings shows the same screen as a row. `-JuneNotifications YES` opens it on launch.
+    var notificationSettingsRoute = UserDefaults.standard.bool(forKey: "JuneNotifications")
+    /// Set once a phone is paired: the app offers notifications when the person is back on the main screen.
+    var notificationOfferPending = false
     /// The apps June made, showing as a sheet or on the right page. `-JuneApp app_budget` opens one on launch.
     var appsRoute: AppsRoute?
     let launchAppID = UserDefaults.standard.string(forKey: "JuneApp")
@@ -187,7 +193,7 @@ final class AppStore {
     /// Bumps whenever `api` is rebuilt, so the area stores know to forget what they hold.
     private(set) var apiVersion = 0
     private let sampleAPI: MockJuneAPI
-    private let defaults: UserDefaults
+    let defaults: UserDefaults
     private enum Keys {
         static let sample = "useSampleData"
         static let welcomed = "JuneWelcomed"
@@ -253,6 +259,7 @@ final class AppStore {
                 Task { @MainActor in self?.handleUnauthorized(server: address, token: token) }
             }
         }
+        notePushConnection(server: appliedServerURL, token: appliedToken)
     }
 
     /// True when the address in the field is the server the client talks to, however it's spelled.
@@ -324,6 +331,7 @@ final class AppStore {
         refreshPairing()
         guard HTTPJuneAPI.normalizedAddress(serverURL) == HTTPJuneAPI.normalizedAddress(address) else { return }
         if useSampleData { useSampleData = false } else { rebuildAPI(); reload() }
+        notificationOfferPending = true
     }
 
     /// A pairing link waiting for the person to confirm it in Settings. Nothing changes until they do.
@@ -334,7 +342,7 @@ final class AppStore {
     /// Handles a link opened in the app. A pairing link opens Settings, which asks before pairing.
     func open(_ url: URL) {
         guard url.scheme?.lowercased() == "june" else { return }
-        if url.host()?.lowercased() == "meetings" {
+        if ["meetings", "activity", "settings"].contains(url.host()?.lowercased() ?? "") {
             openLink(url.absoluteString)
             return
         }
@@ -545,13 +553,15 @@ final class AppStore {
         wikiRoute = WikiRoute(id: id)
     }
 
-    private func openLink(_ target: String) {
+    func openLink(_ target: String) {
         guard let url = URL(string: target), let scheme = url.scheme?.lowercased() else { return }
         switch scheme {
         case "june":
             guard let screen = url.host()?.lowercased() else { return }
             if screen == "browser" { openBrowser(); return }
             let rest = url.pathComponents.filter { $0 != "/" }.first
+            if screen == "activity" { openActivity(); return }
+            if screen == "settings" { openSettings(rest); return }
             if screen == "apps" {
                 openApps(rest.flatMap { Self.isAppID($0) ? $0 : nil })
                 return

@@ -1,0 +1,2 @@
+{"aps": {"alert": {"title": "Send the invoice reply", "body": "To billing@example.com"}, "sound": "default", "category": "june.needs_you", "thread-id": "needs_you"},
+ "june": {"card_id": "card_email", "proposal_id": "prop_email", "revision": 1, "link": "june://today"}}
