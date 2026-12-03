@@ -108,6 +108,8 @@ UNGROUPED = {
     "browser.search": "words in a site's search box; follows Browse and click through its own taint rule",
     "browser.upload": "never: denied",
     "mcp.trusted": "a tool the config trusts; stopped by Never for Use connected services",
+    "app.remove": "removing one of her apps: always asks (a floor), and the contract's Make and change her apps group is app.write only",
+    "app.suggest": "an app June offers on her own: shown, not kept until the owner approves it; limited and paused",
     "pinned.write": "the owner's profile and instructions: always asks, and belongs to no group (the contract)",
     "push.send": "a notification to the owner's own phone (rate limited): nothing leaves their devices, and putting it in a group would ask about every one",
     "config.write": "never: denied", "sentinel.write": "never: denied", "policy.change": "never: denied", "device.add": "never: denied",
