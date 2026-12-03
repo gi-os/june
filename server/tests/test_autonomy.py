@@ -114,6 +114,7 @@ UNGROUPED = {
     "app.install": "an install, or an update that reaches further: always asks (a floor)",
     "app.spend": "an app tool that spends: always asks (a floor), and the money caps apply",
     "job.change": "pause, resume or move a job; jobs.py asks anyway when the job acts",
+    "app.link": "an app's notes lead June to a tool: always asks (a floor)",
     "pinned.write": "the owner's profile and instructions: always asks, and belongs to no group (the contract)",
     "push.send": "a notification to the owner's own phone (rate limited): nothing leaves their devices, and putting it in a group would ask about every one",
     "config.write": "never: denied", "sentinel.write": "never: denied", "policy.change": "never: denied", "device.add": "never: denied",
