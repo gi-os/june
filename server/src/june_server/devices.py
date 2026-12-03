@@ -435,6 +435,14 @@ class Devices:
         except OSError:
             log.warning("Could not save when a device was last seen.")  # best effort: never fail the request
 
+    def key_of(self, token: str) -> str | None:
+        """A paired device's key: the same SHA-256 of its token that devices.json keeps. The token itself is never kept."""
+        key = _digest(token)
+        return key if key in self._devices else None
+
+    def has_key(self, key: str) -> bool:
+        return key in self._devices
+
     def name_of(self, token: str) -> str | None:
         """The name a token's device was paired with."""
         return (self._devices.get(_digest(token)) or {}).get("device_name")

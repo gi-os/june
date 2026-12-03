@@ -321,6 +321,7 @@ class Schedule:
         async with self._lock:
             now = now or clock.now()
             self._sync_cards(now)
+            self.state.phone.sweep(now)  # a phone task nobody picked up in 7 days fails
             done: list[str] = []
             for item in sorted((i for i in self.items if self._due(i, now)), key=lambda i: i.at):
                 if item not in self.items:  # cancelled while an earlier one was starting

@@ -111,7 +111,8 @@ from .gate import ACTING, Acting, Gate, JunePaused, Refused, acting
 from .grants import Grants
 from .importer import Importer, clean, clean_fact
 from .inbox import Inbox
-from .life import Life
+from .life import REMINDER_DONE, Life
+from .phone import PhoneTasks
 from .mcp_client import McpHub, McpUnavailable
 from .passwords import GateRecord, PasswordsUnavailable, open_vault
 from .rooms import Rooms
@@ -133,6 +134,7 @@ MOST_TASK_ROUNDS = 30  # a Desk task can take many more steps than a chat reply
 MOST_COMMAND = 2000  # longer than this can't be shown in full for approval
 MOST_CARRY_ON = 4000  # characters of a tool's result June is handed when she carries on after an OK
 MOST_SHOWN = 4000  # what a card for a note, a skill or a file can show in full
+MOST_REMINDERS_SHOWN = 20 * 900  # up to 20 reminders with their notes, shown in full on one card
 BROWSER_CARD = "card_browser"
 STANDALONE = ("msg_checkin_", "msg_say_", SCHEDULED)  # ids of what June says by herself, not as an answer
 
@@ -404,6 +406,11 @@ class State:
         self.agent_tools = AgentTools(self)
         # And watches the model box: says when it's gone, answers what it missed, and why a reply is slow.
         self.brain_watch = BrainWatch(self)
+        # Things only the phone can do (add to Reminders, tick one off): queued for it, picked up with GET /phone/tasks.
+        self.phone = PhoneTasks(self)
+        self.phone.on_failed = self._phone_task_failed
+        self.phone.on_queued = self._wake_phone
+        self._undo_names: set[str] = set()
 
     # --- starting and stopping ---
 
@@ -498,6 +505,80 @@ class State:
     def styled_draft(self, draft: Draft) -> Draft:
         note = self.style.note(draft.to or (), thread=draft.style_thread, place=draft.style_place)
         return draft.model_copy(update={"style_note": note})
+
+    # --- Reminders on the phone (contract 0.9) ---
+
+    def record_change(self, kind: str, title: str, **fields) -> None:
+        """Say in What June Did what changed. Where this server has no such log (yet), nothing happens."""
+        activity = getattr(self, "activity", None)
+        if activity is None:
+            return
+        try:
+            activity.record(kind, title, **fields)
+        except Exception as problem:  # the log is a bonus: it never fails what was asked
+            log.warning("Couldn't say what June did (%s)", type(problem).__name__)
+
+    def reminders_undo(self, task_ids: list[str]):
+        """The Undo for an add to Reminders (it takes the reminders away again), or None where there is no activity log."""
+        activity = getattr(self, "activity", None)
+        if activity is None:
+            return None
+        try:
+            from .activity import Undo
+
+            if "reminders.remove" not in self._undo_names:
+                activity.on_undo("reminders.remove", lambda args: self.phone.take_back(list(args.get("tasks", []))))
+                self._undo_names.add("reminders.remove")
+            return Undo("reminders.remove", "Remove", {"tasks": task_ids})
+        except Exception as problem:
+            log.warning("Couldn't offer to undo an add to Reminders (%s)", type(problem).__name__)
+            return None
+
+    def _wake_phone(self, device_key: str) -> None:
+        """A phone task was queued: the silent push {"june": {"tasks": true}} wakes the app so it asks for it. Where this
+        server has no notifier (or no APNs key) nothing happens, and the app asks when it opens."""
+        wake = getattr(getattr(self, "notifier", None), "wake_device", None)
+        if wake is not None:
+            wake(device_key)
+
+    def _phone_task_failed(self, task: dict) -> None:
+        verb = {"reminder_add": "add", "reminder_done": "tick off", "reminder_remove": "remove"}.get(task["kind"], "do")
+        self.record_change("other", f"Couldn't {verb} a reminder in Reminders", detail=f"{task['reminder']['title'][:80]}: {task.get('error', '')}"[:200], on_her_own=False)
+
+    def reminder_done(self, item_id: str, card: Card | None = None) -> Card | None:
+        """Tick one of your reminders off in your Reminders app: June asks the phone, and takes it off Today now. Only when
+        you asked (Done on its card, or in chat)."""
+        item = self.importer.items("reminders").get(item_id)
+        if item is None:
+            raise not_found("Reminder")
+        title = (item.get("title") or "A reminder").strip()
+        device = self.phone.owner_of(item_id)  # only the phone that sent a reminder can resolve its id
+        if device is None or self.phone.queue("reminder_done", {"title": title, "external_id": item_id}, device=device) is None:
+            raise ApiError(409, "conflict", "The phone that has this reminder can't be asked right now, so it wasn't ticked off.")
+        self.importer.mark_done("reminders", item_id)  # the phone's next batch has the last word
+        if card is not None:
+            self.today.hide(card.id)
+        self.record_change("changed", f"Ticked off a reminder: {title[:80]}", on_her_own=False)
+        return card.model_copy(update={"actions": [], "body": "Done"}) if card is not None else None
+
+    async def press_card(self, card_id: str, action_id: str) -> Card:
+        """A `server` action on a card Today builds from your own data (not a live one): Done on a reminder."""
+        card = next((c for c in self.life.all_cards() if c.id == card_id), None)
+        if card is None:
+            raise not_found("Card")
+        action = next((a for a in card.actions if a.id == action_id), None)
+        if action is None:
+            raise not_found("Action")
+        if action.kind != "server":
+            raise ApiError(422, "invalid_request", f"A `{action.kind}` action is not done by the server")
+        if action_id == REMINDER_DONE and card.kind == "reminder" and card.sources:
+            # They pressed it: their own tap, so it passes the gate as their own words (``says=""``), logged as the rest are.
+            hand = hands.tick_off(self, card.sources[0].id, card)
+            acted = await self.gate.act("reminders.done", (card.title or "a reminder")[:80], "", {"task": "tap_" + secrets.token_hex(4), "owner_said": "tap"}, hand, says="")
+            if not acted.ran:
+                raise ApiError(409, "conflict", acted.why_not or "That isn't allowed right now.")
+            return acted.value
+        raise ApiError(422, "invalid_request", "That action isn't one the server does")
 
     # --- feedback ---
 
@@ -1161,6 +1242,10 @@ class State:
                 return said, line, None, None
             if name.startswith("browser_"):
                 return await self._browser_tool(name, args, approver, turn, read_before)
+            if name == "add_to_reminders":
+                return await self._add_to_reminders(args, approver, turn)
+            if name == "complete_reminder":
+                return await self._complete_reminder(args, approver, turn)
             if name in AGENT_TOOL_NAMES:
                 search_kind, counts = None, True
                 if name == "search_messages":
@@ -1229,21 +1314,24 @@ class State:
         "schedule": "This was set up after reading something from outside",
     }
 
-    async def _keep_after_ok(self, acted, hand, target: str, title: str, details: list, approver, turn: dict, done):
+    async def _keep_after_ok(
+        self, acted, hand, target: str, title: str, details: list, approver, turn: dict, done, *,
+        kind: str = "other", no: str = "They said no. Don't keep it.", skipped: str | None = None, outcome: str | None = None, summary: str | None = None, most: int | None = None,
+    ):
         """A note, a skill or a file the gate wants their OK for: an approval in a Desk task, a card in chat, showing
         all of it. ``done(value)`` says how it went once written: (ok, what to say)."""
         if not acted.waiting:
             return self._not_done(acted.why_not)
         decision = acted.decision
         shown = "\n".join(f"{detail.label}: {detail.value}" for detail in details)
-        if len(shown) > MOST_SHOWN:
+        if len(shown) > (most or MOST_SHOWN):
             return f"That's too long to show them on a card ({len(shown)} characters), so it isn't kept. Say it in your reply instead.", None, None, None
         source = turn.get("tainted") if decision.rule == "taint" else ""
         why = self._WAITS.get(source, "You read something from outside") + ", so it" if source else "It"
         if approver is not None:
-            if await approver(f"{title}\n{shown}", title, explain="June keeps this only if you approve.") != "approve":
+            if await approver(f"{title}\n{shown}", title, explain="June keeps this only if you approve.", kind=decision.kind, target=target) != "approve":
                 self.gate.declined(decision, target)
-                return "They said no. Don't keep it.", ToolLine(summary=f"skipped: {title[:60]}"), None, None
+                return no, ToolLine(summary=skipped or f"skipped: {title[:60]}"), None, None
             try:
                 ok, said = done(await self.gate.do(decision, hand, target=target, approval="desk"))
             except Refused as stop:
@@ -1251,9 +1339,9 @@ class State:
             return said, ToolLine(summary=title[:70]) if ok else None, None, None
         proposal = Proposal(
             id=f"prop_keep_{secrets.token_hex(6)}",
-            kind="other",
+            kind=kind,
             title=title,
-            summary=(why + " waits for your OK.")[:200],
+            summary=(summary or why + " waits for your OK.")[:200],
             details=details,
             revision=1,
             can_undo=False,
@@ -1267,12 +1355,74 @@ class State:
                 return False, str(stop)
             return done(value)
 
-        self.proposals.add(proposal, action=run)
+        self.proposals.add(proposal, action=run, **({"outcome": outcome} if outcome else {}))
         return (
             f"{why} waits for their OK on the card in this chat. Tell them in a few words what you'd keep.",
             ToolLine(summary=f"asked: {title[:60]}"),
             None,
             proposal,
+        )
+
+    async def _add_to_reminders(self, args: dict, approver, turn: dict):
+        """Add to their Reminders app (through the phone). The gate lets it through at once; after outside text in the
+        turn it shows them every item first: a card in chat, or an approval in a Desk task. Each item is checked as its
+        own target (an owner's rule for one title holds in a batch), and its due time is worked out once, here."""
+        try:
+            reminders = self.agent_tools._reminders_to_add(args)
+        except ValueError as problem:
+            return str(problem), None, None, None
+        if (problem := self.agent_tools._no_phone()) is not None:
+            return problem, None, None, None
+        asking = False
+        for reminder in reminders[1:]:  # the first is checked by ``act`` below, which counts it
+            decision = await self.gate.check("reminders.add", reminder["title"], turn=turn, says=args, count=False)
+            if decision.denied:
+                return self._not_done(decision.reason)
+            asking = asking or decision.needs_approval
+        hand = hands.reminders_added(self.gate, self.agent_tools, reminders)
+        acted = await self.gate.act("reminders.add", reminders[0]["title"], "", turn, hand, says=args, ask_anyway=asking)
+        if acted.ran:
+            said, line = acted.value
+            return said, line, None, None
+        if not acted.waiting:
+            return self._not_done(acted.why_not)
+        details = [
+            ProposalDetail(
+                id=f"item_{n + 1}", label=r.get("list") or "Reminders",
+                value=self.agent_tools._what(r) + (f". {r['notes']}" if r.get("notes") else ""), editable=False,
+            )
+            for n, r in enumerate(reminders)
+        ]
+        title = f"Add {len(reminders)} to your Reminders" if len(reminders) != 1 else "Add to your Reminders"
+
+        def added(value) -> tuple[bool, str]:
+            said, line = value
+            return line is not None, said  # no line: nothing was queued (no phone any more)
+
+        return await self._keep_after_ok(
+            acted, hand, reminders[0]["title"], title, details, approver, turn, added,
+            kind="reminder", no="They said no. Don't add them.", skipped="skipped adding to Reminders", outcome="Added",
+            summary=", ".join(r["title"] for r in reminders), most=MOST_REMINDERS_SHOWN,
+        )
+
+    async def _complete_reminder(self, args: dict, approver, turn: dict):
+        """Tick one of their reminders off. Checked as the reminder it means (found first, so a rule for a title holds);
+        after outside text, including a reply of June's from before, it shows them which one on a card."""
+        item, problem = self.agent_tools.find_reminder(args, frozenset(turn.get("withheld") or ()) | self.agent_tools._in_kept_spaces(frozenset(turn.get("withheld") or ())))
+        if item is None:
+            return problem, None, None, None
+        title = item["title"].strip()  # the whole title is the target: a rule for it matches
+        hand = hands.reminder_ticked(self.agent_tools, item)
+        acted = await self.gate.act("reminders.done", title, "", turn, hand, says=args)
+        if acted.ran:
+            said, line = acted.value
+            return said, line, None, None
+        if not acted.waiting:
+            return self._not_done(acted.why_not)
+        return await self._keep_after_ok(
+            acted, hand, title, "Tick off a reminder", [ProposalDetail(id="reminder", label="Reminder", value=title, editable=False)], approver, turn,
+            lambda value: (value[1] is not None, value[0]), kind="reminder", no="They said no. Don't tick it off.", skipped="skipped ticking off a reminder",
+            outcome="Done", summary=title[:200],
         )
 
     def _held(self, acted, turn: dict) -> tuple[str, None, None, None]:
