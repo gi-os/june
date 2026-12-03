@@ -995,7 +995,7 @@ class Packages:
         outs = []
         started = False
         for account in accounts:
-            if runs[1] >= 96:
+            if runs[1] >= 96 or self.gate.paused or self._paused(install_id):  # paused while an earlier account ran
                 break
             decision = await self.gate.check("app.run", record.install_id, f"{record.name} {reason}")
             if not decision.allowed or not self._logged("app.run", record.install_id):
@@ -1202,6 +1202,12 @@ class Packages:
                 await self.run_background(record.install_id, "schedule")
 
     # --- tools ----------------------------------------------------------------------------------------
+
+    def _paused(self, install_id: str) -> bool:
+        try:
+            return self.store.get(install_id).paused
+        except KeyError:
+            return True
 
     def owns(self, name: str) -> bool:
         return self._split(name) is not None
