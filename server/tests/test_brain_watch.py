@@ -207,7 +207,10 @@ def test_a_message_while_it_is_gone_is_told_why_at_once_and_answered_late_when_i
     assert look(june) is True
     late = until(lambda: lines(june, "late reply to your "))
     assert all(m["id"].startswith("msg_checkin_") for m in chat(june) if m["role"] == "june")
-    assert late == [f'late reply to your {said(dt.datetime.now().astimezone())} message: "is the printer on?"\n\nre: is the printer on?']
+    # The time in the header is the message's own. Wording "now" again here can land in the next minute (or the next day).
+    asked = dt.datetime.fromisoformat(next(m["created_at"] for m in chat(june) if m["role"] == "you" and m["text"] == "is the printer on?"))
+    header = f'late reply to your {said(asked, asked)} message: "is the printer on?"'
+    assert late in ([f"{header}\n\nre: is the printer on?"], [f'{header.replace(" message:", " yesterday message:")}\n\nre: is the printer on?'])
     back = lines(june, "the model box is back. it was gone from ")
     assert len(back) == 1 and back[0].endswith("answering the 1 message i missed")
     assert CARD_ID not in [c["id"] for c in june.client.get("/v1/today").json()["cards"]]
