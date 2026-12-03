@@ -80,10 +80,11 @@ def reads_only(tool) -> bool:
 class Connector(McpSignIn):
     """One service June can sign in to."""
 
-    def __init__(self, entry: Entry, folder: Path | None, base: Settings, blocked: str | None = None) -> None:
+    def __init__(self, entry: Entry, folder: Path | None, base: Settings, blocked: str | None = None, rooms=None) -> None:
         self.settings = entry  # its ``url`` and ``name`` are what the sign-in uses
         self.base = base
         self.blocked = blocked  # why the server's config keeps it off, if it does
+        self.rooms = rooms  # the workroom, if there is one: a service is reached through its proxy, as the gate decides
         self.callback_url = "http://127.0.0.1/connectors/callback"  # set to the phone's address at Connect
         self.tokens = TokenFile(folder / "connectors" / f"{entry.id}.json", entry.url) if folder is not None else None
         self.expired = False  # the service turned the saved sign-in down
@@ -101,7 +102,8 @@ class Connector(McpSignIn):
         """The connection, through the MCP client (its timeouts), made the first time it is needed."""
         if self._link is None:
             self._link = Link(
-                McpServerSettings(name=self.id, url=self.settings.url), self.base, auth=self._oauth(), hooks=only_public(self.settings.url)
+                McpServerSettings(name=self.id, url=self.settings.url), self.base, auth=self._oauth(), hooks=only_public(self.settings.url),
+                rooms=self.rooms,
             )
         return self._link
 
@@ -148,6 +150,7 @@ class Connectors:
         folder: Path | None,
         senders: Callable[[dt.datetime], list[tuple[str, int]]] | None = None,
         sample_delay: float = 0.0,
+        rooms=None,
     ) -> None:
         """``folder`` is the server's data folder (None for the sample server, which never reaches a service).
         ``senders(since)`` says who wrote to you by mail since then, as (address, how many)."""
@@ -162,7 +165,7 @@ class Connectors:
             blocked = TURNED_OFF if entry.id in self.settings.off else (
                 LISTED_ELSEWHERE if any(same_address(url, entry.url) for url in taken) else None
             )
-            connector = Connector(entry, folder, settings, blocked)
+            connector = Connector(entry, folder, settings, blocked, rooms)
             connector.signed_in_hook = self._signed_in
             self.items[entry.id] = connector
         self.suggestions = Suggestions(folder / "connectors" / "suggestions.json" if folder is not None else None)

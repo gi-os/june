@@ -16,6 +16,8 @@ struct CallView: View {
     @State private var uploading = false
     @State private var replyTask: Task<Void, Never>?
     @State private var live: CallController?
+    /// Settings > Show call timings: how long each step of the latest answer took.
+    @AppStorage("JuneCallTimings") private var showTimings = false
 
     /// `-JuneCallImage YES` as a launch argument starts the call with the bundled SettingSun image as the
     /// photo (for screenshots).
@@ -43,6 +45,7 @@ struct CallView: View {
                             .font(.caption.weight(.semibold)).tracking(1)
                             .padding(.top, 4)
                         if captions { captionBlock.padding(.top, 22) }
+                        if showTimings, let live { timingReadout(live).padding(.top, 16) }
                     }
                     .padding(.horizontal, 24)
                 }
@@ -208,6 +211,16 @@ struct CallView: View {
         }
         .multilineTextAlignment(.center)
         .accessibilityElement(children: .combine)
+    }
+
+    /// The latest turn's steps on this phone, one line each.
+    @ViewBuilder private func timingReadout(_ live: CallController) -> some View {
+        if let timing = live.timings.last, !timing.lines.isEmpty {
+            Text(timing.lines.joined(separator: "\n"))
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(Color.cream.opacity(0.85))
+                .accessibilityIdentifier("callTimings")
+        }
     }
 
     private func liveCard(_ card: Card) -> some View {

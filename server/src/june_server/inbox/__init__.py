@@ -34,6 +34,7 @@ from pathlib import Path
 from .. import clock
 from ..brain import ModelError
 from ..importer import clean
+from ..memory.held import HeldFacts, held_path
 from ..memory.pagefile import Source as PageSource
 from ..models import Card, ConnectResult
 from . import cards as card_builder
@@ -82,6 +83,7 @@ class Inbox:
         self.folder = settings.server.data_dir / "inbox"
         self.accounts = MailAccounts(settings.server.data_dir)
         self.links = Links()
+        self.held = HeldFacts(held_path(settings.server.data_dir / "mine"))  # facts from first-time senders, waiting for you
         self.connect_mail = tls_connection  # replaced in tests
         self._store: InboxStore | None = None
         self._names: Names | None = None
@@ -208,6 +210,8 @@ class Inbox:
         with self._guard:
             if source_id in self._gen:
                 self._gen[source_id] += 1
+            if source_id in SOURCES:
+                self.held.drop(prefix=f"{source_id}:")
             if source_id in SOURCES and (self._store is not None or (self.folder / "inbox.sqlite").exists()):
                 self.store.forget(source_id)
             self._errors.pop(source_id, None)
@@ -390,7 +394,7 @@ class Inbox:
                             continue
                         entry = self._mail_entry(account, folder, prefix, fetched, mail)
                         entries.append(entry)
-                        if entry.me:
+                        if entry.me and folder.role == "sent":  # not mail that only says it is from the owner
                             sent_to += mail.to
 
                     def keep() -> None:
@@ -530,6 +534,7 @@ class Inbox:
         for key in emptied:
             by_source.setdefault(key.split(":", 1)[0], []).append(key)
         for source, keys in by_source.items():
+            self.held.drop(keys)
             self.state.importer.drop(source, keys)
 
     # --- learning ---
@@ -578,7 +583,14 @@ class Inbox:
             by_source: dict[str, dict[str, list[tuple]]] = {}
             for thread, verdict in read:
                 if verdict is not None:
-                    by_source.setdefault(thread.source, {})[thread.key] = self._facts(thread, verdict, owner)
+                    facts = self.held.allowed(thread.key, self._facts(thread, verdict, owner))  # not what the owner removed
+                    if thread.source == "mail" and self.store.first_time(thread.key):
+                        # Someone the owner never wrote to: nothing goes into the wiki until the owner keeps it.
+                        self.held.hold(thread.key, facts[: learn.MOST_FIRST_TIME_FACTS])
+                        facts = []
+                    else:
+                        self.held.hold(thread.key, [])
+                    by_source.setdefault(thread.source, {})[thread.key] = facts
             for source, items in by_source.items():
                 self.state.importer.file(source, items)
             for thread, verdict in read:
