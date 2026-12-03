@@ -128,6 +128,8 @@ def _day(item: IngestItem) -> dt.date | None:
 
 
 PLACED = ("photos", "location")
+PLACES_MODE = "_places_mode"
+_PER_DAY = re.compile(r"^group:(photos|location)@.*@\d{4}-\d{2}-\d{2}$")  # the notes of a fact for a place and a day
 
 
 def _local(raw) -> dt.datetime | None:
@@ -292,7 +294,68 @@ class Importer:
         except (PageFormatError, WikiError, ValueError) as problem:
             log.warning("Couldn't put back %s item %s: %s", source, item_id, problem)
 
+    def one_page_per_place(self) -> bool:
+        """Whether photos and visits make one count fact per place (new data), or one per place and day (data from
+        before, until ``june places apply``: nothing about existing pages changes by itself). Decided once, the
+        first time a photo or visit comes in, and kept."""
+        mode = self._made.get(PLACES_MODE)
+        if mode is None:
+            before = any(key.startswith("group:") for key in self._made) or bool(self._made.get("_counts"))
+            mode = self._made[PLACES_MODE] = {"one_page": not before}
+        return bool(mode.get("one_page"))
+
     def _places(self, source: str, kept: dict[str, dict]) -> None:
+        if self.one_page_per_place():
+            self._places_by_page(source, kept)
+        else:
+            self._places_by_day(source, kept)
+
+    def _places_by_page(self, source: str, kept: dict[str, dict]) -> None:
+        """One fact per place, for the photos or visits there: how many, dated by the newest. Only places whose
+        count or newest day changed are rewritten. A page that still has the per-day facts of before and holds your
+        own words is left as it is (``june places apply`` skipped it): the map has the count anyway."""
+        store = self.wiki.store
+        pages: dict[str, object] = {}
+        totals: dict[str, list] = {}  # page id -> [place name, how many, newest day]
+        for item in kept.values():
+            place = clean(item.get("place"), 80)
+            moment = _local(item.get("at"))
+            if not place or moment is None:
+                continue
+            if place not in pages:
+                try:
+                    pages[place] = self._page("place", place)
+                except (PageFormatError, WikiError) as problem:
+                    log.warning("Skipped photos or visits at %r: %s", place, problem)
+                    pages[place] = None
+            page = pages[place]
+            if page is None:
+                continue
+            here = totals.setdefault(page.id, [place, 0, moment.date()])
+            here[1] += 1
+            here[2] = max(here[2], moment.date())
+        held_back = {entries[0][0] for key, entries in self._made.items() if _PER_DAY.match(key) and entries}
+        known = self._made.setdefault("_counts", {})  # group key -> what it was written with
+        wanted = {f"{source}@{page_id}": f"{n}|{day}" for page_id, (_, n, day) in totals.items() if page_id not in held_back}
+        for key in [k for k, v in known.items() if k.startswith(f"{source}@") and (not kept or isinstance(v, str)) and k not in wanted]:
+            self._forget_group(key)
+            known.pop(key, None)
+        for page_id, (place, n, day) in totals.items():
+            key = f"{source}@{page_id}"
+            if page_id in held_back or known.get(key) == wanted[key]:
+                continue
+            self._forget_group(key)
+            if source == "photos":
+                text, kind, title = f"Took {n} photo{'s' if n != 1 else ''}", "photo", f"Photos at {place}"
+            else:
+                text, kind, title = ("Visited" if n == 1 else f"Visited {n} times"), "note", f"Location at {place}"
+            fact = store.add_fact(
+                page_id, text, date=day, source=Source(kind=kind, id=_source_id(source, key), title=title[:80]), origin=PLACE_ORIGIN
+            )
+            self._made[f"group:{key}"] = [[page_id, fact.id]]
+            known[key] = wanted[key]
+
+    def _places_by_day(self, source: str, kept: dict[str, dict]) -> None:
         """One fact per place and day, for the photos or visits there. Only groups whose count changed are rewritten."""
         counts: dict[str, tuple[str, dt.date, int]] = {}
         for item in kept.values():
@@ -392,15 +455,18 @@ class Importer:
     def refile(self, moved: dict[str, str]) -> None:
         """Facts moved to another page (a merge, or its undo): ``{fact id: the page it is on now}``."""
         with self._lock:
-            changed = False
-            for made in self._made.values():
-                if not isinstance(made, list):
-                    continue
-                for entry in made:
-                    if isinstance(entry, list) and len(entry) == 2 and moved.get(entry[1], entry[0]) != entry[0]:
-                        entry[0], changed = moved[entry[1]], True
-            if changed:
+            if self._refile(moved):
                 self._save(self._made_path, self._made)
+
+    def _refile(self, moved: dict[str, str]) -> bool:
+        changed = False
+        for made in self._made.values():
+            if not isinstance(made, list):
+                continue
+            for entry in made:
+                if isinstance(entry, list) and len(entry) == 2 and moved.get(entry[1], entry[0]) != entry[0]:
+                    entry[0], changed = moved[entry[1]], True
+        return changed
 
     def file(self, source: str, items: dict[str, list[tuple]]) -> int:
         """Put what June learned from items it read itself (mail, Messages) in the wiki, in one commit.
