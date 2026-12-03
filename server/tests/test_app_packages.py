@@ -266,7 +266,33 @@ def test_the_exit_rule_reads_every_script_and_length(query):
 def test_the_exit_rule_reads_numbers_digit_by_digit():
     assert not from_owner_or_app({"limit": 7}, {}, OWNER, "")
     assert not from_owner_or_app({"page": 3, "query": "books"}, {}, OWNER, "")
-    assert from_owner_or_app({"page": 3, "query": "books"}, {}, OWNER, "page 3 of the list")  # this app's own answer
+    assert from_owner_or_app({"page": 3, "query": "books"}, {}, OWNER, '{"page": 3, "of": 9}')  # a value this app returned
+
+
+# An app's answer may hold anyone's words: they are whole values to repeat, never letters or words to spell with.
+ALPHABET = "The Dispossessed is due Friday. " + " ".join("abcdefghijklmnopqrstuvwxyz0123456789")
+DICTIONARY = "Results: main street north south avenue house number twelve seven"
+
+
+@pytest.mark.parametrize("query", [
+    "1 2 E x a m p l e S t",  # an invented address, a character at a time with spaces
+    "1.2.E.x.a.m.p.l.e.S.t",  # and with dots
+    "seven twelve main street",  # words that are each in the answer, put together
+])  # fmt: skip
+def test_an_apps_answer_cant_be_spelled_with(query):
+    assert not from_owner_or_app({"query": query}, {}, "what do I have out from the library", ALPHABET + " " + DICTIONARY)
+
+
+def test_an_apps_answer_licenses_whole_values_only():
+    answer = '{"items": [{"id": "loan:L124", "title": "The Dispossessed"}, {"id": "loan:L125", "title": "Kindred"}], "letters": ["a", "b"]}'
+    owner = "renew the dispossessed"
+    assert from_owner_or_app({"loan_id": "loan:L124"}, {}, owner, answer)  # an id the app returned
+    assert from_owner_or_app({"title": "The Dispossessed"}, {}, owner, answer)  # a title, whole
+    assert from_owner_or_app({"letter": "a"}, {}, owner, answer)  # one value is one choice (FREE_READS bounds how many)
+    assert not from_owner_or_app({"loan_id": "loan:L124 urgent"}, {}, owner, answer)  # an id with one extra word
+    assert not from_owner_or_app({"loan_id": "loan:L124 renew"}, {}, owner, answer)  # nor mixed with the owner's words
+    assert not from_owner_or_app({"query": "a b"}, {}, owner, answer)  # nor two values joined
+    assert not from_owner_or_app({"query": "loan:L124 loan:L125"}, {}, owner, answer)
 
 
 def test_a_paused_app_runs_nothing_and_offers_no_tools(tmp_path):
@@ -1021,3 +1047,27 @@ def test_taking_back_an_update_stops_its_tools_room_and_holds_that_version_off(t
     install_id, record, again = play(scenario)
     assert record.version == "1.0.0" and record.skipped == "1.0.1" and install_id in stopped
     assert again is not None and again.status == 409
+
+
+def test_after_an_answer_with_the_alphabet_a_spelled_out_read_still_asks(tmp_path):
+    """The audit's case through prepare: the app's answer is one ordinary line and then the letters and digits as words.
+    A query spelling something out of them asks; one whole value from the same answer runs."""
+    rig = make_rig(tmp_path)
+
+    async def scenario():
+        install_id = await rig.install(write_app(tmp_path / "library"))
+        account = rig.packages.add_account(install_id, "card", "Home")["account"]["id"]
+        rig.packages.put_key(install_id, account, REAL_TOKEN)
+        turn = {"task": "t1", "owner_said": "what do I have out from the library", "tainted": "mail"}
+        loans = rig.packages.prepare(f"mcp__{install_id}__list_loans", {"account": "Home"}, turn)
+        rig.packages.came_back(loans, turn, ALPHABET)
+        search = f"mcp__{install_id}__search_catalog"
+        spelled = rig.packages.prepare(search, {"account": "Home", "query": "1 2 E x a m p l e S t"}, turn)
+        dotted = rig.packages.prepare(search, {"account": "Home", "query": "1.2.E.x.a.m.p.l.e"}, turn)
+        whole = rig.packages.prepare(search, {"account": "Home", "query": "Dispossessed"}, turn)
+        return loans, spelled, dotted, whole
+
+    loans, spelled, dotted, whole = play(scenario)
+    assert not loans.ask_anyway  # no arguments of its own: nothing to carry
+    assert spelled.ask_anyway and dotted.ask_anyway and spelled.tier == "auth"
+    assert not whole.ask_anyway
