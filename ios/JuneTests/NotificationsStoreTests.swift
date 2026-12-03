@@ -370,18 +370,65 @@ struct PushLinkTests {
         #expect(app.tab != .learned)
         #expect(app.pendingNotification != nil)
         app.wikiRoute = nil
-        app.openPendingNotification()
+        app.openPendingNotification(dismissed: .wiki)
         #expect(app.tab == .learned)
         #expect(app.pendingNotification == nil)
 
         app.draftRoute = DraftRoute(id: "draft_1", text: "")
         app.open(notification: PushPayload(proposalId: "prop_email", category: "june.needs_you"))
         #expect(app.draftRoute != nil && app.proposalRoute == nil)
-        app.openPendingNotification()           // still open: it keeps waiting
+        app.openPendingNotification(dismissed: .draft)           // still open: it keeps waiting
         #expect(app.pendingNotification != nil)
         app.draftRoute = nil
-        app.openPendingNotification()
+        app.openPendingNotification(dismissed: .draft)
         #expect(app.proposalRoute == "prop_email")
+    }
+
+    @Test func aWaitingTapOpensOnlyWhenThePersonClosesTheDetail() {
+        let app = app()
+        app.wikiRoute = WikiRoute(id: "pg_mac_mini")
+        app.open(notification: PushPayload(link: "june://learned"))
+        // Something else clears the page (a draft's Send, another selection): the tap keeps waiting.
+        app.wikiRoute = nil
+        #expect(app.pendingNotification != nil && app.tab != .learned)
+        // The person closes the detail: now it opens.
+        app.wikiRoute = WikiRoute(id: "pg_mac_mini")
+        app.pendingNotification = PushPayload(link: "june://learned"); app.pendingWaitsFor = [.wiki]
+        app.closeDetail()
+        #expect(app.pendingNotification == nil)
+        #expect(app.tab == .learned)
+    }
+
+    @Test func aDraftsSendDoesNotReplayAWaitingTapOverTheApproval() {
+        // The tap waited for the draft. Send turns the draft into an approval; closing that approval is not closing the draft.
+        let app = app()
+        app.draftRoute = DraftRoute(id: "draft_1", text: "")
+        app.open(notification: PushPayload(link: "june://learned"))
+        app.draftRoute = nil                      // Send clears the draft...
+        app.proposalRoute = "prop_new"            // ...and shows its approval
+        app.closeDetail()                         // the person closes the approval
+        #expect(app.proposalRoute == nil)
+        #expect(app.tab != .learned)              // nothing was replayed
+        #expect(app.pendingNotification == nil)   // and it is not kept for later
+    }
+
+    @Test func closingTheDraftItWaitedForOpensTheTap() {
+        let app = app()
+        app.draftRoute = DraftRoute(id: "draft_1", text: "")
+        app.open(notification: PushPayload(link: "june://learned"))
+        app.closeDetail()                         // the person closes the draft
+        #expect(app.tab == .learned)
+        #expect(app.pendingNotification == nil)
+    }
+
+    @Test func aTapOnATabClosesTheRemindersAndAppsSheets() {
+        let app = app()
+        app.remindersRoute = true
+        app.appsRoute = AppsRoute(app: nil)
+        app.open(notification: PushPayload(link: "june://today", category: "june.info"))
+        #expect(!app.remindersRoute)
+        #expect(app.appsRoute == nil)
+        #expect(app.tab == .today)
     }
 
     @Test func aTapOnAProposalClosesSettingsToo() {

@@ -87,6 +87,8 @@ final class AppStore {
     var notificationOfferPending = false
     /// A notification tapped while a wiki page or a draft is open. It waits, so unsaved text isn't thrown away.
     var pendingNotification: PushPayload?
+    /// Which of those it waits for: it opens when the person closes one of them, and not for any other dismissal.
+    var pendingWaitsFor: Set<PendingWait> = []
     /// The Reminders screen showing as a sheet or on the right page.
     var remindersRoute = false
     /// The apps June made, showing as a sheet or on the right page. `-JuneApp app_budget` opens one on launch.
@@ -204,6 +206,10 @@ final class AppStore {
 
     /// Clears whatever the detail shows.
     func closeDetail() {
+        // The person closed it: a notification that waited for it opens now (for a different one, it is dropped).
+        let closing: PendingWait? = proposalRoute != nil ? nil : draftRoute != nil ? .draft
+            : (moneyRoute || browserRoute || remindersRoute || appsRoute != nil) ? nil : wikiRoute != nil ? .wiki : nil
+        defer { openPendingNotification(dismissed: closing) }
         if proposalRoute != nil { proposalRoute = nil; return }
         if draftRoute != nil { draftRoute = nil; return }
         if moneyRoute { moneyRoute = false; return }
