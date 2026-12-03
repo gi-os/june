@@ -199,9 +199,7 @@ def test_tools_pass_the_gate_by_class_and_mode(tmp_path):
     assert verdicts == ["allow", "ask", "ask"]
 
 
-def test_after_outside_text_every_read_asks_and_a_secret_is_refused(tmp_path):
-    """Even a read made only of the owner's own words asks once outside text is in the task: the word test that let
-    those through checked only some scripts and lengths, so its free pass is off."""
+def test_after_outside_text_a_read_with_new_words_asks_and_a_secret_is_refused(tmp_path):
     rig = make_rig(tmp_path)
 
     async def scenario():
@@ -219,17 +217,52 @@ def test_after_outside_text_every_read_asks_and_a_secret_is_refused(tmp_path):
 
     clean, owner, theirs, secret = play(scenario)
     assert not clean.ask_anyway  # no outside text in the task: a read runs
-    assert owner.ask_anyway and owner.tier == "auth"  # the owner's own words, after outside text: it still asks
+    assert not owner.ask_anyway  # every word is the owner's: it runs with no card
     assert theirs.ask_anyway and theirs.tier == "auth"
     assert isinstance(secret, str) and "looks like a secret" in secret
 
 
 def test_the_exit_rule_words():
     schema = {"properties": {"sort": {"enum": ["due", "title"]}}}
-    assert from_owner_or_app({"sort": "due", "limit": 5, "all": True}, schema, "", "")
+    assert from_owner_or_app({"sort": "due", "all": True}, schema, "", "")  # the schema's own values and booleans
     assert from_owner_or_app({"query": "dispossessed"}, schema, "", "The Dispossessed is due")
+    assert from_owner_or_app({"query": "Le Guin", "limit": 5}, schema, "five books by Le Guin, 5 at most", "")
     assert not from_owner_or_app({"query": "Sam Example"}, schema, "find my books", "")
     assert not from_owner_or_app({"limit": 99812}, schema, "", "")
+
+
+# Every word in any script and of any length must be known; what is between words is a short run of plain separators.
+OWNER = "find Bibliothèque books, книги and 图书馆 hours"
+
+
+@pytest.mark.parametrize("query", [
+    "Bibliothèque books", "BIBLIOTHÈQUE", "книги", "图书馆 hours", "books, книги", "Ｂｏｏｋｓ ＨＯＵＲＳ",  # full-width: the same words
+])  # fmt: skip
+def test_the_exit_rule_lets_the_owners_own_words_through_in_any_script(query):
+    assert from_owner_or_app({"query": query}, {}, OWNER, "")
+
+
+@pytest.mark.parametrize("query", [
+    "Bibliothèque Exemple",  # accented Latin: a word the owner didn't write
+    "Пример",  # Cyrillic
+    "示例文本",  # CJK
+    "books Пример 示例",  # mixed: known words around unknown ones
+    "Sa mE xa mp le",  # text cut into two-letter pieces
+    "a b c",  # and into single letters
+    "books 7",  # one digit at a time
+    "books 🙂 hours",  # a symbol between known words
+    "books ---- hours",  # a long run of separators
+    "books\u0301",  # a combining mark after a known word
+    "bооks",  # Cyrillic look-alike letters inside a Latin word
+])  # fmt: skip
+def test_the_exit_rule_reads_every_script_and_length(query):
+    assert not from_owner_or_app({"query": query}, {}, OWNER, "")
+
+
+def test_the_exit_rule_reads_numbers_digit_by_digit():
+    assert not from_owner_or_app({"limit": 7}, {}, OWNER, "")
+    assert not from_owner_or_app({"page": 3, "query": "books"}, {}, OWNER, "")
+    assert from_owner_or_app({"page": 3, "query": "books"}, {}, OWNER, "page 3 of the list")  # this app's own answer
 
 
 def test_a_paused_app_runs_nothing_and_offers_no_tools(tmp_path):

@@ -11,8 +11,8 @@ Every way an app's code reaches the outside goes through the gate:
   only what is new.
 - **Tools** are ``app.read``, ``app.change`` or ``app.spend`` (``message.send`` for a tool that sends as the owner),
   target ``<install id>/<tool>@<account id>``. No autonomy group covers them: each app's mode and its grants decide.
-  A read runs, except after outside text, when it asks first, showing its arguments (the exit rule); a secret in the
-  arguments is refused. What comes back is outside text and taints
+  A read runs, except after outside text, when every word of its arguments (any script, any length) must come from
+  the owner or from this app's own answers in this task (the exit rule); a secret in the arguments is refused. What comes back is outside text and taints
   the turn.
 - **Accounts** start ``read_only``. Letting June do more (an account or app to ``ask``, resuming an app June paused)
   is a ``policy.change`` the owner signs. Doing less applies at once.
@@ -29,6 +29,7 @@ import logging
 import re
 import secrets
 import shutil
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -52,8 +53,12 @@ PREFIX = "mcp__"  # an app's tools reach the model as mcp__<install id>__<tool>,
 MOST_APPS = 30
 NOTES_A_DAY = 50  # per app
 HIGH_PUSHES_A_DAY = 2  # per app
-FREE_READS = 20  # after outside text, read calls per app per task that may run without asking (the free pass is off)
-_WORD = re.compile(r"[A-Za-z]{3,}|[0-9]{2,}")
+FREE_READS = 20  # after outside text, read calls per app per task that run without asking (if their words pass)
+# The exit rule's words: runs of letters or digits in any script, of any length, compared after NFKC and case folding
+# (so full-width and look-alike compatibility forms are the same word). Between them only a few plain separators.
+_TOKEN = re.compile(r"[^\W_]+")
+SEPARATORS = frozenset(" .,:;'\"!?()-/&+#_")
+MOST_BETWEEN = 3  # separators between two words: a short run, so they can't spell anything out themselves
 
 
 def model_name(install_id: str, tool: str) -> str:
@@ -80,13 +85,27 @@ def why(problem: BaseException) -> str:
     return str(problem)[:160] or type(problem).__name__
 
 
+def _fold(text: str) -> str:
+    return unicodedata.normalize("NFKC", unicodedata.normalize("NFKC", text or "").casefold())
+
+
 def _words(text: str) -> set[str]:
-    return {word.lower() for word in _WORD.findall(text or "")}
+    return set(_TOKEN.findall(_fold(text)))
+
+
+def _only_known(text: str, known: set[str]) -> bool:
+    """Every word in ``text`` is known, whatever its script or length, and what is between the words is a short run
+    of plain separators: no letter, digit, mark, symbol or other character of any script is left unread."""
+    folded = _fold(text)
+    if any(word not in known for word in _TOKEN.findall(folded)):
+        return False
+    return all(len(between) <= MOST_BETWEEN and set(between) <= SEPARATORS for between in _TOKEN.split(folded))
 
 
 def from_owner_or_app(arguments: Any, schema: dict, owner: str, app: str) -> bool:
-    """The exit rule's test: booleans, numbers and the schema's own values pass; every word of 3 letters or more and
-    every number of 2 digits or more in the rest must be in the owner's words or this app's earlier answers."""
+    """The exit rule's test: booleans and the schema's own values pass; in everything else (numbers included) every
+    word, in any script and of any length, must be in the owner's words in this task or this app's earlier answers,
+    with only short runs of plain separators between them."""
     properties = (schema or {}).get("properties") or {}
     known = _words(owner) | _words(app)
     for key, value in (arguments or {}).items():
@@ -95,10 +114,8 @@ def from_owner_or_app(arguments: Any, schema: dict, owner: str, app: str) -> boo
         enum = (properties.get(key) or {}).get("enum") if isinstance(properties.get(key), dict) else None
         if enum and value in enum:
             continue
-        if isinstance(value, (int, float)) and len(str(int(value))) < 2:
-            continue
         for text in scalars(value):
-            if not _words(str(text)) <= known:
+            if not _only_known(str(text), known):
                 return False
     return True
 
@@ -1307,10 +1324,14 @@ class Packages:
         elif kind_of == "change":
             prepared.kind, prepared.tier = "app.change", None if tool.undo else "auth"
         elif turn is not None and self.gate.tainted(turn):
-            # The exit rule: after outside text, every read asks, showing its arguments, signed with Face ID. The free
-            # pass for arguments made only of the owner's words or this app's answers (from_owner_or_app) is off
-            # until its word test reads every script and every length.
-            prepared.ask_anyway, prepared.tier = True, "auth"
+            # The exit rule: after outside text, a read's arguments must come from the owner or this app's answers.
+            said = (turn.get("app_said") or {}).get(f"{record.install_id}@{prepared.account}", "")
+            owner = str(turn.get("owner_said", turn.get("asked", "")) or "")
+            reads = turn.setdefault("app_reads", {})
+            reads[record.install_id] = reads.get(record.install_id, 0) + 1
+            schema = record.tool_defs[tool.name].get("input_schema") or {}
+            if reads[record.install_id] > FREE_READS or not from_owner_or_app(arguments, schema, owner, said):
+                prepared.ask_anyway, prepared.tier = True, "auth"
         return prepared
 
     def still(self, prepared: Prepared) -> str:
