@@ -101,6 +101,7 @@ from .browser import (
     words_of,
 )
 from .agent_tools import AgentTools
+from .brain_watch import BrainWatch
 from .checkins import Checkins
 from .claude import RAW, ClaudeBrain, prepared_image
 from .commands import Commands, list_files, read_file
@@ -357,7 +358,10 @@ class State:
             reader=self.inbox,
             offer_style=not self.on_claude,
         )
-        self.meetings = Meetings(settings.sample_delay, sample=not self.real)
+        self.meetings = Meetings(
+            settings.sample_delay, sample=not self.real, settings=settings.meetings, state=self,
+            folder=settings.server.data_dir / "meetings" if self.real else None,
+        )
         # Today, the day pages and the map from your own data (real servers only).
         self.life = Life(self)
         # What you taught June today: counted here, shown per night as `signals`.
@@ -388,6 +392,8 @@ class State:
         # What June is asked to do later (reminders, tasks), and the tools that reach mail, Messages, the calendar and drafts.
         self.schedule = Schedule(self)
         self.agent_tools = AgentTools(self)
+        # And watches the model box: says when it's gone, answers what it missed, and why a reply is slow.
+        self.brain_watch = BrainWatch(self)
 
     # --- starting and stopping ---
 
@@ -395,11 +401,13 @@ class State:
         """Begin the scripted background work. Needs a running event loop."""
         self.tasks.start()
         self.services.start()
+        self.meetings.start()
         if self.real:
             self.inbox.start()
         self.checkins.start()
         self.schedule.start()
         self.worker.start()
+        self.brain_watch.start()
         if self.real and self.style_model is not None:
             self._style_job = asyncio.create_task(self._style_nights())
 
@@ -414,6 +422,7 @@ class State:
         if style_job is not None:
             style_job.cancel()
             await asyncio.gather(style_job, return_exceptions=True)
+        await self.brain_watch.stop()
         await self.worker.stop()
         await self.schedule.stop()
         await self.inbox.stop()
