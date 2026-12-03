@@ -37,6 +37,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
 
+from . import grants
 from .models import Intent, Proposal, iso
 
 VERSION = 1
@@ -164,7 +165,9 @@ def tier_for(kind: str, amount: str | None = None, at_least: str | None = None) 
 
 
 def grant_options(kind: str) -> list[str]:
-    return ["once"] if kind in ONCE_ONLY else list(GRANTS)
+    """What the card offers under Approve: only what the grants store keeps (``grants.options``). Commands, sending
+    as you, sign-ins, secrets, uploads and the kinds that are never allowed are approved once at a time."""
+    return ["once"] if kind in ONCE_ONLY else grants.options(kind)
 
 
 def signed_bytes(
@@ -186,7 +189,7 @@ def grant_problem(
 ) -> str:
     """Why this grant can't be given for this kind (a 422), or ""."""
     if grant not in grant_options(kind):
-        return f"grant: only once for {kind}" if kind in ONCE_ONLY else "grant: once, task or until"
+        return f"grant: only once for {kind}" if grant_options(kind) == ["once"] else "grant: once, task or until"
     if grant == "until":
         if not grant_until:
             return "grant_until: needed with until"

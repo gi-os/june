@@ -35,6 +35,7 @@ Moon = Literal["new", "waxing", "full", "waning"]
 Role = Literal["you", "june"]
 SkillEvent = Literal["new", "used"]
 SetBy = Literal["june", "you"]
+Origin = Literal["yours", "your_data", "outside"]  # where a wiki fact came from (0.10)
 ItemStatus = Literal["ok", "warn"]
 ChangeKind = Literal["habit", "style", "skill", "model", "wiki"]
 UndoLabel = Literal["Undo", "Remove", "Roll back"]
@@ -291,12 +292,30 @@ class Machine(Model):
     role: MachineRole
     online: bool
     detail: str
+    # Set only while the machine is quiet and the server thinks it is asleep, not broken (contract 0.11, The box).
+    asleep: bool | None = None
+    since: str | None = None  # when it stopped answering: the last time it did
+    fix: str | None = None  # one plain line on what to do about it
+
+
+ModelRole = Literal["main", "fast", "reader"]
+
+
+class ModelSpeed(Model):
+    """How a model did on June's own tool tasks over the last ``days`` days (contract 0.11, The box)."""
+
+    first_word_s: float
+    tasks_done: int
+    tasks_tried: int
+    days: int
 
 
 class ModelInfo(Model):
     id: str
     where: Where
     ready: bool
+    role: ModelRole | None = None  # what June uses the model for
+    speed: ModelSpeed | None = None  # left out until the model has tried 10 tasks
 
 
 class Brain(Model):
@@ -444,6 +463,7 @@ class Fact(Model):
     image: ImageRef | None = None
     source: SourceRef | None = None
     set_by: SetBy
+    origin: Origin | None = None  # left out for a fact from before June kept track
 
 
 class HistoryItem(Model):

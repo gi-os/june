@@ -266,8 +266,8 @@ def test_after_reading_a_page_june_saves_no_skill_and_writes_no_file(browsing):
         ("write_file", {"path": "a.txt", "content": "x"}),
         ("remember", {"about": "Shop", "fact": "Sam owes the shop money"}),
     ):
-        result, line, chip, _ = use(tool_name, **args)
-        assert result.startswith("You read a web page in this turn") and line is None and chip is None
+        result, line, chip, proposal = use(tool_name, **args)  # it waits for a card that shows all of it
+        assert result.startswith("You read a web page in this turn") and "card" in result and chip is None and proposal.status == "waiting"
     assert not (june.commands.workspace / "a.txt").exists()
     result, *_ = client.portal.call(june._use_tool, call("write_file", path="a.txt", content="x"), "asked", None, {})
     assert result.startswith("Wrote")  # a new turn, without a page, writes as before
