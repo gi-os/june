@@ -1,0 +1,248 @@
+{
+  "fill-specializations": [
+    {
+      "value": {
+        "linear-gradient": [
+          "srgb:0.96863,0.93725,0.89020,1.00000",
+          "srgb:0.72549,0.78824,0.83137,1.00000"
+        ],
+        "orientation": {
+          "start": {
+            "x": 0.5,
+            "y": 0.3
+          },
+          "stop": {
+            "x": 0.5,
+            "y": 1
+          }
+        }
+      }
+    },
+    {
+      "appearance": "dark",
+      "value": {
+        "linear-gradient": [
+          "srgb:0.18824,0.14902,0.12157,1.00000",
+          "srgb:0.09412,0.13725,0.17255,1.00000"
+        ],
+        "orientation": {
+          "start": {
+            "x": 0.5,
+            "y": 0.3
+          },
+          "stop": {
+            "x": 0.5,
+            "y": 1
+          }
+        }
+      }
+    }
+  ],
+  "groups": [
+    {
+      "name": "Pebble",
+      "layers": [
+        {
+          "name": "pebble",
+          "image-name-specializations": [
+            {
+              "value": "pebble.svg"
+            },
+            {
+              "appearance": "tinted",
+              "value": "pebble-mono.svg"
+            }
+          ]
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.9
+      },
+      "translucency": {
+        "enabled": false,
+        "value": 0.5
+      }
+    },
+    {
+      "name": "Ripples",
+      "layers": [
+        {
+          "image-name": "ripple-1.svg",
+          "name": "ripple 1",
+          "glass": false,
+          "fill-specializations": [
+            {
+              "appearance": "dark",
+              "value": {
+                "solid": "srgb:0.61569,0.70588,0.78431,1.00000"
+              }
+            },
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "extended-gray:1.00000,1.00000"
+              }
+            }
+          ],
+          "opacity-specializations": [
+            {
+              "value": 0.26
+            },
+            {
+              "appearance": "dark",
+              "value": 0.42
+            },
+            {
+              "appearance": "tinted",
+              "value": 0.5
+            }
+          ]
+        },
+        {
+          "image-name": "ripple-2.svg",
+          "name": "ripple 2",
+          "glass": false,
+          "fill-specializations": [
+            {
+              "appearance": "dark",
+              "value": {
+                "solid": "srgb:0.61569,0.70588,0.78431,1.00000"
+              }
+            },
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "extended-gray:1.00000,1.00000"
+              }
+            }
+          ],
+          "opacity-specializations": [
+            {
+              "value": 0.14
+            },
+            {
+              "appearance": "dark",
+              "value": 0.24
+            },
+            {
+              "appearance": "tinted",
+              "value": 0.32
+            }
+          ]
+        },
+        {
+          "image-name": "ripple-3.svg",
+          "name": "ripple 3",
+          "glass": false,
+          "fill-specializations": [
+            {
+              "appearance": "dark",
+              "value": {
+                "solid": "srgb:0.61569,0.70588,0.78431,1.00000"
+              }
+            },
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "extended-gray:1.00000,1.00000"
+              }
+            }
+          ],
+          "opacity-specializations": [
+            {
+              "value": 0.11
+            },
+            {
+              "appearance": "dark",
+              "value": 0.18
+            },
+            {
+              "appearance": "tinted",
+              "value": 0.26
+            }
+          ]
+        },
+        {
+          "image-name": "ripple-4.svg",
+          "name": "ripple 4",
+          "glass": false,
+          "fill-specializations": [
+            {
+              "appearance": "dark",
+              "value": {
+                "solid": "srgb:0.61569,0.70588,0.78431,1.00000"
+              }
+            },
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "extended-gray:1.00000,1.00000"
+              }
+            }
+          ],
+          "opacity-specializations": [
+            {
+              "value": 0.08
+            },
+            {
+              "appearance": "dark",
+              "value": 0.13
+            },
+            {
+              "appearance": "tinted",
+              "value": 0.2
+            }
+          ]
+        }
+      ],
+      "shadow": {
+        "kind": "none",
+        "opacity": 0
+      },
+      "translucency": {
+        "enabled": false,
+        "value": 0.5
+      }
+    },
+    {
+      "name": "Wash",
+      "layers": [
+        {
+          "image-name": "wash.svg",
+          "name": "wash",
+          "glass": false,
+          "opacity-specializations": [
+            {
+              "value": 1
+            },
+            {
+              "appearance": "dark",
+              "value": 0.35
+            }
+          ],
+          "hidden-specializations": [
+            {
+              "value": false
+            },
+            {
+              "appearance": "tinted",
+              "value": true
+            }
+          ]
+        }
+      ],
+      "shadow": {
+        "kind": "none",
+        "opacity": 0
+      },
+      "translucency": {
+        "enabled": false,
+        "value": 0.5
+      }
+    }
+  ],
+  "supported-platforms": {
+    "squares": "shared"
+  }
+}
