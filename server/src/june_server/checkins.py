@@ -297,6 +297,8 @@ class Checkins:
         """Why this isn't the time, or None."""
         if not self._in_hours(now):
             return "quiet hours"
+        if (jobs := getattr(self.state, "jobs", None)) is not None and jobs.is_paused("job_checkins"):
+            return "paused"
         if getattr(getattr(self.state, "worker", None), "calls", 0):
             return "on a call"
         if len(self.today(now)) >= self.settings.most_per_day:
