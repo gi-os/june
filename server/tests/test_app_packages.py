@@ -4,6 +4,7 @@ and tools through the gate. On the fake workroom back end."""
 from __future__ import annotations
 
 import datetime as dt
+from pathlib import Path
 
 import pytest
 from app_rig import MANIFEST, REAL_TOKEN, make_rig, play, write_app
@@ -621,21 +622,40 @@ def test_an_account_of_a_kind_only_the_failed_update_had_goes_with_it(tmp_path):
     assert record.accounts == [] and rig.packages.store.token(install_id, "business-1") is None
 
 
-def test_an_apps_items_go_in_what_june_did(tmp_path):
+def test_an_apps_items_go_in_what_june_did_once(tmp_path):
     from june_server.activity import ActivityLog
 
     rig = make_rig(tmp_path)
     log = ActivityLog(None)
-    rig.packages.store.publish = lambda item: log.record("made" if item["kind"] == "installed" else "other", item["title"], key=item["id"],
+    rig.packages.store.publish = lambda item: log.record("changed" if item["kind"] == "updated" else "other", item["title"], key=item["id"],
                                                          on_her_own=bool(item.get("on_her_own")), link=item.get("link"))  # fmt: skip
+    catalog_text = MANIFEST.replace('pebble = "sage"', 'pebble = "sage"\nlicense = "MIT"\nsource = "https://example.org/library"')
 
     async def scenario():
-        return await rig.install(write_app(tmp_path / "library"))
+        install_id = await rig.install(write_app(tmp_path / "v1", manifest=catalog_text), origin="catalog")  # approved on its card
+        newer = write_app(tmp_path / "v2", manifest=catalog_text.replace('version = "1.0.0"', 'version = "1.0.1"'))
+        await rig.packages.update(install_id, newer, "catalog")  # by itself: June's own
+        rig.packages.june_pauses(install_id, "Library tried to send its key somewhere else")
+        return install_id
 
-    install_id = play(scenario)
-    shown = [item for item in log.page().items if item.title == "Installed Library"]
-    assert len(shown) == 1 and shown[0].link == f"june://apps/{install_id}"
-    assert rig.packages.store.done()[0]["public_id"] == shown[0].id
+    play(scenario)
+    shown = [(item.title, item.on_her_own) for item in log.page().items]
+    assert not any(title == "Installed Library" for title, _ in shown)  # the card's own entry is the one, from the card
+    assert ("Updated Library to 1.0.1", True) in shown and ("Paused Library", True) in shown  # June's own: in the recap
+    assert next(item for item in rig.packages.store.done() if item["title"] == "Updated Library to 1.0.1")["public_id"]
+
+
+def test_each_gate_kind_is_defined_once():
+    """When the 0.9 apps (PR 120) and app packages are both on main they share kind names: each key must be there once,
+    or the last one wins without a word."""
+    import ast
+
+    from june_server import sentinel
+
+    tree = ast.parse(Path(sentinel.__file__).read_text())
+    kinds = next(node.value for node in ast.walk(tree) if isinstance(node, ast.AnnAssign) and getattr(node.target, "id", "") == "KINDS")
+    keys = [key.value for key in kinds.keys if isinstance(key, ast.Constant)]
+    assert len(keys) == len(set(keys)), sorted({key for key in keys if keys.count(key) > 1})
 
 
 def test_a_failed_update_keeps_accounts_that_were_there_before_it(tmp_path):
