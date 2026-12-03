@@ -11,6 +11,7 @@ struct JuneApp: App {
     @State private var money: MoneyStore
     @State private var apps: AppsStore
     @State private var desk: DeskStore
+    @State private var gate: GateStore
     @State private var reminders: RemindersStore
     @Environment(\.scenePhase) private var scenePhase
 
@@ -35,6 +36,14 @@ struct JuneApp: App {
         }
         _apps = State(initialValue: appsStore)
         _desk = State(initialValue: DeskStore(app: app))
+        let gateStore = GateStore(app: app)
+        // Resuming and a looser setting wait on a signed approval: close Settings, then show its sheet.
+        gateStore.onProposal = { [weak actionsStore, weak app] proposal in
+            actionsStore?.apply(proposal)
+            app?.showSettings = false
+            app?.perform(Action(id: "act_policy_proposal", label: "Approve", kind: .approve, target: proposal.id))
+        }
+        _gate = State(initialValue: gateStore)
         _reminders = State(initialValue: RemindersStore(app: app))
         PhoneTasks.attach(app)
     }
@@ -51,6 +60,7 @@ struct JuneApp: App {
                 .environment(money)
                 .environment(apps)
                 .environment(desk)
+                .environment(gate)
                 .environment(reminders)
                 .task {
                     store.reload()
@@ -61,8 +71,12 @@ struct JuneApp: App {
                 // A new connection (sample data on or off, another server): forget what the stores hold.
                 .onChange(of: store.apiVersion) {
                     setupStore.reset(); actions.reset(); liveCards.reset()
-                    privacy.reset(); meetings.reset(); money.reset(); apps.reset(); desk.reset(); reminders.reset()
+                    privacy.reset(); meetings.reset(); money.reset(); apps.reset(); desk.reset(); gate.reset(); reminders.reset()
                     Task { await PhoneTasks.run() }
+                }
+                // A proposal sheet that closes may have resumed June or loosened a setting.
+                .onChange(of: store.proposalRoute) { _, route in
+                    if route == nil { Task { await gate.refreshAfterApproval() } }
                 }
                 // Each time June comes to the front, send what's new on the phone (at most hourly), do what the server
                 // asked of it, and bring in what June said by herself meanwhile, whichever tab is open. When it goes
