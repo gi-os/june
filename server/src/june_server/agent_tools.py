@@ -22,6 +22,7 @@ and ``scheduled`` use ``schedule.py``. The rules every tool here keeps (the same
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
 import datetime as dt
 import logging
 import re
@@ -572,7 +573,7 @@ class AgentTools:
         # is not "Pay rent", and "from savings to checking" is not "from checking to savings".
         found = exact or [i for i in open_ones if words and _in_order(words, _title_words(i["title"]))]
         if found and not exact:  # one that has the same words in another order is another candidate: then they are asked which
-            loose = [i for i in open_ones if set(words) <= set(_title_words(i["title"]))]
+            loose = [i for i in open_ones if not Counter(words) - Counter(_title_words(i["title"]))]  # each word as often as asked
             if len(loose) > len(found):
                 found = loose
         if not found:

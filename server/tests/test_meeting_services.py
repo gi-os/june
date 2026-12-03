@@ -291,7 +291,7 @@ def test_one_meeting_failing_does_not_stop_the_rest(june, monkeypatch):
 def test_saved_files_are_private_from_the_start(tmp_path, monkeypatch):
     import os
 
-    from june_server import notes_service
+    from june_server import mcp_signin
 
     made = []
     opening = os.open
@@ -300,9 +300,10 @@ def test_saved_files_are_private_from_the_start(tmp_path, monkeypatch):
         made.append(mode)
         return opening(path, flags, mode, *args, **kwargs)
 
-    monkeypatch.setattr(notes_service.os, "open", watch)
-    notes_service._write_private(tmp_path / "x" / "tokens.json", "{}")
+    monkeypatch.setattr(mcp_signin.os, "open", watch)
+    mcp_signin.write_private(tmp_path / "x" / "tokens.json", "{}")
     assert made == [0o600] and (tmp_path / "x" / "tokens.json").stat().st_mode & 0o777 == 0o600
+    assert (tmp_path / "x").stat().st_mode & 0o777 == 0o700  # the folder too
 
 
 def test_the_today_stream_starts_with_the_same_cards(june):
