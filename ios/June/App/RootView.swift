@@ -14,7 +14,7 @@ struct RootView: View {
     /// Other details are sheets on the phone and show on the spread in the same order as `AppStore.detail`.
     private enum RootSheet: Identifiable, Equatable {
         case welcome, setup, settings
-        case proposal(String), draft(DraftRoute), money, browser, wiki(WikiRoute), meeting(String)
+        case proposal(String), draft(DraftRoute), money, browser, apps(AppsRoute), wiki(WikiRoute), meeting(String)
 
         var id: String {
             switch self {
@@ -25,6 +25,7 @@ struct RootView: View {
             case .draft(let route): "draft:\(route.id)"
             case .money: "money"
             case .browser: "browser"
+            case .apps: "apps"   // one sheet while you move between apps, so folding keeps your place
             case .wiki(let route): "wiki:\(route.id)"
             case .meeting(let id): "meeting:\(id)"
             }
@@ -41,6 +42,7 @@ struct RootView: View {
         if let draft = store.draftRoute { return .draft(draft) }
         if store.moneyRoute { return .money }
         if store.browserRoute { return .browser }
+        if let route = store.appsRoute { return .apps(route) }
         if let page = store.wikiRoute { return .wiki(page) }
         return nil
     }
@@ -55,6 +57,7 @@ struct RootView: View {
         case .draft: store.draftRoute = nil
         case .money: store.moneyRoute = false
         case .browser: store.browserRoute = false
+        case .apps: store.appsRoute = nil
         case .wiki: store.wikiRoute = nil
         case .meeting: store.meetingRoute = nil
         }
@@ -70,6 +73,7 @@ struct RootView: View {
         case .draft(let route): DraftSheet(draftID: route.id, fallbackText: route.text)
         case .money: MoneyView()
         case .browser: BrowserView()
+        case .apps(let route): AppsView(opening: route.app)
         case .wiki(let route): WikiPageView(pageID: route.id)
         case .meeting(let id): MeetingView(id: id)
         }
@@ -120,6 +124,11 @@ struct RootView: View {
             if let id = store.launchWikiID {
                 try? await Task.sleep(for: .milliseconds(800))
                 store.openPage(id)
+            }
+            // `-JuneApp <id>` (or `-JuneApp list`): the same wait, then the app (or the list) opens.
+            if let id = store.launchAppID {
+                try? await Task.sleep(for: .milliseconds(800))
+                store.openApps(id == "list" ? nil : id)
             }
         }
         .preferredColorScheme(.light)

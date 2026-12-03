@@ -92,7 +92,11 @@ struct HTTPJuneAPI: JuneAPI {
     private func failure(status: Int, data: Data) -> JuneAPIError {
         let error: JuneAPIError
         if let body = try? JuneCoding.makeDecoder().decode(APIErrorBody.self, from: data) {
-            error = .server(status: status, code: body.error.code, message: body.error.message)
+            if status == 422, let field = body.error.field, !field.isEmpty {
+                error = .invalid(field: field, message: body.error.message)
+            } else {
+                error = .server(status: status, code: body.error.code, message: body.error.message)
+            }
         } else {
             error = .server(status: status, code: "http_\(status)", message: "Request failed")
         }
@@ -534,6 +538,32 @@ struct HTTPJuneAPI: JuneAPI {
 
     func money() async throws -> MoneyResponse {
         try await send(MoneyResponse.self, makeRequest("GET", "money"))
+    }
+
+    // MARK: Apps
+
+    func apps() async throws -> [AppSummary] {
+        try await send([AppSummary].self, makeRequest("GET", "apps"))
+    }
+
+    func app(id: String) async throws -> AppView {
+        try await send(AppView.self, makeRequest("GET", "apps/\(id)"))
+    }
+
+    func refreshApp(id: String) async throws -> AppView {
+        try await send(AppView.self, makeRequest("POST", "apps/\(id)/refresh"))
+    }
+
+    func runAppAction(appId: String, actionId: String, values: [String: String]?) async throws -> ActionResult {
+        var req = try makeRequest("POST", "apps/\(appId)/actions/\(actionId)")
+        // Field ids go as they are: the shared encoder would rewrite the keys of `values` to snake_case.
+        req.httpBody = try JSONEncoder().encode(AppActionRequest(values: values))
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        return try await send(ActionResult.self, req)
+    }
+
+    func deleteApp(id: String) async throws {
+        try await sendEmpty(makeRequest("DELETE", "apps/\(id)"))   // 204
     }
 
     // MARK: Browser
