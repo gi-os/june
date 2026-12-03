@@ -112,9 +112,11 @@ def strictest(*choices: str) -> str:
 MOST_DIGITS, MOST_DECIMALS = 12, 6  # a sum of money is never bigger than this, or finer: nothing is ever expanded past it
 
 
-def amount_of(value: Any) -> Decimal | None:
+def amount_of(value: Any, *, kept: bool = False) -> Decimal | None:
     """A sum of money from text: a plain amount of 0 or more. An exponent that would make it huge ("1e99999999") is
-    refused before anything is written out."""
+    refused before anything is written out. ``kept`` is for what is already in a file (the settings' own, or a cap a
+    policy file had): it may have more places than a new amount may, so a long old cap is never lost, but nothing
+    absurd is expanded."""
     try:
         amount = Decimal(str(value).strip())
     except (InvalidOperation, ValueError):
@@ -122,7 +124,8 @@ def amount_of(value: Any) -> Decimal | None:
     if not amount.is_finite() or amount < 0:
         return None
     exponent = amount.as_tuple().exponent
-    if amount.adjusted() >= MOST_DIGITS or (isinstance(exponent, int) and exponent < -MOST_DECIMALS):
+    most, finest = (40, 40) if kept else (MOST_DIGITS, MOST_DECIMALS)
+    if amount.adjusted() >= most or (isinstance(exponent, int) and exponent < -finest):
         return None
     return amount
 
@@ -189,7 +192,7 @@ class Autonomy:
                     raise ValueError(f"{name}: {choice!r}")
                 self._choices[name] = choice
             for name, value in money.items():
-                amount = amount_of(value)
+                amount = amount_of(value, kept=True)
                 if name not in MONEY_NAMES or amount is None:
                     raise ValueError(f"money: {name}")
                 self._money[name] = amount

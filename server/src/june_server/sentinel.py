@@ -650,7 +650,9 @@ class Sentinel:
 
         def say(said: str, how: str) -> None:
             nonlocal verdict, rule
-            if chosen is None or ORDER[said] > ORDER[verdict]:
+            # An entry that says the same as the group still shows as the entry: it is the owner's own word about this
+            # target, and a caller that can't ask (the room proxy) must not take it for the group's general Ask me.
+            if chosen is None or ORDER[said] > ORDER[verdict] or (ORDER[said] == ORDER[verdict] and rule == "setting"):
                 verdict, rule = said, how
 
         if kind in PROFILES.get(policy.profile, {}):

@@ -568,3 +568,31 @@ def test_an_amount_with_a_huge_exponent_or_too_many_places_is_refused_before_any
         fails(patch(phone, {"money": {"per_day": {"amount": amount, "currency": "USD"}}}), 422, "invalid_request")
     set_one = done(patch(phone, {"money": {"per_day": {"amount": "1000000.25", "currency": "USD"}}}))  # a cap where there was none: stricter
     assert set_one["autonomy"]["money"]["per_day"]["amount"] == "1000000.25" and "proposal" not in set_one
+
+
+def test_a_long_cap_from_an_old_policy_file_survives_the_carry_over_and_a_restart(tmp_path):
+    (tmp_path / "sentinel.json").write_text(json.dumps({"daily_spending_cap": "80.1234567891", "verdicts": {"file.write": "ask"}}))
+    first = Sentinel(tmp_path)
+    first.autonomy = Autonomy.open(tmp_path, first)
+    again = Sentinel(tmp_path)
+    again.autonomy = Autonomy.open(tmp_path, again)  # read back from autonomy.json
+    assert not again.autonomy.problem and str(again.caps_if()["per_day"]) == "80.1234567891"
+    assert again.autonomy.choice("files") == "ask"  # and nothing else was dropped with it
+
+
+def test_an_explicit_rule_that_asks_is_not_taken_for_the_groups_ask_me(tmp_path):
+    import asyncio
+
+    from june_server.rooms import Activity, GatePolicy
+
+    door = Sentinel(tmp_path)
+    door.autonomy = Autonomy(tmp_path / "autonomy.json")
+    door.autonomy.set({"browsing": "ask"})
+    door.add_rule("net.fetch", "*bank.example*", "ask")
+    policy = GatePolicy(gate.Gate(door))
+
+    def ask(host):
+        return asyncio.run(policy(host, 443, "CONNECT", None, who="browser"))[0].value
+
+    assert ask("cdn.example") == "allow"  # the group's Ask me: the page was asked about
+    assert ask("login.bank.example") == "deny"  # a rule of the owner's about this address asks, and nobody can answer here
