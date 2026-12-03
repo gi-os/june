@@ -364,6 +364,7 @@ class State:
         self.packages = Packages(
             self.gate, self.proposals, root=settings.server.data_dir / "packages", backend=self.rooms.backend if self.rooms.on else None,
             grants=self.grants, catalog=Catalog(CATALOG if CATALOG.is_dir() else None, settings.server.data_dir / "packages" / ".catalog-serial"),
+            data_for=lambda kinds: {kind: self.app_data(kind) for kind in kinds},  # the 0.9 apps' builders: money, the rest empty
         )
         self.packages.store.publish = self._app_did  # an app's items go in What June Did too
         self.packages.hooks = StateHooks(self)  # notes from apps: the model at home, quiet hours, Today
