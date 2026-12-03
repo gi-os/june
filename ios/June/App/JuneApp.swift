@@ -11,6 +11,10 @@ struct JuneApp: App {
     @State private var money: MoneyStore
     @State private var apps: AppsStore
     @State private var desk: DeskStore
+    @State private var jobs: JobsStore
+    @State private var pinned: PinnedStore
+    @State private var threads: ThreadsStore
+    @State private var gate: GateStore
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
@@ -32,6 +36,17 @@ struct JuneApp: App {
         }
         _apps = State(initialValue: appsStore)
         _desk = State(initialValue: DeskStore(app: app))
+        _jobs = State(initialValue: JobsStore(app: app))
+        _pinned = State(initialValue: PinnedStore(app: app))
+        _threads = State(initialValue: ThreadsStore(app: app))
+        let gateStore = GateStore(app: app)
+        // Resuming and a looser setting wait on a signed approval: close Settings, then show its sheet.
+        gateStore.onProposal = { [weak actionsStore, weak app] proposal in
+            actionsStore?.apply(proposal)
+            app?.showSettings = false
+            app?.perform(Action(id: "act_policy_proposal", label: "Approve", kind: .approve, target: proposal.id))
+        }
+        _gate = State(initialValue: gateStore)
     }
 
     var body: some Scene {
@@ -46,13 +61,26 @@ struct JuneApp: App {
                 .environment(money)
                 .environment(apps)
                 .environment(desk)
+                .environment(jobs)
+                .environment(pinned)
+                .environment(threads)
+                .environment(gate)
                 .task { store.reload(); MacWindow.configure() }
+                // Does this server have threads? (Today shows "Ask about this card" only if it does.)
+                .task { await threads.load() }
                 // june://pair links from the server.
                 .onOpenURL { store.open($0) }
                 // A new connection (sample data on or off, another server): forget what the stores hold.
                 .onChange(of: store.apiVersion) {
                     setupStore.reset(); actions.reset(); liveCards.reset()
-                    privacy.reset(); meetings.reset(); money.reset(); apps.reset(); desk.reset()
+                    privacy.reset(); meetings.reset(); money.reset(); apps.reset(); desk.reset(); jobs.reset(); pinned.reset(); threads.reset(); gate.reset()
+                    Task { await threads.load() }
+                    // Settings may be open (pairing from it): ask the new server about its gate and devices again.
+                    Task { await gate.load() }
+                }
+                // A proposal sheet that closes may have resumed June or loosened a setting.
+                .onChange(of: store.proposalRoute) { _, route in
+                    if route == nil { Task { await gate.refreshAfterApproval() } }
                 }
                 // Each time June comes to the front, send what's new on the phone (at most hourly), and bring in
                 // what June said by herself meanwhile, whichever tab is open.
