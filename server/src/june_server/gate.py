@@ -239,19 +239,36 @@ def command(commands: _commands.Commands, line: str, *, shell: bool, folder: str
     return hand
 
 
-def write_file(workspace, path: str, content: str) -> Hand:
-    return Hand("write a file", _sync(_commands.write_file, workspace, path, content), lambda said: "ok" if said.startswith("Wrote") else "not written")
+def write_file(workspace, path: str, content: str, *, first: Callable[[], Any] | None = None) -> Hand:
+    """``first`` runs just before the write, when it is carried out (an approval can wait a long time): to note what the
+    file said then."""
+
+    def go() -> str:
+        if first is not None:
+            first()
+        return _commands.write_file(workspace, path, content)
+
+    return Hand("write a file", _sync(go), lambda said: "ok" if said.startswith("Wrote") else "not written")
 
 
-def remember(state, about: str, kind: str, fact: str, said: str, *, cloud: bool, origin: str | None = None) -> Hand:
-    """``origin`` ``outside`` for a fact noted after outside text (see ``State.remember``)."""
+def remember(state, about: str, kind: str, fact: str, said: str, *, cloud: bool, origin: str | None = None, asked_for: bool = False) -> Hand:
+    """``origin`` ``outside`` for a fact noted after outside text (see ``State.remember``). ``asked_for``: they asked."""
     more = {"origin": origin} if origin else {}
+    if asked_for:
+        more["asked_for"] = True
     return Hand("note a fact", _sync(state.remember, about, kind, fact, said, cloud=cloud, **more))
 
 
-def save_skill(skills, name: str, description: str, instructions: str) -> Hand:
-    """Returns (skill, new, commit), as ``SkillStore.save`` does."""
-    return Hand("save a skill", _sync(skills.save, name, description, instructions))
+def save_skill(skills, name: str, description: str, instructions: str, *, first: Callable[[], Any] | None = None) -> Hand:
+    """Returns (skill, new, commit, changed), as ``SkillStore.save_noting`` does: ``changed`` is its own word, under its lock,
+    on whether the save changed anything. ``first`` runs just before it is saved, when it is carried out."""
+
+    def go():
+        if first is not None:
+            first()
+        return skills.save_noting(name, description, instructions)
+
+    return Hand("save a skill", _sync(go))
 
 
 def pinned_write(pinned, field: str, text: str, proposal_id: str, was: str) -> Hand:
@@ -354,6 +371,11 @@ def reminder_ticked(tools, item: dict) -> Hand:
 def agent_tool(tools, name: str, arguments: dict, turn: dict) -> Hand:
     """One of the agent tools (mail, calendar, drafts, things for later). Returns (what to tell the model, line)."""
     return Hand(name, lambda: tools.run(name, arguments, turn))
+
+
+def push(apns, token: str, environment: str, payload: dict, **how) -> Hand:
+    """One push to one of the owner's phones, through Apple (``push.Apns.send``). Returns a ``push.Delivery``."""
+    return Hand("push", lambda: apns.send(token, environment, payload, **how), lambda sent: "ok" if sent.ok else "failed")
 
 
 def tick_off(state, item_id: str, card=None) -> Hand:

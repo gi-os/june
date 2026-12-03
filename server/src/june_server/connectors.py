@@ -310,6 +310,7 @@ class Connectors:
         self._looked: dt.datetime | None = None
         self._connecting: dict[str, float] = {}  # the sample server: when "connecting" began
         self._soon: set[asyncio.Task] = set()
+        self.on_suggested: Callable[[Entry, str, str], None] = lambda entry, why, origin: None  # a new suggestion: (entry, why, "mail" or "chat"), set by the State
         # Told when a connector is signed in and not yet approved: the server asks the owner (State sets it). Until then it stays connecting.
         self.ask_to_connect: Callable[[Connector], None] = lambda connector: None
         self.sign_in_changed: Callable[[str, str], None] = lambda connector_id, account_id: None  # State ends the grants for its tools
@@ -482,8 +483,14 @@ class Connectors:
 
     # --- noticing a use for one ---
 
-    def _suggest(self, entry: Entry, why: str, now: dt.datetime) -> bool:
-        return self.suggestions.add(entry.id, why, now, self._usable)
+    def _suggest(self, entry: Entry, why: str, now: dt.datetime, origin: str) -> bool:
+        if not self.suggestions.add(entry.id, why, now, self._usable):
+            return False
+        try:
+            self.on_suggested(entry, why, origin)
+        except Exception as problem:  # noqa: BLE001 - telling the phone is a bonus: the suggestion stands without it
+            log.warning("Couldn't tell the phone about a suggested connector: %s", type(problem).__name__)
+        return True
 
     def _suggestible(self) -> list[Entry]:
         return [connector.settings for connector in self.items.values() if self._usable(connector.id)] if self.settings.suggest else []
@@ -502,7 +509,7 @@ class Connectors:
             log.warning("Couldn't look at mail for services to suggest: %s", type(problem).__name__)
             return
         for entry, why in from_mail(self._suggestible(), senders):
-            self._suggest(entry, why, now)
+            self._suggest(entry, why, now, "mail")
 
     def note_chat(self, text: str) -> None:
         """What you said in chat: a service named, or something asked for that one would do."""
@@ -510,7 +517,7 @@ class Connectors:
             return
         now = clock.now()
         for entry, why in from_chat(self._suggestible(), text):
-            self._suggest(entry, why, now)
+            self._suggest(entry, why, now, "chat")
 
     # --- Today ---
 

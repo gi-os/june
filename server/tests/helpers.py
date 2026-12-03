@@ -1,6 +1,14 @@
 """Small assertions the tests share."""
 
+import datetime as dt
+
 import contract
+
+# The day a test run counts as "today", read once per run. The server's own day is the local day (``clock.today()``),
+# and so is this one. A test that wants today's date takes it from here and uses the ``pinned_day`` fixture, which
+# makes the server's clock agree. Reading ``dt.date.today()`` in each test module would let a run that crosses local
+# midnight disagree with itself (the updater runs the suite and refuses a release whose tests fail).
+RUN_DAY = dt.date.today()
 
 
 def ok(response, spec):

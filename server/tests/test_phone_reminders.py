@@ -354,6 +354,7 @@ def activity(phone, monkeypatch):
     monkeypatch.setitem(sys.modules, "june_server.activity", undo)
     log = Log()
     june(phone).activity = log
+    june(phone)._undo_for_reminders()  # State does this when it starts, on the log it has then
     return log
 
 
@@ -491,14 +492,14 @@ def test_notes_of_mail_in_the_wiki_gate_adding_like_what_was_read(home, fake_mod
     assert [p["kind"] for p in done["proposals"]] == ["reminder"] and [t["reminder"]["title"] for t in tasks(home)] == ["Order a desk"]
 
 
-def test_a_queued_task_wakes_the_phone_through_the_notifier_when_there_is_one(phone):
+def test_a_queued_task_wakes_the_phone_through_the_notifier(phone):
     state = june(phone)
-    use(phone, state, "add_to_reminders", items=[{"title": "Milk"}])  # no notifier on this server: nothing happens, nothing fails
+    use(phone, state, "add_to_reminders", items=[{"title": "Milk"}])  # no APNs key on this server: nothing is sent, nothing fails
     woken = []
-    state.notifier = types.SimpleNamespace(wake_device=woken.append)  # what the push PR adds: wake_device(device_key)
+    state.notifier.wake_device = woken.append  # wake_device(device_key): what the push code gives the phone-task queue
     use(phone, state, "add_to_reminders", items=[{"title": "Eggs"}])
     assert woken == [my_key(phone)]
-    state.notifier = types.SimpleNamespace()  # a notifier from before wake_device: also fine
+    del state.notifier.wake_device
     assert use(phone, state, "add_to_reminders", items=[{"title": "Rice"}]).startswith("Asked their phone to add 1")
     assert len(tasks(phone)) == 3
 
@@ -734,3 +735,10 @@ def test_putting_a_reminder_back_leaves_it_exactly_as_the_phone_sent_it(phone):
     (task,) = tasks(phone)
     report(phone, task["id"], "failed", error="No")
     assert state.importer.items("reminders")["r1"]["data"] == before  # no marker left, so nothing looks edited
+
+
+def test_a_word_asked_twice_must_be_in_the_title_twice_before_it_counts_as_another_candidate(phone):
+    state = june(phone)
+    send_items(phone, "reminders", {"id": "c1", "kind": "reminder", "title": "Call Sam to thank Sam"}, {"id": "c2", "kind": "reminder", "title": "Thank Sam, then call"})
+    said = use(phone, state, "complete_reminder", title="Call Sam Sam")
+    assert said.startswith("Asked their phone to tick off Call Sam to thank Sam")  # only one has Sam twice: no false question
