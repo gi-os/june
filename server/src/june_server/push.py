@@ -971,22 +971,30 @@ class Notifier:
             return result
 
     async def _deliver(self, note: Note, devices: list[Device], now: dt.datetime) -> str:
-        private = self.store.settings.private
-        fetching = private and any(device.fetches for device in devices)
-        notification_id = Words.new_id() if fetching else None
-        if notification_id:
-            self.words.put(notification_id, plain_payload(note))  # what the phone's extension fetches, kept at home
         expires = note.expires or now + dt.timedelta(hours=6)
         collapse = hashlib.sha256(note.key.encode()).hexdigest()[:32]
+
+        def payload_for_phone(device: Device) -> Callable[[], dict]:
+            def payload() -> dict:
+                # Read when this push is really sent, phone by phone: if the owner turns private on while the first one is
+                # on its way, the next ones carry no words. A phone that can't fetch gets the plain alert with no words (while
+                # private is on), and no notification id.
+                private = self.store.settings.private
+                notification_id = None
+                if private and device.fetches:
+                    notification_id = Words.new_id()
+                    self.words.put(notification_id, plain_payload(note))  # what the phone's extension fetches, kept at home
+                return payload_for(note, private=private, notification_id=notification_id)
+
+            return payload
+
         sent, retry, held = 0, False, False
         for device in devices:
             if not self.paired(device.owner):
                 self.store.drop_token(device.token)
                 continue
-            # A phone that can't fetch gets the plain alert with no words (while private is on), and no notification id.
-            payload = payload_for(note, private=private, notification_id=notification_id if device.fetches else None)
             acted = await self.state.gate.act(
-                "push.send", note.kind, "", None, hands.push(self.apns, device.token, device.environment, payload, topic_expires=int(expires.timestamp()), collapse=collapse),
+                "push.send", note.kind, "", None, hands.push(self.apns, device.token, device.environment, payload_for_phone(device), topic_expires=int(expires.timestamp()), collapse=collapse),
             )
             if not acted.ran:
                 held = True

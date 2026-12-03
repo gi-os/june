@@ -1167,3 +1167,37 @@ def test_a_phone_that_cannot_fetch_cannot_approve_from_the_lock_screen_either(pu
         assert client.app.state.june.notifier.words.get(sent["june"].get("notification_id", "ntf_none")) is None
     finally:
         client.__exit__(None, None, None)
+
+
+def test_turning_private_on_while_a_push_is_on_its_way_covers_the_phones_after_it(push_settings, fake, now):
+    """The setting is read for each phone when its push is sent, not once for all of them."""
+    from june_server.push import NotificationPatch
+
+    first = start(push_settings, token=TOKEN)  # private off
+    second = TestClient(first.app, client=("127.0.0.1", 50000))
+    other = second.post("/v1/pair", json={"code": PAIR_CODE, "device_name": "Second"}).json()["token"]
+    second.headers["Authorization"] = f"Bearer {other}"
+    empty(second.put("/v1/devices/push", json={"token": OTHER_TOKEN, "environment": "development", "fetches": True}))
+    try:
+        notifier = june(first).notifier
+        real_send = notifier.apns.send
+        calls = []
+
+        async def send_then_turn_private_on(*args, **more):
+            result = await real_send(*args, **more)
+            if not calls:  # the owner switches it on right after the first phone's push went out
+                notifier.store.patch(NotificationPatch(private=True))
+            calls.append(args[0])
+            return result
+
+        notifier.apns.send = send_then_turn_private_on
+        waiting(first, "prop_a", "Move the Moonshot files", summary="Four files", kind="calendar", can_undo=True)
+        sweep(first)
+        by_token = {p.token: p for p in fake.pushes}
+        assert by_token[TOKEN].body["aps"]["alert"] == {"title": "Move the Moonshot files", "body": "Four files"}  # private was still off for it
+        later = by_token[OTHER_TOKEN]
+        assert later.body["aps"]["alert"] == {"title": "June has something for you"}  # and on for the one after
+        assert b"Moonshot" not in later.raw and b"Four files" not in later.raw and "revision" not in later.body["june"]
+        assert later.body["june"]["notification_id"] and words_of(first, later.body["june"]["notification_id"]).status_code in (200, 404)
+    finally:
+        first.__exit__(None, None, None)

@@ -373,9 +373,12 @@ def agent_tool(tools, name: str, arguments: dict, turn: dict) -> Hand:
     return Hand(name, lambda: tools.run(name, arguments, turn))
 
 
-def push(apns, token: str, environment: str, payload: dict, **how) -> Hand:
-    """One push to one of the owner's phones, through Apple (``push.Apns.send``). Returns a ``push.Delivery``."""
-    return Hand("push", lambda: apns.send(token, environment, payload, **how), lambda sent: "ok" if sent.ok else "failed")
+def push(apns, token: str, environment: str, payload: dict | Callable[[], dict], **how) -> Hand:
+    """One push to one of the owner's phones, through Apple (``push.Apns.send``). Returns a ``push.Delivery``.
+
+    ``payload`` may be a function: it is called when the push is really sent, after the gate has decided, so what it
+    says is what the settings say at that moment (the owner may have turned on private pushes meanwhile)."""
+    return Hand("push", lambda: apns.send(token, environment, payload() if callable(payload) else payload, **how), lambda sent: "ok" if sent.ok else "failed")
 
 
 def tick_off(state, item_id: str, card=None) -> Hand:
