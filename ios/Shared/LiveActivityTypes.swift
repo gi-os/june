@@ -1,9 +1,11 @@
-import ActivityKit
 import Foundation
+#if canImport(ActivityKit) && !targetEnvironment(macCatalyst)
+import ActivityKit
+#endif
 
 /// What a Live Activity shows (contract 0.11). The app starts one while it is open (an order, a task that is working);
 /// the server then updates it with a `LiveState`, which holds a status, a step number and a time, never words.
-struct JuneLiveAttributes: ActivityAttributes, Hashable {
+struct JuneLiveAttributes: Hashable {
     /// The `LiveState` of the contract: what the server sends in each Live Activity push.
     struct ContentState: Codable, Hashable {
         enum Status: String, Codable, Hashable {
@@ -40,3 +42,8 @@ struct JuneLiveAttributes: ActivityAttributes, Hashable {
         return steps[step - 1]
     }
 }
+
+#if canImport(ActivityKit) && !targetEnvironment(macCatalyst)
+// ActivityKit isn't on the Mac, so only the type's words and logic are shared there.
+extension JuneLiveAttributes: ActivityAttributes {}
+#endif
