@@ -399,7 +399,7 @@ private struct QuestionsStep: View {
             } else {
                 Text("That's all the questions")
                     .serif(24, relativeTo: .title2).foregroundStyle(Color.ink)
-                Button { onFinished() } label: { Text("See what I learned").frame(minHeight: 44) }
+                Button { onFinished() } label: { Text("See what June learned").frame(minHeight: 44) }
                     .buttonStyle(.plain).foregroundStyle(Color.clayText)
             }
         }
@@ -428,12 +428,12 @@ private struct ReviewStep: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("What I learned about you")
+            Text("What June learned about you")
                 .serif(26, relativeTo: .title)
                 .foregroundStyle(Color.ink)
                 .accessibilityAddTraits(.isHeader)
             if setup.profile.isEmpty {
-                Text(setup.isLoading ? "Loading…" : "Nothing yet. June learns more as it reads.")
+                Text(setup.isLoading ? "Loading…" : "Nothing yet. June learns more as she reads.")
                     .font(.subheadline).foregroundStyle(Color.ink2)
             }
             ForEach(setup.profile) { item in

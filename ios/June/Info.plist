@@ -47,13 +47,13 @@
 	<key>NSCameraUsageDescription</key>
 	<string>June uses the camera when you take a photo to show it, and to scan the code your computer shows when you set June up.</string>
 	<key>NSContactsUsageDescription</key>
-	<string>June reads your contacts and sends them to your June server, so it knows who people are.</string>
+	<string>June reads your contacts and sends them to your June server, so she knows who people are.</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>June asks for Face ID or Touch ID before approving a purchase, a command or a change to what June may do.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>June talks to your home server on this network.</string>
+	<string>June talks to your June server on this network.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>June notes where you are when it syncs, to fill in your days.</string>
+	<string>June notes where you are when the app syncs, to fill in your days.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>June listens during calls and when you record a meeting.</string>
 	<key>NSPhotoLibraryUsageDescription</key>

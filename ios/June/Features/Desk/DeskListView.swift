@@ -93,7 +93,7 @@ extension DeskTask.Status {
     var label: String {
         switch self {
         case .working: "Working"
-        case .needsYou: "Needs you"
+        case .needsYou: "Needs your OK"
         case .done: "Done"
         case .failed: "Failed"
         }

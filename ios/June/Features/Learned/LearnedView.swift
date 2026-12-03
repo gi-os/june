@@ -56,7 +56,8 @@ struct LearnedView: View {
     private var header: some View {
         let count = selected?.changes.count ?? 0
         return VStack(alignment: .leading, spacing: 6) {
-            Text("While you slept").serif(36, relativeTo: .largeTitle).accessibilityAddTraits(.isHeader)
+            Text("Learned").serif(36, relativeTo: .largeTitle).accessibilityAddTraits(.isHeader)
+            Text("While you slept").font(.footnote).foregroundStyle(Color.ink3)
             HStack(spacing: 12) {
                 Text(Self.changesLine(count))
                     .font(.footnote).foregroundStyle(Color.ink3)

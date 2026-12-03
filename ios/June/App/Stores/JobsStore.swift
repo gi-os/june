@@ -152,13 +152,13 @@ enum JobText {
     /// What a run of the job may do.
     static func acts(_ job: Job) -> String {
         switch job.acts {
-        case .tells: "Only tells you"
+        case .tells: "Tells you"
         case .asks: "Asks you first"
-        case .acts: "Acts on its own, under its grants"
+        case .acts: "Acts without asking"
         }
     }
 
-    /// "Done, 26 hours ago. Filed 12 mails".
+    /// "Done, 26 hours ago. Filed 12 emails".
     static func runLine(_ run: JobRun, now: Date = .now) -> String {
         var line = "\(result(run.result)), \(relative(run.at, now: now))"
         if let summary = run.summary, !summary.isEmpty { line += ". " + summary }

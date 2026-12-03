@@ -63,7 +63,7 @@ struct JobDetailView: View {
                     if let next = JobText.next(job) { LabeledContent("Next", value: next) }
                     LabeledContent("What it may do", value: JobText.acts(job))
                     if let grants = job.grantIds, !grants.isEmpty {
-                        LabeledContent("Grants", value: grants.count == 1 ? "1 grant" : "\(grants.count) grants")
+                        LabeledContent("What you allowed", value: grants.count == 1 ? "1 allowed action" : "\(grants.count) allowed actions")
                     }
                     if let prompt = job.prompt, !prompt.isEmpty { LabeledContent("Does", value: prompt) }
                 } header: {
@@ -115,7 +115,7 @@ struct JobDetailView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("It stops running, and its grants end.")
+            Text("It stops running, and what you allowed for it ends.")
         }
     }
 }
