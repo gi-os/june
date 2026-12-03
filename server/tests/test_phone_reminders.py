@@ -294,8 +294,9 @@ def test_in_a_desk_task_after_a_read_adding_waits_for_the_approval(phone):
     state = june(phone)
     asked = []
 
-    async def approver(command, why, folder="", explain=None):
+    async def approver(command, why, folder="", explain=None, kind="command.run", target=""):
         asked.append((command, why))
+        assert kind == "reminders.add" and target == "Milk"  # not a command: no workspace in what is signed
         return "approve" if len(asked) == 2 else "deny"
 
     items = {"items": [{"title": "Milk", "list": "Groceries", "notes": "Oat, not soy"}, *GROCERIES["items"][1:]]}
@@ -591,3 +592,27 @@ def test_a_follow_up_after_a_read_ticks_a_reminder_off_on_a_card(phone):
     assert proposal is not None and proposal.kind == "reminder" and "Pay rent" in proposal.details[0].value and tasks(phone) == []
     assert approve_and_wait(phone, proposal)["status"] == "done"
     assert [(t["kind"], t["reminder"]["external_id"]) for t in tasks(phone)] == [("reminder_done", "r1")]
+
+
+def test_a_card_for_a_reminder_that_was_renamed_meanwhile_ticks_nothing_off(phone):
+    state = june(phone)
+    _, _, _, proposal = line_of(phone, state, "complete_reminder", {"tainted": "earlier", "sources": {"earlier"}}, title="Pay rent")
+    send_items(phone, "reminders", {"id": "r1", "kind": "reminder", "at": local(8), "title": "Pay the electricity bill", "data": {"due": True}})
+    assert approve_and_wait(phone, proposal)["status"] == "failed"
+    assert tasks(phone) == []
+
+
+def test_a_rule_made_while_a_batch_waits_for_one_title_holds_the_whole_batch(phone):
+    state = june(phone)
+    _, _, _, proposal = line_of(phone, state, "add_to_reminders", {"read": True}, items=[{"title": "Buy milk"}, {"title": "Pay Dana"}])
+    state.gate.sentinel.add_rule("reminders.add", "Pay *", "deny")
+    assert approve_and_wait(phone, proposal)["status"] == "failed"
+    assert tasks(phone) == []
+
+
+def test_a_long_title_is_checked_whole(phone):
+    state = june(phone)
+    long = "Call " + "the very long named dentist " * 4  # over 80 characters
+    state.gate.sentinel.add_rule("reminders.add", long.strip(), "deny")
+    assert "didn't happen" in use(phone, state, "add_to_reminders", items=[{"title": long}])
+    assert tasks(phone) == []

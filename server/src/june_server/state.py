@@ -1293,7 +1293,7 @@ class State:
         source = turn.get("tainted") if decision.rule == "taint" else ""
         why = self._WAITS.get(source, "You read something from outside") + ", so it" if source else "It"
         if approver is not None:
-            if await approver(f"{title}\n{shown}", title, explain="June keeps this only if you approve.") != "approve":
+            if await approver(f"{title}\n{shown}", title, explain="June keeps this only if you approve.", kind=decision.kind, target=target) != "approve":
                 self.gate.declined(decision, target)
                 return no, ToolLine(summary=skipped or f"skipped: {title[:60]}"), None, None
             try:
@@ -1339,12 +1339,12 @@ class State:
             return problem, None, None, None
         asking = False
         for reminder in reminders[1:]:  # the first is checked by ``act`` below, which counts it
-            decision = await self.gate.check("reminders.add", reminder["title"][:80], turn=turn, says=args, count=False)
+            decision = await self.gate.check("reminders.add", reminder["title"], turn=turn, says=args, count=False)
             if decision.denied:
                 return self._not_done(decision.reason)
             asking = asking or decision.needs_approval
-        hand = hands.reminders_added(self.agent_tools, reminders)
-        acted = await self.gate.act("reminders.add", reminders[0]["title"][:80], "", turn, hand, says=args, ask_anyway=asking)
+        hand = hands.reminders_added(self.gate, self.agent_tools, reminders)
+        acted = await self.gate.act("reminders.add", reminders[0]["title"], "", turn, hand, says=args, ask_anyway=asking)
         if acted.ran:
             said, line = acted.value
             return said, line, None, None
@@ -1364,7 +1364,7 @@ class State:
             return line is not None, said  # no line: nothing was queued (no phone any more)
 
         return await self._keep_after_ok(
-            acted, hand, reminders[0]["title"][:80], title, details, approver, turn, added,
+            acted, hand, reminders[0]["title"], title, details, approver, turn, added,
             kind="reminder", no="They said no. Don't add them.", skipped="skipped adding to Reminders", outcome="Added",
             summary=", ".join(r["title"] for r in reminders), most=MOST_REMINDERS_SHOWN,
         )
@@ -1375,7 +1375,7 @@ class State:
         item, problem = self.agent_tools.find_reminder(args, frozenset(turn.get("withheld") or ()) | self.agent_tools._in_kept_spaces(frozenset(turn.get("withheld") or ())))
         if item is None:
             return problem, None, None, None
-        title = clean(item["title"], 80)
+        title = item["title"].strip()  # the whole title is the target: a rule for it matches
         hand = hands.reminder_ticked(self.agent_tools, item)
         acted = await self.gate.act("reminders.done", title, "", turn, hand, says=args)
         if acted.ran:
@@ -1385,8 +1385,8 @@ class State:
             return self._not_done(acted.why_not)
         return await self._keep_after_ok(
             acted, hand, title, "Tick off a reminder", [ProposalDetail(id="reminder", label="Reminder", value=title, editable=False)], approver, turn,
-            lambda value: (True, value[0]), kind="reminder", no="They said no. Don't tick it off.", skipped="skipped ticking off a reminder",
-            outcome="Done", summary=title,
+            lambda value: (value[1] is not None, value[0]), kind="reminder", no="They said no. Don't tick it off.", skipped="skipped ticking off a reminder",
+            outcome="Done", summary=title[:200],
         )
 
     def _held(self, acted, turn: dict) -> tuple[str, None, None, None]:
