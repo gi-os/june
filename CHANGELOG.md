@@ -55,6 +55,7 @@ Server 0.6.0, API contract 0.11. The first release made the way [docs/releases.m
 
 - Push sends nothing until the server has a push key. The app does not register for push or fetch a private notification's words yet, so wait for that before making a key.
 - A home server tests a release with its own Python before it installs it. CI tests on Python 3.12; this release also passes on 3.14.2, which is what a Mac with Homebrew may have today. A newer Python can behave differently, so pin one if you want the two to match.
+- A mail's sender is taken from its From header as Python's mail library reads it, and Python versions read an unusual header differently. The hold on first-time senders decides by that sender, so treat it as a help, not a guarantee; a stricter reading is being worked on.
 - macOS gives the updater and the server 256 open files unless told otherwise. The test suite raises its own limit; the updater and the server's launchd file do not yet.
 
 ### Contract
