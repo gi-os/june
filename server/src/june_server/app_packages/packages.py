@@ -85,21 +85,27 @@ def why(problem: BaseException) -> str:
     return str(problem)[:160] or type(problem).__name__
 
 
-def _fold(text: str) -> str:
-    return unicodedata.normalize("NFKC", unicodedata.normalize("NFKC", text or "").casefold())
+def _plain(text: str) -> str:
+    return unicodedata.normalize("NFKC", text or "")
+
+
+def _fold(word: str) -> str:
+    """One word, case folded for comparing. Words are found before folding: folding can add a mark (a dotted capital
+    I folds to i and a combining dot), which mustn't split a word or count as something between words."""
+    return unicodedata.normalize("NFKC", word.casefold())
 
 
 def _words(text: str) -> set[str]:
-    return set(_TOKEN.findall(_fold(text)))
+    return {_fold(word) for word in _TOKEN.findall(_plain(text))}
 
 
 def _only_known(text: str, known: set[str]) -> bool:
     """Every word in ``text`` is known, whatever its script or length, and what is between the words is a short run
     of plain separators: no letter, digit, mark, symbol or other character of any script is left unread."""
-    folded = _fold(text)
-    if any(word not in known for word in _TOKEN.findall(folded)):
+    plain = _plain(text)
+    if any(_fold(word) not in known for word in _TOKEN.findall(plain)):
         return False
-    return all(len(between) <= MOST_BETWEEN and set(between) <= SEPARATORS for between in _TOKEN.split(folded))
+    return all(len(between) <= MOST_BETWEEN and set(between) <= SEPARATORS for between in _TOKEN.split(plain))
 
 
 def from_owner_or_app(arguments: Any, schema: dict, owner: str, app: str) -> bool:

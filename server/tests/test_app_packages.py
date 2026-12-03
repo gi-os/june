@@ -232,11 +232,12 @@ def test_the_exit_rule_words():
 
 
 # Every word in any script and of any length must be known; what is between words is a short run of plain separators.
-OWNER = "find Bibliothèque books, книги and 图书馆 hours"
+OWNER = "find Bibliothèque books, книги and 图书馆 hours in İstanbul"
 
 
 @pytest.mark.parametrize("query", [
     "Bibliothèque books", "BIBLIOTHÈQUE", "книги", "图书馆 hours", "books, книги", "Ｂｏｏｋｓ ＨＯＵＲＳ",  # full-width: the same words
+    "İstanbul", "books in İSTANBUL",  # a letter whose case folding adds a mark
 ])  # fmt: skip
 def test_the_exit_rule_lets_the_owners_own_words_through_in_any_script(query):
     assert from_owner_or_app({"query": query}, {}, OWNER, "")
