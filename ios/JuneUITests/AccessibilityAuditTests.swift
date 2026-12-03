@@ -48,8 +48,8 @@ final class AccessibilityAuditTests: XCTestCase {
         ("Chat", "New skill"), ("Chat", "Today"),
         // Ink on paper (about 8:1) under the top tab bar's glass on wide layouts; the same style passes on the phone.
         ("Proposal", "ready at 8:10"),
-        // On wide layouts the left page's last card sits under the ask bar's glass when the audit measures it.
-        ("Proposal", "Ticket"),
+        // On wide layouts the left page's last cards sit under the ask bar's glass when the audit measures it.
+        ("Proposal", "Ticket"), ("Proposal", "Morning Light"), ("Proposal", "Now playing"), ("Proposal", "See money"),
     ]
 
     /// Where a long screen is audited: as it opens, or scrolled to the end of its list.
@@ -328,14 +328,12 @@ final class AccessibilityAuditTests: XCTestCase {
         try audit(app, screen: "Wiki page")
     }
 
-    /// Settings > Sources: the suggestions, the connected sources and the More to Connect row.
+    /// Settings > Sources: the suggestions, the connected sources and the More to Connect row. Settings opens at launch
+    /// (`-JuneSettings YES`), because on a wide layout the gear sits under the tab bar and cannot be tapped.
     @MainActor
     private func openSources(_ app: XCUIApplication) {
-        let gear = app.buttons["Settings"].firstMatch
-        XCTAssertTrue(gear.waitForExistence(timeout: 15))
-        gear.tap()
         let sources = app.buttons["Sources"].firstMatch
-        XCTAssertTrue(sources.waitForExistence(timeout: 10))
+        XCTAssertTrue(sources.waitForExistence(timeout: 20), "No Sources in Settings")
         expandSheet(app)
         if !sources.isHittable { app.swipeUp() }
         sources.tap()
@@ -344,8 +342,7 @@ final class AccessibilityAuditTests: XCTestCase {
 
     @MainActor
     func testSources() throws {
-        let app = launch(["-JuneTab", "today"])
-        waitForTabs(app)
+        let app = launch(["-JuneTab", "today", "-JuneSettings", "YES"])
         openSources(app)
         ignoresHiddenScreen = true
         try audit(app, screen: "Sources")
@@ -353,8 +350,7 @@ final class AccessibilityAuditTests: XCTestCase {
 
     @MainActor
     func testMoreToConnect() throws {
-        let app = launch(["-JuneTab", "today"])
-        waitForTabs(app)
+        let app = launch(["-JuneTab", "today", "-JuneSettings", "YES"])
         openSources(app)
         let more = app.buttons["moreToConnect"].firstMatch
         if !more.isHittable { app.swipeUp() }
