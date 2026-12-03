@@ -9,9 +9,9 @@
     june app catalog                                        what the catalog holds, and whether its signature checks
 
 ``run`` and ``check`` give the part a fake June: the data kinds from ``sample/data.json``, ``state`` and ``cache`` from
-``sample/state.json`` and ``sample/cache.json``, accounts that hold only stand-ins, and the real app proxy, which plays
-answers recorded in ``sample/http.jsonl`` (one ``{"host", "method", "path", "status", "body"}`` per line) and enforces
-the real rules: hosts, methods by part and call, ``requests``, budgets and stand-in swaps. It runs in the workroom
+``sample/state.json`` and ``sample/cache.json``, the settings from ``sample/settings.json`` (a required one must be
+there), accounts that hold only stand-ins, and the real app proxy, which plays answers recorded in
+``sample/http.jsonl`` (one ``{"host", "method", "path", "status", "body"}`` per line) and enforces the real rules: hosts, methods by part and call, ``requests``, budgets and stand-in swaps. It runs in the workroom
 when this machine has one, else as a plain program, with a line saying so.
 """
 
@@ -28,6 +28,7 @@ import tempfile
 from collections.abc import Callable
 from pathlib import Path
 
+from ..errors import ApiError
 from ..redact import contains_secret
 from .manifest import ManifestError, card, classify, read, reads_by_name
 from .truffle import TruffleError, import_truffle
@@ -228,9 +229,19 @@ async def dry_run(folder: Path, part: str, *, tool: str = "", arguments: dict | 
     runtime = packages.runtime
     runtime._connect, runtime._upstream = site.connect, ssl.create_default_context(cadata=runtime.ca.pem().decode())
     now = "2026-12-02T07:00:00+00:00"
+    # The settings an owner would set, from sample/settings.json, checked as PATCH /apps/{id} checks them. A required
+    # one that is still missing is said before anything runs: an installed app with it unset doesn't run either.
+    raw_settings = _sample(folder, "settings.json", {})
+    try:
+        settings = packages._settings(m, raw_settings) if raw_settings else {}
+    except ApiError as problem:
+        raise SystemExit(f"june app: sample/settings.json: {problem.message}") from None
+    missing = [s.id for s in m.settings if s.required and not settings.get(s.id, "").strip()]
+    if missing and part in ("view", "background"):
+        raise SystemExit(f"june app: put a value for {', '.join(missing)} in sample/settings.json (a required setting)")
     record = Record(
         install_id="app_00000000", package_id=m.id, name=m.name, version=m.version, digest=package.digest, origin="catalog" if catalog else "outside",
-        installed_at=now, updated_at=now, hosts=[host.host for host in m.hosts],
+        installed_at=now, updated_at=now, hosts=[host.host for host in m.hosts], settings=settings,
         accounts=[AccountRecord(f"{a.id}-1", a.id, "Sample", mode="ask", status="on", stand_in=new_stand_in()) for a in m.accounts],
     )  # fmt: skip
     try:

@@ -123,3 +123,44 @@ def test_a_newer_outside_package_handed_in_is_an_update_that_asks(tmp_path):
     install_id, made = play(scenario)
     assert len(made) == 1 and made[0].intent.target == install_id and made[0].title == "Update Library to 1.0.1"
     assert rig.packages.store.get(install_id).version == "1.0.0"
+
+
+BRANCH_MANIFEST = """
+format = 1
+
+[app]
+id = "example.branch-hours"
+name = "Branch Hours"
+version = "1.0.0"
+publisher = "Example Labs"
+does = "Opening hours at your branch"
+pebble = "sage"
+
+[[settings]]
+id = "branch"
+label = "Branch"
+kind = "choice"
+choices = ["Downtown", "Riverside"]
+required = true
+
+[background]
+file = "background.py"
+every = "6h"
+"""
+BRANCH_BACKGROUND = ('import json, sys\nrequest = json.load(sys.stdin)\nbranch = (request.get("settings") or {})["branch"]\n'
+                     'print(json.dumps({"notes": [], "items": [], "cache": {"branch": branch}}))\n')
+
+
+def test_run_gives_a_required_setting_from_the_samples_and_says_when_it_is_missing(tmp_path):
+    folder = tmp_path / "branch-hours"
+    (folder / "sample").mkdir(parents=True)
+    (folder / "app.toml").write_text(BRANCH_MANIFEST.lstrip())
+    (folder / "background.py").write_text(BRANCH_BACKGROUND)
+    code, text = said_by(["run", str(folder), "background", "--run-here"])
+    assert code != 0 and "put a value for branch in sample/settings.json" in text
+    (folder / "sample" / "settings.json").write_text('{"branch": "Uptown"}')
+    code, text = said_by(["run", str(folder), "background", "--run-here"])
+    assert code != 0 and "sample/settings.json: Pick one of its choices" in text
+    (folder / "sample" / "settings.json").write_text('{"branch": "Riverside"}')
+    code, text = said_by(["run", str(folder), "background", "--run-here"])
+    assert code == 0 and '"branch": "Riverside"' in text, text
