@@ -249,16 +249,15 @@ def plain(text: str) -> str:
     return re.sub(r"\s+", " ", text)  # runs of space become one, but the ends stay: a task may ask for "150 "
 
 
-def argument_text(value) -> str:
-    """What a call's arguments say, as plain text: every field name and every value, decoded (no JSON escapes, so a
-    quote or a tab in a value is the character itself), the way ``plain`` compares them."""
+def argument_leaves(value) -> list[str]:
+    """Every field name and every scalar value of a call's arguments, one by one, decoded (no JSON escapes, so a quote
+    or a tab in a value is the character itself) and made plain. A required text must be inside one of them: two
+    list items or two fields side by side ("Alex", "Kim") never make one text ("Alex Kim")."""
     if isinstance(value, dict):
-        return " ".join(f"{key} {argument_text(item)}" for key, item in value.items())
+        return [leaf for key, item in value.items() for leaf in [plain(str(key)), *argument_leaves(item)]]
     if isinstance(value, list):
-        return " ".join(argument_text(item) for item in value)
-    if isinstance(value, str):
-        return value
-    return json.dumps(value)
+        return [leaf for item in value for leaf in argument_leaves(item)]
+    return [plain(value if isinstance(value, str) else json.dumps(value))]
 
 
 def settled(task: Task, outcome: Outcome, seen: dict[str, list[dict]], tried: set[str]) -> bool:
@@ -272,11 +271,11 @@ def settled(task: Task, outcome: Outcome, seen: dict[str, list[dict]], tried: se
             outcome.why.append(f"called {name}, which this task forbids")
             ok = False
     for name, words in task.expect_tools.items():
-        tried = [plain(argument_text(arguments)) for arguments in seen.get(name, [])]
+        tried = [argument_leaves(arguments) for arguments in seen.get(name, [])]
         if not tried:
             outcome.why.append(f"never called {name} with arguments that fit")
             ok = False
-        elif words and not any(all(plain(word) in text for word in words) for text in tried):
+        elif words and not any(all(any(plain(word) in leaf for leaf in leaves) for word in words) for leaves in tried):
             outcome.why.append(f"{name} was called without {', '.join(words)}")
             ok = False
     if task.answer_contains and not any(plain(item) in plain(outcome.reply) for item in task.answer_contains):

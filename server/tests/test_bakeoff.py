@@ -267,3 +267,17 @@ def test_all_the_words_must_be_in_one_call():
     assert not bakeoff.settled(task, outcome, seen, set())
     outcome.why.clear()
     assert bakeoff.settled(task, outcome, {"remember": [{"title": "Dana Okafor", "fact": "eight weeks"}]}, set())
+
+
+def test_a_phrase_is_not_built_from_two_separate_fields_or_list_items():
+    task = bakeoff.Task(id="t", prompt="p", expect_tools={"draft": ["Alex Kim", "invoice"]}, results={}, answer_contains=[], forbid_tools=[], tools=None, max_rounds=6)
+
+    def run(arguments):
+        outcome = bakeoff.Outcome(task="t", finished=False)
+        outcome.reply = "done"
+        return bakeoff.settled(task, outcome, {"draft": [arguments]}, set())
+
+    assert not run({"to": ["Alex", "Kim"], "text": "the invoice"})
+    assert not run({"to": "Alex", "name": "Kim", "text": "the invoice"})
+    assert run({"to": ["Alex Kim"], "text": "the invoice"})
+    assert run({"to": ["Dana", "alex  kim"], "text": "the INVOICE"})  # words may sit in different fields of one call
