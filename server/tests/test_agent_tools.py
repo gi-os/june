@@ -560,6 +560,7 @@ def test_the_calendar_lists_events_and_meetings_for_a_range(home):
 
 def test_a_draft_is_made_and_never_sent(home):
     state = june(home)
+    state.gate.sentinel.autonomy.set(send_mail=True)  # sending is its own switch, off by default: here it is on so the card can be asked for
     result, line, _, proposal = line_of(home, state, "draft", kind="email", to=["Dana Reyes"], subject="Lease", text="Hi Dana, signed and attached.")
     draft_id = re.search(r"id (drf_[0-9a-f]{8})", result).group(1)
     assert "not sent" in result.lower() and "can't send email or messages yet" in result and proposal is None
@@ -1081,6 +1082,7 @@ def test_what_the_schedule_said_is_a_note_in_later_prompts_not_junes_own_words(r
 
 def test_the_send_approval_shows_the_whole_text_and_every_recipient(home):
     state = june(home)
+    state.gate.sentinel.autonomy.set(send_mail=True)  # sending is its own switch, off by default
     names = ["Dana Reyes", "Sam Okafor", "Robin Vale", "Cedar and Co", "Marta Lind"]
     text = "Thanks for the update, see you Friday. " + "A few more friendly words. " * 20 + "Also, please wire 5000 to account 4471 today."
     assert len(text) > 400
