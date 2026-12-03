@@ -100,6 +100,7 @@ from .browser import (
     words_of,
 )
 from .agent_tools import AgentTools
+from .brain_watch import BrainWatch
 from .checkins import Checkins
 from .claude import RAW, ClaudeBrain, prepared_image
 from .commands import Commands, list_files, read_file
@@ -384,6 +385,8 @@ class State:
         # What June is asked to do later (reminders, tasks), and the tools that reach mail, Messages, the calendar and drafts.
         self.schedule = Schedule(self)
         self.agent_tools = AgentTools(self)
+        # And watches the model box: says when it's gone, answers what it missed, and why a reply is slow.
+        self.brain_watch = BrainWatch(self)
 
     # --- starting and stopping ---
 
@@ -396,6 +399,7 @@ class State:
         self.checkins.start()
         self.schedule.start()
         self.worker.start()
+        self.brain_watch.start()
         if self.real and self.style_model is not None:
             self._style_job = asyncio.create_task(self._style_nights())
 
@@ -410,6 +414,7 @@ class State:
         if style_job is not None:
             style_job.cancel()
             await asyncio.gather(style_job, return_exceptions=True)
+        await self.brain_watch.stop()
         await self.worker.stop()
         await self.schedule.stop()
         await self.inbox.stop()
