@@ -90,7 +90,7 @@ def _page_text(page: Page) -> str:
             plain.append(f"- {fact.date.isoformat()}: {fact.text}{source}{by}")
         else:
             rest.append(f"- {fact.date.isoformat()} ({_FROM[fact.origin]}): {fact.text}{source}")
-    if yours:
+    if yours or not shown:
         lines += ["", "Facts:", *(plain or ([] if shown else ["- none yet"]))]
     if page.history:
         rest += ["No longer true:"] + [f"- {past.date.isoformat()}: {past.text}" for past in page.history]
