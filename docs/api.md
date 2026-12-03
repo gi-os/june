@@ -45,7 +45,7 @@ What an action's `target` means, by `kind`:
 | DELETE | `/pair` | (auth: the token to revoke) | `204`. The token stops working at once. The app calls this from "Forget this phone" before deleting its own copy |
 | GET | `/status` | | `{ "version", "contract": "0.10"?, "brain": { "where": "local|cloud", "model" }, "machines": [ { "role": "gpu|server|mac", "online": true, "detail": "…" } ], "models": [ { "id", "where": "local|cloud", "ready": true } ] }` |
 
-`version` is the server's own version. `contract` (new in 0.10) is the version of this document it follows. After 5 wrong pairing codes the server stops accepting that code and shows a new one; with a fixed code set for development, it stops accepting pairing until it restarts. Pairing needs Tailscale, `https` or this machine (since 0.10).
+`version` is the server's own version. `contract` (new in 0.10) is the version of this document it follows. A route new in that version may still answer `404` while the server is being built; the app then hides what needs it. After 5 wrong pairing codes the server stops accepting that code and shows a new one; with a fixed code set for development, it stops accepting pairing until it restarts. Pairing needs Tailscale, `https` or this machine (since 0.10).
 
 ### Device keys (new in 0.10)
 
