@@ -50,6 +50,14 @@ def test_a_call_has_no_tools_so_it_offers_no_profile_line():
     assert right_now(call_prompt) == right_now(chat_prompt)  # the start of the prompt is the same either way
 
 
+def test_a_call_gets_the_rule_in_one_line():
+    """A call's prompt is read before every first word (test_call keeps it under 2,000 characters)."""
+    assert right_now(brain.system_prompt("", TODAY, [], "Sam", on_call=True)) == (
+        'You\'re on a call with Sam, the person you work for. Say "you", never "they" or "the owner".'
+    )
+    assert right_now(brain.system_prompt("", TODAY, [], "", on_call=True)).startswith("You're on a call with the person you work for. Say")
+
+
 # --- a turn after a card still talks to them -------------------------------------------------------------------
 
 

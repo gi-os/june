@@ -3365,7 +3365,7 @@ class State:
         past = self.history_for(brain, past)
         # The instructions stay the same from turn to turn, so the model server can reuse what it already read
         # (prompt caching); what changes each turn, the notes, goes with the question.
-        system = system_prompt(self.voice.with_pinned(CALL_SOUL, withheld), clock.today(), [], self.settings.you.name, withheld=self.said(withheld))  # short: read before every first word
+        system = system_prompt(self.voice.with_pinned(CALL_SOUL, withheld), clock.today(), [], self.settings.you.name, withheld=self.said(withheld), on_call=True)  # short: read before every first word
         turns = conversation(past, text, limit=None if history is not None else 10)[:-1]
         return withheld, [{"role": "system", "content": system + "\n\n" + self.CALL_GUIDE}, *turns]
 

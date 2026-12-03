@@ -829,12 +829,14 @@ def fitting_skills(skills: Iterable, text: str, limit: int = 2) -> list:
     return [skill for _, skill in sorted(scored, key=lambda pair: -pair[0])[:limit]]
 
 
-def who_you_are_texting(name: str = "") -> str:
+def who_you_are_texting(name: str = "", on_call: bool = False) -> str:
     """Who June is talking to, said once and plainly at the top of a prompt. The rest of what she reads (her notes,
     the pinned texts, tool results, the server's own notes) speaks of that person as "they", and a local model mirrors
     that wording back unless it is told who "they" is. The same with or without tools, so the start of the prompt
     stays the same from turn to turn; how to change the name is with the tools (``CALL_ME``)."""
     name = name.strip()
+    if on_call:  # a call's prompt is read before every first word, so it gets the rule in one line
+        return f"You're on a call with {name or 'the person you work for'}{', the person you work for' if name else ''}. Say \"you\", never \"they\" or \"the owner\"."
     if name:
         first = f"You're texting with {name}. {name} is the person you work for, and the one reading your replies."
     else:
@@ -869,11 +871,12 @@ def system_prompt(
     withheld: Iterable[str] = (),
     touched: Iterable[str] = (),
     their_words: bool = False,
+    on_call: bool = False,
 ) -> str:
     """``their_words``: ``message`` is only what the owner wrote, so its asks may be listed back (a turn that
     carries on after a card or a tool server holds outside text, which never goes into this prompt unfenced)."""
     parts = [soul.strip()] if soul.strip() else []
-    who = who_you_are_texting(name)
+    who = who_you_are_texting(name, on_call=on_call)
     honest = (
         "Facts about their life, people, devices and plans come only from your notes below, your memory tools "
         "or this conversation. If you still don't have it after looking, say so in a few words (\"don't have that one\"). Never fill a gap with a guess."
