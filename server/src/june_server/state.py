@@ -1676,7 +1676,11 @@ class State:
         def denied() -> None:  # a no signs out: the sign-in is forgotten (this runs on whichever thread took the answer)
             def go() -> None:
                 if connector.generation == session:
-                    task = loop.create_task(connector.decline())
+                    async def declined() -> None:
+                        await connector.decline()
+                        self.connectors._save_accounts(connector.id)  # what it asks for after a restart follows the sign-in put back
+
+                    task = loop.create_task(declined())
                     self._connect_asks.add(task)
                     task.add_done_callback(self._connect_asks.discard)
 

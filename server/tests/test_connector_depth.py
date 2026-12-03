@@ -597,6 +597,8 @@ def test_declining_the_connection_after_a_scope_upgrade_puts_the_read_only_sign_
         assert main.sign_in_id() == before and main.approved and not main.allow_changes and main.mode == "read_only"  # as it was
         assert state.connectors.active(ACME) == [main]
         assert not main._previous_path().exists()  # nothing left over
+        kept = state.settings.server.data_dir / "connectors" / f"{ACME}.accounts.json"
+        until(lambda: json.loads(kept.read_text())["accounts"][0]["allow_changes"] is False)  # kept that way, so a restart still sees a read-only key
     finally:
         client.__exit__(None, None, None)
 
