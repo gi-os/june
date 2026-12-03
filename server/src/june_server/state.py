@@ -326,6 +326,8 @@ class State:
         )
         self.gate.grants = self.grants
         self.outside = Outside(data / "outside.json" if self.real else None, self.commands.workspace)
+        # Sites that checked for a person, and how often (issue 410): a count and a date per site, never page content.
+        self.sites = person_check.Sites(data / "browser_sites.json" if self.real else None)
         # Apps and services June can sign in to as you (Notion, say), suggested from what she sees at home.
         self.connectors = Connectors(
             settings, settings.server.data_dir if self.real else None, senders=self._mail_senders, sample_delay=settings.sample_delay,
@@ -1200,6 +1202,9 @@ class State:
             },
             *conversation(history, text),
         ]
+        if request is None and (named := self.sites.named_in(text, clock.today())):
+            # Their own words name a site that usually checks for a person: June may tell them up front.
+            prompt[0]["content"] += "\n\n" + person_check.sites_hint(named)
         if images and brain.where == "cloud" and "photos" not in withheld:
             shown = []
             for ref in images:
@@ -2269,6 +2274,8 @@ class State:
             return self._not_done(decision.reason)
         if self.gate.tainted(turn):  # June's words after outside text: no address she put together, and it carries the taint
             note = (turn or {}).get("links", LinkFilter()).check(note)
+        if reason == "person_check" and site:
+            self.sites.checked(site, clock.today())  # so June can say up front, next time, that this site usually asks
         note = self.browser.ask_for_help(note, reason, site)
         line = ToolLine(summary="asked for help in the browser")
         if approver is None:
@@ -2355,8 +2362,9 @@ class State:
             just another path on the same site can carry what she knows off to someone. A link on the page,
             followed as it is, carries only what the page itself put there, so it goes at once. A site that just
             turned her away, or still checks for a person after their turn, isn't opened again for a while."""
-            if held := self.browser.holding_off(person_check.site_of(url)):
-                return person_check.held_note(person_check.site_of(url), held), None, None, None
+            site, before = person_check.site_of(url), person_check.site_of(backend.url)
+            if held := self.browser.holding_off(site):
+                return person_check.held_note(site, held), None, None, None
             ask = read_before and composed and url != backend.url
             decision = await self.gate.check("browser.navigate", url, why, tainted=read_before, ask_anyway=ask, says=url if composed else "")
             if decision.denied:
@@ -2367,7 +2375,10 @@ class State:
                 await self.gate.do(decision, hands.goto(backend, url), target=url)
             except Refused as stop:
                 return self._not_done(str(stop))
-            return await page(f"opened {domain_of(url)}")
+            text, line, chip, proposal = await page(f"opened {domain_of(url)}")
+            if site != before and (usual := self.sites.usually(site, clock.today())):
+                text = person_check.usually_note(site, *usual) + "\n\n" + text  # a site that usually asks: say so up front
+            return text, line, chip, proposal
 
         if name == "browser_open":
             url = web_address(str(args.get("url", "")))
@@ -3603,6 +3614,8 @@ class State:
             "Commands that need their OK pause the task until they decide. When you're done, say how it came out "
             "in a few lines: what you did, what changed, anything you couldn't do. Never call it done before it is."
         )
+        if named := self.sites.named_in(asked, clock.today()):
+            system += "\n\n" + person_check.sites_hint(named)  # a site the task names usually checks for a person
         messages = [{"role": "system", "content": system}, {"role": "user", "content": asked}]
         tools: list[ToolLine] = []
         # The whole task is one turn: once it has read outside text it stays tainted to the end (its messages keep it).

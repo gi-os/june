@@ -18,10 +18,16 @@ frame inside a closed shadow root counts too.
 
 from __future__ import annotations
 
+import datetime as dt
 import json
+import logging
+import os
 import re
 from dataclasses import dataclass
+from pathlib import Path
 from urllib.parse import urlsplit
+
+log = logging.getLogger("june.browser")
 
 # Check services, and where their frames come from: (service, host, path prefix). A host matches its subdomains too.
 SERVICES = (
@@ -231,8 +237,90 @@ def still_note(site: str) -> str:
     )
 
 
+def usually_note(site: str, times: int, last: dt.date) -> str:
+    """Before a page on a site that usually checks for a person."""
+    return (
+        f"({site} has checked for a person {times} times, last on {last.isoformat()}. If you need it, tell them up front "
+        "that it may ask for them.)"
+    )
+
+
 def held_note(site: str, why: str) -> str:
     """June tried to open a site she was turned away from, or one still checking for a person, a moment ago."""
     if why == "refused":
         return f"{site} turned automated browsers away a few minutes ago. Don't try again: tell them in a line."
     return f"{site} is checking for a person and needs them. Don't load it again: tell them in a line that this site needs them."
+
+
+# --- sites that usually ask ---------------------------------------------------------------------------------------
+
+USUALLY = 2  # checks within ``RECENT_DAYS`` that make a site one that usually asks
+RECENT_DAYS = 90
+MOST_SITES = 300  # sites remembered at once: the ones that asked longest ago go first
+
+
+class Sites:
+    """Per site, how many times it checked for a person and the last day it did: the site, a count and a date, never
+    anything from a page. June uses it to say up front that a site usually asks for you; nothing here tries to make a
+    site ask less. Kept in ``browser_sites.json`` (mode 600) on a real server, in memory otherwise."""
+
+    def __init__(self, path: Path | None = None) -> None:
+        self.path = path
+        self.sites: dict[str, tuple[int, dt.date]] = {}
+        if path is not None and path.is_file():
+            try:
+                saved = json.loads(path.read_text())
+                for site, entry in saved.items():
+                    if isinstance(site, str) and site == site_of(f"https://{site}/") and isinstance(entry, dict):
+                        self.sites[site] = (max(int(entry["checks"]), 1), dt.date.fromisoformat(str(entry["last"])))
+            except (OSError, ValueError, KeyError, TypeError, AttributeError) as problem:
+                log.warning("Couldn't read the sites that ask for a person: %s", type(problem).__name__)
+
+    def checked(self, site: str, day: dt.date) -> None:
+        """``site`` checked for a person on ``day``."""
+        if not site:
+            return
+        times, _ = self.sites.get(site, (0, day))
+        self.sites[site] = (times + 1, day)
+        if len(self.sites) > MOST_SITES:
+            for old in sorted(self.sites, key=lambda name: self.sites[name][1])[: len(self.sites) - MOST_SITES]:
+                del self.sites[old]
+        self._save()
+
+    def usually(self, site: str, today: dt.date) -> tuple[int, dt.date] | None:
+        """How many times and when last, for a site that checked at least ``USUALLY`` times, the last within ``RECENT_DAYS``."""
+        times, last = self.sites.get(site, (0, today))
+        return (times, last) if times >= USUALLY and (today - last).days <= RECENT_DAYS else None
+
+    def named_in(self, text: str, today: dt.date) -> list[tuple[str, int, dt.date]]:
+        """The sites that usually ask that ``text`` names: by domain (quickbook.example), or by name (Quickbook) when the
+        name is at least four letters."""
+        found = []
+        for site in sorted(self.sites):
+            if (usual := self.usually(site, today)) is None:
+                continue
+            labels = site.split(".")
+            name = labels[-2] if len(labels) >= 2 else labels[0]
+            words = [re.escape(site)] + ([re.escape(name)] if len(name) >= 4 else [])
+            if re.search(r"(?<![\w.-])(?:" + "|".join(words) + r")(?![\w-])", text, re.IGNORECASE):
+                found.append((site, *usual))
+        return found
+
+    def _save(self) -> None:
+        if self.path is None:
+            return
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            part = self.path.with_suffix(".part")
+            handle = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(handle, "w") as file:
+                json.dump({site: {"checks": times, "last": last.isoformat()} for site, (times, last) in self.sites.items()}, file)
+            os.replace(part, self.path)
+        except OSError as problem:
+            log.warning("Couldn't keep the sites that ask for a person: %s", type(problem).__name__)
+
+
+def sites_hint(found: list[tuple[str, int, dt.date]]) -> str:
+    """A line for a request that names sites that usually ask."""
+    named = ", ".join(f"{site} ({times} times, last on {last.isoformat()})" for site, times, last in found[:3])
+    return f"Sites in this request that usually check for a person: {named}. If you'll need one, tell them up front that it may ask for them."
