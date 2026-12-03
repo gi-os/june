@@ -16,7 +16,13 @@ final class MockState: @unchecked Sendable {
                                 spaces: [.init(id: "work", label: "Work", cloud: .never, keepActionItems: false,
                                                sources: [MockJuneAPI.sampleWorkSource.id])])
     private var proposalEvents: [Proposal] = []
+    /// Card changes waiting to go out on the Today stream (a connector's card settling or going away).
+    private var cardEvents: [TodayEvent] = []
     private var setup = MockState.seedSetup()
+    private var connectors = MockState.seedConnectors()
+    /// Sign-ins that come back to the app link (contract 0.11), by the `state` the server made for each, with whether it was used.
+    private var signIns: [String: (source: String, used: Bool)] = [:]
+    private var signInCount = 0
     private var questions = MockState.seedQuestions()
     private var profile = MockState.seedProfile()
     private var styleItems: [StyleItem] = [
@@ -45,6 +51,33 @@ final class MockState: @unchecked Sendable {
             change(&cards[i])
             return cards[i]
         }
+    }
+
+    /// Once a suggested connector is connected, its Today card says so and drops its buttons.
+    func settleConnectCard(for connector: Source) {
+        let card = updateCard("card_connect_\(connector.id)") { card in
+            card.title = "\(connector.name) is connected"
+            card.body = nil
+            card.actions = []
+        }
+        if let card { locked { cardEvents.append(.card(card)) } }
+    }
+
+    /// Disconnecting takes the card that said it was connected off Today, and the stream says so. No new suggestion comes back.
+    func dropConnectCard(for connectorID: String) {
+        let id = "card_connect_\(connectorID)"
+        locked {
+            guard cards.contains(where: { $0.id == id }) else { return }
+            cards.removeAll { $0.id == id }
+            cardEvents.append(.remove(id))
+        }
+    }
+
+    /// "Not now" on a connector's card: it is not suggested again, in Today or in Sources. It stays under More to connect.
+    func dismissConnectSuggestion(cardID: String) {
+        let prefix = "card_connect_"
+        guard cardID.hasPrefix(prefix) else { return }
+        _ = updateSource(String(cardID.dropFirst(prefix.count))) { $0.suggested = nil }
     }
 
     /// Keep and Not now, the two choices on every stream card.
@@ -106,6 +139,7 @@ final class MockState: @unchecked Sendable {
     /// Outcomes waiting to go out on the Today stream.
     func queue(event proposal: Proposal) { locked { proposalEvents.append(proposal) } }
     func drainProposalEvents() -> [Proposal] { locked { let out = proposalEvents; proposalEvents = []; return out } }
+    func drainCardEvents() -> [TodayEvent] { locked { let out = cardEvents; cardEvents = []; return out } }
 
     func draft(_ id: String) -> Draft? { locked { drafts[id] } }
 
@@ -136,7 +170,44 @@ final class MockState: @unchecked Sendable {
 
     // MARK: Setup
 
-    func currentSetup() -> Setup { locked { setup } }
+    /// The sources the server reports: connectors June suggests come first, then the others, then the connectors in use.
+    func currentSetup() -> Setup {
+        locked {
+            var value = setup
+            let shown = connectors.filter { $0.status != .off || $0.suggested == true }
+            value.sources = shown.filter(\.isSuggestion) + setup.sources + shown.filter { !$0.isSuggestion }
+            return value
+        }
+    }
+    func allConnectors() -> [Source] { locked { connectors } }
+    /// Back to the seeds (tests).
+    func resetConnectors() { locked { connectors = MockState.seedConnectors(); cardEvents = []; signIns = [:]; signInCount = 0 } }
+
+    /// Starts a sign-in as the server does: it makes the `state` that the callback has to carry.
+    func startSignIn(for sourceID: String) -> String {
+        locked {
+            signInCount += 1
+            let state = "st_\(sourceID)_\(signInCount)"
+            signIns[state] = (sourceID, false)
+            return state
+        }
+    }
+
+    enum SignInOutcome: Equatable { case unknown, used, taken(source: String) }
+
+    /// A callback with this `state`: the source it finishes, or why it does not. A state works once.
+    func finishSignIn(state: String) -> SignInOutcome {
+        locked {
+            guard let entry = signIns[state] else { return .unknown }
+            if entry.used { return .used }
+            signIns[state] = (entry.source, true)
+            return .taken(source: entry.source)
+        }
+    }
+
+    func signInWasUsed(_ state: String) -> Bool { locked { signIns[state]?.used == true } }
+    /// Puts the connector's own Today card back as seeded (tests start from it).
+    func resetCards() { locked { cards = MockState.seedCards(); cardEvents = [] } }
     func currentQuestions() -> [Question] { locked { questions } }
     func removeQuestion(_ id: String) { locked { questions.removeAll { $0.id == id } } }
     func currentProfile() -> [ProfileItem] { locked { profile } }
@@ -173,6 +244,10 @@ final class MockState: @unchecked Sendable {
 
     func updateSource(_ id: String, _ change: (inout Source) -> Void) -> Source? {
         locked {
+            if let i = connectors.firstIndex(where: { $0.id == id }) {
+                change(&connectors[i])
+                return connectors[i]
+            }
             guard let i = setup.sources.firstIndex(where: { $0.id == id }) else { return nil }
             change(&setup.sources[i])
             return setup.sources[i]
@@ -348,7 +423,7 @@ final class MockState: @unchecked Sendable {
                  actions: [Action(id: "act_checkin_reply_\(checkIn.id)", label: "Reply", kind: .link, target: "june://chat")],
                  sources: [], createdAt: checkIn.createdAt)
         ] : []
-        return checkIns + workCards + existing + MockReminders.cards(created: created) + live
+        return checkIns + workCards + existing + MockReminders.cards(created: created) + [connectCard(created: created)] + live
     }
 
     static func moneySeries() -> [BalancePoint] {
@@ -402,7 +477,21 @@ extension MockJuneAPI {
 
     func connectSource(id: String) async throws -> ConnectResponse {
         await wait(300)
-        guard let source = MockState.shared.updateSource(id, { $0.status = $0.where == .mac ? .connecting : .on }) else { throw Self.notFound }
+        let signsIn = signInPages
+        guard let source = MockState.shared.updateSource(id, {
+            let waits = $0.where == .mac || ($0.isConnector && signsIn)
+            $0.status = waits ? .connecting : .on
+            if $0.isConnector, !signsIn { $0.suggested = nil }
+        }) else { throw Self.notFound }
+        if source.isConnector {
+            // A real server answers with the service's own sign-in page. Sample mode is connected at once and needs none.
+            if signsIn {
+                let state = MockState.shared.startSignIn(for: id)
+                return ConnectResponse(next: .openUrl, url: "https://example.com/sign-in/\(id)?state=\(state)")
+            }
+            MockState.shared.settleConnectCard(for: source)
+            return ConnectResponse(next: .done, url: nil)
+        }
         if source.kind == "meetings" { return ConnectResponse(next: .done, url: nil) }
         switch source.where {
         case .server: return ConnectResponse(next: .openUrl, url: "https://example.com/sign-in")
@@ -413,7 +502,8 @@ extension MockJuneAPI {
 
     func disconnectSource(id: String, forget: Bool) async throws {
         await wait(200)
-        _ = MockState.shared.updateSource(id) { $0.status = .off; $0.detail = nil; $0.items = nil }
+        _ = MockState.shared.updateSource(id) { $0.status = .off; $0.detail = nil; $0.items = nil; $0.suggested = nil }
+        MockState.shared.dropConnectCard(for: id)
     }
 
     func ingest(source: IngestSource, items: [IngestItem]) async throws -> IngestResponse {
@@ -553,6 +643,7 @@ extension MockJuneAPI {
                     if Task.isCancelled { break }
                     tick += 1
                     for proposal in MockState.shared.drainProposalEvents() { continuation.yield(.proposal(proposal)) }
+                    for event in MockState.shared.drainCardEvents() { continuation.yield(event) }
                     if tick % 4 == 0, let card = MockState.shared.advanceOrder() { continuation.yield(.card(card)) }
                 }
                 continuation.finish()
@@ -563,6 +654,8 @@ extension MockJuneAPI {
 
     func cardAction(cardId: String, actionId: String) async throws -> Card {
         await wait(150)
+        // Outside the card's own update: both take the sample state's lock.
+        if actionId == "act_connect_notnow" { MockState.shared.dismissConnectSuggestion(cardID: cardId) }
         // Done on a reminder: the card leaves Today and the phone is asked to tick the reminder in the Reminders app.
         if actionId.hasPrefix("act_reminder_done_") {
             guard let card = MockState.shared.allCards().first(where: { $0.id == cardId }) else { throw Self.notFound }
@@ -583,6 +676,10 @@ extension MockJuneAPI {
                 card.actions = []
             case "act_photos_ok":
                 card.title = "Kept both photos"
+                card.actions = []
+            case "act_connect_notnow":
+                card.title = "Okay, I won't suggest it again"
+                card.body = nil
                 card.actions = []
             case "act_media_toggle":
                 if case .media(var m) = card.view {
