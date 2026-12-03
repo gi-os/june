@@ -43,6 +43,9 @@ KEEP_DID = dt.timedelta(days=90)
 MOST_STATE = 256 * 1024
 MOST_CACHE = 1024 * 1024
 MODES = ("read_only", "ask")
+# What an update changes in the install record, and so what a failed update puts back. Nothing the owner sets.
+UPDATE_FIELDS = ("name", "version", "digest", "reviewed", "reach", "hosts", "pins", "tool_defs", "held", "held_was", "review_id",
+                 "review_pins", "updated_at")  # fmt: skip
 
 
 @dataclass
@@ -254,14 +257,21 @@ class Store:
                 shutil.rmtree(extra, ignore_errors=True)
 
     def undo_replace(self, install_id: str, keep: Path) -> Record:
-        """A new version that didn't work: the old package and its whole record back, as if nothing happened."""
+        """A new version that didn't work: the old package back, and only what the update itself changed in the record
+        (its version, digest, reach, hosts and tools). What the owner did meanwhile (a pause, settings, an account or a
+        link removed) stays as they left it."""
         with self._lock:
             folder = self.folder(install_id)
+            old = json.loads((keep / "app.json").read_text(encoding="utf-8"))
+            current = self.get(install_id)
+            for key in UPDATE_FIELDS:
+                if key in old:
+                    setattr(current, key, old[key])
             shutil.rmtree(folder / "package")
             shutil.copytree(keep / "package", folder / "package")
-            _write(folder / "app.json", (keep / "app.json").read_text(encoding="utf-8"))
+            self.save(current)
             shutil.rmtree(keep)
-            return self.get(install_id)
+            return current
 
     def roll_back(self, install_id: str) -> Record | None:
         """The last version back: its package, pins and reach. ``state`` and ``cache`` stay as they are."""
