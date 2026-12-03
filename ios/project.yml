@@ -30,8 +30,11 @@ targets:
         # The icons you can pick in Settings: copies with another pebble color, made by Scripts/alternate-icons.py.
         ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: AppIconOchre AppIconSage AppIconMist AppIconLilac
         ENABLE_PREVIEWS: YES
-        SUPPORTS_MACCATALYST: NO
-        SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: YES
+        # A Mac version through Mac Catalyst: the same app in a window, with a menu bar. It takes over from "Designed for
+        # iPad" on a Mac. Its sandbox permissions are in June/June.mac.entitlements.
+        SUPPORTS_MACCATALYST: YES
+        SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
+        "CODE_SIGN_ENTITLEMENTS[sdk=macosx*]": June/June.mac.entitlements
     info:
       path: June/Info.plist
       properties:

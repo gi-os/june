@@ -46,7 +46,7 @@ struct JuneApp: App {
                 .environment(money)
                 .environment(apps)
                 .environment(desk)
-                .task { store.reload() }
+                .task { store.reload(); MacWindow.configure() }
                 // june://pair links from the server.
                 .onOpenURL { store.open($0) }
                 // A new connection (sample data on or off, another server): forget what the stores hold.
@@ -60,5 +60,6 @@ struct JuneApp: App {
                     if phase == .active { Task { await setupStore.keepUp() }; Task { await store.refreshChat() } }
                 }
         }
+        .commands { JuneCommands(store: store) }
     }
 }
