@@ -309,3 +309,33 @@ struct ActivityTransportTests {
         #expect(notice == "Can't undo this anymore")
     }
 }
+
+/// An Undo that goes through runs the phone's tasks (the app's hook), so an undone reminder change reaches Reminders at once.
+@MainActor
+struct ActivityUndoHookTests {
+    private final class Count { var times = 0 }
+
+    @Test func aSuccessfulUndoRunsTheHookOnce() async throws {
+        let store = ActivityStore(api: MockJuneAPI(pushState: MockPushState()))
+        let count = Count()
+        store.afterUndo = { count.times += 1 }
+        await store.load()
+        let budget = try #require(store.items.first { $0.id == "atv_budget" })
+        await store.undo(budget)
+        #expect(count.times == 1)
+        let current = try #require(store.items.first { $0.id == "atv_budget" })   // what the screen holds now: undone
+        await store.undo(current)   // nothing to undo, so nothing to run
+        #expect(count.times == 1)
+    }
+
+    @Test func aRefusedUndoRunsNothing() async throws {
+        let store = ActivityStore(api: MockJuneAPI(pushState: MockPushState()))
+        let count = Count()
+        store.afterUndo = { count.times += 1 }
+        await store.load()
+        while store.more { await store.loadMore() }
+        let late = try #require(store.items.first { $0.id == "atv_expired" })
+        await store.undo(late)   // 409
+        #expect(count.times == 0)
+    }
+}
