@@ -199,7 +199,9 @@ def test_tools_pass_the_gate_by_class_and_mode(tmp_path):
     assert verdicts == ["allow", "ask", "ask"]
 
 
-def test_after_outside_text_a_read_with_new_words_asks_and_a_secret_is_refused(tmp_path):
+def test_after_outside_text_every_read_asks_and_a_secret_is_refused(tmp_path):
+    """Even a read made only of the owner's own words asks once outside text is in the task: the word test that let
+    those through checked only some scripts and lengths, so its free pass is off."""
     rig = make_rig(tmp_path)
 
     async def scenario():
@@ -216,7 +218,8 @@ def test_after_outside_text_a_read_with_new_words_asks_and_a_secret_is_refused(t
         return clean, owner, theirs, secret
 
     clean, owner, theirs, secret = play(scenario)
-    assert not clean.ask_anyway and not owner.ask_anyway
+    assert not clean.ask_anyway  # no outside text in the task: a read runs
+    assert owner.ask_anyway and owner.tier == "auth"  # the owner's own words, after outside text: it still asks
     assert theirs.ask_anyway and theirs.tier == "auth"
     assert isinstance(secret, str) and "looks like a secret" in secret
 

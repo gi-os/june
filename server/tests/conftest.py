@@ -12,6 +12,33 @@ from june_server.config import ServerSettings, Settings
 from june_server.memory import store as memory_store
 
 PAIR_CODE = "123456"
+ROOM_FOR_FILES = 4096
+
+
+def make_room_for_files(wanted: int = ROOM_FOR_FILES) -> int:
+    """Raise this run's own open-file limit, as far as the machine allows, and say what it is now.
+
+    A Mac gives a process 256 open files unless something asks for more, and ``server/deploy/update.sh`` runs this
+    suite under that default before a home server takes a release. The suite starts many small servers, proxies and
+    child processes; one whole run needs more than 256 at once, and then pytest itself ends with "Too many open
+    files" and a failing exit code though no test failed, which the updater reads as a release to refuse. The limit
+    is raised here, and not only in the updater, because the updater that tests a new release is the old one."""
+    try:
+        import resource
+    except ImportError:  # not a Unix: nothing to raise
+        return wanted
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    target = wanted if hard == resource.RLIM_INFINITY else min(wanted, hard)
+    if soft == resource.RLIM_INFINITY or soft >= target:
+        return wanted if soft == resource.RLIM_INFINITY else soft
+    try:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (target, hard))
+    except (ValueError, OSError):
+        return soft
+    return target
+
+
+make_room_for_files()
 
 
 @pytest.fixture(autouse=True)

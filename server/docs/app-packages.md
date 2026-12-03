@@ -128,12 +128,11 @@ App rooms get their own, which reads inside https:
   is `<install id>/<tool>@<account id>`. No autonomy group covers them, and only a grant lifts an `ask`.
   `app.change` is tier `tap` with an `undo`, `auth` without; `app.spend` is `auth` with its money argument as the
   cost.
-- **The exit rule.** After outside text, a read whose arguments hold words (3 letters or more) or numbers (2 digits
-  or more) that are neither in the owner's own words in this task nor in what this app and account returned earlier
-  asks first, tier `auth`. Booleans, short numbers and the schema's own `enum` values pass. After 20 reads per app in
-  one task, each one asks. Anything that looks like a secret in the arguments is refused.
-- What a tool returns is outside text: it taints the turn, is fenced as from that app, and its words count as the
-  app's own answers for the exit rule.
+- **The exit rule.** After outside text, every read asks first, tier `auth`, showing its arguments. A free pass for
+  arguments made only of the owner's own words or this app's earlier answers (`from_owner_or_app`) is off: its word
+  test read only some scripts and skipped short words and single digits. Anything that looks like a secret in the
+  arguments is refused.
+- What a tool returns is outside text: it taints the turn and is fenced as from that app.
 - `app.run` gates each background run: a pause stops it. At most 96 runs a day per app.
 
 ## Gate kinds
