@@ -36,7 +36,7 @@ the check.
   .removed/        removed apps, kept 7 days for Undo
   .pending/        packages whose install card is waiting, copied so the source can't change under it
   .ca/             the app rooms' certificate authority (its key stays here)
-  did.jsonl        What June Did lines for apps, in the contract's Activity shape
+  did.jsonl        the app's What June Did lines (the package's own record, for its limits); each also goes in What June Did
 ```
 
 `packages/` is beside `apps/` (the 0.9 apps), so neither store reads the other's folders.

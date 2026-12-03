@@ -593,6 +593,7 @@ class Packages:
         record.version, record.digest, record.name, record.reach = manifest.version, package.digest, manifest.name, new_reach
         record.updated_at, record.reviewed = self._now().isoformat(), reviewed or record.reviewed
         record.hosts = [host.host for host in manifest.hosts]
+        before = {account.id for account in record.accounts}
         keep = self.store.replace(record, package)
         try:
             await self._after_update(record, manifest)
@@ -600,7 +601,7 @@ class Packages:
             await self.runtime.stop(record.install_id)
             restored = self.store.undo_replace(record.install_id, keep)  # a version whose tools don't start doesn't stay
             kinds = {account.id for account in self.store.manifest(restored).accounts}
-            for account in [a for a in restored.accounts if a.kind not in kinds]:  # added meanwhile, of a kind only it had
+            for account in [a for a in restored.accounts if a.kind not in kinds and a.id not in before]:  # added meanwhile, of a kind only it had
                 self.remove_account(record.install_id, account.id)
             raise
         self.store.settle(record.install_id)
