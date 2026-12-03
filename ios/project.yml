@@ -157,6 +157,10 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
+        # Same as the app: the server may be a plain-http Tailscale address, which iOS blocks unless this is on. The
+        # widget checks the real rule itself (https, or http only over Tailscale or to this phone) before any request.
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(JUNE_BUNDLE_ID).widgets
