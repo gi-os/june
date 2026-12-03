@@ -62,6 +62,7 @@ from .privacy import PrivacyStore
 from .proposals import DRAFT_CARD, Drafts, Proposals
 from .style import SOURCES as STYLE_SOURCES, GPUStyleModel, StyleModel, Writing, WritingStyle
 from .tasks import TaskStore
+from .trace import Trace, traced
 from .today import TodayCards
 from .voice import Voice, chat_tidy, find_soul
 from .brain import (
@@ -199,6 +200,7 @@ def _assistant_turn(answer: dict, calls: list[dict]) -> dict:
     return turn
 
 
+@traced  # its chat turns, tools and Desk tasks write the trace (trace.py)
 class State:
     def __init__(self, settings: Settings, uploads: Uploads, sentinel: Sentinel | None = None) -> None:
         self.settings = settings
@@ -260,6 +262,7 @@ class State:
             cards[1].view = sample_life.photos_view()
             sample_cards = [*cards, *sample_life.live_cards()]
         self.today = TodayCards(sample_cards, settings.sample_delay, review=self.voice.review)
+        self.trace = Trace(settings.server.data_dir if self.real else None)  # what the loop does, for `june trace`
         self.proposals = Proposals(settings.sample_delay, self._proposal_changed, settings.server.data_dir / "proposals.json" if self.real else None)
         self.tasks.on_approval = self._desk_proposal  # each Desk approval is a proposal too
         for run, waiting in self.tasks.unanswered():
@@ -810,6 +813,7 @@ class State:
                 else:
                     answer = value
             calls = answer.get("tool_calls") or []
+            self.trace.round(len(calls), answer.get("content"))
             if not calls:
                 draft = tidy(answer.get("content") or "")
                 if looks_broken(draft):
@@ -1147,6 +1151,7 @@ class State:
             except OSError as problem:
                 log.warning("Could not save draft edit score (%s)", type(problem).__name__)
         self.today.proposal_changed(proposal)
+        self.trace.card(proposal)
         if self.real and getattr(self, "life", None) is not None:
             # Today's "Waiting on you" card comes and goes with the proposal, on the stream too.
             card = self.life.waiting_card(proposal)
@@ -1949,6 +1954,7 @@ class State:
         one Claude may read. ``was`` is what was kept home from it: if your settings got stricter since, it
         doesn't go on."""
         if (brain or self.brain) is None or self._tightened(brain or self.brain, was):
+            self.trace.wake(skipped="no model" if (brain or self.brain) is None else "privacy")
             return
 
         async def go_on() -> None:
@@ -1973,6 +1979,7 @@ class State:
             except ModelError as problem:
                 log.warning("Couldn't carry on after an approval: %s", problem)
 
+        self.trace.wake(len(fetched))
         job = asyncio.get_running_loop().create_task(go_on())
         self._carrying.add(job)
         job.add_done_callback(self._carrying.discard)
@@ -2141,6 +2148,7 @@ class State:
                 check()
                 answer = await brain.call(messages, offered)
                 calls = answer.get("tool_calls") or []
+                self.trace.round(len(calls), answer.get("content"))
                 if not calls:
                     draft = tidy(answer.get("content") or "")
                     break
