@@ -1467,7 +1467,7 @@ June has its own web browser on the home server. You can watch it and take it ov
   - Any input from you makes the state `yours`: June stops using the browser until `hand_back`, or until two minutes pass with no input from you.
 - When June needs you, the browser's state is `needs_you`, and a Today card (with a `link` action to `june://browser`) and a chat message say so.
 - Sign-ins use your password manager. Each one is a proposal (`kind: other`, "Sign in to example.com", with the account name, never the password) and happens only when you approve it. The password goes from the password manager into the page; June's model never sees it.
-- `site` and `host` (new in 0.13) say where the page is: `host` is its full host, and `site` its registered domain (`shop.example` for `pay.shop.example`), from the server's own list of public suffixes. Both are there whenever `url` is. Show both, all the time you have the browser: a page that pretends to be a check must not hide where it is.
+- `site` and `host` (new in 0.13) say where the page is: `host` is its full host, and `site` its registered domain (`shop.example` for `pay.shop.example`), from the server's own list of public suffixes. Both are there whenever `url` is. Show both, all the time you have the browser: a page that pretends to be a check must not hide where it is. Both are plain ASCII: a name in another script comes as punycode (`xn--…`), as the browser's address has it. Show it as it is, never turned back into letters, and inside fixed words, never as a title on its own: a registered name is the site owner's choice, and a sentence fits in one.
 
 ### What June asks you for (new in 0.13)
 
