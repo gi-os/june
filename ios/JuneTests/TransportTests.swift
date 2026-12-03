@@ -14,9 +14,12 @@ struct TransportTests {
         }
     }
 
-    @Test func plainHTTPOnlyInsideTailscaleAndTheHomeNetwork() {
+    @Test func plainHTTPOnlyOverTailscaleOrThePhoneItself() {
         #expect((try? HTTPJuneAPI(serverAddress: "http://100.64.0.1:8787", token: nil)) != nil)
-        #expect((try? HTTPJuneAPI(serverAddress: "http://192.168.1.20:8787", token: nil)) != nil)
+        #expect((try? HTTPJuneAPI(serverAddress: "http://127.0.0.1:8787", token: nil)) != nil)
+        #expect((try? HTTPJuneAPI(serverAddress: "http://localhost:8787", token: nil)) != nil)
+        #expect(throws: JuneAPIError.self) { try HTTPJuneAPI(serverAddress: "http://192.168.1.20:8787", token: nil) }
+        #expect(throws: JuneAPIError.self) { try HTTPJuneAPI(serverAddress: "http://june.local:8787", token: nil) }
         #expect((try? HTTPJuneAPI(serverAddress: "http://june.example-tailnet.ts.net:8787", token: nil)) != nil)
         #expect(throws: JuneAPIError.self) { try HTTPJuneAPI(serverAddress: "http://june.example.com", token: nil) }
         #expect(throws: JuneAPIError.self) { try HTTPJuneAPI(serverAddress: "http://8.8.8.8:8787", token: nil) }
