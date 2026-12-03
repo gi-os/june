@@ -11,6 +11,7 @@ import unittest
 
 TOOLS = Path(__file__).resolve().parent
 NOREPLY = "sample@users.noreply.github.com"
+GITHUB = "github.com"  # the domain of the addresses GitHub commits with
 
 LOCK = '''version = 1
 
@@ -299,6 +300,52 @@ class ReleaseCheckTest(unittest.TestCase):
         self.assertIn("1 merge commits", result.stdout)
         out += f"commit {plain}:0: committer-email\n"
         self.assertFails(self.check(FAKE_PRIVACY="1", FAKE_PRIVACY_OUT=out), "privacy-check found", plain)
+
+    def commit_as(self, subject, committer_email, name="squash.txt"):
+        """A one-parent commit authored with an invented personal address, pushed to main."""
+        write(self.repo / name, f"{subject}\n")
+        self.git("add", "-A")
+        environment = {
+            **os.environ,
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_COMMITTER_NAME": "Sample Committer",
+            "GIT_COMMITTER_EMAIL": committer_email,
+        }
+        subprocess.run(
+            ["git", "commit", "-q", "--author=Sample Person <sample.person@example.com>", "-m", subject],
+            cwd=self.repo, check=True, env=environment, capture_output=True,
+        )
+        self.git("push", "-q", "origin", "main")
+        return self.git("rev-parse", "HEAD")
+
+    def test_identity_finding_on_a_squash_committed_by_github_only_warns(self):
+        squash = self.commit_as("Add the thing (#7)", f"noreply@{GITHUB}")
+        out = f"commit {squash}:0: author-email\n"
+        result = self.check(FAKE_PRIVACY="1", FAKE_PRIVACY_OUT=out)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("1 other commits that GitHub wrote", result.stdout)
+        self.assertIn(squash[:7], result.stdout)
+        self.assertNotIn("sample.person", result.stdout)
+
+    def test_identity_finding_on_a_commit_github_did_not_commit_still_fails(self):
+        pushed = self.commit_as("Add the thing (#7)", NOREPLY)
+        out = f"commit {pushed}:0: author-email\n"
+        self.assertFails(self.check(FAKE_PRIVACY="1", FAKE_PRIVACY_OUT=out), "privacy-check found", pushed)
+        personal = self.commit_as("Another", "sample.person@example.com", name="other.txt")
+        out = f"commit {personal}:0: committer-email\n"
+        self.assertFails(self.check(FAKE_PRIVACY="1", FAKE_PRIVACY_OUT=out), "privacy-check found", personal)
+
+    def test_a_subject_that_looks_like_a_github_merge_does_not_make_it_one(self):
+        faked = self.commit_as("Merge pull request #7 from someone/branch", NOREPLY)
+        out = f"commit {faked}:0: author-email\n"
+        self.assertFails(self.check(FAKE_PRIVACY="1", FAKE_PRIVACY_OUT=out), "privacy-check found", faked)
+
+    def test_a_squash_committed_by_github_with_a_content_finding_still_fails(self):
+        squash = self.commit_as("Add the thing (#7)", f"web-flow@{GITHUB}")
+        out = f"commit {squash}:0: author-email\nserver/x.py:3: private-ipv4\n"
+        self.assertFails(self.check(FAKE_PRIVACY="1", FAKE_PRIVACY_OUT=out), "privacy-check found", "private-ipv4")
+        out = f"commit {squash}:0: author-email\ncommit {squash}:message:1: email\n"
+        self.assertFails(self.check(FAKE_PRIVACY="1", FAKE_PRIVACY_OUT=out), "privacy-check found", "message:1: email")
 
     def test_privacy_scope_is_since_the_last_release(self):
         self.git("tag", "-a", "v0.5.0", "-m", "June 0.5.0")

@@ -75,13 +75,17 @@ def push_settings(settings, tmp_path, key):
     return real_settings(settings, tmp_path, push=PushSettings(key_file=str(path), key_id=KEY_ID, team_id=TEAM_ID, bundle_id=BUNDLE))
 
 
-def start(settings, token: str | None = TOKEN):
+def start(settings, token: str | None = TOKEN, private: bool = False, fetches: bool = False):
+    """A paired phone with a push token. Most tests are about what a push says with its words, so ``private`` is turned
+    off for them (a new setup has it on: the tests of private pushes say ``private=True``)."""
     client = TestClient(create_app(settings), client=("127.0.0.1", 50000))
     client.__enter__()
     paired = client.post("/v1/pair", json={"code": PAIR_CODE, "device_name": "Test phone"})
     client.headers["Authorization"] = f"Bearer {paired.json()['token']}"
+    if not private:
+        client.patch("/v1/notifications", json={"private": False})
     if token:
-        empty(client.put("/v1/devices/push", json={"token": token, "environment": "development"}))
+        empty(client.put("/v1/devices/push", json={"token": token, "environment": "development", **({"fetches": True} if fetches else {})}))
     return client
 
 
@@ -934,3 +938,266 @@ def test_a_quiet_outage_that_was_dropped_does_not_use_up_the_all_clear_for_the_n
     sweep(phone)
     until(lambda: len(fake.pushes) == 2)
     assert [p.body["aps"]["alert"]["title"] for p in fake.pushes] == ["June can't think right now", "June is back"]
+
+
+# --- private notifications: a push with no words (contract 0.10) ------------------------------------------------------------------
+
+REAL_WORDS = ("Moonshot", "Order", "Reminder text", "oat milk")
+
+
+def private_phone(push_settings, fetches=True):
+    return start(push_settings, private=True, fetches=fetches)
+
+
+def words_of(client, notification_id):
+    return client.get(f"/v1/notifications/{notification_id}")
+
+
+def test_a_new_setup_is_private_and_an_older_one_keeps_its_words(push_settings):
+    client = private_phone(push_settings)
+    try:
+        assert ok(client.get("/v1/notifications"), contract.NOTIFICATION_SETTINGS)["private"] is True
+        ok(client.patch("/v1/notifications", json={"private": False}), contract.NOTIFICATION_SETTINGS)
+    finally:
+        client.__exit__(None, None, None)
+    # Turned off, it stays off across a restart.
+    again = private_phone(push_settings, fetches=False)
+    try:
+        assert ok(again.get("/v1/notifications"), contract.NOTIFICATION_SETTINGS)["private"] is False
+    finally:
+        again.__exit__(None, None, None)
+    # A push.json from before 0.10 has no `private`: that server keeps pushing with its words.
+    old = json.loads((push_settings.server.data_dir / "push.json").read_text())
+    del old["settings"]["private"]
+    (push_settings.server.data_dir / "push.json").write_text(json.dumps(old))
+    older = private_phone(push_settings, fetches=False)
+    try:
+        assert ok(older.get("/v1/notifications"), contract.NOTIFICATION_SETTINGS)["private"] is False
+    finally:
+        older.__exit__(None, None, None)
+
+
+def test_a_private_push_has_no_words_and_the_phone_fetches_them_from_home(push_settings, fake, now):
+    client = private_phone(push_settings)
+    try:
+        waiting(client, "prop_a", "Move the Moonshot files", summary="Four files, 12 MB", kind="calendar", can_undo=True)
+        sweep(client)
+        sent = fake.pushes[0]
+        notification_id = sent.body["june"]["notification_id"]
+        # Exactly this, and nothing else: ids and a revision number, no words, and the Today screen as the link.
+        assert sent.body == {
+            "aps": {"alert": {"title": "June has something for you"}, "sound": "default", "category": push.CATEGORY_OPEN, "thread-id": "needs_you", "mutable-content": 1},
+            "june": {"link": "june://today", "card_id": sent.body["june"]["card_id"], "proposal_id": "prop_a", "notification_id": notification_id},
+        }  # an ordinary tap-tier proposal, and still no Approve and no revision under a notification that says nothing
+        assert notification_id.startswith("ntf_")
+        assert not any(word.encode() in sent.raw for word in ("Moonshot", "Four files", "12 MB"))
+        # The extension fetches the words, with the payload's revision in them for Approve.
+        fetched = words_of(client, notification_id)
+        assert fetched.status_code == 200
+        assert fetched.json() == {
+            "id": notification_id,
+            "title": "Move the Moonshot files",
+            "body": "Four files, 12 MB",
+            "category": push.CATEGORY_APPROVE,  # the extension sets this and keeps the revision once it has the words
+            "june": {"link": "june://today", "card_id": sent.body["june"]["card_id"], "proposal_id": "prop_a", "revision": 1, "notification_id": notification_id},
+        }
+        assert words_of(client, "ntf_nobody").status_code == 404
+        # Only a paired device fetches.
+        assert client.get(f"/v1/notifications/{notification_id}", headers={"Authorization": "Bearer nope"}).status_code == 401
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_the_words_of_a_private_push_are_kept_for_24_hours_only(push_settings, fake, now):
+    client = private_phone(push_settings)
+    try:
+        waiting(client)
+        sweep(client)
+        notification_id = fake.pushes[0].body["june"]["notification_id"]
+        now["now"] = at(12) + dt.timedelta(hours=23, minutes=59)
+        assert words_of(client, notification_id).status_code == 200
+        now["now"] = at(12) + dt.timedelta(hours=24, minutes=1)
+        assert words_of(client, notification_id).status_code == 404
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_a_phone_that_cannot_fetch_gets_the_plain_alert_with_no_words_and_no_id(push_settings, fake, now):
+    client = private_phone(push_settings, fetches=False)
+    try:
+        waiting(client, "prop_a", "Move the Moonshot files", kind="calendar", can_undo=True)
+        sweep(client)
+        sent = fake.pushes[0].body
+        assert sent["aps"] == {"alert": {"title": "June has something for you"}, "sound": "default", "category": push.CATEGORY_OPEN, "thread-id": "needs_you"}
+        assert "notification_id" not in sent["june"] and "revision" not in sent["june"] and "Moonshot" not in json.dumps(sent)  # nothing to approve, blind
+        assert client.app.state.june.notifier.words._items == {}  # nothing is kept for a phone that won't fetch it
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_only_the_phone_that_fetches_gets_an_id(push_settings, fake, now):
+    first = private_phone(push_settings)
+    second = TestClient(first.app, client=("127.0.0.1", 50000))
+    other = second.post("/v1/pair", json={"code": PAIR_CODE, "device_name": "Old app"}).json()["token"]
+    second.headers["Authorization"] = f"Bearer {other}"
+    empty(second.put("/v1/devices/push", json={"token": OTHER_TOKEN, "environment": "development"}))  # an app with no `fetches`
+    try:
+        waiting(first)
+        sweep(first)
+        by_token = {p.token: p.body for p in fake.pushes}
+        assert "notification_id" in by_token[TOKEN]["june"] and by_token[TOKEN]["aps"]["mutable-content"] == 1
+        assert "notification_id" not in by_token[OTHER_TOKEN]["june"] and "mutable-content" not in by_token[OTHER_TOKEN]["aps"]
+        assert by_token[OTHER_TOKEN]["aps"]["alert"] == {"title": "June has something for you"}
+    finally:
+        first.__exit__(None, None, None)
+
+
+def kinds_of_notes(notifier, june_):
+    """One note of each kind a push can be, with words that must not reach Apple in private mode."""
+    from june_server.models import Proposal
+    from june_server.push import Note
+
+    proposal = Proposal(id="prop_k", kind="calendar", title="Book the Moonshot room", summary="Oat milk for the team", details=[], revision=3, can_undo=True, status="waiting")
+    june_.proposals.add(proposal)
+    done = Proposal(id="prop_d", kind="calendar", title="Book the Moonshot room", summary="x", details=[], revision=1, can_undo=True, status="done", result="Moonshot booked")
+    return {
+        "needs_you (a proposal)": notifier.waiting_note(proposal),
+        "needs_you (the browser)": Note(kind="needs_you", key="card_browser", title="June needs you in the browser", body="Enter the Moonshot code", link="june://browser", card_id="card_browser"),
+        "needs_you (a Desk task)": notifier.task_waiting_note(type("T", (), {"id": "task_1", "title": "Tidy the Moonshot downloads"})()),
+        "needs_you (the model box)": Note(kind="needs_you", key="brain:down", title="The model box isn't answering", body="Moonshot-box has been quiet for 10 minutes", link="june://chat", card_id="card_brain"),
+        "reminders": Note(kind="reminders", key="card_rem", title="Reminder text: bring the oat milk", body="Reminder", card_id="card_rem"),
+        "done": notifier.done_note(done),
+        "suggestions": Note(kind="suggestions", key="offer", title="Keep the Moonshot app?", body="Oat milk budget", link="june://apps/app_1"),
+        "recap": Note(kind="recap", key="recap:1", title="What June did today", body="Today I filed 12 emails", link="june://activity"),
+    }
+
+
+def test_private_mode_sends_none_of_the_words_for_any_kind_and_home_has_them(push_settings, fake, now):
+    client = private_phone(push_settings)
+    try:
+        notifier = june(client).notifier
+        notes = kinds_of_notes(notifier, june(client))
+        assert len(notes) == 8
+        for label, note in notes.items():
+            before = len(fake.pushes)
+            note = dataclasses.replace(note, key=f"{note.key}:{label}")
+            assert run(client, notifier.process, note, at(12)) == "sent", label
+            sent = fake.pushes[before]
+            wordless = {"title": "June has something for you"}
+            assert sent.body["aps"]["alert"] == wordless, label  # no title words, no line
+            assert sent.body["aps"]["thread-id"] == note.kind and sent.body["aps"]["mutable-content"] == 1
+            assert sent.body["june"]["link"] == "june://today", label
+            assert set(sent.body["june"]) <= {"link", "card_id", "proposal_id", "revision", "notification_id"}, label
+            # (The browser's card id, card_browser, is an id like any other: ids and a revision number are what Apple sees.)
+            for word in ("Moonshot", "oat milk", "Oat milk", "Reminder text", "filed 12", "model box", "Enter the", "Done", "Tidy", "booked", "Book the"):
+                assert word.encode() not in sent.raw, (label, word)
+            fetched = words_of(client, sent.body["june"]["notification_id"]).json()
+            assert fetched["title"] != "" and fetched["june"]["notification_id"] == sent.body["june"]["notification_id"], label
+            assert "revision" not in sent.body["june"], label  # only the words carry it
+            assert sent.body["aps"]["category"] != push.CATEGORY_APPROVE, label
+            if note.revision is not None:
+                assert fetched["june"]["revision"] == note.revision and fetched["category"] == push.CATEGORY_APPROVE, label
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_with_private_on_what_stays_home_is_still_withheld_from_the_words_too(push_settings, fake, now):
+    client = private_phone(push_settings)
+    try:
+        waiting(client, "prop_pay", "Pay the Moonshot invoice", kind="payment", summary="Invoice 40.00", cost=Money(amount="40.00", currency="USD"))
+        sweep(client)
+        sent = fake.pushes[0].body
+        words = words_of(client, sent["june"]["notification_id"]).json()
+        assert words["title"] == "June has something for you" and "body" not in words  # Money: even the fetched words stay generic
+        assert sent["aps"]["category"] == push.CATEGORY_OPEN and "revision" not in sent["june"]
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_with_private_off_today_s_withheld_rules_still_apply(push_settings, fake, now):
+    client = start(push_settings, fetches=True)  # private off, and an app that could fetch
+    try:
+        waiting(client, "prop_a", "Move the files", kind="calendar", can_undo=True, summary="Four files")
+        waiting(client, "prop_pay", "Pay the invoice", kind="payment", summary="Invoice", cost=Money(amount="40.00", currency="USD"))
+        sweep(client)
+        by_proposal = {p.body["june"]["proposal_id"]: p.body for p in fake.pushes}
+        assert by_proposal["prop_a"]["aps"]["alert"] == {"title": "Move the files", "body": "Four files"}
+        assert by_proposal["prop_pay"]["aps"]["alert"] == {"title": "June has something for you"}
+        assert not any("notification_id" in p.body["june"] or "mutable-content" in p.body["aps"] for p in fake.pushes)
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_doctor_says_which_mode_push_is_in(push_settings):
+    from june_server.doctor import Doctor
+
+    assert "pushes are private" in Doctor(None, None, push_settings).push().text  # a new setup
+    client = start(push_settings, token=None)  # private off
+    client.__exit__(None, None, None)
+    assert "carry their titles and lines" in Doctor(None, None, push_settings).push().text
+
+
+def test_only_a_paired_device_with_a_push_registration_fetches_the_words(push_settings, fake, now):
+    first = private_phone(push_settings)
+    second = TestClient(first.app, client=("127.0.0.1", 50000))
+    other = second.post("/v1/pair", json={"code": PAIR_CODE, "device_name": "No push"}).json()["token"]
+    second.headers["Authorization"] = f"Bearer {other}"
+    try:
+        waiting(first)
+        sweep(first)
+        notification_id = fake.pushes[0].body["june"]["notification_id"]
+        assert words_of(first, notification_id).status_code == 200
+        # Paired, but it never registered for push: it is not the phone these words were sent for.
+        assert second.get(f"/v1/notifications/{notification_id}").status_code == 404
+        # A phone that stopped push can't fetch either.
+        empty(first.delete("/v1/devices/push"))
+        assert words_of(first, notification_id).status_code == 404
+    finally:
+        first.__exit__(None, None, None)
+
+
+def test_a_phone_that_cannot_fetch_cannot_approve_from_the_lock_screen_either(push_settings, fake, now):
+    client = private_phone(push_settings, fetches=False)
+    try:
+        waiting(client, "prop_a", "Move the files", kind="calendar", can_undo=True)
+        sweep(client)
+        sent = fake.pushes[0].body
+        assert sent["aps"]["category"] == push.CATEGORY_OPEN and "revision" not in sent["june"]
+        # And one the fetch failed for (a restart forgot the words): the same alert, with the same open category.
+        assert client.app.state.june.notifier.words.get(sent["june"].get("notification_id", "ntf_none")) is None
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_turning_private_on_while_a_push_is_on_its_way_covers_the_phones_after_it(push_settings, fake, now):
+    """The setting is read for each phone when its push is sent, not once for all of them."""
+    from june_server.push import NotificationPatch
+
+    first = start(push_settings, token=TOKEN)  # private off
+    second = TestClient(first.app, client=("127.0.0.1", 50000))
+    other = second.post("/v1/pair", json={"code": PAIR_CODE, "device_name": "Second"}).json()["token"]
+    second.headers["Authorization"] = f"Bearer {other}"
+    empty(second.put("/v1/devices/push", json={"token": OTHER_TOKEN, "environment": "development", "fetches": True}))
+    try:
+        notifier = june(first).notifier
+        real_send = notifier.apns.send
+        calls = []
+
+        async def send_then_turn_private_on(*args, **more):
+            result = await real_send(*args, **more)
+            if not calls:  # the owner switches it on right after the first phone's push went out
+                notifier.store.patch(NotificationPatch(private=True))
+            calls.append(args[0])
+            return result
+
+        notifier.apns.send = send_then_turn_private_on
+        waiting(first, "prop_a", "Move the Moonshot files", summary="Four files", kind="calendar", can_undo=True)
+        sweep(first)
+        by_token = {p.token: p for p in fake.pushes}
+        assert by_token[TOKEN].body["aps"]["alert"] == {"title": "Move the Moonshot files", "body": "Four files"}  # private was still off for it
+        later = by_token[OTHER_TOKEN]
+        assert later.body["aps"]["alert"] == {"title": "June has something for you"}  # and on for the one after
+        assert b"Moonshot" not in later.raw and b"Four files" not in later.raw and "revision" not in later.body["june"]
+        assert later.body["june"]["notification_id"] and words_of(first, later.body["june"]["notification_id"]).status_code in (200, 404)
+    finally:
+        first.__exit__(None, None, None)
