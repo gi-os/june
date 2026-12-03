@@ -498,7 +498,7 @@ class Stream:
         subject: str = "", kind_key: str = "", actions: Iterable[Action] = (), offer: Action | None = None, app: dict | None = None,
         note_id: str | None = None, job_id: str | None = None, drop_unchecked: bool = False, now_only: bool = False, tag: str | None = None,
         stale_at: dt.datetime | None = None, id: str | None = None, check_text: str | None = None, pebble: str | None = None,
-        now: dt.datetime | None = None,
+        checked: bool | None = None, trusted_priority: bool = False, links_vetted: bool = False, now: dt.datetime | None = None,
     ) -> Offered:
         """Bring something up. It becomes a card, waits, goes into the next check-in, or is turned away, and the
         answer says which. Nothing here runs anything: ``offer`` is an ``approve`` or ``link`` action Keep stands for,
@@ -506,7 +506,10 @@ class Stream:
 
         ``check_text`` is the words to check when the card shows more than the item's own (a sentence the model
         wrote around quoted facts). ``drop_unchecked`` turns away an item whose words don't match its sources,
-        instead of showing it with ``checked: false``. ``now_only`` returns ``waiting`` and keeps nothing when it can't
+        instead of showing it with ``checked: false``. ``checked=False`` is the caller's own word that the words didn't check
+        (an app note its run couldn't ground). ``trusted_priority`` keeps ``high`` on outside words when the caller already
+        decides what notifies (a note's own push rules). ``links_vetted`` lets a ``link`` action keep an ``https`` address the
+        caller already checked against hosts the owner approved. ``now_only`` returns ``waiting`` and keeps nothing when it can't
         be a card right now (a check-in that must go out when it is made, or not at all)."""
         now = now or clock.now()
         things = list(evidence)
@@ -531,10 +534,10 @@ class Stream:
         missing = unsupported(check_text if check_text is not None else words, [thing.text for thing in things] + [t.ref.title for t in things])
         if missing and drop_unchecked:
             return Offered("unchecked", why="Not in its sources: " + ", ".join(missing[:5]))
-        checked = not missing
+        checked = not missing and checked is not False
         if priority not in ("low", "normal", "high"):
             priority = "normal"
-        if outside or not checked:
+        if (outside and not trusted_priority) or not checked:
             priority = "normal" if priority == "high" else priority  # outside words or unchecked ones never notify
         if priority == "low" and self.keeps(key, now) >= KEEPS_FOR_LOW and checked:
             priority = "normal"
@@ -546,7 +549,7 @@ class Stream:
             "sources": [dump(thing.ref) for thing in things][:8], "tag": tag, "pebble": pebble, "app": app, "note_id": note_id, "job_id": job_id,
             "offer": dump(offer) if offer is not None and not outside and checked else None,
             "actions": [dump(a) for a in actions if checked and a.kind in SAFE_ACTION_KINDS and a.id not in (KEEP, NOT_NOW)
-                        and (not outside or a.target.startswith("june://"))],
+                        and (not outside or a.target.startswith("june://") or (links_vetted and a.target.startswith("https://")))],
             "created_at": now.isoformat(), "stale_at": (stale_at or now + dt.timedelta(days=STALE_DAYS)).isoformat(),
         }
         if priority == "low":
@@ -630,7 +633,7 @@ class Stream:
         actions += [keep, Action(id=NOT_NOW, label="Not now", kind="server", target="")]
         proposal = keep.target if keep.kind == "approve" else None
         tag = item.get("tag") or TAGS.get(item["from"], "From June")
-        if item.get("outside_from"):
+        if item.get("outside_from") and not item.get("tag"):
             tag = f"{tag} · from {', '.join(item['outside_from'])}"  # someone else's words, said where the owner reads it
         info = StreamInfo(from_=item["from"], priority=item["priority"], checked=item["checked"], app=item.get("app"),
                           note_id=item.get("note_id"), job_id=item.get("job_id"), kept=True if item.get("kept") else None)
@@ -712,16 +715,30 @@ class Stream:
                 item["stale_at"] = None
                 self._learn(item, "keep", now)
                 self._save_learned()
+                self._note_status(item, "kept")
             self._save()
             return self.state.today.put(self._card(item))
         # Not now: the card goes, the same thing is quiet for 90 days; a kept one was useful, so its kind isn't marked down.
         self._withdraw(item)
+        self._note_status(item, "not_now")
         self._not_now(item, now, kept=bool(item.get("kept")))
         self.items.pop(card_id, None)  # letting its proposal go may already have taken the card off
         self.state.today.remove(card_id)
         self.release(now)  # a seat is free
         self._save()
         return card
+
+    def _note_status(self, item: dict, status: str) -> None:
+        """A card made from an app's note was kept or put away: the note says so too (its notes list, ``GET /apps/{id}/notes``)."""
+        app, note_id = item.get("app") or {}, item.get("note_id")
+        if not (app.get("id") and note_id):
+            return
+        with contextlib.suppress(Exception):
+            book, now = self.state.packages.notebook(app["id"]), clock.now()
+            note = book.get(note_id, now)
+            if note is not None:
+                note.status = status
+                book.update(note, now)
 
     def _withdraw(self, item: dict) -> None:
         """Not now on a card that offered something takes the offer back: its proposal is let go, so nothing waits where no card shows it."""

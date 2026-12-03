@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from .. import clock
+import datetime as dt
+
+from .. import clock, stream
 from ..models import Action, Card
 from .packages import Hooks
 
@@ -28,15 +30,31 @@ class StateHooks(Hooks):
             pebble = self.state.packages.store.manifest(record).pebble
         except Exception:  # a card still shows without the app's color
             pebble = "clay"
-        actions = [Action(id=f"link_{n}", label=link["label"], kind="link", target=link["url"]) for n, link in enumerate(note.links if note else [])]
-        card = Card(
-            id=f"card_{note.id}" if note else f"card_{record.install_id}_links", kind="other", tag=record.name, pebble=pebble,
-            title=record.name, body=text, actions=actions, sources=[], created_at=clock.now(),
-        )  # fmt: skip
-        self.state.today.put(card)
-        if note is not None and not note.card_id:
-            note.card_id = card.id
-            self.state.packages.notebook(record.install_id).update(note, clock.now())
+        actions = [Action(id=f"act_link_{n}", label=link["label"], kind="link", target=link["url"]) for n, link in enumerate(note.links if note else [])]
+        card_id = f"card_{note.id}" if note else f"card_{record.install_id}_links"
+        if note is None:
+            self.state.today.put(Card(id=card_id, kind="other", tag=record.name, pebble=pebble, title=record.name, body=text, actions=actions, sources=[],
+                                      created_at=clock.now()))
+            return
+        # In the stream (contract 0.11): it speaks as the app, rests on the items the note names, and has Keep and Not now.
+        # The app's own words are outside text: nothing it says runs, and its links are the ones the notes check let through.
+        when = clock.now()
+        things = [stream.evidence("app", f"{record.install_id}:{item.id}", item.title, " ".join(item.words()), when, outside=True) for item in note.items]
+        self.state.today.remove(card_id)  # a repeat replaces its card
+        raised = self.state.stream.offer(
+            from_="app", id=card_id, title=record.name, body=text, evidence=things, priority=note.priority, subject=note.key,
+            kind_key=f"app:{record.install_id}", actions=actions, tag=record.name, pebble=pebble, checked=None if note.checked else False,
+            trusted_priority=True, links_vetted=True, app={"id": record.install_id, "title": record.name, "pebble": pebble}, note_id=note.id,
+            stale_at=dt.datetime.fromisoformat(note.expires_at),
+        )
+        if raised.status == "unusable":  # words the stream won't carry (a link in them): it goes up as it did
+            self.state.today.put(Card(id=card_id, kind="other", tag=record.name, pebble=pebble, title=record.name, body=text, actions=actions, sources=[],
+                                      created_at=when))
+        if raised.status not in ("raised", "queued", "unusable"):
+            return  # held: Not now was said about it, or it has no source it can name; it stays in the app's notes
+        if not note.card_id:
+            note.card_id = card_id
+            self.state.packages.notebook(record.install_id).update(note, when)
 
     def uncard(self, card_id: str) -> None:
         self.state.today.remove(card_id)
