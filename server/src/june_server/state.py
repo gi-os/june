@@ -448,7 +448,6 @@ class State:
         # Mail and Messages, read for real on a home server (see inbox/).
         self.inbox = Inbox(self)
         self.mail_drafts = ImapDrafts(self.inbox.accounts)  # the owner's Drafts folder (a test puts a fake here)
-        self._held_saves: dict[str, str] = {}  # draft id -> the card that offers to save it, so asking again doesn't make a second
         self.onboarding = Onboarding(
             settings,
             uploads,
@@ -681,7 +680,7 @@ class State:
         except MailError as problem:
             raise ApiError(503, "unavailable", str(problem)) from None
         if acted.waiting:
-            return await self._offer_save(draft, acted, target, turn if turn is not None else {}, approver, cards)
+            return await self._offer_save(draft, hand, acted, target, turn if turn is not None else {}, approver, cards, replaced=copy is not None)
         if not acted.ran:
             code = "paused" if acted.decision.rule == "paused" else "conflict"
             raise ApiError(409, code, acted.why_not or "Saving drafts isn't allowed right now")
@@ -701,6 +700,7 @@ class State:
         """A copy of this draft is in the owner's Drafts folder. The draft keeps where it is, and What June Did says so,
         with the Undo that takes the copy out again (and that is only offered while this is the copy that is there)."""
         saved = self.drafts.saved(draft.id, dataclasses.asdict(copy))
+        self.drafts.settle_save(draft.id)  # saved, so a card that asked to is not needed
         self._say(self.changes.draft_saved, saved, copy, by_owner=by_owner, replaced=replaced, key=key)
         return saved
 
@@ -721,48 +721,35 @@ class State:
             raise ApiError(409, "conflict", said)
         return unsaved, said
 
-    async def _offer_save(self, draft: Draft, acted, target: str, turn: dict, approver, cards: list[Proposal] | None) -> tuple[Draft, str]:
+    async def _offer_save(
+        self, draft: Draft, hand, acted, target: str, turn: dict, approver, cards: list[Proposal] | None, *, replaced: bool,
+    ) -> tuple[Draft, str]:
         """June's own save, held by the gate (the Save drafts group says ask, or the turn read outside text). The owner is
-        offered it on a card in the chat (added to ``cards``), or asked in a Desk task. Nothing is filed until they say
-        yes, and the words they saw are the words that go: a draft changed meanwhile is not saved."""
-        waiting = self._held_saves.get(draft.id)
-        if waiting is not None and self._still_waiting(waiting):
+        offered it on a card in the chat (added to ``cards``), or asked in a Desk task. Nothing is filed until they say yes,
+        and what they say yes to is what is filed: an edit of the draft, a save by hand or taking the draft away withdraws the
+        card (``Drafts.offer_save``)."""
+        if self.drafts.saving(draft.id) is not None:
             return draft, "A card for saving it is already waiting for them in this chat. Don't ask again."
         card_id = f"prop_keep_{secrets.token_hex(6)}"
-        words = (draft.text, draft.subject or "", list(draft.to or []))
-        filed = {"replaced": False}
-
-        async def go():
-            try:
-                now = self.drafts.get(draft.id)
-            except ApiError:
-                raise Refused("The draft is gone, so it was not saved.") from None
-            if (now.text, now.subject or "", list(now.to or [])) != words:
-                raise Refused("The draft changed since, so it was not saved.")
-            copy = self.drafts.copy_of(draft.id)  # read again: a save by hand in between has its own copy to replace
-            filed["replaced"] = copy is not None
-            return await asyncio.to_thread(
-                self.mail_drafts.file_draft, draft.id, draft.to or [], draft.subject or "", draft.text,
-                account=copy["account"] if copy else None, replace=Copy(**copy) if copy else None,
-            )
+        to = draft.to or []  # what the card shows
 
         def done(copy: Copy) -> tuple[bool, str]:
-            self._filed(self.drafts.get(draft.id), copy, by_owner=True, replaced=filed["replaced"], key=f"proposal:{card_id}")
+            self._filed(self.drafts.get(draft.id), copy, by_owner=True, replaced=replaced, key=f"proposal:{card_id}")
             return True, "Saved in your Drafts folder. Not sent."
 
         details = [
-            ProposalDetail(id="to", label="To", value=target or "No one yet", editable=False),
+            ProposalDetail(id="to", label="To", value=", ".join(to) or "No one yet", editable=False),
             ProposalDetail(id="subject", label="Subject", value=draft.subject or "No subject", editable=False),
             ProposalDetail(id="text", label="Draft", value=draft.text, editable=False),
         ]
         said, _, _, card = await self._keep_after_ok(
-            acted, hands.Hand("save a draft", go, lambda copy: "ok"), target, "Save a draft in your Drafts folder", details, approver, turn, done,
+            acted, hand, target, "Save a draft in your Drafts folder", details, approver, turn, done,
             kind="other", no="They said no. Don't save it.", skipped="skipped saving a draft", outcome="Saved", summary=f"A draft to {target or 'no one yet'}"[:200],
             most=MOST_DRAFT + 400, proposal_id=card_id,
         )
         if card is None:  # asked in a Desk task, or too long to show: ``said`` is how that went
             return draft, said
-        self._held_saves[draft.id] = card.id
+        self.drafts.offer_save(draft.id, card.id)
         if cards is not None:
             cards.append(card)
         source = turn.get("tainted")
@@ -774,12 +761,6 @@ class State:
             f"{held} it in their Drafts folder needs their OK first. A card with the draft is waiting for them in this chat. "
             "Tell them in a few words that the draft is ready and the card saves it."
         )
-
-    def _still_waiting(self, proposal_id: str) -> bool:
-        try:
-            return self.proposals.get(proposal_id).status == "waiting"
-        except ApiError:
-            return False
 
     # --- Reminders on the phone (contract 0.9) ---
 

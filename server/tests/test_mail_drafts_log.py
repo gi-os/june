@@ -263,10 +263,27 @@ def test_asking_again_while_a_card_waits_does_not_make_a_second_card(home, box):
 def test_a_draft_changed_while_the_card_waits_is_not_saved_with_other_words_than_the_card_showed(home, box):
     _, _, _, card = draft_and_save(home, dict(OUTSIDE))
     ok(home.patch(f"/v1/drafts/{the_draft(home)}", json={"text": SECOND}), contract.DRAFT)
-    decide(home, card, "approve")
-    done = until(lambda: (p := home.get(f"/v1/proposals/{card.id}").json())["status"] in ("done", "failed") and p)
-    assert (done["status"], done["result"]) == ("failed", "The draft changed since, so it was not saved.")
+    assert home.get(f"/v1/proposals/{card.id}").json()["status"] == "expired"  # the card is withdrawn: the words it showed are gone
+    fails(decide(home, card, "approve"), 409, "expired")
     assert box.filed == [] and not saves(home)
+
+
+def test_a_save_by_hand_while_the_card_waits_withdraws_the_card_so_nothing_is_filed_twice(home, box):
+    _, _, _, card = draft_and_save(home, dict(OUTSIDE))
+    ok(home.post(f"/v1/drafts/{the_draft(home)}/save"), contract.DRAFT)
+    assert home.get(f"/v1/proposals/{card.id}").json()["status"] == "expired"
+    fails(decide(home, card, "approve"), 409, "expired")
+    assert len(box.filed) == 1 and len(saves(home)) == 1
+
+
+def test_taking_the_draft_away_withdraws_the_card_and_a_draft_with_a_card_is_not_put_away_to_make_room(home, box):
+    _, _, _, card = draft_and_save(home, dict(OUTSIDE))
+    draft_id = the_draft(home)
+    for number in range(80):
+        june(home).drafts.create("email", [DANA], f"Later {number}", "x")
+    assert june(home).drafts.get(draft_id) is not None  # a card is waiting for it
+    ok(undo(home, entry(home, "Drafted an email")), contract.ACTIVITY)  # Remove, on the entry that made it
+    assert home.get(f"/v1/proposals/{card.id}").json()["status"] == "expired" and box.filed == []
 
 
 def test_a_group_set_to_ask_offers_the_same_card_without_outside_text(home, box):
