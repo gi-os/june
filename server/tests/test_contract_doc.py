@@ -20,15 +20,9 @@ def test_server_and_tests_follow_the_documented_version():
     assert CONTRACT_VERSION == contract.VERSION
 
 
-# Documented in 0.9, and served by another pull request that is open (Apps). Take each one out of this list when its
-# pull request lands, so the test holds the whole contract again.
-ARRIVING_IN_OTHER_PULL_REQUESTS = {
-    ("GET", "/apps"),
-    ("GET", "/apps/{}"),
-    ("POST", "/apps/{}/refresh"),
-    ("POST", "/apps/{}/actions/{}"),
-    ("DELETE", "/apps/{}"),
-}
+# Documented in 0.9, and served by another pull request that is open. Take each one out of this list when its pull
+# request lands, so the test holds the whole contract again. Empty now: Apps and the connector list are both served.
+ARRIVING_IN_OTHER_PULL_REQUESTS: set[tuple[str, str]] = set()
 
 
 def test_every_documented_endpoint_is_served(anon):

@@ -30,6 +30,11 @@ struct ConsentSheet: View {
                 }
                 .accessibilityElement(children: .combine)
             }
+            if let message = store.consentAuthMessage {
+                Label(message, systemImage: "exclamationmark.triangle")
+                    .font(.footnote).foregroundStyle(Color.clayText)
+                    .accessibilityIdentifier("consentAuthMessage")
+            }
             VStack(spacing: 8) {
                 Button { store.answerConsent(allow: true, remember: false) } label: {
                     Text("Send once").frame(maxWidth: .infinity)

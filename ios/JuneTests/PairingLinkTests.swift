@@ -36,9 +36,12 @@ struct PairingLinkTests {
         #expect(link("https://june.example-tailnet.ts.net/pair#123456")?.code == "123456")
     }
 
-    @Test func plainHTTPInsideTheHomeNetwork() {
-        #expect(link("june://pair?server=http%3A%2F%2F192.168.1.20%3A8787&code=123456") != nil)
+    @Test func plainHTTPOnlyOverTailscaleOrThePhoneItself() {
         #expect(link("june://pair?server=http%3A%2F%2F100.80.1.2%3A8787&code=123456") != nil)
+        #expect(link("june://pair?server=http%3A%2F%2F127.0.0.1%3A8787&code=123456") != nil)
+        // A home network is still a network: plain http is turned down there.
+        #expect(link("june://pair?server=http%3A%2F%2F192.168.1.20%3A8787&code=123456") == nil)
+        #expect(link("june://pair?server=http%3A%2F%2Fhome.local%3A8787&code=123456") == nil)
     }
 
     @Test func turnsDownPlainHTTPOnTheInternet() {

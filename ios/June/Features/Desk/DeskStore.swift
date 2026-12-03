@@ -128,6 +128,11 @@ final class DeskStore {
         guard !deciding.contains(approvalId) else { return }
         deciding.insert(approvalId)
         defer { deciding.remove(approvalId) }
+        // An approval asks for Face ID before it is sent. A denial doesn't.
+        if decision == .approve {
+            let result = await DeviceAuth.confirm("Approve this task step")
+            guard result == .confirmed else { errorMessage = result.message; return }
+        }
         do {
             try await client().decideApproval(taskId: taskId, approvalId: approvalId, decision: decision)
             threads[taskId, default: TaskThread()].answers[approvalId] = decision
