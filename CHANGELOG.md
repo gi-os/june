@@ -4,7 +4,9 @@ What changed in June, newest first. A release is a signed tag `vX.Y.Z` (see [doc
 
 ## Unreleased
 
-Nothing yet.
+### Changed
+
+- **Going back to 0.6.0 after 0.7.0 has started.** The rollback steps are written down (`server/docs/deploy.md`, `docs/releases.md`, `docs/autonomy.md`): put `sentinel.json.before-autonomy` back as `sentinel.json` before the old version starts, or it runs without the profile, caps and verdicts. What you changed under Autonomy since is not carried back. `june doctor` shows a "Rollback" line on a server that has the kept file.
 
 ## 0.7.0 (2026-12-03)
 
