@@ -18,7 +18,7 @@ Open Terminal on that computer and paste this line:
 curl -fsSL https://raw.githubusercontent.com/gi-os/june/main/server/deploy/install.sh | sh
 ```
 
-It installs June, downloads the browser June uses, and starts the setup. It does not need `sudo`. On a Mac it may ask you to install Apple's command line tools first (`xcode-select --install`). On Linux it needs `git`.
+It installs June, saves June's personality file (`SOUL.md`, from the same release) in `~/.june`, downloads the browser June uses, and starts the setup. It does not need `sudo`. On a Mac it may ask you to install Apple's command line tools first (`xcode-select --install`). On Linux it needs `git`.
 
 ## The setup
 
@@ -30,9 +30,9 @@ It installs June, downloads the browser June uses, and starts the setup. It does
    - *Claude:* paste your API key. You will not see it as you paste. June checks it with one small call and says "Key works". The key is saved only on this computer, in a file only you can read (`api_key_file` in the settings; June will not use a key file other people can read). Your messages go to Anthropic when Claude answers. What you keep home in Settings never does. See [server/docs/claude.md](../server/docs/claude.md).
    - *A model on this network:* pick the program that serves it (llama.cpp is the default; Lemonade shows up on a Ryzen AI machine or when it already answers; LM Studio and other servers work too). Setup suggests the usual address for it (`http://localhost:9931/v1` for llama.cpp, `http://localhost:13305/v1` for Lemonade, `http://localhost:1234/v1` for LM Studio), checks that the server answers, lists its models, and lets you pick the main model and a faster one for quick jobs. Setup downloads no models. If nothing answers, it tells you what to start, and [server/docs/models.md](../server/docs/models.md) has the settings June needs from the server.
 4. **How the phone reaches June.**
-   - *Home network only:* works on your Wi-Fi at home, with nothing to install. The phone and this computer must be on the same Wi-Fi.
-   - *Tailscale:* works anywhere, and the connection is private and encrypted. Install [Tailscale](https://tailscale.com/download) on this computer and your iPhone and sign in to both. Setup finds this computer's address and turns it on.
-   - *Tailscale or home Wi-Fi, and a Cloudflare tunnel for the Claude app:* the phone uses Tailscale, or your Wi-Fi without it. The tunnel carries only what the Claude app needs (`/mcp`, `/oauth/`, `/.well-known/`), never the phone's API. You need a Cloudflare account and a domain. Setup writes the tunnel's config next to your settings (`cloudflared.yml`); run the tunnel with it. If you made the tunnel in Cloudflare's dashboard, give June's hostname the path setup shows instead. `june doctor` checks from outside that nothing else gets through.
+   - *Home network only:* nothing to install. The phone and this computer must be on the same Wi-Fi. The phone can read June and talk to her, but it can't approve anything, because the connection is plain http. June takes an approval only over https, over Tailscale, or from this computer. The live browser view, mail sign-in and sending a key to an app are refused too. `june doctor` says so when this is your setup. To approve from the phone, pick Tailscale. Details: [server/docs/network.md](../server/docs/network.md).
+   - *Tailscale:* works anywhere, the connection is private and encrypted, and the phone can approve. Install [Tailscale](https://tailscale.com/download) on this computer and your iPhone and sign in to both. Setup finds this computer's address and turns it on.
+   - *Tailscale or home Wi-Fi, and a Cloudflare tunnel for the Claude app:* the phone uses Tailscale, or your Wi-Fi without it (which can't approve, as above). The tunnel carries only what the Claude app needs (`/mcp`, `/oauth/`, `/.well-known/`), never the phone's API. You need a Cloudflare account and a domain. Setup writes the tunnel's config next to your settings (`cloudflared.yml`); run the tunnel with it. If you made the tunnel in Cloudflare's dashboard, give June's hostname the path setup shows instead. `june doctor` checks from outside that nothing else gets through.
 5. **Run in the background.** June starts when you log in and starts again if it stops. On a Mac this is a LaunchAgent. On Linux it is a systemd user service.
 6. **Pair your phone.** Setup shows a QR code and a link. Scan the code with the iPhone camera, or open the link on the phone, and tap Pair. Setup waits until the phone is paired and says so.
 
@@ -78,6 +78,7 @@ If your home server runs Docker, see [server/docs/deploy.md](../server/docs/depl
 | Settings | `~/.june/config/june.local.toml` |
 | Data | `~/.june/data` |
 | API key | `~/.june/data/secrets/anthropic_key`, readable only by you |
+| June's personality | `~/.june/SOUL.md`, copied from the release by the install line. A copy you edited is kept |
 | Log (Mac) | `~/Library/Logs/june-server.log` |
 | Log (Linux) | `journalctl --user -u june` |
 

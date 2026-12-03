@@ -24,6 +24,7 @@ from .brain_watch import SWITCH_FIX, first_words, switch_note
 from .checks import ANTHROPIC_VERSION, Tools, _kind_of, answer, chromium_installed, claude_answers, healthy, playwright_present
 from .config import ConfigError, KeyFileError, Settings, claude_key, claude_key_file, load_settings
 from .home import View, load_view, resolve_config
+from .pair_page import CANT_APPROVE, plain_http_only
 from .probe import models_at
 from .sentinel import Sentinel
 from .tunnel import CONFIG_FILE, CONNECT_PATHS, is_public_tunnel, read_routes, restart_hint, running_tunnel
@@ -200,6 +201,14 @@ class Doctor:
         fix = f"tailscale serve --bg {self.view.port}" if host.endswith(".ts.net") else "june setup"
         return fail("Public URL", f"{address} does not answer", fix)
 
+    def approving(self) -> list[Line]:
+        """A phone that reaches June only over plain http can read June and can't approve: the server takes an
+        approval over https, from this machine or over Tailscale (routes/proposals.py). Said when that is the case."""
+        view = self.view
+        if plain_http_only(view.public_url, view.host, self.t.container):
+            return [warn("Approving", CANT_APPROVE, "run june setup and pick Tailscale")]
+        return []
+
     def tunnel(self) -> list[Line]:
         """The Claude app's public address carries /mcp, /oauth and /.well-known, and none of the rest of June.
 
@@ -288,7 +297,8 @@ class Doctor:
         found = find_soul(configured, start=self.view.base)
         if found is not None and found.is_file():
             return ok("SOUL.md", str(found))
-        return fail("SOUL.md", "not found, so June has no personality", "june setup")
+        # Setup downloads nothing: the installer copies the file from the release (deploy/install.sh).
+        return fail("SOUL.md", "not found, so June has no personality", f"run the install line again, or copy SOUL.md from the repository into {self.view.base}")
 
     def command_sandbox(self) -> Line:
         """Whether commands June runs after your approval are fenced in."""
@@ -370,6 +380,7 @@ class Doctor:
             self.key_file(),
             self.service(),
             self.public_address(),
+            *self.approving(),
             *self.tunnel(),
             self.browser(),
             self.bitwarden(),
