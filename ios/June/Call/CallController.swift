@@ -19,6 +19,8 @@ final class CallController {
     private(set) var elapsed = 0
     /// A problem that doesn't end the call, such as the server having no model.
     private(set) var notice: String?
+    /// How long each step of the latest turns took on this phone, newest last (for the debug readout and tests).
+    private(set) var timings: [TurnTiming] = []
 
     @ObservationIgnored private let audio = CallAudio()
     @ObservationIgnored private let listener = CallListener()
@@ -152,6 +154,8 @@ final class CallController {
         youCaption = text
         callState = .thinking
         notice = nil
+        timings.append(TurnTiming(turn: id, heard: turns.lastHeard, sent: Self.now()))
+        if timings.count > 20 { timings.removeFirst() }
         guard let connection else { return }
         Task { try? await connection.send(.say(id: id, text: text)) }
     }
@@ -183,7 +187,8 @@ final class CallController {
                 juneCaption = ""
             }
             juneCaption += text
-            speak(splitter.add(text))
+            mark(turn, \.firstWords)
+            speak(splitter.add(text), for: turn)
         case .said(let turn, let text, let interrupted):
             if interrupted {
                 splitter.reset()
@@ -191,7 +196,7 @@ final class CallController {
                 droppedTurn = turn
             } else if turn != droppedTurn {
                 // Speak whatever is still buffered; the sentences already spoken are not repeated.
-                speak(splitter.flush())
+                speak(splitter.flush(), for: turn)
             }
             juneCaption = text
         case .card(let card):
@@ -201,9 +206,26 @@ final class CallController {
         }
     }
 
-    private func speak(_ sentences: [String]) {
+    private func speak(_ sentences: [String], for turn: String) {
+        guard !sentences.isEmpty else { return }
+        let first = timings.last(where: { $0.turn == turn }).map { $0.firstSpoken == nil } ?? false
+        mark(turn, \.firstSpoken)
         guard !Self.usesFakeMic else { return }
-        for sentence in sentences { audio.speak(sentence) }
+        for (n, sentence) in sentences.enumerated() {
+            var onStart: (@Sendable (TimeInterval) -> Void)?
+            if first && n == 0 {
+                onStart = { [weak self] at in
+                    Task { @MainActor in self?.mark(turn, \.firstAudio, at: at) }
+                }
+            }
+            audio.speak(sentence, onStart: onStart)
+        }
+    }
+
+    /// Notes when a step of a turn first happened. Later times for the same step are ignored.
+    private func mark(_ turn: String, _ step: WritableKeyPath<TurnTiming, TimeInterval?>, at time: TimeInterval? = nil) {
+        guard let i = timings.lastIndex(where: { $0.turn == turn }), timings[i][keyPath: step] == nil else { return }
+        timings[i][keyPath: step] = time ?? Self.now()
     }
 
     private func markLive() {
