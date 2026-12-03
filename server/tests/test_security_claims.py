@@ -30,6 +30,8 @@ TEST = re.compile(r"`([\w./-]+\.py)::(\w+)`")
 PULL_REQUEST = re.compile(r"\bPR \d+\b|\bno PR yet\b|\bno PR planned\b")
 NONE = {"none", "-", "—", ""}
 MARKS = {"skip", "skipif", "xfail"}
+# Tools every CI image and every Mac has. A skip that only waits for one of these to be installed still runs.
+EVERYWHERE = {"git", "ssh-keygen"}
 
 
 # --- reading the table ---------------------------------------------------------------------------
@@ -67,8 +69,31 @@ def dotted(node: ast.AST) -> str:
     return node.id if isinstance(node, ast.Name) else ""
 
 
+def only_waits_for_tools(expression: ast.AST) -> bool:
+    """True for ``pytest.mark.skipif(shutil.which("git") is None or shutil.which("ssh-keygen") is None, ...)``:
+    a condition made only of "this tool is not installed" for tools in EVERYWHERE."""
+    if not (isinstance(expression, ast.Call) and dotted(expression.func).endswith("skipif") and expression.args):
+        return False
+
+    def missing(test: ast.AST) -> bool:
+        if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.Or):
+            return all(missing(value) for value in test.values)
+        return (
+            isinstance(test, ast.Compare)
+            and len(test.ops) == 1 and isinstance(test.ops[0], ast.Is)
+            and isinstance(test.comparators[0], ast.Constant) and test.comparators[0].value is None
+            and isinstance(test.left, ast.Call) and dotted(test.left.func) == "shutil.which"
+            and len(test.left.args) == 1 and isinstance(test.left.args[0], ast.Constant)
+            and test.left.args[0].value in EVERYWHERE
+        )
+
+    return missing(expression.args[0])
+
+
 def may_not_run(expression: ast.AST, aliases: dict[str, str]) -> str | None:
     """'skip' or 'xfail' if this decorator or ``pytestmark`` value stops a test running (or from passing)."""
+    if only_waits_for_tools(expression):
+        return None
     name = dotted(expression)
     name = aliases.get(name, name)
     last = name.rsplit(".", 1)[-1]
@@ -246,6 +271,27 @@ def test_a_row_that_holds_cannot_name_a_test_that_does_not_run_and_pass(folder, 
 
 def test_a_test_in_a_file_that_is_skipped_as_a_whole_does_not_count(folder):
     assert wrong_with(folder, row(tests="`tests/test_marked.py::test_a`"))
+
+
+def test_a_skip_that_only_waits_for_git_or_ssh_keygen_still_runs(folder):
+    (folder / "tests" / "test_tools.py").write_text(
+        "import shutil\nimport pytest\n"
+        "pytestmark = pytest.mark.skipif(shutil.which('git') is None or shutil.which('ssh-keygen') is None, reason='x')\n"
+        "def test_a(): pass\n"
+    )
+    (folder / "tests" / "test_other_tool.py").write_text(
+        "import shutil\nimport pytest\n"
+        "pytestmark = pytest.mark.skipif(shutil.which('bwrap') is None, reason='x')\n"
+        "def test_a(): pass\n"
+    )
+    (folder / "tests" / "test_mixed.py").write_text(
+        "import shutil, sys\nimport pytest\n"
+        "pytestmark = pytest.mark.skipif(shutil.which('git') is None or sys.platform == 'darwin', reason='x')\n"
+        "def test_a(): pass\n"
+    )
+    assert wrong_with(folder, row(tests="`tests/test_tools.py::test_a`")) == []
+    assert wrong_with(folder, row(tests="`tests/test_other_tool.py::test_a`"))  # bwrap is not everywhere
+    assert wrong_with(folder, row(tests="`tests/test_mixed.py::test_a`"))  # a skip for another reason too
 
 
 def test_a_test_in_a_file_that_is_not_there_does_not_count(folder):
