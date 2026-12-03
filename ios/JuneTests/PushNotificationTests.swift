@@ -341,3 +341,27 @@ struct PushWakeTests {
         #expect(modes.contains("audio"))   // still there
     }
 }
+
+/// The silent push that says the phone has tasks, as the server sends it.
+@MainActor
+@Suite(.serialized)
+struct PhoneTasksWakeTests {
+    @Test func onlyAPushSayingThereAreTasksIsWanted() {
+        #expect(PhoneTasks.wants(["aps": ["content-available": 1], "june": ["tasks": true]]))
+        #expect(!PhoneTasks.wants(["aps": ["content-available": 1]]))
+        #expect(!PhoneTasks.wants(["june": ["tasks": false]]))
+        #expect(!PhoneTasks.wants(["june": ["link": "june://today"]]))
+    }
+
+    @Test func iosIsToldHowTheWakeWent() {
+        #expect(PhoneTasks.result(for: PhoneTaskOutcome(done: 2, failed: 0)) == .newData)
+        #expect(PhoneTasks.result(for: PhoneTaskOutcome(done: 2, failed: 1)) == .failed)
+        #expect(PhoneTasks.result(for: PhoneTaskOutcome(done: 0, failed: 0, skipped: 3)) == .noData)
+        #expect(PhoneTasks.result(for: PhoneTaskOutcome()) == .noData)
+    }
+
+    @Test func aPushThatIsNotAboutTasksRunsNothing() async {
+        #expect(await PhoneTasks.wake(["aps": ["content-available": 1]]) == .noData)
+        #expect(await PhoneTasks.wake(["june": ["link": "june://today"]]) == .noData)
+    }
+}
