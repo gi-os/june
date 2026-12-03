@@ -138,3 +138,38 @@ def test_a_release_key_allowed_only_for_tags_doesnt_sign_the_catalog(tmp_path):
     tags_only = tmp_path / "tags_only"
     tags_only.write_text(signer.signers.read_text().replace('namespaces="git,june-catalog"', 'namespaces="git"'))
     assert Catalog(catalog, tmp_path / "serial", signers=tags_only).load().problem.startswith("The release key isn't allowed to sign the catalog")
+
+
+@needs_ssh_keygen
+def test_a_broken_catalog_update_doesnt_stop_the_others(tmp_path):
+    catalog, signer = signed_copy(tmp_path)
+    rig = make_rig(tmp_path / "rig")
+    rig.packages.catalog = Catalog(catalog, tmp_path / "serial", signers=signer.signers)
+
+    async def scenario():
+        for package_id in ("june.spending-watch", "june.countdown"):  # the newest first in the pass: Countdown, which fails
+            proposal = await rig.packages.install_from_catalog(package_id)
+            assert (await rig.approve(proposal.id)).startswith("done")
+        countdown = rig.packages.store.by_package("june.countdown")
+        countdown.updated_at = "2099-01-01T00:00:00+00:00"  # so the pass meets it first
+        rig.packages.store.save(countdown)
+        assert [record.package_id for record in rig.packages.store.all()][0] == "june.countdown"
+        app = catalog / "apps" / "june.countdown"
+        (app / "app.toml").write_text((app / "app.toml").read_text().replace('version = "1.0.0"', 'version = "1.0.1"'))
+        text = (catalog / "index.toml").read_text()
+        was = parse_index(text).find("june.countdown").digest
+        text = text.replace("serial = 1", "serial = 2").replace(f'version = "1.0.0"\ndigest = "{was}"', f'version = "1.0.1"\ndigest = "{read(app, trusted=True, catalog=True).digest}"')
+        text += '\n[[withdrawn]]\nid = "june.spending-watch"\nversions = ["1.0.0"]\nwhy = "Added up refunds wrong"\n'
+        (catalog / "index.toml").write_text(text)
+        signer.sign(catalog)
+
+        async def broken(*args, **kwargs):
+            raise RuntimeError("its tools didn't start")
+
+        rig.packages._apply_update = broken  # the first app's update fails after its rollback
+        return await rig.packages.sync_catalog()
+
+    said = play(scenario)
+    assert "couldn't update Countdown" in said
+    watch = rig.packages.store.by_package("june.spending-watch")
+    assert watch.paused and "Added up refunds wrong" in watch.paused_why

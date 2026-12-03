@@ -217,16 +217,17 @@ class Packages:
         for record in self.store.all():
             if record.origin != "catalog":
                 continue
-            if (why := index.pulled(record.package_id, record.version)) and not record.paused:
-                self.june_pauses(record.install_id, f"The catalog withdrew {record.name} {record.version}: {why}")
+            if (pulled := index.pulled(record.package_id, record.version)) and not record.paused:
+                self.june_pauses(record.install_id, f"The catalog withdrew {record.name} {record.version}: {pulled}")
                 said.append(f"paused {record.name}")
             newest = index.latest(record.package_id)
             if newest is None or newest.key() <= tuple(int(n) for n in record.version.split(".")):
                 continue
             try:
                 done = await self.update(record.install_id, self.catalog.package(newest).folder, "catalog", newest.reviewed)
-            except (ApiError, ManifestError) as problem:
-                log.warning("catalog update of %s: %s", record.install_id, problem)
+            except Exception as problem:  # one app's broken update (rolled back already) never stops the others
+                log.warning("catalog update of %s: %s", record.install_id, why(problem))
+                said.append(f"couldn't update {record.name}")
                 continue
             said.append(f"{done['done']} {record.name}")
         return said
