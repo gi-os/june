@@ -701,3 +701,12 @@ def test_what_leaves_is_scanned_for_secrets_itself():
     question = private + " What does my pass" + "word is correct-horse-battery-staple mean?"
     asked = check_question(question, PrivacyStore(1.0))
     assert asked.outcome == "refused" and asked.question == "" and "password" in " ".join(asked.left_out)
+
+
+
+def test_leaving_a_sentence_out_doesnt_make_a_code_of_its_neighbours():
+    question = ("How do I reset the pairing code? I need this for my heart monitor because its display is hard to read "
+                "during workouts and I want to see my readings on a bigger screen. Does the model 123456 receiver support this?")
+    asked = check_question(question, PrivacyStore(1.0))
+    assert asked.outcome == "reworded" and asked.left_out == ("health",)
+    assert asked.question == "How do I reset the pairing code? Does the model 123456 receiver support this?"
