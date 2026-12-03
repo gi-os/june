@@ -919,3 +919,18 @@ def test_model_box_news_waits_out_quiet_hours_that_last_most_of_a_day(phone, fak
     now["now"] = at(12, 30, day=3)
     sweep(phone)
     until(lambda: len(fake.pushes) == 1)
+
+
+def test_a_quiet_outage_that_was_dropped_does_not_use_up_the_all_clear_for_the_next_one(phone, fake, now):
+    now["now"] = at(23, 0)
+    notifier = june(phone).notifier
+    notifier.notify(Note(kind="needs_you", key="brain:down", title="June can't think right now", card_id="card_brain_down"))
+    sweep(phone)
+    notifier.notify(Note(kind="needs_you", key="brain:back", title="June is back", card_id="card_brain_down"))
+    sweep(phone)
+    now["now"] = at(14, 0, day=3)  # a later outage, in the day this time
+    notifier.notify(Note(kind="needs_you", key="brain:down", title="June can't think right now", card_id="card_brain_down"))
+    notifier.notify(Note(kind="needs_you", key="brain:back", title="June is back", card_id="card_brain_down"))
+    sweep(phone)
+    until(lambda: len(fake.pushes) == 2)
+    assert [p.body["aps"]["alert"]["title"] for p in fake.pushes] == ["June can't think right now", "June is back"]

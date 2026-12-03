@@ -865,8 +865,7 @@ class Notifier:
             if in_quiet_hours(settings, now) and note.kind != "reminders":
                 if note.kind == "needs_you":
                     if note.key == "brain:back" and self._parked.pop("brain:down", None) is not None:
-                        self.store.mark(note.key, note.kind)
-                        return "dropped"  # it went down and came back while they were asleep: nothing to tell
+                        return "dropped"  # it went down and came back while they were asleep: nothing to tell (and the key stays free for the next time)
                     if note.key.startswith("brain:"):
                         self._parked.setdefault(note.key, (note, now))  # told once: nothing else builds it again
                     return "held"  # waits for the end of the quiet hours, unless it expires first
