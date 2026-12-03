@@ -1320,12 +1320,16 @@ class State:
         expires = self.proposals.get(proposal_id).expires_at if proposal_id and self.proposals.has(proposal_id) else None
         if expires is None:
             return await run.ask(asked)
-        try:
-            return await asyncio.wait_for(run.ask(asked), max(0.0, (expires - clock.now()).total_seconds()))
-        except TimeoutError:
-            self.proposals.expire(proposal_id)
-            run.emit("status", {"status": "working"})
-            return "deny"
+        waiting = asyncio.ensure_future(run.ask(asked))
+        done, _ = await asyncio.wait({waiting}, timeout=max(0.0, (expires - clock.now()).total_seconds()))
+        if done:
+            return waiting.result()
+        self.proposals.expire(proposal_id)  # only if still waiting: an approval given just now stands
+        if self.proposals.get(proposal_id).status != "expired":
+            return await waiting  # approved (or denied) at the last moment: its answer is on its way to the task
+        waiting.cancel()
+        run.emit("status", {"status": "working"})
+        return "deny"
 
     def _desk_proposal(self, run, data: dict, kind: str = "command.run", folder: str = "", target: str = "") -> None:
         """A Desk approval is a proposal too (contract 0.10): the app approves it with ``POST /proposals/{id}``,

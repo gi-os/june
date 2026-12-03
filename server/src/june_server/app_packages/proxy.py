@@ -35,7 +35,6 @@ import socket
 import ssl
 import tempfile
 import threading
-import zlib
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -156,26 +155,30 @@ class AppCA:
             return context
 
 
-def _plain(body: bytes | bytearray, headers: list[tuple[str, str]]) -> bytes:
-    """An answer's body as text, for the token check: gzip and deflate are read; any other encoding is refused."""
+def _payload(body: bytes | bytearray, headers: list[tuple[str, str]], method: str) -> bytes:
+    """An answer's body as the app will read it, for the token check. Nothing is decompressed: the proxy asked for
+    ``Accept-Encoding: identity``, so an encoded body is refused rather than read. A chunked body is read through its
+    framing, so a token can't hide across two chunks. A HEAD answer has no body."""
+    if method == "HEAD" or not body:
+        return b""
     coding = ",".join(value.lower() for name, value in headers if name.lower() == "content-encoding").replace(" ", "")
-    if coding in ("", "identity"):
+    if coding not in ("", "identity"):
+        raise _Refused(502, "June asked the service for a plain answer and got an encoded one")
+    if not any(name.lower() == "transfer-encoding" and "chunked" in value.lower() for name, value in headers):
         return bytes(body)
-    data = bytes(body)
-    for step in reversed([part for part in coding.split(",") if part and part != "identity"]):
+    data, rest = bytearray(), bytes(body)
+    while True:
+        line, sep, rest = rest.partition(b"\r\n")
         try:
-            if step in ("gzip", "x-gzip"):
-                data = zlib.decompress(data, 16 + zlib.MAX_WBITS)
-            elif step == "deflate":
-                try:
-                    data = zlib.decompress(data)
-                except zlib.error:
-                    data = zlib.decompress(data, -zlib.MAX_WBITS)
-            else:
-                raise _Refused(502, "June reads a service's answers as plain text or gzip")
-        except zlib.error:
+            size = int(line.split(b";", 1)[0].strip() or b"x", 16)
+        except ValueError:
             raise _Refused(502, "The service's answer couldn't be read") from None
-    return data
+        if not sep or size < 0:
+            raise _Refused(502, "The service's answer couldn't be read")
+        if size == 0:
+            return bytes(data)
+        data += rest[:size]
+        rest = rest[size + 2:]
 
 
 def _write_private(path: Path, data: bytes) -> None:
@@ -386,7 +389,7 @@ class AppProxy:
                            *([f"Content-Length: {len(body)}"] if body or method not in READS else []), "Connection: close"]  # fmt: skip
                 upstream.write(("\r\n".join(request) + "\r\n\r\n").encode("latin-1") + body)
                 await upstream.drain()
-                status, got = await self._answer(remote, writer, secret)
+                status, got = await self._answer(remote, writer, secret, method)
             except (TimeoutError, ValueError, asyncio.IncompleteReadError, ssl.SSLError) as error:
                 raise _Refused(400, "Bad request") from error
         except _Refused as refused:
@@ -491,7 +494,7 @@ class AppProxy:
         return reader, writer
 
     @staticmethod
-    async def _answer(remote: asyncio.StreamReader, writer: asyncio.StreamWriter, secret: str = "") -> tuple[int, int]:
+    async def _answer(remote: asyncio.StreamReader, writer: asyncio.StreamWriter, secret: str = "", method: str = "GET") -> tuple[int, int]:
         """The site's answer, read whole (up to ``MOST_ANSWER``), then handed back into the room. An answer that holds
         the real token (a service that echoes it) never reaches the room. Returns its status and size."""
         async with asyncio.timeout(IDLE_SECONDS):
@@ -508,7 +511,7 @@ class AppProxy:
         del body[MOST_ANSWER:]
         kept = [f"{name}: {value}" for name, value in reply if name.lower() not in ("connection", "keep-alive", "proxy-connection")]
         forwarded = "\r\n".join([status_line, *kept]).encode("latin-1")  # what the service sent: the proxy's own line is left out
-        if secret and (secret.encode() in forwarded or secret.encode() in _plain(body, reply)):
+        if secret and (secret.encode() in forwarded or secret.encode() in _payload(body, reply, method)):
             raise _Refused(502, "The service sent its key back, so June kept its answer")
         head = forwarded + b"\r\nConnection: close\r\n\r\n"
         writer.write(head + bytes(body))
