@@ -204,7 +204,7 @@ struct SettingsView: View {
             store.pairingLink = nil
             store.pairingLinkMessage = nil
         }
-        .presentationDetents([.medium, .large])
+        .halfSheetDetents()
     }
 }
 

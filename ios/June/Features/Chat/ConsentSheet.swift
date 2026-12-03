@@ -54,7 +54,7 @@ struct ConsentSheet: View {
         .padding(.horizontal, 20).padding(.top, 24).padding(.bottom, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color.paper.ignoresSafeArea())
-        .presentationDetents([.medium, .large])
+        .halfSheetDetents()
         .presentationDragIndicator(.visible)
     }
 }

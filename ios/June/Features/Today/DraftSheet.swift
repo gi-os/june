@@ -91,7 +91,7 @@ struct DraftSheet: View {
             .onChange(of: subject) { _, _ in scheduleSave() }
             .onChange(of: to) { _, _ in scheduleSave() }
         }
-        .presentationDetents([.medium, .large])
+        .halfSheetDetents()
         .presentationDragIndicator(.visible)
     }
 

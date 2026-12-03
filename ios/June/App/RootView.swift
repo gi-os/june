@@ -98,6 +98,8 @@ struct RootView: View {
                 // is always reachable.
                 .consentSheet(wide: sheetsWide, enabled: activeSheet(wide: wide) == nil)
                 .environment(\.juneWide, wide)
+                // For sheets that open at half height: they need to know when the window is too short for that.
+                .environment(\.windowHeight, geo.size.height + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom)
         }
         .background(Color.paper.ignoresSafeArea())
         .alert("Tasks open in Desk on iPad and Mac.", isPresented: Bindable(store).showDeskNotice) {
