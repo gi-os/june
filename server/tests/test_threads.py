@@ -717,6 +717,10 @@ def test_threads_dont_wait_for_each_other(june):
         assert events_of(main)[-1][1]["text"] == "main's long answer"
 
 
+async def _hold_within(state, seconds: float) -> None:
+    await asyncio.wait_for(state._hold_browser(), seconds)
+
+
 def test_a_turn_using_the_browser_has_it_to_itself_until_it_ends(june):
     state = june.app.state.june
 
@@ -737,16 +741,17 @@ def test_a_turn_using_the_browser_has_it_to_itself_until_it_ends(june):
             order.append("second has it")
             state._let_go_of_browser()
 
-        await asyncio.gather(first(), second())
+        await asyncio.wait_for(asyncio.gather(first(), second()), 5)  # fails, never hangs, if a hold is never let go
         return order
 
     assert june.portal.call(two_turns) == ["first has it", "first ends", "second has it"]
     assert state._browser_holder is None
 
-    # A holder whose task ended without letting go doesn't keep it.
+    # A holder whose task ended without letting go doesn't keep it: a browser step run outside a chat turn (as
+    # test_browser's ``tool`` does) once kept the browser for good, and the next step waited forever.
     june.portal.call(state._hold_browser)
     assert state._browser_holder is not None and state._browser_holder.done()
-    june.portal.call(state._hold_browser)  # never waits
+    june.portal.call(_hold_within, state, 5)
 
     # A chat turn takes it at its first browser step and lets go when it ends.
     go = threading.Event()
