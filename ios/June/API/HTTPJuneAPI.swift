@@ -527,6 +527,16 @@ struct HTTPJuneAPI: JuneAPI {
         try check(response, data: data)   // 202
     }
 
+    // MARK: On the phone (v0.9)
+
+    func phoneTasks() async throws -> [PhoneTask] {
+        try await send(LossyList<PhoneTask>.self, makeRequest("GET", "phone/tasks")).elements
+    }
+
+    func reportPhoneTask(id: String, report: PhoneTaskReport) async throws {
+        try await sendEmpty(makeRequest("POST", "phone/tasks/\(id)", body: report))
+    }
+
     // MARK: Money
 
     func money() async throws -> MoneyResponse {

@@ -38,7 +38,7 @@ final class AccessibilityAuditTests: XCTestCase {
         // is ink on an opaque paper label (about 15:1).
         ("Learned", "Nov 26"), ("Learned", "Nov 27"), ("Learned", "Nov 28"), ("Learned", "Nov 29"), ("Learned", "Tonight"),
         // The system's own "Done" button in a sheet's navigation bar reports partial Dynamic Type support.
-        ("Proposal", "Done"), ("Wiki page", "Done"), ("What June Did", "Done"), ("Notifications", "Done"),
+        ("Proposal", "Done"), ("Wiki page", "Done"), ("Reminders", "Done"), ("What June Did", "Done"), ("Notifications", "Done"),
         // The chat's list is anchored at the bottom. The Dynamic Type check makes the text larger and compares the
         // screen before and after; the list moves up under these two lines and they no longer line up (the same
         // styles pass on every other screen).
@@ -53,6 +53,9 @@ final class AccessibilityAuditTests: XCTestCase {
         ("Notifications", "From"), ("Notifications", "To"),
         // On wide layouts the left page's last card sits under the ask bar's glass when the audit measures it.
         ("Proposal", "Ticket"),
+        // Today's cards stay in the accessibility tree under the Reminders sheet, and the audit measures them through
+        // the sheet's glass. They are audited on Today.
+        ("Reminders", "Show me"), ("Reminders", "Promise"), ("Reminders", "You said you'd reply"),
     ]
 
     /// Where a long screen is audited: as it opens, or scrolled to the end of its list.
@@ -339,6 +342,15 @@ final class AccessibilityAuditTests: XCTestCase {
         expandSheet(app)
         ignoresHiddenScreen = true
         try audit(app, screen: "Budget app", stops: [.start, .end], endMarker: last)
+    }
+
+    @MainActor
+    func testReminders() throws {
+        let app = launch(["-JuneTab", "today", "-JuneReminders", "YES"])
+        XCTAssertTrue(app.buttons["Mark Pay the water bill done"].waitForExistence(timeout: 15))
+        expandSheet(app)
+        ignoresHiddenScreen = true
+        try audit(app, screen: "Reminders")
     }
 
     @MainActor
