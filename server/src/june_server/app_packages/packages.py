@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import clock, intents
+from ..app_models import clean_blocks
 from ..errors import ApiError
 from ..sentinel import AuditError
 from ..models import Proposal, ProposalDetail
@@ -53,11 +54,17 @@ PREFIX = "mcp__"  # an app's tools reach the model as mcp__<install id>__<tool>,
 MOST_APPS = 30
 NOTES_A_DAY = 50  # per app
 HIGH_PUSHES_A_DAY = 2  # per app
+NEEDS_SETTINGS = "Needs its settings"  # an app with a required setting, until the owner sets it
 FREE_READS = 20  # after outside text, read calls per app per task that run without asking (if their words pass)
 # The exit rule's words: runs of letters or digits in any script, of any length, with their attached marks, compared
 # after NFKC and case folding (so full-width forms are the same word). Between them only a few plain separators.
 SEPARATORS = frozenset(" .,:;'\"!?()-/&+#_")
 MOST_BETWEEN = 3  # separators between two words: a short run, so they can't spell anything out themselves
+
+
+def unset(record: Record, manifest: Manifest) -> list[str]:
+    """The required settings the owner hasn't set yet: until they do, the app's view and background part don't run."""
+    return [setting.id for setting in manifest.settings if setting.required and not str(record.settings.get(setting.id, "")).strip()]
 
 
 def model_name(install_id: str, tool: str) -> str:
@@ -296,6 +303,8 @@ class Packages:
             newest = index.latest(record.package_id)
             if newest is None or newest.key() <= tuple(int(n) for n in record.version.split(".")):
                 continue
+            if record.skipped and newest.key() <= tuple(int(n) for n in record.skipped.split(".")):
+                continue  # the owner rolled back from this one (or a later one): only a newer one goes in by itself
             try:
                 done = await self.update(record.install_id, self.catalog.package(newest).folder, "catalog", newest.reviewed)
             except Exception as problem:  # one app's broken update (rolled back already) never stops the others
@@ -593,10 +602,18 @@ class Packages:
                 if tool.klass == "read" and (hints.get("destructiveHint") is True or hints.get("readOnlyHint") is False):
                     log.info("%s: %s reads by its manifest, but its hints say it changes things", record.install_id, tool.name)
             self.store.save(record)
+        # Strict: a part that fails its first run fails the install (nothing is kept), where a later refresh keeps the
+        # last good view and a later background run is tried again. An app with a required setting can't run until the
+        # owner sets it, which they do after install: its first runs wait, and its view draws once the setting is saved.
+        if unset(record, manifest):
+            if manifest.view or manifest.background:
+                record.problem = NEEDS_SETTINGS
+                self.store.save(record)
+            return
         if manifest.view:
-            await self.look(record.install_id)
+            await self.look(record.install_id, strict=True)
         if manifest.background and not manifest.accounts:
-            await self.run_background(record.install_id, "install")  # its notes too, checked and kept
+            await self.run_background(record.install_id, "install", strict=True)  # its notes too, checked and kept
 
     # --- updates --------------------------------------------------------------------------------------
 
@@ -618,7 +635,8 @@ class Packages:
         more = more_reach(record.reach, new_reach)
         if origin == "catalog" and record.origin == "catalog" and not more:
             await self._apply_update(record, package, origin, reviewed, new_reach)
-            self.store.did("updated", f"Updated {manifest.name} to {manifest.version}", install_id=install_id, undo="Roll back", on_her_own=True)
+            self.store.did("updated", f"Updated {manifest.name} to {manifest.version}", install_id=install_id, undo="Roll back", on_her_own=True,
+                           undo_args={"version": manifest.version})
             return {"done": "updated"}
         staged = self.store.stage(package)
         lines = [f"Update {manifest.name} from {record.version} to {manifest.version}", f"Package: {manifest.id}",
@@ -655,7 +673,8 @@ class Packages:
                 return False, f"Nothing changed: {why(problem)}."
             finally:
                 shutil.rmtree(staged, ignore_errors=True)
-            self.store.did("updated", f"Updated {manifest.name} to {manifest.version}", install_id=install_id, undo="Roll back", entry_key=f"proposal:{proposal.id}")
+            self.store.did("updated", f"Updated {manifest.name} to {manifest.version}", install_id=install_id, undo="Roll back", entry_key=f"proposal:{proposal.id}",
+                           undo_args={"version": manifest.version})
             return True, f"Updated {manifest.name}."
 
         self.proposals.add(
@@ -737,6 +756,10 @@ class Packages:
         )  # fmt: skip
 
         async def approved() -> tuple[bool, str]:
+            # The same check an install passes: Never for new apps (Autonomy) holds the changed tools held, even for a card made before.
+            decision = await self.gate.check("app.install", record.install_id, f"changed tools of {record.name}")
+            if decision.denied:
+                return False, decision.reason or "June may not use changed apps now"
             fresh = self.get(record.install_id)
             if any(fresh.pins.get(name) != sha for name, sha in pins.items()):
                 return False, "They changed again since this card was made."
@@ -748,12 +771,39 @@ class Packages:
         self.proposals.add(proposal, action=approved, intent=intents.parts("app.install", record.install_id, "".join(f"{line}\n" for line in lines), at_least="auth"))
         return proposal
 
+    def can_put_back(self, install_id: str, aside: str) -> bool:
+        folder = self.store.root / ".removed" / aside
+        return aside.startswith(f"{install_id}.") and "/" not in aside and folder.is_dir() and not self.store.taken(folder)
+
+    async def take_back_update(self, install_id: str, version: str) -> Record:
+        """What June Did's Roll back: the version before ``version``, while the app is still on it. Its tools room
+        stops, so the next call starts the code it rolled back to, and the catalog doesn't put ``version`` in again."""
+        if not self.store.has(install_id) or self.store.get(install_id).version != version:
+            raise ApiError(409, "conflict", "It changed since, so this can't be undone")
+        record = self.roll_back(install_id)
+        await self.runtime.stop(install_id)
+        return record
+
     def roll_back(self, install_id: str) -> Record:
         record = self.store.roll_back(install_id)
         if record is None:
             raise ApiError(409, "conflict", "There's no earlier version to go back to")
         self.store.did("changed", f"Rolled {record.name} back to {record.version}", install_id=install_id)
         return record
+
+    def put_back(self, install_id: str, aside: str) -> Record:
+        """What June Did's Put back: the app as it was removed, from ``.removed/``. Accounts sign in again."""
+        if not (aside.startswith(f"{install_id}.") and "/" not in aside and ".." not in aside):
+            raise ApiError(409, "conflict", "This can't be put back")
+        folder = self.store.root / ".removed" / aside
+        if not folder.is_dir():
+            raise ApiError(409, "conflict", "This can't be put back any more")  # gone after 7 days
+        if self.store.taken(folder):
+            raise ApiError(409, "conflict", "It's installed again")
+        try:
+            return self.store.put_back(folder)
+        except FileExistsError:
+            raise ApiError(409, "conflict", "It's installed again") from None
 
     # --- remove ---------------------------------------------------------------------------------------
 
@@ -780,7 +830,8 @@ class Packages:
                 if grant.target.startswith(f"{install_id}/"):
                     self.grants.revoke(grant.id, by="app removed")
         until = (self._now() + dt.timedelta(days=7)).isoformat()
-        return self.store.did("removed", f"Removed {record.name}", install_id=install_id, undo="Put back", until=until)
+        return self.store.did("removed", f"Removed {record.name}", install_id=install_id, undo="Put back", until=until,
+                              undo_args={"aside": holder["aside"].name})
 
     # --- modes, pause, settings -----------------------------------------------------------------------
 
@@ -804,6 +855,8 @@ class Packages:
         wanted: dict[str, Any] = {}
         if "settings" in body and body["settings"] is not None:
             record.settings = {**record.settings, **self._settings(manifest, body["settings"])}
+            if record.problem == NEEDS_SETTINGS and not unset(record, manifest):
+                record.problem = ""  # set now: the view draws (``change``), and the background part runs when it's due
         if body.get("notes_muted") is not None:
             record.notes_muted = bool(body["notes_muted"])
         if body.get("mode") is not None:
@@ -829,7 +882,8 @@ class Packages:
             out["proposal"] = proposal
         return out
 
-    def _settings(self, manifest: Manifest, values: dict) -> dict:
+    @staticmethod
+    def _settings(manifest: Manifest, values: dict) -> dict:
         if not isinstance(values, dict):
             raise ApiError(422, "invalid_request", "settings are names and values")
         kept = {}
@@ -981,7 +1035,7 @@ class Packages:
     def _data(self, manifest: Manifest) -> dict:
         return self._data_for(list(manifest.reads)) if manifest.reads else {}
 
-    async def look(self, install_id: str, action: str | None = None, values: dict | None = None) -> list:
+    async def look(self, install_id: str, action: str | None = None, values: dict | None = None, *, strict: bool = False) -> list:
         """Run the view: its blocks, kept as the last good view. The view gets the owner's data (the kinds granted),
         its own state, every account's cache and the settings; it has no network."""
         record = self.get(install_id)
@@ -1001,19 +1055,43 @@ class Packages:
             request["settings"] = record.settings
         try:
             out, _ = await self.runtime.run_part(record, manifest, "view", request)
+            if not isinstance(out.get("blocks"), list):  # an empty list is a view; no list at all is a failed run
+                raise RunFailed("What it printed has no blocks list")
         except RunFailed as problem:
+            if strict:
+                raise RunFailed(f"its view didn't run ({str(problem).rstrip('.')[:120]})") from None
             self._view_outcome(install_id, "Couldn't refresh")
             log.info("%s view: %s", install_id, problem)
             return self.store.view(install_id)
-        blocks = out.get("blocks") if isinstance(out.get("blocks"), list) else []
+        # The same blocks a 0.9 app draws, checked the same way (a block that doesn't fit is dropped on its own), so a
+        # form's action can be checked against them when the owner sends it.
+        blocks = clean_blocks(out["blocks"])[0]
         if isinstance(out.get("state"), dict):
             try:
                 self.store.save_state(install_id, out["state"])
             except ValueError:
                 pass
-        self.store.save_view(install_id, blocks[:200])
+        self.store.save_view(install_id, blocks[:200], record.settings)
         self._view_outcome(install_id, "")
         return blocks[:200]
+
+    async def view_now(self, install_id: str) -> dict:
+        """The view, drawn again first when its settings changed since it was last drawn (or it never was). A paused
+        app, or one this server can't run, shows its last view without running; a run that fails keeps the last good
+        view and is tried again next time."""
+        record = self.get(install_id)
+        manifest = self.store.manifest(record)
+        if (manifest.view and self.status(record, manifest) not in ("paused", "needs_workroom") and not unset(record, manifest)
+                and self.store.drawn_with(install_id) != record.settings):
+            await self.look(install_id)
+        return self.view(install_id)
+
+    async def change(self, install_id: str, body: dict) -> dict:
+        """``PATCH /apps/{id}``: ``patch``, then the view drawn with the new settings."""
+        out = self.patch(install_id, body)
+        if body.get("settings") is not None:
+            out["app"] = await self.view_now(install_id)
+        return out
 
     def _view_outcome(self, install_id: str, problem: str) -> None:
         """Only the view's own outcome, on the record as it is now: a run takes seconds, and what changed meanwhile (an
@@ -1026,14 +1104,14 @@ class Packages:
             current.problem = problem
             self.store.save(current)
 
-    async def background(self, install_id: str, reason: str = "schedule") -> list[dict]:
+    async def background(self, install_id: str, reason: str = "schedule", *, strict: bool = False) -> list[dict]:
         """One background run per account (or one for the app), each in a fresh room. ``app.run`` passes the gate
         first: a pause stops it. Returns each run's output with its account; notes are checked by the caller."""
         from .. import gate as hands
 
         record = self.get(install_id)
         manifest = self.store.manifest(record)
-        if not manifest.background or record.paused or self.gate.paused:  # app.run is allowed while paused; runs aren't
+        if not manifest.background or record.paused or self.gate.paused or unset(record, manifest):  # app.run is allowed while paused; runs aren't
             return []
         today = self._now().date().isoformat()
         runs = record.runs if record.runs and record.runs[0] == today else [today, 0]
@@ -1064,6 +1142,8 @@ class Packages:
             try:
                 out, _ = await self.gate.do(decision, hands.Hand("run an app", go), target=record.install_id)
             except Exception as problem:
+                if strict:
+                    raise RunFailed(f"its background part didn't run ({why(problem).rstrip('.')[:120]})") from None
                 log.info("%s background: %s", install_id, str(problem)[:120])
                 continue
             if isinstance(out.get("cache"), dict):
@@ -1072,6 +1152,8 @@ class Packages:
                 except ValueError:
                     pass
             outs.append({"account": account.id if account else "", "out": out})
+        if not self.store.has(install_id):  # removed while it ran: nothing it made is kept, and its notes aren't taken
+            return []
         fresh = self.get(install_id)
         fresh.runs = runs
         if started:  # a run that never started (no account signed in, the gate said no) keeps its slot for later
@@ -1097,15 +1179,18 @@ class Packages:
             out["more"] = True
         return out
 
-    async def run_background(self, install_id: str, reason: str = "schedule") -> list[Note]:
-        """A background run, then its notes: checked, kept, shown, and acted on through links and the gate."""
-        outs = await self.background(install_id, reason)
+    async def run_background(self, install_id: str, reason: str = "schedule", *, strict: bool = False) -> list[Note]:
+        """A background run, then its notes: checked, kept, shown, and acted on through links and the gate. ``strict``
+        (an install's first run) raises when the run fails."""
+        outs = await self.background(install_id, reason, strict=strict)
         taken: list[Note] = []
         for run in outs:
-            taken += await self.take_notes(install_id, run["account"], run["out"])
+            if not self.store.has(install_id):
+                break
+            taken += await self.take_notes(install_id, run["account"], run["out"], strict=strict)
         return taken
 
-    async def take_notes(self, install_id: str, account: str, out: dict) -> list[Note]:
+    async def take_notes(self, install_id: str, account: str, out: dict, *, strict: bool = False) -> list[Note]:
         record = self.get(install_id)
         manifest = self.store.manifest(record)
         now = self._now()
@@ -1116,6 +1201,8 @@ class Packages:
         try:
             notes = check_notes(out, app_id=install_id, account=account, tools=tools, hosts=set(record.hosts), now=now)
         except NotesError as problem:
+            if strict:  # an install's first run: notes that don't check fail it, as a run that failed does
+                raise RunFailed(f"its background part's notes didn't check ({str(problem).rstrip('.')[:120]})") from None
             record.problem = "Couldn't check"
             self.store.save(record)
             log.info("%s notes: %s", install_id, problem)

@@ -131,6 +131,8 @@ class ActionSettings:
     # Whether June may put a card saved in the password manager into a checkout. Off, she
     # hands checkout to you in the browser. On, she still needs both caps above.
     pay_with_saved_card: bool = False
+    # The one currency the server counts money in (the caps above, and the limits in Autonomy). An ISO code.
+    currency: str = "USD"
 
 
 @dataclass(frozen=True)
@@ -290,8 +292,18 @@ class ConnectorSettings:
     add: tuple[ConnectorEntry, ...] = ()  # more services, each with its own MCP address
     off: tuple[str, ...] = ()  # ids that stay off: never suggested, never connected
     suggest: bool = True  # June may suggest one when she sees a use for it
+    # Sign in with a client ID metadata document (the current MCP spec): the client_id is the https address of a small
+    # public document. ``client_metadata_url`` is your own, at a public address, whose sign-ins come back to
+    # ``<base>/connectors/callback``. Left out, the project's shared document is used and sign-ins come back to the app
+    # link june://oauth/callback. ``metadata_documents = false`` keeps the 0.9 registration for every service.
+    client_metadata_url: str = ""
+    metadata_documents: bool = True
 
     def __post_init__(self) -> None:
+        if self.client_metadata_url:
+            parts = urlsplit(self.client_metadata_url)
+            if parts.scheme != "https" or not parts.hostname or parts.path in ("", "/"):
+                raise ValueError("[connectors] client_metadata_url is an https address with a path, like https://example.org/june/client.json")
         ids = [entry.id for entry in self.add]
         if len(set(ids)) != len(ids):
             raise ValueError("[[connectors.add]]: two services have the same id")
@@ -319,7 +331,10 @@ def _connectors(table: dict) -> ConnectorSettings:
     off = table.get("off", [])
     if not isinstance(off, list):
         raise ValueError("[connectors] off is a list")
-    return ConnectorSettings(add=tuple(built), off=tuple(off), suggest=bool(table.get("suggest", True)))
+    return ConnectorSettings(
+        add=tuple(built), off=tuple(off), suggest=bool(table.get("suggest", True)),
+        client_metadata_url=str(table.get("client_metadata_url", "")), metadata_documents=bool(table.get("metadata_documents", True)),
+    )
 
 
 def _mcp(table: dict) -> McpSettings:
@@ -360,6 +375,20 @@ class WorkerSettings:
     enabled: bool = True
     quiet_hours: str = ""  # "23:00-07:00": no background work between these times; empty means none
     cloud_daily_tokens: int = 20_000  # on a Claude brain, the most background work may use in a day
+
+
+@dataclass(frozen=True)
+class BudgetSettings:
+    """What chat, Desk tasks and calls may use in a day when the brain is a cloud model (``[brain] provider = "claude"``).
+
+    Counted in tokens (what Claude says a call used: what went in, new cache entries and what came out), per
+    local day. 0 turns a budget off. Background work has its own, ``[worker] cloud_daily_tokens``. A model at
+    home has none of these: nothing is counted and nothing is refused.
+    """
+
+    chat_daily_tokens: int = 400_000
+    tasks_daily_tokens: int = 1_000_000
+    calls_daily_tokens: int = 150_000
 
 
 def _quiet_hours(value) -> str:
@@ -424,6 +453,7 @@ class Settings:
     meetings: MeetingSettings = field(default_factory=MeetingSettings)
     checkins: CheckinSettings = field(default_factory=CheckinSettings)
     worker: WorkerSettings = field(default_factory=WorkerSettings)
+    budgets: BudgetSettings = field(default_factory=BudgetSettings)
     workroom: WorkroomSettings = field(default_factory=WorkroomSettings)
     push: PushSettings = field(default_factory=PushSettings)
 
@@ -482,6 +512,21 @@ def _switch(value) -> bool:
     return value
 
 
+def _currency(value) -> str:
+    """An ISO currency code such as "USD", checked, so a typo stops the server at startup."""
+    text = str(value).strip().upper()
+    if not re.fullmatch(r"[A-Z]{3}", text):
+        raise ValueError('[actions] currency is a three-letter code such as "USD"')
+    return text
+
+
+def _tokens(value) -> int:
+    """A token budget: a whole number of 0 or more (0 turns it off)."""
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError("a budget is a whole number of tokens, 0 or more (0 turns it off)")
+    return value
+
+
 def _section(cls, table: dict, **converters):
     """Build a settings dataclass from a TOML table, ignoring unknown keys."""
     known = {name for name in cls.__dataclass_fields__}
@@ -517,7 +562,7 @@ def load_settings(path: Path | None = None) -> Settings:
         connectors=_connectors(raw.get("connectors", {})),
         research=_section(ResearchSettings, raw.get("research", {}), search_url=str),
         privacy=_section(PrivacySettings, raw.get("privacy", {})),
-        actions=_section(ActionSettings, raw.get("actions", {}), daily_spending_cap=str, per_purchase_cap=str, pay_with_saved_card=_switch),
+        actions=_section(ActionSettings, raw.get("actions", {}), daily_spending_cap=str, per_purchase_cap=str, pay_with_saved_card=_switch, currency=_currency),
         meeting_services=tuple(
             _section(MeetingServiceSettings, table, list_args=tuple) for table in raw.get("meeting_services", [])
         ),
@@ -534,6 +579,7 @@ def load_settings(path: Path | None = None) -> Settings:
             start=_time_of_day,
             end=_time_of_day,
         ),
+        budgets=_section(BudgetSettings, raw.get("budgets", {}), chat_daily_tokens=_tokens, tasks_daily_tokens=_tokens, calls_daily_tokens=_tokens),
         worker=_section(WorkerSettings, raw.get("worker", {}), quiet_hours=_quiet_hours, cloud_daily_tokens=int),
         workroom=_section(WorkroomSettings, raw.get("workroom", {}), use=str, backend=str, tools_on_server=tuple),
         push=_section(PushSettings, raw.get("push", {}), key_file=str, key_id=str, team_id=str, bundle_id=str),

@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import datetime as dt
+from decimal import Decimal
 import hashlib
 import json
 import os
@@ -747,6 +748,9 @@ def test_a_grant_is_signed_checked_and_handed_to_the_grants_store(server):
     fails(phone.approve(newcomer.paired["proposal_id"], grant="task"), 422, "invalid_request")
     fails(phone.approve("prop_table", key="tap", grant="until", grant_until=until), 422, "invalid_request")
     assert grants.made == []
+    # Grants may spend only up to the daily Just do it limit (Autonomy): with none set, a grant for money is refused.
+    fails(phone.approve("prop_latte", grant="until", grant_until=until, grant_cap="20.00"), 422, "invalid_request")
+    server.app.state.sentinel.autonomy.set(money={"just_do_it": Decimal("40")})
     approved = ok(phone.approve("prop_latte", grant="until", grant_until=until, grant_cap="20.00"), contract.PROPOSAL)
     assert approved["status"] == "approved"
     [made] = grants.made

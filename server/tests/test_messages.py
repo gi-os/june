@@ -301,7 +301,8 @@ def test_messages_the_source_has_older_than_90_days_are_read_in_the_background(r
 
 def test_messages_are_in_never_send_by_default_and_their_facts_say_so(rig, chat):
     assert "messages" in DEFAULT_NEVER_SEND
-    assert hidden.hidden_kinds(DEFAULT_NEVER_SEND) == {"message"}
+    assert hidden.hidden_kinds(DEFAULT_NEVER_SEND) == {"message", "mail"}  # mail joined the default in 0.11
+    assert hidden.hidden_kinds(["messages", "health", "money", "location"]) == {"message"}  # what an older setup kept
     assert hidden.hidden_kinds(["messages", "mail"]) == {"message", "mail"}
     fill(rig, chat)
     rig.cycle()

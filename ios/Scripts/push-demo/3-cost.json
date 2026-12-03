@@ -1,0 +1,2 @@
+{"aps": {"alert": {"title": "June has something for you", "body": "Open June to take a look."}, "sound": "default", "category": "june.needs_you.cost", "thread-id": "needs_you"},
+ "june": {"card_id": "card_latte", "proposal_id": "prop_latte", "link": "june://today"}}

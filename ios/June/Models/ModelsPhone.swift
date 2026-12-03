@@ -6,8 +6,12 @@ import Foundation
 struct PhoneTask: Codable, Hashable, Identifiable, Sendable {
     enum Kind: String, LenientEnum, Sendable {
         case reminderAdd = "reminder_add", reminderDone = "reminder_done", reminderRemove = "reminder_remove"
+        /// Calendar writes (contract 0.11): the phone adds, changes or removes an event with EventKit.
+        case eventAdd = "event_add", eventChange = "event_change", eventRemove = "event_remove"
         case unknown
         static var fallback: Kind { .unknown }
+
+        var isCalendar: Bool { self == .eventAdd || self == .eventChange || self == .eventRemove }
     }
 
     struct Reminder: Codable, Hashable, Sendable {
@@ -26,6 +30,8 @@ struct PhoneTask: Codable, Hashable, Identifiable, Sendable {
     var kind: Kind
     var createdAt: Date?
     var reminder: Reminder?
+    /// For the calendar kinds.
+    var event: Event?
 }
 
 /// `POST /phone/tasks/{id}`.
@@ -35,8 +41,9 @@ struct PhoneTaskReport: Codable, Hashable, Sendable {
         static var fallback: Status { .failed }
     }
     var status: Status
-    /// The reminder's identifier, for `reminder_add`.
+    /// The reminder's or event's identifier, for `reminder_add` and `event_add`.
     var externalId: String?
+    /// What went wrong. For a calendar write the contract's own words: `no_calendar`, `read_only`.
     var error: String?
 }
 
@@ -46,6 +53,13 @@ protocol PhoneTaskServer: Sendable {
     func phoneTasks() async throws -> [PhoneTask]
     /// `POST /phone/tasks/{id}`. Reporting the same task twice is a no-op on the server.
     func reportPhoneTask(id: String, report: PhoneTaskReport) async throws
+    /// Tells the server these calendar items (the ids `/ingest` gave them) are gone from the phone, so its schedule drops
+    /// them. Best effort: nothing says it failed. A server with no such route, or a fake, does nothing.
+    func retireCalendarEvents(keys: [String]) async
+}
+
+extension PhoneTaskServer {
+    func retireCalendarEvents(keys: [String]) async {}
 }
 
 /// Decodes a list and drops the entries it can't read, so one new kind of task can't hide the others.

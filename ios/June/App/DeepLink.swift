@@ -4,6 +4,7 @@ import Foundation
 ///
 /// - Screens: `june://today`, `days/<yyyy-mm-dd>`, `chat`, `map/<board>`, `learned`, `desk`
 /// - `june://meetings/<id>`, `june://browser`, `june://reminders`, `june://apps` or `june://apps/<id>`
+/// - `june://activity` (What June Did) and `june://settings/notifications`
 /// - `june://pair?server=…&code=…` (only from outside the app)
 ///
 /// A link only goes somewhere. It never approves, pays or changes anything; the one that starts a change
@@ -17,6 +18,10 @@ enum DeepLink: Equatable {
     case reminders
     /// The apps June made, or one of them. An id that isn't one opens the list.
     case apps(String?)
+    /// What June Did.
+    case activity
+    /// The notification settings (`june://settings/notifications`). Plain `june://settings` is not a link.
+    case notificationSettings
 
     /// Where a link came from. A pairing link from a card is dropped: only someone outside the app can hand one over,
     /// and then the person still has to confirm it.
@@ -44,6 +49,12 @@ enum DeepLink: Equatable {
         if host == "apps" {
             guard !hasQuery, comps.fragment == nil else { return nil }
             return .apps(parts.count == 1 && isAppID(parts[0]) ? parts[0] : nil)
+        }
+        if host == "activity" {
+            return !hasQuery && parts.isEmpty && comps.fragment == nil ? .activity : nil
+        }
+        if host == "settings" {
+            return !hasQuery && comps.fragment == nil && parts == ["notifications"] ? .notificationSettings : nil
         }
         // Everything else takes no query and at most one path part.
         guard !hasQuery, parts.count <= 1, comps.fragment == nil else { return nil }

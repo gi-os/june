@@ -17,8 +17,9 @@ import json
 import os
 import secrets
 import socket
+import time
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import httpx2
 from mcp import Client
@@ -178,8 +179,41 @@ class TokenFile:
             saved.pop("client", None)
             write_private(self.path, json.dumps(saved))
 
+    def drop_tokens(self) -> None:
+        """Forget the tokens only (the registered client and the owner's OK stay): the next sign-in asks the service again."""
+        saved = self._read()
+        if saved.pop("tokens", None) is not None:
+            write_private(self.path, json.dumps(saved))
+
     def clear(self) -> None:
         self.path.unlink(missing_ok=True)
+
+
+class _Provider(OAuthClientProvider):
+    """The SDK's provider, asking for the scopes June wants, and no more: left alone, it asks for what the service's documents
+    list (all of its scopes), whatever was wanted. A read only account must not be given a key that can write."""
+
+    wanted: str | None = None
+    wanted_now = None  # a function giving the scopes wanted now: what is asked for follows the account's mode as it changes
+
+    def _scope(self) -> str | None:
+        return self.wanted_now() if self.wanted_now is not None else self.wanted
+
+    async def _perform_authorization_code_grant(self):  # the step that builds the sign-in address
+        if scope := self._scope():
+            self.context.client_metadata.scope = scope
+        return await super()._perform_authorization_code_grant()
+
+    async def _refresh_token(self):
+        """A refresh asks for the scopes wanted now, so an account that was made read only gets a read only key back."""
+        request = await super()._refresh_token()
+        scope = self._scope()
+        if not scope:
+            return request
+        form = {key: values[0] for key, values in parse_qs(request.content.decode()).items()}
+        form["scope"] = scope
+        headers = {key: value for key, value in request.headers.items() if key.lower() not in ("content-length",)}
+        return httpx2.Request("POST", request.url, data=form, headers=headers)
 
 
 class McpSignIn:
@@ -188,6 +222,8 @@ class McpSignIn:
     callback_url: str
     status: str
     detail: str | None
+    metadata_url: str | None = None  # a client ID metadata document to name June by, for a service that takes one
+    _state_at: float = 0.0  # when the sign-in's state was made (monotonic), for ``Connectors.take_code``
     _sign_in: asyncio.Task | None = None
     _code: asyncio.Future | None = None
     _state: str | None = None
@@ -199,14 +235,21 @@ class McpSignIn:
     async def _nobody_to_sign_in(self) -> AuthorizationCodeResult:
         raise RuntimeError("signed out")  # the SDK wants a handler for the code too, even when the page was never opened
 
+    def sign_in_scope(self) -> str | None:
+        """The scopes to ask for, or None to leave it to the service."""
+        return None
+
     def _oauth(self, redirect=None, callback=None) -> OAuthClientProvider:
         metadata = OAuthClientMetadata(
             client_name="June", redirect_uris=[self.callback_url], grant_types=["authorization_code", "refresh_token"],
-            response_types=["code"], token_endpoint_auth_method="none",
+            response_types=["code"], token_endpoint_auth_method="none", scope=self.sign_in_scope(),
         )
-        return OAuthClientProvider(
-            self.settings.url, metadata, self.tokens, redirect or self._asked_to_sign_in, callback or self._nobody_to_sign_in
+        provider = _Provider(
+            self.settings.url, metadata, self.tokens, redirect or self._asked_to_sign_in, callback or self._nobody_to_sign_in,
+            client_metadata_url=self.metadata_url,
         )
+        provider.wanted_now = self.sign_in_scope
+        return provider
 
     async def begin_sign_in(self) -> ConnectResult:
         """Start the sign-in and answer with the service's page to open, or ``done`` if the tokens June
@@ -218,6 +261,7 @@ class McpSignIn:
 
         async def redirect(url: str) -> None:
             self._state = httpx2.URL(url).params.get("state")
+            self._state_at = time.monotonic()
             if not address.done():
                 address.set_result(url)
 
