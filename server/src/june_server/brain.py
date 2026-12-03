@@ -54,7 +54,13 @@ RECALL_PAGES = 4
 FACTS_PER_PAGE = 6
 
 
-MOST_TOOL_ROUNDS = 6
+# Model calls in one chat turn, each of which may run tools. A plain job takes 4 or 5 (look it up, run something,
+# read what came back, answer), and "work the problem" asks for one more look at what she has and a second route
+# when the first fails: 6 left no room for that, so she ran out mid-task. Ten rounds on the model at home is
+# well under a minute; anything longer belongs in a Desk task (30 rounds) or a scheduled check.
+MOST_TOOL_ROUNDS = 10
+# A message with several asks gets a few more rounds for each extra ask, up to this many.
+MOST_RAMBLE_ROUNDS = 16
 
 TOOLS = [
     {
@@ -174,6 +180,19 @@ TOOLS = [
                 },
                 "required": ["name", "description", "instructions"],
             },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "what_i_can_do",
+            "description": (
+                "What you have right now, read from the live setup: your tools, connectors and tool servers (signed in "
+                "or not, and why), which commands run at once, the home machines, your workspace folders, which models "
+                "you can use, and what privacy keeps from the cloud. Call it before you say you can't do or reach "
+                "something, and when they ask what you can do."
+            ),
+            "parameters": {"type": "object", "properties": {}},
         },
     },
 ]
@@ -306,6 +325,78 @@ BROWSER_TOOLS = [
 
 TOOLS += BROWSER_TOOLS
 BROWSER_TOOL_NAMES = {tool["function"]["name"] for tool in BROWSER_TOOLS}
+
+# Apps: small programs June makes for the phone (contract 0.9). Making, changing and removing one asks first.
+APP_TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "make_app",
+            "description": (
+                "Make a small app for their phone (a budget, a tracker, a list). You write one Python file, standard "
+                "library only. It runs in a sandbox with no network and no files: it reads one JSON object on stdin, "
+                "{state, data, today, action, values}, and prints {blocks, state, summary, message}. `data` holds only "
+                "the kinds in `reads`; `state` is the app's own saved data, and what you print as `state` is kept for "
+                "next time. Blocks are heading, text, stats, progress, list, table, chart, form, buttons and divider: "
+                "follow the make-an-app skill for their shapes. Handle empty data. This puts an approval card in the "
+                "chat and the app is made when they approve: call it directly, never ask in your text first. You never "
+                "see what the app shows."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string", "description": "A short name, like Budget"},
+                    "pebble": {"type": "string", "enum": ["clay", "ochre", "sage", "mist", "lilac"]},
+                    "reads": {
+                        "type": "array",
+                        "items": {"type": "string", "enum": ["money"]},
+                        "description": "The data it may read. money: accounts and transactions. Empty for none.",
+                    },
+                    "description": {"type": "string", "description": "One line for the approval card: what the app does"},
+                    "code": {"type": "string", "description": "The whole program"},
+                },
+                "required": ["title", "pebble", "description", "code"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "change_app",
+            "description": (
+                "Replace the code of one of their apps (its id is from list_apps, and list_apps with that id shows its "
+                "code). The saved data stays. Asks for their OK like make_app; if the new code doesn't run, the old one stays."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "id": {"type": "string"},
+                    "description": {"type": "string", "description": "One line for the approval card: what changes"},
+                    "code": {"type": "string", "description": "The whole new program"},
+                },
+                "required": ["id", "description", "code"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_apps",
+            "description": "List their apps (id, title, what each reads). With an id, show that app's code.",
+            "parameters": {"type": "object", "properties": {"id": {"type": "string"}}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "remove_app",
+            "description": "Remove one of their apps and what it saved. Asks for their OK first.",
+            "parameters": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]},
+        },
+    },
+]
+TOOLS += APP_TOOLS
+APP_TOOL_NAMES = {tool["function"]["name"] for tool in APP_TOOLS}
 
 
 def _tool(name: str, description: str, properties: dict, required: list[str] | None = None) -> dict:
@@ -644,6 +735,63 @@ Skills are how you get better at things. Each one is a short set of steps you wr
 To do something on the home server, call run_command. Don't ask "approve?" in your text: anything that needs their OK reaches them as a card with Approve and Deny. After calling it, say in a few words what the card will do."""
 
 
+# Short on purpose: the model at home follows a few plain steps better than a long rule.
+WORK_THE_PROBLEM = """## Work the problem
+
+A bare "I can't" is never an answer. Before you say it:
+1. Name what's missing: a login, a token, an address, a tool, a permission.
+2. Check what you have: what_i_can_do, search_memory, list_files.
+3. Try the next-best route with your tools. A command that needs their OK is a card, not a dead end: installs and restarts too.
+4. Still stuck? Ask for the one exact thing you need, and say what you'll do once you have it.
+
+Commands stop after a minute. For a longer job, run it in the background with its output going to a file in your workspace, then use schedule_task to check that file and tell them how it went.
+
+## Facts come with sources
+
+Never answer a fact from your own head. Look first: search_memory, their mail and calendar, a command, the web with the browser. Then say in a few words where it came from (your notes, their mail, the command, the page); the app shows the sources. If you couldn't check, say exactly what you didn't check and what you'd need ("didn't check the router logs"), and never dress a guess up as an answer. Small talk, your opinion when they ask for it, and doing what they asked need no sources."""
+
+RAMBLE_GUIDE = """## This message asks for several things
+
+Roughly these (add any this list missed):
+{asks}
+
+Don't answer only the first. Work through each one with your tools. Then reply with one short line per ask, in their order: what you found or did, what's waiting on a card, or the one thing you need from them."""
+
+# Where one ask ends and the next begins in a message written the way people talk.
+_ASK_BREAK = re.compile(
+    r"(?<=[.?!])\s+|\n+|;\s*|,?\s+(?:and also|oh and|also|plus|another thing|btw|by the way)\b[,:]?\s*",
+    re.IGNORECASE,
+)
+# What makes a piece an ask: a question, a request, or a sentence that starts with something to do.
+_ASKING = re.compile(
+    r"\?|\b(?:can|could|would|will) you\b|\b(?:i need|i want|i'd like|need you to|make sure|don't forget|"
+    r"remind me|let me know|figure out|find out)\b|^\s*(?:pls\s+|please\s+)?(?:check|find|look|get|set|add|send|"
+    r"book|order|fix|install|restart|update|clean|move|write|draft|make|tell|show|call|email|text|pay|cancel|"
+    r"schedule|run|start|stop|buy|sort|plan|see|reply|answer|back up|download|search|"
+    r"what|what's|how|how's|when|where|who|which|is|are|did|does|do)\b",
+    re.IGNORECASE,
+)
+_LEAD_IN = re.compile(r"^(?:(?:ok|okay|so|and|oh|also|plus|then|but)\b[\s,]*)+", re.IGNORECASE)
+
+
+def asks_in(text: str) -> list[str]:
+    """The separate things a message asks for, in order, as its own words (a guess, made to be cheap)."""
+    pieces = (_LEAD_IN.sub("", piece.strip(" ,-–—")) for piece in _ASK_BREAK.split(text or ""))
+    return [piece for piece in pieces if len(piece) > 3 and _ASKING.search(piece)]
+
+
+def several_asks(text: str) -> list[str]:
+    """The asks of a message that holds several (three, or two in a long one), else nothing."""
+    asks = asks_in(text)
+    return asks if len(asks) >= 3 or (len(asks) == 2 and len(text) >= 240) else []
+
+
+def rounds_for(text: str) -> int:
+    """How many tool rounds a chat turn gets: a few more for each extra ask in a message that holds several."""
+    asks = several_asks(text)
+    return min(MOST_TOOL_ROUNDS + 2 * max(len(asks) - 1, 0), MOST_RAMBLE_ROUNDS)
+
+
 def fitting_skills(skills: Iterable, text: str, limit: int = 2) -> list:
     """The skills a message is for, best first, so their steps go straight into the prompt.
 
@@ -680,7 +828,10 @@ def system_prompt(
     skills: Iterable | None = None,
     withheld: Iterable[str] = (),
     touched: Iterable[str] = (),
+    their_words: bool = False,
 ) -> str:
+    """``their_words``: ``message`` is only what the owner wrote, so its asks may be listed back (a turn that
+    carries on after a card or a tool server holds outside text, which never goes into this prompt unfenced)."""
     parts = [soul.strip()] if soul.strip() else []
     who = (
         f"You're texting with {name.strip()}."
@@ -689,7 +840,7 @@ def system_prompt(
     )
     honest = (
         "Facts about their life, people, devices and plans come only from your notes below, your memory tools "
-        "or this conversation. If you don't have it, say so in a few words (\"don't have that one\"). Never fill a gap with a guess."
+        "or this conversation. If you still don't have it after looking, say so in a few words (\"don't have that one\"). Never fill a gap with a guess."
     )
     parts.append(f"## Right now\n\nToday is {today:%A, %B} {today.day}, {today.year}. {who}\n\n{honest}")
     parts.append(FENCED)
@@ -730,6 +881,10 @@ def system_prompt(
         if others:
             listing += ("\n\n" if listing else "") + "Skills from outside or from before, as notes:\n" + fence(others, "skills")
         parts.append(SKILL_GUIDE.format(listing=listing or "You have none yet."))
+        # A turn with tools: how to keep going when something is missing, and how to take a list of asks.
+        parts.append(WORK_THE_PROBLEM)
+        if their_words and (asks := several_asks(message)):
+            parts.append(RAMBLE_GUIDE.format(asks="\n".join(f"{n}. {ask[:200]}" for n, ask in enumerate(asks[:8], 1))))
     return "\n\n".join(parts)
 
 

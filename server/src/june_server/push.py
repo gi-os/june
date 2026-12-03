@@ -28,6 +28,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import tempfile
 import threading
 import time
@@ -71,6 +72,8 @@ SWEEP_SECONDS = 30.0
 MOST_TITLE, MOST_BODY = 80, 140
 LEDGER_DAYS = 30
 MOST_TRIES = 3  # a push that keeps failing for a reason that may pass is tried this many times, then dropped
+WORDS_FOR = dt.timedelta(hours=24)  # a private push's words can be fetched this long
+MOST_WORDS = 500
 HELD_FOR = dt.timedelta(hours=6)  # a push the gate held back is looked at again for this long
 BRAIN_HELD_FOR = dt.timedelta(hours=30)  # the model box's news is told once, so it waits out the longest quiet hours (under a day)
 RECENT_REMINDER = dt.timedelta(hours=12)  # a reminder that came due longer ago than this isn't pushed late
@@ -110,10 +113,15 @@ class NotificationSettings(Model):
     on: bool = True
     kinds: Kinds = Field(default_factory=Kinds)
     quiet: Quiet | None = Quiet(**{"from": "22:00", "to": "07:00"})
+    # A push with no words: the alert says only "June has something for you", and the phone's notification extension
+    # fetches the words from home (GET /notifications/{id}). On for a new setup. A server whose push.json is older than
+    # 0.10 keeps its behavior: off (see PushStore).
+    private: bool = True
 
 
 class NotificationPatch(Body):
     on: bool | None = None
+    private: bool | None = None
     kinds: dict[str, bool] | None = None
     quiet: Quiet | None = None  # sent as null, it clears the quiet hours
 
@@ -121,6 +129,7 @@ class NotificationPatch(Body):
 class PushRegistration(Body):
     token: str
     environment: Literal["development", "production"]
+    fetches: bool = False  # the app can fetch the words of a private push (a notification extension)
 
     @field_validator("token")
     @classmethod
@@ -167,6 +176,7 @@ class Device:
     owner: str
     token: str
     environment: str
+    fetches: bool = False
 
 
 class PushStore:
@@ -183,12 +193,14 @@ class PushStore:
         try:
             saved = json.loads(self._path.read_text(encoding="utf-8"))
             self._devices = {
-                owner: {"token": entry["token"], "environment": entry["environment"]}
+                owner: {"token": entry["token"], "environment": entry["environment"], "fetches": entry.get("fetches") is True}
                 for owner, entry in (saved.get("devices") or {}).items()
                 if _HEX.match(str(entry.get("token", ""))) and entry.get("environment") in APNS_HOSTS
             }
             if saved.get("settings"):
                 self._settings = NotificationSettings.model_validate(saved["settings"])
+            if "private" not in (saved.get("settings") or {}):
+                self._settings.private = False  # set up before 0.10: keeps what it had, pushes with their words
         except FileNotFoundError:
             pass
         except (OSError, ValueError, TypeError, AttributeError, KeyError):
@@ -213,15 +225,20 @@ class PushStore:
 
     def devices(self) -> list[Device]:
         with self._lock:
-            return [Device(owner, entry["token"], entry["environment"]) for owner, entry in self._devices.items()]
+            return [Device(owner, entry["token"], entry["environment"], entry.get("fetches") is True) for owner, entry in self._devices.items()]
 
-    def register(self, bearer: str, token: str, environment: str) -> None:
+    def register(self, bearer: str, token: str, environment: str, fetches: bool = False) -> None:
         """The push token of the paired device whose bearer token this is. It replaces that device's last one."""
         with self._lock:
             # A phone paired again has a new bearer token but the same push token: keep the newest one only.
             self._devices = {owner: entry for owner, entry in self._devices.items() if entry["token"] != token}
-            self._devices[_owner(bearer)] = {"token": token, "environment": environment}
+            self._devices[_owner(bearer)] = {"token": token, "environment": environment, "fetches": fetches}
             self._save()
+
+    def registered(self, bearer: str) -> bool:
+        """Whether the device with this bearer token has a push registration."""
+        with self._lock:
+            return _owner(bearer) in self._devices
 
     def unregister(self, bearer: str) -> None:
         """Forget a device's token: it asked to stop, or it was unpaired."""
@@ -249,6 +266,8 @@ class PushStore:
             changed = self._settings.model_copy(deep=True)
             if patch.on is not None:
                 changed.on = patch.on
+            if patch.private is not None:
+                changed.private = patch.private
             if patch.kinds is not None:
                 unknown = [name for name in patch.kinds if name not in KINDS]
                 if unknown:
@@ -469,7 +488,7 @@ def one_line(text: str | None, most: int) -> str:
     return cleaned if len(cleaned) <= most else cleaned[: most - 1].rstrip() + "…"
 
 
-def payload_for(note: Note) -> dict:
+def plain_payload(note: Note) -> dict:
     """What goes to Apple. A private note carries no words of its own and no revision, so it can't be
     approved from the lock screen without being read."""
     june: dict = {"link": "june://today" if note.private else note.link}
@@ -487,6 +506,67 @@ def payload_for(note: Note) -> dict:
     return {"aps": {"alert": alert, "sound": "default", "category": category, "thread-id": note.kind}, "june": june}
 
 
+def payload_for(note: Note, *, private: bool = False, notification_id: str | None = None) -> dict:
+    """What goes to Apple. Plain: the title and line (or the generic words, for what stays home), as ``plain_payload`` says.
+    Private (``NotificationSettings.private``): no words at all. The alert says "June has something for you" and the
+    ``june`` object has the same ids, with ``notification_id`` for a phone that fetches the words from home (and
+    ``mutable-content`` so its notification extension may put them in). Apple sees ids, nothing else, so the link in it
+    is the Today screen, and the category only opens the app: the real link, category and revision come with the
+    fetched words."""
+    plain = plain_payload(note)
+    if not private:
+        return plain
+    # Nothing here may be approved without being read: the push opens the app (never Approve and Deny under a notification
+    # that says nothing), and has no revision. The real category and the revision are in the fetched words, for the
+    # extension to set once it has them.
+    category = CATEGORY_OPEN if plain["aps"]["category"] == CATEGORY_APPROVE else plain["aps"]["category"]
+    aps = {"alert": {"title": GENERIC_TITLE}, "sound": "default", "category": category, "thread-id": note.kind}
+    june = {key: value for key, value in plain["june"].items() if key != "revision"}
+    june["link"] = "june://today"
+    if notification_id:
+        aps["mutable-content"] = 1
+        june["notification_id"] = notification_id
+    return {"aps": aps, "june": june}
+
+
+class Words:
+    """What private pushes said, kept at home for the phone to fetch (``GET /notifications/{id}``): in memory only, so a
+    restart forgets them (the phone then keeps the plain alert), and for 24 hours at most."""
+
+    def __init__(self) -> None:
+        self._items: dict[str, tuple[dt.datetime, dict]] = {}
+        self._lock = threading.Lock()
+
+    @staticmethod
+    def new_id() -> str:
+        return "ntf_" + secrets.token_hex(8)
+
+    def put(self, notification_id: str, plain: dict) -> None:
+        alert, june = plain["aps"]["alert"], dict(plain["june"])
+        june["notification_id"] = notification_id
+        words = {
+            "id": notification_id,
+            "title": alert["title"],
+            **({"body": alert["body"]} if alert.get("body") else {}),
+            "category": plain["aps"]["category"],  # the extension sets it with the words: Approve and Deny only once they can be read
+            "june": june,
+        }
+        with self._lock:
+            now = clock.now()
+            self._items = {key: item for key, item in self._items.items() if item[0] > now}
+            while len(self._items) >= MOST_WORDS:
+                del self._items[next(iter(self._items))]  # the oldest
+            self._items[notification_id] = (now + WORDS_FOR, words)
+
+    def get(self, notification_id: str) -> dict | None:
+        with self._lock:
+            found = self._items.get(notification_id)
+            if found is None or found[0] <= clock.now():
+                self._items.pop(notification_id, None)
+                return None
+            return found[1]
+
+
 class Notifier:
     def __init__(self, state) -> None:
         self.state = state
@@ -495,6 +575,7 @@ class Notifier:
         if self.problem:
             log.warning("Push is off: %s", self.problem)
         self.sweep_seconds = SWEEP_SECONDS
+        self.words = Words()
         self._loop: asyncio.AbstractEventLoop | None = None
         self._queue: asyncio.Queue[Note | Wake] = asyncio.Queue()
         self._wake = asyncio.Event()
@@ -563,6 +644,10 @@ class Notifier:
         if self.apns is None or self._loop is None:
             return
         self._loop.call_soon_threadsafe(self._queue.put_nowait, note)
+
+    def may_fetch(self, bearer: str | None) -> bool:
+        """Who may fetch the words of a private push: a paired device that has a push registration, and nobody else."""
+        return bool(bearer) and self.store.registered(bearer) and self.paired(_owner(bearer))
 
     def wake(self) -> None:
         if self._loop is not None:
@@ -886,16 +971,30 @@ class Notifier:
             return result
 
     async def _deliver(self, note: Note, devices: list[Device], now: dt.datetime) -> str:
-        payload = payload_for(note)
         expires = note.expires or now + dt.timedelta(hours=6)
         collapse = hashlib.sha256(note.key.encode()).hexdigest()[:32]
+
+        def payload_for_phone(device: Device) -> Callable[[], dict]:
+            def payload() -> dict:
+                # Read when this push is really sent, phone by phone: if the owner turns private on while the first one is
+                # on its way, the next ones carry no words. A phone that can't fetch gets the plain alert with no words (while
+                # private is on), and no notification id.
+                private = self.store.settings.private
+                notification_id = None
+                if private and device.fetches:
+                    notification_id = Words.new_id()
+                    self.words.put(notification_id, plain_payload(note))  # what the phone's extension fetches, kept at home
+                return payload_for(note, private=private, notification_id=notification_id)
+
+            return payload
+
         sent, retry, held = 0, False, False
         for device in devices:
             if not self.paired(device.owner):
                 self.store.drop_token(device.token)
                 continue
             acted = await self.state.gate.act(
-                "push.send", note.kind, "", None, hands.push(self.apns, device.token, device.environment, payload, topic_expires=int(expires.timestamp()), collapse=collapse),
+                "push.send", note.kind, "", None, hands.push(self.apns, device.token, device.environment, payload_for_phone(device), topic_expires=int(expires.timestamp()), collapse=collapse),
             )
             if not acted.ran:
                 held = True

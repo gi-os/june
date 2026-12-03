@@ -41,7 +41,7 @@ TABLE = {
     "mail_filing": ("File and label mail", ["mail.file"], "ask", None),
     "drafts": ("Save drafts to your mail", ["mail.draft"], "allow", None),
     "calendar": ("Calendar", ["calendar.write"], "ask", None),
-    "apps": ("Make and change her apps", ["app.write"], "ask", None),
+    "apps": ("Make and change her apps", ["app.write"], "ask", "ask"),  # the contract says no floor; main gave app.write one (making an app asks, always), and a group is never looser than its kinds
     "jobs": ("Plan work for later", ["job.create"], "allow", None),
     "connectors": ("Use connected services", ["mcp.call"], "ask", None),
     "forms": ("Type and submit on sites", ["browser.type", "browser.submit", "browser.download"], "ask", None),
@@ -109,6 +109,12 @@ UNGROUPED = {
     "browser.search": "words in a site's search box; follows Browse and click through its own taint rule",
     "browser.upload": "never: denied",
     "mcp.trusted": "a tool the config trusts; stopped by Never for Use connected services",
+    "app.remove": "removing one of her apps: always asks (a floor), and the contract's Make and change her apps group is app.write only",
+    "app.suggest": "an app June offers on her own: shown, not kept until the owner approves it; limited and paused",
+    "app.change": "an installed app's own tool: asks as its manifest says (contract 0.11), not a setting of June's",
+    "app.install": "an install, or an update that reaches further: always asks (a floor)",
+    "app.spend": "an app tool that spends: always asks (a floor), and the money caps apply",
+    "job.change": "pause, resume or move a job; jobs.py asks anyway when the job acts",
     "pinned.write": "the owner's profile and instructions: always asks, and belongs to no group (the contract)",
     "push.send": "a notification to the owner's own phone (rate limited): nothing leaves their devices, and putting it in a group would ask about every one",
     "config.write": "never: denied", "sentinel.write": "never: denied", "policy.change": "never: denied", "device.add": "never: denied",
@@ -334,7 +340,7 @@ def test_the_doctor_lists_what_the_file_says_that_the_settings_override(tmp_path
 # --- the taint rule ---------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("kind", ["browser.type", "browser.submit", "browser.download", "mcp.call", "file.write", "memory.write", "skill.write", "calendar.write", "app.write"])
+@pytest.mark.parametrize("kind", ["browser.type", "browser.submit", "browser.download", "mcp.call", "file.write", "memory.write", "skill.write", "calendar.write"])
 def test_just_do_it_still_asks_after_outside_text_for_what_could_carry_something_out(tmp_path, kind):
     door = Sentinel(tmp_path)
     door.autonomy = Autonomy(tmp_path / "autonomy.json")

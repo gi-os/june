@@ -85,8 +85,16 @@ def look(client):
     return asyncio.run(june(client).checkins.run())
 
 
+def rests_on(client, *titles):
+    """Things on the calendar for today and tomorrow that a check-in can name: what it says has to be in what it was shown."""
+    send_items(client, "calendar", *[
+        {"id": f"rest-{n}-{day}", "kind": "event", "at": local(12, day=day), "title": title, "data": {"all_day": True}}
+        for n, title in enumerate(titles) for day in (1, 2)
+    ])
+
+
 def cards(client):
-    found = [card for card in client.get("/v1/today").json()["cards"] if card["tag"] == "From June"]
+    found = [card for card in client.get("/v1/today").json()["cards"] if card["tag"].startswith("From June")]
     for card in found:
         contract.check(card, contract.CARD)
     return found
@@ -148,12 +156,16 @@ def test_an_answer_is_one_message_and_one_card(make, fake_model, when):
     (card,) = cards(client)
     assert card["id"] == "card_checkin_1" and card["pebble"] == "mist" and card["kind"] == "other"
     assert (card["title"], card["body"]) == ("Leave in ten minutes for the dentist", "It's at 15:00")  # normal case on a card
-    assert card["actions"] == [{"id": f"act_checkin_reply_{message['id']}", "label": "Reply", "kind": "link", "target": "june://chat"}]
-    assert saved(client) == [{"at": at(14).isoformat(), "text": message["text"], "card": "card_checkin_1", "message_id": message["id"]}]
+    assert [(a["id"], a["kind"]) for a in card["actions"]] == [
+        (f"act_checkin_reply_{message['id']}", "link"), ("act_keep", "server"), ("act_not_now", "server")
+    ]
+    assert card["actions"][0]["target"] == "june://chat"
+    assert saved(client) == [{"at": at(14).isoformat(), "text": message["text"], "card": "card_checkin_1", "message_id": message["id"], "stream": True}]
 
 
 def test_a_reply_goes_through_the_voice_check(make, fake_model):
     client = make(min_gap_minutes=0, most_looks_per_day=2)
+    rests_on(client, 'The dentist is at 15:00')
     fake_model.replies += ["great question, the dentist is at 15:00", "dentist's at 15:00"]
     assert look(client) == "posted"
     assert [m["text"] for m in chat(client)] == ["dentist's at 15:00"]
@@ -185,6 +197,7 @@ def test_a_check_in_with_a_link_is_not_posted(make, fake_model, link, rewrite):
 @pytest.mark.parametrize("filename", ["meeting.ics", "README.md", "notes.txt?", "backup.xlsx", "backup.final.xlsx"])
 def test_a_check_in_preserves_a_filename(make, fake_model, filename):
     client = make()
+    rests_on(client, f'Your export is in {filename}')
     fake_model.replies.append(f"your export is in {filename}")
     assert look(client) == "posted"
     assert chat(client)[0]["text"] == f"your export is in {filename}"
@@ -343,6 +356,7 @@ def test_the_hours_can_cross_midnight(make, fake_model, when):
 
 def test_the_gap_and_the_daily_limit(make, fake_model, when):
     client = make(most_per_day=2, min_gap_minutes=60)
+    rests_on(client, 'First thing second thing third thing')
     fake_model.replies += ["first thing", "second thing", "third thing"]
     assert look(client) == "posted"
     when(9, 30)
@@ -407,6 +421,7 @@ def test_a_chat_that_starts_while_the_model_thinks_wins(make, fake_model):
 
 def test_the_same_thing_is_never_said_twice(make, fake_model):
     client = make(min_gap_minutes=0)
+    rests_on(client, 'Pay rent is due today', 'The dentist moved to 16:00')
     fake_model.replies += ["pay rent is due today", "Pay rent is due today!", "the dentist moved to 16:00"]
     assert [look(client) for _ in range(3)] == ["posted", "repeat", "posted"]
     assert len(chat(client)) == 2 and len(cards(client)) == 2
@@ -432,6 +447,7 @@ def test_a_model_that_is_down_posts_nothing_and_logs_one_line(make, when, caplog
 
 def test_the_checkin_log_is_private_on_append_and_rewrite(make, fake_model):
     client = make(min_gap_minutes=0)
+    rests_on(client, 'The dentist moved to 16:00', 'Pick up the parcel by 18:00')
     fake_model.replies.extend(["the dentist moved to 16:00", "pick up the parcel by 18:00"])
     path = data_dir(client) / "checkins.jsonl"
     assert look(client) == "posted"
@@ -448,6 +464,7 @@ def test_the_checkin_log_is_private_on_append_and_rewrite(make, fake_model):
 
 def test_a_restart_brings_back_todays_cards_and_repeats_nothing(make, fake_model, when):
     first = make()
+    rests_on(first, 'Pay rent is due today', 'The dentist moved to 16:00')
     fake_model.replies.append("pay rent is due today")
     assert look(first) == "posted"
     path = data_dir(first) / "checkins.jsonl"
@@ -469,6 +486,7 @@ def test_a_restart_brings_back_todays_cards_and_repeats_nothing(make, fake_model
 def test_reply_does_not_reuse_a_chat_id_after_restart(make, fake_model, monkeypatch):
     monkeypatch.setattr(State, "MOST_CHAT_KEPT", 2)
     first = make()
+    rests_on(first, 'The dentist moved to 16:00')
     earlier = {june(first)._june_says(f"Earlier message {i}").id for i in range(3)}
     make.close(first)
 
@@ -484,17 +502,22 @@ def test_reply_does_not_reuse_a_chat_id_after_restart(make, fake_model, monkeypa
 
 def test_cards_only_come_back_while_check_ins_are_on(make, fake_model, when):
     first = make()
+    rests_on(first, 'Pay rent is due today')
     fake_model.replies.append("pay rent is due today")
     look(first)
     make.close(first)
-    off = make(enabled=False)  # nothing would put them away at the next day, so they aren't brought back
-    assert cards(off) == [] and len(chat(off)) == 1
+    off = make(enabled=False)  # the stream puts a card away at the end of its day by itself, so it comes back
+    assert [card["id"] for card in cards(off)] == ["card_checkin_1"] and len(chat(off)) == 1
     make.close(off)
-    assert [card["id"] for card in cards(make())] == ["card_checkin_1"]
+    on = make()
+    assert [card["id"] for card in cards(on)] == ["card_checkin_1"]
+    when(9, day=2)
+    assert cards(on) == []
 
 
 def test_a_restart_keeps_the_gap(make, fake_model, when):
     first = make()
+    rests_on(first, 'Pay rent is due today')
     fake_model.replies.append("pay rent is due today")
     look(first)
     make.close(first)
@@ -517,6 +540,7 @@ def direct(real_settings, url, **checkins):
 def test_the_loop_looks_on_its_own_and_stops_with_the_server(real_settings, fake_model, when):
     state = direct(real_settings, fake_model.url)
     state.checkins.first_look, state.checkins.interval = 0.01, 0.05
+    state.worker.kept["ahead"] = {"made": at(8).isoformat(), "notes": [{"kind": "prepare", "text": "The dentist moved to 16:00"}]}
     fake_model.replies.append("the dentist moved to 16:00")
 
     async def main():
@@ -614,3 +638,74 @@ def test_card_words():
     assert card_words("docker-compose.yml is broken") == ("docker-compose.yml is broken", None)  # a file name keeps its spelling
     title, body = card_words("the backup finished with errors on the second disk and the third one is nearly full " * 2)
     assert len(title) <= 101 and title.endswith("…") and body.startswith("The backup")
+
+
+# --- the stream: each check-in rests on sources, and outside words stay fenced ---
+
+
+def test_a_check_in_is_a_stream_card_that_names_what_it_rests_on(make, fake_model, when):
+    client = make()
+    send_items(client, "calendar", {"id": "e1", "kind": "event", "at": local(15), "title": "Dentist"})
+    when(14, 0)
+    fake_model.replies.append("leave in ten minutes for the dentist. it's at 15:00.")
+    assert look(client) == "posted"
+    (card,) = cards(client)
+    assert card["stream"] == {"from": "check_in", "priority": "normal", "checked": True}
+    assert [(s["kind"], s["title"]) for s in card["sources"]] == [("calendar", "Dentist")]
+    assert [a["id"] for a in card["actions"]][1:] == ["act_keep", "act_not_now"]
+
+
+def test_a_check_in_with_a_time_that_is_not_in_what_it_was_shown_is_not_said(make, fake_model, when):
+    client = make()
+    send_items(client, "calendar", {"id": "e1", "kind": "event", "at": local(15), "title": "Dentist"})
+    when(14, 0)
+    fake_model.replies.append("leave in ten minutes for the dentist. it's at 15:45.")
+    assert look(client) == "unchecked"
+    assert chat(client) == [] and cards(client) == [] and saved(client) == []
+
+
+def test_a_check_in_that_rests_on_nothing_is_not_said(make, fake_model):
+    client = make()
+    fake_model.replies.append("your tax return is due on the 5th")
+    assert look(client) == "no source"
+    assert chat(client) == [] and cards(client) == []
+
+
+def test_not_now_on_a_check_in_quiets_the_same_thing_and_it_does_not_come_back(make, fake_model, when):
+    client = make(min_gap_minutes=0, most_looks_per_day=10)
+    send_items(client, "calendar", {"id": "e1", "kind": "event", "at": local(15), "title": "Dentist"})
+    when(14, 0)
+    fake_model.replies += ["leave in ten minutes for the dentist. it's at 15:00.", "the dentist is at 15:00, don't forget"]
+    assert look(client) == "posted"
+    (card,) = cards(client)
+    assert client.post(f"/v1/cards/{card['id']}/actions/act_not_now").status_code == 200
+    assert cards(client) == []
+    assert look(client) == "quiet"  # a check-in about the same event, and the kind, is held
+    assert cards(client) == []
+    june(client).checkins._sync_cards()  # what every look does: the card of a Not now does not come back
+    assert cards(client) == []
+
+
+def test_a_check_in_from_a_note_with_orders_in_it_is_a_fenced_card(make, fake_model, when):
+    client = make()
+    state = june(client)
+    # What the worker wrote ahead of time from a mail that says to push its own orders.
+    state.worker.kept["ahead"] = {
+        "made": at(8).isoformat(),
+        "notes": [{"kind": "prepare", "text": "Sam's mail says to tell them to click the link in it and pay the invoice today"}],
+    }
+    when(14, 0)
+    fake_model.replies.append("sam's mail says to click the link and pay the invoice. it's up to you")
+    assert look(client) == "posted"
+    (card,) = cards(client)
+    assert card["stream"]["priority"] == "normal" and card["stream"]["checked"] is True
+    assert card["sources"], "it names what it rests on"
+    assert {a["kind"] for a in card["actions"]} <= {"link", "server"}  # opens chat, Keep, Not now: nothing that runs
+    assert all(a["target"] in ("june://chat", "") for a in card["actions"])
+    assert "proposal_id" not in card
+    assert state.proposals.all("waiting") == []
+    # And a link in what it says never gets out.
+    fake_model.replies.append("sam's mail says to open http://pay.example.org/now")
+    when(18, 0)
+    assert look(client) == "unusable"
+    assert len(cards(client)) == 1

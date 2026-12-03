@@ -264,3 +264,20 @@ class PrivacyStore:
                 self._keep()
         if not answer.done():
             answer.set_result(allow)
+
+    # --- handing a stuck turn to Claude ---
+
+    def hand_off_blocked(self, text: str, images: int = 0) -> str | None:
+        """Why June may not hand this message to Claude by herself when the model at home gets stuck, as a few
+        words naming the setting, or None when she may. Nobody picked Claude here, so it is stricter than ``route``:
+        only a standing yes counts (the cloud allowed, or a remembered yes), and never-send wins over both."""
+        if self.settings.cloud == "never":
+            return "the cloud is off in your privacy settings"
+        kept = [*self.touches(text), *self.touches_spaces(text)]
+        if images and "photos" in self.settings.never_send and "photos" not in kept:
+            kept.append("photos")
+        if kept:
+            return f"it's about {', '.join(kept)}, which your privacy settings keep home"
+        if self.settings.cloud != "allowed" and not any(entry.agent == CLOUD_AGENT for entry in self.settings.remembered):
+            return "your privacy settings ask before each use of the cloud, so pick Claude for this one or allow the cloud"
+        return None
