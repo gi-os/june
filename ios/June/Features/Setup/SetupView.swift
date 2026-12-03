@@ -238,7 +238,7 @@ struct SetupView: View {
                 Text("\(work.label) privacy")
                     .font(.headline)
                     .accessibilityAddTraits(.isHeader)
-                Text("Check your company’s rules before connecting a work account.")
+                Text("Check your company's rules before connecting a work account.")
                     .font(.footnote)
                     .foregroundStyle(Color.ink2)
                 WorkPrivacyControls(space: work)

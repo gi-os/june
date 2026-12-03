@@ -343,7 +343,7 @@ enum SharedThreadsState {
             let chat = makeStore()
             #expect(!chat.canSteer)
             let sent = await chat.steer("too late")
-            #expect(!sent && chat.errorMessage == "June isn't writing a reply right now. Send a message instead.")
+            #expect(!sent && chat.errorMessage == "June is not writing a reply right now. Send a message instead.")
             #expect(chat.steerNotes.isEmpty)
         }
 
@@ -497,7 +497,7 @@ enum SharedThreadsState {
             let busy = JuneAPIError.server(status: 409, code: "conflict", message: "Too many notes are waiting")
             #expect(ThreadChatStore.steerMessage(busy) == "Too many notes are waiting. Give June a moment.")
             let none = JuneAPIError.server(status: 409, code: "conflict", message: "No reply in progress")
-            #expect(ThreadChatStore.steerMessage(none) == "June isn't writing a reply right now. Send a message instead.")
+            #expect(ThreadChatStore.steerMessage(none) == "June is not writing a reply right now. Send a message instead.")
         }
     }
 
@@ -674,7 +674,7 @@ enum SharedThreadsState {
         @Test func aNoteWithNothingInProgressIsTurnedDownAndSaysWhy() async {
             let app = makeApp()
             #expect(!(await app.steer("hello?")))
-            #expect(app.steerError == "June isn't writing a reply right now. Send a message instead.")
+            #expect(app.steerError == "June is not writing a reply right now. Send a message instead.")
             #expect(!(await app.steer(String(repeating: "a", count: SteerLimits.longest + 1))))
             #expect(app.steerError == "That note is too long.")
         }

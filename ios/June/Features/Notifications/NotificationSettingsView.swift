@@ -79,7 +79,7 @@ struct NotificationSettingsView: View {
         switch notifications.permission {
         case .notDetermined:
             Section {
-                Button("Allow Notifications") { Task { await notifications.requestPermission() } }
+                Button("Allow notifications") { Task { await notifications.requestPermission() } }
                     .foregroundStyle(Color.clayText)
                     .frame(minHeight: 44)
                     .accessibilityIdentifier("allowNotifications")
@@ -169,7 +169,7 @@ struct NotificationsSection: View {
             }
         } footer: {
             Text(store.addressIsApplied ? "Choose what June tells you about, and see what she changed."
-                                        : "Press return on the address to use it, then open these.")
+                                        : "Press return to use the server address first.")
         }
     }
 }

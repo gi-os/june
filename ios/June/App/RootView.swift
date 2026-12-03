@@ -134,7 +134,7 @@ struct RootView: View {
         .alert("Could not connect", isPresented: Binding(get: { setupStore.linkFailure != nil },
                                                          set: { if !$0 { setupStore.linkFailure = nil } }),
                presenting: setupStore.linkFailure) { failure in
-            Button("Try Again") { Task { await setupStore.connectLink(failure.id) } }
+            Button("Try again") { Task { await setupStore.connectLink(failure.id) } }
             Button("Cancel", role: .cancel) {}
         } message: { failure in
             Text(failure.message)
@@ -144,14 +144,14 @@ struct RootView: View {
                                                            set: { if !$0 { setupStore.waitingLink = nil } }),
                presenting: setupStore.waitingLink) { waiting in
             Button("OK", role: .cancel) {}
-            Button("Sign In Again") { Task { await setupStore.connectLink(waiting.id, signInAgain: true) } }
+            Button("Sign in again") { Task { await setupStore.connectLink(waiting.id, signInAgain: true) } }
         } message: { waiting in
             Text("\(waiting.name) is signed in. Answer its OK on Today, or sign in again to replace it.")
         }
         // After pairing, once the person is back on the main screen: one line on why, then the system's question.
         .alert("Turn on notifications?", isPresented: notificationOffer) {
-            Button("Turn On") { Task { await notifications.requestPermission() } }
-            Button("Not Now", role: .cancel) {}
+            Button("Turn on") { Task { await notifications.requestPermission() } }
+            Button("Not now", role: .cancel) {}
         } message: {
             Text("June can tell you when something needs you.")
         }

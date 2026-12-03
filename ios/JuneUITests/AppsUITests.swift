@@ -157,14 +157,14 @@ final class AppsUITests: XCTestCase {
         let app = launch(["-JuneTab", "map"])
         openBudget(app)
         element(app, "app-menu").tap()
-        app.buttons["Delete App"].firstMatch.tap()
-        let question = app.alerts["Delete App?"]
+        app.buttons["Delete app"].firstMatch.tap()
+        let question = app.alerts["Delete app?"]
         XCTAssertTrue(question.waitForExistence(timeout: 5), "No question before deleting")
         question.buttons["Cancel"].tap()
         XCTAssertTrue(element(app, "stat-Spent").exists, "Cancel should keep the app")
 
         element(app, "app-menu").tap()
-        app.buttons["Delete App"].firstMatch.tap()
+        app.buttons["Delete app"].firstMatch.tap()
         XCTAssertTrue(question.waitForExistence(timeout: 5))
         question.buttons["Delete"].tap()
         // Back on the list, without Budget.
