@@ -1074,7 +1074,7 @@ class State:
                 wanted, description = str(args.get("name", "")), str(args.get("description", ""))
                 instructions = str(args.get("instructions", ""))
                 asked_to = owner_asked("skill", asked, desk="run" in turn)
-                hand = hands.save_skill(self.skills, wanted, description, instructions)
+                hand = hands.save_skill(self.skills, wanted, description, instructions)  # says itself, under the skill store's lock, whether it changed anything
                 acted = await self.gate.act("skill.write", wanted, description, turn, hand, says=[wanted, description, instructions])
                 cloud = bool(turn.get("withheld"))
                 if not acted.ran:
@@ -1120,15 +1120,15 @@ class State:
             if name == "write_file":
                 path = str(args.get("path", "")).strip()
                 content = str(args.get("content", ""))
-                seen: dict = {}  # what the file was just before the write, which may be after an approval and your own edits
-                hand = hands.write_file(self.commands.workspace, path, content, before=lambda: seen.update(before=self.changes.file_before(path)))
+                seen: dict = {}  # what the file said just before it was written: an approval can wait while it changes
+                hand = hands.write_file(self.commands.workspace, path, content, first=lambda: seen.update(before=self.changes.file_before(path)))
                 acted = await self.gate.act("file.write", path, "", turn, hand, says=[path, content])
                 if not acted.ran:
 
                     def written(said: str) -> tuple[bool, str]:
                         if said.startswith("Wrote"):
                             self.outside.wrote(path, content, own=False)  # written in a turn that read outside text
-                            self.changes.file_written(path, seen["before"], content)
+                            self.changes.file_written(path, seen.get("before", (False, None)), content)
                         return said.startswith("Wrote"), said
 
                     return await self._keep_after_ok(
@@ -1139,7 +1139,7 @@ class State:
                 said = acted.value
                 if said.startswith("Wrote"):
                     self.outside.wrote(path, content, own=not self.gate.tainted(turn))
-                    self.changes.file_written(path, seen["before"], content)
+                    self.changes.file_written(path, seen.get("before", (False, None)), content)
                 line = ToolLine(summary=f"wrote {path[:60]}") if said.startswith("Wrote") else None
                 return said, line, None, None
             if name.startswith("browser_"):

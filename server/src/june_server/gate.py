@@ -219,16 +219,16 @@ def command(commands: _commands.Commands, line: str, *, shell: bool, folder: str
     return hand
 
 
-def write_file(workspace, path: str, content: str, *, before: Callable[[], Any] | None = None) -> Hand:
-    """``before`` is called right before the file is written, when the write really happens (after any approval), so
-    what it looks at is what the write replaces."""
+def write_file(workspace, path: str, content: str, *, first: Callable[[], Any] | None = None) -> Hand:
+    """``first`` runs just before the write, when it is carried out (an approval can wait a long time): to note what the
+    file said then."""
 
-    def write() -> str:
-        if before is not None:
-            before()
+    def go() -> str:
+        if first is not None:
+            first()
         return _commands.write_file(workspace, path, content)
 
-    return Hand("write a file", _sync(write), lambda said: "ok" if said.startswith("Wrote") else "not written")
+    return Hand("write a file", _sync(go), lambda said: "ok" if said.startswith("Wrote") else "not written")
 
 
 def remember(state, about: str, kind: str, fact: str, said: str, *, cloud: bool, origin: str | None = None, asked_for: bool = False) -> Hand:
@@ -239,9 +239,16 @@ def remember(state, about: str, kind: str, fact: str, said: str, *, cloud: bool,
     return Hand("note a fact", _sync(state.remember, about, kind, fact, said, cloud=cloud, **more))
 
 
-def save_skill(skills, name: str, description: str, instructions: str) -> Hand:
-    """Returns (skill, new, commit, changed), as ``SkillStore.save_noting`` does."""
-    return Hand("save a skill", _sync(skills.save_noting, name, description, instructions))
+def save_skill(skills, name: str, description: str, instructions: str, *, first: Callable[[], Any] | None = None) -> Hand:
+    """Returns (skill, new, commit, changed), as ``SkillStore.save_noting`` does: ``changed`` is its own word, under its lock,
+    on whether the save changed anything. ``first`` runs just before it is saved, when it is carried out."""
+
+    def go():
+        if first is not None:
+            first()
+        return skills.save_noting(name, description, instructions)
+
+    return Hand("save a skill", _sync(go))
 
 
 def goto(backend, url: str) -> Hand:

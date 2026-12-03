@@ -765,7 +765,7 @@ def test_the_old_words_of_a_file_are_looked_at_when_it_is_written_not_when_it_wa
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("draft")
     seen = {}
-    hand = hands.write_file(state(real).commands.workspace, "notes.txt", "June's replacement", before=lambda: seen.update(before=state(real).changes.file_before("notes.txt")))
+    hand = hands.write_file(state(real).commands.workspace, "notes.txt", "June's replacement", first=lambda: seen.update(before=state(real).changes.file_before("notes.txt")))
     path.write_text("revised draft")  # you saved it while the approval was waiting
     assert seen == {}
     run(real, hand._go)  # approved: it is written now
@@ -776,7 +776,7 @@ def test_the_old_words_of_a_file_are_looked_at_when_it_is_written_not_when_it_wa
     # And a file you made while it waited is not deleted by Undo: it was there.
     fresh = workspace(real_settings, "later.txt")
     seen = {}
-    hand = hands.write_file(state(real).commands.workspace, "later.txt", "June's text", before=lambda: seen.update(before=state(real).changes.file_before("later.txt")))
+    hand = hands.write_file(state(real).commands.workspace, "later.txt", "June's text", first=lambda: seen.update(before=state(real).changes.file_before("later.txt")))
     fresh.write_text("yours")
     run(real, hand._go)
     state(real).changes.file_written("later.txt", seen["before"], "June's text")
@@ -807,13 +807,11 @@ def push_notifier(client):
 
 def test_a_desk_approval_is_one_alert_with_fixed_words_and_only_the_task_says_it_finished(pushing, now):
     client, fake = pushing
-    def data_for(task):
-        return {"id": f"apr_{task.task.id.removeprefix('task_')}_1", "title": "Read the Moonshot balance sheet", "command": "cat balance.txt", "explain": "Count the 4,000 in the Moonshot file"}
 
     async def work(task):
-        data = data_for(task)
-        state(client)._desk_proposal(task, dict(data))  # the approval is a proposal too
-        await task.ask(dict(data))  # and the task waits, needing you
+        data = {"id": f"apr_{task.task.id.removeprefix('task_')}_1", "title": "Read the Moonshot balance sheet", "command": "cat balance.txt", "explain": "Count the 4,000 in the Moonshot file"}
+        state(client)._desk_proposal(task, data)  # the approval is a proposal too, and its id goes on the same event
+        await task.ask(data)  # and the task waits, needing you
         task.emit("status", {"status": "done"})
 
     async def make():
@@ -825,7 +823,7 @@ def test_a_desk_approval_is_one_alert_with_fixed_words_and_only_the_task_says_it
     sweep(client)
     sweep(client)
     # One alert for the step, not one for the proposal and one for the task, and none of the model's own words.
-    assert [p.body["aps"]["alert"] for p in fake.pushes] == [{"title": "A task needs your OK"}]
+    assert [p.body["aps"]["alert"] for p in fake.pushes] == [{"title": push.GENERIC_TITLE}]
     assert not any(b"Moonshot" in p.raw or b"4,000" in p.raw or b"balance" in p.raw for p in fake.pushes)
     assert fake.pushes[0].body["aps"]["category"] == push.CATEGORY_OPEN  # a command is signed with Face ID: opens the app
     # Approving only lets the task go on. The one "finished" push is the task's own, when it is done.
@@ -871,7 +869,7 @@ def test_a_reminder_that_comes_due_while_june_is_paused_is_pushed_when_she_goes_
 
     gate.act = act
     run(client, state(client).schedule.tick, at(14, 1))
-    until(lambda: "card_reminder_" in "".join(notifier._held) or any(k.startswith("card_reminder_") for k in notifier._held))
+    until(lambda: any(k.startswith("card_reminder_") for k in notifier._parked))
     assert len(fake.pushes) == held_before
     refuse["on"] = False  # she goes on
     sweep(client)
@@ -879,7 +877,7 @@ def test_a_reminder_that_comes_due_while_june_is_paused_is_pushed_when_she_goes_
     assert fake.pushes[-1].body["aps"]["alert"]["title"] == "Call the dentist"
     sweep(client)
     assert len(fake.pushes) == held_before + 1  # once
-    assert notifier._held == {}
+    assert notifier._parked == {}
 
 
 def test_a_held_reminder_is_checked_again_against_the_settings_of_the_moment_it_is_sent(pushing, now):
