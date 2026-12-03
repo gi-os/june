@@ -100,10 +100,10 @@ def decide(client, proposal, decision="approve"):
     return response.json()
 
 
-def sign_in(client, acme, approve=True):
+def sign_in(client, acme, approve=True, allow_changes=True):
     """The whole sign-in, with the phone's part done by hand: open the service's page, follow where it sends you, and
     say yes to June using it (a new connector needs that: ``mcp.connect``)."""
-    answer = ok(client.post(f"/v1/sources/{ACME}/connect", json={}), OPEN_URL)
+    answer = ok(client.post(f"/v1/sources/{ACME}/connect", json={"allow_changes": allow_changes}), OPEN_URL)
     back = acme.page(answer["url"])
     callback = client.get("/connectors/callback", params=query_of(back))
     assert callback.status_code == 200, callback.text
@@ -1283,8 +1283,8 @@ def test_signing_out_ends_the_grants_for_its_tools_and_signing_in_again_does_too
 
     state = june.app.state.june
     sign_in(june, acme)
-    grant = state.grants.add(kind="mcp.call", target=f"{ACME}/create_page", mode="until", until=dt.datetime.now().astimezone() + dt.timedelta(hours=2))
-    other = state.grants.add(kind="mcp.call", target="con_other/create_page", mode="until", until=dt.datetime.now().astimezone() + dt.timedelta(hours=2))
+    grant = state.grants.add(kind="mcp.call", target=f"{ACME}/create_page@main", mode="until", until=dt.datetime.now().astimezone() + dt.timedelta(hours=2))
+    other = state.grants.add(kind="mcp.call", target="con_other/create_page@main", mode="until", until=dt.datetime.now().astimezone() + dt.timedelta(hours=2))
     june.delete(f"/v1/sources/{ACME}")
     until(lambda: not state.grants.get(grant.id).active)
     assert state.grants.get(other.id).active  # another service's grants are not touched

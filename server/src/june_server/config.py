@@ -292,8 +292,18 @@ class ConnectorSettings:
     add: tuple[ConnectorEntry, ...] = ()  # more services, each with its own MCP address
     off: tuple[str, ...] = ()  # ids that stay off: never suggested, never connected
     suggest: bool = True  # June may suggest one when she sees a use for it
+    # Sign in with a client ID metadata document (the current MCP spec): the client_id is the https address of a small
+    # public document. ``client_metadata_url`` is your own, at a public address, whose sign-ins come back to
+    # ``<base>/connectors/callback``. Left out, the project's shared document is used and sign-ins come back to the app
+    # link june://oauth/callback. ``metadata_documents = false`` keeps the 0.9 registration for every service.
+    client_metadata_url: str = ""
+    metadata_documents: bool = True
 
     def __post_init__(self) -> None:
+        if self.client_metadata_url:
+            parts = urlsplit(self.client_metadata_url)
+            if parts.scheme != "https" or not parts.hostname or parts.path in ("", "/"):
+                raise ValueError("[connectors] client_metadata_url is an https address with a path, like https://example.org/june/client.json")
         ids = [entry.id for entry in self.add]
         if len(set(ids)) != len(ids):
             raise ValueError("[[connectors.add]]: two services have the same id")
@@ -321,7 +331,10 @@ def _connectors(table: dict) -> ConnectorSettings:
     off = table.get("off", [])
     if not isinstance(off, list):
         raise ValueError("[connectors] off is a list")
-    return ConnectorSettings(add=tuple(built), off=tuple(off), suggest=bool(table.get("suggest", True)))
+    return ConnectorSettings(
+        add=tuple(built), off=tuple(off), suggest=bool(table.get("suggest", True)),
+        client_metadata_url=str(table.get("client_metadata_url", "")), metadata_documents=bool(table.get("metadata_documents", True)),
+    )
 
 
 def _mcp(table: dict) -> McpSettings:

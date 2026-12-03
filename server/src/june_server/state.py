@@ -167,6 +167,12 @@ BROWSER_CARD = "card_browser"
 STANDALONE = ("msg_checkin_", "msg_say_", SCHEDULED)  # ids of what June says by herself, not as an answer
 
 
+def mcp_target(server: str, tool: str, account: str | None) -> str:
+    """What the gate calls a tool server's tool: ``<server>/<tool>``, and for a connector ``@<account>`` too (``main`` for the
+    first sign-in), so a grant or a rule covers one tool on one account."""
+    return f"{server}/{tool}" + (f"@{account}" if account else "")
+
+
 def _write_atomically(path: pathlib.Path, text: str) -> None:
     """Write a file so that it is always whole: the new text goes to a scratch file beside it, is flushed to
     disk, and then replaces the old one in one step. A crash leaves the old file or the new one, never half."""
@@ -318,7 +324,9 @@ class State:
         self.connectors.ask_to_connect = self._ask_to_connect  # a new sign-in waits for the owner's OK (``mcp.connect``)
         self.connectors.gate = self.gate  # reaching a service for its sign-in passes the gate (``mcp.signin``)
         # A grant is for a tool by name: when the sign-in changes (out, or in again as someone else) the grants for its tools end.
-        self.connectors.sign_in_changed = lambda connector_id: self.grants.end_target_prefix(("mcp.call", "mcp.trusted"), f"{connector_id}/", "sign-in changed")
+        self.connectors.sign_in_changed = lambda connector_id, account_id: self.grants.end_target_prefix(
+            ("mcp.call", "mcp.trusted"), f"{connector_id}/", "sign-in changed", suffix=f"@{account_id}"
+        )
         self._connect_asks: set[asyncio.Task] = set()
         self.mcp = McpHub(settings, self.connectors, rooms=self.rooms)  # other tool servers, connected the first time a message needs their tools
         # Apps (contract 0.9): small programs June makes, run in her sandbox. The sample server has one Budget.
@@ -675,18 +683,18 @@ class State:
         """A new suggestion is a push of the "suggestions" kind, and a connection that is Undo-able in What June Did
         (``_connect_card`` writes it). Neither carries more than the service's name."""
         async def undo_connection(args: dict) -> None:
-            if not await self.connectors.undo_connection(str(args.get("id", "")), args.get("sign_in")):
+            if not await self.connectors.undo_connection(str(args.get("id", "")), str(args.get("account") or "main"), args.get("sign_in")):
                 raise ApiError(409, "conflict", "This can't be undone any more")  # signed out, or in again, since
 
         self.activity.on_undo(
             "connector.disconnect", undo_connection,
-            available=lambda args: self.connectors.is_current(str(args.get("id", "")), args.get("sign_in")),  # not once it is signed out or in again
+            available=lambda args: self.connectors.is_current(str(args.get("id", "")), args.get("sign_in"), str(args.get("account") or "main")),  # not once it is signed out or in again
         )
 
-        def reconnected(entry, sign_in: str | None) -> None:
-            self.record_change(  # the new sign-in has no card to say it: its Disconnect is for this one
-                "connected", f"Signed in to {entry.name} again", detail=entry.does, key=f"sign_in:{entry.id}:{sign_in}",
-                undo=Undo("connector.disconnect", "Disconnect", {"id": entry.id, "sign_in": sign_in}),
+        def reconnected(entry, sign_in: str | None, account: str = "main") -> None:
+            self.record_change(  # the new sign-in has no card to say it: its Disconnect is for this one (this account's)
+                "connected", f"Signed in to {entry.name} again", detail=entry.does, key=f"sign_in:{entry.id}:{account}:{sign_in}",
+                undo=Undo("connector.disconnect", "Disconnect", {"id": entry.id, "account": account, "sign_in": sign_in}),
             )
 
         def suggested(entry, why: str, origin: str) -> None:
@@ -1648,6 +1656,16 @@ class State:
             proposal,
         )
 
+    @staticmethod
+    def _connect_changes(connector) -> str:
+        """What the ``mcp.connect`` card says about changes: read only, or each change asks. A service that can't give a read
+        only key says so."""
+        if connector.mode == "ask":
+            return "June may change things here, and each change asks you first"
+        if connector.key_can_write():
+            return "June can only read here. This service can't give June a read-only key, so June just never uses what changes things"
+        return "June can only read here"
+
     def _ask_to_connect(self, connector) -> None:
         """A service is signed in to and not yet June's to use: ask the owner (the ``mcp.connect`` proposal, tier auth)."""
         try:
@@ -1656,6 +1674,47 @@ class State:
             return
         self._connect_asks.add(task)
         task.add_done_callback(self._connect_asks.discard)
+
+    async def change_connector_mode(self, source_id: str, account_id: str | None, mode: str):
+        """Set one account's mode, or the connector's own. Toward read only it applies at once and returns None. Toward ask
+        it lets June do more, so it comes back as a ``policy.change`` proposal (tier auth, target the connector id) and applies
+        once the owner approves it."""
+        connectors = self.connectors
+        connectors._get(source_id)
+        account = connectors.account(source_id, account_id) if account_id else None
+        current = account.mode if account is not None else connectors._modes.get(source_id, "ask")
+        if mode == current:
+            return None
+        if mode == "read_only":
+            connectors.set_mode(source_id, account_id, mode)
+            return None
+        name = connectors._get(source_id).settings.name
+        whose = f" ({account.shown_label})" if account is not None and len(connectors.accounts(source_id)) > 1 else ""
+        proposal = Proposal(
+            id=f"prop_mode_{secrets.token_hex(6)}", kind="other", title=f"Let June change things in {name}{whose}?",
+            summary=f"June could change things in {name}{whose}, each asking you first.",
+            details=[
+                ProposalDetail(id="service", label="Service", value=name, editable=False),
+                ProposalDetail(id="who", label="For", value=account.shown_label if account is not None else "Every account", editable=False),
+                ProposalDetail(id="changes", label="Changes", value="Each one still asks you first", editable=False),
+            ],
+            revision=1, can_undo=False, status="waiting",
+        )
+
+        signed = account.generation if account is not None else None
+
+        async def run() -> tuple[bool, str]:
+            if account is not None and (account.generation != signed or connectors.accounts(source_id).count(account) == 0):
+                return False, f"{name} was signed in again, so this wasn't allowed."  # the OK was for the account as it was
+            try:
+                connectors.set_mode(source_id, account_id, mode)
+            except ApiError:
+                return False, f"{name} isn't set up that way any more."
+            return True, f"June may change things in {name}{whose}, each asking you first."
+
+        content = f"Let June change things in {name}{whose}\nEach change still asks first.\n"
+        self.proposals.add(proposal, outcome="Allowed", action=run, intent=intents.parts("policy.change", source_id, content))
+        return proposal
 
     async def _connect_card(self, connector) -> None:
         name, session = connector.settings.name, connector.generation
@@ -1671,7 +1730,7 @@ class State:
             details=[
                 ProposalDetail(id="service", label="Service", value=name, editable=False),
                 ProposalDetail(id="does", label="June could", value=does, editable=False),
-                ProposalDetail(id="changes", label="Changes", value="Anything it would change asks you first", editable=False),
+                ProposalDetail(id="changes", label="Changes", value=self._connect_changes(connector), editable=False),
             ],
             revision=1, can_undo=False, status="waiting",
         )
@@ -1686,7 +1745,7 @@ class State:
             self.connectors.suggestions.done(connector.id)
             self.record_change(  # under the proposal's own key: the log's entry for the finished card is this one, not a second
                 "connected", f"Connected {name}", detail=does, key=f"proposal:{proposal.id}",
-                undo=Undo("connector.disconnect", "Disconnect", {"id": connector.id, "sign_in": connector.sign_in_id()}),
+                undo=Undo("connector.disconnect", "Disconnect", {"id": connector.id, "account": connector.account_id, "sign_in": connector.sign_in_id()}),
             )
             return True, f"Connected {name}."
 
@@ -1695,7 +1754,7 @@ class State:
         def denied() -> None:  # a no signs out: the sign-in is forgotten (this runs on whichever thread took the answer)
             def go() -> None:
                 if connector.generation == session:
-                    task = loop.create_task(connector.sign_out())
+                    task = loop.create_task(connector.decline())
                     self._connect_asks.add(task)
                     task.add_done_callback(self._connect_asks.discard)
 
@@ -1703,7 +1762,7 @@ class State:
 
         self.proposals.add(
             proposal, outcome="Connected", action=run, on_deny=denied,
-            intent=intents.parts("mcp.connect", connector.id, f"Connect {name}\nJune could: {does}\nAnything it would change asks first.\n"),
+            intent=intents.parts("mcp.connect", connector.id, f"Connect {name}\nJune could: {does}\n{self._connect_changes(connector)}\n"),
         )
 
     async def _add_to_reminders(self, args: dict, approver, turn: dict):
@@ -2858,15 +2917,15 @@ class State:
 
     async def _mcp_run(
         self, decision, args: dict, server: str, tool: str, approval: str | None = None, most: int | None = None,
-        session: int | None = None,
+        session: int | None = None, account: str | None = None,
     ) -> tuple[bool, str, bool]:
         """Make the call through the gate, on this server and this tool (the ones the OK was for, and for a connector
-        the sign-in it was asked on). Returns whether it worked, what came back (redacted, and fenced as data from
+        the account and sign-in it was asked on). Returns whether it worked, what came back (redacted, and fenced as data from
         outside), and whether the server answered."""
         shown = self.mcp.shown(server)
         try:
             sent, failed = await self.gate.do(
-                decision, hands.mcp_call(self.mcp, server, tool, args, session), target=f"{server}/{tool}", approval=approval,
+                decision, hands.mcp_call(self.mcp, server, tool, args, session, account), target=mcp_target(server, tool, account), approval=approval,
             )
         except Refused as stop:
             return False, f"That didn't happen: {str(stop).rstrip('.')}.", False
@@ -2969,7 +3028,24 @@ class State:
         server, tool = found
         if self.mcp.connector(server.name) and server.name in ((turn or {}).get("withheld") or ()):
             return f"{self.mcp.shown(server.name)} is kept at home, so it can't be used here.", None, None, None
-        session = self.mcp.session(server.name)  # a connector's sign-in as it is now: an OK for this call isn't one for another account
+        account = None
+        if self.mcp.connector(server.name):
+            # Each of a connector's tools is offered once, with the account to use it on when it has more than one.
+            may = self.mcp.accounts_for(name)
+            if not may:
+                return f"{self.mcp.shown(server.name)} has no account that may use {tool} right now.", None, None, None
+            field = self.mcp.account_field(name)
+            if field is not None:  # the tool was offered with an account to pick: the pick has to be one that may use it
+                chosen = str(args.get(field) or "").strip().casefold()
+                account = next((account_id for label, account_id in may.items() if label.casefold() == chosen), None)
+                if account is None:
+                    return f"Say which account to use it on: {', '.join(may)}.", None, None, None
+                args = {key: value for key, value in args.items() if key != field}  # only the argument June added
+            else:
+                account = next(iter(may.values()))
+        where = mcp_target(server.name, tool, account)  # the target the gate and the card name: <connector>/<tool>@<account>
+        # the account's sign-in as it is now: an OK for this call isn't one for another sign-in
+        session = self.mcp.session(server.name, account) if account is not None else self.mcp.session(server.name)
         shown = json.dumps(args, ensure_ascii=False, sort_keys=True)
         title = self.mcp.shown(server.name)  # a connector's own name; for a tool server, its name in the config
         label = f"{tool} on {title}"[:60]
@@ -2979,7 +3055,7 @@ class State:
         # says, arguments that hold words the owner didn't say in this request ask too.
         owner_said = str((turn or {}).get("owner_said", (turn or {}).get("asked", "")))
         composed = kind == "mcp.trusted" and self.gate.tainted(turn) and not said_by_owner(args, owner_said)
-        decision = await self.gate.check(kind, f"{server.name}/{tool}", shown, turn=turn, ask_anyway=composed, says=args)
+        decision = await self.gate.check(kind, where, shown, turn=turn, ask_anyway=composed, says=args)
         if decision.denied:
             return self._not_done(decision.reason)
         approval = None
@@ -2991,10 +3067,10 @@ class State:
                     f"{title}: {tool} {shown}",
                     f"Use {tool} from {title}",
                     explain=f"Calls {tool} on the {title} tool server with these arguments. It only happens if you approve.",
-                    kind=decision.kind, target=f"{server.name}/{tool}",
+                    kind=decision.kind, target=where,
                 )
                 if answer != "approve":
-                    self.gate.declined(decision, f"{server.name}/{tool}")
+                    self.gate.declined(decision, where)
                     return "They said no. Don't do it.", ToolLine(summary=f"skipped {label}"), None, None
                 approval = "desk"
             else:
@@ -3021,7 +3097,7 @@ class State:
                 async def run() -> tuple[bool, str]:
                     if self._tightened(answering, was):  # the OK came after your settings got stricter: it doesn't happen
                         return False, "Your privacy settings changed, so this didn't run."
-                    ok, sent, answered = await self._mcp_run(decision, args, *target, approval=proposal.id, most=MOST_CARRY_ON, session=session)
+                    ok, sent, answered = await self._mcp_run(decision, args, *target, approval=proposal.id, most=MOST_CARRY_ON, session=session, account=account)
                     if answered:  # a tool that says it failed is still an answer: June goes on with it
                         self._carry_on(asked, fetched=sent, brain=answering, was=was, who=who)
                     return ok, "Done." if ok else sent
@@ -3029,7 +3105,7 @@ class State:
                 self.proposals.add(
                     proposal, action=run,
                     intent=intents.parts(
-                        decision.kind if decision.kind.startswith("mcp.") else "mcp.call", f"{server.name}/{tool}",
+                        decision.kind if decision.kind.startswith("mcp.") else "mcp.call", where,
                         json.dumps(args, sort_keys=True, ensure_ascii=False, indent=2) + "\n",
                     ),
                 )
@@ -3040,7 +3116,7 @@ class State:
                     None,
                     proposal,
                 )
-        ok, sent, answered = await self._mcp_run(decision, args, server.name, tool, approval=approval, session=session)
+        ok, sent, answered = await self._mcp_run(decision, args, server.name, tool, approval=approval, session=session, account=account)
         if answered:
             self.gate.taint(turn, "tool")  # what came back is untrusted: no skills, files or notes from here on in this turn
         # A step is recorded either way: a tool that errored, or never answered, may still have done what was asked,
