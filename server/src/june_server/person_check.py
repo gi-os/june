@@ -93,48 +93,62 @@ FEW_CONTROLS = 15  # ...and fewer controls than this is short: its words may say
 MIN_WIDTH, MIN_HEIGHT = 60, 40  # a check frame smaller than this is a badge or a pixel, not something to do
 MOST_SITE = 60  # characters of a site's name in a request
 
-# On a short page only: words that say the page is checking for a person. These say it on their own...
-CHECK_WORDS = re.compile(
-    r"\b(?:verify|confirm|prove)(?:ing)?\s+(?:that\s+)?you(?:'re|’re|\s+are)\s+(?:a\s+)?(?:human|not\s+a\s+(?:robot|bot))\b"
-    r"|\b(?:i(?:'m|’m|\s+am)|you(?:'re|’re|\s+are))\s+not\s+a\s+(?:robot|bot)\b"
-    r"|\bare\s+you\s+a\s+(?:robot|human|bot)\b"
+# Words are the weakest of the three kinds of evidence (frames, marks, words), so they count only on a short page, and only
+# two ways. A check is a page that sets the visitor a test: an instruction or a question to them ("verify you are human",
+# "prove you're not a robot", "make sure you're not a robot", "type the characters you see", "are you a robot?", "I'm not
+# a robot"), or the test at work ("checking your browser"). A page that reports a result ("we verified you're not a robot",
+# "verification complete", "you are not a robot") never is, even beside such words: the test is over. A refusal is a page
+# that says it refuses ("access denied", "request blocked", "is not allowed", "we block") and names automation or bots
+# ("automated access", "bots", "crawlers"), anywhere in its title or text; or one that carries a known block page's own
+# marks (Cloudflare's 1020 or Ray ID, Akamai's reference number, Incapsula's incident ID). Automation alone ("automated
+# requests are welcome") and a refusal alone ("request blocked: your session expired") are neither.
+CHALLENGE = re.compile(
+    r"\b(?:verify|confirm|prove)\s+(?:that\s+)?you(?:'re|’re|\s+are)\s+(?:a\s+)?(?:human|person|not\s+a\s+(?:robot|bot))\b"
+    r"|\bverifying\s+(?:that\s+)?you(?:'re|’re|\s+are)\s+(?:a\s+)?human\b"
+    r"|\b(?:make\s+sure|check)\s+(?:that\s+)?you(?:'re|’re|\s+are)\s+(?:a\s+)?(?:human|not\s+a\s+(?:robot|bot))\b"
+    r"|\bi(?:'m|’m|\s+am)\s+not\s+a\s+robot\b"
+    r"|\bare\s+you\s+a\s+(?:robot|human|bot)\s*\?"
     r"|\bchecking\s+(?:your\s+browser|if\s+the\s+site\s+connection\s+is\s+secure)\b"
-    r"|\bhuman\s+verification\b",
+    r"|\b(?:type|enter)\s+the\s+(?:characters|letters|text|words)\s+(?:you\s+see|shown|displayed|(?:in|from)\s+(?:the|this)\s+(?:image|picture))\b"
+    r"|\bsolve\s+(?:this|the)\s+captcha\b",
     re.IGNORECASE,
 )
-# ...these only beside a word about people and robots: "press and hold the reset button" is an instruction, not a check.
-SOME_CHECK_WORDS = re.compile(
-    r"\bpress\s+(?:&|and)\s+hold\b"
-    r"|\b(?:complete|pass)\s+the\s+(?:security\s+)?check\b"
-    r"|\b(?:type|enter)\s+the\s+characters\b"
-    r"|\bsolve\s+(?:this|the)\s+(?:puzzle|captcha)\b",
+RESULT = re.compile(
+    r"\bverified\b"
+    r"|\bverification\s+(?:complete|completed|successful|succeeded|passed|done)\b"
+    r"|\bthanks?\s+(?:you\s+)?for\s+verifying\b"
+    # "you're not a robot" as a statement, not after "make sure", "verify that" and the like
+    r"|(?<!sure\s)(?<!verify\s)(?<!confirm\s)(?<!prove\s)(?<!check\s)(?<!that\s)\byou(?:'re|’re|\s+are)\s+not\s+a\s+(?:robot|bot)\b",
     re.IGNORECASE,
 )
-PEOPLE_WORDS = re.compile(r"\b(?:human|person|robot|bot|captcha|verif(?:y|ication))\b", re.IGNORECASE)
-
-
-def _says_check(words: str) -> bool:
-    return bool(CHECK_WORDS.search(words) or (SOME_CHECK_WORDS.search(words) and PEOPLE_WORDS.search(words)))
-# On a short page with no check: words that say the site turns automated visitors away. They must be about automation
-# and say it as a refusal: "automated access to this page is prohibited", "access denied for automated requests", "we
-# block bots", "request blocked: you are a bot". A refusal that doesn't name automation ("request blocked: your session
-# expired") isn't one, nor is automation without a refusal ("automated requests are welcome") or a denial said the
-# other way round ("crawlers are not blocked", "no bots detected"). A few block pages count by their own marks.
-_AUTOMATED = r"(?:automated\s+(?:access|requests?|queries|traffic|browsing|tools?|programs?|clients?)|bot\s+(?:traffic|activity)|bots?|robots?|crawlers?|scrapers?)"
-_REFUSED = r"(?:blocked|denied|prohibited|forbidden|not\s+(?:allowed|permitted))"
-_QUALIFIER = r"(?:\s+(?:to|from|on|for|of|by|in)\s+[\w'’-]+(?:\s+[\w'’-]+){0,4}?)?"  # "to this page", "from your network"
-REFUSAL_WORDS = re.compile(
-    rf"(?<!\bno\s)\b{_AUTOMATED}{_QUALIFIER}\s+(?:is|are|was|were|has\s+been|have\s+been)\s+{_REFUSED}\b"
-    rf"|\b(?:access|requests?|entry)\s+(?:is\s+|are\s+|was\s+|has\s+been\s+)?{_REFUSED}\s+(?:to|for)\s+(?:all\s+)?{_AUTOMATED}\b"
-    rf"|\b(?:we|this\s+site|this\s+website)\s+(?:blocks?|do(?:es)?\s+not\s+allow|don['’]t\s+allow)\s+{_AUTOMATED}\b"
-    rf"|\b(?:request|access)\s+(?:was\s+|has\s+been\s+|is\s+)?(?:blocked|denied)\b[^.!?\n]{{0,80}}?\b(?:are|might\s+be|may\s+be)\s+an?\s+(?:bot|robot)\b"
-    rf"|(?<!\bno\s)\b{_AUTOMATED}\s+(?:was\s+|were\s+|has\s+been\s+|have\s+been\s+)?detected\b"
-    r"|\byou(?:'ve|’ve|\s+have)\s+been\s+blocked\b.{0,1500}\b(?:ray\s+id|cloudflare|security\s+service)\b"
+REFUSES = re.compile(
+    r"\baccess\s+(?:is\s+|was\s+|has\s+been\s+)?denied\b"
+    r"|\b(?:request|access|you)\s+(?:was\s+|were\s+|is\s+|are\s+|has\s+been\s+|have\s+been\s+)?blocked\b"
+    r"|\b(?:has|have)\s+been\s+(?:blocked|denied)\b"
+    r"|\b(?:is|are|was|were)\s+(?:blocked|denied|prohibited|forbidden|not\s+(?:allowed|permitted))\b"
+    r"|\b(?:we|this\s+site|this\s+website)\s+(?:blocks?|do(?:es)?\s+not\s+allow|don['’]t\s+allow)\b",
+    re.IGNORECASE,
+)
+AUTOMATION = re.compile(
+    r"\b(?:automated\s+(?:access|requests?|queries|traffic|browsing|tools?|programs?|clients?)|bots?|robots?|crawlers?|scrapers?)\b",
+    re.IGNORECASE,
+)
+BLOCK_PAGES = re.compile(
+    r"\byou(?:'ve|’ve|\s+have)\s+been\s+blocked\b.{0,1500}\b(?:ray\s+id|cloudflare|security\s+service)\b"
     r"|\berror\s+(?:code\s*:?\s*)?1020\b"
     r"|\baccess\s+denied\b.{0,400}\breference\s+#"
     r"|\bincapsula\s+incident\b",
     re.IGNORECASE | re.DOTALL,
 )
+
+
+def _says_check(words: str) -> bool:
+    return bool(CHALLENGE.search(words)) and not RESULT.search(words)
+
+
+def _says_refused(words: str) -> bool:
+    return bool(BLOCK_PAGES.search(words) or (REFUSES.search(words) and AUTOMATION.search(words)))
+
 
 # Run in the page. Which check marks you can see, the checks' answer fields (how many, and how many are filled), and
 # how big the page is. Never what is typed anywhere, and never an answer.
@@ -249,7 +263,7 @@ def find(signals: dict | None, url: str = "") -> Check | None:
         return Check("page" if whole else "widget", site, service or "")
     if short and _says_check(words):
         return Check("page", site)
-    if short and REFUSAL_WORDS.search(words):
+    if short and _says_refused(words):
         return Check("refused", site)
     return None
 
