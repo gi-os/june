@@ -10,6 +10,8 @@ final class ThreadChatStore {
         var id: String
         var text: String
         var position: Int
+        /// The id of the bubble that shows it (the one made when it was sent).
+        var local: String?
     }
 
     let threadID: String
@@ -117,7 +119,7 @@ final class ThreadChatStore {
             handoff.finish()
         }
         await before?.wait()
-        let queuedID = await consume(api.sendMessage(text: text, agent: nil, images: [], thread: threadID), text: text, pending: pending, handoff: handoff)
+        let queuedID = await consume(api.sendMessage(text: text, agent: nil, images: [], thread: threadID), text: text, pending: pending, handoff: handoff, local: local)
         // A message that waited has its server id from the `queued` event: the bubble takes it, so a reload can't double it.
         if let queuedID, let i = messages.firstIndex(where: { $0.id == local }), !messages.contains(where: { $0.id == queuedID }) {
             messages[i].id = queuedID
@@ -127,7 +129,7 @@ final class ThreadChatStore {
     /// Reads a reply's events into its placeholder (made when the first word or step comes), and the waiting place of the
     /// message while it waits.
     @discardableResult
-    private func consume(_ stream: AsyncThrowingStream<ChatEvent, Error>, text: String, pending: String, handoff: Handoff? = nil) async -> String? {
+    private func consume(_ stream: AsyncThrowingStream<ChatEvent, Error>, text: String, pending: String, handoff: Handoff? = nil, local: String? = nil) async -> String? {
         var waitingID: String?
         var queuedID: String?
         var started = false
@@ -151,7 +153,7 @@ final class ThreadChatStore {
                     waitingID = id
                     queuedID = id
                     if let i = waiting.firstIndex(where: { $0.id == id }) { waiting[i].position = position }
-                    else { waiting.append(.init(id: id, text: text, position: position)) }
+                    else { waiting.append(.init(id: id, text: text, position: position, local: local)) }
                 case .steer(let note):
                     upsert(note)
                 case .delta(let piece):

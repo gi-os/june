@@ -16,7 +16,12 @@ final class MockThreadsState: @unchecked Sendable {
     private var notes: [String: [Steer]] = [:]           // lane -> steer notes not read yet
     private var counter = 0
 
-    init() { seed() }
+    init() {
+        seed()
+        // `-JuneBusy YES` (Debug builds only, for UI tests and screenshots): June is mid-answer in the chat and in the sample
+        // thread and never finishes, so a message sent meanwhile waits in line.
+        if LaunchFlags.bool("JuneBusy") { locked { working["main"] = "msg_busy_main"; working["thr_sample"] = "msg_busy_thread" } }
+    }
 
     func reset() {
         locked {

@@ -984,6 +984,26 @@ final class AppStore {
         return (failed, queuedID)
     }
 
+    // MARK: How a waiting message shows
+
+    /// A message of yours that waits its turn shows that itself (lighter, with its place in line and "Take back"), so the empty
+    /// reply it made isn't drawn until June starts on it.
+    func queuedInfo(for message: Message) -> QueuedInfo? {
+        guard message.role == .you,
+              let entry = queuedIDs.first(where: { $0.value.local == message.id }),
+              let position = queuedPositions[entry.key] else { return nil }
+        let pending = entry.key
+        return QueuedInfo(position: position, isFirst: queuedPositions.values.min() == position,
+                          onTakeBack: { [weak self] in Task { await self?.takeBack(pending: pending) } })
+    }
+
+    /// The empty reply of a message that waits: not drawn while the message itself shows the wait.
+    func hidesQueuedPlaceholder(_ message: Message) -> Bool {
+        guard message.role == .june, message.text.isEmpty, queuedPositions[message.id] != nil,
+              let local = queuedIDs[message.id]?.local else { return false }
+        return messages.contains { $0.id == local }
+    }
+
     // MARK: Taking a waiting message back
 
     /// Withdraws a message that is still waiting its turn (the "Take back" under a waiting reply). Once June has started on

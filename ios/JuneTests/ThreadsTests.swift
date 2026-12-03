@@ -57,8 +57,13 @@ struct ThreadDecodingTests {
     }
 
     @Test func theTextForWaitingAndRows() {
-        #expect(ThreadText.waitingLine(position: 1) == "Waiting, next")
-        #expect(ThreadText.waitingLine(position: 3) == "Waiting, 2 ahead")
+        #expect(QueueText.line(position: 1) == "Queued · next")
+        #expect(QueueText.line(position: 2) == "Queued · 2nd in line")
+        #expect(QueueText.line(position: 3) == "Queued · 3rd in line")
+        #expect(QueueText.line(position: 11) == "Queued · 11th in line")
+        #expect(QueueText.speech(text: "And the shelf?", position: 1) == "Queued message: And the shelf?. Next in line.")
+        #expect(QueueText.speech(text: "Hi", position: 2) == "Queued message: Hi. 2nd in line.")
+        #expect(QueueText.answering == "June is still answering.")
         let thread = ChatThread(id: "t", title: "A", from: .init(kind: .message, id: "m", title: nil), count: 1)
         #expect(ThreadText.rowDetail(thread) == "1 message, from a message")
     }
@@ -401,6 +406,28 @@ enum SharedThreadsState {
             for _ in 0..<60 where chat.working { try? await Task.sleep(nanoseconds: 25_000_000) }
         }
 
+        @Test func aWaitingMessageKnowsItsBubbleAndItsPlace() async {
+            let chat = makeStore()
+            await chat.load()
+            let hold = LaneHold("thr_sample")
+            chat.send("What did it say?")
+            for _ in 0..<400 where chat.waiting.isEmpty { try? await Task.sleep(nanoseconds: 25_000_000) }
+            chat.send("And the shelf?")
+            for _ in 0..<400 where chat.waiting.count < 2 { try? await Task.sleep(nanoseconds: 25_000_000) }
+            let first = try? #require(chat.waiting.first { $0.text == "What did it say?" })
+            let second = try? #require(chat.waiting.first { $0.text == "And the shelf?" })
+            #expect(first?.position == 1 && second?.position == 2)
+            // Each knows the bubble that shows it, so the screen can draw the wait on the message itself.
+            #expect(chat.messages.first { $0.id == first?.local }?.text == "What did it say?")
+            #expect(chat.messages.first { $0.id == second?.local }?.text == "And the shelf?")
+            hold.release()
+            await settle(chat)
+            // Out of the line: the bubbles stay, as normal messages, each once, and each is answered.
+            #expect(chat.waiting.isEmpty)
+            #expect(chat.messages.filter { $0.role == .you && ($0.text == "What did it say?" || $0.text == "And the shelf?") }.count == 2)
+            #expect(chat.messages.filter { $0.role == .june }.count == 3)         // the seed's and one for each
+        }
+
         @Test func aWithdrawnMessageStaysGoneAfterAReload() async {
             let chat = makeStore()
             await chat.load()
@@ -502,6 +529,30 @@ enum SharedThreadsState {
             await settle(app)
             #expect(app.failedMessageIDs.isEmpty)                                    // taking it back isn't a failed send
             #expect(app.messages.filter { $0.role == .june && !$0.text.isEmpty }.isEmpty)   // and June never answered it
+        }
+
+        @Test func aWaitingMessageInMainShowsItsPlaceOnTheMessageItself() async throws {
+            let app = makeApp()
+            app.chatQueueing = true
+            let hold = LaneHold("main")
+            #expect(app.submit("Can you check the GPU box?"))
+            for _ in 0..<400 where app.queuedPositions.isEmpty { try? await Task.sleep(nanoseconds: 25_000_000) }
+            #expect(app.submit("And the shelf?"))
+            for _ in 0..<400 where app.queuedPositions.count < 2 { try? await Task.sleep(nanoseconds: 25_000_000) }
+            let first = try #require(app.messages.first { $0.role == .you && $0.text == "Can you check the GPU box?" })
+            let second = try #require(app.messages.first { $0.role == .you && $0.text == "And the shelf?" })
+            #expect(app.queuedInfo(for: first)?.position == 1 && app.queuedInfo(for: first)?.isFirst == true)
+            #expect(app.queuedInfo(for: second)?.position == 2 && app.queuedInfo(for: second)?.isFirst == false)
+            // The empty replies they made aren't drawn while they wait.
+            let placeholders = app.messages.filter { $0.role == .june && $0.text.isEmpty && app.queuedPositions[$0.id] != nil }
+            #expect(placeholders.count == 2 && placeholders.allSatisfy { app.hidesQueuedPlaceholder($0) })
+            // A reply of June's own is never hidden, and a message of June's has no place in line.
+            #expect(app.queuedInfo(for: Message(id: "msg_x", role: .june, text: "Hi", createdAt: .now, memory: [], tools: [], skills: [], model: nil)) == nil)
+            hold.release()
+            await settle(app)
+            // Out of the line they are normal messages in the same place, and the replies show.
+            #expect(app.queuedPositions.isEmpty && app.queuedInfo(for: first) == nil && app.queuedInfo(for: second) == nil)
+            #expect(app.messages.filter { $0.role == .june && !$0.text.isEmpty }.count == 2)
         }
 
         @Test func aTakeBackAfterJuneStartedSaysSo() async throws {

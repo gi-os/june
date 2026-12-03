@@ -79,8 +79,7 @@ struct ThreadView: View {
                             .font(.footnote.weight(.semibold))
                             .accessibilityIdentifier("showEarlier")
                         }
-                        ForEach(chat.messages) { message in bubble(message).id(message.id) }
-                        ForEach(chat.waiting) { item in waitingRow(item, chat) }
+                        ForEach(chat.messages) { message in bubble(message, chat).id(message.id) }
                         ForEach(chat.steerNotes) { note in steerRow(note) }
                         if let error = chat.errorMessage {
                             Text(error).font(.footnote).foregroundStyle(Color.clayText).accessibilityIdentifier("threadError")
@@ -98,8 +97,14 @@ struct ThreadView: View {
     }
 
     @ViewBuilder
-    private func bubble(_ message: Message) -> some View {
+    private func bubble(_ message: Message, _ chat: ThreadChatStore) -> some View {
         switch message.role {
+        case .you where chat.waiting.contains { $0.local == message.id }:
+            if let item = chat.waiting.first(where: { $0.local == message.id }) {
+                QueuedMessageBubble(text: message.text,
+                                    info: QueuedInfo(position: item.position, isFirst: item.position == chat.waiting.map(\.position).min(),
+                                                     onTakeBack: { Task { await chat.cancel(item) } }))
+            }
         case .you:
             Text(message.text)
                 .font(.subheadline).foregroundStyle(Color.ink)
@@ -145,23 +150,6 @@ struct ThreadView: View {
         .accessibilityLabel(proposal.title)
         .accessibilityHint("Opens the request")
         .accessibilityIdentifier("threadProposal-\(proposal.id)")
-    }
-
-    private func waitingRow(_ item: ThreadChatStore.Waiting, _ chat: ThreadChatStore) -> some View {
-        VStack(alignment: .trailing, spacing: 4) {
-            HStack(spacing: 8) {
-                Image(systemName: "clock").accessibilityHidden(true)
-                Text(ThreadText.waitingLine(position: item.position))
-                Button("Take back") { Task { await chat.cancel(item) } }
-                    .fontWeight(.semibold)
-                    .frame(minHeight: 44)
-                    .accessibilityHint("Cancels this message before June starts on it")
-            }
-            .font(.caption).foregroundStyle(Color.ink3)
-        }
-        .frame(maxWidth: .infinity, alignment: .trailing)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("waiting-\(item.id)")
     }
 
     private func steerRow(_ note: Steer) -> some View {
@@ -230,10 +218,5 @@ enum ThreadText {
         let what = thread.from.kind == .card ? "card" : "message"
         guard let title = thread.from.title, !title.isEmpty else { return "About a \(what)" }
         return "About a \(what): \(title)"
-    }
-
-    /// Position 1 is next.
-    static func waitingLine(position: Int) -> String {
-        position <= 1 ? "Waiting, next" : "Waiting, \(position - 1) ahead"
     }
 }

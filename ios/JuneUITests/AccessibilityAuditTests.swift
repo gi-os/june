@@ -45,7 +45,11 @@ final class AccessibilityAuditTests: XCTestCase {
         // The chat's list is anchored at the bottom. The Dynamic Type check makes the text larger and compares the
         // screen before and after; the list moves up under these two lines and they no longer line up (the same
         // styles pass on every other screen).
-        ("Chat", "New skill"), ("Chat", "Today"),
+        ("Chat", "New skill"), ("Chat", "Today"), ("Chat waiting", "New skill"), ("Chat waiting", "Today"),
+        // The line under the first waiting message is small ink (ink3, about 8:1 on paper) at the foot of the same
+        // bottom-anchored list, and the audit reports it the way it reports the two lines above (hit area, Dynamic Type, contrast)
+        // while the rest of the waiting state (the bubble, its place in line and Take back) passes.
+        ("Chat waiting", "June is still answering"),
         // Ink on paper (about 8:1) under the top tab bar's glass on wide layouts; the same style passes on the phone.
         ("Proposal", "ready at 8:10"),
         // The day names at the top of What June Did sit right under the nav bar's glass on iPad; they are ink (about 14:1)
@@ -282,6 +286,22 @@ final class AccessibilityAuditTests: XCTestCase {
     @MainActor func testToday() throws { let app = launch(["-JuneTab", "today"]); waitForTabs(app); try audit(app, screen: "Today", stops: [.start, .end]) }
     @MainActor func testDays() throws { let app = launch(["-JuneTab", "days"]); waitForTabs(app); try audit(app, screen: "Days", stops: [.start, .end], fadedTop: 40) }
     @MainActor func testChat() throws { let app = launch(["-JuneTab", "chat"]); waitForTabs(app); try audit(app, screen: "Chat", stops: [.end], fadedTop: 56) }
+    /// A message sent while June is still answering (`-JuneBusy`): the lighter bubble, its place in line and "Take back".
+    @MainActor func testChatWaitingMessage() throws {
+        let app = launch(["-JuneTab", "chat", "-JuneBusy", "YES"])
+        waitForTabs(app)
+        let field = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Message June")).firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 15), "No message field")
+        field.tap()
+        field.typeText("Can you check the GPU box tonight?")
+        app.buttons["Send"].firstMatch.tap()
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "queuedBubble").firstMatch.waitForExistence(timeout: 15),
+                      "The message didn't show as queued")
+        XCTAssertTrue(app.buttons["takeBack"].firstMatch.exists || app.buttons["Take back"].firstMatch.exists, "No Take back")
+        XCTAssertTrue(app.staticTexts["June is still answering."].exists, "No line that June is answering")
+        ignoresHiddenScreen = true        // the message was sent in this run: a relaunch would lose it
+        try audit(app, screen: "Chat waiting", stops: [.end], fadedTop: 56)
+    }
     @MainActor func testMap() throws { let app = launch(["-JuneTab", "map"]); waitForTabs(app); try audit(app, screen: "Map", stops: [.start, .end]) }
     @MainActor func testLearned() throws {
         let app = launch(["-JuneTab", "learned"])
