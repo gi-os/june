@@ -2,7 +2,8 @@
 
 ``GET /browser`` says who has it. ``/browser/live`` is a WebSocket: frames,
 the page and the state go down while you watch; taps, scrolls, typing, keys,
-an address or ``back`` go up and make the browser yours until ``hand_back``.
+a finger pressed, moved and let go (``pointer``), an address or ``back`` go up
+and make the browser yours until ``hand_back``.
 """
 
 import asyncio
