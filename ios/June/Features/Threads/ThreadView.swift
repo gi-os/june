@@ -61,6 +61,17 @@ struct ThreadView: View {
                         Text(ThreadText.fromLine(current))
                             .font(.footnote).foregroundStyle(Color.ink3)
                             .accessibilityIdentifier("threadFrom")
+                        if chat.hasEarlier {
+                            Button { Task { await chat.loadEarlier() } } label: {
+                                HStack(spacing: 6) {
+                                    Text("Show earlier messages")
+                                    if chat.isLoadingEarlier { ProgressView() }
+                                }
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                            }
+                            .font(.footnote.weight(.semibold))
+                            .accessibilityIdentifier("showEarlier")
+                        }
                         ForEach(chat.messages) { message in bubble(message).id(message.id) }
                         ForEach(chat.waiting) { item in waitingRow(item, chat) }
                         ForEach(chat.steerNotes) { note in steerRow(note) }

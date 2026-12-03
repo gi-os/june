@@ -457,6 +457,13 @@ private struct MessageView: View {
             .padding(.leading, 60)
         case .june:
             VStack(alignment: .leading, spacing: 8) {
+                if message.text.isEmpty, queuedPosition != nil, store.queuedIDs[message.id] != nil {
+                    Button("Take back") { Task { await store.takeBack(pending: message.id) } }
+                        .font(.footnote.weight(.semibold))
+                        .frame(minHeight: 44)
+                        .accessibilityHint("Cancels this message before June starts on it")
+                        .accessibilityIdentifier("takeBack")
+                }
                 Text(message.text.isEmpty ? (queuedPosition.map(ThreadText.waitingLine(position:)) ?? "…") : message.text)
                     .serif(19, relativeTo: .body)
                     .foregroundStyle(message.text.isEmpty && queuedPosition != nil ? Color.ink3 : Color.ink)
