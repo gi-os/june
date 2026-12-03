@@ -329,6 +329,7 @@ class State:
             self.gate, self.proposals, root=settings.server.data_dir / "packages", backend=self.rooms.backend if self.rooms.on else None,
             grants=self.grants,
         )
+        self.packages.store.publish = self._app_did  # an app's items go in What June Did too
         self.tasks.on_approval = self._desk_proposal  # each Desk approval is a proposal too
         for run, waiting in self.tasks.unanswered():
             self._desk_proposal(run, waiting)
@@ -1482,6 +1483,16 @@ class State:
             return "desk" if await approver(*asked, kind=decision.kind, **more) == "approve" else None
 
         return ask
+
+    # What June Did's kinds don't have contract 0.11's installed, updated and paid yet.
+    _APP_KINDS = {"installed": "made", "updated": "changed", "paid": "bought", "removed": "removed", "changed": "changed", "ran": "ran"}
+
+    def _app_did(self, item: dict) -> str | None:
+        """One of an app's What June Did items (``app_packages/store.py``), in What June Did's own log, once."""
+        return self.activity.record(
+            self._APP_KINDS.get(item["kind"], "other"), item["title"], detail=item.get("detail"), why=item.get("why"),
+            on_her_own=bool(item.get("on_her_own")), link=item.get("link"), key=item["id"],
+        )
 
     async def _await_approval(self, run, asked: dict) -> str:
         """A Desk approval's answer, waited for no longer than its proposal lives (an hour for one that costs money):
