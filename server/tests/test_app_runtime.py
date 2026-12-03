@@ -7,15 +7,18 @@ ends' job, checked by the workroom's escape check (``test_a_real_app_room_passes
 
 from __future__ import annotations
 
+import asyncio
+import datetime as dt
 import json
 import os
+import ssl
 
 import pytest
 from app_rig import EVIL, HOST, REAL_TOKEN, make_rig, play, write_app
 
 from june_server import gate as hands
 from june_server.app_packages.manifest import Host, Tool
-from june_server.app_packages.proxy import Lease, allowed
+from june_server.app_packages.proxy import AppCA, AppPolicy, Lease, allowed
 from june_server.workroom import WorkroomUnavailable, pick_backend
 
 
@@ -198,3 +201,50 @@ def test_a_real_app_room_passes_the_escape_check(tmp_path):
 
     check = play(scenario, seconds=3500)
     assert check.ok, check.stdout.decode() + check.stderr.decode()
+
+
+def test_the_proxys_certificates_pass_strict_checks_and_are_made_again_before_they_end(tmp_path):
+    clock = [dt.datetime(2026, 12, 3, tzinfo=dt.UTC)]
+    ca = AppCA(tmp_path / "ca", now=lambda: clock[0])
+    client = ssl.create_default_context(cadata=ca.pem().decode())
+    client.verify_flags |= ssl.VERIFY_X509_STRICT
+    server = ca.context_for(HOST)
+
+    async def handshake():
+        async def serve(reader, writer):
+            writer.close()
+
+        listening = await asyncio.start_server(serve, "127.0.0.1", 0, ssl=server)
+        port = listening.sockets[0].getsockname()[1]
+        _, writer = await asyncio.open_connection("127.0.0.1", port, ssl=client, server_hostname=HOST)
+        writer.close()
+        listening.close()
+
+    asyncio.run(handshake())  # raises if strict verification refuses the chain
+    assert ca.context_for(HOST) is server
+    clock[0] += dt.timedelta(days=29, hours=1)
+    assert ca.context_for(HOST) is not server  # a day before it ends, a new one
+
+
+def test_an_ended_lease_lets_nothing_through(tmp_path):
+    rig = make_rig(tmp_path)
+    policy = AppPolicy(rig.gate)
+    host = Host(HOST, "loans")
+    lease = Lease("room", "app_00000001", "background", {HOST: host}, most_requests=5, most_out=1000)
+    policy.begin(lease)
+    assert asyncio.run(policy.decide(lease, HOST, "GET", "/v2/loans")) == ""
+    policy.end(lease)
+    assert asyncio.run(policy.decide(lease, HOST, "GET", "/v2/loans")) == "That run or call is over"
+
+
+def test_a_service_that_echoes_the_token_never_hands_it_to_the_app(tmp_path):
+    rig = make_rig(tmp_path)
+    rig.site.echo = True
+
+    async def scenario():
+        install_id, account = await signed_in(rig, write_app(tmp_path / "library"))
+        return await call(rig, install_id, "list_loans", {"account": "Home"})
+
+    sent, _ = play(scenario)
+    assert REAL_TOKEN not in sent and sent == "failed: 502"
+    assert rig.site.seen and rig.site.seen[0].headers["authorization"] == f"Bearer {REAL_TOKEN}"

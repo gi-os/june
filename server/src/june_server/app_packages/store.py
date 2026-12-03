@@ -88,6 +88,7 @@ class Record:
     tool_defs: dict = field(default_factory=dict)  # tool name -> {description, input_schema, hints}, as pinned
     held: list[str] = field(default_factory=list)  # tools whose description changed: not used until approved
     accounts: list[AccountRecord] = field(default_factory=list)
+    accounts_made: int = 0  # account ids count up from this and are never used again
     reach: dict = field(default_factory=dict)
     runs: list = field(default_factory=lambda: ["", 0])  # [day, background runs that day]
     last_run: str = ""
@@ -97,8 +98,10 @@ class Record:
         return next((account for account in self.accounts if account.id == account_id), None)
 
     def by_label(self, label: str) -> AccountRecord | None:
+        """The one account with this label (or id). None when none or several match."""
         wanted = str(label or "").strip().lower()
-        return next((a for a in self.accounts if a.label.lower() == wanted or a.id == wanted), None)
+        found = [a for a in self.accounts if a.label.lower() == wanted or a.id == wanted]
+        return found[0] if len(found) == 1 else None
 
 
 def mode_of(record: Record, account: AccountRecord | None) -> str:

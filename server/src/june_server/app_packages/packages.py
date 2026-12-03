@@ -23,6 +23,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import datetime as dt
+import hashlib
 import json
 import logging
 import re
@@ -47,6 +48,23 @@ PREFIX = "mcp__"  # an app's tools reach the model as mcp__<install id>__<tool>,
 MOST_APPS = 30
 FREE_READS = 20  # after outside text, read calls per app per task that run without asking (if their words pass)
 _WORD = re.compile(r"[A-Za-z]{3,}|[0-9]{2,}")
+
+
+def model_name(install_id: str, tool: str) -> str:
+    """The name the model calls a tool by: ``mcp__<install id>__<tool>``, or with a long name, its start and a hash, so
+    every name fits the 64 characters model APIs take and still names one tool."""
+    full = f"{PREFIX}{install_id}__{tool}"
+    if len(full) <= 64:
+        return full
+    short = hashlib.sha256(tool.encode()).hexdigest()[:8]
+    return f"{PREFIX}{install_id}__{tool[: 64 - len(PREFIX) - len(install_id) - 2 - 9]}_{short}"
+
+
+def selector(schema: dict) -> str:
+    """The argument the model picks an account with: ``account``, unless the tool has an argument of its own by that
+    name."""
+    properties = (schema or {}).get("properties") or {}
+    return "account" if "account" not in properties else "june_account"
 
 
 def why(problem: BaseException) -> str:
@@ -678,7 +696,7 @@ class Packages:
             fresh = self.get(record.install_id)
             if account is not None:
                 mine = fresh.account(account.id)
-                if mine is None:
+                if mine is None or mine.stand_in != account.stand_in:  # the very account the card named, not a newer one
                     return False, "That account is gone."
                 if "mode" in wanted:
                     mine.mode = wanted["mode"]
@@ -711,9 +729,18 @@ class Packages:
             raise ApiError(409, "conflict", "Signing in to an app's own service isn't built yet; key accounts work")
         from .proxy import new_stand_in
 
-        number = max([int(account.id.rsplit("-", 1)[1]) for account in same] or [0]) + 1
+        record.accounts_made += 1  # an id is never used again, so an old approval can't reach a newer account
+        wanted = (label or "").strip()[:40]
+        taken = {a.label.lower() for a in record.accounts}
+        if wanted and wanted.lower() in taken:
+            raise ApiError(409, "conflict", f"There's already an account called {wanted}")
+        if not wanted:
+            wanted = spec.label
+            number = 2
+            while wanted.lower() in taken:
+                wanted, number = f"{spec.label} {number}", number + 1
         account = AccountRecord(
-            id=f"{spec.id}-{number}", kind=spec.id, label=(label or spec.label).strip()[:40] or spec.label, stand_in=new_stand_in(),
+            id=f"{spec.id}-{record.accounts_made}", kind=spec.id, label=wanted, stand_in=new_stand_in(),
             token_can_write=spec.token_can_write, made_at=self._now().isoformat(),
         )  # fmt: skip
         record.accounts.append(account)
@@ -748,7 +775,10 @@ class Packages:
             raise ApiError(404, "not_found", "No account by that id")
         proposal = None
         if body.get("label") is not None:
-            account.label = str(body["label"]).strip()[:40] or account.label
+            label = str(body["label"]).strip()[:40]
+            if label and any(a.label.lower() == label.lower() for a in record.accounts if a.id != account.id):
+                raise ApiError(409, "conflict", f"There's already an account called {label}")
+            account.label = label or account.label
         if body.get("mode") is not None:
             if body["mode"] not in MODES:
                 raise ApiError(422, "invalid_request", "mode is read_only or ask")
@@ -875,10 +905,15 @@ class Packages:
     def _split(self, name: str) -> tuple[str, str] | None:
         if not name.startswith(PREFIX):
             return None
-        install, sep, tool = name[len(PREFIX):].partition("__")
+        install, sep, rest = name[len(PREFIX):].partition("__")
         if not sep or install not in self.store.ids():
             return None
-        return install, tool
+        try:
+            record = self.store.get(install)
+        except KeyError:
+            return None
+        tool = next((tool for tool in record.tool_defs if model_name(install, tool) == name), None)
+        return (install, tool) if tool is not None else (install, rest)
 
     def definitions(self) -> list[dict]:
         """The tools the model is offered: each running app's tools that its modes allow, with an ``account``
@@ -905,11 +940,16 @@ class Packages:
                     continue
                 schema = json.loads(json.dumps(spec.get("input_schema") or {"type": "object", "properties": {}}))
                 if manifest.accounts:
-                    schema.setdefault("properties", {})["account"] = {"type": "string", "enum": labels}
-                    schema["required"] = sorted({*schema.get("required", []), "account"})
+                    pick = selector(schema)
+                    schema.setdefault("properties", {})[pick] = {"type": "string", "enum": labels, "description": f"Which {record.name} account"}
+                    schema["required"] = sorted({*schema.get("required", []), pick})
                 found.append({
-                    "name": f"{PREFIX}{record.install_id}__{tool.name}"[:64],
-                    "description": f"From the {record.name} app: {spec.get('description', '')}"[:1000], "input_schema": schema,
+                    "type": "function",
+                    "function": {
+                        "name": model_name(record.install_id, tool.name),
+                        "description": f"From the {record.name} app: {spec.get('description', '')}"[:1000],
+                        "parameters": schema,
+                    },
                 })  # fmt: skip
         return found
 
@@ -930,7 +970,7 @@ class Packages:
         arguments = dict(arguments or {})
         account = None
         if manifest.accounts:
-            account = record.by_label(str(arguments.pop("account", "")))
+            account = record.by_label(str(arguments.pop(selector(record.tool_defs[tool.name].get("input_schema") or {}), "")))
             if account is None:
                 on = [a for a in record.accounts if a.status == "on"]
                 account = on[0] if len(on) == 1 else None
@@ -963,6 +1003,24 @@ class Packages:
             if reads[record.install_id] > FREE_READS or not from_owner_or_app(arguments, schema, owner, said):
                 prepared.ask_anyway, prepared.tier = True, "auth"
         return prepared
+
+    def still(self, prepared: Prepared) -> str:
+        """Just before a call runs, what may have changed since it was checked: the app paused or gone, the tool
+        held, the account gone or set to read only. Why it mustn't run, or ""."""
+        try:
+            record = self.store.get(prepared.record.install_id)
+        except KeyError:
+            return f"{prepared.record.name} was removed"
+        if record.paused:
+            return f"{record.name} is paused"
+        if prepared.tool.name in record.held:
+            return f"{record.name} changed what {prepared.tool.name} says"
+        account = record.account(prepared.account) if prepared.account else None
+        if prepared.account and (account is None or account.stand_in != prepared.record.account(prepared.account).stand_in or account.status != "on"):
+            return "That account is gone or signed out"
+        if prepared.kind != "app.read" and mode_of(record, account) != "ask":
+            return f"{record.name} is set to read only now"
+        return ""
 
     def came_back(self, prepared: Prepared, turn: dict | None, text: str) -> None:
         """What a tool returned is outside text: it taints the turn, and its words count as this app's own answers."""

@@ -70,32 +70,53 @@ def new_stand_in() -> str:
 
 
 class AppCA:
-    """A certificate authority only app rooms trust. Its key stays in Core, in ``folder`` (mode 700)."""
+    """A certificate authority only app rooms trust. Its key stays in Core, in ``folder`` (mode 700).
 
-    def __init__(self, folder: Path) -> None:
+    Its certificates carry key identifiers, which strict verification (Python 3.13's default) needs. A host's
+    certificate lasts 30 days and is made again a day before it ends."""
+
+    LEAF_DAYS = 30
+    RENEW = dt.timedelta(days=1)
+
+    def __init__(self, folder: Path, *, now=lambda: dt.datetime.now(dt.UTC)) -> None:
         self.folder = folder
+        self._now = now
         self._lock = threading.Lock()
-        self._contexts: dict[str, ssl.SSLContext] = {}
+        self._contexts: dict[str, tuple[ssl.SSLContext, dt.datetime]] = {}
         folder.mkdir(parents=True, exist_ok=True, mode=0o700)
         os.chmod(folder, 0o700)
         key_file, cert_file = folder / "ca.key", folder / "ca.pem"
         if key_file.is_file() and cert_file.is_file():
             self._key = serialization.load_pem_private_key(key_file.read_bytes(), None)
             self._cert = x509.load_pem_x509_certificate(cert_file.read_bytes())
+            if not self._usable():  # an older authority without key identifiers, or one near its end: a new one
+                self._make(key_file, cert_file)
         else:
-            self._key = ec.generate_private_key(ec.SECP256R1())
-            name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "June app rooms")])
-            now = dt.datetime.now(dt.UTC)
-            self._cert = (
-                x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(self._key.public_key())
-                .serial_number(x509.random_serial_number()).not_valid_before(now - dt.timedelta(days=1))
-                .not_valid_after(now + dt.timedelta(days=3650))
-                .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
-                .add_extension(x509.KeyUsage(True, False, False, False, False, True, True, False, False), critical=True)
-                .sign(self._key, hashes.SHA256())
-            )  # fmt: skip
-            _write_private(key_file, self._key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
-            _write_private(cert_file, self._cert.public_bytes(serialization.Encoding.PEM))
+            self._make(key_file, cert_file)
+
+    def _usable(self) -> bool:
+        try:
+            self._cert.extensions.get_extension_for_class(x509.SubjectKeyIdentifier)
+        except x509.ExtensionNotFound:
+            return False
+        return self._cert.not_valid_after_utc - self._now() > dt.timedelta(days=self.LEAF_DAYS + 1)
+
+    def _make(self, key_file: Path, cert_file: Path) -> None:
+        self._key = ec.generate_private_key(ec.SECP256R1())
+        name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "June app rooms")])
+        now = self._now()
+        self._cert = (
+            x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(self._key.public_key())
+            .serial_number(x509.random_serial_number()).not_valid_before(now - dt.timedelta(days=1))
+            .not_valid_after(now + dt.timedelta(days=3650))
+            .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
+            .add_extension(x509.KeyUsage(True, False, False, False, False, True, True, False, False), critical=True)
+            .add_extension(x509.SubjectKeyIdentifier.from_public_key(self._key.public_key()), critical=False)
+            .sign(self._key, hashes.SHA256())
+        )  # fmt: skip
+        _write_private(key_file, self._key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+        _write_private(cert_file, self._cert.public_bytes(serialization.Encoding.PEM))
+        self._contexts.clear()
 
     def pem(self) -> bytes:
         """The certificate a room trusts (never the key)."""
@@ -104,18 +125,23 @@ class AppCA:
     def context_for(self, host: str) -> ssl.SSLContext:
         """A server-side TLS context with a certificate for ``host``, signed by this authority."""
         with self._lock:
+            now = self._now()
             found = self._contexts.get(host)
-            if found is not None:
-                return found
+            if found is not None and found[1] - now > self.RENEW:
+                return found[0]
             key = ec.generate_private_key(ec.SECP256R1())
-            now = dt.datetime.now(dt.UTC)
+            ends = now + dt.timedelta(days=self.LEAF_DAYS)
+            ca_key = self._cert.extensions.get_extension_for_class(x509.SubjectKeyIdentifier).value
             cert = (
                 x509.CertificateBuilder().subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, host)]))
                 .issuer_name(self._cert.subject).public_key(key.public_key()).serial_number(x509.random_serial_number())
-                .not_valid_before(now - dt.timedelta(days=1)).not_valid_after(now + dt.timedelta(days=30))
+                .not_valid_before(now - dt.timedelta(days=1)).not_valid_after(ends)
                 .add_extension(x509.SubjectAlternativeName([x509.DNSName(host)]), critical=False)
                 .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+                .add_extension(x509.KeyUsage(True, False, False, False, False, False, False, False, False), critical=True)
                 .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
+                .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False)
+                .add_extension(x509.AuthorityKeyIdentifier.from_issuer_subject_key_identifier(ca_key), critical=False)
                 .sign(self._key, hashes.SHA256())
             )  # fmt: skip
             context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -125,7 +151,7 @@ class AppCA:
                 _write_private(chain, cert.public_bytes(serialization.Encoding.PEM) + self.pem())
                 _write_private(private, key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
                 context.load_cert_chain(chain, private)
-            self._contexts[host] = context
+            self._contexts[host] = (context, ends)
             return context
 
 
@@ -174,6 +200,7 @@ class Lease:
     requests: int = 0
     out: int = 0
     failed: str = ""  # why the run or call must fail: a budget, a leak
+    ended: bool = False  # the run or call is over: a connection it opened carries nothing more
 
     def methods(self, host: str) -> list[str]:
         """``METHOD /path`` patterns allowed to ``host`` now, beyond GET and HEAD."""
@@ -222,11 +249,14 @@ class AppPolicy:
         self.leases[lease.who] = lease
 
     def end(self, lease: Lease) -> None:
+        lease.ended = True
         if self.leases.get(lease.who) is lease:
             del self.leases[lease.who]
 
     async def decide(self, lease: Lease, host: str, method: str, path: str) -> str:
         """Why not, or "". The app's own rules first, then the gate (``net.fetch``), which records it."""
+        if lease.ended or self.leases.get(lease.who) is not lease:
+            return "That run or call is over"
         if self.gate.paused or lease.paused():
             return "Paused"
         why = allowed(lease, host, method, path)
@@ -319,11 +349,11 @@ class AppProxy:
                 if why := await self.policy.decide(lease, host, method, path):
                     raise _Refused(403, why)
                 lease.requests += 1
-                lease.out += len(body) + len(address)
+                lease.out += len(body) + len(address) + sum(len(name) + len(value) + 4 for name, value in headers)
                 if lease.out > lease.most_out:
                     lease.failed = lease.failed or "Sent out more than one run may"
                     raise _Refused(403, "Sent out more than one run may")
-                headers = self._swapped(lease, host, headers)
+                headers, secret = self._swapped(lease, host, headers)
                 sent = len(body)
                 remote, upstream = await self._open_upstream(host)
                 request = [f"{method} {address} HTTP/1.1", f"Host: {host}",
@@ -331,7 +361,7 @@ class AppProxy:
                            *([f"Content-Length: {len(body)}"] if body or method not in READS else []), "Connection: close"]  # fmt: skip
                 upstream.write(("\r\n".join(request) + "\r\n\r\n").encode("latin-1") + body)
                 await upstream.drain()
-                status, got = await self._answer(remote, writer)
+                status, got = await self._answer(remote, writer, secret)
             except (TimeoutError, ValueError, asyncio.IncompleteReadError, ssl.SSLError) as error:
                 raise _Refused(400, "Bad request") from error
         except _Refused as refused:
@@ -401,21 +431,23 @@ class AppProxy:
         return ""
 
     @staticmethod
-    def _swapped(lease: Lease, host: str, headers: list[tuple[str, str]]) -> list[tuple[str, str]]:
-        """The headers with the bound account's stand-in replaced by its real token."""
+    def _swapped(lease: Lease, host: str, headers: list[tuple[str, str]]) -> tuple[list[tuple[str, str]], str]:
+        """The headers with the bound account's stand-in replaced by its real token, and that token ("" if none)."""
         account = lease.bound.get(host)
         if not account:
-            return headers
+            return headers, ""
         header, _ = lease.inject.get(account, ("", ""))
         out = []
+        secret = ""
         for name, value in headers:
             if name.lower() == header.lower() and _STAND_IN.search(value):
                 real = lease.token(account)
                 if not real:
                     raise _Refused(401, "The account needs signing in again")
                 value = _STAND_IN.sub(lambda found, real=real: real if lease.stand_ins.get(found.group()) == account else found.group(), value)
+                secret = real
             out.append((name, value))
-        return out
+        return out, secret
 
     def _leak(self, lease: Lease, host: str) -> None:
         lease.failed = "It tried to send its key somewhere else"
@@ -434,25 +466,25 @@ class AppProxy:
         return reader, writer
 
     @staticmethod
-    async def _answer(remote: asyncio.StreamReader, writer: asyncio.StreamWriter) -> tuple[int, int]:
-        """The site's answer, back into the room, up to ``MOST_ANSWER``. Returns its status and size."""
+    async def _answer(remote: asyncio.StreamReader, writer: asyncio.StreamWriter, secret: str = "") -> tuple[int, int]:
+        """The site's answer, read whole (up to ``MOST_ANSWER``), then handed back into the room. An answer that holds
+        the real token (a service that echoes it) never reaches the room. Returns its status and size."""
         async with asyncio.timeout(IDLE_SECONDS):
             status_line, reply = await _read_head(remote)
         parts = status_line.split(" ", 2)
         status = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 502
-        kept = [f"{name}: {value}" for name, value in reply if name.lower() not in ("connection", "keep-alive", "proxy-connection")]
-        writer.write(("\r\n".join([status_line, *kept, "Connection: close"]) + "\r\n\r\n").encode("latin-1"))
-        got = 0
-        while True:
+        body = bytearray()
+        while len(body) <= MOST_ANSWER:
             async with asyncio.timeout(IDLE_SECONDS):
                 data = await remote.read(CHUNK)
             if not data:
                 break
-            got += len(data)
-            if got > MOST_ANSWER:
-                break
-            writer.write(data)
-            await writer.drain()
+            body += data
+        del body[MOST_ANSWER:]
+        kept = [f"{name}: {value}" for name, value in reply if name.lower() not in ("connection", "keep-alive", "proxy-connection")]
+        head = ("\r\n".join([status_line, *kept, "Connection: close"]) + "\r\n\r\n").encode("latin-1")
+        if secret and (secret.encode() in head or secret.encode() in body):
+            raise _Refused(502, "The service sent its key back, so June kept its answer")
+        writer.write(head + bytes(body))
         await writer.drain()
-        return status, got
-
+        return status, len(body)
