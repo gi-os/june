@@ -58,6 +58,9 @@ struct RootView: View {
     }
 
     private func dismissSheet(wide: Bool) {
+        // A notification tapped over a wiki page or draft waits until the person closes the sheet (not when something else
+        // clears it, such as a draft's Send).
+        defer { store.openPendingNotification() }
         guard let current = activeSheet(wide: wide) else { return }
         switch current {
         case .welcome: store.showWelcome = false
@@ -116,10 +119,6 @@ struct RootView: View {
                 .environment(\.juneWide, wide)
                 // For sheets that open at half height: they need to know when the window is too short for that.
                 .environment(\.windowHeight, geo.size.height + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom)
-                // A notification tapped over a wiki page or draft waits until they close.
-                .onChange(of: store.wikiRoute == nil && store.draftRoute == nil) { _, free in
-                    if free { store.openPendingNotification() }
-                }
         }
         .background(Color.paper.ignoresSafeArea())
         .alert("Tasks open in Desk on iPad and Mac.", isPresented: Bindable(store).showDeskNotice) {

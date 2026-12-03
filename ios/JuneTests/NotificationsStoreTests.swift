@@ -384,6 +384,30 @@ struct PushLinkTests {
         #expect(app.proposalRoute == "prop_email")
     }
 
+    @Test func aWaitingTapOpensOnlyWhenThePersonClosesTheDetail() {
+        let app = app()
+        app.wikiRoute = WikiRoute(id: "pg_mac_mini")
+        app.open(notification: PushPayload(link: "june://learned"))
+        // Something else clears the page (a draft's Send, another selection): the tap keeps waiting.
+        app.wikiRoute = nil
+        #expect(app.pendingNotification != nil && app.tab != .learned)
+        // The person closes the detail: now it opens.
+        app.wikiRoute = WikiRoute(id: "pg_mac_mini")
+        app.closeDetail()
+        #expect(app.pendingNotification == nil)
+        #expect(app.tab == .learned)
+    }
+
+    @Test func aTapOnATabClosesTheRemindersAndAppsSheets() {
+        let app = app()
+        app.remindersRoute = true
+        app.appsRoute = AppsRoute(app: nil)
+        app.open(notification: PushPayload(link: "june://today", category: "june.info"))
+        #expect(!app.remindersRoute)
+        #expect(app.appsRoute == nil)
+        #expect(app.tab == .today)
+    }
+
     @Test func aTapOnAProposalClosesSettingsToo() {
         let app = app()
         app.showSettings = true

@@ -202,6 +202,7 @@ final class AppStore {
 
     /// Clears whatever the detail shows.
     func closeDetail() {
+        defer { openPendingNotification() }   // the person closed it: a notification that waited for it opens now
         if proposalRoute != nil { proposalRoute = nil; return }
         if draftRoute != nil { draftRoute = nil; return }
         if moneyRoute { moneyRoute = false; return }
