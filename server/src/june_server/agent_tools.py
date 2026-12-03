@@ -291,6 +291,7 @@ class AgentTools:
 
     def draft(self, args: dict, turn: dict) -> tuple[str, ToolLine | None]:
         state = self.state
+        turn.pop("draft_id", None)  # a call that fails below must not leave an earlier draft's id for a save to pick up
         text = str(args.get("text") or "").strip()
         if not text:
             return "Write the words of the draft as text.", None
@@ -323,6 +324,7 @@ class AgentTools:
                 + "Tell them it's ready to look at."
             )
         who = ", ".join(draft.to or [])
+        turn["draft_id"] = draft.id  # so a save to the Drafts folder, asked for with this call, knows which
         state.today.put(draft_card(draft))
         article = "an" if draft.kind == "email" else "a"
         return f"{said} (id {draft.id})", ToolLine(summary=f"drafted {article} {draft.kind}{f' to {who}' if who else ''}"[:70])

@@ -149,6 +149,9 @@ KINDS: dict[str, Kind] = {
     # Things that stay on the owner's own devices and accounts (groups ``reminders`` and ``mail_filing``).
     "reminder.write": Kind("allow", also="job.create", limit=(60, HOUR)),  # what a policy file said about job.create (before reminders had their own kind) holds  # the ``remind_me`` tool: agent_tools.py refuses it after outside text itself
     "mail.file": Kind("ask", limit=(120, HOUR)),
+    # A draft saved in the owner's own Drafts folder: it stays in their account and can be removed. Just do it, but
+    # after outside text (what a mail said to write) it asks.
+    "mail.draft": Kind("allow", escalate=True, limit=(60, HOUR)),
     "app.write": Kind("ask", escalate=True, limit=(30, HOUR)),  # June makes or changes one of her own apps
     # Other servers and secrets.
     "mcp.call": Kind("ask", escalate=True, limit=(300, HOUR)),  # allowed by the owner, it still asks after outside text
@@ -665,6 +668,10 @@ class Sentinel:
                 break
         if spec.also and (said := self._owner_says(spec.also, target)) and ORDER[said[0]] > ORDER[verdict]:
             verdict, rule = said
+        switched_off = ""
+        if kind == "mail.send" and self.autonomy is not None and not self.autonomy.send_mail:
+            # Sending mail is its own switch, off until the owner turns it on (a policy.change): June sends no mail at all.
+            verdict, rule, switched_off = "deny", "setting", "Sending mail is switched off"
         if kind == "mcp.trusted" and self.autonomy is not None and self.autonomy.choice_for("mcp.call") == "deny":
             verdict, rule = "deny", "setting"  # Never for Use connected services stops a tool the config trusts too
         if ORDER[verdict] < ORDER[spec.floor]:
@@ -672,6 +679,7 @@ class Sentinel:
         reason = {"default": "", "unknown": "June does not know this kind of action", "setting": "Your settings say so", "policy": "Your settings say so", "rule": "A rule of yours says so", "floor": "This always needs your OK"}[rule]
         if not reason and verdict != "allow":
             reason = "This needs your OK" if verdict == "ask" else "June is not allowed to do this"
+        reason = switched_off or reason
         if tainted and spec.escalate and verdict == "allow":
             verdict, rule, reason = "ask", "taint", "June read something from outside first"
         if spec.spends and verdict != "deny":

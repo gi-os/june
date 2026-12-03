@@ -35,6 +35,11 @@ Turning it on needs an `app` device that signs (`409` otherwise), and applies at
 
 When June runs on Claude, chat, Desk tasks and calls each have a daily token budget: `[budgets] chat_daily_tokens`, `tasks_daily_tokens`, `calls_daily_tokens` (defaults 400,000, 1,000,000 and 150,000; 0 turns one off). Background work has its own (`[worker] cloud_daily_tokens`). A budget that is used up refuses the next call and says when it resets (local midnight). `june doctor` shows what was used today. On a model at home nothing is counted.
 
+## Drafts in your mail, and sending
+
+- **Save drafts to your mail** (`drafts`, starts at Just do it, stays home): `POST /drafts/{id}/save` puts an email draft in the Drafts folder of the first mail account (June doesn't track which account a reply came from yet). Your own tap is the approval. June on her own (`draft` with `save_to_mail`) follows the group, and after outside text she asks, so nothing is filed. A pause or Never stops your tap too. Saving again replaces June's earlier copy; `DELETE /drafts/{id}/save` takes it out (it is not behind What June Did yet, which this server doesn't have). June never reads the folder back.
+- **Sending mail** is its own switch, `send_mail`, off until you turn it on. Off, `POST /drafts/{id}/send` on an email is `409 switched_off` and the gate refuses `mail.send`. Turning it on is a `policy.change`; off applies at once. On, each mail is still a signed `mail.send` proposal with the whole message, approved once. No setting makes it Just do it. Delivery itself (SMTP) isn't built: an approved send on a real server still says "Not sent" until it is.
+
 ## Not built yet (contract 0.11)
 
-`drafts`, `research.run`, `app.remove`, `job.change`, `app.install`, `app.link`, `send_mail` and `money.saved_card` (with `issuer`): this server has nothing behind them yet. `send_mail` and `saved_card` are shown as off, and turning them on is `422`.
+`research.run`, `app.remove`, `job.change`, `app.install` and `app.link` in their groups; app tools "not in any group"; `pinned.write`; the Drafts folder of the account a reply came from; Undo in What June Did (no activity feed here yet); and `money.saved_card` with `issuer` (shown from the config's `pay_with_saved_card`, read only, `422` to change).
