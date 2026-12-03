@@ -23,6 +23,7 @@ from urllib.parse import urlsplit
 
 from . import clock
 from .config import KeyFileError, Settings, claude_key
+from .home import write_private
 from .models import Brain, Machine, ModelInfo, ModelSpeed, Status
 
 REMEMBER_SECONDS = 10.0
@@ -32,6 +33,7 @@ REMEMBER_SECONDS = 10.0
 QUIET_BEFORE_ASLEEP = 120.0
 ASLEEP_FOR_AT_MOST = 14 * 86400.0
 SEEN_FILE = "machines_seen.json"  # in the data folder: when each machine last answered
+KEPT_ADDRESSES = 4  # per role, so going back to a machine the config named before finds its last answer
 
 # Where `june models test` and the nightly run keep their results, under the data folder.
 BAKEOFF_FOLDER = Path("evals") / "bakeoff"
@@ -202,26 +204,51 @@ class Probes:
 
     # When each machine last answered is kept in the data folder, so a restart does not forget a machine that
     # went to sleep overnight. Losing the file only means a sleeping machine shows as "not answering".
+    # Each answer is kept under the machine's address, {role: {address: when}}: after the config points a role at
+    # another machine, the old one's answer is not the new one's, and a new machine that never answered is not
+    # called asleep. The old one's answer stays in the file, for when the config goes back to it.
 
     def _seen_path(self) -> Path:
         return self._settings.server.data_dir / SEEN_FILE
 
+    def _where(self, role: str) -> str:
+        """The machine a role is now, by its address in the config, written the way it is reached."""
+        if role == "gpu":
+            return (self._settings.gpu.base_url or "").rstrip("/")
+        return self._settings.mac.ssh_host.rsplit("@", 1)[-1] if role == "mac" else ""  # as ``reach``: no user name
+
     def _load_answered(self) -> dict[str, dt.datetime]:
+        self._saved: dict[str, dict[str, str]] = {}
         try:
             raw = json.loads(self._seen_path().read_text(encoding="utf-8"))
-            return {role: dt.datetime.fromisoformat(when) for role, when in raw.items() if isinstance(when, str)}
-        except (OSError, ValueError, AttributeError):
+        except (OSError, ValueError):
             return {}
+        # A file from before addresses were kept ({role: when}) has no address to go by: nothing in it counts.
+        for role, seen in raw.items() if isinstance(raw, dict) else []:
+            if isinstance(seen, dict):
+                self._saved[role] = {str(where): when for where, when in seen.items() if isinstance(when, str)}
+        found = {}
+        for role, seen in self._saved.items():
+            try:
+                if when := seen.get(self._where(role)):
+                    found[role] = dt.datetime.fromisoformat(when)
+            except ValueError:
+                continue
+        return found
 
     def _note_answered(self, role: str) -> None:
         now = clock.now()
         self._answered[role] = now
         if (now - self._written.get(role, now - dt.timedelta(days=1))).total_seconds() >= 60:
             self._written[role] = now
+            for kept_role, when in self._answered.items():
+                seen = self._saved.setdefault(kept_role, {})
+                seen.pop(self._where(kept_role), None)  # the newest goes last
+                seen[self._where(kept_role)] = when.isoformat()
+                while len(seen) > KEPT_ADDRESSES:
+                    seen.pop(next(iter(seen)))
             try:
-                path = self._seen_path()
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(json.dumps({r: w.isoformat() for r, w in self._answered.items()}), encoding="utf-8")
+                write_private(self._seen_path(), json.dumps(self._saved))  # the addresses are the owner's: not for others to read
             except OSError:
                 pass  # status still works; only a restart forgets
 
