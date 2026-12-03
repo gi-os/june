@@ -75,9 +75,10 @@ def summary_counts_as(page: Page) -> str:
 
 
 def title_counts_as(page: Page) -> str:
-    """A page's name is the owner's when the page holds anything of theirs: a fact they set or said, or a summary they
-    wrote. Otherwise it came from elsewhere too (a name in someone's mail, an invite's location)."""
-    mine = page.summary_by == "you" or any(counts_as(fact) == "yours" for fact in page.facts)
+    """A page's name is the owner's when the page holds anything of theirs: a fact they set or said, or a summary that
+    is theirs (they wrote it, or June wrote it from their facts only). Otherwise it came from elsewhere too (a name in
+    someone's mail, an invite's location)."""
+    mine = (bool(page.summary) and summary_counts_as(page) == "yours") or any(counts_as(fact) == "yours" for fact in page.facts)
     return "yours" if mine else "outside"
 
 
