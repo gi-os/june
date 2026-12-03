@@ -403,6 +403,7 @@ final class AppStore {
             if url.scheme?.lowercased() == "june", url.host()?.lowercased() == "pair" {
                 pairingNote = nil
                 showWelcome = false
+                showFirstRun = false   // a link from outside goes to Settings, where it is read and confirmed
                 pairingLink = nil
                 pairingLinkMessage = "Could not read this pairing link."
                 setupDismissed = true
@@ -414,6 +415,7 @@ final class AppStore {
         case .pair(let pairing):
             pairingNote = nil
             showWelcome = false
+            showFirstRun = false   // guided setup steps aside: Settings shows this link and waits for the tap
             pairingLink = pairing
             pairingLinkMessage = nil
             setupDismissed = true   // Setup would cover Settings; it comes back with the next load if it's still needed.

@@ -116,4 +116,17 @@ struct FirstRunTests {
         #expect(problem != nil)
         #expect(app.pairingLinkMessage == nil && app.pairingLink == nil)
     }
+
+    @Test func aLinkFromOutsideStepsTheGuideAsideAndStillAsksFirst() throws {
+        let app = AppStore(defaults: UserDefaults(suiteName: "test.\(UUID().uuidString)")!)
+        app.showFirstRun = true
+        app.open(try #require(URL(string: good)))
+        #expect(!app.showFirstRun && app.showSettings)
+        #expect(app.pairingLink?.serverName == "home.example")      // waiting for the tap in Settings, nothing paired
+        // A link that can't be read does the same and says so.
+        app.pairingLink = nil
+        app.showFirstRun = true
+        app.open(try #require(URL(string: "june://pair?server=https%3A%2F%2Fhome.example")))
+        #expect(!app.showFirstRun && app.pairingLinkMessage == "Could not read this pairing link.")
+    }
 }
