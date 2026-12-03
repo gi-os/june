@@ -241,13 +241,25 @@ class Meta:
     origin: str = "home"  # who wrote the code now: "home" (the model at home, or you), "cloud" (a cloud model) or "shipped"
 
 
-def _write(path: Path, text: str) -> None:
-    """Replace a file whole, or leave it as it was. Mode 600: it holds numbers the owner keeps."""
+def _stage(path: Path, text: str) -> Path:
+    """Write ``text`` to a file beside ``path``, to take its place later. Mode 600: it holds numbers the owner keeps.
+    Nothing is left behind if it can't be written whole."""
     temporary = path.with_name(f".{path.name}.{secrets.token_hex(4)}")
     try:
         descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
             handle.write(text)
+    except BaseException:
+        with contextlib.suppress(FileNotFoundError):
+            temporary.unlink()
+        raise
+    return temporary
+
+
+def _write(path: Path, text: str) -> None:
+    """Replace a file whole, or leave it as it was."""
+    temporary = _stage(path, text)
+    try:
         os.replace(temporary, path)
     finally:
         with contextlib.suppress(FileNotFoundError):
@@ -404,7 +416,7 @@ class Apps:
         ``status`` "suggested" and ``why`` for one June made on her own."""
         title, pebble, code, reads = self.check(title, pebble, code, reads)
         with self._guard:
-            self.ensure_room(title)
+            self.ensure_room(title, cloud=origin == "cloud")
             app_id = app_id or "app_" + secrets.token_hex(4)
             if not APP_ID.match(app_id) or (self.root / app_id).exists():
                 raise AppError("that id is taken")
@@ -439,8 +451,10 @@ class Apps:
                 raise AppError("the app was changed after this was asked, so it wasn't applied. Ask again from the app as it is now")
             before, folder = replace(meta), self._folder(app_id)
             try:
-                _write(folder / "app.py", code)
+                # Who wrote it goes down first: a reader that sees the new code must not see the old author with it.
                 meta.failed, meta.origin = "", origin  # new code: it runs on the same data again
+                self._save_meta(meta)
+                _write(folder / "app.py", code)
                 ran = self._run(meta, *self._snapshot(meta))
             except BaseException:
                 self._put_back(folder, old, before)
@@ -458,14 +472,17 @@ class Apps:
             except OSError as problem:
                 log.warning("Couldn't put an app back as it was (%s)", type(problem).__name__)
 
-    def ensure_room(self, title: str) -> None:
-        """Say so (before anyone is asked) if there's no room for another app or the title is taken."""
+    def ensure_room(self, title: str, cloud: bool = False) -> None:
+        """Say so (before anyone is asked) if there's no room for another app or the title is taken. A cloud model is
+        only told about a title taken by an app it may see (``origin`` cloud or shipped): what it learns from this
+        is no more than ``list_apps`` shows it, and an id is never in it."""
         existing = self.all()
         if len(existing) >= MOST_APPS:
             raise AppError(f"there are already {MOST_APPS} apps. Remove one first")
-        same = next((meta for meta in existing if meta.title.lower() == " ".join(title.split()).lower()), None)
+        wanted = " ".join(title.split()).lower()
+        same = next((m for m in existing if m.title.lower() == wanted and (not cloud or m.origin in ("cloud", "shipped"))), None)
         if same:
-            raise AppError(f"there's already an app called {same.title} ({same.id}). Change that one, or pick another title")
+            raise AppError("there's already an app with that title. Change that one (list_apps shows its id), or pick another title")
 
     def remove(self, app_id: str, *, tell: bool = True) -> Meta:
         """Delete the app and what it saved. Returns what it was, and tells ``on_removed`` unless ``tell`` is off."""
@@ -587,27 +604,47 @@ class Apps:
         return Ran(view=self._view(meta, public), problem=problem, ok=False)
 
     def _commit(self, app_id: str, files: dict[str, str]) -> None:
-        """Replace several files together: if one can't be written, the ones already replaced go back as they were."""
+        """Replace several files together, or none of them. Every new file is written whole first, so a full disk
+        fails here, with the old ones untouched. Then each takes its place by a rename, which needs no free space,
+        after a link keeps the old one: if a rename fails, the old ones come back the same way, by renames."""
         folder = self._folder(app_id)
-        before: dict[str, str | None] = {}
-        for name in files:
-            try:
-                before[name] = (folder / name).read_text(encoding="utf-8")
-            except FileNotFoundError:
-                before[name] = None
-        done: list[str] = []
+        staged: dict[str, Path] = {}
         try:
             for name, text in files.items():
-                _write(folder / name, text)
-                done.append(name)
+                staged[name] = _stage(folder / name, text)
         except BaseException:
-            for name in done:
-                with contextlib.suppress(OSError):
-                    if before[name] is None:
-                        (folder / name).unlink(missing_ok=True)
-                    else:
-                        _write(folder / name, before[name])
+            for temporary in staged.values():
+                with contextlib.suppress(FileNotFoundError):
+                    temporary.unlink()
             raise
+        replaced: list[tuple[Path, Path | None]] = []  # (the file, the link that holds what it was)
+        links: list[Path] = []
+        try:
+            for name, temporary in staged.items():
+                target, backup = folder / name, folder / f".{name}.was"
+                held = None
+                if target.exists():
+                    backup.unlink(missing_ok=True)
+                    os.link(target, backup)
+                    links.append(backup)
+                    held = backup
+                os.replace(temporary, target)
+                replaced.append((target, held))
+        except BaseException:
+            for target, held in reversed(replaced):
+                with contextlib.suppress(OSError):
+                    if held is not None:
+                        os.replace(held, target)
+                    else:
+                        target.unlink(missing_ok=True)
+            for temporary in staged.values():
+                with contextlib.suppress(FileNotFoundError):
+                    temporary.unlink()
+            raise
+        finally:
+            for backup in links:
+                with contextlib.suppress(FileNotFoundError):
+                    backup.unlink()
 
 
 @dataclass

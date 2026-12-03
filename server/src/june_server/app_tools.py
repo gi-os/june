@@ -71,9 +71,11 @@ async def _list(state, apps: Apps, app_id: str, cloud: bool, turn: dict) -> tupl
         return state._not_done(decision.reason)
     if app_id:
         meta = _known(apps, app_id, cloud)
+        code = apps.code(app_id)
+        _known(apps, app_id, cloud)  # who wrote it, read again after the code: a change in between must not show the new code under the old author
         state.gate.taint(turn, "tool")  # its code was written by a model, perhaps one that had read outside text: not the owner's words
         return (
-            f"{meta.title} ({meta.id}) reads: {', '.join(meta.reads) or 'nothing'}. Its code:\n\n{apps.code(app_id)}",
+            f"{meta.title} ({meta.id}) reads: {', '.join(meta.reads) or 'nothing'}. Its code:\n\n{code}",
             ToolLine(summary=f"read the code of {meta.title[:40]}"),
             None,
             None,
@@ -105,7 +107,7 @@ async def _make(state, apps: Apps, args: dict, approver, cloud: bool, turn: dict
     why = " ".join(clean(args.get("description", "")).split())[:MOST_DESCRIPTION]
     if not why:
         return "Say in one line what the app does: it goes on the approval card.", None, None, None
-    apps.ensure_room(title)
+    apps.ensure_room(title, cloud=cloud)
     coarse = approver is not None and cloud  # a cloud model hears only that a run didn't run
 
     def work():
