@@ -552,6 +552,27 @@ class Change(Model):
     undo_label: UndoLabel
 
 
+# --- Profile and instructions (0.11) ----------------------------------------
+
+
+class PinnedText(Model):
+    text: str
+    max: int
+    origin: Origin = "yours"  # always: they change only by the owner's hand
+    updated_at: IsoTime | None = None
+
+
+class Pinned(Model):
+    profile: PinnedText
+    instructions: PinnedText
+    proposals: list[Proposal] | None = None  # the pinned.write proposals waiting
+
+
+class PinnedPatch(Body):
+    profile: str | None = None
+    instructions: str | None = None
+
+
 class Score(Model):
     before: int
     after: int
@@ -863,17 +884,58 @@ class Owed(Model):
     to: str | None = None
 
 
+class NoteItem(Model):
+    """One thing in the notes, with where in the recording it was said (new in 0.11)."""
+
+    kind: Literal["decision", "action", "owed", "point"]
+    text: str
+    at_s: int | None = None  # seconds from the start of the recording
+    who: str | None = None
+    quote: str | None = None
+
+
 class Notes(Model):
     summary: str
     decisions: list[str]
     action_items: list[str]
     owed: list[Owed] | None = None
+    items: list[NoteItem] | None = None
 
 
 class MeetingService(Model):
     source_id: str
     name: str
     url: str | None = None
+
+
+class MeetingProgress(Model):
+    """Where a recording is on its way to notes (new in 0.11)."""
+
+    stage: Literal["uploading", "transcribing", "writing", "done", "failed"]
+    percent: int | None = None
+    detail: str | None = None
+
+
+class Upload(Model):
+    """A recording sent in parts (new in 0.11)."""
+
+    id: str
+    part_size: int
+    parts: list[int]  # the numbers of the parts that arrived
+    bytes: int
+    expires_at: IsoTime
+
+
+class TranscriptSegment(Model):
+    at_s: int
+    until_s: int
+    who: str | None = None
+    text: str
+
+
+class Transcript(Model):
+    meeting_id: str
+    segments: list[TranscriptSegment]
 
 
 class Meeting(Model):
@@ -888,6 +950,21 @@ class Meeting(Model):
     recording: Literal["none", "processing", "done"]
     space: Literal["work"] | None = None
     service: MeetingService | None = None
+    progress: MeetingProgress | None = None
+
+
+class NewMeeting(Body):
+    title: str | None = None
+    starts_at: dt.datetime | None = None
+
+
+class UploadStart(Body):
+    content_type: str
+
+
+class UploadDone(Body):
+    parts: int
+    sha256: str
 
 
 # --- Money (read-only) --------------------------------------------------------

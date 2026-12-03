@@ -57,6 +57,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # of today's approved costs counts towards the caps as well as the audit log's.
     app.state.sentinel = Sentinel.from_settings(settings, external_spent=lambda: app.state.june.proposals.spent_today())
     app.state.june = State(settings, app.state.uploads, sentinel=app.state.sentinel)
+    app.state.june.brain_watch.status = app.state.probes  # one story about the model box: the watch's looks feed /status
     # June as an MCP server at /mcp (outside /v1), with its own sign-in under /oauth.
     app.state.connect = Connect(settings, app.state.june, app.state.devices)
 
