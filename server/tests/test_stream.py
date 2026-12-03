@@ -454,6 +454,13 @@ def test_a_follow_up_that_was_cut_off_does_not_start_its_three_days(client, when
     assert [c.id for c in s.admit(decorated(s, cards))] == ["card_owed1"]  # so it still can come when there is room
 
 
+def test_the_same_follow_up_listed_twice_takes_one_seat(client, when):
+    s = stream(client)
+    when(10)
+    assert shown(s, [owed(1), owed(1), owed(2), owed(3)]) == ["card_owed1", "card_owed2", "card_owed3"]
+    assert shown(s, [owed(1), owed(1), owed(2), owed(3)]) == ["card_owed1", "card_owed2", "card_owed3"]
+
+
 def test_a_follow_up_whose_meeting_is_gone_takes_no_seat(client, when):
     s = stream(client)
     when(10)

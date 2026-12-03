@@ -532,6 +532,7 @@ class Stream:
         takes no seat."""
         now = now or clock.now()
         days = dt.timedelta(days=STALE_DAYS)
+        cards = list({card.id: card for card in cards}.values())  # a card has one id, however many times the notes list it
 
         def live(card_id: str) -> bool:
             since = _when(self.derived_seen.get(card_id))
