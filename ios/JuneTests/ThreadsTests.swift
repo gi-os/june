@@ -267,6 +267,19 @@ enum SharedThreadsState {
             #expect(kept?.count == 4)
         }
 
+        @Test func twoQuickSendsAreAnsweredInTheOrderTheyWereSent() async {
+            let chat = makeStore()
+            await chat.load()
+            chat.send("First question")
+            chat.send("Second question")
+            chat.send("Third question")
+            await settle(chat)
+            let yours = chat.messages.filter { $0.role == .you }.map(\.text)
+            #expect(Array(yours.suffix(3)) == ["First question", "Second question", "Third question"])
+            let kept = (try? await MockJuneAPI().chatMessages(before: nil, limit: 50, thread: "thr_sample")) ?? []
+            #expect(Array(kept.filter { $0.role == .you }.map(\.text).suffix(3)) == ["First question", "Second question", "Third question"])
+        }
+
         @Test func aSecondMessageWaitsItsTurnThenAnswers() async {
             let chat = makeStore()
             await chat.load()
