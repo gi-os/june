@@ -153,10 +153,10 @@ struct SentenceSplitter: Equatable {
             } else if c.isWhitespace, !Self.joiners.contains(c) {
                 if inWord { words += 1; inWord = false }
                 // Only where the next word has begun, so "50 %" keeps its unit, and never inside a number grouped
-                // with spaces ("1 200", "€1 200").
-                if early, let most = firstClauseWords, words >= most, wordStarts(at: next) == true,
-                   !(i > buffer.startIndex && buffer[buffer.index(before: i)].isNumber && buffer[next].isNumber) {
-                    cut(at: i, into: &out)
+                // with spaces ("1 200", "€1 200"). "platform 4 10 minutes" is two numbers and can be cut between them.
+                if early, let most = firstClauseWords, words >= most, wordStarts(at: next) == true {
+                    let afterDigit = i > buffer.startIndex && buffer[buffer.index(before: i)].isNumber
+                    if !(afterDigit && buffer[next].isNumber) || digitGroup(at: next) == false { cut(at: i, into: &out) }
                 }
             } else {
                 inWord = true
@@ -202,6 +202,18 @@ struct SentenceSplitter: Equatable {
         let k = buffer.index(after: j)
         guard k < buffer.endIndex else { return nil }
         return buffer[k].isNumber
+    }
+
+    /// Whether the digits at `j` are a group of three that carries on a number ("1 200"). Nil while they may go on.
+    private func digitGroup(at j: String.Index) -> Bool? {
+        var k = j
+        var count = 0
+        while k < buffer.endIndex, buffer[k].isNumber {
+            count += 1
+            k = buffer.index(after: k)
+        }
+        guard k < buffer.endIndex else { return nil }
+        return count == 3
     }
 
     private func emit(_ range: Range<String.Index>, into out: inout [String]) {

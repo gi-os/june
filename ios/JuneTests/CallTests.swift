@@ -230,6 +230,12 @@ struct FirstClauseTests {
         #expect(s.add("we copied about five more 1 200 photos ") == ["we copied about five more 1 200"])
     }
 
+    @Test func twoNumbersInARowCanBeCutBetween() {
+        var s = SentenceSplitter()
+        #expect(s.add("the train leaves from platform 4 1") == [])     // "1" could still be "1 200"
+        #expect(s.add("0 minutes before yours. ") == ["the train leaves from platform 4", "10 minutes before yours."])
+    }
+
     @Test func aNewAnswerStartsEarlyAgain() {
         var s = SentenceSplitter()
         #expect(s.add("sure, ") == ["sure,"])
