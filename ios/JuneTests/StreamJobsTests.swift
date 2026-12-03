@@ -225,6 +225,8 @@ struct JobsStoreTests {
         await store.followRun(id: "job_plants", every: .milliseconds(120), upTo: 40)
         let after = try #require(store.jobs.first { $0.id == "job_plants" })
         #expect(after.running != true && after.last?.summary == "Ran when asked")   // and back on once it is over
+        // The recent runs hold the result by then too, so the list never lags behind the button.
+        #expect(store.runs["job_plants"]?.first?.summary == "Ran when asked" && store.runs["job_plants"]?.first?.result == .done)
         // A job that isn't running isn't followed at all.
         await store.followRun(id: "job_mail", every: .seconds(60), upTo: 1)
     }

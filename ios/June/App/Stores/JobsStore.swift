@@ -94,9 +94,16 @@ final class JobsStore {
         for _ in 0..<times {
             guard jobs.first(where: { $0.id == id })?.running == true else { return }
             do { try await Task.sleep(for: pause) } catch { return }
+            guard mine == generation, let api = try? client() else { return }
+            guard let fresh = try? await api.jobs() else { continue }
+            guard let job = fresh.first(where: { $0.id == id }) else { jobs = fresh; return }
+            // The runs come in before the job says it stopped. The screen starts and stops this by the job's running
+            // state, so publishing that first could cancel the fetch of the final result.
+            if let page = try? await api.jobRuns(id: id, before: nil, limit: 20), mine == generation { runs[id] = page.items }
             guard mine == generation else { return }
-            await load()
-            if let job = jobs.first(where: { $0.id == id }) { await loadRuns(job) }
+            jobs = fresh
+            available = true
+            if job.running != true { return }
         }
     }
 
