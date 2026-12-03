@@ -166,19 +166,21 @@ def _payload(body: bytes | bytearray, headers: list[tuple[str, str]], method: st
         raise _Refused(502, "June asked the service for a plain answer and got an encoded one")
     if not any(name.lower() == "transfer-encoding" and "chunked" in value.lower() for name, value in headers):
         return bytes(body)
-    data, rest = bytearray(), bytes(body)
-    while True:
-        line, sep, rest = rest.partition(b"\r\n")
+    raw, data, at = bytes(body), bytearray(), 0
+    while True:  # by position, so many small chunks cost no more than a few big ones
+        end = raw.find(b"\r\n", at)
+        if end < 0:
+            raise _Refused(502, "The service's answer couldn't be read")
         try:
-            size = int(line.split(b";", 1)[0].strip() or b"x", 16)
+            size = int(raw[at:end].split(b";", 1)[0].strip() or b"x", 16)
         except ValueError:
             raise _Refused(502, "The service's answer couldn't be read") from None
-        if not sep or size < 0:
+        if size < 0 or end + 2 + size > len(raw):
             raise _Refused(502, "The service's answer couldn't be read")
         if size == 0:
             return bytes(data)
-        data += rest[:size]
-        rest = rest[size + 2:]
+        data += raw[end + 2 : end + 2 + size]
+        at = end + 2 + size + 2
 
 
 def _write_private(path: Path, data: bytes) -> None:
