@@ -27,6 +27,7 @@ import json
 import re
 import threading
 import urllib.error
+import weakref
 import urllib.request
 from collections import Counter
 from collections.abc import AsyncIterator, Iterable
@@ -396,6 +397,11 @@ class ModelError(Exception):
     """The model server did not answer, or answered with an error."""
 
 
+# The brain watch for each model server, by its address, so every client June makes for it (chat, calls, a
+# Desk agent) is timed. Weak: a server that is gone takes its watch with it.
+WATCHES: weakref.WeakValueDictionary = weakref.WeakValueDictionary()
+
+
 # --- memory --------------------------------------------------------------------------
 
 
@@ -628,7 +634,7 @@ class LocalModel:
         self.model = model
         self.timeout = timeout
         self.effort = effort  # calls use "none": the first word matters more than a think
-        self.watch = None  # brain_watch.BrainWatch: told when each request starts and first answers
+        self.watch = WATCHES.get(self.base_url)  # brain_watch.BrainWatch: told when each request starts and first answers
 
     async def _chunks(self, body: dict) -> AsyncIterator[dict]:
         """The streamed answer, one choice delta at a time (read in a thread, handed over as it comes)."""

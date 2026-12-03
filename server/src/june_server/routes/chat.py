@@ -79,7 +79,7 @@ async def send(body: ChatBody, state: State = Depends(get_state)) -> StreamingRe
             # Pictures go only to a cloud model, and only the ones picked for this message.
             reply = None
             try:
-                async for kind, value in watch.watching(state.think(body.text, brain, images), brain):
+                async for kind, value in watch.watching(state.think(body.text, brain, images), brain, asked):
                     if kind == "done":
                         reply = value
                     elif kind == "delta":

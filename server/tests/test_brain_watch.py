@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 from june_server import brain_watch, selftest
+from june_server.brain import LocalModel
 from june_server.brain_watch import CARD_ID, BrainWatch, said
 from june_server.config import CheckinSettings, GpuSettings, WorkerSettings
 from june_server.doctor import Doctor
@@ -31,6 +32,8 @@ class Box:
 
     def __init__(self) -> None:
         self.down = False
+        self.drop_after: int | None = None  # take this many requests, then go away
+        self.replies: list = []  # a reply to send instead of "re: …": text, or {"tool_calls": [...]}
         self.loaded = MAIN
         self.swap = 0.0
         self.hold = threading.Event()
@@ -47,6 +50,8 @@ class Box:
 
             def do_POST(self):  # noqa: N802
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                if box.drop_after is not None and len(box.calls) >= box.drop_after:
+                    box.down = True
                 if box.down:
                     self.close_connection = True
                     return
@@ -57,13 +62,20 @@ class Box:
                     box.loaded = body["model"]
                 said = next((m["content"] for m in reversed(body["messages"]) if m["role"] == "user"), "")
                 reply = "re: " + (said.strip().splitlines() or [""])[-1] if isinstance(said, str) else "ok"
+                if box.replies and body.get("tools"):
+                    reply = box.replies.pop(0)
                 if not body.get("stream"):
                     self._send({"choices": [{"message": {"role": "assistant", "content": reply}}]})
                     return
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.end_headers()
-                for delta in ({"reasoning_content": "short."}, {"content": reply}):
+                deltas = [{"reasoning_content": "short."}]
+                if isinstance(reply, str):
+                    deltas.append({"content": reply})
+                else:
+                    deltas += [{"tool_calls": [{"index": i, **call}]} for i, call in enumerate(reply["tool_calls"])]
+                for delta in deltas:
                     self.wfile.write(f"data: {json.dumps({'choices': [{'delta': delta}]})}\n\n".encode())
                     self.wfile.flush()
                 self.wfile.write(b'data: {"choices": [{"delta": {}, "finish_reason": "stop"}]}\n\ndata: [DONE]\n\n')
@@ -158,6 +170,7 @@ def test_a_box_that_is_gone_is_told_once_on_today_and_in_chat(june, box):
     card = next(c for c in june.client.get("/v1/today").json()["cards"] if c["id"] == CARD_ID)
     assert card["title"] == "June can't think right now" and card["body"].startswith("The model box hasn't answered since ")
     assert chat(june)[-1]["model"] == ""  # the server wrote it, no model
+    assert chat(june)[-1]["id"].startswith("msg_checkin_")  # what the app takes in when it refreshes the chat
 
 
 def test_a_message_while_it_is_gone_is_told_why_at_once_and_answered_late_when_it_is_back(june, box):
@@ -172,6 +185,7 @@ def test_a_message_while_it_is_gone_is_told_why_at_once_and_answered_late_when_i
     box.down = False
     assert look(june) is True
     late = until(lambda: lines(june, "late reply to your "))
+    assert all(m["id"].startswith("msg_checkin_") for m in chat(june) if m["role"] == "june")
     assert late == [f'late reply to your {said(dt.datetime.now().astimezone())} message: "is the printer on?"\n\nre: is the printer on?']
     back = lines(june, "the model box is back. it was gone from ")
     assert len(back) == 1 and back[0].endswith("answering the 1 message i missed")
@@ -240,6 +254,23 @@ def test_a_box_that_goes_away_while_you_wait_ends_the_turn_with_a_reason(june, b
     time.sleep(0.5)
 
 
+def test_a_turn_that_used_a_tool_before_the_box_went_away_is_not_answered_again(june, box):
+    # The first request asks for a tool; the box is gone before the second.
+    box.replies = [{"tool_calls": [{"id": "call_1", "type": "function", "function": {"name": "list_files", "arguments": "{}"}}]}]
+    box.drop_after = 1
+    events = send(june.client, text="tidy my notes")
+    assert [name for name, _ in events][:1] == ["tool"]
+    assert events[-1][0] == "error" and events[-1][1]["message"].startswith("The model box stopped answering in the middle of this, at ")
+    assert events[-1][1]["message"].endswith("Some of it may be done: ask again when it's back.")
+    assert june.watch.missed == []  # answering it again could do it twice
+
+
+def test_every_client_for_the_box_is_timed(june, box):
+    assert june.state.local_brain.watch is june.watch and june.state.fast_brain.watch is june.watch
+    assert LocalModel(box.url, FAST).watch is june.watch  # a Desk agent's, made later
+    assert LocalModel("http://127.0.0.1:9/v1", FAST).watch is None
+
+
 # --- slow after a switch of models ---------------------------------------------------------------------------------
 
 
@@ -283,7 +314,7 @@ def test_doctor_and_selftest_name_the_fix_for_slow_switches(june, box, tmp_path)
     line = Doctor(view, None, june.settings).model_speed()[0]
     assert line.state == "warn" and "the model server is unloading one model to load the other" in line.text
     assert line.fix == "keep both models loaded on the model server, or set fast_model to the same model as main_model in [machines.gpu]"
-    note = selftest.model_switch(view)
+    note = selftest.model_switch(view, june.settings)
     assert note.state == "warn" and note.text.endswith(f"Fix: {brain_watch.SWITCH_FIX}")
 
 

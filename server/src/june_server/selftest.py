@@ -220,9 +220,9 @@ def model(view: View, settings: Settings, probe: Probe) -> Line:
     return ok("Model", f"{name} answers at {url} ({took:.1f} s{slow})")
 
 
-def model_switch(view: View) -> Line | None:
+def model_switch(view: View, settings: Settings) -> Line | None:
     """What the running server saw: a slow first answer each time the model server switches models."""
-    note = switch_note(view.data_dir) if view.provider == "local" else None
+    note = switch_note(view.data_dir) if settings.brain.provider == "local" else None
     return warn("Models", f"{note}. Fix: {SWITCH_FIX}") if note else None
 
 
@@ -558,7 +558,7 @@ def run(argv: list[str], probe: Probe | None = None) -> int:
         show(skip("Model", "no settings to find it"))
     else:
         show(model(view, settings, probe))
-        if not args.no_server and (note := model_switch(view)) is not None:
+        if not args.no_server and (note := model_switch(view, settings)) is not None:
             show(note)
 
     show((probe.turn or turn)(probe))

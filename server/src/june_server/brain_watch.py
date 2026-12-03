@@ -13,7 +13,8 @@ The watch knows, and says so:
   name, written by the server, once. When it's back: one line, and the card goes. ``on_news`` is the hook for a
   push (see ``notify``).
 - **What was missed.** A message whose turn failed because the box was down is answered when it's back, oldest
-  first, each marked late, at most ``MOST_LATE`` of them and none older than ``LATE_WINDOW``.
+  first, each marked late, at most ``MOST_LATE`` of them and none older than ``LATE_WINDOW``. Not one whose turn
+  had already used a tool: answering it again could do the same thing twice (a second reminder, say).
 - **No reply never looks like nothing.** A chat turn whose model request has no first piece after
   ``FIRST_WORD_WAIT`` gets a line saying why ("loading the model, about a minute"). After ``LOOK_AGAIN_AFTER``
   the watch looks whether the box is there at all, and if it isn't, the turn ends at once with a reason instead
@@ -49,7 +50,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from . import clock
-from .brain import ModelError
+from .brain import WATCHES, ModelError
 from .models import Action, Card, Message, ToolLine
 from .probe import look_at
 
@@ -57,6 +58,10 @@ log = logging.getLogger("june.brain")
 
 FILE = "brain.json"
 CARD_ID = "card_brain_down"
+# What the server writes in the chat starts like a check-in's id: that's what the app takes in when it refreshes
+# the chat without a full reload (AppStore.refreshChatCheckIns). Message ids are otherwise opaque.
+SAID_PREFIX = "msg_checkin_brain_"
+LATE_PREFIX = "msg_checkin_late_"
 EVERY = 60.0  # seconds between looks at the model server
 FIRST_LOOK = 20.0  # seconds after the server starts
 LOOK_SECONDS = 5.0  # how long one look waits for an answer
@@ -188,6 +193,7 @@ class BrainWatch:
         self._recovering: asyncio.Task | None = None
         self._jobs: set[asyncio.Task] = set()
         self._tries: dict[str, int] = {}  # failed late answers, per missed message
+        self._acted: dict[str, None] = {}  # chat turns that used a tool: never answered again
         saved = read_file(state.settings.server.data_dir) if self.active else {}
         self.down_since = _parse(saved.get("down_since"))
         self.last_ok = _parse(saved.get("last_ok"))
@@ -201,6 +207,7 @@ class BrainWatch:
             if isinstance(times, list)
         }
         if self.active:
+            WATCHES[self.url.rstrip("/")] = self  # model clients made from now on find it (a Desk agent's)
             for model in (state.local_brain, state.fast_brain):
                 if model is not None and hasattr(model, "watch"):
                     model.watch = self
@@ -304,7 +311,7 @@ class BrainWatch:
     def _show_card(self) -> None:
         self.state.today.put(self._card())
 
-    def _say(self, text: str, prefix: str = "msg_brain_") -> Message:
+    def _say(self, text: str, prefix: str = SAID_PREFIX) -> Message:
         """A line in the chat in June's name, written by the server: no model wrote it, so ``model`` is empty."""
         message = Message(
             id=f"{prefix}{uuid4().hex}", role="june", text=text, created_at=clock.now(), where="local",
@@ -354,8 +361,14 @@ class BrainWatch:
         return self._down_words()
 
     async def failed_turn(self, asked: Message | None, brain, problem: Exception) -> str:
-        """What the app is told when the model failed a turn. If the box is gone, the message is answered later."""
+        """What the app is told when the model failed a turn. If the box is gone, the message is answered later,
+        unless the turn had used a tool: then it isn't, since that could do the same thing twice."""
+        acted = asked is not None and asked.id in self._acted
+        if asked is not None:
+            self._acted.pop(asked.id, None)
         if self.watches(brain) and (isinstance(problem, NoBox) or not await self.look_now(quick=True)):
+            if acted:
+                return f"The model box stopped answering in the middle of this, at {said(clock.now())}. Some of it may be done: ask again when it's back."
             self._miss(asked)
             return self._down_words()
         return self.state.model_down(brain, problem)
@@ -370,7 +383,7 @@ class BrainWatch:
             return f"loading the model, {about(took[-1])}" if took else "loading the model, this can take a minute"
         return "waiting for the model box"
 
-    async def watching(self, items: AsyncIterator, brain) -> AsyncIterator:
+    async def watching(self, items: AsyncIterator, brain, asked: Message | None = None) -> AsyncIterator:
         """The turn's items as they come. While the model hasn't started answering, a line after
         ``first_word_wait`` says why, and after ``look_again_after`` a box that doesn't answer ends the turn
         (``NoBox``). The turn runs in a task of its own, so nothing in it is cut off by these waits."""
@@ -419,6 +432,10 @@ class BrainWatch:
                     return
                 if isinstance(item, Exception):
                     raise item
+                if asked is not None and item[0] in ("tool", "proposal"):
+                    self._acted[asked.id] = None  # for failed_turn
+                    while len(self._acted) > 100:
+                        self._acted.pop(next(iter(self._acted)))
                 yield item
         finally:
             if not job.done():
@@ -508,15 +525,17 @@ class BrainWatch:
         for message in due:
             if brain is None or self.state.today.closing:
                 return
-            reply = None
+            reply, acted = None, False
             try:
                 async for kind, value in self.state.think(self._late_prompt(message), brain):
                     if kind == "done":
                         reply = value
+                    elif kind in ("tool", "proposal"):
+                        acted = True
             except ModelError as problem:
                 log.warning("Couldn't answer a missed message: %s", problem)
                 self._tries[message.id] = tries = self._tries.get(message.id, 0) + 1
-                if tries >= MOST_TRIES:
+                if acted or tries >= MOST_TRIES:  # after a tool, trying again could do it twice
                     self.missed = [i for i in self.missed if i != message.id]
                     self._save()
                 return  # the rest stay on the list for the next look
@@ -524,7 +543,7 @@ class BrainWatch:
                 quoted = message.text.strip().replace("\n", " ")
                 quoted = quoted if len(quoted) <= 60 else quoted[:59].rstrip() + "…"
                 header = f'late reply to your {said(message.created_at)} message: "{quoted}"' if quoted else f"late reply to your {said(message.created_at)} message"
-                self.state.keep(reply.model_copy(update={"id": "msg_late_" + uuid4().hex, "text": f"{header}\n\n{reply.text}"}))
+                self.state.keep(reply.model_copy(update={"id": LATE_PREFIX + uuid4().hex, "text": f"{header}\n\n{reply.text}"}))
             self.missed = [i for i in self.missed if i != message.id]
             self._save()
 
