@@ -410,13 +410,12 @@ final class AccessibilityAuditTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["SUGGESTED"].waitForExistence(timeout: 10))
     }
 
-    /// On a wide layout the Settings gear sits under the top tab bar and cannot be tapped (an older bug), and the
-    /// audit reads the ink2 headings and rows that the page sheet clips as low contrast. These two screens are audited
-    /// on the phone.
+    /// On a wide layout the audit reads the ink2 headings and rows in the page sheet as low contrast, though they
+    /// measure above 4.5:1 in screenshots (#437). These two screens are audited on the phone until that is settled.
     @MainActor
     private func skipOnWideLayouts(_ app: XCUIApplication) throws {
         waitForTabs(app)
-        if app.buttons["Desk"].firstMatch.exists { throw XCTSkip("Settings can't be opened by tapping on a wide layout") }
+        if app.buttons["Desk"].firstMatch.exists { throw XCTSkip("Contrast on wide layouts is tracked in #437") }
     }
 
     @MainActor
