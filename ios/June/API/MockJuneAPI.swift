@@ -262,7 +262,8 @@ struct MockJuneAPI: JuneAPI {
         let end = before.flatMap { id in messages.firstIndex { $0.id == id } } ?? messages.endIndex
         return messages[..<end].suffix(limit).map { message in
             var m = message
-            m.threads = MockThreadsState.shared.links(forMessage: m.id)
+            // Only the sample chat has threads; a history a test hands in is returned as it is.
+            if history == nil { m.threads = MockThreadsState.shared.links(forMessage: m.id) }
             return m
         }
     }
