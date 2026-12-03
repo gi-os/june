@@ -44,11 +44,10 @@ def test_opening_a_package_runs_its_view_as_app_run_and_shows_what_it_is(client,
     assert view["about"]["package_id"] == "example.library" and view["about"]["from"] == "outside"
     assert looks(rig, install_id) == before + 1
     ok(client.post(f"/v1/apps/{install_id}/refresh"), contract.APP_VIEW)
-    pressed = ok(client.post(f"/v1/apps/{install_id}/actions/renew", json={"values": {"loan": "L124"}}), contract.ACTION_RESULT)
-    assert pressed["view"]["id"] == install_id
-    assert looks(rig, install_id) == before + 3
+    assert client.post(f"/v1/apps/{install_id}/actions/renew", json={"values": {"loan": "L124"}}).status_code == 404  # its view offers none
+    assert looks(rig, install_id) == before + 2
     runs = [entry for entry in state.gate.sentinel.tail(1000) if entry.get("kind") == "app.run" and entry.get("target") == install_id]
-    assert len(runs) >= 3  # each run passed the server's gate
+    assert len(runs) >= 2  # each run passed the server's gate
 
 
 def test_a_paused_package_shows_its_last_view_without_running_and_its_buttons_are_refused(client, tmp_path):
@@ -98,3 +97,55 @@ def test_deleting_a_package_removes_it_with_an_undo_and_leaves_the_apps_june_mad
 def test_an_id_that_isnt_a_package_name_is_never_read_as_a_path(client):
     for app_id in ("..", "app_..", "con_"):
         assert client.get(f"/v1/apps/{app_id}").status_code in (404, 422)
+
+
+def test_deleting_a_package_then_undo_in_what_june_did_puts_it_back(client, tmp_path):
+    state, rig, install_id = with_library(client, tmp_path)
+    rig.packages.store.publish = state._app_did  # as State wires its own packages
+    assert client.delete(f"/v1/apps/{install_id}").status_code == 204
+    removed = next(item for item in client.get("/v1/activity").json()["items"] if item["title"] == "Removed Library")
+    assert removed["undo"]["label"] == "Put back"
+    undone = client.post(f"/v1/activity/{removed['id']}/undo")
+    assert undone.status_code == 200, undone.text
+    assert rig.packages.store.has(install_id) and client.get(f"/v1/apps/{install_id}").status_code == 200
+    again = client.post(f"/v1/activity/{removed['id']}/undo")  # the same item again changes nothing
+    assert again.status_code == 200 and rig.packages.store.ids() == [install_id]
+
+
+FORM_MANIFEST = """
+format = 1
+
+[app]
+id = "example.tips"
+name = "Tips"
+version = "1.0.0"
+publisher = "Example Labs"
+does = "Tips you add"
+pebble = "ochre"
+
+[view]
+file = "view.py"
+"""
+FORM_VIEW = '''import json, sys
+request = json.load(sys.stdin)
+state = request.get("state") or {}
+if request.get("action") == "add":
+    state.setdefault("added", []).append(request.get("values"))
+form = {"type": "form", "id": "add", "fields": [{"id": "amount", "label": "Amount", "kind": "money", "required": True}],
+        "submit": {"action_id": "add", "label": "Add"}}
+print(json.dumps({"blocks": [form, {"type": "text", "text": str(len(state.get("added", [])))}], "state": state}))
+'''
+
+
+def test_a_packages_form_is_checked_like_a_09_apps_before_it_runs(client, tmp_path):
+    state = client.app.state.june
+    rig = make_rig(tmp_path)
+    state.packages = rig.packages
+    install_id = client.portal.call(rig.install, write_app(tmp_path / "tips", manifest=FORM_MANIFEST, view=FORM_VIEW))
+    ok(client.get(f"/v1/apps/{install_id}"), contract.APP_VIEW)
+    bad = client.post(f"/v1/apps/{install_id}/actions/add", json={"values": {"amount": "12.345"}})
+    assert bad.status_code == 422 and bad.json()["error"]["field"] == "amount", bad.text
+    assert client.post(f"/v1/apps/{install_id}/actions/nope", json={"values": {}}).status_code == 404
+    assert rig.packages.store.state(install_id).get("added") is None  # neither one ran it
+    done = ok(client.post(f"/v1/apps/{install_id}/actions/add", json={"values": {"amount": "12.50"}}), contract.ACTION_RESULT)
+    assert done["view"]["blocks"][-1]["text"] == "1"

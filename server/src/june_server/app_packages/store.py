@@ -185,6 +185,8 @@ class Store:
         return sorted(path.name for path in self.root.iterdir() if INSTALL_ID.match(path.name) and (path / "app.json").is_file())
 
     def has(self, install_id: str) -> bool:
+        """Whether the app is installed now. A run that ends after the app was removed keeps nothing (its state, cache
+        and view are dropped): its writes would make a folder no record owns."""
         return bool(INSTALL_ID.match(install_id)) and (self.folder(install_id) / "app.json").is_file()
 
     def get(self, install_id: str) -> Record:
@@ -375,6 +377,8 @@ class Store:
         return self._json(self.folder(install_id) / "state.json")
 
     def save_state(self, install_id: str, state: dict) -> None:
+        if not self.has(install_id):
+            return
         text = json.dumps(state, sort_keys=True)
         if len(text) > MOST_STATE:
             raise ValueError("state is bigger than 256 KB")
@@ -384,6 +388,8 @@ class Store:
         return self._json(self.folder(install_id) / "cache" / f"{account_id or 'app'}.json")
 
     def save_cache(self, install_id: str, account_id: str, cache: dict) -> None:
+        if not self.has(install_id):
+            return
         text = json.dumps(cache, sort_keys=True)
         if len(text) > MOST_CACHE:
             raise ValueError("cache is bigger than 1 MB")
@@ -394,6 +400,8 @@ class Store:
         return found.get("blocks", []) if isinstance(found, dict) else []
 
     def save_view(self, install_id: str, blocks: list) -> None:
+        if not self.has(install_id):
+            return
         _write(self.folder(install_id) / "view.json", json.dumps({"blocks": blocks}))
 
     @staticmethod
@@ -408,10 +416,10 @@ class Store:
 
     def did(self, kind: str, title: str, *, install_id: str, detail: str = "", why: str = "", on_her_own: bool = False,
             undo: str = "", until: str = "", trigger: str = "", source: str = "", note_id: str = "", grant_id: str = "",
-            extra: dict | None = None, public: bool = True, entry_key: str = "") -> dict:  # fmt: skip
+            extra: dict | None = None, public: bool = True, entry_key: str = "", undo_args: dict | None = None) -> dict:  # fmt: skip
         """One What June Did item (contract ``Activity``): kept in ``did.jsonl`` (with what the limits on notes count), and
-        published to What June Did's own log through ``publish``. Undo there isn't wired yet; ``undo`` here says what it
-        would be."""
+        published to What June Did's own log through ``publish``. ``undo`` is its button's label ("Put back", "Remove",
+        "Roll back"), and ``undo_args`` what State's handler for it needs besides the app's id."""
         item = {
             "id": "atv_" + secrets.token_hex(6), "at": self._now().isoformat(), "kind": kind, "title": title[:120],
             "on_her_own": on_her_own, "link": f"june://apps/{install_id}",
@@ -421,7 +429,7 @@ class Store:
             if value:
                 item[key] = value
         if undo:
-            item["undo"] = {"label": undo, **({"until": until} if until else {})}
+            item["undo"] = {"label": undo, "args": {"id": install_id, **(undo_args or {})}, **({"until": until} if until else {})}
         for key, value in (extra or {}).items():  # the server's own bookkeeping (a note's call), kept beside the item
             item.setdefault(key, value)
         if entry_key:  # What June Did keeps one item per key: an approved card's own entry is keyed by its proposal

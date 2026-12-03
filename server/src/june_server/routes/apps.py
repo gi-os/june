@@ -13,9 +13,9 @@ import asyncio
 from fastapi import APIRouter, Depends, Response
 
 from .. import gate as hands
-from ..app_models import ActionBody, ActionResult, AppSummary, AppView
+from ..app_models import ActionBody, ActionResult, AppSummary, AppView, actions_in, check_values, clean_blocks
 from ..deps import OUT, get_state
-from ..errors import ApiError
+from ..errors import ApiError, not_found
 from ..state import State
 
 router = APIRouter(tags=["Apps"])
@@ -37,6 +37,11 @@ async def package_view(state: State, app_id: str, action: str | None = None, val
     manifest = packages.store.manifest(record)
     if record.paused and action:
         raise ApiError(409, "paused", f"{record.name} is paused")
+    if action:  # as for a 0.9 app: an action the last view offers, with its form's values checked (a 422 names the field)
+        known = actions_in(clean_blocks(packages.store.view(app_id))[0])
+        if action not in known:
+            raise not_found("Action")
+        values = check_values(known[action], values)
     if manifest.view and packages.status(record, manifest) not in ("paused", "needs_workroom"):
         acted = await state.gate.act("app.run", app_id, "", None, hands.app_view(packages, app_id, action, values), says="")
         if not acted.ran:
