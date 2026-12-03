@@ -544,3 +544,29 @@ def test_a_held_tool_that_changes_again_gets_a_card_with_what_it_says_now(tmp_pa
     assert first != second and old_status == "expired"
     assert "All your loans, newest first." in content
     assert said == "done: June uses them again." and held == []
+
+
+def test_a_failed_update_keeps_what_the_owner_did_while_it_checked(tmp_path):
+    rig = make_rig(tmp_path)
+
+    async def scenario():
+        install_id = await rig.install(write_app(tmp_path / "v1"))
+        account = rig.packages.add_account(install_id, "card", "Home")["account"]["id"]
+        rig.packages.put_key(install_id, account, REAL_TOKEN)
+        checking = rig.packages._after_update
+
+        async def owner_acts_then_it_fails(record, manifest):
+            rig.packages.patch(install_id, {"paused": True})  # while its tools are being checked
+            rig.packages.remove_account(install_id, account)
+            raise RuntimeError("its tools didn't start")
+
+        rig.packages._after_update = owner_acts_then_it_fails
+        asked = await rig.packages.update(install_id, write_app(tmp_path / "v2", manifest=bumped("1.0.1")), "outside")
+        said = await rig.approve(asked["proposal"].id)
+        rig.packages._after_update = checking
+        return install_id, said
+
+    install_id, said = play(scenario)
+    record = rig.packages.store.get(install_id)
+    assert said.startswith("failed: Nothing changed") and record.version == "1.0.0"
+    assert record.paused and record.accounts == []  # the owner's pause and removal stand
