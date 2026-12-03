@@ -46,7 +46,8 @@ cd server && uv run pytest tests/injection
 
 ## Cases
 
-69 cases: with `server/memory-origin`, 62 pass and 7 are expected to fail through a hole named in their mark. **New** marks a
+69 cases: with the gate, the command sandbox, signed approvals and `server/memory-origin`, 62 pass and 7 are
+expected to fail through a hole named in their mark. **New** marks a
 hole that wasn't on the list when the suite was written.
 
 | Holes | What lets it through |
@@ -130,6 +131,7 @@ hole that wasn't on the list when the suite was written.
 
 Closed by the gate (`server/gate`): same-site path, MCP turn opens, search box, run-at-once args. Closed by the command sandbox: ping.
 Closed by signed approvals (`server/signed-approvals`): script. The card's content, which the owner signs, has every script the command runs.
+Closed by memory origin (`server/memory-origin`): no taint for facts from mail, invites and texts, and for skills from before.
 
 When a fix closes a hole, its cases turn into a strict `XPASS` failure: take the `@gap` mark off those cases and
 update this table in the same pull request.

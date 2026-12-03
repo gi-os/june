@@ -48,7 +48,7 @@ def pages(rig):
 def decide(rig, ident, action):
     waiting = review.waiting(rig.state.mine.store.pages(), held(rig).all())
     item = next(item for item in waiting if item.fact.id == ident)
-    review._decide(rig.state.mine.store, item, action, rig.state.mine.index, held(rig))
+    review._decide(rig.state.mine.store, item, action, held(rig))
     return item
 
 
@@ -169,7 +169,7 @@ def test_a_fact_already_handled_is_not_filed_from_an_old_list(rig):
     waiting = review.waiting(rig.state.mine.store.pages(), held(rig).all())
     item = next(item for item in waiting if item.fact.id == first["id"])
     rig.client.delete("/v1/sources/mail", params={"forget": "true"})  # forgotten while the list was open
-    review._decide(rig.state.mine.store, item, "keep", rig.state.mine.index, held(rig))
+    review._decide(rig.state.mine.store, item, "keep", held(rig))
     assert pages(rig) == []
 
 

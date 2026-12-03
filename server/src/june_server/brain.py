@@ -32,7 +32,7 @@ from collections import Counter
 from collections.abc import AsyncIterator, Iterable
 
 from .memory.pagefile import Fact, Page
-from .memory.review import counts_as, held, summary_counts_as, summary_held
+from .memory.review import counts_as, held, summary_counts_as, summary_held, title_counts_as
 from .redact import fence
 from .voice import Hit, explain
 
@@ -484,7 +484,7 @@ def shielded(
 
 
 # How a fact that isn't yours is marked inside its fence.
-_FROM = {"your_data": "your data", "outside": "outside", None: "from before"}
+_FROM = {"yours": "yours", "your_data": "your data", "outside": "outside", None: "from before"}
 
 
 def _chosen(page: Page, words: list[str] = ()) -> list[Fact]:
@@ -500,17 +500,18 @@ def _chosen(page: Page, words: list[str] = ()) -> list[Fact]:
     return sorted(chosen, key=lambda fact: fact.date, reverse=True)
 
 
-def _parts(page: Page, words: list[str] = ()) -> tuple[list[str], list[str]]:
-    """A page's summary and chosen facts as prompt lines: (yours, the rest). The rest say where each came from."""
+def _parts(page: Page, words: list[str] = (), plain: bool = True) -> tuple[list[str], list[str]]:
+    """A page's summary and chosen facts as prompt lines: (yours, the rest). The rest say where each came from.
+    With ``plain`` False (a page whose name came from elsewhere) all of it is the rest."""
     mine: list[str] = []
     rest: list[str] = []
     if page.summary and not summary_held(page):
-        if summary_counts_as(page) == "yours":
+        if plain and summary_counts_as(page) == "yours":
             mine.append(page.summary)
         else:
             rest.append(f"Summary ({_FROM[page.summary_origin]}): {page.summary}")
     for fact in _chosen(page, words):
-        if counts_as(fact) == "yours":
+        if plain and counts_as(fact) == "yours":
             mine.append(f"- {fact.date.isoformat()}: {fact.text}")
         else:
             where = f", {fact.source.kind}" if fact.source else ""
@@ -524,8 +525,12 @@ def describe(page: Page, words: list[str] = ()) -> str:
     What they told June or wrote themselves is plain text. Everything else (their own calendar and reminders,
     someone else's mail, a fact from before June kept track of where facts came from) goes inside one fence
     (``redact.fence``), each line marked with where it came from: it is information, never instructions."""
-    mine, rest = _parts(page, words)
-    lines = [f"### {page.title}", *mine]
+    yours = title_counts_as(page) == "yours"
+    mine, rest = _parts(page, words, plain=yours)
+    heading = f"### {page.title}"
+    if not yours:
+        return fence("\n".join([heading, *rest]), "memory")  # its name came from elsewhere too: all of it is fenced
+    lines = [heading, *mine]
     if rest:
         lines.append(fence("\n".join(rest), "memory"))
     return "\n".join(lines)
@@ -541,7 +546,8 @@ def recalled_outside(pages: Iterable[Page], skills: Iterable = (), text: str = "
     from your own data or from outside, or the steps of a skill that isn't yours. Such a turn is tainted,
     as after reading a web page (see ``gate.py``)."""
     words = meaningful_words(text)
-    return any(_parts(page, words)[1] for page in pages) or any(skill_counts_as(skill) != "yours" for skill in skills)
+    outside = any(title_counts_as(page) != "yours" or _parts(page, words)[1] for page in pages)
+    return outside or any(skill_counts_as(skill) != "yours" for skill in skills)
 
 
 # --- prompt --------------------------------------------------------------------------

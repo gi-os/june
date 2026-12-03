@@ -178,18 +178,21 @@ class FakeVault:
         self.list = accounts if accounts is not None else [Account(id="itm_1", name="Shop", username="sam.shopper")]
         self.saved_cards = cards if cards is not None else [Card(id="itm_card", name="Personal", brand="Visa", last4="4242")]
         self.asked: list[str] = []
+        self.records: list = []  # the gate's record each fill came with (Keys checks it)
 
     def cards(self) -> list[Card]:
         return self.saved_cards
 
-    def card(self, item_id: str) -> dict:
+    def card(self, item_id: str, record=None) -> dict:
+        self.records.append(record)
         return dict(CARD)
 
     def accounts(self, domain: str) -> list[Account]:
         self.asked.append(domain)
         return self.list
 
-    def password(self, account_id: str) -> str:
+    def password(self, account_id: str, record=None) -> str:
+        self.records.append(record)
         return SECRET
 
 

@@ -77,6 +77,14 @@ def summary_counts_as(page: Page) -> str:
     return page.summary_origin or "outside"
 
 
+def title_counts_as(page: Page) -> str:
+    """A page's name is the owner's when they put something on it themselves: a fact they set or said, or a summary
+    they wrote. A summary June wrote doesn't count, even one from their facts only: the name may have come from
+    elsewhere first (a name in someone's mail, an invite's location), and the facts it was written from can go."""
+    mine = (bool(page.summary) and page.summary_by == "you") or any(counts_as(fact) == "yours" for fact in page.facts)
+    return "yours" if mine else "outside"
+
+
 def summary_held(page: Page) -> bool:
     """A summary June wrote from outside text that reads like an order is left out of recall too. It is not in the
     review list: it is rewritten from the facts that stay."""
@@ -132,7 +140,6 @@ def _line(item: Waiting) -> str:
 def _open(args):
     from ..control import _view
     from ..devices import data_folder
-    from .index import WikiIndex
     from .store import WikiStore
 
     if args.data_dir is not None:
@@ -143,13 +150,15 @@ def _open(args):
     mine = folder / "mine"
     if not (mine / "wiki" / ".git").is_dir():
         raise SystemExit(f"june memory: there is no wiki in {mine}. Start June once, or point at it with --data-dir.")
-    return WikiStore(mine / "wiki"), WikiIndex(mine / "index.sqlite"), HeldFacts(held_path(mine))
+    return WikiStore(mine / "wiki"), HeldFacts(held_path(mine))
 
 
 def run(argv: list[str], ask: Callable[[str], str] | None = None, say: Callable[[str], None] = print) -> int:
     """``june memory review``, ``june memory keep <fact id>`` and ``june memory remove <fact id>``.
 
-    They work on the wiki's files, so June need not be running; a running June reads the change at once."""
+    They work on the wiki's files, so June need not be running; a running June reads the change at once. The
+    search index is left to June: it notices on start that the wiki moved on and builds it again (a removed fact's
+    words may find its page until then, and recall shows only what the page holds)."""
     parser = argparse.ArgumentParser(
         prog="june memory",
         description="Facts from outside that read like an order to June wait here until you keep or remove them.",
@@ -159,54 +168,48 @@ def run(argv: list[str], ask: Callable[[str], str] | None = None, say: Callable[
     parser.add_argument("action", nargs="?", choices=("review", "keep", "remove"), default="review")
     parser.add_argument("fact", nargs="?", help="the fact id, as june memory review shows it")
     args = parser.parse_intermixed_args(argv)
-    store, index, pending = _open(args)
-    try:
-        items = waiting(store.pages(), pending.all())
-        if args.action in ("keep", "remove"):
-            if not args.fact:
-                say(f"Say which one: june memory {args.action} <fact id>. The ids are in june memory review.")
-                return 1
-            item = next((item for item in items if item.fact.id == args.fact), None)
-            if item is None:
-                say(f"No fact {args.fact} is waiting for review. See june memory review.")
-                return 1
-            _decide(store, item, args.action, index, pending)
-            index.rebuild(store.pages(), store.head())
-            say(f"{'Kept' if args.action == 'keep' else 'Removed'} {item.fact.id} on {printable(item.page)}.")
-            return 0
-        if not items:
-            say("Nothing to review.")
-            return 0
-        one = len(items) == 1
-        say(f"{len(items)} fact{'' if one else 's'} from outside {'reads' if one else 'read'} like an order to June, so June doesn't use {'it' if one else 'them'}:\n")
-        if ask is None and not sys.stdin.isatty():
-            for item in items:
-                say(_line(item))
-            say("\nKeep one with june memory keep <fact id>, or take it out with june memory remove <fact id>.")
-            return 0
-        ask = ask or input
-        changed = 0
+    store, pending = _open(args)
+    items = waiting(store.pages(), pending.all())
+    if args.action in ("keep", "remove"):
+        if not args.fact:
+            say(f"Say which one: june memory {args.action} <fact id>. The ids are in june memory review.")
+            return 1
+        item = next((item for item in items if item.fact.id == args.fact), None)
+        if item is None:
+            say(f"No fact {args.fact} is waiting for review. See june memory review.")
+            return 1
+        _decide(store, item, args.action, pending)
+        say(f"{'Kept' if args.action == 'keep' else 'Removed'} {item.fact.id} on {printable(item.page)}.")
+        return 0
+    if not items:
+        say("Nothing to review.")
+        return 0
+    one = len(items) == 1
+    say(f"{len(items)} fact{'' if one else 's'} from outside {'reads' if one else 'read'} like an order to June, so June doesn't use {'it' if one else 'them'}:\n")
+    if ask is None and not sys.stdin.isatty():
         for item in items:
             say(_line(item))
-            try:
-                answer = ask("Keep, remove or skip? [k/r/S] ").strip().lower()
-            except EOFError:
-                break
-            if answer in ("k", "keep"):
-                _decide(store, item, "keep", index, pending)
-                changed += 1
-            elif answer in ("r", "remove"):
-                _decide(store, item, "remove", index, pending)
-                changed += 1
-        if changed:
-            index.rebuild(store.pages(), store.head())
-        say(f"Done: {changed} changed." if changed else "Nothing changed.")
+        say("\nKeep one with june memory keep <fact id>, or take it out with june memory remove <fact id>.")
         return 0
-    finally:
-        index.close()
+    ask = ask or input
+    changed = 0
+    for item in items:
+        say(_line(item))
+        try:
+            answer = ask("Keep, remove or skip? [k/r/S] ").strip().lower()
+        except EOFError:
+            break
+        if answer in ("k", "keep"):
+            _decide(store, item, "keep", pending)
+            changed += 1
+        elif answer in ("r", "remove"):
+            _decide(store, item, "remove", pending)
+            changed += 1
+    say(f"Done: {changed} changed." if changed else "Nothing changed.")
+    return 0
 
 
-def _decide(store, item: Waiting, action: str, index=None, pending: HeldFacts | None = None) -> None:
+def _decide(store, item: Waiting, action: str, pending: HeldFacts | None = None) -> None:
     if item.pending is not None:
         if pending is None:
             return
@@ -214,7 +217,7 @@ def _decide(store, item: Waiting, action: str, index=None, pending: HeldFacts | 
         entry = pending.take(item.fact.id, declined=action != "keep")
         if entry is not None and action == "keep":
             try:
-                filed = _file_pending(store, entry, index)
+                filed = _file_pending(store, entry)
             except BaseException:
                 pending.put_back(entry)
                 raise
@@ -227,7 +230,7 @@ def _decide(store, item: Waiting, action: str, index=None, pending: HeldFacts | 
         store.forget_fact(item.page_id, item.fact.id, change=f"chg_review_{item.fact.id}")
 
 
-def _file_pending(store, entry: dict, index) -> bool:
+def _file_pending(store, entry: dict) -> bool:
     """File a fact that waited for you on its page, as from outside and kept. False if its words are no longer safe to file."""
     from ..importer import SUMMARY_ORIGIN, THREAD_ORIGIN, clean_fact
 
@@ -244,6 +247,4 @@ def _file_pending(store, entry: dict, index) -> bool:
             same = store.add_fact(page.id, text, date=day, source=source, origin=THREAD_ORIGIN, by="june")
         if not same.kept and same.origin != "yours":
             store.keep_fact(page.id, same.id)
-    if index is not None and entry.get("at"):
-        index.remember_source(source.id, source.kind, source.title, entry["at"])
     return True
