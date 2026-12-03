@@ -20,11 +20,29 @@ Keys keep them) and makes Graph reads (``get``); reading mail, calendar and cont
   ``<data_dir>/secrets/outlook.json`` (``vault.Vault``). Either way that file keeps the pinned tenant and user, which
   sign-in this is, the owner's OK and the label; with Keys on it holds no token.
 - **Graph.** ``GET`` on the read paths alone (``june_keys.microsoft.graph_path``), to ``graph.microsoft.com`` alone.
+
+**The rule for the order things land in.** Sign-ins, callbacks, refreshes, reads and disconnects can overlap and land
+in any order, so one rule decides, and every path follows it:
+
+1. One number, the *epoch*, kept on disk, moves forward when a sign-in starts (Connect) and when the account is signed
+   out or disconnected. Nothing else moves it, and it never goes back (it is at least the clock in nanoseconds, so a
+   restart doesn't reuse one).
+2. Work that comes from a sign-in or acts on the saved account carries the epoch it started under: a callback (the
+   sign-in's), the code trade, a refresh, a Graph read.
+3. Wherever such work would save, clear, ask the owner, or mark the account "Sign in again", it first checks that its
+   epoch is still the current one. If not, it stops there and leaves nothing behind. Tokens Keys saved for it are
+   cleared by that epoch, which never touches a newer one's.
+4. Callbacks are taken one at a time, each checked against the account saved when its turn comes.
+5. A disconnect by the owner clears everything Keys holds for Outlook, whatever epoch it was saved under.
+6. The OK belongs to the saved account, whose pin is the client id, the tenant and ``sub`` together. While an account is
+   saved, a sign-in for another pin is refused and changes nothing; the OK is never carried to another pin. To change
+   accounts, disconnect first. A record kept for another client id isn't this server's account at all.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import secrets
 import time
@@ -43,6 +61,7 @@ from june_keys.client import KeysClient, KeysError
 from .microsoft import (
     GRAPH_HOST, GRAPH_SCOPES, Challenge, ForeignHost, Granted, MicrosoftError, TokenClient, authorize_url, graph_path, only_hosts, refuses,
 )
+from ..mcp_signin import write_private
 from .vault import Saved, Vault
 
 log = logging.getLogger("june.outlook")
@@ -90,6 +109,7 @@ class _Pending:
     device: str | None
     at: float
     tenant: str | None  # the authority the sign-in went to: None for ``organizations``
+    epoch: int  # the epoch it started under (the rule, 1 to 3)
 
 
 class Outlook:
@@ -115,7 +135,8 @@ class Outlook:
         self._lock: asyncio.Lock | None = None
         self._signing: asyncio.Lock | None = None  # callbacks are taken one at a time, each against the account saved then
         self.generation = 0  # which sign-in this is: an old OK can't act on a new one
-        self._outs = 0  # sign-outs so far: an answer from Microsoft that arrives after one is dropped, never saved
+        self._epoch_file = folder / "secrets" / "outlook.epoch" if self.configured else None
+        self._epoch = self._read_epoch()
         saved = self._saved()
         moved = self._move_out(saved)
         self.status: str = "on" if saved is not None and saved.approved and self.blocked is None else "off"
@@ -127,6 +148,24 @@ class Outlook:
         self.ask_to_connect: Callable[[Outlook], None] = lambda outlook: None  # the ``mcp.connect`` OK
         self.keep_home: Callable[[str], None] = lambda category: None  # puts a category in never_send
         self.sign_in_changed: Callable[[str, str], None] = lambda connector_id, account_id: None
+
+    # --- the epoch (the rule in the module's notes) ---
+
+    def _read_epoch(self) -> int:
+        try:
+            return int(json.loads(self._epoch_file.read_text())["epoch"]) if self._epoch_file is not None else 0
+        except (OSError, ValueError, KeyError, TypeError):
+            return 0
+
+    def _advance(self) -> int:
+        """Move the epoch forward, and keep it: everything started under the old one is dropped where it would act."""
+        self._epoch = max(self._epoch + 1, time.time_ns())
+        if self._epoch_file is not None:
+            write_private(self._epoch_file, json.dumps({"epoch": self._epoch}))
+        return self._epoch
+
+    def _current(self, epoch: int) -> bool:
+        return epoch == self._epoch
 
     def _move_out(self, saved: Saved | None) -> bool:
         """Keys was turned on after a sign-in made without it: the tokens in this file go now, so Core holds none. The pin,
@@ -197,11 +236,10 @@ class Outlook:
     async def sign_out(self) -> None:
         """Forget the sign-in: the tokens, the pinned tenant and user, and the OK. Microsoft keeps June's consent until the
         owner removes June in their work account's My Apps. June never signs them out anywhere else."""
-        # All in one step on the event loop, with no wait: a token answer that comes back after this sees ``_outs`` moved
-        # and saves nothing, so the file can't come back.
-        saved = self._saved()
+        # All in one step on the event loop, with no wait: the epoch moves (rule 1), so whatever was under way saves
+        # nothing (rule 3), and the file can't come back.
+        self._advance()
         self.generation += 1
-        self._outs += 1
         self._pending = None
         if self.vault is not None:
             self.vault.clear()
@@ -209,12 +247,11 @@ class Outlook:
         self.sign_in_changed(ID, "main")
         log.info("%s signed out", ID)
         if self.keys is not None:
-            # This sign-in's tokens in Keys (all of them when nothing was saved here): a newer sign-in's are never touched.
-            await self._clear_keys(saved.sign_in if saved is not None else None)
+            await self._clear_keys(None)  # everything Keys holds for Outlook, whatever epoch (rule 5)
 
-    async def _clear_keys(self, sign_in: str | None) -> None:
+    async def _clear_keys(self, epoch: int | None) -> None:
         try:
-            await asyncio.to_thread(self.keys.outlook_clear, sign_in)
+            await asyncio.to_thread(self.keys.outlook_clear, epoch)
         except KeysError:
             log.warning("%s: Keys didn't answer, so it may still hold the tokens", ID)
             raise ApiError(503, "unavailable", "Couldn't reach June's keys to remove Outlook's tokens. Disconnect again.") from None
@@ -268,7 +305,8 @@ class Outlook:
                 raise ApiError(503, "unavailable", f"Couldn't reach {NAME}") from None
         tenant = saved.tenant if saved is not None else (self.cfg.tenant or None)
         challenge = Challenge.new()
-        self._pending = _Pending(secrets.token_urlsafe(32), challenge, device, self._now(), tenant)  # one sign-in at a time
+        # A new sign-in: the epoch moves (rule 1), and this one replaces any still open (one sign-in at a time).
+        self._pending = _Pending(secrets.token_urlsafe(32), challenge, device, self._now(), tenant, self._advance())
         if self.status != "on":
             self.status, self.detail = "connecting", None
         return ConnectResult(next="open_url", url=authorize_url(self.cfg.client_id, tenant, self._pending.state, challenge))
@@ -300,27 +338,28 @@ class Outlook:
             return True
         if self._signing is None:
             self._signing = asyncio.Lock()
-        async with self._signing:  # one callback at a time: each is checked against the account saved when its turn comes
-            outs = self._outs
+        async with self._signing:  # one callback at a time (rule 4)
+            if not self._current(pending.epoch):
+                log.info("%s sign-in was replaced or disconnected before its turn: dropped", ID)
+                return True
             saved = self._saved()
             pin = (saved.tenant, saved.user) if saved is not None else None
-            sign_in = Vault.new_sign_in()
             try:
-                granted = await self._trade(pending, code, pin, sign_in)
+                granted = await self._trade(pending, code, pin)
             except MicrosoftError as problem:
-                if self._outs == outs:
+                if self._current(pending.epoch):
                     words = REFUSED.get(problem.code) if problem.kind == "refused" else None
                     self._failed(words or f"{NAME} didn't let June in", problem.code or problem.kind)
                 return True
-            if self._outs != outs:
-                log.info("%s was disconnected while its sign-in finished: nothing kept", ID)
+            if not self._current(pending.epoch):
+                log.info("%s sign-in was replaced or disconnected while Microsoft answered: dropped", ID)
                 if self.keys is not None:
-                    await self._clear_keys(sign_in)  # Keys saved this answer after the sign-out's clear: only these tokens go
+                    await self._clear_keys(pending.epoch)  # what Keys saved for it, and nothing newer (rule 3)
                 return True
-            self._signed_in(granted, sign_in)
+            self._signed_in(granted)
         return True
 
-    async def _trade(self, pending: _Pending, code: str, pin: tuple[str, str] | None, sign_in: str) -> Granted:
+    async def _trade(self, pending: _Pending, code: str, pin: tuple[str, str] | None) -> Granted:
         """Trade the code for tokens, here or in Keys, and check the answer is this account's. With Keys the tokens stay
         there and what comes back has none."""
         if self.keys is None:
@@ -330,7 +369,7 @@ class Outlook:
             return found
         try:
             who = await asyncio.to_thread(
-                self.keys.outlook_trade, self.cfg.client_id, pending.tenant, code, pending.challenge.verifier, self.cfg.tenant, pin, sign_in,
+                self.keys.outlook_trade, self.cfg.client_id, pending.tenant, code, pending.challenge.verifier, self.cfg.tenant, pin, pending.epoch,
             )
         except KeysError as problem:
             raise MicrosoftError(problem.kind or "later", problem.code or "keys") from None
@@ -339,16 +378,16 @@ class Outlook:
             raise MicrosoftError("refused", "who")
         return Granted(access_token="", refresh_token="", expires_in=0.0, scopes=GRAPH_SCOPES, tenant=tenant, user=user, id_token=True)
 
-    def _signed_in(self, granted: Granted, sign_in: str) -> None:
+    def _signed_in(self, granted: Granted) -> None:
         saved = self._saved()
         if saved is not None and (saved.tenant, saved.user) != (granted.tenant, granted.user):
-            self._failed(REFUSED["account"], "refused:account")  # never saved under another account's OK
+            self._failed(REFUSED["account"], "refused:account")  # never saved under another pin's OK (rule 6)
             return
         fresh = saved is None
         approved = saved is not None and saved.approved  # an OK is for one account: the same tenant and user, checked above
         self.vault.save(Saved(
             refresh_token=granted.refresh_token, access_token=granted.access_token, expires_at=self._wall() + granted.expires_in,
-            tenant=granted.tenant, user=granted.user, sign_in=sign_in, approved=approved,
+            tenant=granted.tenant, user=granted.user, sign_in=Vault.new_sign_in(), approved=approved,
             label=saved.label if saved is not None else "",
         ))
         self.generation += 1
@@ -375,16 +414,16 @@ class Outlook:
         if self.keys is None:
             await self.access_token()
             return
-        saved, outs = self._usable(), self._outs
+        saved, epoch = self._usable(), self._epoch
         try:
             await asyncio.to_thread(self.keys.outlook_check)
         except KeysError as problem:
-            self._from_keys(problem, outs, saved)
+            self._from_keys(problem, epoch, saved)
 
-    def _from_keys(self, problem: KeysError, outs: int, saved: Saved) -> None:
+    def _from_keys(self, problem: KeysError, epoch: int, saved: Saved) -> None:
         """What Keys said no with, as ``SignedOut`` or ``Unavailable``."""
         if problem.kind in ("sign_in", "refused"):
-            if self._same(outs, saved) is not None:
+            if self._same(epoch, saved) is not None:
                 self._sign_in_again(problem.code or problem.kind)
             raise SignedOut() from None
         raise Unavailable() from None
@@ -396,16 +435,16 @@ class Outlook:
         if graph_path(target) is None:
             raise ValueError("not a Graph read June may make")
         wanted = {k.lower(): v for k, v in (headers or {}).items() if k.lower() in ("accept", "prefer")}
-        saved, outs = self._usable(), self._outs
+        saved, epoch = self._usable(), self._epoch
         if self.keys is not None:
             try:
                 answer = await asyncio.to_thread(self.keys.outlook_get, target, wanted, most)
             except KeysError as problem:
-                self._from_keys(problem, outs, saved)
+                self._from_keys(problem, epoch, saved)
         else:
             answer = await self._get_here(target, wanted, most)
-        if self._same(outs, saved) is None:
-            raise SignedOut()
+        if self._same(epoch, saved) is None:
+            raise SignedOut()  # rule 3: signed out, or a new sign-in started, while it waited
         if answer[0] == 401:  # Graph turned down a token that was just refreshed: only a new sign-in helps
             self._sign_in_again("graph_401")
             raise SignedOut()
@@ -448,19 +487,19 @@ class Outlook:
                 raise SignedOut()
             if saved.access_token and saved.expires_at - self._wall() > REFRESH_BEFORE:
                 return saved.access_token
-            outs = self._outs
+            epoch = self._epoch
             try:
                 granted = await self.client.refresh(saved.tenant, saved.refresh_token)
             except MicrosoftError as problem:
-                if problem.kind == "later" and self._same(outs, saved) is not None:
+                if problem.kind == "later" and self._same(epoch, saved) is not None:
                     log.warning("%s refresh will be tried again: %s", ID, problem.code or problem.kind)
                     raise Unavailable() from None
-                if self._same(outs, saved) is not None:
+                if self._same(epoch, saved) is not None:
                     self._sign_in_again(problem.code or problem.kind)
                 raise SignedOut() from None
-            # What is saved now, read again after the wait: nothing is written over a sign-out, a new sign-in, or a label
-            # changed in the meantime.
-            current = self._same(outs, saved)
+            # What is saved now, read again after the wait (rule 3): nothing is written over a sign-out, a new sign-in, or a
+            # label changed in the meantime.
+            current = self._same(epoch, saved)
             if current is None:
                 raise SignedOut()
             if why := refuses(granted, self.cfg.client_id, pin=(saved.tenant, saved.user), first=False):
@@ -472,9 +511,9 @@ class Outlook:
             ))
             return granted.access_token
 
-    def _same(self, outs: int, before: Saved) -> Saved | None:
-        """The saved sign-in, if it is still the one a refresh started from: no sign-out since, and no new sign-in."""
-        if self._outs != outs:
+    def _same(self, epoch: int, before: Saved) -> Saved | None:
+        """The saved sign-in, if it is still the one some work started from: the same epoch, and the same sign-in saved."""
+        if not self._current(epoch):
             return None
         current = self._saved()
         return current if current is not None and current.sign_in == before.sign_in else None

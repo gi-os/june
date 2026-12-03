@@ -545,12 +545,17 @@ def test_nothing_is_read_before_the_ok_or_after_a_disconnect(real_settings, ms, 
     assert ms.graph == []
 
 
-def test_an_ok_is_for_one_account_whatever_order_the_callbacks_land_in(real_settings, ms, tmp_path):
+def test_a_newer_sign_in_replaces_one_still_at_microsoft_and_takes_no_ok_with_it(real_settings, ms, tmp_path):
+    """The rule: a new sign-in moves the epoch, so the first one, still at Microsoft, saves nothing when it answers. The
+    owner's OK, given while nothing was saved, goes nowhere; the second account waits for its own. (Every order of this
+    is in test_outlook_orders.)"""
     outlook = Outlook(outlook_settings(real_settings), tmp_path, transport=ms.transport)
+    asked = []
+    outlook.ask_to_connect = lambda o: asked.append(o.vault.load().user)
 
     async def go():
         first = ms.sign_in((await outlook.connect("dev-a")).url)
-        held, ms.hold, ms.waiting = asyncio.Event(), None, asyncio.Event()
+        held, ms.waiting = asyncio.Event(), asyncio.Event()
         ms.hold = held
         one = asyncio.create_task(outlook.take_code(first["state"], first["code"], None, "dev-a"))
         await ms.waiting.wait()  # the first code is at Microsoft
@@ -560,13 +565,15 @@ def test_an_ok_is_for_one_account_whatever_order_the_callbacks_land_in(real_sett
         two = asyncio.create_task(outlook.take_code(second["state"], second["code"], None, "dev-b"))
         held.set()
         await one
-        await outlook.approve()  # the owner says yes to the first account
+        with pytest.raises(RuntimeError):
+            await outlook.approve()  # nothing saved to approve
         later.set()
         await two
 
     asyncio.run(go())
     saved = outlook.vault.load()
-    assert (saved.user, saved.approved, outlook.status) == (subject(USER), True, "on")
+    assert (saved.user, saved.approved, outlook.status) == (subject(OTHER_USER), False, "connecting")
+    assert asked == [subject(OTHER_USER)]
 
 
 def test_turning_keys_off_after_a_sign_in_through_keys_asks_to_sign_in_again(real_settings, ms, tmp_path, account):

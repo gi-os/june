@@ -9,6 +9,7 @@ import dataclasses
 import json
 import stat
 import threading
+import time
 
 import pytest
 
@@ -135,12 +136,12 @@ def test_a_disconnect_while_keys_trades_the_code_keeps_nothing(real_settings, ke
 # --- the token in Keys -------------------------------------------------------------------------------------------
 
 
-def signed_in_keys(keys, ms) -> None:
+def signed_in_keys(keys, ms, epoch: int = 1000, client_id: str = CLIENT_ID) -> None:
     from june_server.outlook.microsoft import Challenge, authorize_url
 
     challenge = Challenge.new()
-    back = ms.sign_in(authorize_url(CLIENT_ID, None, "s" * 43, challenge))
-    keys.client.outlook_trade(CLIENT_ID, None, back["code"], challenge.verifier, "", None, "0123456789abcdef")
+    back = ms.sign_in(authorize_url(client_id, None, "s" * 43, challenge))
+    keys.client.outlook_trade(client_id, None, back["code"], challenge.verifier, "", None, epoch)
 
 
 def test_keys_refreshes_an_old_token_once_at_the_pinned_tenant_and_keeps_the_rotated_one(keys, ms):
@@ -204,6 +205,7 @@ def test_keys_answers_graph_reads_and_nothing_that_changes(keys, ms):
 def test_keys_logs_what_happened_and_nothing_that_names_the_account(keys, ms):
     signed_in_keys(keys, ms)
     keys.client.outlook_get("/v1.0/me/messages/AAMkAGI2THVSAAA=/$value")
+    until(lambda: any(entry["op"] == "outlook/graph" for entry in keys.log()))  # written once the answer has gone out
     written = (keys.keys.cfg.folder / "keys.log").read_text()
     for secret in (*ms.issued, TENANT, subject(USER), "AAMkAGI2THVSAAA="):
         assert secret not in written
@@ -211,19 +213,42 @@ def test_keys_logs_what_happened_and_nothing_that_names_the_account(keys, ms):
     assert "outlook/trade" in ops and "outlook/graph" in ops
 
 
-def test_a_clear_for_one_sign_in_leaves_another(keys, ms):
-    signed_in_keys(keys, ms)
-    assert keys.client.outlook_clear("fedcba9876543210") is False and keys_file(keys).exists()
-    assert keys.client.outlook_clear("0123456789abcdef") is True and not keys_file(keys).exists()
+def test_a_clear_for_one_epoch_leaves_another_and_a_disconnect_clears_all(keys, ms):
+    signed_in_keys(keys, ms, epoch=1000)
+    assert keys.client.outlook_clear(999) is False and keys_file(keys).exists()
+    assert keys.client.outlook_clear(1000) is True and not keys_file(keys).exists()
+    signed_in_keys(keys, ms, epoch=1001)
+    assert keys.client.outlook_clear() is True and not keys_file(keys).exists()
 
 
-def test_keys_never_replaces_another_accounts_tokens(keys, ms):
-    signed_in_keys(keys, ms)
+def test_an_older_sign_in_never_replaces_a_newer_ones_tokens(keys, ms):
+    signed_in_keys(keys, ms, epoch=2000)
     before = keys_file(keys).read_text()
-    ms.user = OTHER_USER
     with pytest.raises(KeysError) as said:
-        signed_in_keys(keys, ms)  # no pin from Core: Keys still knows whose tokens it holds
-    assert (said.value.kind, said.value.code) == ("refused", "account") and keys_file(keys).read_text() == before
+        signed_in_keys(keys, ms, epoch=1999)
+    assert (said.value.kind, said.value.code) == ("refused", "stale") and keys_file(keys).read_text() == before
+
+
+def test_a_new_registration_signs_the_same_person_in_again(keys, ms):
+    """``sub`` differs per client id: Keys doesn't compare accounts across registrations, the pin is Core's."""
+    signed_in_keys(keys, ms, epoch=1000)
+    other_client = "1e1e1e1e-1111-4222-8333-444455556666"
+    import fake_microsoft
+
+    fake_microsoft_client, fake_microsoft.CLIENT_ID = fake_microsoft.CLIENT_ID, other_client
+    ms.audience = other_client
+    try:
+        signed_in_keys(keys, ms, epoch=1001, client_id=other_client)
+    finally:
+        fake_microsoft.CLIENT_ID = fake_microsoft_client
+    assert json.loads(keys_file(keys).read_text())["client_id"] == other_client
+
+
+def test_a_disconnect_clears_tokens_from_an_earlier_sign_in_too(home, keys, ms):
+    sign_in(home, ms)
+    signed_in_keys(keys, ms, epoch=time.time_ns() * 2)  # Keys now holds a sign-in Core doesn't know (Keys was off and on again)
+    assert home.delete(f"/v1/sources/{ID}").status_code == 204
+    assert not keys_file(keys).exists()
 
 
 def test_a_late_clean_up_never_deletes_a_newer_sign_ins_tokens(real_settings, keys, ms, tmp_path):
@@ -246,7 +271,8 @@ def test_a_late_clean_up_never_deletes_a_newer_sign_ins_tokens(real_settings, ke
     asyncio.run(go())
     saved = outlook.vault.load()
     assert saved is not None and outlook.status == "connecting"
-    assert json.loads(keys_file(keys).read_text())["sign_in"] == saved.sign_in  # the replacement's tokens, still there
+    held = json.loads(keys_file(keys).read_text())
+    assert (held["user"], held["epoch"]) == (saved.user, outlook._epoch)  # the replacement's tokens, still there
 
 
 def test_an_ok_never_moves_to_another_account_through_keys(real_settings, keys, ms, tmp_path):
@@ -254,26 +280,25 @@ def test_an_ok_never_moves_to_another_account_through_keys(real_settings, keys, 
 
     async def go():
         first = ms.sign_in((await outlook.connect("dev-a")).url)
-        second_url = None
         held = ms.gate = threading.Event()
         one = asyncio.create_task(outlook.take_code(first["state"], first["code"], None, "dev-a"))
         await asyncio.to_thread(ms.parked.wait, 10)
-        second_url = (await outlook.connect("dev-b")).url
         ms.user = OTHER_USER
-        second = ms.sign_in(second_url)
+        second = ms.sign_in((await outlook.connect("dev-b")).url)
         later = ms.gate = threading.Event()
         ms.parked.clear()
         two = asyncio.create_task(outlook.take_code(second["state"], second["code"], None, "dev-b"))
         held.set()
         await one
-        await outlook.approve()  # the owner says yes to the first account
+        with pytest.raises(RuntimeError):
+            await outlook.approve()  # the first sign-in was replaced: nothing saved to approve
         later.set()
         await two
 
     asyncio.run(go())
     saved = outlook.vault.load()
-    assert (saved.user, saved.approved) == (subject(USER), True)
-    assert json.loads(keys_file(keys).read_text())["user"] == subject(USER)
+    assert (saved.user, saved.approved) == (subject(OTHER_USER), False)
+    assert json.loads(keys_file(keys).read_text())["user"] == subject(OTHER_USER)
 
 
 def test_tokens_made_before_keys_was_on_leave_core(real_settings, keys, ms, tmp_path):

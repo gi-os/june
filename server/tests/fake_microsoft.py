@@ -80,11 +80,17 @@ class FakeMicrosoft:
         self.refreshes = 0
         self.gate: threading.Event | None = None  # for Keys: set it, and a request to Microsoft waits for it
         self.parked = threading.Event()  # set when a request is waiting on ``gate``
+        self.code_holds: dict[str, object] = {}  # a code's own hold: its trade waits on it (asyncio.Event, or threading.Event for Keys)
         self.hold: asyncio.Event | None = None  # set it, and the token endpoint waits for it before answering
         self.waiting: asyncio.Event | None = None  # set by the fake when a request is waiting on ``hold``
         self.transport = httpx2.MockTransport(self.answer)
 
+    def code_of(self, content: bytes) -> str:
+        return (parse_qs(content.decode(errors="replace")).get("code") or [""])[0]
+
     async def answer(self, request: httpx2.Request) -> httpx2.Response:
+        if (held := self.code_holds.get(self.code_of(request.content))) is not None:
+            await held.wait()
         if self.hold is not None:
             if self.waiting is not None:
                 self.waiting.set()
@@ -201,6 +207,8 @@ class FakeConnection:
         self.answer: httpx2.Response | None = None
 
     def request(self, method, url, body=None, headers=None) -> None:
+        if (held := self.ms.code_holds.get(self.ms.code_of(body or b""))) is not None:
+            held.wait(10)
         if self.ms.gate is not None:
             self.ms.parked.set()
             self.ms.gate.wait(10)
