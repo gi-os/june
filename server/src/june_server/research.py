@@ -38,6 +38,7 @@ import hashlib
 import json
 import logging
 import re
+import string
 import time
 from collections.abc import Awaitable, Callable
 from typing import Any, Protocol
@@ -102,6 +103,23 @@ SYSTEM = (
     f"- If you found nothing you can stand behind, answer with exactly {NOTHING}."
 )
 
+
+
+# A search's words, split at plain whitespace and ASCII punctuation (the run rule's boundary, issue 389), compared as is.
+_SEARCH_WORDS = re.compile(r"[ \t\r\n" + re.escape(string.punctuation) + "]+")
+
+
+def search_words_from_sources(query: str, sources: list[str]) -> bool:
+    """The research loop's own check on a search: each word of the query is, exactly, a word of the question or of a
+    page or result list it read. No normalizing, no case folding, any order.
+
+    This is the one place the run rule (``taint.said_by_owner``) doesn't apply. A research task has no card to ask with,
+    so a refused search ends there, and keyword searches are rarely one run of the question. It is safe because the
+    research loop holds nothing of the owner's but the question (its system prompt, the question and two web tools;
+    ``tests/test_research.py`` pins it), so the order of its words carries nothing private. Once a research task can
+    ask the owner instead of refusing, this goes and the run rule applies here too."""
+    known = {word for text in sources for word in _SEARCH_WORDS.split(text) if word}
+    return all(word in known for word in _SEARCH_WORDS.split(query) if word)
 
 # --- the budget ---------------------------------------------------------------------------------
 
@@ -195,7 +213,9 @@ def check_question(text: str, privacy=None, owner_name: str = "") -> Asked:
       the owner themself (I, my, we, or their name), is left out. Asking about the topic is fine ("a normal resting
       heart rate"); the owner's own data is not ("my heart rate was 45 last night").
     - If nothing is left, it is refused."""
-    said = " ".join(str(text or "").split())[:MOST_QUESTION]
+    # Everything is checked on the whole question; only what is kept is cut to the limit, so a cut never hides the word
+    # that would have left a sentence out.
+    said = " ".join(str(text or "").split())
     if not said:
         return Asked(said, "", "refused", why="There's no question to look up.")
     secrets = contains_secret(said)
@@ -203,7 +223,7 @@ def check_question(text: str, privacy=None, owner_name: str = "") -> Asked:
         words = sorted({SECRET_WORDS.get(kind, "a secret") for kind in secrets})
         return Asked(said, "", "refused", tuple(secrets), f"I didn't look this up: it has what looks like {_listed(words)}, and that never leaves home.")
     if privacy is None:
-        return Asked(said, said, "as asked")
+        return _leaving(said, _cut(said), "as asked")
     name = owner_name.strip().lower()
     kept, left = [], set()
     for sentence in (part.strip() for part in _SENTENCES.split(said)):
@@ -215,14 +235,34 @@ def check_question(text: str, privacy=None, owner_name: str = "") -> Asked:
             continue
         kept.append(sentence)
     if not left:
-        return Asked(said, said, "as asked")
+        return _leaving(said, _cut(said), "as asked")
     about = _listed(sorted(left))
     if not kept:
         return Asked(
             said, "", "refused", tuple(sorted(left)),
             f"I didn't look this up: it's about your {about}, which stays home. Ask it without your own details and I'll look it up.",
         )
-    return Asked(said, " ".join(kept), "reworded", tuple(sorted(left)), f"Left out the part about your {about}, which stays home.")
+    return _leaving(said, _cut(" ".join(kept)), "reworded", tuple(sorted(left)), f"Left out the part about your {about}, which stays home.")
+
+
+def _leaving(said: str, question: str, outcome: str, left: tuple = (), why: str = "") -> Asked:
+    """What leaves, scanned for secrets itself, as it leaves: the scan of the whole text reads only so far, and leaving
+    a sentence out brings its neighbours together, so a cue in one (a sign-in link, a code) can now name what is in the
+    other. Anything that looks like a secret in what leaves refuses it, even where it only looks like one now that
+    they are neighbours: it fails closed."""
+    if secrets := contains_secret(question):
+        words = sorted({SECRET_WORDS.get(kind, "a secret") for kind in secrets})
+        return Asked(said, "", "refused", tuple(secrets), f"I didn't look this up: it has what looks like {_listed(words)}, and that never leaves home.")
+    return Asked(said, question, outcome, left, why)
+
+
+def _cut(question: str) -> str:
+    """A question longer than the limit, cut at the last space before it: no word is cut, and none hangs at its end, so
+    what goes out is still a run of what the owner wrote."""
+    if len(question) <= MOST_QUESTION:
+        return question
+    head = question[: MOST_QUESTION + 1]
+    return head.rsplit(" ", 1)[0] if " " in head else question[:MOST_QUESTION]
 
 
 # --- pages ---------------------------------------------------------------------------------------
@@ -465,7 +505,11 @@ class Research:
         run.emit("step", {"summary": f"Looking up: {asked.question[:200]}"})
         if asked.outcome == "reworded":
             run.emit("step", {"summary": asked.why})
-        composed = not said_by_owner(asked.question, said)  # June wrote words the owner didn't: they see it first
+        # June wrote words the owner didn't: they see it first. Each sentence is checked as its own run of what they wrote,
+        # since a question with one of theirs left out (check_question) joins the sentences on either side of it.
+        # check_question writes every kind of space as one plain space, so their words are read the same way here: that
+        # rewrite is the server's, not the model's.
+        composed = not said_by_owner([part for part in _SENTENCES.split(asked.question) if part.strip()], " ".join(said.split()))
         hand = hands.research(lambda: self._browse(run, asked, brain, turn, still))
         try:
             acted = await self.gate.act(
@@ -597,7 +641,7 @@ class Research:
         url = self.search_url.replace("{query}", quote_plus(query))
         if stop := self._room_for_more(state, host_of(url)):
             return stop
-        ours = said_by_owner(query, "\n".join(state.words))
+        ours = search_words_from_sources(query, state.words)
         # A search with words from nowhere could carry something out: the gate sees it as composed after outside
         # text, and with nobody to ask it doesn't go.
         decision = await self.gate.check("browser.search", query, "a research search", turn=state.turn, tainted=not ours)
