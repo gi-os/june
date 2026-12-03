@@ -197,7 +197,8 @@ struct CalendarWriteTests {
         let calendar = MemoryCalendarStore()
         let start = Date(timeIntervalSince1970: 1_796_400_000)
         await calendar.seed(CalendarEvent(id: "SERIES", title: "Yoga", start: start, end: start.addingTimeInterval(3600), allDay: false,
-                                          calendar: "Home", location: nil, notes: nil, url: nil, alerts: [], hasGuests: false, calendarWritable: true))
+                                          calendar: "Home", location: nil, notes: nil, url: nil, alerts: [], hasGuests: false, calendarWritable: true,
+                                          recurring: true))     // a series: another occurrence shares its identifier
         let nextWeek = start.timeIntervalSince1970 + 7 * 86_400
         let server = CalendarFakeServer([
             eventTask("ptk_1", .eventChange, .init(title: "Renamed", externalId: "event:SERIES:\(nextWeek)")),     // another occurrence
