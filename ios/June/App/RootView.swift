@@ -58,7 +58,16 @@ struct RootView: View {
     }
 
     private func dismissSheet(wide: Bool) {
-        guard let current = activeSheet(wide: wide) else { return }
+        // A notification tapped over a wiki page or draft waits until the person closes that sheet (not when something else
+        // clears it, such as a draft's Send).
+        let current = activeSheet(wide: wide)
+        let closing: PendingWait? = switch current {
+        case .draft: .draft
+        case .wiki: .wiki
+        default: nil
+        }
+        defer { store.openPendingNotification(dismissed: closing) }
+        guard let current else { return }
         switch current {
         case .welcome: store.showWelcome = false
         case .firstRun: store.showFirstRun = false
@@ -116,14 +125,28 @@ struct RootView: View {
                 .environment(\.juneWide, wide)
                 // For sheets that open at half height: they need to know when the window is too short for that.
                 .environment(\.windowHeight, geo.size.height + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom)
-                // A notification tapped over a wiki page or draft waits until they close.
-                .onChange(of: store.wikiRoute == nil && store.draftRoute == nil) { _, free in
-                    if free { store.openPendingNotification() }
-                }
         }
         .background(Color.paper.ignoresSafeArea())
         .alert("Tasks open in Desk on iPad and Mac.", isPresented: Bindable(store).showDeskNotice) {
             Button("OK", role: .cancel) {}
+        }
+        // A Today card's Connect that did not end connected.
+        .alert("Could not connect", isPresented: Binding(get: { setupStore.linkFailure != nil },
+                                                         set: { if !$0 { setupStore.linkFailure = nil } }),
+               presenting: setupStore.linkFailure) { failure in
+            Button("Try Again") { Task { await setupStore.connectLink(failure.id) } }
+            Button("Cancel", role: .cancel) {}
+        } message: { failure in
+            Text(failure.message)
+        }
+        // A Today card's Connect for a connector that is signed in and waits for the owner's OK.
+        .alert("Waiting for your OK", isPresented: Binding(get: { setupStore.waitingLink != nil },
+                                                           set: { if !$0 { setupStore.waitingLink = nil } }),
+               presenting: setupStore.waitingLink) { waiting in
+            Button("OK", role: .cancel) {}
+            Button("Sign In Again") { Task { await setupStore.connectLink(waiting.id, signInAgain: true) } }
+        } message: { waiting in
+            Text("\(waiting.name) is signed in. Answer its OK on Today, or sign in again to replace it.")
         }
         // After pairing, once the person is back on the main screen: one line on why, then the system's question.
         .alert("Turn on notifications?", isPresented: notificationOffer) {

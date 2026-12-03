@@ -28,6 +28,13 @@ final class PushActivityUITests: XCTestCase {
         toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
     }
 
+    /// Waits for a switch to show `value` ("1" on, "0" off).
+    @MainActor
+    private func expect(_ toggle: XCUIElement, hasValue value: String, file: StaticString = #filePath, line: UInt = #line) {
+        let done = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", value), object: toggle)
+        XCTAssertEqual(XCTWaiter.wait(for: [done], timeout: 10), .completed, "The switch didn't turn to \(value)", file: file, line: line)
+    }
+
     /// Swipes the front list up until `target` is on screen.
     @MainActor
     private func scrollTo(_ target: XCUIElement, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
@@ -149,19 +156,22 @@ final class PushActivityUITests: XCTestCase {
         let next = String(((Int(digits) ?? 10) % 12) + 1)
         // The wheel reads "10 o'clock" but is set by its bare number.
         hour.adjust(toPickerWheelValue: next)
-        // Tap away to close the popover.
-        let away = [app.otherElements["PopoverDismissRegion"], app.buttons["PopoverDismissRegion"]].first { $0.exists }
-        (away ?? app.windows.firstMatch).coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.04)).tap()
+        // Tap the title of the screen, outside the popover, to close it, and wait until the wheel is gone.
+        app.navigationBars["Notifications"].staticTexts["Notifications"].tap()
+        if !hour.waitForNonExistence(timeout: 5) { from.tap() }
+        XCTAssertTrue(hour.waitForNonExistence(timeout: 5), "The time popover didn't close")
         // The row now shows the new hour ("11:00 PM").
         let moved = app.descendants(matching: .any)
             .matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", "\(next):00", "\(next):00")).firstMatch
         XCTAssertTrue(moved.waitForExistence(timeout: 10), "The start time didn't change to \(next):00")
 
+        // Off, then on again. The switch may have moved while the picker was open, so find it first.
+        scrollTo(quiet, in: app)
         flip(quiet)
-        XCTAssertEqual(quiet.value as? String, "0")
+        expect(quiet, hasValue: "0")
         XCTAssertFalse(element(app, "quietFrom").exists)
         flip(quiet)
-        XCTAssertEqual(quiet.value as? String, "1")
+        expect(quiet, hasValue: "1")
         scrollTo(element(app, "quietFrom"), in: app)
     }
 

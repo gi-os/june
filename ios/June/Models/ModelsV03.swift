@@ -159,11 +159,16 @@ struct Source: Codable, Hashable, Identifiable, Sendable {
     var items: Int?
     var kind: String?
     var space: String?
+    /// Connectors only (contract 0.9): June thinks you could use it. `why` says why, `does` what June does with it.
+    var suggested: Bool?
+    var why: String?
+    var does: String?
 
     init(id: String, name: String, where host: Host, status: Status, detail: String? = nil, items: Int? = nil,
-         kind: String? = nil, space: String? = nil) {
+         kind: String? = nil, space: String? = nil, suggested: Bool? = nil, why: String? = nil, does: String? = nil) {
         self.id = id; self.name = name; self.where = host; self.status = status
         self.detail = detail; self.items = items; self.kind = kind; self.space = space
+        self.suggested = suggested; self.why = why; self.does = does
     }
 
     init(from decoder: Decoder) throws {
@@ -174,9 +179,25 @@ struct Source: Codable, Hashable, Identifiable, Sendable {
         status = try c.decode(Status.self, forKey: .status)
         detail = try c.decodeIfPresent(String.self, forKey: .detail)
         items = try c.decodeIfPresent(Int.self, forKey: .items)
+        // A field of the wrong type is left out, so one bad value doesn't drop the whole source.
         kind = try? c.decode(String.self, forKey: .kind)
         space = try? c.decode(String.self, forKey: .space)
+        suggested = try? c.decode(Bool.self, forKey: .suggested)
+        why = try? c.decode(String.self, forKey: .why)
+        does = try? c.decode(String.self, forKey: .does)
     }
+
+    /// An app or service June uses as you, through its own sign-in.
+    var isConnector: Bool { kind == "connector" }
+    /// A connector June suggests and you haven't connected yet.
+    var isSuggestion: Bool { isConnector && suggested == true && status != .on }
+    /// What the server says while a signed-in connector waits for the owner's yes (0.10: `connecting`, and June uses none of its
+    /// tools until the approval on Today is answered). Starting the sign-in again would make that approval useless.
+    static let waitingForApproval = "Waiting for your OK"
+    var isWaitingForApproval: Bool { isConnector && status == .connecting && detail == Self.waitingForApproval }
+    /// A connected or connecting connector can be disconnected, and so can one that waits for your OK even when it is still a
+    /// suggestion: an approval that expired leaves it waiting, and this is the way out.
+    var canDisconnect: Bool { (status != .off && !isSuggestion) || isWaitingForApproval }
 }
 
 /// Answer to `POST /sources/{id}/connect`.

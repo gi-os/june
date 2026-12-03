@@ -1,6 +1,6 @@
 # June API contract
 
-**Version 0.11** · the only shared surface between `ios/` and `server/`. Change it only in its own pull request labeled `contract`, and bump the version. Changes are listed at the end.
+**Version 0.12** · the only shared surface between `ios/` and `server/`. Change it only in its own pull request labeled `contract`, and bump the version. Changes are listed at the end.
 
 ## Basics
 
@@ -45,7 +45,7 @@ What an action's `target` means, by `kind`:
 |---|---|---|---|
 | POST | `/pair` | `{ "code": "123456", "device_name": "iPhone", "scope": "app|mcp|read"?, "keys": DeviceKeys?, "client": "ios|web"? }` (code shown by the server; no auth) | `{ "token": "…", "device_id": "dev_…", "scope": "app", "can_approve": true, "proposal_id": "prop_…"? }` |
 | DELETE | `/pair` | (auth: the token to revoke) | `204`. The token stops working at once. The app calls this from "Forget this phone" before deleting its own copy |
-| GET | `/status` | | `{ "version", "contract": "0.11"?, "brain": { "where": "local|cloud", "model" }, "machines": [Machine], "models": [Model] }` (both types in The box) |
+| GET | `/status` | | `{ "version", "contract": "0.12"?, "brain": { "where": "local|cloud", "model" }, "machines": [Machine], "models": [Model] }` (both types in The box) |
 
 `version` is the server's own version. `contract` (new in 0.10) is the version of this document it follows. It doesn't promise that every route in that version is built yet: a route the server doesn't serve answers `404`, and the app treats that as "not on this server" and hides that feature (see Moving to 0.11). `client` (new in 0.11) is `ios` unless the body says otherwise; a browser pairs with `web` and gets a cookie instead of a `token` (see Web client).
 
@@ -248,15 +248,32 @@ Your edits are marked `set_by: "you"` and June never overwrites them. In `histor
 |---|---|---|
 | GET | `/map` | `{ "boards": [Board] }` |
 | GET | `/map/boards/{id}` | `Board` with its items (boards can hold boards) |
+| GET | `/map/places` | `{ "places": [Place] }` (new in 0.12) |
 
 ```jsonc
 Board { "id", "title", "pebble": Pebble, "count",
-        "items": [ { "page_id", "title", "subtitle", "status": "ok|warn"?, "image": ImageRef?, "x": 0.0, "y": 0.0 } ],
+        "items": [ { "page_id", "title", "subtitle", "status": "ok|warn"?, "image": ImageRef?, "on_map": true?, "x": 0.0, "y": 0.0 } ],
         "links": [ { "from": "pg_…", "to": "pg_…" } ],
         "notes": [ { "text": "needs Ethernet!", "x", "y" } ] }
 ```
 
 `x` and `y` are 0 to 1 within the board, so the app can scale. `/map` returns each board with its items, the same as `/map/boards/{id}`. How a board appears inside another board isn't defined yet.
+
+### Places on a map (new in 0.12)
+
+`GET /map/places` lists the places June has a page for and knows where they are, so the app can draw them on a real map.
+
+```jsonc
+Place { "id": "plc_…", "name": "Corner Cafe, Brooklyn", "lat": 40.712, "lon": -74.006,
+        "count": 12, "last_seen": "2026-11-30T16:20:00-05:00", "page_id": "pg_…" }
+```
+
+- **One place, one entry.** `name` is the place page's title. `page_id` is that page (`GET /wiki/pages/{id}`, or `open` it), so a tap on the pin opens the page. `id` is stable while the page exists and means nothing else: don't read anything out of it.
+- **Where.** `lat` and `lon` are decimal degrees (WGS 84), rounded to three decimals (about 100 m). The phone rounds them before it sends them in `data.lat` and `data.lon` of a `photo` or `visit` item (see Setup), and the server rounds again when it answers, in case something sent more. It never makes them sharper and never looks anything up. A place whose photos and visits fall in more than one such spot is placed at the spot with the most of them. A place page that has no coordinates (one made from a calendar event, say) isn't listed.
+- **How many.** `count` is how many photos and visits there are at the place, and `last_seen` is when the newest one was. At most 1000 places come back, the most recently seen first.
+- **Not drawn twice.** A board item whose page is in `places` has `on_map: true`. An app that draws `/map/places` leaves those items out of its boards (a board with none left isn't shown); an app that doesn't, draws them as before. The items stay in `/map` and `count` doesn't change, so an older app sees today's boards.
+- **Coordinates stay home.** `places` goes only to a device with scope `app` (a token, or a web session paired with scope `app`; see Devices). A `mcp` token (an outside app) is refused as it is on every `/v1` route, `403 wrong_scope`, and `/mcp` has no tool for places. A `read` token, and a web session that can only look, are refused too, `403 wrong_scope`, although `read` may call other `GET` routes: where you are is not something to look at from a screen that only watches. Coordinates are in no page, card, notification, push or `/glance` text, and never go to a cloud model, whatever `cloud` and `never_send` say: `location` in `never_send` also keeps the visits behind them out of what a cloud model reads (see Privacy and model choice).
+- **An older server** answers `404`. The app then shows the boards as before.
 
 ## Learned (overnight)
 
@@ -1463,6 +1480,14 @@ Research is June looking something up on the open web, apart from everything els
 - It stops after 30 minutes or 100 pages, unless the server's config says less, and when June is paused.
 
 ## Changes
+
+### 0.12
+
+Places on a map.
+
+- **New: `GET /map/places`.** Places with `lat` and `lon` (rounded to three decimals), `count`, `last_seen` and the place's `page_id`. See Map.
+- **New: `on_map` on board items.** `true` on an item whose page is also in `/map/places`, so an app that draws the map doesn't draw it twice. Left out otherwise.
+- **Nothing else changes.** An older app on a 0.12 server shows the boards as it did. An app on an older server gets `404` for `/map/places` and shows the boards.
 
 ### 0.11
 
