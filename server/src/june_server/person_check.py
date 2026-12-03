@@ -96,12 +96,16 @@ MOST_SITE = 60  # characters of a site's name in a request
 # Words are the weakest of the three kinds of evidence (frames, marks, words), so they count only on a short page, and only
 # two ways. A check is a page that sets the visitor a test: an instruction or a question to them ("verify you are human",
 # "prove you're not a robot", "make sure you're not a robot", "type the characters you see", "are you a robot?", "I'm not
-# a robot"), or the test at work ("checking your browser"). A page that reports a result ("we verified you're not a robot",
-# "verification complete", "you are not a robot") never is, even beside such words: the test is over. A refusal is a page
-# that says it refuses ("access denied", "request blocked", "is not allowed", "we block") and names automation or bots
-# ("automated access", "bots", "crawlers"), anywhere in its title or text; or one that carries a known block page's own
-# marks (Cloudflare's 1020 or Ray ID, Akamai's reference number, Incapsula's incident ID). Automation alone ("automated
-# requests are welcome") and a refusal alone ("request blocked: your session expired") are neither.
+# a robot"), the test at work ("checking your browser"), or a hold or slide instruction under explicit human-verification
+# wording ("Human verification. Press and hold the button."). A page that reports a success ("we verified you're not a
+# robot", "verification complete", "you are not a robot") never is, even beside such words: that test is over. A failure
+# ("your browser could not be verified") reports nothing of the kind, so a test beside it still counts. A refusal is a page
+# whose words tie it to automation ("automated requests are not allowed", "access denied for automated requests", "requests
+# blocked for automated traffic", "we block bots"), or that refuses beside words calling the visitor a bot ("request
+# blocked" and "we think you are a bot"), anywhere in its title or text; or one that carries a known block page's own marks
+# (Cloudflare's 1020 or Ray ID, Akamai's reference number, Incapsula's incident ID). A refusal beside other words about
+# bots ("Access denied. Sign in to manage your bots"), automation alone ("automated requests are welcome") and a refusal
+# alone ("request blocked: your session expired") are none of these.
 CHALLENGE = re.compile(
     r"\b(?:verify|confirm|prove)\s+(?:that\s+)?you(?:'re|’re|\s+are)\s+(?:a\s+)?(?:human|person|not\s+a\s+(?:robot|bot))\b"
     r"|\bverifying\s+(?:that\s+)?you(?:'re|’re|\s+are)\s+(?:a\s+)?human\b"
@@ -113,24 +117,36 @@ CHALLENGE = re.compile(
     r"|\bsolve\s+(?:this|the)\s+captcha\b",
     re.IGNORECASE,
 )
-RESULT = re.compile(
-    r"\bverified\b"
+GESTURE = re.compile(r"\b(?:press\s+(?:&|and)\s+hold|slide|drag)\b", re.IGNORECASE)  # a test only under the next words
+HUMAN_VERIFICATION = re.compile(r"\bhuman\s+verification\b|\bverify\s+(?:that\s+)?you(?:'re|’re|\s+are)\b", re.IGNORECASE)
+SUCCESS = re.compile(
+    r"\bwe(?:'ve|’ve|\s+have)?\s+(?:successfully\s+)?verified\b"
+    r"|\byou(?:'ve|’ve|\s+have)\s+been\s+verified\b"
+    r"|\byou(?:'re|’re|\s+are|\s+were)\s+(?:now\s+)?verified\b"
+    r"|\bsuccessfully\s+verified\b"
     r"|\bverification\s+(?:complete|completed|successful|succeeded|passed|done)\b"
     r"|\bthanks?\s+(?:you\s+)?for\s+verifying\b"
-    # "you're not a robot" as a statement, not after "make sure", "verify that" and the like
+    # "you're not a robot" said as a fact, not after "make sure", "verify that" and the like
     r"|(?<!sure\s)(?<!verify\s)(?<!confirm\s)(?<!prove\s)(?<!check\s)(?<!that\s)\byou(?:'re|’re|\s+are)\s+not\s+a\s+(?:robot|bot)\b",
     re.IGNORECASE,
 )
-REFUSES = re.compile(
-    r"\baccess\s+(?:is\s+|was\s+|has\s+been\s+)?denied\b"
-    r"|\b(?:request|access|you)\s+(?:was\s+|were\s+|is\s+|are\s+|has\s+been\s+|have\s+been\s+)?blocked\b"
-    r"|\b(?:has|have)\s+been\s+(?:blocked|denied)\b"
-    r"|\b(?:is|are|was|were)\s+(?:blocked|denied|prohibited|forbidden|not\s+(?:allowed|permitted))\b"
-    r"|\b(?:we|this\s+site|this\s+website)\s+(?:blocks?|do(?:es)?\s+not\s+allow|don['’]t\s+allow)\b",
+_AUTOMATION = r"(?:automated\s+(?:access|requests?|queries|traffic|browsing|tools?|programs?|clients?)|bots?|robots?|crawlers?|scrapers?)"
+_REFUSED = r"(?:blocked|denied|prohibited|forbidden|not\s+(?:allowed|permitted))"
+_QUALIFIER = r"(?:\s+(?:to|from|on|for|of|by|in)\s+[\w'’-]+(?:\s+[\w'’-]+){0,4}?)?"  # "to this page", "from your network"
+TIED_REFUSAL = re.compile(
+    rf"(?<!\bno\s)\b{_AUTOMATION}{_QUALIFIER}\s+(?:is|are|was|were|has\s+been|have\s+been)\s+{_REFUSED}\b"
+    rf"|\b(?:access|requests?|entry)\s+(?:is\s+|are\s+|was\s+|were\s+|has\s+been\s+|have\s+been\s+)?{_REFUSED}\s+(?:to|for)\s+(?:all\s+)?{_AUTOMATION}\b"
+    rf"|\b(?:we|this\s+site|this\s+website)\s+(?:blocks?|do(?:es)?\s+not\s+allow|don['’]t\s+allow)\s+{_AUTOMATION}\b",
     re.IGNORECASE,
 )
-AUTOMATION = re.compile(
-    r"\b(?:automated\s+(?:access|requests?|queries|traffic|browsing|tools?|programs?|clients?)|bots?|robots?|crawlers?|scrapers?)\b",
+REFUSES = re.compile(
+    rf"\b(?:access|requests?|entry)\s+(?:is\s+|are\s+|was\s+|were\s+|has\s+been\s+|have\s+been\s+)?{_REFUSED}\b"
+    r"|\byou(?:'ve|’ve|\s+have)\s+been\s+blocked\b",
+    re.IGNORECASE,
+)
+VISITOR_IS_A_BOT = re.compile(
+    r"\b(?:you|your\s+(?:browser|device|computer|request|traffic))\s+(?:are|is|might\s+be|may\s+be|appears?\s+to\s+be|seems?\s+to\s+be)"
+    r"\s+(?:an?\s+)?(?:bot|robot|automated)\b",
     re.IGNORECASE,
 )
 BLOCK_PAGES = re.compile(
@@ -143,11 +159,12 @@ BLOCK_PAGES = re.compile(
 
 
 def _says_check(words: str) -> bool:
-    return bool(CHALLENGE.search(words)) and not RESULT.search(words)
+    tests = CHALLENGE.search(words) or (GESTURE.search(words) and HUMAN_VERIFICATION.search(words))
+    return bool(tests) and not SUCCESS.search(words)
 
 
 def _says_refused(words: str) -> bool:
-    return bool(BLOCK_PAGES.search(words) or (REFUSES.search(words) and AUTOMATION.search(words)))
+    return bool(BLOCK_PAGES.search(words) or TIED_REFUSAL.search(words) or (REFUSES.search(words) and VISITOR_IS_A_BOT.search(words)))
 
 
 # Run in the page. Which check marks you can see, the checks' answer fields (how many, and how many are filled), and
