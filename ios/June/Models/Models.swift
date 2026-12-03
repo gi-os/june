@@ -372,6 +372,8 @@ struct Board: Codable, Hashable, Identifiable, Sendable {
         var x: Double
         var y: Double
         var image: ImageRef?
+        /// True when the item's page is also in `GET /map/places` (contract 0.12): an app that draws places leaves it out.
+        var onMap: Bool?
         var id: String { pageId }
     }
     struct Link: Codable, Hashable, Sendable {
