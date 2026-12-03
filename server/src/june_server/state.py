@@ -477,6 +477,7 @@ class State:
         browser_profile = settings.server.data_dir / "browser"
         self.browser = JuneBrowser(lambda: PlaywrightBackend(browser_profile, rooms=self.rooms))
         self.browser.on_change = self._browser_changed
+        self.browser_waits: set[str] = set()  # Desk tasks waiting for the owner in the browser: its alert is theirs
         self.passwords = open_vault(settings)  # Bitwarden here, or Keys under its own account (zones.md)
         self._browser_asks = 0
         self._carrying: set[asyncio.Task] = set()  # chat turns that carry on after an approval
@@ -2269,6 +2270,11 @@ class State:
             return self._not_done(decision.reason)
         if self.gate.tainted(turn):  # June's words after outside text: no address she put together, and it carries the taint
             note = (turn or {}).get("links", LinkFilter()).check(note)
+        if approver is not None:
+            # A Desk task's wait is worked out before anything is asked: a setting that can't make one leaves no request
+            # without a task waiting on it.
+            asked_at = clock.now()
+            ends = wait_ends(asked_at, self.settings.browser.wait_for_you, self.notifier.store.settings.quiet)
         note = self.browser.ask_for_help(note, reason, site)
         line = ToolLine(summary="asked for help in the browser")
         if approver is None:
@@ -2292,17 +2298,19 @@ class State:
         said = f"{note}, so I need you in the browser." if note == help_title(self.browser.help) else f"I need you in the browser: {note[0].lower() + note[1:]}"
         self._june_says(said, outside=(turn or {}).get("tainted") or None)
         run = (turn or {}).get("run")
-        now = clock.now()
-        ends = wait_ends(now, self.settings.browser.wait_for_you, self.notifier.store.settings.quiet)
+        waiting = str((turn or {}).get("task") or "")
+        if waiting:
+            self.browser_waits.add(waiting)  # its alert is the browser's own: no second one for the task (push.py)
         if run is not None:
             run.emit("status", {"status": "needs_you", "waiting_for": "browser", "until": iso(ends)})
         reminder = asyncio.get_running_loop().call_later(
-            max(0.0, (remind_at(now, ends) - now).total_seconds()), self.notifier.remind_browser, ends
+            max(0.0, (remind_at(asked_at, ends) - asked_at).total_seconds()), self.notifier.remind_browser, ends
         )
         try:
-            handed_back = await self.browser.wait_for_you(max(0.0, (ends - now).total_seconds()))
+            handed_back = await self.browser.wait_for_you(max(0.0, (ends - clock.now()).total_seconds()))
         finally:
             reminder.cancel()
+            self.browser_waits.discard(waiting)
             if run is not None:
                 run.emit("status", {"status": "working"})
         if not handed_back:
@@ -2315,7 +2323,7 @@ class State:
         try:
             backend = await self.browser.use()
             found = await self._check_on(backend)
-            if reason == "person_check" and found is not None and found.kind == "page":
+            if reason == "person_check" and found is not None and not person_check.cleared(found):
                 self.browser.hold_off(found.site, "person_check")
                 return (
                     f"They handed it back, but {found.site or 'the page'} is still checking for a person. Stop, and say in your "
@@ -2682,7 +2690,7 @@ class State:
                 return False, str(problem)
             try:
                 # Checked again inside, right before the password goes in: the page can move meanwhile.
-                hand = hands.fill_login(browser, account.username, password, page_url)
+                hand = hands.fill_login(browser, account.username, password, page_url, may=lambda: not self.browser.checking())
                 outcome = await self.gate.do(decision, hand, target=site, approval=approval)
             except Refused as stop:
                 return False, str(stop)
@@ -2692,6 +2700,8 @@ class State:
                 outcome = "failed"
             finally:
                 del password, hand  # filled and dropped: never logged, never in a prompt
+            if outcome == "checking":
+                return False, "June doesn't fill a password or a card while a person check is open. Finish the check and give the browser back first."
             if outcome == "failed":
                 return False, "The sign-in form didn't take it. Try it yourself in the browser."
             if outcome == "moved":
@@ -2808,7 +2818,7 @@ class State:
             except PasswordsUnavailable as problem:
                 return False, str(problem)
             try:
-                hand = hands.fill_card(browser, details, origin)
+                hand = hands.fill_card(browser, details, origin, may=lambda: not self.browser.checking())
                 outcome = await self.gate.do(decision, hand, target=url, approval=approval, cost=amount, spends=False)
             except Refused as stop:
                 return False, str(stop)
@@ -2817,6 +2827,8 @@ class State:
                 outcome = "failed"
             finally:
                 del details, hand  # filled and dropped
+            if outcome == "checking":
+                return False, "June doesn't fill a password or a card while a person check is open. Finish the check and give the browser back first."
             if outcome == "unsafe":
                 return False, f"The checkout on {domain} would send the card somewhere else, so June didn't put it in."
             if outcome == "moved":
@@ -2925,7 +2937,8 @@ class State:
             try:
                 try:
                     outcome = await self.gate.do(
-                        decision, hands.fill_one_time_card(browser, self.cards.vault, stand_in, origin), target=url, approval=approval,
+                        decision, hands.fill_one_time_card(browser, self.cards.vault, stand_in, origin, may=lambda: not self.browser.checking()),
+                        target=url, approval=approval,
                         cost=amount, spends=False,
                     )
                 except Refused as stop:
@@ -2934,7 +2947,9 @@ class State:
                 except Exception as problem:
                     log.warning("A one-time card fill failed: %s", type(problem).__name__)  # never its words: they can quote the card
                     outcome = "failed"
-                if outcome == "unsafe":
+                if outcome == "checking":
+                    why = "June doesn't fill a password or a card while a person check is open. Finish the check and give the browser back first."
+                elif outcome == "unsafe":
                     why = f"The checkout on {domain} would send the card somewhere else, so June didn't put it in."
                 elif outcome == "moved":
                     why = f"The page left {origin}, so June didn't put the card in."

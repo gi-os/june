@@ -159,7 +159,9 @@ class FakeBackend(Backend):
             return dict(self.signals.pop(0) if len(self.signals) > 1 else self.signals[0])
         return dict(self.signals)
 
-    async def fill_card(self, card: dict, origin: str) -> str:
+    async def fill_card(self, card: dict, origin: str, may=None) -> str:
+        if may is not None and not may():
+            return "checking"
         if self.fill_error:
             raise RuntimeError(self.fill_error.format(number=card["number"]))
         if origin_of(self.url) != origin:
@@ -168,7 +170,9 @@ class FakeBackend(Backend):
             self.cards_filled.append((dict(card), origin))
         return self.card_outcome
 
-    async def fill_login(self, username: str, password: str, approved_url: str) -> str:
+    async def fill_login(self, username: str, password: str, approved_url: str, may=None) -> str:
+        if may is not None and not may():
+            return "checking"
         if self.fill_error:
             raise RuntimeError(self.fill_error.format(password=password))  # an error that quotes its input
         if self.moves_to:
@@ -1337,8 +1341,8 @@ def test_a_total_that_grew_with_the_card_buys_nothing(paying):
     _, _, _, proposal = tool(client, june, "browser_pay", ref="e2", amount="42.50", currency="USD")
     real_fill = fake.fill_card
 
-    async def fill_and_add_shipping(card, origin):
-        outcome = await real_fill(card, origin)
+    async def fill_and_add_shipping(card, origin, may=None):
+        outcome = await real_fill(card, origin, may=may)
         fake.total = "49.50"
         return outcome
 

@@ -2,6 +2,8 @@
 hours, with one reminder, instead of failing after 15 minutes."""
 
 import asyncio
+import contextlib
+import dataclasses
 import datetime as dt
 
 import pytest
@@ -10,7 +12,7 @@ from helpers import until
 from june_server import clock
 from june_server import gate as gate_module
 from june_server import state as state_module
-from june_server.config import BrowserSettings
+from june_server.config import BrowserSettings, load_settings
 from june_server.push import BROWSER_REMINDER, Quiet, remind_at, wait_ends
 from test_browser import browsing, call, yes  # noqa: F401 (fixture)
 from test_grants import SHOP, door
@@ -47,6 +49,17 @@ def test_the_limit_stays_between_a_quarter_hour_and_a_day():
     assert BrowserSettings().wait_for_you == 12 * HOURS
     assert BrowserSettings(wait_for_you_hours=0.01).wait_for_you == 0.25 * HOURS
     assert BrowserSettings(wait_for_you_hours=100).wait_for_you == 24 * HOURS
+    assert BrowserSettings(wait_for_you_hours=float("nan")).wait_for_you == 12 * HOURS  # never a wait that can't end
+
+
+@pytest.mark.parametrize("value", ["nan", "inf", "0", "-3", '"soon"', "true"])
+def test_a_wait_that_isnt_a_number_of_hours_stops_the_server_at_startup(tmp_path, value):
+    config = tmp_path / "june.local.toml"
+    config.write_text(f"[browser]\nwait_for_you_hours = {value}\n")
+    with pytest.raises(ValueError, match="wait_for_you_hours"):
+        load_settings(config)
+    config.write_text("[browser]\nwait_for_you_hours = 6\n")
+    assert load_settings(config).browser.wait_for_you == 6 * HOURS
 
 
 @pytest.fixture
@@ -92,6 +105,18 @@ def test_a_parked_task_nobody_helps_gives_up_at_its_time(parked, monkeypatch):
     assert june_state.browser.state == "idle"
 
 
+def test_a_wait_that_cant_be_worked_out_asks_for_nothing(parked, monkeypatch):
+    client, june_state, fake_browser, reminded = parked
+
+    def broken(now, seconds, quiet):
+        raise ValueError("no wait")
+
+    monkeypatch.setattr(state_module, "wait_ends", broken)
+    with contextlib.suppress(Exception):
+        client.portal.call(june_state._use_tool, call("browser_ask_for_help", note="Enter the code"), "asked", yes)
+    assert june_state.browser.state != "needs_you" and june_state.browser.help is None  # no request left without a task
+
+
 def test_the_wait_comes_from_your_settings(parked, monkeypatch):
     client, june_state, fake_browser, reminded = parked
     asked: list[float] = []
@@ -125,24 +150,28 @@ def test_a_task_that_waited_comes_back_cold(parked):
 
 def test_a_task_that_came_back_cold_asks_before_it_sends_or_spends(tmp_path):
     door_, grants, _ = door(tmp_path)
+    until_later = (dt.datetime.now(dt.UTC) + dt.timedelta(days=5)).isoformat()
     grants.add(kind="browser.submit", target=SHOP, mode="task", task_id="task_1")
-    grants.add(kind="browser.click", target=SHOP, mode="task", task_id="task_1")
+    grants.add(kind="browser.click", target=SHOP, mode="until", until=until_later)  # standing: not the task's own
     turn = {"task": "task_1", "owner_said": "send the form on the shop"}
 
     async def main():
         rule = lambda kind: door_.check(kind, SHOP, turn=turn, ask_anyway=True, says="")  # noqa: E731
         before = [(await rule("browser.submit")).rule, (await rule("browser.click")).rule]
         door_.cold("task_1")
-        sending, clicking = await door_.check("browser.submit", SHOP, turn=turn, says=""), await rule("browser.click")
+        # A click on a button that sends a form is checked as a click: after the wait no grant may cover it.
+        after = [await door_.check(kind, SHOP, turn=turn, says="") for kind in ("browser.submit", "browser.click", "browser.type")]
+        reading = await door_.check("browser.navigate", SHOP, turn=turn, says="")
         door_.thawed("task_1")
-        return before, sending, clicking.rule, (await rule("browser.submit")).rule
+        return before, after, reading, (await rule("browser.click")).rule
 
-    before, sending, clicking, thawed = asyncio.run(main())
+    before, after, reading, thawed = asyncio.run(main())
     assert before == ["grant", "grant"]
-    assert sending.needs_approval and sending.rule != "grant"  # sending always asks, whatever its grant
-    assert clicking == "grant"  # a click sends nothing: a grant given after the wait still counts
+    assert all(decision.needs_approval and decision.rule != "grant" for decision in after)  # sending always asks
+    assert not reading.needs_approval  # going to a page sends nothing: it doesn't ask for that
     assert thawed == "grant"  # the task is over
-    assert {"purchase", "payment", "browser.checkout", "app.spend", "mail.send", "message.send", "browser.submit"} <= gate_module.COLD_ASKS
+    assert {"purchase", "payment", "browser.checkout", "app.spend", "mail.send", "message.send", "browser.submit", "browser.click",
+            "browser.type", "mcp.call", "app.change"} <= gate_module.COLD_ASKS
 
 
 # --- the reminder push ---
@@ -164,6 +193,18 @@ def test_one_reminder_goes_out_and_waits_out_quiet_hours(phone, fake, now):
         {"title": "shop.example is checking for a person", "body": "Still waiting. The task stops at 8:00 AM."}
     ]
     assert fake.pushes[1].body["june"]["link"] == "june://browser" and fake.pushes[1].body["june"]["card_id"] == "card_browser"
+
+
+def test_the_reminder_is_under_the_hourly_ceiling_too(phone, fake, now):
+    browser = june(phone).browser
+    for number in range(3):
+        browser._set("idle", None)
+        until(lambda: not june(phone).notifier.store.sent("card_browser"))
+        browser.ask_for_help(f"site{number}.example is checking for a person", "person_check", f"site{number}.example")
+        sweep(phone)
+    june(phone).notifier.remind_browser(at(18, 0))  # the third one's task still waits: its reminder would be a fourth
+    sweep(phone)
+    assert len(fake.pushes) == 3 and all("Still waiting" not in (p.body["aps"]["alert"].get("body") or "") for p in fake.pushes)
 
 
 def test_the_reminder_ends_with_the_request(phone, fake, now):

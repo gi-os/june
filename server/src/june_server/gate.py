@@ -123,8 +123,11 @@ RESEARCH_MAY = frozenset({
 TAINT_FLAGS = ("tainted", "browsed", "fetched", "read")
 
 
-# What a task that came back cold (issue 410) always asks about: anything that spends, and anything that sends.
-COLD_ASKS = frozenset({kind for kind, spec in KINDS.items() if spec.spends} | {"mail.send", "message.send", "browser.submit", "browser.upload"})
+# What a task that came back cold (issue 410) always asks about: anything that spends, and anything that can send. A click
+# can send a form, typing can save or send by itself, and a tool or an app can send as the owner.
+COLD_ASKS = frozenset({kind for kind, spec in KINDS.items() if spec.spends} | {
+    "mail.send", "message.send", "browser.submit", "browser.upload", "browser.click", "browser.type", "mcp.call", "app.change",
+})
 
 
 @dataclasses.dataclass(frozen=True)
@@ -331,16 +334,19 @@ def issue_card(cards, proposal_id: str, amount: str, currency: str, merchant: st
     return Hand("make a one-time card", lambda: cards.issue(proposal_id, amount, currency, merchant, origin), lambda made: f"card ending {made[0].last4}")
 
 
-def fill_one_time_card(backend, vault, stand_in: str, origin: str) -> Hand:
+def fill_one_time_card(backend, vault, stand_in: str, origin: str, may=None) -> Hand:
     """A one-time card into the checkout: the vault gives the number for the stand-in once, only on the origin the
-    owner approved, at the moment it is typed in. It goes nowhere else (never the log), and is dropped after."""
+    owner approved, at the moment it is typed in. It goes nowhere else (never the log), and is dropped after. ``may``
+    says, at the last moment, whether anything may be filled now (not while June waits on a person check)."""
 
     async def go() -> str:
+        if may is not None and not may():
+            return "checking"
         details = vault.redeem(stand_in, origin)
         if details is None:
             return "gone"
         try:
-            return await backend.fill_card(details, origin)
+            return await backend.fill_card(details, origin, may=may)
         finally:
             details.clear()
 
@@ -359,14 +365,16 @@ def open_card_and_press(cards, card_id: str, backend, pin: str) -> Hand:
     return Hand("press the order button", go, lambda done: "ok" if done else "page changed")
 
 
-def fill_login(backend, username: str, password: str, approved_url: str) -> Hand:
-    """The password goes from the password manager into the page, and nowhere else (never the log)."""
-    return Hand("sign in", lambda: backend.fill_login(username, password, approved_url), str)
+def fill_login(backend, username: str, password: str, approved_url: str, may=None) -> Hand:
+    """The password goes from the password manager into the page, and nowhere else (never the log). ``may`` is asked
+    right before it goes in (not while June waits on a person check)."""
+    return Hand("sign in", lambda: backend.fill_login(username, password, approved_url, may=may), str)
 
 
-def fill_card(backend, card: dict, origin: str) -> Hand:
-    """The card goes from the password manager into the checkout, and nowhere else (never the log)."""
-    return Hand("fill the card", lambda: backend.fill_card(card, origin), str)
+def fill_card(backend, card: dict, origin: str, may=None) -> Hand:
+    """The card goes from the password manager into the checkout, and nowhere else (never the log). ``may`` is asked
+    right before each field is filled."""
+    return Hand("fill the card", lambda: backend.fill_card(card, origin, may=may), str)
 
 
 def draft_to_mail(writer, draft_id: str, to: list[str], subject: str, text: str, *, account: str | None = None, replace=None) -> Hand:
@@ -543,9 +551,11 @@ class Gate:
             )
             return dataclasses.replace(refused, reason="A research task only reads the open web.")
         lookup = None
-        # A task that came back cold always asks before it spends or sends, whatever grants or settings say.
-        cold = bool(who.task) and who.task in self.cold_tasks and kind in COLD_ASKS
-        if self.grants is not None and not cold:
+        # A task that came back cold uses no grant at all, from before its wait or after; and it always asks before it
+        # spends or sends, whatever the settings say.
+        frozen = bool(who.task) and who.task in self.cold_tasks
+        cold = frozen and kind in COLD_ASKS
+        if self.grants is not None and not frozen:
 
             def lookup(name: str, aim: str, amount: Any) -> str | None:
                 if taint and (says is None or not said_by_owner(says, who.said)):
@@ -559,8 +569,8 @@ class Gate:
         )
 
     def cold(self, task: str) -> None:
-        """A Desk task waited for the owner in the browser, where the page was in their hands: from now on it spends and
-        sends only with their OK (``COLD_ASKS``), whatever its grants. ``thawed`` when the task ends."""
+        """A Desk task waited for the owner in the browser, where the page was in their hands: from now on no grant covers
+        anything it does, and it spends and sends only with their OK (``COLD_ASKS``). ``thawed`` when the task ends."""
         if task:
             self.cold_tasks.add(task)
 

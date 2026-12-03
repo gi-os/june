@@ -7,6 +7,7 @@ same generic defaults as ``config/june.example.toml``, so it runs on any laptop.
 
 from __future__ import annotations
 
+import math
 import os
 import re
 import stat
@@ -406,8 +407,9 @@ class BrowserSettings:
 
     @property
     def wait_for_you(self) -> float:
-        """The wait in seconds, kept between 15 minutes and a day."""
-        return min(max(float(self.wait_for_you_hours), 0.25), 24.0) * 3600.0
+        """The wait in seconds, kept between 15 minutes and a day (``_hours`` refuses anything else at startup)."""
+        hours = float(self.wait_for_you_hours)
+        return min(max(hours if math.isfinite(hours) else 12.0, 0.25), 24.0) * 3600.0
 
 
 @dataclass(frozen=True)
@@ -422,6 +424,17 @@ class BudgetSettings:
     chat_daily_tokens: int = 400_000
     tasks_daily_tokens: int = 1_000_000
     calls_daily_tokens: int = 150_000
+
+
+def _hours(value) -> float:
+    """A number of hours, more than none: a typo or nan stops the server at startup instead of breaking a wait later."""
+    try:
+        hours = float(value)
+    except (TypeError, ValueError):
+        hours = math.nan
+    if isinstance(value, bool) or not math.isfinite(hours) or hours <= 0:
+        raise ValueError("[browser] wait_for_you_hours is a number of hours, like 12")
+    return hours
 
 
 def _quiet_hours(value) -> str:
@@ -624,7 +637,7 @@ def load_settings(path: Path | None = None) -> Settings:
         worker=_section(WorkerSettings, raw.get("worker", {}), quiet_hours=_quiet_hours, cloud_daily_tokens=int),
         workroom=_section(WorkroomSettings, raw.get("workroom", {}), use=str, backend=str, tools_on_server=tuple),
         push=_section(PushSettings, raw.get("push", {}), key_file=str, key_id=str, team_id=str, bundle_id=str),
-        browser=_section(BrowserSettings, raw.get("browser", {}), wait_for_you_hours=float),
+        browser=_section(BrowserSettings, raw.get("browser", {}), wait_for_you_hours=_hours),
         source=path,
     )
 
