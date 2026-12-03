@@ -72,6 +72,7 @@ MOST_TITLE, MOST_BODY = 80, 140
 LEDGER_DAYS = 30
 MOST_TRIES = 3  # a push that keeps failing for a reason that may pass is tried this many times, then dropped
 HELD_FOR = dt.timedelta(hours=6)  # a push the gate held back is looked at again for this long
+BRAIN_HELD_FOR = dt.timedelta(hours=16)  # the model box's news is told once, so it waits out the longest quiet hours
 RECENT_REMINDER = dt.timedelta(hours=12)  # a reminder that came due longer ago than this isn't pushed late
 DATE_ONLY_REMINDER_AT = "09:00"  # a reminder with a day and no time comes through at this hour
 
@@ -613,7 +614,7 @@ class Notifier:
             return
         if proposal.status == "waiting":
             self.wake()
-        elif proposal.status in ("done", "failed") and not proposal.id.startswith(DESK_PROPOSAL):
+        elif proposal.status in ("done", "failed") and not proposal.id.startswith(DESK_PROPOSAL) and proposal.kind != "reminder":
             self.notify(self.done_note(proposal))  # a Desk approval only lets its task go on: the task says when it is done
 
     def browser_changed(self, state: str, note: str | None) -> None:
@@ -704,7 +705,9 @@ class Notifier:
         suggested = proposal.id in self._suggested
         # A Desk approval is worded by the model, which may have read anything: only the generic words go out. A command's
         # one line is too (it carries no sources to check).
-        private = self.proposal_private(proposal) or proposal.id.startswith(DESK_PROPOSAL)
+        # A Desk approval is worded by the model; a reminder's words may come from what the turn read, which can be a source
+        # that stays home: only the generic words go out for either.
+        private = self.proposal_private(proposal) or proposal.id.startswith(DESK_PROPOSAL) or proposal.kind == "reminder"
         by_hand = proposal.cost or proposal.tier == "auth"  # the lock screen can't sign: it opens the app
         return Note(
             kind="suggestions" if suggested else "needs_you",
@@ -824,7 +827,7 @@ class Notifier:
             if task.status == "needs_you" and not self._approval_shown(task, shown):
                 notes.append(self.task_waiting_note(task))
         for key, (parked, since) in list(self._parked.items()):
-            if now - since > HELD_FOR or (parked.expires is not None and parked.expires <= now):
+            if now - since > (BRAIN_HELD_FOR if key.startswith("brain:") else HELD_FOR) or (parked.expires is not None and parked.expires <= now):
                 del self._parked[key]
             else:
                 notes.append(parked)
@@ -861,6 +864,8 @@ class Notifier:
                 note = dataclasses.replace(note, private=True)  # kept home by today's settings, whatever they were when it was made
             if in_quiet_hours(settings, now) and note.kind != "reminders":
                 if note.kind == "needs_you":
+                    if note.key.startswith("brain:"):
+                        self._parked.setdefault(note.key, (note, now))  # told once: nothing else builds it again
                     return "held"  # waits for the end of the quiet hours, unless it expires first
                 self.store.mark(note.key, note.kind)
                 return "dropped"
@@ -869,6 +874,7 @@ class Notifier:
                 self.store.mark(note.key, note.kind)
                 return "no device"
             result = await self._deliver(note, devices, now)
+            # A model-box alert is told once (``brain:``), so a quiet hour must not lose it: it is sent when they end.
             # A reminder June set herself, or a "done": sent when she goes on. A reminder from the phone is not parked: it may
             # be changed or done by then, so the sweep builds it again from what the phone says now.
             if result == "held" and (note.kind == "done" or (note.kind == "reminders" and note.key.startswith(SET_REMINDER_CARD))):

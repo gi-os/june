@@ -399,6 +399,8 @@ class State:
         if not self.real:
             sample_activity.seed(self.activity)
         self.changes = Changes(self)
+        # The Undo of an add to Reminders is known from the start, so an entry kept across a restart still has it.
+        self._undo_for_reminders()
         self.notifier = Notifier(self)
         self.tasks.on_status = self._task_status
         # What June is asked to do later (reminders, tasks), and the tools that reach mail, Messages, the calendar and drafts.
@@ -518,6 +520,9 @@ class State:
         except Exception as problem:  # the log is a bonus: it never fails what was asked
             log.warning("Couldn't say what June did (%s)", type(problem).__name__)
 
+    def _undo_for_reminders(self) -> None:
+        self.activity.on_undo("reminders.remove", lambda args: self.phone.take_back(list(args.get("tasks", []))))
+
     def reminders_undo(self, task_ids: list[str]):
         """The Undo for an add to Reminders (it takes the reminders away again), or None where there is no activity log."""
         activity = getattr(self, "activity", None)
@@ -526,9 +531,6 @@ class State:
         try:
             from .activity import Undo
 
-            if "reminders.remove" not in self._undo_names:
-                activity.on_undo("reminders.remove", lambda args: self.phone.take_back(list(args.get("tasks", []))))
-                self._undo_names.add("reminders.remove")
             return Undo("reminders.remove", "Remove", {"tasks": task_ids})
         except Exception as problem:
             log.warning("Couldn't offer to undo an add to Reminders (%s)", type(problem).__name__)
@@ -574,7 +576,7 @@ class State:
         if action_id == REMINDER_DONE and card.kind == "reminder" and card.sources:
             # They pressed it: their own tap, so it passes the gate as their own words (``says=""``), logged as the rest are.
             hand = hands.tick_off(self, card.sources[0].id, card)
-            acted = await self.gate.act("reminders.done", (card.title or "a reminder")[:80], "", {"task": "tap_" + secrets.token_hex(4), "owner_said": "tap"}, hand, says="")
+            acted = await self.gate.act("reminders.done", " ".join((card.title or "a reminder").split()), "", {"task": "tap_" + secrets.token_hex(4), "owner_said": "tap"}, hand, says="")
             if not acted.ran:
                 raise ApiError(409, "conflict", acted.why_not or "That isn't allowed right now.")
             return acted.value

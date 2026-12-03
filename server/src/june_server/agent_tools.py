@@ -500,15 +500,17 @@ class AgentTools:
         return reminder["title"] + (f" (due {reminder['due']})" if reminder.get("due") else "") + (f", {reminder['priority']} priority" if reminder.get("priority") else "")
 
     def _queue_adds(self, reminders: list[dict], *, on_her_own: bool = False) -> list[dict]:
-        """Ask the phone to add them, and say so in What June Did with an Undo that takes them away again."""
+        """Ask the phone to add them, and say so in What June Did with an Undo that takes them away again. A reminder
+        that was already waiting for the phone (the same add, asked again) is the same task: it is said once."""
         state = self.state
         tasks = [t for r in reminders if (t := state.phone.queue("reminder_add", r)) is not None]
-        if tasks:
+        new = [t for t in tasks if not t.get("reused")]
+        if new:
             lists = sorted({r["list"] for r in reminders if r.get("list")})
             where = f" to {lists[0]}" if len(lists) == 1 else ""
             state.record_change(
-                "made", f"Added {len(tasks)} reminder{'s' if len(tasks) != 1 else ''}{where}", detail=", ".join(r["title"] for r in reminders)[:200],
-                on_her_own=on_her_own, undo=state.reminders_undo([t["id"] for t in tasks]), count=len(tasks), noun="reminder",
+                "made", f"Added {len(new)} reminder{'s' if len(new) != 1 else ''}{where}", detail=", ".join(r["title"] for r in reminders)[:200],
+                on_her_own=on_her_own, undo=state.reminders_undo([t["id"] for t in new]), count=len(new), noun="reminder",
             )
         return tasks
 
@@ -522,9 +524,11 @@ class AgentTools:
         tasks = self._queue_adds(reminders)
         if not tasks:
             return "Reminders isn't connected on their phone yet, so nothing was added.", None
+        waiting = sum(1 for t in tasks if t.get("reused"))
         return (
             f"Asked their phone to add {len(tasks)} to the Reminders app. They show there when the phone picks it up, "
-            "in a moment if the app is open. Tell them in a few words.",
+            "in a moment if the app is open. Tell them in a few words."
+            + (f" ({waiting} of them were already waiting for the phone.)" if waiting else ""),
             ToolLine(summary=f"added {len(reminders)} to Reminders: {titles}"[:70]),
         )
 
@@ -563,7 +567,10 @@ class AgentTools:
         if not found:
             return None, "No open reminder matches that. Ask them which one they mean."
         if len(found) > 1:
-            names = "; ".join(clean(i["title"], 80) for i in found[:6])
+            names = "; ".join(sorted({clean(i["title"], 80) for i in found}))
+            if len({" ".join(i["title"].casefold().split()) for i in found}) == 1:
+                # The phone doesn't say which list a reminder is in, so June has nothing to tell them apart by.
+                return None, f"They have {len(found)} reminders called {names}, and nothing June can see tells them apart. Tell them to tick the right one off in the Reminders app."
             return None, f"More than one matches: {names}. Ask them which."
         if self.state.phone.owner_of(found[0]["id"]) is None:
             return None, "The phone that has that reminder can't be asked right now, so it wasn't ticked off. Tell them in a few words."

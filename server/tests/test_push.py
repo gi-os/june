@@ -105,7 +105,7 @@ def sweep(client):
     return run(client, june(client).notifier.sweep)
 
 
-def waiting(client, proposal_id="prop_x", title="Run a backup", cost=None, kind="reminder", summary="Copies your files", can_undo=True, **more):  # tap-signed unless can_undo is off (or the kind is unknown)
+def waiting(client, proposal_id="prop_x", title="Run a backup", cost=None, kind="calendar", summary="Copies your files", can_undo=True, **more):  # tap-signed unless can_undo is off (or the kind is unknown)
     proposal = Proposal(
         id=proposal_id,
         kind=kind,
@@ -872,3 +872,25 @@ def test_the_model_box_going_down_is_pushed(phone, fake):
     until(lambda: len(fake.pushes) == 1)
     sent = fake.pushes[0].body
     assert sent["aps"]["alert"]["title"] == "June can't think right now" and sent["june"]["card_id"] == "card_brain_down"
+
+
+def test_a_reminder_card_goes_out_in_generic_words_and_has_no_finished_push(phone, fake):
+    waiting(phone, "prop_rem1", "Add to your Reminders", kind="reminder", summary="Pay the secret clinic bill")
+    sweep(phone)
+    assert fake.pushes[0].body["aps"]["alert"] == {"title": push.GENERIC_TITLE} and b"clinic" not in fake.pushes[0].raw
+    phone.post("/v1/proposals/prop_rem1", json={"decision": "approve", "revision": 1})
+    until(lambda: phone.get("/v1/proposals/prop_rem1").json()["status"] in ("done", "failed"))
+    sweep(phone)
+    assert len(fake.pushes) == 1  # the phone hasn't done it yet: nothing says it is finished
+
+
+def test_the_model_box_news_held_by_quiet_hours_is_sent_when_they_end(phone, fake, now):
+    now["now"] = at(23, 0)  # inside 22:00 to 07:00
+    notifier = june(phone).notifier
+    notifier.notify(Note(kind="needs_you", key="brain:down", title="June can't think right now", body="The model box hasn't answered.", card_id="card_brain_down"))
+    sweep(phone)
+    assert fake.pushes == []
+    now["now"] = at(7, 30, day=3)
+    sweep(phone)
+    until(lambda: len(fake.pushes) == 1)
+    assert fake.pushes[0].body["aps"]["alert"]["title"] == "June can't think right now"

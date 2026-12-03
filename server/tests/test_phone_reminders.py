@@ -354,6 +354,7 @@ def activity(phone, monkeypatch):
     monkeypatch.setitem(sys.modules, "june_server.activity", undo)
     log = Log()
     june(phone).activity = log
+    june(phone)._undo_for_reminders()  # State does this when it starts, on the log it has then
     return log
 
 
