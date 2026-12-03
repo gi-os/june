@@ -419,6 +419,21 @@ def test_what_a_calendar_event_made_of_photos_goes_when_the_event_does(june, lm,
     assert june.worker.status()["queued"] == 0
 
 
+def test_withholding_the_calendar_does_not_unlearn_what_the_photos_said(june, lm, when, monkeypatch):
+    when(18, 0)
+    june.importer.take("calendar", [event(1, "Dentist", 15, people=["Robin Vale"], place="Corner Clinic")])
+    june.importer.take("photos", [photo(1, "Corner Clinic"), photo(2, "Corner Clinic")])
+    answering(lm, **{"New items from": finds(lm, about="Corner Clinic", kind="place", fact="Took photos while at the dentist", item=1)})
+    assert step(june) == "import"
+    monkeypatch.setattr(june.worker, "_withheld", lambda: {"calendar"})  # the calendar stays home from a cloud model
+    asks = len(asked(lm, "New items from"))
+    june.importer.take("photos", [photo(1, "Corner Clinic"), photo(2, "Corner Clinic")])  # the same photos again, event still there
+    steps(june)
+    assert "Took photos while at the dentist" in facts_on(june, "Corner Clinic")  # no calendar to read is not no event
+    assert len(asked(lm, "New items from")) == asks
+    assert june.worker.status()["queued"] == 0
+
+
 def test_a_name_or_time_the_items_dont_have_is_refused(june, lm):
     june.importer.take("reminders", [reminder(1, "Call Mara about the cabin")])
     for invented in (

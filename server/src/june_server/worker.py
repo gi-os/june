@@ -1023,8 +1023,8 @@ class Worker:
             # that reading found goes now that nothing is there to say it.
             read_before = {i for entry in (self.kept.get("seen") or {}).values() for i in entry.get("members", ())}
             for group in found:
-                if not group.context and read_before & set(group.ids):
-                    group.plain = True
+                if with_context and not group.context and read_before & set(group.ids):
+                    group.plain = True  # only when the calendar could be read: with it withheld, no context says nothing
             gone += [item_id for group in found if not group.context and not group.plain for item_id in group.ids]
             found = [group for group in found if group.context or group.plain]
         return found, gone
