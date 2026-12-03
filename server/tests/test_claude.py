@@ -112,7 +112,7 @@ def test_a_chat_turn_with_a_tool_call_on_claude(on_claude, fake_claude):
     assert {tool["name"] for tool in body["tools"]} >= {"search_memory", "remember", "run_command", "browser_open"}
     assert all(set(tool) == {"name", "description", "input_schema"} for tool in body["tools"])  # no OpenAI shape left
     assert "eager_input_streaming" not in body["tools"][0]  # not the official address, which is the only one that gets it
-    assert "I'm June" in body["system"] and body["messages"][-1]["content"][-1]["text"] == "what's up with the mac mini"
+    assert "I'm June" in system_text(body) and body["messages"][-1]["content"][-1]["text"] == "what's up with the mac mini"
     # The tool round: Claude's own turn comes back as it was (thinking included), then the result, matched by id.
     *_, asked, answer = second.body["messages"]
     assert [block["type"] for block in asked["content"]] == ["thinking", "text", "tool_use"]
@@ -333,7 +333,7 @@ def test_a_desk_task_on_claude(on_claude, fake_claude):
     message = task_events(on_claude, task["id"])[2][1]
     assert (message["where"], message["model"], message["text"]) == ("cloud", "claude-opus-5-5", "checked. 22 GB free, nothing to do")
     assert message["tools"] == [{"summary": "looked up disk"}]
-    assert "## This is a Desk task" in fake_claude.calls[0].body["system"]
+    assert "## This is a Desk task" in system_text(fake_claude.calls[0].body)
     # The hard agent is Fable, thinking at high effort.
     fake_claude.replies.append("done")
     hard = new_task(on_claude, agent="claude_hard")
@@ -361,7 +361,7 @@ def test_a_call_on_claude_uses_the_fast_model(on_claude, fake_claude):
     assert "".join(m["text"] for m in got if m["type"] == "words") == "it's at 71 percent, done around two."
     body = fake_claude.calls[-1].body
     assert body["model"] == "claude-haiku-5-5" and body["thinking"] == {"type": "disabled"} and body["output_config"] == {"effort": "low"}
-    assert "tools" not in body and "## This is a voice call" in body["system"]
+    assert "tools" not in body and "## This is a voice call" in system_text(body)
     assert all(c.body.get("max_tokens") != 1 for c in fake_claude.calls)  # no warm-up: on Claude it's a paid call for nothing
     history = on_claude.get("/v1/chat/messages").json()
     assert (history[-1]["where"], history[-1]["model"]) == ("cloud", "claude-haiku-5-5")
@@ -395,7 +395,7 @@ def test_never_send_stays_out_of_what_claude_reads(on_claude, fake_claude):
     prompt = json.dumps(first.body)
     assert "Maya likes green tea" in prompt
     assert "Lisbon" not in prompt and "lease" not in prompt and "### Dan" not in prompt
-    assert "## What you can't see" in first.body["system"] and "mail, messages" in first.body["system"]
+    assert "## What you can't see" in system_text(first.body) and "mail, messages" in system_text(first.body)
     # The lookup Claude asked for leaves them out too.
     result = second.body["messages"][-1]["content"][0]["content"]
     assert "green tea" in result and "Lisbon" not in result and "lease" not in result
@@ -404,7 +404,7 @@ def test_never_send_stays_out_of_what_claude_reads(on_claude, fake_claude):
 
 def test_the_message_you_typed_says_what_june_cant_see(on_claude, fake_claude):
     send(on_claude, text="what is in my messages from Maya")
-    assert "This message is about messages, so say that." in fake_claude.calls[0].body["system"]
+    assert "This message is about messages, so say that." in system_text(fake_claude.calls[0].body)
 
 
 def test_what_the_model_at_home_said_stays_home(on_claude, fake_claude):
@@ -788,7 +788,7 @@ def test_a_picture_stays_home_when_photos_are(on_claude, fake_claude):
     send(on_claude, text="what is this", images=[uploaded["id"]])
     body = fake_claude.calls[-1].body
     assert "image" not in json.dumps(body["messages"]).replace("image_", "")
-    assert "This message is about photos, so say that." in body["system"]
+    assert "This message is about photos, so say that." in system_text(body)
 
 
 def test_auto_keeps_a_picture_home_when_photos_are_blocked():
@@ -1071,7 +1071,7 @@ def test_a_space_that_isnt_allowed_to_the_cloud_stays_home_from_claude(on_claude
     assert ("work" in state.withheld_for(state.cloud_brain())) is kept
     fake_claude.replies.append("ok")
     send(on_claude, text="what's on in my work meetings today")
-    system = fake_claude.calls[-1].body["system"]
+    system = system_text(fake_claude.calls[-1].body)
     assert ("work" in system.split("## What you can't see")[1].split("\n\n")[1]) is kept  # said, so June says so too
     assert ("This message is about work, so say that." in system) is kept
 
@@ -1216,9 +1216,15 @@ def test_work_meetings_stay_off_claude_unless_you_allow_them(on_claude, fake_cla
     assert "work" in state.withheld_for(None)
     fake_claude.replies.append("I can't see your work meetings from here")
     send(on_claude, text="what did we decide in the pricing meeting")
-    assert "This message is about work, so say that." in fake_claude.calls[0].body["system"]
+    assert "This message is about work, so say that." in system_text(fake_claude.calls[0].body)
     state.privacy.settings.spaces = [state.privacy.settings.spaces[0].model_copy(update={"cloud": "allowed"})]
     assert "work" not in state.withheld_for(None)
+
+
+def system_text(body: dict) -> str:
+    """The system prompt as the model reads it: a string, or the text blocks of one that marks a cache breakpoint."""
+    system = body["system"]
+    return system if isinstance(system, str) else "\n\n".join(block["text"] for block in system)
 
 
 def test_ask_june_gets_the_pinned_texts_that_may_go_to_claude(on_claude, fake_claude):

@@ -780,7 +780,10 @@ class State:
 
     async def _offered(self) -> list[dict]:
         """The tools the brain is offered: June's own, then the ones from other tool servers."""
-        return [*TOOLS, *await self.mcp.definitions()] if self.mcp.enabled else TOOLS
+        if not self.mcp.enabled:
+            return TOOLS
+        # The tool servers' own schemas with their keys in sorted order, so the same tools are the same bytes every turn.
+        return [*TOOLS, *json.loads(json.dumps(await self.mcp.definitions(), sort_keys=True))]
 
     @interactive
     @_one_turn_at_a_time

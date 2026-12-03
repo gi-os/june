@@ -95,6 +95,27 @@ curl http://localhost:9931/v1/models
 
 It should list the model. While the model loads, the server answers `503`; `june setup` says so and asks you to try again.
 
+## The order of June's prompt, and the cache
+
+A model server keeps what it already read of the last prompt, and on the next turn it reuses only the part at the start that is exactly the same. One changed word near the top and it reads the whole prompt again, so every turn pays full price. June orders the prompt so the part that rarely changes comes first:
+
+1. `SOUL.md`, then your instructions, then your profile (see `docs/personality.md` and the contract's "Profile and instructions").
+2. The tool definitions. They are sent beside the prompt from a fixed list, always written the same way. Tools from other tool servers have their keys sorted.
+3. What changes by the day, not by the minute: the date and your name, the fixed guides, what a cloud model can't see (the same for every message sent to that kind of model), and the list of skills, sorted by name.
+4. What changes with the message: what the message is about, the notes June recalled for it, the steps of a skill that fits.
+5. The conversation, oldest first. A turn adds to the end and leaves what came before alone.
+
+Nothing in 1 to 3 holds a clock, a counter, an id or a random order. `tests/test_prompt_cache.py` records three turns in a row against a fake model server and checks that the start is the same, how long it is, and that nothing the message changes sits above the line. A new per-turn value in the stable part fails it.
+
+One limit: June sends the last 20 messages of the chat. After 20, each turn drops the oldest one, so the conversation part no longer starts the same. The prompt before it still does.
+
+**Claude.** The same line is marked for Claude's prompt cache: the system prompt goes as two text blocks with the same words, and the first, the part that stays the same, ends in a cache breakpoint.
+
+**Check that your server's cache is being hit.** Send two messages in the same chat and look at the second answer:
+
+- llama.cpp: the answer's `timings` has `cache_n`, the prompt tokens it reused, and `prompt_n`, the ones it read fresh. On the second turn `cache_n` should be close to the size of the prompt before your new message and `prompt_n` small. The server log shows the same as a slot's reused tokens. If `cache_n` is 0 every turn, a second client may be using the same slot (give each its own slot with `-np`), or the model was reloaded.
+- Any server: the time to the first word of the second reply should be clearly shorter than the first on a long prompt (a profile and instructions make it longer). If both take about the same, the cache isn't being hit.
+
 ## Lemonade on a Ryzen AI Max machine
 
 [Lemonade](https://github.com/lemonade-sdk/lemonade) is an open source server (Apache-2.0) that AMD sponsors. On a machine with a Ryzen AI Max chip (Strix Halo) it runs the model on the built-in graphics unit, which can use most of the machine's memory.

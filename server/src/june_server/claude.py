@@ -34,7 +34,7 @@ import anthropic
 import httpx2
 from PIL import Image, ImageOps
 
-from .brain import ModelError
+from .brain import ModelError, Staged
 from .voice import Hit, explain
 from .zones import HeldKey
 
@@ -121,19 +121,26 @@ def _push(turns: list[dict], role: str, blocks: list[dict]) -> None:
         turns.append({"role": role, "content": list(blocks)})
 
 
-def to_claude(messages: list[dict]) -> tuple[str, list[dict]]:
+def to_claude(messages: list[dict]) -> tuple[str | list[dict], list[dict]]:
     """June's messages as ``(system prompt, Claude messages)``.
+
+    The system prompt is a string, except when it was made by ``brain.system_prompt`` and has a part that changes with
+    the message: then it is two text blocks with the same words, and the first (the part that is the same from turn
+    to turn) ends in a cache breakpoint, so Claude's prompt cache reuses it.
 
     Tool results from one round share one user turn, and come first in it. A reply with
     nothing in it is left out (the API refuses empty text). A chat can open with June's own
     message (a check-in): the first turn must be the user's, so a short note stands in for it."""
     system: list[str] = []
+    staged: Staged | None = None
     turns: list[dict] = []
     for message in messages:
         role = message.get("role")
         if role == "system":
             if text := _text_of(message.get("content")).strip():
                 system.append(text)
+                if isinstance(message.get("content"), Staged):
+                    staged = message["content"]
         elif role == "user":
             if blocks := _user_blocks(message.get("content")):
                 _push(turns, "user", blocks)
@@ -152,6 +159,11 @@ def to_claude(messages: list[dict]) -> tuple[str, list[dict]]:
                 turns.append({"role": "user", "content": [result]})
     if turns and turns[0]["role"] != "user":
         turns.insert(0, {"role": "user", "content": [{"type": "text", "text": "(You wrote the next message to them first, on your own.)"}]})
+    if len(system) == 1 and staged is not None and staged.stable.strip() and staged.varying.strip():
+        return [
+            {"type": "text", "text": staged.stable.strip(), "cache_control": {"type": "ephemeral"}},
+            {"type": "text", "text": staged.varying.strip()},
+        ], turns
     return "\n\n".join(system), turns
 
 
