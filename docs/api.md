@@ -1,6 +1,6 @@
 # June API contract
 
-**Version 0.12** · the only shared surface between `ios/` and `server/`. Change it only in its own pull request labeled `contract`, and bump the version. Changes are listed at the end.
+**Version 0.13** · the only shared surface between `ios/` and `server/`. Change it only in its own pull request labeled `contract`, and bump the version. Changes are listed at the end.
 
 ## Basics
 
@@ -45,7 +45,7 @@ What an action's `target` means, by `kind`:
 |---|---|---|---|
 | POST | `/pair` | `{ "code": "123456", "device_name": "iPhone", "scope": "app|mcp|read"?, "keys": DeviceKeys?, "client": "ios|web"? }` (code shown by the server; no auth) | `{ "token": "…", "device_id": "dev_…", "scope": "app", "can_approve": true, "proposal_id": "prop_…"? }` |
 | DELETE | `/pair` | (auth: the token to revoke) | `204`. The token stops working at once. The app calls this from "Forget this phone" before deleting its own copy |
-| GET | `/status` | | `{ "version", "contract": "0.12"?, "brain": { "where": "local|cloud", "model" }, "machines": [Machine], "models": [Model] }` (both types in The box) |
+| GET | `/status` | | `{ "version", "contract": "0.13"?, "brain": { "where": "local|cloud", "model" }, "machines": [Machine], "models": [Model] }` (both types in The box) |
 
 `version` is the server's own version. `contract` (new in 0.10) is the version of this document it follows. It doesn't promise that every route in that version is built yet: a route the server doesn't serve answers `404`, and the app treats that as "not on this server" and hides that feature (see Moving to 0.11). `client` (new in 0.11) is `ios` unless the body says otherwise; a browser pairs with `web` and gets a cookie instead of a `token` (see Web client).
 
@@ -335,13 +335,14 @@ PinnedText { "text": "…", "max": 2000, "origin": "yours", "updated_at"? }
 | POST | `/tasks/{id}/stop` | `{}` | `Task` (new in 0.11) |
 
 ```jsonc
-Task { "id", "title", "agent_id", "status": "working|needs_you|done|failed", "updated_at" }
+Task { "id", "title", "agent_id", "status": "working|needs_you|done|failed", "updated_at", "waiting_for": "browser"?, "until"? }
 ```
 
-Task events: `step {"summary"}` · `message {Message}` · `approval {"id","title","command","explain","proposal_id"?}` · `change {"label","before","after"}` · `steer {Steer}` (new in 0.11, see Threads) · `status {"status"}`.
+Task events: `step {"summary"}` · `message {Message}` · `approval {"id","title","command","explain","proposal_id"?}` · `change {"label","before","after"}` · `steer {Steer}` (new in 0.11, see Threads) · `status {"status", "waiting_for"?, "until"?}` (`waiting_for` and `until` new in 0.13).
 
 - The stream replays the task's events from the start, then stays open until the status is `done` or `failed`.
 - Agent ids: `local`, `local_fast`, `claude`, `claude_hard`, and since 0.11 `research` (see Research).
+- **Waiting for you in the browser (new in 0.13).** A task that needs you in June's browser (a person check, a one-time code; see Browser) waits with status `needs_you`, `waiting_for: "browser"` and `until`: when it stops waiting and finishes without you. It goes on the moment you hand the browser back. One reminder push goes out before `until` (see Notifications). Read an unknown `waiting_for` as plain `needs_you`. The next `status`, `working`, has neither field. A task that waited comes back cold: an approval or a grant for the task from before the wait is not used after it (the next step that would have asked asks again, and spending or sending always asks), and the rest of the task counts as having read outside text.
 - `POST /tasks/{id}/stop` (new in 0.11) stops a task before its next step. It ends `failed`, with a last `step` that says you stopped it. A task that has already ended is returned as it is.
 - **Approvals are proposals (new in 0.10).** Each `approval` event carries `proposal_id`, a proposal whose intent is the command (`command.run`, tier `auth`). The app approves it with `POST /proposals/{id}`, signed, like any proposal. `POST /tasks/{id}/approvals/{approval_id}` stays for older apps: it takes `{ "decision" }` alone and follows the rule for unsigned approvals (see Moving to 0.10). Denying works on both.
 
@@ -1074,7 +1075,8 @@ NotificationSettings { "on": true,
 - The payload's `june` object tells the app what to open: `{ "card_id"?, "proposal_id"?, "revision"?, "read_outside": true?, "notification_id"?, "link": "june://…" }`. A proposal can be denied from the notification. Since 0.10 only a `tap` proposal can be approved there: the action needs the phone unlocked, fetches the proposal, checks its `revision` against the payload's, and signs the intent with the `tap` key (`POST /proposals/{id}`, as usual). An `auth` proposal opens the app, for Face ID.
 - **After outside text, open the app.** A proposal with `read_outside` (June raised it because the task read outside text) can't be approved from the notification, even a `tap` one: the notification offers Deny and Open only, and the app's card shows the full address, text or arguments. The server can't tell a notification approval from one given in the app, so this is a rule the app keeps. For a device that doesn't sign (an older app, which doesn't know the field), the server leaves `proposal_id` and `revision` out of such a push, so the notification can only open the app.
 - **Private notifications (new in 0.10).** With `private` on, a push carries no words: the alert says "June has something for you", and `june` carries the same ids as always and `notification_id`, with a `link` of `june://today`. It carries no `revision`, and its category is the one that only opens the app, so a notification with no words never offers Approve or Deny. The app's notification extension fetches the words with `GET /notifications/{id}` from the home server and puts them in, and with them the real `category`, the `revision` and the `june` object with the real `link`. So Approve and Deny appear on the lock screen only once the words have been fetched and are showing, and Approve checks the fetched `revision` as above. If the extension can't reach the server in time, the plain alert stays and only opens the app. Apple sees ids, nothing else. Only a paired device with a push registration (`PUT /devices/push`) may fetch; for anything else, an unknown id or one older than 24 hours, the answer is `404`. `fetches: true` in `PUT /devices/push` says the app can do this; a device whose app didn't send it gets the plain alert, with no words and no `notification_id`, while `private` is on. `private` is on for a new setup. A server set up before 0.10 keeps its current setting (off). Turn it off in the app's notification settings (`PATCH /notifications` with `"private": false`).
-- The server sends at most one notification per card. A card that changes doesn't notify again, except when it starts needing you.
+- The server sends at most one notification per card. A card that changes doesn't notify again, except when it starts needing you, and except for one reminder while a Desk task waits for you in the browser (new in 0.13): a `needs_you` push with the same `june` object as the first, before the task stops waiting.
+- **Person checks (new in 0.13).** At most three requests for a person check in an hour reach you as a push, across all sites; more wait on the Today card with no push. A site's push names its registered domain only (see Browser).
 
 ## Siri, widgets and Live Activities (new in 0.11)
 
@@ -1455,16 +1457,43 @@ June has its own web browser on the home server. You can watch it and take it ov
 
 | Method | Path | Returns |
 |---|---|---|
-| GET | `/browser` | `{ "state": "idle|working|needs_you|yours", "url"?, "title"?, "note"? }` |
+| GET | `/browser` | `{ "state": "idle|working|needs_you|yours", "url"?, "title"?, "site"?, "host"?, "note"?, "help": BrowserHelp? }` |
 | GET | `/browser/live` | WebSocket (below) |
 
 - `working`: June is using it. `needs_you`: June stopped and needs you to do something (a captcha, a one-time code, a check it can't do); `note` says what, in a few words. `yours`: you have it, and June waits until you hand it back.
 - `/browser/live` upgrades to a WebSocket. Send the same `Authorization` header with the handshake. If the device is forgotten while connected, the server closes the socket with code 1008.
-  - Down: `{"type":"frame","image":"<base64 JPEG>","width":1280,"height":800}` whenever the page changes, at most about ten a second; `{"type":"page","url","title"}`; `{"type":"state","state","note"?}`.
-  - Up: `{"type":"tap","x","y"}` and `{"type":"scroll","x","y","dx","dy"}` in frame pixels; `{"type":"text","text"}` types at the focus; `{"type":"key","key":"Enter|Tab|Backspace|Escape|ArrowUp|ArrowDown|ArrowLeft|ArrowRight"}`; `{"type":"go","url"}`; `{"type":"back"}`; `{"type":"hand_back"}`.
+  - Down: `{"type":"frame","image":"<base64 JPEG>","width":1280,"height":800}` whenever the page changes, at most about ten a second, and about twenty while your finger is down (`pointer`); `{"type":"page","url","title","site"?,"host"?}`; `{"type":"state","state","note"?,"help"?}` (`site`, `host` and `help` new in 0.13).
+  - Up: `{"type":"tap","x","y"}` and `{"type":"scroll","x","y","dx","dy"}` in frame pixels; `{"type":"text","text"}` types at the focus; `{"type":"key","key":"Enter|Tab|Backspace|Escape|ArrowUp|ArrowDown|ArrowLeft|ArrowRight"}`; `{"type":"pointer","phase":"down|move|up","x","y"}` in frame pixels (new in 0.13, below); `{"type":"go","url"}`; `{"type":"back"}`; `{"type":"hand_back"}`.
   - Any input from you makes the state `yours`: June stops using the browser until `hand_back`, or until two minutes pass with no input from you.
 - When June needs you, the browser's state is `needs_you`, and a Today card (with a `link` action to `june://browser`) and a chat message say so.
 - Sign-ins use your password manager. Each one is a proposal (`kind: other`, "Sign in to example.com", with the account name, never the password) and happens only when you approve it. The password goes from the password manager into the page; June's model never sees it.
+- `site` and `host` (new in 0.13) say where the page is: `host` is its full host, and `site` its registered domain (`shop.example` for `pay.shop.example`), from the server's own list of public suffixes. Both are there whenever `url` is. Show both, all the time you have the browser: a page that pretends to be a check must not hide where it is.
+
+### What June asks you for (new in 0.13)
+
+```jsonc
+BrowserHelp { "reason": "person_check|one_time_code|sign_in|payment|other", "site"?: "shop.example", "host"?: "pay.shop.example",
+               "done"?: true, "warning"?: "password_field|card_field" }
+```
+
+```json
+{"state": "needs_you", "url": "https://pay.shop.example/cart", "title": "Just a moment...", "site": "shop.example", "host": "pay.shop.example", "note": "shop.example is checking for a person", "help": {"reason": "person_check", "site": "shop.example", "host": "pay.shop.example"}}
+{"state": "yours", "url": "https://pay.shop.example/cart", "title": "Your cart", "site": "shop.example", "host": "pay.shop.example", "help": {"reason": "person_check", "site": "shop.example", "host": "pay.shop.example", "done": true}}
+{"state": "yours", "url": "https://login.shop.example/", "title": "Sign in", "site": "shop.example", "host": "login.shop.example", "help": {"reason": "person_check", "site": "shop.example", "host": "pay.shop.example", "warning": "password_field"}}
+```
+
+- `help` is on `GET /browser` and on the `state` message from the moment June asks until you hand the browser back: while `needs_you`, and while `yours`. It goes when you hand back, after two minutes without input, or when June stops waiting. `note` stays as it is.
+- `reason` is what June needs: `person_check` (a captcha, a "verify you are human" page), `one_time_code`, `sign_in` (the end of a sign-in), `payment` (checking out by hand, see Buying) or `other`. Read an unknown value as `other`. `site` and `host` say where June asked (the top-level `site` and `host` say where the page is now), and are left out on a blank page. The Today card and the push name the `site` only, in words such as "shop.example is checking for a person", so a long made-up host can't carry a message into a notification.
+- `done`, only with `person_check` so far: the check is gone from the page, so the app may offer to give the browser back at once. It can go away again if the check comes back. It never changes who has the browser: June doesn't take it back before two minutes without input.
+- `warning`, only with `person_check`: a password field (`password_field`) or a card field (`card_field`) is on the page now. Show it plainly, for example "A person check never needs your password." It goes when the field does. Read an unknown value as a warning all the same. While `help` is `person_check`, nothing fills a password or a card into the page, from June or from your password manager.
+- **Person checks.** June never solves a person check and never tries to get past one. When her browser meets one, she stops and asks you, with `reason` `person_check`: once per registered domain in 30 minutes, and a site you handed back unsolved isn't opened again for 30 minutes. A site that turns automated browsers away she reports and leaves: her words say the site doesn't let her browser in and that taking over wouldn't help, so you can open it in your own browser.
+- **Your finger.** `pointer` is for sliders, drag puzzles and press-and-hold; keep `tap` for taps. `down` makes the browser `yours`, like any input. Send moves at most about 30 a second (the server drops faster ones, never a `down` or an `up`), and always end with `up`, also when the gesture is cancelled. The server lets go by itself after 10 seconds without a `pointer` message, on `hand_back`, and when the socket closes.
+
+```json
+{"type": "pointer", "phase": "down", "x": 640, "y": 412}
+{"type": "pointer", "phase": "move", "x": 702, "y": 414}
+{"type": "pointer", "phase": "up", "x": 905, "y": 415}
+```
 
 ## Research (new in 0.11)
 
@@ -1480,6 +1509,17 @@ Research is June looking something up on the open web, apart from everything els
 - It stops after 30 minutes or 100 pages, unless the server's config says less, and when June is paused.
 
 ## Changes
+
+### 0.13
+
+Person checks: June stops and hands the page to you.
+
+- **New: `site` and `host` on the browser and its `page` message.** The registered domain and the full host of the page, to show all the time you have it. See Browser.
+- **New: `help` on the browser's state.** `BrowserHelp`, with `reason`, `site`, `host`, `done` and `warning`, on `GET /browser` and the live `state` message from June's ask until you hand back. See Browser.
+- **New: `pointer` up the live socket.** Press, move and let go, for sliders and drag puzzles. Frames are paced: about ten a second, about twenty while your finger is down.
+- **New: `waiting_for` and `until` on `Task` and its `status` event**, while a Desk task waits for you in the browser, and one reminder push before it stops waiting.
+- **Changed:** at most three pushes an hour for person checks; more wait on the Today card. See Notifications.
+- **Nothing else changes.** An older app shows `note` as before and never sends `pointer`; an app on an older server sees no `help`, `site`, `host` or `waiting_for`.
 
 ### 0.12
 
