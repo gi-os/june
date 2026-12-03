@@ -102,6 +102,14 @@ struct SettingsView: View {
                 }
 
                 Section {
+                    Button("Reminders") { store.openReminders() }
+                        .frame(minHeight: 44)
+                        .accessibilityIdentifier("openReminders")
+                } footer: {
+                    Text("See your lists and check things off. June can add to them too.")
+                }
+
+                Section {
                     Button("June's browser") { store.openBrowser() }
                         .frame(minHeight: 44)
                         .accessibilityIdentifier("openBrowser")

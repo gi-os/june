@@ -110,6 +110,13 @@ struct TodayView: View {
     }
 }
 
+private extension View {
+    /// Names a button for the UI tests. Buttons without a name keep being found by their label.
+    @ViewBuilder func optionalIdentifier(_ id: String?) -> some View {
+        if let id { accessibilityIdentifier(id) } else { self }
+    }
+}
+
 struct TodayCardView: View {
     @Environment(AppStore.self) private var store
     @Environment(LiveCardsStore.self) private var live
@@ -167,11 +174,15 @@ struct TodayCardView: View {
                 HStack(alignment: .top, spacing: 4) {
                     FlowLayout(spacing: 8) {
                         ForEach(buttonActions) { action in
-                            Button(action.label) { run(action) }
-                                .buttonStyle(PillButtonStyle(fill: action.kind == .approve ? .ink : .paper,
-                                                             foreground: action.kind == .approve ? .cream : .ink,
-                                                             height: 44))
-                                .disabled(live.busy.contains(card.id))
+                            Button { run(action) } label: {
+                                // Done on a reminder is the card's main action.
+                                if isDone(action) { Label(action.label, systemImage: "checkmark") } else { Text(action.label) }
+                            }
+                            .buttonStyle(PillButtonStyle(fill: action.kind == .approve || isDone(action) ? .ink : .paper,
+                                                         foreground: action.kind == .approve || isDone(action) ? .cream : .ink,
+                                                         height: 44))
+                            .optionalIdentifier(isDone(action) ? "cardDone_\(card.id)" : nil)
+                            .disabled(live.busy.contains(card.id))
                         }
                     }
                     Spacer(minLength: 0)
@@ -222,6 +233,8 @@ struct TodayCardView: View {
         case .expired: return "Expired"
         }
     }
+
+    private func isDone(_ action: Action) -> Bool { card.kind == .reminder && action.kind == .server }
 
     /// Media controls draw inside the media view; every other usable action is a button here.
     /// Once the proposal is decided, its review button goes away.
