@@ -51,6 +51,9 @@ What this release does to a server that is already set up, and what it leaves fo
 - A home server tests a release with its own Python before it installs it. CI tests on Python 3.12; this release also passes on 3.14.2, which is what a Mac with Homebrew may have today. A newer Python can behave differently, so pin one if you want the two to match.
 - macOS gives the updater and the server 256 open files unless told otherwise. The test suite raises its own limit; the updater and the server's launchd file do not yet.
 - After outside text, every read through an app package asks first. A shorter path for follow-up reads is not in this release.
+- Each request to the server adds a long "Logging error" traceback to the server's log, about 8 KB. It has done so since 0.6.0. The server works as before, but the log grows faster and a real error is harder to find in it.
+- The gate's log has no line yet for an approval (which device and key approved) or for a new device, though the contract says it has. An approval is kept with its proposal.
+- With Run commands set to Never, June can still run the read-only basics (`ls`, `df`, a local `git status`): they count as reading. The setting doesn't say so yet.
 
 ### Contract
 
