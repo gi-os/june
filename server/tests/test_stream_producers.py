@@ -144,3 +144,73 @@ def test_a_job_its_budget_paused_says_so(real, now):
     state_.jobs.ran(state_.schedule.items[0], "done", "ok")
     (card,) = stream_cards(real, "job")
     assert card["title"] == "Sweep the mail is paused" and "1 runs" in card["body"]
+
+
+# --- after review: a recap that quiet hours held, an offer decided while it waited, a task that fails after it starts ---
+
+
+def test_a_recap_quiet_hours_held_comes_in_the_morning_worded_as_yesterdays_and_only_once(real, now, monkeypatch):
+    log = state(real).activity
+    now["now"] = at(10)
+    log.record("filed", "Filed 3 emails", on_her_own=True, count=3, noun="email")
+    monkeypatch.setattr(Stream, "_in_hours", lambda self, moment: moment.hour < 20)  # quiet hours begin at 20:00
+    now["now"] = at(21)
+    assert stream_cards(real, "recap") == []  # held
+    monkeypatch.setattr(Stream, "_in_hours", lambda self, moment: True)
+    now["now"] = at(9, day=3)
+    (card,) = stream_cards(real, "recap")
+    assert card["title"] == "Yesterday I filed 3 emails" and card["stream"]["checked"] is True
+    now["now"] = at(13, day=3)
+    assert stream_cards(real, "recap") == []  # only until noon
+
+
+def test_a_recap_that_came_in_the_evening_is_not_brought_again_the_next_morning(real, now):
+    state(real).activity.record("filed", "Filed 3 emails", on_her_own=True, count=3, noun="email")
+    now["now"] = at(20, 30)
+    assert len(stream_cards(real, "recap")) == 1
+    now["now"] = at(9, day=3)
+    assert stream_cards(real, "recap") == []
+
+
+def test_an_offer_decided_while_it_waited_for_room_is_gone_and_counts_once(home, monkeypatch):
+    monkeypatch.setattr(Stream, "_in_hours", lambda self, moment: False)
+    app = offered(home)
+    stream_ = home_state(home).stream
+    assert [i["from"] for i in stream_.queue] == ["suggestion"]  # waiting, though the proposal is open in Apps
+    assert decide(home, app["proposal_id"], "approve")["status"] == "done"
+    assert stream_.queue == [] and stream_.keeps("suggestion:budget") == 1
+    monkeypatch.setattr(Stream, "_in_hours", lambda self, moment: True)
+    assert stream_cards(home, "suggestion") == []  # it doesn't come back as a closed offer
+
+
+def test_a_denied_offer_that_waited_is_gone_and_counts_as_nothing(home, monkeypatch):
+    monkeypatch.setattr(Stream, "_in_hours", lambda self, moment: False)
+    app = offered(home)
+    decide(home, app["proposal_id"], "deny")
+    stream_ = home_state(home).stream
+    assert stream_.queue == [] and stream_.keeps("suggestion:budget") == 0
+
+
+def test_a_task_of_a_job_that_fails_after_it_started_is_told_in_the_stream_once(real, now):
+    import asyncio
+
+    state_ = state(real)
+    now["now"] = at(10)
+    job = make_job(real, kind="task", prompt="Do it", at="2026-12-04 09:00")
+    item = state_.schedule.items[0]
+
+    async def fails(run):
+        raise RuntimeError("the tool server went away")
+
+    async def go():
+        task = state_.tasks.create_real("Sweep the mail", "local", "m", fails)
+        state_.jobs.ran(item, "running", task_id=task.id)
+        await asyncio.sleep(0.1)
+        return task
+
+    task = asyncio.run(go())
+    (card,) = stream_cards(real, "job")
+    assert card["title"] == "Sweep the mail didn't run" and card["stream"]["job_id"] == job["id"]
+    assert state_.jobs.budget_of(item)["runs"] == 1  # no second run, no more budget charged
+    state_.tasks.get(task.id).emit("status", {"status": "failed"})  # said again: told once
+    assert len(stream_cards(real, "job")) == 1

@@ -1876,6 +1876,8 @@ class State:
         self.notifier.task_changed(task)
         if task.status == "done":
             self.changes.task_done(task)
+        if (jobs := getattr(self, "jobs", None)) is not None:
+            jobs.task_ended(task)  # a run of a job that failed after it started
 
     def _proposal_changed(self, proposal: Proposal) -> None:
         if getattr(self, "notifier", None) is not None:  # not yet, while the sample proposals are being added

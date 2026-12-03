@@ -290,7 +290,7 @@ class Jobs:
         """One run of ``item`` happened (or was skipped). A run counts against the budget unless it was skipped."""
         now = clock.now()
         with self._lock:
-            run = {"id": "run_" + secrets.token_hex(4), "at": now.isoformat(), "result": result}
+            run = {"id": "run_" + secrets.token_hex(4), "at": now.isoformat(), "result": result, "title": item.title[:70]}
             if summary:
                 run["summary"] = summary[:200]
             if task_id:
@@ -313,6 +313,28 @@ class Jobs:
             self._save()
         self._tell(item, run, result, summary)
         return run
+
+    def task_ended(self, task) -> None:
+        """A Desk task changed status. If it is a run of a job and it failed after it started, the job tells you (the run was
+        recorded as running when it began; this adds no second run and charges no budget)."""
+        if task.status != "failed":
+            return
+        for key, runs in self.runs.items():
+            for run in runs:
+                if run.get("task_id") == task.id and not run.get("told"):
+                    item = next((i for i in self.schedule.items if i.id == key), None)
+                    run["told"] = True
+                    self._save()
+                    if item is not None:
+                        self._tell(item, run, "failed", "The task failed after it started")
+                    else:
+                        self._tell_gone(key, run)
+                    return
+
+    def _tell_gone(self, key: str, run: dict) -> None:
+        """The job was a one-time one, off the schedule now: it still has a run, and a task that failed."""
+        title = run.get("title") or "A scheduled task"
+        self._tell(Item(key, "task", title, clock.now()), run, "failed", "The task failed after it started")
 
     def _tell(self, item: Item, run: dict, result: str, summary: str) -> None:
         """What a job wants you to see goes in the stream (``from: job``), resting on the run: one that failed, one skipped

@@ -681,15 +681,23 @@ class Stream:
         return card
 
     def proposal_decided(self, proposal) -> None:
-        """A proposal changed. If a card of the stream offered it and it was approved and done, that is Keep."""
-        if proposal.status != "done":
+        """A proposal a card of the stream offered reached an end (done, denied, expired or failed), whether the card is on
+        Today or still waiting for room. Its card goes with it, and when it was approved and done that is Keep, once."""
+        if proposal.status not in ("done", "denied", "expired", "failed"):
             return
-        for item in list(self.items.values()):
-            offer = item.get("offer") or {}
-            if offer.get("kind") == "approve" and offer.get("target") == proposal.id:
-                self._learn(item, "keep", clock.now())
-                self._save_learned()
-                del self.items[item["id"]]
+        for where in (self.items, None):
+            found = list(where.values()) if where is not None else list(self.queue)
+            for item in found:
+                offer = item.get("offer") or {}
+                if offer.get("kind") != "approve" or offer.get("target") != proposal.id:
+                    continue
+                if proposal.status == "done":
+                    self._learn(item, "keep", clock.now())
+                    self._save_learned()
+                if where is not None:
+                    del where[item["id"]]
+                else:
+                    self.queue.remove(item)
                 self._save()
 
     def proposal_done(self, card: Card) -> None:

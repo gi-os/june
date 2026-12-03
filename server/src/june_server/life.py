@@ -197,21 +197,42 @@ class Life:
         return [self.waiting_card(p) for p in self.state.proposals.all("waiting") if not self.state.suggestions.owns(p.id)]
 
     def _recap_cards(self, now: dt.datetime) -> list[Card]:
-        """In the evening, if June did anything on her own today: a line about it, and a way to the whole list."""
-        if _hhmm(now) < RECAP_AT:
-            return []
-        sentence = self.state.activity.recap(now.date())
-        if sentence is None:
-            return []
-        # The recap rests on the day's What June Did items: a source each, and every number in it is in them.
-        done = self.state.activity.on_her_own(now.date())
+        """In the evening, if June did anything on her own today: a line about it, and a way to the whole list. If quiet hours
+        kept it from coming that evening, yesterday's comes in the morning (until noon), once, worded as yesterday's."""
+        days = []
+        if _hhmm(now) >= RECAP_AT:
+            days.append((now.date(), False))
+        elif now.hour < 12:
+            days.append((now.date() - dt.timedelta(days=1), True))
+        cards = []
+        for day, late in days:
+            card = self._recap_card(day, late)
+            if card is None:
+                continue
+            if late and f"card_{_id(f'recap:{day}')}" in self.state.stream.derived_seen:
+                continue  # it did come that evening
+            shown = self.state.stream.decorate(card, "recap", self._recap_texts(day))
+            if shown is not None:
+                cards += self.state.stream.admit([shown])
+        return cards
+
+    def _recap_texts(self, day: dt.date) -> list[str]:
+        done = self.state.activity.on_her_own(day)
         texts = [" ".join(str(part) for part in (item["title"], item.get("detail"), item.get("count", 1), item.get("noun")) if part) for item in done]
         totals = Counter()
         for item in done:
             totals[item.get("noun") or item["kind"]] += int(item.get("count", 1))
-        texts += [f"{noun} {count}" for noun, count in totals.items()]
-        card = self._card(
-            f"recap:{now.date()}",
+        return texts + [f"{noun} {count}" for noun, count in totals.items()]
+
+    def _recap_card(self, day: dt.date, late: bool) -> Card | None:
+        sentence = self.state.activity.recap(day)
+        if sentence is None:
+            return None
+        if late:
+            sentence = "Yesterday" + sentence.removeprefix("Today")  # the card keeps the day it is about
+        done = self.state.activity.on_her_own(day)
+        return self._card(
+            f"recap:{day}",
             kind="other",
             tag="What June did",
             pebble="sage",
@@ -219,8 +240,6 @@ class Life:
             actions=[Action(id="act_activity", label="See", kind="link", target="june://activity")],
             sources=[SourceRef(kind="activity", id=item["id"], title=item["title"][:80], at=dt.datetime.fromisoformat(item["at"])) for item in done[:5]],
         )
-        shown = self.state.stream.decorate(card, "recap", texts)
-        return self.state.stream.admit([shown]) if shown is not None else []
 
     def waiting_card(self, proposal: Proposal) -> Card:
         """Today's card for a proposal that waits for your yes."""
