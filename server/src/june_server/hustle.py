@@ -100,14 +100,17 @@ _ASKS = re.compile(
     re.IGNORECASE,
 )
 _NUMBER = re.compile(r"\d+(?:[.,:]\d+)?")
-# A link is one word, and the digits in it are part of its address, not a number she states or is given. It ends
-# where the link does, as taint.py reads links: a Markdown link (its text too) at its closing parenthesis, a bare
-# one at a space, a bracket or a quote. A number written right after a link is still a number she states.
-_LINK = re.compile(
-    r"\[[^\]\n]{0,300}\]\(\s*(?:https?://|www\.|mailto:)[^)\s]*\s*\)"
-    r"|(?:\bhttps?://|\bwww\.|\bmailto:)[^\s<>()\[\]{}\"'`]+",
-    re.IGNORECASE,
-)
+# Links, read as taint.py reads them: a Markdown link ends at its closing parenthesis, a bare one at a space, a
+# bracket or a quote.
+_MARKDOWN_LINK = re.compile(r"\[([^\]\n]{0,300})\]\(\s*[^)\s]+\s*\)")
+_BARE_LINK = re.compile(r"(?:\bhttps?://|\bwww\.|\bmailto:)[^\s<>()\[\]{}\"'`]+", re.IGNORECASE)
+
+
+def _claims(text: str) -> str:
+    """Text as the fact checks read it: only the address part of each link taken out, so its digits are never a claim.
+    A Markdown link's label is ordinary text (a number in it is stated like any other), and a number written right
+    after a link is too. A link is never a source by being there: only a lookup or a recalled page in this turn is."""
+    return _BARE_LINK.sub("link", _MARKDOWN_LINK.sub(lambda link: link.group(1), text))
 # A reply that says what she didn't check, or asks something back, isn't presenting a guess.
 _HONEST = re.compile(
     r"\b(?:didn't check|did not check|couldn't check|can't check|couldn't find|can't find|haven't checked|"
@@ -125,7 +128,7 @@ def asks_for_facts(text: str) -> bool:
         return False
     if _SMALL_TALK.search(text) and len(text.split()) <= 6:
         return False
-    if len(_NUMBER.findall(_LINK.sub("link", text))) >= 2:
+    if len(_NUMBER.findall(_claims(text))) >= 2:
         return False
     return bool(_ASKS.search(text))
 
@@ -136,7 +139,8 @@ def states_facts(reply: str) -> bool:
     reply = (reply or "").strip()
     if not reply or _HONEST.search(reply):
         return False
-    return bool(_NUMBER.search(_LINK.sub("link", reply))) or len(reply.split()) >= 8
+    claims = _claims(reply)
+    return bool(_NUMBER.search(claims)) or len(claims.split()) >= 8
 
 
 # --- tools that failed, and what tools read ------------------------------------------------------------

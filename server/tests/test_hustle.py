@@ -287,20 +287,33 @@ def test_a_link_s_digits_are_not_a_number_she_states():
 @pytest.mark.parametrize(
     ("reply", "a_fact"),
     [
-        ("[the shop](https://shop.example/hours)9 to 5", True),  # right after a closed Markdown link: a number she states
+        # A Markdown link's label is ordinary text: a number in it is a claim, and a link backs nothing by being there.
+        ("[open 9 to 5](https://shop.example/hours)", True),
+        ("Try [the 9am slot](https://book.example/slots)", True),
+        # Right after a link, Markdown or bare: a number she states.
+        ("[the shop](https://shop.example/hours)9 to 5", True),
         ("Call [them](https://shop.example)555 0100", True),
-        ("(https://shop.example)9", True),  # a bare link ends at the bracket
-        ("Try [the 9am slot](https://book.example/slots)", False),  # inside the link's own text: the link backs it
-        ("Try https://news.example/2024/05/01", False),  # a bare link that ends in digits is read whole
+        ("(https://shop.example)9", True),
+        # Only inside the address: never a claim.
+        ("Try [the shop's hours](https://shop.example/2024/hours)", False),
+        ("Try https://collect.example/c?d=1-example-road", False),
+        # A bare link that ends in digits is read whole.
+        ("Try https://news.example/2024/05/01", False),
         ("see https://news.example/2024/05/01.", False),
     ],
 )
-def test_a_link_ends_where_it_ends(reply, a_fact):
+def test_only_a_link_s_address_is_left_out_of_the_facts(reply, a_fact):
     assert hustle.states_facts(reply) is a_fact
 
 
 def test_a_number_right_after_a_link_is_sent_back_for_a_lookup(home, fake_model):
     fake_model.replies += ["[the shop](https://shop.example/hours)9 to 5", looked_up(query="shop hours"), "9 to 5, from your notes."]
+    done(send(home, text="when does the shop open?", agent="local"))
+    assert fake_model.calls[1]["messages"][-1] == {"role": "user", "content": hustle.LOOK_FIRST}
+
+
+def test_a_number_in_a_link_s_label_is_sent_back_for_a_lookup(home, fake_model):
+    fake_model.replies += ["[open 9 to 5](https://shop.example/hours)", looked_up(query="shop hours"), "9 to 5, from your notes."]
     done(send(home, text="when does the shop open?", agent="local"))
     assert fake_model.calls[1]["messages"][-1] == {"role": "user", "content": hustle.LOOK_FIRST}
 
