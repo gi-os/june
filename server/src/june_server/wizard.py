@@ -167,6 +167,7 @@ class Wizard:
         self.data_dir = data_dir  # `june pair --data-dir`: where a server started by hand keeps its data
         self.view: View = load_view(path)
         self.unchecked_public = False  # an address was set but June was not running to answer
+        self.phone_moved_from = ""  # the tunnel address the phone used, when this run moved it off
 
     # --- talking ---------------------------------------------------------------------------
 
@@ -453,10 +454,11 @@ class Wizard:
         options = [
             "Home network only. Works on your Wi-Fi at home. Nothing to install.",
             "Tailscale. Works anywhere. Private and encrypted. Free for personal use.",
-            "Cloudflare tunnel. Works anywhere, on a web address you own. Needs a domain.",
+            "Tailscale or home Wi-Fi for the phone, and a Cloudflare tunnel for the Claude app. Needs a domain.",
         ]
         public = self.view.public_url
-        default = 1 if not public else 2 if self.is_tailscale(public) else 3
+        tunnel = self.view.connect_url or (public and not self.is_tailscale(public))
+        default = 3 if tunnel else 2 if public else 1
         picked = self.choose("Pick one", options, default)
         if picked == 2:
             self.reach_tailscale()
@@ -464,6 +466,8 @@ class Wizard:
             self.reach_cloudflare()
         else:
             self.reach_home()
+        if picked != 3 and self.view.connect_url:
+            self.save({"server": {"connect_url": DELETE}})  # no tunnel for the Claude app
         self.check_public(first=True)
 
     @staticmethod
@@ -522,24 +526,70 @@ class Wizard:
         self.save({"server": {"host": "127.0.0.1", "public_url": address}})
 
     def reach_cloudflare(self) -> None:
-        port = self.view.port
-        self.say("A Cloudflare tunnel gives June a web address on a domain you own, with no open ports.")
-        self.say(f"Install cloudflared, then make a tunnel that points a name at http://localhost:{port}.")
-        self.say("Cloudflare's guide: search for Cloudflare Tunnel at developers.cloudflare.com")
+        # An older setup sent the phone through this tunnel too, at public_url: it becomes the Claude app's address.
+        public = self.view.public_url
+        existing = self.view.connect_url or ("" if self.is_tailscale(public) else public)
+        self.reach_tailscale()  # the phone: Tailscale, or the home network without it
+        if public and not self.is_tailscale(public) and self.view.public_url != public:
+            self.phone_moved_from = public
+            self.say(f"Your phone uses {public} today. Once the tunnel is narrowed, that address carries only the Claude app,")
+            self.say(f"so pair the phone again with {self.view.public_url or 'the home network'} (step 6 shows the link) before you change the tunnel.")
+        self.say("The Claude app reaches June through a Cloudflare tunnel on a domain you own.")
+        self.say("The tunnel carries only /mcp, /oauth and /.well-known, which is all the app needs. The phone never uses it.")
         if not self.t.which("cloudflared"):
             self.say("cloudflared is not installed here. On a Mac: brew install cloudflared")
-        existing = "" if self.is_tailscale(self.view.public_url) else self.view.public_url
         for _ in range(ATTEMPTS):
-            typed = self.text("Your tunnel address (https://...)", existing)
+            typed = self.text("The tunnel's address (https://...)", existing)
             address = clean_public_url(typed) if typed else None
             if address:
                 break
             self.say("Enter an address that starts with https://.")
         else:
-            self.say("Using the home network for now. Run june setup again when the tunnel is ready.")
-            return self.reach_home()
+            self.say("No tunnel for now. Run june setup again when it is ready.")
+            self.save({"server": {"connect_url": DELETE}})
+            return
+        self.narrow_tunnel(address)
         self.say("The API docs page is turned off, since this address is public.")
-        self.save({"server": {"host": "127.0.0.1", "public_url": address, "docs": False}})
+        self.save({"server": {"connect_url": address, "docs": False}})
+
+    def narrow_tunnel(self, address: str) -> None:
+        """Say how to make the tunnel carry only the Claude app's paths: in the config of a cloudflared that
+        already runs here, in Cloudflare's dashboard, or in a config written next to June's settings."""
+        from .tunnel import CONNECT_PATHS, read_routes, restart_hint, running_tunnel, write_config
+
+        host = urlsplit(address).hostname or ""
+        found = running_tunnel(self.t.processes())
+        routes = read_routes(found.config, host) if found and found.config else None
+        if found and found.config and routes:
+            if not routes.everything and routes.connect:
+                self.say(f"cloudflared runs here with {found.config}, which already carries only what the Claude app needs.")
+                return
+            if routes.everything:
+                self.say(f"cloudflared runs here with {found.config}, which sends all of {host} to June.")
+            else:
+                self.say(f"cloudflared runs here with {found.config}, which does not carry all the Claude app needs from {host}.")
+            self.say(f"Keep one rule for {host} in that file, the one that sends it to June, and add this line to it (in place of any path line):")
+            self.say(f"    path: '{CONNECT_PATHS}'")
+            if not routes.catch_all:
+                self.say("And end its ingress list with:")
+                self.say("  - service: http_status:404")
+            self.say(f"Then {restart_hint()}.")
+            return
+        if found and found.config:
+            self.say(f"cloudflared runs here with {found.config}, which has no route for {host}. Add these lines above its last rule:")
+            self.say(f"  - hostname: {host}")
+            self.say(f"    path: '{CONNECT_PATHS}'")
+            self.say(f"    service: http://127.0.0.1:{self.view.port}")
+            self.say(f"Then {restart_hint()}.")
+            return
+        if found:
+            self.say(f"cloudflared runs here with its routes in Cloudflare's dashboard. There, give {host} this path, and add no other route:")
+            self.say(f"  {CONNECT_PATHS}")
+            return
+        written = write_config(self.path.parent, address, self.view.port)
+        self.say(f"Wrote {written}. Run the tunnel with it: cloudflared tunnel --config {written} run <tunnel name>")
+        self.say("If you made the tunnel in Cloudflare's dashboard, give June's hostname this path there, and add no other route:")
+        self.say(f"  {CONNECT_PATHS}")
 
     def check_public(self, first: bool) -> None:
         address = self.view.public_url
@@ -613,9 +663,13 @@ class Wizard:
             self.say()
             self.say("All set. Run june doctor any time to check that everything works.")
             return
+        if self.phone_moved_from:
+            self.say(f"Pair your phone again: it used {self.phone_moved_from}, which will carry only the Claude app.")
         if not self.pair():
             self.say("You can pair later with: june pair")
             return
+        if self.phone_moved_from:
+            self.say("The phone has its new address. Now narrow the tunnel as step 4 said.")
         self.say()
         self.say("All set. Run june doctor any time to check that everything works.")
 

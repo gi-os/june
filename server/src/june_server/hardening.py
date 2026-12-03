@@ -261,9 +261,12 @@ def check_settings(settings) -> list[Finding]:
     found: list[Finding] = []
     server = settings.server
     public = (server.public_url or "").strip()
+    connect = (getattr(server, "connect_url", "") or "").strip()
     if public.lower().startswith("http://"):
         found.append(Finding("fail", "public_url is plain http, so tokens and approvals cross the internet in the open.", fix="Use the https address of the tunnel or of tailscale serve."))
-    if public and server.docs:
+    if connect.lower().startswith("http://"):
+        found.append(Finding("fail", "connect_url is plain http, so the Claude app's tokens cross the internet in the open.", fix="Use the https address of the tunnel."))
+    if (public or connect) and server.docs:
         found.append(Finding("warn", "The API documentation pages are on while the server has a public address.", fix='Set docs = false under [server].'))
     if public and server.host in ("0.0.0.0", "::", ""):
         found.append(Finding("warn", "The server listens on every network interface as well as through its public address.", fix='A tunnel on this machine only needs host = "127.0.0.1".'))
