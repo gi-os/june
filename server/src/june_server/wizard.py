@@ -21,7 +21,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 import segno
 
-from . import tomlwrite
+from . import catalog, tomlwrite
 from .checks import Tools, claude_key_works, healthy
 from .devices import clean_name, close_window, data_folder, open_window
 from .home import (
@@ -287,12 +287,16 @@ class Wizard:
         options = [
             "Claude (Anthropic API key). Easiest. Needs an account and a key from console.anthropic.com.",
             "A model server on this network (llama.cpp, Lemonade, LM Studio or another OpenAI-compatible one).",
+            "A model on this computer, with June on the same machine (one machine, nothing else to set up).",
         ]
         default = 2 if self.view.provider == "local" else 1
-        if self.choose("Pick one", options, default) == 1:
+        picked = self.choose("Pick one", options, default)
+        if picked == 1:
             done = self.brain_claude()
-        else:
+        elif picked == 2:
             done = self.brain_local()
+        else:
+            done = self.brain_one_machine()
         if not done:
             self.say("The brain is not set up yet. Run june setup again to finish it.")
 
@@ -444,6 +448,53 @@ class Wizard:
         main = self.pick_model("Main model", models, str(gpu.get("main_model", "")))
         fast = self.pick_model("Fast model", models, str(gpu.get("fast_model") or main))
         self.save({"brain": {"provider": "local"}, "machines": {"gpu": {"base_url": url, "main_model": main, "fast_model": fast}}})
+        return True
+
+    def brain_one_machine(self) -> bool:
+        """June and the model runtime on this one computer: loopback addresses, a context that fits the memory,
+        and a plain word about what will be slow. Nothing is downloaded or started."""
+        try:
+            models = catalog.load()
+        except catalog.CatalogError as problem:
+            self.say(str(problem))
+            return False
+        total = catalog.memory_gb()
+        self.say(f"This computer has {total:g} GB of memory." if total else "Could not read this computer's memory, so June cannot say what fits.")
+        start = catalog.where_to_start(total, models)
+        if start:
+            self.say(f"A good model to start with here: {start.id} ({start.license}, about {catalog.size_text(start.size_gb)}).")
+        elif total:
+            self.say("None of the models on June's list fits here with the context June needs. Pick a smaller one, or use Claude.")
+        gpu = self.view.gpu
+        runtime = self.pick_runtime(str(gpu.get("base_url") or ""))
+        url = runtime.url.replace("localhost", "127.0.0.1")  # the loopback address: only this computer can reach it
+        self.say("Both programs run here, so June talks to the model server on 127.0.0.1 and nothing else can reach it.")
+        sized = catalog.context_for(start, total, models) if start and total else None
+        if runtime is LLAMACPP and start:
+            context, slots = sized or (models.context_tokens, 2)
+            self.say("Start it with: " + catalog.llama_command(start, context=context, slots=slots, port=urlsplit(url).port or 9931))
+        for _ in range(ATTEMPTS):
+            typed = self.text("Model server address", url)
+            url = normalize_models_url(typed) if typed else url
+            seen = look_at(url, timeout=5.0)
+            if seen.models is not None:
+                break
+            self.say_not_answering(runtime, url, seen)
+            if not self.yes("Try again?", True):
+                if start:
+                    self.save({"brain": {"provider": "local"}, "machines": {"gpu": {"base_url": url, "main_model": start.id, "fast_model": start.id}}})
+                    self.say(f"Saved the address and {start.id}. June cannot think until the model server runs. Then check with: june models test")
+                return bool(start)
+        else:
+            return False
+        self.say_models(runtime, worth_picking(seen))
+        picks = worth_picking(seen)
+        wanted = start.id if start and start.id in picks else str(gpu.get("main_model", ""))
+        main = self.pick_model("Main model", picks, wanted)
+        fast = self.pick_model("Fast model", picks, str(gpu.get("fast_model") or main))
+        self.save({"brain": {"provider": "local"}, "machines": {"gpu": {"base_url": url, "main_model": main, "fast_model": fast}}})
+        self.say("What will be slow: the model and June share this computer's memory and processor. A long answer, a big mail job and June's browser can slow each other down, and the first answer after a restart waits while the model loads.")
+        self.say("Measure it on this machine with: june models test")
         return True
 
     # 4. How the phone reaches June

@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import CONTRACT_VERSION, __version__, hardening, sandbox, zones
+from . import CONTRACT_VERSION, __version__, hardening, rooms, sandbox, zones
 from .autonomy import Autonomy
 from .budgets import KEYS, Budgets
 from .checks import ANTHROPIC_VERSION, Tools, _kind_of, answer, chromium_installed, claude_answers, healthy, playwright_present
@@ -342,6 +342,7 @@ class Doctor:
             self.bitwarden(),
             self.soul(),
             self.command_sandbox(),
+            Line("Workroom", *rooms.doctor_line(self.settings)),
             self.split(),
             self.budgets(),
             *self.autonomy(),

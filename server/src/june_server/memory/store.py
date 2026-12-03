@@ -30,7 +30,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import pagefile
+from . import categories, pagefile
 from .pagefile import FOLDERS, ORIGINS, Fact, Image, Page, PageFormatError, Past, Source
 
 try:  # one writer across processes too, where the system can lock a file
@@ -79,6 +79,14 @@ class Removed(WikiError):
 _CLASH = re.compile(r"<<<<<<< [^\n]*\n(?P<ours>.*?)\|\|\|\|\|\|\| [^\n]*\n(?P<base>.*?)=======\n(?P<theirs>.*?)>>>>>>> [^\n]*\n", re.DOTALL)
 
 
+_FACT_END = re.compile(r" \^(fact_[A-Za-z0-9_]+)$")
+
+
+def _untagged(text: str) -> str:
+    """Page lines with the tags part of every fact taken off."""
+    return "".join(pagefile.strip_tags(line) + "\n" for line in text.splitlines())
+
+
 def _header_lines(text: str) -> dict[str, str] | None:
     """The ``key: value`` lines of a block, if every line is a page header line."""
     found = {}
@@ -111,7 +119,7 @@ def _settle_header(ours: dict[str, str], base: dict[str, str], theirs: dict[str,
 def _settle(text: str) -> str | None:
     """A page file a revert stopped on, with the clashes that are only page header lines settled; None if
     any other clash is left (a fact added right after the one being taken back, say: later changes built
-    on it), or the page would not read back as itself.
+    on it); a clash where the later edits only added tags to the lines being taken back goes to the undo, or the page would not read back as itself.
 
     Every edit of a page changes its ``updated:`` line, so any two edits of a page clash there, whatever
     they are about.
@@ -119,9 +127,18 @@ def _settle(text: str) -> str | None:
 
     def settle(found: re.Match) -> str:
         headers = [_header_lines(found[name]) for name in ("ours", "base", "theirs")]
-        if any(header is None for header in headers):
-            raise ValueError("a clash in more than the header")
-        return _settle_header(*headers)
+        if all(header is not None for header in headers):
+            return _settle_header(*headers)
+        # Later edits only tagged the facts the undo touches (the background tagger, or you): the undo wins, but
+        # a fact that stays keeps the tags it has now.
+        if _untagged(found["ours"]) == found["base"]:
+            mine = {m[1]: line for line in found["ours"].splitlines() if (m := _FACT_END.search(line))}
+            kept = []
+            for line in found["theirs"].splitlines():
+                tagged = mine.get(m[1]) if (m := _FACT_END.search(line)) else None
+                kept.append(tagged if tagged is not None and pagefile.strip_tags(tagged) == line else line)
+            return "".join(line + "\n" for line in kept)
+        raise ValueError("a clash in more than the header")
 
     if not _CLASH.search(text):
         return None  # no clash to settle: the file is unmerged for another reason (it was deleted, say)
@@ -149,6 +166,14 @@ def origin_for(by: str, source: Source | None, origin: str | None) -> str:
             raise WikiError(f"origin must be one of {', '.join(ORIGINS)}")
         return origin
     return "yours" if source is not None and source.kind == "chat" else "outside"
+
+
+def _tagged(fact: Fact, given: list[str] | None) -> list[str] | None:
+    """What a new fact is about: what the caller says, else the rules for anything that isn't yours.
+    What you wrote yourself is left undecided: it is yours, and nothing holds it back."""
+    if given is not None:
+        return categories.clean(given)
+    return None if fact.origin == "yours" else categories.rules_for(fact)
 
 
 def _decision_key(source: Source | None, text: str) -> str | None:
@@ -479,9 +504,12 @@ class WikiStore:
         source: Source | None = None,
         image: Image | None = None,
         origin: str | None = None,
+        categories: list[str] | None = None,
         **commit,
     ) -> Fact:
-        """A new fact. ``origin`` says where it came from: see ``origin_for`` for what it is when left out."""
+        """A new fact. ``origin`` says where it came from: see ``origin_for`` for what it is when left out.
+        ``categories`` says what it is about (``categories.py``); left out, the rules decide for anything that isn't
+        yours."""
         # Read the page and change it as one step. Read before the lock and another writer's batch
         # can commit in between, and this write puts the older copy of the page back.
         with self._lock:
@@ -508,6 +536,7 @@ class WikiStore:
                         image=image,
                         origin=origin_for(by, source, origin),
                     )
+                    fact.categories = _tagged(fact, categories)
                     fact.kept = decided == "kept"
                     page.facts.append(fact)
                     self._write(page)
@@ -533,6 +562,7 @@ class WikiStore:
         by: str = "june",
         source: Source | None = None,
         origin: str | None = None,
+        categories: list[str] | None = None,
         **commit,
     ) -> Fact:
         """A newer version of a fact. The old words move to the page's history."""
@@ -551,6 +581,7 @@ class WikiStore:
                 source=source,
                 origin=origin_for(by, source, origin),
             )
+            new.categories = _tagged(new, categories)
             page.facts[page.facts.index(old)] = new
             page.history.append(Past(date=new.date, text=old.text, replaced_by=new.id))
             self._write(page)
@@ -592,6 +623,35 @@ class WikiStore:
             page.summary_origin = origin_for(by, None, origin)
             self._write(page)
             return copy.deepcopy(page)
+
+    def set_categories(self, page_id: str, fact_id: str, names: list[str], *, by: str = "you", **commit) -> Fact:
+        """Say what a fact is about (``[]``: none of health, money, location). What you decide stays: the tagger
+        only looks at facts nobody has decided on."""
+        names = categories.clean(names)
+        title = self.get(page_id).title
+        with self.batch(f"Tag a fact on {title}", by=by, **commit):
+            page = self.get(page_id)  # as it is under the lock: another process may have changed it
+            fact = self._fact(page, fact_id, by)
+            if fact.categories != names:
+                fact.categories = names
+                self._write(page, keep_time=True)
+            return copy.deepcopy(fact)
+
+    def tag_untagged(self, **commit) -> int:
+        """Give the rules' tags to every fact nobody has decided on yet, in one commit. Returns how many facts changed.
+        The pages are read again under the lock, so a change another process just made (a review decision) is kept."""
+        if not any(fact.categories is None and fact.origin != "yours" for page in self.pages() for fact in page.facts):
+            return 0  # a hint only: nothing is decided from this look
+        changed = 0
+        with self.batch("Tag facts by what they are about", **commit):
+            for page in self.pages():
+                todo = [fact for fact in page.facts if fact.categories is None and fact.origin != "yours"]
+                for fact in todo:
+                    fact.categories = categories.rules_for(fact)
+                if todo:
+                    self._write(page, keep_time=True)
+                    changed += len(todo)
+        return changed
 
     def _review_file(self, page_id: str) -> Path:
         return self.root / REVIEW_FOLDER / f"{page_id}.json"
@@ -779,12 +839,14 @@ class WikiStore:
         return self.changed_since(before)
 
     def _settled(self) -> bool:
-        """After a revert stopped on conflicts: whether they were only page header lines (see ``_settle``),
+        """After a revert stopped on conflicts: whether they were only page header lines or tags (see ``_settle``),
         now settled so the undo can go on."""
         names = self._git("diff", "--name-only", "--diff-filter=U", check=False).split()
         if not names:
             return False
         for name in names:
+            if self._tags_only_delete(name):
+                continue
             try:
                 settled = _settle((self.root / name).read_text(encoding="utf-8"))
             except OSError:
@@ -792,6 +854,18 @@ class WikiStore:
             if settled is None:
                 return False
             (self.root / name).write_text(settled, encoding="utf-8")
-        self._git("add", "--", *names)
+            self._git("add", "--", name)
         self._git("revert", "--quit", check=False)
+        return True
+
+    def _tags_only_delete(self, name: str) -> bool:
+        """The undo deletes a page that later edits changed only by tagging its facts (git reports a file changed on one
+        side and deleted on the other, with no markers in it). The undo wins: the page goes."""
+        stages = self._git("ls-files", "-u", "--", name, check=False).split("\n")
+        if sorted(line.split()[2] for line in stages if line.strip()) != ["1", "2"]:
+            return False
+        base, ours = (self._git("show", f":{stage}:{name}", check=False) for stage in ("1", "2"))
+        if _untagged(ours) != _untagged(base):
+            return False
+        self._git("rm", "-q", "-f", "--", name)
         return True

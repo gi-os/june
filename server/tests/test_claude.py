@@ -362,6 +362,7 @@ def test_a_call_on_claude_uses_the_fast_model(on_claude, fake_claude):
     body = fake_claude.calls[-1].body
     assert body["model"] == "claude-haiku-5-5" and body["thinking"] == {"type": "disabled"} and body["output_config"] == {"effort": "low"}
     assert "tools" not in body and "## This is a voice call" in body["system"]
+    assert all(c.body.get("max_tokens") != 1 for c in fake_claude.calls)  # no warm-up: on Claude it's a paid call for nothing
     history = on_claude.get("/v1/chat/messages").json()
     assert (history[-1]["where"], history[-1]["model"]) == ("cloud", "claude-haiku-5-5")
 
