@@ -25,6 +25,7 @@ from fake_anthropic import fake_claude  # noqa: F401  (a fixture)
 from june_keys import wire
 from june_keys.client import KeysClient, KeysError
 from june_keys.daemon import Keys, KeysConfig, serve
+from june_keys.records import Records
 from june_reader import messages as reader
 from june_server import clock, doctor, hardening, zones
 from june_server.browser import origin_of
@@ -244,6 +245,15 @@ def test_a_record_that_was_tampered_with_is_refused(start_keys):
     log.write_text("\n".join([*lines[:-1], json.dumps(entry, sort_keys=True, separators=(",", ":"))]) + "\n")
     with pytest.raises(KeysError, match="hash"):
         running.client.password("itm_1", "https://shop.example/login", record)
+
+
+def test_a_record_older_than_a_day_is_refused(start_keys):
+    start_keys()
+    sentinel = start_keys.sentinel
+    record = approved(sentinel, "browser.signin", "https://shop.example/login")
+    assert Records(sentinel.audit_path, hours=24).check(record, "browser.signin", "https://shop.example")[0] == ""
+    later = Records(sentinel.audit_path, hours=24, now=lambda: dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=25))
+    assert later.check(record, "browser.signin", "https://shop.example") == ("The gate's record is too old.", "")
 
 
 def test_a_login_only_goes_to_the_site_it_is_saved_for_and_only_https(start_keys):
