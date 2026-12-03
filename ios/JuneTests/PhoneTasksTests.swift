@@ -691,3 +691,33 @@ struct RemindersLinkTests {
         #expect(!app.remindersRoute && app.detail == nil)
     }
 }
+
+/// `june://reminders` is on the list of links the app follows, and takes nothing extra.
+struct RemindersDeepLinkTests {
+    private func parse(_ text: String, from origin: DeepLink.Origin = .server) -> DeepLink? {
+        URL(string: text).flatMap { DeepLink.parse($0, from: origin) }
+    }
+
+    @Test func theRemindersLinkOpensTheScreen() {
+        #expect(parse("june://reminders") == .reminders)
+        #expect(parse("june://reminders", from: .outside) == .reminders)
+    }
+
+    @Test func extraPartsAreDropped() {
+        #expect(parse("june://reminders/today") == nil)
+        #expect(parse("june://reminders?list=Home") == nil)
+        #expect(parse("june://reminders#x") == nil)
+    }
+
+    @Test func aLinkActionFollowsIt() async {
+        let suite = "RemindersDeepLinkTests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        await MainActor.run {
+            let app = AppStore(defaults: defaults)
+            app.showWelcome = false
+            app.perform(Action(id: "act_r", label: "Reminders", kind: .link, target: "june://reminders"))
+            #expect(app.remindersRoute)
+        }
+    }
+}
