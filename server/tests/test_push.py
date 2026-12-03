@@ -894,3 +894,28 @@ def test_the_model_box_news_held_by_quiet_hours_is_sent_when_they_end(phone, fak
     sweep(phone)
     until(lambda: len(fake.pushes) == 1)
     assert fake.pushes[0].body["aps"]["alert"]["title"] == "June can't think right now"
+
+
+def test_an_outage_that_came_and_went_during_quiet_hours_is_not_pushed_after(phone, fake, now):
+    now["now"] = at(23, 0)
+    notifier = june(phone).notifier
+    notifier.notify(Note(kind="needs_you", key="brain:down", title="June can't think right now", card_id="card_brain_down"))
+    sweep(phone)
+    notifier.notify(Note(kind="needs_you", key="brain:back", title="June is back", card_id="card_brain_down"))
+    sweep(phone)
+    now["now"] = at(7, 30, day=3)
+    sweep(phone)
+    assert fake.pushes == []  # it is over: nothing to say about it
+
+
+def test_model_box_news_waits_out_quiet_hours_that_last_most_of_a_day(phone, fake, now):
+    now["now"] = at(18, 30)
+    june(phone).notifier.store.patch(push.NotificationPatch(quiet={"from": "18:00", "to": "12:00"}))
+    june(phone).notifier.notify(Note(kind="needs_you", key="brain:down", title="June can't think right now", card_id="card_brain_down"))
+    sweep(phone)
+    now["now"] = at(11, 0, day=3)  # sixteen and a half hours on, quiet hours still hold it
+    sweep(phone)
+    assert fake.pushes == []
+    now["now"] = at(12, 30, day=3)
+    sweep(phone)
+    until(lambda: len(fake.pushes) == 1)

@@ -72,7 +72,7 @@ MOST_TITLE, MOST_BODY = 80, 140
 LEDGER_DAYS = 30
 MOST_TRIES = 3  # a push that keeps failing for a reason that may pass is tried this many times, then dropped
 HELD_FOR = dt.timedelta(hours=6)  # a push the gate held back is looked at again for this long
-BRAIN_HELD_FOR = dt.timedelta(hours=16)  # the model box's news is told once, so it waits out the longest quiet hours
+BRAIN_HELD_FOR = dt.timedelta(hours=30)  # the model box's news is told once, so it waits out the longest quiet hours (under a day)
 RECENT_REMINDER = dt.timedelta(hours=12)  # a reminder that came due longer ago than this isn't pushed late
 DATE_ONLY_REMINDER_AT = "09:00"  # a reminder with a day and no time comes through at this hour
 
@@ -864,6 +864,9 @@ class Notifier:
                 note = dataclasses.replace(note, private=True)  # kept home by today's settings, whatever they were when it was made
             if in_quiet_hours(settings, now) and note.kind != "reminders":
                 if note.kind == "needs_you":
+                    if note.key == "brain:back" and self._parked.pop("brain:down", None) is not None:
+                        self.store.mark(note.key, note.kind)
+                        return "dropped"  # it went down and came back while they were asleep: nothing to tell
                     if note.key.startswith("brain:"):
                         self._parked.setdefault(note.key, (note, now))  # told once: nothing else builds it again
                     return "held"  # waits for the end of the quiet hours, unless it expires first
