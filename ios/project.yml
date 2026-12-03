@@ -32,6 +32,13 @@ targets:
         ENABLE_PREVIEWS: YES
         SUPPORTS_MACCATALYST: NO
         SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: YES
+    # Push notifications. `development` is what Xcode writes for a capability; exporting for TestFlight and the App Store
+    # re-signs with the distribution profile, which makes it `production` (ios/release.sh). A free Apple ID can't sign this
+    # capability, so ios/install.sh builds without the file.
+    entitlements:
+      path: June/June.entitlements
+      properties:
+        aps-environment: development
     info:
       path: June/Info.plist
       properties:
@@ -55,6 +62,8 @@ targets:
           - audio
           # Background refresh: June does what the server asked of the phone (add to Reminders) while the app is closed.
           - fetch
+          # Silent pushes: the server wakes the phone for work it has for it (PushWake).
+          - remote-notification
         BGTaskSchedulerPermittedIdentifiers:
           - $(PRODUCT_BUNDLE_IDENTIFIER).tasks
         NSCameraUsageDescription: June uses the camera when you take a photo to show it, and to scan the code your computer shows when you set June up.
