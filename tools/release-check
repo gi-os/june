@@ -340,6 +340,9 @@ class Checker:
                 # judge the whole run
                 (waiting if r["status"] != "completed" else broken).add(r["workflowName"])
                 continue
+            listed = {job["name"] for job in jobs}
+            for name in sorted(REQUIRED_JOBS - listed):
+                waiting.add(f"CI / {name}")  # not started yet: GitHub lists a job only once it is set up
             for job in jobs:
                 if job["status"] == "completed" and job["conclusion"] in GREEN:
                     continue
@@ -386,6 +389,8 @@ GREEN = ("success", "skipped", "neutral")
 # CI's jobs that build and test the iPhone app (.github/workflows/ci.yml). A release is what the home server
 # installs, so they warn instead of stopping it.
 IPHONE_JOBS = {"ios", "ios-ui"}
+# CI's jobs that must be there and pass before a release, even while GitHub hasn't listed them yet.
+REQUIRED_JOBS = {"detect", "server"}
 
 
 def commands(tag, version):

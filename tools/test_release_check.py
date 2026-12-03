@@ -398,6 +398,9 @@ class ReleaseCheckTest(unittest.TestCase):
                                          ("server", "completed", "failure"))), "CI failed on this commit: CI / server")
         self.assertFails(self.check(**ci("in_progress", "", ("detect", "completed", "success"),
                                          ("server", "in_progress", ""))), "still running on this commit: CI / server")
+        # GitHub has listed only detect so far: the server job hasn't started, so it isn't green
+        self.assertFails(self.check(**ci("in_progress", "", ("detect", "completed", "success"))),
+                         "still running on this commit: CI / server")
         # a cancelled server job isn't green either
         self.assertFails(self.check(**ci("completed", "cancelled", ("detect", "completed", "success"),
                                          ("server", "completed", "cancelled"))), "CI failed on this commit: CI / server")
