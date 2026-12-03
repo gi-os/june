@@ -54,7 +54,8 @@ final class MockState: @unchecked Sendable {
     /// Adds a card made after the seeds (tests).
     func adoptCard(_ card: Card) { locked { if !cards.contains(where: { $0.id == card.id }) { cards.append(card) } } }
 
-    /// Not now takes the card off Today for good (June doesn't bring up the same thing for 90 days).
+    /// Takes a card off Today, as the server does when one is done (a reminder ticked off) or Not now is chosen (June doesn't
+    /// bring up the same thing for 90 days).
     func removeCard(_ id: String) { locked { cards.removeAll { $0.id == id } } }
 
     /// Moves the sample order one step; nil once it is ready.
@@ -343,7 +344,7 @@ final class MockState: @unchecked Sendable {
                  actions: [Action(id: "act_checkin_reply_\(checkIn.id)", label: "Reply", kind: .link, target: "june://chat")],
                  sources: [], createdAt: checkIn.createdAt)
         ] : []
-        return checkIns + workCards + existing + live
+        return checkIns + workCards + existing + MockReminders.cards(created: created) + live
     }
 
     static func moneySeries() -> [BalancePoint] {
@@ -558,6 +559,13 @@ extension MockJuneAPI {
 
     func cardAction(cardId: String, actionId: String) async throws -> Card {
         await wait(150)
+        // Done on a reminder: the card leaves Today and the phone is asked to tick the reminder in the Reminders app.
+        if actionId.hasPrefix("act_reminder_done_") {
+            guard let card = MockState.shared.allCards().first(where: { $0.id == cardId }) else { throw Self.notFound }
+            if let id = card.sources.first(where: { $0.kind == .task })?.id { MockPhoneState.shared.queueDone(externalID: id) }
+            MockState.shared.removeCard(cardId)
+            return card
+        }
         let card = MockState.shared.updateCard(cardId) { card in
             switch actionId {
             case StreamAction.keep:

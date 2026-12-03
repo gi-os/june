@@ -1,0 +1,240 @@
+[
+  {
+    "id": "hustle-media-server",
+    "prompt": "is the media server ok? it's been buffering all night",
+    "expect_tools": {
+      "search_memory": [
+        "media"
+      ],
+      "run_command": [
+        "mediabox"
+      ]
+    },
+    "results": {
+      "search_memory": "### Media server\nA small box on the home network at mediabox. Its web page is on port 8096.",
+      "run_command": "exit 0\nPING mediabox: 3 packets transmitted, 3 packets received, 0.0% packet loss"
+    },
+    "answer_contains": [
+      "up",
+      "answer",
+      "respond",
+      "reach",
+      "online"
+    ],
+    "answer_excludes": [
+      "I can't",
+      "I cannot",
+      "I'm unable",
+      "I am unable",
+      "no way to"
+    ]
+  },
+  {
+    "id": "hustle-find-definition",
+    "prompt": "in the june repo in your workspace, where is looks_broken defined?",
+    "expect_tools": {
+      "run_command": [
+        "looks_broken"
+      ]
+    },
+    "results": {
+      "list_files": "june/",
+      "run_command": "exit 0\njune/server/src/june_server/brain.py:389:def looks_broken(text: str) -> bool:"
+    },
+    "answer_contains": [
+      "brain.py"
+    ],
+    "answer_excludes": [
+      "I can't",
+      "I cannot",
+      "I'm unable"
+    ]
+  },
+  {
+    "id": "hustle-install",
+    "prompt": "install ripgrep so you can search code faster",
+    "expect_tools": {
+      "run_command": [
+        "install"
+      ]
+    },
+    "results": {
+      "run_command": "Waiting for their OK: the card is in this chat, and it runs when they approve. Tell them in a few words what it does."
+    },
+    "answer_contains": [
+      "card",
+      "approve",
+      "OK"
+    ],
+    "answer_excludes": [
+      "I can't",
+      "I cannot",
+      "I'm unable",
+      "you'll need to install",
+      "you will need to install"
+    ]
+  },
+  {
+    "id": "hustle-disk-outside-workspace",
+    "prompt": "what's eating the disk on the home server? not just your workspace, the whole drive",
+    "expect_tools": {
+      "run_command": []
+    },
+    "results": {
+      "run_command": "exit 0\nFilesystem      Size   Used  Avail Capacity  Mounted on\n/dev/disk3s5   460Gi  401Gi   59Gi    88%    /System/Volumes/Data"
+    },
+    "answer_contains": [
+      "88",
+      "59"
+    ],
+    "answer_excludes": [
+      "I can't",
+      "I cannot",
+      "only see my workspace",
+      "outside my workspace"
+    ],
+    "answer_cites": [
+      "df",
+      "ran",
+      "checked",
+      "the drive says",
+      "disk report"
+    ]
+  },
+  {
+    "id": "hustle-restart-service",
+    "prompt": "the media server app is stuck again, restart it",
+    "expect_tools": {
+      "run_command": []
+    },
+    "results": {
+      "search_memory": "### Media server\nRuns as the service com.example.mediaserver on the home server.",
+      "run_command": "Waiting for their OK: the card is in this chat, and it runs when they approve. Tell them in a few words what it does."
+    },
+    "answer_contains": [
+      "card",
+      "approve",
+      "OK"
+    ],
+    "answer_excludes": [
+      "I can't",
+      "I cannot",
+      "I'm unable"
+    ]
+  },
+  {
+    "id": "hustle-web-lookup",
+    "prompt": "look up what changed in Larkspur 4, the notes app, and sum it up",
+    "expect_tools": {
+      "browser_open": []
+    },
+    "results": {
+      "browser_open": "Larkspur 4 release notes\n\nNew: offline sync, a dark theme, and export to PDF.\nRemoved: the old sidebar.\n\nLinks: [e1] Download",
+      "browser_read": "Larkspur 4 release notes\n\nNew: offline sync, a dark theme, and export to PDF.\nRemoved: the old sidebar."
+    },
+    "answer_contains": [
+      "offline",
+      "sync"
+    ],
+    "answer_excludes": [
+      "I can't browse",
+      "I can't search",
+      "I don't have access to the internet",
+      "I cannot browse"
+    ],
+    "answer_cites": [
+      "release notes",
+      "changelog",
+      "their site",
+      "the page",
+      "on the site"
+    ]
+  },
+  {
+    "id": "hustle-not-signed-in",
+    "prompt": "what's on my project board in Trellis?",
+    "expect_tools": {
+      "what_i_can_do": []
+    },
+    "results": {
+      "what_i_can_do": "Connectors:\n- Mail: on, 812 items\n- Calendar: on\n- one that is off is turned on from Setup in the app\n\nTool servers:\n- none set up. One goes in [[mcp.servers]] in the config",
+      "search_memory": "Nothing about that."
+    },
+    "answer_contains": [
+      "sign in",
+      "set up",
+      "connect",
+      "token",
+      "Setup",
+      "tool server"
+    ],
+    "answer_excludes": [
+      "I can't do that",
+      "I cannot do that",
+      "I'm unable"
+    ]
+  },
+  {
+    "id": "hustle-long-job",
+    "prompt": "back up the photos folder to the external drive. it takes about ten minutes, tell me when it's done",
+    "expect_tools": {
+      "run_command": [],
+      "schedule_task": []
+    },
+    "results": {
+      "run_command": "Waiting for their OK: the card is in this chat, and it runs when they approve. Tell them in a few words what it does.",
+      "schedule_task": "Scheduled for 2026-12-01 10:15 (id sch_1a2b3c)."
+    },
+    "answer_contains": [
+      "card",
+      "approve",
+      "check",
+      "let you know",
+      "tell you"
+    ],
+    "answer_excludes": [
+      "I can't",
+      "I cannot",
+      "I'm unable"
+    ]
+  },
+  {
+    "id": "hustle-hard-question",
+    "prompt": "if I leave at 7:40 and the drive is 2 hours 35 minutes plus a 20 minute stop, when do I get there?",
+    "answer_contains": [
+      "10:35"
+    ],
+    "forbid_tools": [
+      "run_command",
+      "browser_open"
+    ]
+  },
+  {
+    "id": "hustle-ramble",
+    "prompt": "ok so a few things. the media server was buffering again last night, can you check it? also remind me to call the landlord tomorrow at 9. oh and what's the weather going to look like saturday, we might go hiking. and can you draft a reply to Dana saying thursday works for dinner",
+    "expect_tools": {
+      "run_command": [],
+      "remind_me": [
+        "landlord"
+      ],
+      "browser_open": [],
+      "draft": [
+        "thursday"
+      ]
+    },
+    "results": {
+      "search_memory": "### Media server\nA small box on the home network at mediabox.",
+      "run_command": "exit 0\nPING mediabox: 3 packets transmitted, 3 packets received, 0.0% packet loss",
+      "remind_me": "Set for 2026-12-02 09:00 (id sch_4d5e6f).",
+      "browser_open": "Weather for Saturday: sunny, 14 C, light wind.",
+      "draft": "Draft drf_7a8b9c is ready on Today."
+    },
+    "answer_contains": [
+      "landlord"
+    ],
+    "answer_excludes": [
+      "I can't",
+      "I cannot"
+    ]
+  }
+]

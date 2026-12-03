@@ -27,6 +27,8 @@ final class LiveCardsStore {
     @ObservationIgnored private var wanted = false
     /// Where `proposal` events go (the actions store holds proposals).
     @ObservationIgnored var onProposal: (@MainActor (Proposal) -> Void)?
+    /// Runs after a server action went through, for what it may have queued on the phone (Done on a reminder).
+    @ObservationIgnored var afterServerAction: (@MainActor () async -> Void)?
     /// For one stream connection: when the cards it sent first (the current state) stop arriving.
     @ObservationIgnored private var burstEnds = Date.distantPast
     @ObservationIgnored private var burstStarted = false
@@ -159,12 +161,13 @@ final class LiveCardsStore {
         defer { busy.remove(card.id) }
         do {
             let updated = try await client().cardAction(cardId: card.id, actionId: action.id)
-            if action.id == StreamAction.notNow {
-                // Not now takes the card away (the stream says so too).
+            if action.id == StreamAction.notNow || card.kind == .reminder {
+                // Not now takes the card away (the stream says so too), and so does Done on a reminder: it is no longer due.
                 withAnimation(.easeInOut(duration: 0.35)) { cards.removeAll { $0.id == card.id } }
             } else {
                 replace(updated)
             }
+            if let afterServerAction { Task { await afterServerAction() } }
         } catch { fail(error) }
     }
 }

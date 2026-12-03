@@ -46,6 +46,7 @@ enum DetailRoute: Equatable {
     case draft(DraftRoute)
     case money
     case browser
+    case reminders
     case apps(AppsRoute)
     case wiki(String)
     case task(String)
@@ -78,6 +79,8 @@ final class AppStore {
     var moneyRoute = LaunchFlags.bool("JuneMoney")
     /// June's browser showing as a sheet or on the right page.
     var browserRoute = false
+    /// The Reminders screen showing as a sheet or on the right page.
+    var remindersRoute = false
     /// The apps June made, showing as a sheet or on the right page. `-JuneApp app_budget` opens one on launch.
     var appsRoute: AppsRoute?
     let launchAppID = LaunchFlags.string("JuneApp")
@@ -142,7 +145,8 @@ final class AppStore {
     /// For a waiting reply (by its placeholder id): the server's id for the message, and the local bubble of yours.
     private(set) var queuedIDs: [String: (server: String, local: String?)] = [:]
     @ObservationIgnored private var cancelledPending: Set<String> = []
-    @ObservationIgnored private var followedSteers: Set<String> = []
+    /// Steer notes that became a message: message id → the notes it holds, in order.
+    @ObservationIgnored private var followedSteers: [String: [String]] = [:]
     @ObservationIgnored private var lastHandoff: Handoff?
     /// Notes sent to June while she works in main, with their status.
     private(set) var steerNotes: [Steer] = []
@@ -181,6 +185,7 @@ final class AppStore {
         if let draft = draftRoute { return .draft(draft) }
         if moneyRoute { return .money }
         if browserRoute { return .browser }
+        if remindersRoute { return .reminders }
         if let route = appsRoute { return .apps(route) }
         if let page = wikiRoute { return .wiki(page.id) }
         if tab == .desk, let id = deskTaskID { return .task(id) }
@@ -193,6 +198,7 @@ final class AppStore {
         if draftRoute != nil { draftRoute = nil; return }
         if moneyRoute { moneyRoute = false; return }
         if browserRoute { browserRoute = false; return }
+        if remindersRoute { remindersRoute = false; return }
         if appsRoute != nil { appsRoute = nil; return }
         if wikiRoute != nil { wikiRoute = nil; return }
         deskTaskID = nil
@@ -236,6 +242,9 @@ final class AppStore {
         Keychain.remove(Keys.legacyToken)   // single-slot token from the first builds
         refreshPairing()
         rebuildAPI()
+        // `-JuneReminders YES` opens the Reminders screen at launch (screenshots and UI tests). After `rebuildAPI`,
+        // which closes every screen.
+        if UserDefaults.standard.bool(forKey: "JuneReminders") { remindersRoute = true }
     }
 
     // MARK: Connection
@@ -434,7 +443,7 @@ final class AppStore {
     /// The data itself is cleared by `loadAll`.
     /// Doesn't touch `loadTask`: `reload()` already replaced it with the load for the new connection.
     func resetForNewConnection() {
-        proposalRoute = nil; draftRoute = nil; wikiRoute = nil; moneyRoute = false; browserRoute = false; deskTaskID = nil; meetingRoute = nil
+        proposalRoute = nil; draftRoute = nil; wikiRoute = nil; moneyRoute = false; browserRoute = false; remindersRoute = false; deskTaskID = nil; meetingRoute = nil
         appsRoute = nil
         showDeskNotice = false
         ratings = [:]; undone = []; undoing = []
@@ -550,9 +559,11 @@ final class AppStore {
     }
 
     /// On the spread the right page holds one thing at a time, so the newest pick wins: call this before setting a route.
-    private func clearDetailRoutes() {
-        guard isWide else { return }
-        proposalRoute = nil; draftRoute = nil; moneyRoute = false; browserRoute = false; appsRoute = nil; wikiRoute = nil; deskTaskID = nil
+    /// `always` also clears on a phone, where the sheet picker gives older routes priority: Apps and Reminders use it so
+    /// their own link opens at once, even over the other one.
+    private func clearDetailRoutes(always: Bool = false) {
+        guard isWide || always else { return }
+        proposalRoute = nil; draftRoute = nil; moneyRoute = false; browserRoute = false; remindersRoute = false; appsRoute = nil; wikiRoute = nil; deskTaskID = nil
     }
 
     /// A tab chosen from the menu or the keyboard: what covers the tabs goes (on the phone layout, the details are sheets; on
@@ -570,7 +581,7 @@ final class AppStore {
     /// Shows the apps June made, or one of them: a sheet on the phone, the right page on the spread.
     func openApps(_ id: String? = nil) {
         if showSettings { applyServerAddress() }
-        clearDetailRoutes()
+        clearDetailRoutes(always: true)
         showSettings = false
         appsRoute = AppsRoute(app: id)
     }
@@ -586,6 +597,14 @@ final class AppStore {
         clearDetailRoutes()
         showSettings = false
         browserRoute = true
+    }
+
+    /// Shows the Reminders screen: a sheet on the phone, the right page on the spread. Settings closes first.
+    func openReminders() {
+        if showSettings { applyServerAddress() }
+        clearDetailRoutes(always: true)
+        showSettings = false
+        remindersRoute = true
     }
 
     func openPage(_ id: String) {
@@ -610,6 +629,7 @@ final class AppStore {
         switch link {
         case .pair: break
         case .browser: openBrowser()
+        case .reminders: openReminders()
         case .apps(let id): openApps(id)
         case .meeting(let id): meetingRoute = id
         case .screen(let tab, let detail):
@@ -827,7 +847,9 @@ final class AppStore {
         let before = lastHandoff
         let mine = Handoff()
         lastHandoff = mine
-        Task { await send(text, images: images, api: api, after: before, handoff: mine) }
+        // The model picked now is the one this message goes with, even if it waits behind another.
+        let chosen = agent
+        Task { await send(text, images: images, agent: chosen, api: api, after: before, handoff: mine) }
         return true
     }
 
@@ -841,7 +863,7 @@ final class AppStore {
         _ = start(text, images: images, api: api)
     }
 
-    private func send(_ trimmed: String, images: [ImageRef], api: any JuneAPI, after before: Handoff?, handoff: Handoff) async {
+    private func send(_ trimmed: String, images: [ImageRef], agent: SendMessageRequest.Agent, api: any JuneAPI, after before: Handoff?, handoff: Handoff) async {
         defer { sendingCount -= 1; handoff.finish() }
         let mine = "local_\(UUID().uuidString)"
         var failed = false
@@ -870,19 +892,21 @@ final class AppStore {
         messages.append(Message(id: pending, role: .june, text: "", createdAt: .now,
                                 memory: [], tools: [], skills: [], model: nil))
         let stream = api.sendMessage(text: trimmed, agent: agent, images: uploaded.map(\.id))
-        failed = await consume(stream, pending: pending, mine: mine, handoff: handoff)
+        let result = await consume(stream, pending: pending, mine: mine, handoff: handoff)
+        failed = result.failed
         if cancelledPending.remove(pending) != nil {
             // Taken back before June started on it: neither sent nor failed, and nothing is left on screen.
             messages.removeAll { $0.id == pending || $0.id == mine }
             return
         }
-        if failed { failedMessageIDs.insert(mine) } else { await reconcileSent(local: mine, text: trimmed, api: api) }
+        if failed { failedMessageIDs.insert(mine) } else { await reconcileSent(local: mine, text: trimmed, serverID: result.queuedID, api: api) }
     }
 
     /// Reads a reply's events into its placeholder. Answers true when it failed. The first event means the server has the
     /// message, so the next one may go.
-    private func consume(_ stream: AsyncThrowingStream<ChatEvent, Error>, pending: String, mine: String?, handoff: Handoff?) async -> Bool {
+    private func consume(_ stream: AsyncThrowingStream<ChatEvent, Error>, pending: String, mine: String?, handoff: Handoff?) async -> (failed: Bool, queuedID: String?) {
         var failed = false
+        var queuedID: String?
         func update(_ change: (inout Message) -> Void) {
             guard let i = messages.firstIndex(where: { $0.id == pending }) else { return }
             change(&messages[i])
@@ -894,6 +918,7 @@ final class AppStore {
                 case .queued(let id, let position):
                     queuedPositions[pending] = position
                     queuedIDs[pending] = (id, mine)
+                    queuedID = id
                 case .steer(let note): upsertSteer(note)
                 case .delta(let piece):
                     queuedPositions[pending] = nil
@@ -925,7 +950,7 @@ final class AppStore {
                 messages[i].id = "local_\(UUID().uuidString)"
             }
         }
-        return failed
+        return (failed, queuedID)
     }
 
     // MARK: Taking a waiting message back
@@ -952,13 +977,20 @@ final class AppStore {
 
     // MARK: Matching a sent message to the server's copy
 
-    /// The server's copy of a message just sent: the newest message of yours with the same words that isn't one already shown.
+    /// The server's copy of a message just sent, when it can only be one: the message of yours with the same words that isn't
+    /// already shown. With two of them (the same words sent twice) nothing can tell which is which, so none is picked.
     nonisolated static func matchSent(text: String, in history: [Message], knownIDs: Set<String>) -> Message? {
-        history.last { $0.role == .you && $0.text == text && !knownIDs.contains($0.id) }
+        let candidates = history.filter { $0.role == .you && $0.text == text && !knownIDs.contains($0.id) }
+        return candidates.count == 1 ? candidates[0] : nil
     }
 
     /// Gives a sent message the server's id once the reply is in, so it can start a thread. Quiet when it can't tell.
-    private func reconcileSent(local: String, text: String, api: any JuneAPI) async {
+    private func reconcileSent(local: String, text: String, serverID: String?, api: any JuneAPI) async {
+        // A message that waited was given its id by the `queued` event: no guessing.
+        if let serverID, let i = messages.firstIndex(where: { $0.id == local }), !messages.contains(where: { $0.id == serverID }) {
+            messages[i].id = serverID
+            return
+        }
         guard let history = try? await api.chatMessages(before: nil, limit: 8, thread: nil),
               let match = Self.matchSent(text: text, in: history, knownIDs: Set(messages.map(\.id))),
               let i = messages.firstIndex(where: { $0.id == local }) else { return }
@@ -970,8 +1002,16 @@ final class AppStore {
     /// June didn't read a note before her reply ended, so the server sent it as your next message and is answering it. Shows
     /// the note as your message and follows the reply. Once per message, since several notes can become one.
     func followSentSteer(_ note: Steer) {
-        guard note.status == .sent, let id = note.messageId, !followedSteers.contains(id), let api else { return }
-        followedSteers.insert(id)
+        guard note.status == .sent, let id = note.messageId, let api else { return }
+        if var texts = followedSteers[id] {
+            // Another note that went in the same message: the bubble holds all of them.
+            guard !texts.contains(note.text) else { return }
+            texts.append(note.text)
+            followedSteers[id] = texts
+            if let i = messages.firstIndex(where: { $0.id == id }) { messages[i].text = texts.joined(separator: "\n") }
+            return
+        }
+        followedSteers[id] = [note.text]
         if !messages.contains(where: { $0.id == id }) {
             messages.append(Message(id: id, role: .you, text: note.text, createdAt: note.at ?? .now, memory: [], tools: [], skills: [], model: nil))
         }
