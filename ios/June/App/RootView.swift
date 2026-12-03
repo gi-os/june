@@ -3,6 +3,7 @@ import SwiftUI
 struct RootView: View {
     @Environment(AppStore.self) private var store
     @Environment(SetupStore.self) private var setupStore
+    @Environment(ThreadsStore.self) private var threads
 
     /// Presents setup when the server wants it (or `-JuneSetup YES`) and the person hasn't closed it.
     private var setupBinding: Binding<Bool> {
@@ -14,7 +15,7 @@ struct RootView: View {
     /// Other details are sheets on the phone and show on the spread in the same order as `AppStore.detail`.
     private enum RootSheet: Identifiable, Equatable {
         case welcome, setup, settings
-        case proposal(String), draft(DraftRoute), money, browser, apps(AppsRoute), wiki(WikiRoute), meeting(String)
+        case proposal(String), draft(DraftRoute), money, browser, reminders, apps(AppsRoute), wiki(WikiRoute), meeting(String)
 
         var id: String {
             switch self {
@@ -25,6 +26,7 @@ struct RootView: View {
             case .draft(let route): "draft:\(route.id)"
             case .money: "money"
             case .browser: "browser"
+            case .reminders: "reminders"
             case .apps: "apps"   // one sheet while you move between apps, so folding keeps your place
             case .wiki(let route): "wiki:\(route.id)"
             case .meeting(let id): "meeting:\(id)"
@@ -42,6 +44,7 @@ struct RootView: View {
         if let draft = store.draftRoute { return .draft(draft) }
         if store.moneyRoute { return .money }
         if store.browserRoute { return .browser }
+        if store.remindersRoute { return .reminders }
         if let route = store.appsRoute { return .apps(route) }
         if let page = store.wikiRoute { return .wiki(page) }
         return nil
@@ -57,6 +60,7 @@ struct RootView: View {
         case .draft: store.draftRoute = nil
         case .money: store.moneyRoute = false
         case .browser: store.browserRoute = false
+        case .reminders: store.remindersRoute = false
         case .apps: store.appsRoute = nil
         case .wiki: store.wikiRoute = nil
         case .meeting: store.meetingRoute = nil
@@ -73,6 +77,7 @@ struct RootView: View {
         case .draft(let route): DraftSheet(draftID: route.id, fallbackText: route.text)
         case .money: MoneyView()
         case .browser: BrowserView()
+        case .reminders: RemindersView()
         case .apps(let route): AppsView(opening: route.app)
         case .wiki(let route): WikiPageView(pageID: route.id)
         case .meeting(let id): MeetingView(id: id)
@@ -92,7 +97,9 @@ struct RootView: View {
                 }
                 // Only while no other sheet is up; every sheet above carries its own, so a cloud question
                 // is always reachable.
-                .consentSheet(wide: sheetsWide, enabled: activeSheet(wide: wide) == nil)
+                .consentSheet(wide: sheetsWide, enabled: activeSheet(wide: wide) == nil && threads.open == nil)
+                // A side thread, from Chat or from a card.
+                .sheet(item: Bindable(threads).open) { ThreadView(thread: $0) }
                 .environment(\.juneWide, wide)
         }
         .background(Color.paper.ignoresSafeArea())

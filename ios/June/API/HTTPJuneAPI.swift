@@ -208,18 +208,19 @@ struct HTTPJuneAPI: JuneAPI {
 
     // MARK: Chat
 
-    func chatMessages(before: String?, limit: Int) async throws -> [Message] {
+    func chatMessages(before: String?, limit: Int, thread: String?) async throws -> [Message] {
         try await send([Message].self, makeRequest("GET", "chat/messages",
-            query: [.init(name: "before", value: before), .init(name: "limit", value: String(limit))]))
+            query: [.init(name: "before", value: before), .init(name: "limit", value: String(limit)),
+                    .init(name: "thread", value: thread)]))
     }
 
-    func sendMessage(text: String, agent: SendMessageRequest.Agent?, images: [String]) -> AsyncThrowingStream<ChatEvent, Error> {
+    func sendMessage(text: String, agent: SendMessageRequest.Agent?, images: [String], thread: String?) -> AsyncThrowingStream<ChatEvent, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
                 do {
                     let req = try makeRequest("POST", "chat/messages",
                                               body: SendMessageRequest(text: text, agent: agent ?? .auto,
-                                                                       images: images.isEmpty ? nil : images), sse: true)
+                                                                       images: images.isEmpty ? nil : images, thread: thread), sse: true)
                     let decoder = JuneCoding.makeDecoder()
                     for try await (name, data) in events(req) {
                         if let event = Self.chatEvent(name: name, data: data, decoder: decoder) {
@@ -240,6 +241,7 @@ struct HTTPJuneAPI: JuneAPI {
         struct Summary: Decodable { var summary: String }
         struct Skill: Decodable { var name: String; var event: Message.Skill.Event }
         struct Failure: Decodable { var code: String; var message: String }
+        struct Queued: Decodable { var id: String; var position: Int }
         switch name {
         case "delta": return (try? decoder.decode(Text.self, from: data)).map { .delta($0.text) }
         case "memory": return (try? decoder.decode(MemoryRef.self, from: data)).map { .memory($0) }
@@ -247,6 +249,8 @@ struct HTTPJuneAPI: JuneAPI {
         case "skill": return (try? decoder.decode(Skill.self, from: data)).map { .skill(name: $0.name, event: $0.event) }
         case "proposal": return (try? decoder.decode(Proposal.self, from: data)).map { .proposal($0) }
         case "consent": return (try? decoder.decode(Consent.self, from: data)).map { .consent($0) }
+        case "queued": return (try? decoder.decode(Queued.self, from: data)).map { .queued(id: $0.id, position: $0.position) }
+        case "steer": return (try? decoder.decode(Steer.self, from: data)).map { .steer($0) }
         case "done": return (try? decoder.decode(Message.self, from: data)).map { .done($0) }
         case "error": return (try? decoder.decode(Failure.self, from: data)).map { .error(code: $0.code, message: $0.message) }
         default: return nil
@@ -442,6 +446,178 @@ struct HTTPJuneAPI: JuneAPI {
         try await send(Device.self, makeRequest("PUT", "devices/keys", body: keys))
     }
 
+    // MARK: Threads, queue and steer
+
+    func threads(archived: Bool) async throws -> [ChatThread] {
+        try await send(ThreadList.self, makeRequest("GET", "chat/threads",
+            query: archived ? [.init(name: "archived", value: "true")] : [])).elements
+    }
+
+    func createThread(from: ChatThread.From) async throws -> ChatThread {
+        try await send(ChatThread.self, makeRequest("POST", "chat/threads", body: NewThreadRequest(from: from)))
+    }
+
+    func patchThread(id: String, title: String?, archived: Bool?) async throws -> ChatThread {
+        guard Self.isPlainID(id) else { throw JuneAPIError.badResponse }
+        return try await send(ChatThread.self, makeRequest("PATCH", "chat/threads/\(id)", body: ThreadPatch(title: title, archived: archived)))
+    }
+
+    func chatQueue(thread: String?) async throws -> ChatQueue {
+        try await send(ChatQueue.self, makeRequest("GET", "chat/queue", query: [.init(name: "thread", value: thread)]))
+    }
+
+    func cancelQueued(id: String) async throws {
+        guard Self.isPlainID(id) else { throw JuneAPIError.badResponse }
+        try await sendEmpty(makeRequest("DELETE", "chat/queue/\(id)"))   // 204
+    }
+
+    func replyStream(messageID: String) -> AsyncThrowingStream<ChatEvent, Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    guard Self.isPlainID(messageID) else { throw JuneAPIError.badResponse }
+                    let req = try makeRequest("GET", "chat/messages/\(messageID)/reply", sse: true)
+                    let decoder = JuneCoding.makeDecoder()
+                    for try await (name, data) in events(req) {
+                        if let event = Self.chatEvent(name: name, data: data, decoder: decoder) { continuation.yield(event) }
+                    }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    func steer(text: String, thread: String?) async throws -> Steer {
+        try await send(Steer.self, makeRequest("POST", "chat/steer", body: SteerRequest(text: text, thread: thread)))
+    }
+
+    func steerTask(id: String, text: String) async throws -> Steer {
+        guard Self.isPlainID(id) else { throw JuneAPIError.badResponse }
+        return try await send(Steer.self, makeRequest("POST", "tasks/\(id)/steer", body: SteerRequest(text: text, thread: nil)))
+    }
+
+    /// Letters, digits, `_` and `-`, up to 64: what a thread, message or task id is made of. Nothing else goes into a path.
+    static func isPlainID(_ id: String) -> Bool {
+        !id.isEmpty && id.count <= 64 && id.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-") }
+    }
+
+    private struct ThreadPatch: Encodable, Sendable { var title: String?; var archived: Bool? }
+
+    /// Keeps the threads it can read, so one odd entry doesn't hide the rest.
+    private struct ThreadList: Decodable {
+        var elements: [ChatThread]
+        init(from decoder: Decoder) throws {
+            var container = try decoder.unkeyedContainer()
+            var items: [ChatThread] = []
+            while !container.isAtEnd {
+                if let item = try? container.decode(ChatThread.self) { items.append(item) } else { _ = try? container.decode(Skip.self) }
+            }
+            elements = items
+        }
+        private struct Skip: Decodable {}
+    }
+
+    // MARK: Profile and instructions
+
+    func pinned() async throws -> Pinned {
+        try await send(Pinned.self, makeRequest("GET", "settings/pinned"))
+    }
+
+    func patchPinned(_ patch: PinnedPatch) async throws -> Pinned {
+        try await send(Pinned.self, makeRequest("PATCH", "settings/pinned", body: patch))
+    }
+
+    // MARK: The gate, devices and autonomy
+
+    func gate() async throws -> Gate {
+        try await send(Gate.self, makeRequest("GET", "gate"))
+    }
+
+    func pauseGate(why: String?) async throws -> Gate {
+        try await send(Gate.self, makeRequest("POST", "gate/pause", body: PauseRequest(why: why)))
+    }
+
+    func resumeGate() async throws -> GateResume {
+        try await send(GateResume.self, makeRequest("POST", "gate/resume", body: EmptyBody()))
+    }
+
+    func devices() async throws -> [Device] {
+        try await send(TolerantList<Device>.self, makeRequest("GET", "devices")).elements
+    }
+
+    func unpairDevice(id: String) async throws {
+        // Ids start with `dev_`; anything else never goes into the path.
+        guard Self.isSafePathID(id) else { throw JuneAPIError.badResponse }
+        try await sendEmpty(makeRequest("DELETE", "devices/\(id)"))   // 204
+    }
+
+    func autonomy() async throws -> Autonomy {
+        try await send(Autonomy.self, makeRequest("GET", "settings/autonomy"))
+    }
+
+    func patchAutonomy(_ patch: AutonomyPatch) async throws -> AutonomyChange {
+        try await send(AutonomyChange.self, makeRequest("PATCH", "settings/autonomy", body: patch))
+    }
+
+    /// Letters, digits, `_` and `-`, up to 64: what an id is made of.
+    static func isSafePathID(_ id: String) -> Bool {
+        !id.isEmpty && id.count <= 64 && id.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-") }
+    }
+
+    private struct PauseRequest: Encodable, Sendable { var why: String? }
+    private struct EmptyBody: Encodable, Sendable {}
+
+    // MARK: Jobs
+
+    func jobs() async throws -> [Job] {
+        try await send(JobList.self, makeRequest("GET", "jobs")).elements
+    }
+
+    func jobRuns(id: String, before: String?, limit: Int) async throws -> JobRuns {
+        guard Self.isJobID(id) else { throw JuneAPIError.badResponse }
+        return try await send(JobRuns.self, makeRequest("GET", "jobs/\(id)/runs",
+                                                         query: [.init(name: "before", value: before), .init(name: "limit", value: String(limit))]))
+    }
+
+    func patchJob(id: String, patch: JobPatch) async throws -> JobChange {
+        guard Self.isJobID(id) else { throw JuneAPIError.badResponse }
+        return try await send(JobChange.self, makeRequest("PATCH", "jobs/\(id)", body: patch))
+    }
+
+    func runJob(id: String) async throws -> Job {
+        guard Self.isJobID(id) else { throw JuneAPIError.badResponse }
+        return try await send(Job.self, makeRequest("POST", "jobs/\(id)/run", body: EmptyJobBody()))
+    }
+
+    func deleteJob(id: String) async throws {
+        guard Self.isJobID(id) else { throw JuneAPIError.badResponse }
+        try await sendEmpty(makeRequest("DELETE", "jobs/\(id)"))   // 204
+    }
+
+    /// Letters, digits, `_` and `-`, up to 64: what a job id is made of. Nothing else goes into a path.
+    static func isJobID(_ id: String) -> Bool {
+        !id.isEmpty && id.count <= 64 && id.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-") }
+    }
+
+    private struct EmptyJobBody: Encodable, Sendable {}
+
+    /// Keeps the jobs it can read, so one odd entry doesn't hide the rest.
+    private struct JobList: Decodable {
+        var elements: [Job]
+        init(from decoder: Decoder) throws {
+            var container = try decoder.unkeyedContainer()
+            var items: [Job] = []
+            while !container.isAtEnd {
+                if let item = try? container.decode(Job.self) { items.append(item) } else { _ = try? container.decode(Skip.self) }
+            }
+            elements = items
+        }
+        private struct Skip: Decodable {}
+    }
+
     // MARK: Live cards
 
     func todayStream() -> AsyncThrowingStream<TodayEvent, Error> {
@@ -525,6 +701,16 @@ struct HTTPJuneAPI: JuneAPI {
         req.timeoutInterval = Self.streamTimeout
         let (data, response) = try await session.upload(for: req, fromFile: fileURL)
         try check(response, data: data)   // 202
+    }
+
+    // MARK: On the phone (v0.9)
+
+    func phoneTasks() async throws -> [PhoneTask] {
+        try await send(LossyList<PhoneTask>.self, makeRequest("GET", "phone/tasks")).elements
+    }
+
+    func reportPhoneTask(id: String, report: PhoneTaskReport) async throws {
+        try await sendEmpty(makeRequest("POST", "phone/tasks/\(id)", body: report))
     }
 
     // MARK: Money
