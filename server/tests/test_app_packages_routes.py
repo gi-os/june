@@ -163,3 +163,39 @@ def test_opening_an_app_that_needs_its_settings_runs_nothing_until_they_are_set(
     changed = client.patch(f"/v1/apps/{install_id}", json={"settings": {"branch": "Riverside"}})
     assert changed.status_code == 200 and changed.json()["app"]["blocks"] == [{"type": "text", "text": "Hours at Riverside"}]
     assert ok(client.get(f"/v1/apps/{install_id}"), contract.APP_VIEW)["blocks"] == [{"type": "text", "text": "Hours at Riverside"}]
+
+
+def test_countdown_keeps_its_101st_date_and_removes_it_through_its_own_action(client, tmp_path):
+    from june_server.app_packages.catalog import CHECKOUT
+
+    state = client.app.state.june
+    rig = make_rig(tmp_path)
+    state.packages = rig.packages
+    install_id = client.portal.call(rig.install, CHECKOUT / "apps" / "june.countdown", "catalog")
+    rig.packages.store.save_state(install_id, {"dates": [{"title": f"Day {n}", "date": "2027-01-01"} for n in range(100)]})
+    ok(client.get(f"/v1/apps/{install_id}"), contract.APP_VIEW)
+
+    def rows(view):
+        return [item for block in view["blocks"] if block["type"] == "list" for item in block["items"]]
+
+    added = ok(client.post(f"/v1/apps/{install_id}/actions/add", json={"values": {"title": "Dentist", "date": "2027-02-01"}}), contract.ACTION_RESULT)
+    assert len(rows(added["view"])) == 101 and rows(added["view"])[-1]["title"] == "Dentist"
+    assert sum(block["type"] == "list" for block in added["view"]["blocks"]) == 2  # 100 rows a list at most
+    removed = ok(client.post(f"/v1/apps/{install_id}/actions/remove-100", json={}), contract.ACTION_RESULT)
+    assert len(rows(removed["view"])) == 100 and all(row["title"] != "Dentist" for row in rows(removed["view"]))
+
+
+def test_an_action_that_cant_run_or_fails_is_a_409_and_the_owner_keeps_what_they_typed(client, tmp_path):
+    state = client.app.state.june
+    rig = make_rig(tmp_path)
+    state.packages = rig.packages
+    install_id = client.portal.call(rig.install, write_app(tmp_path / "tips", manifest=FORM_MANIFEST, view=FORM_VIEW))
+    ok(client.get(f"/v1/apps/{install_id}"), contract.APP_VIEW)
+    (rig.packages.store.package_dir(install_id) / "view.py").write_text("import sys\nsys.exit('broken now')\n")
+    failed = client.post(f"/v1/apps/{install_id}/actions/add", json={"values": {"amount": "12.50"}})
+    assert failed.status_code == 409 and "couldn't do that" in failed.json()["error"]["message"], failed.text
+    rig.packages.runtime.backend = None  # the workroom went away: opening shows the last view, an action is refused
+    opened = ok(client.get(f"/v1/apps/{install_id}"), contract.APP_VIEW)
+    assert opened["status"] == "needs_workroom"
+    refused = client.post(f"/v1/apps/{install_id}/actions/add", json={"values": {"amount": "12.50"}})
+    assert refused.status_code == 409 and "can't do that now" in refused.json()["error"]["message"], refused.text

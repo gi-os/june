@@ -14,6 +14,7 @@ from fastapi import APIRouter, Depends, Response
 
 from .. import gate as hands
 from ..app_packages.packages import unset
+from ..app_packages.runtime import RunFailed
 from ..app_models import ActionBody, ActionResult, AppSummary, AppView, actions_in, check_values, clean_blocks
 from ..deps import OUT, get_state
 from ..errors import ApiError, not_found
@@ -31,21 +32,29 @@ async def running(state: State, app_id: str, what: str, work):
 
 
 async def package_view(state: State, app_id: str, action: str | None = None, values: dict | None = None) -> AppView:
-    """An installed package's view. Its view part runs, as ``app.run``, unless the app is paused (an action is then
-    ``409``) or has no view, or this server can't run it, or a required setting isn't set yet: then the last good view,
-    with ``problem`` saying why."""
+    """An installed package's view. Its view part runs, as ``app.run``, unless the app is paused or has no view, or this
+    server can't run it, or a required setting isn't set yet: then opening it shows the last good view, with ``problem``
+    saying why. An action never comes back as the last view when it didn't run: it is a ``409`` that says why, so the
+    phone keeps what was typed."""
     packages = state.packages
     record = packages.get(app_id)
     manifest = packages.store.manifest(record)
     if record.paused and action:
         raise ApiError(409, "paused", f"{record.name} is paused")
+    runs = bool(manifest.view) and packages.status(record, manifest) not in ("paused", "needs_workroom") and not unset(record, manifest)
+    if action and not runs:
+        why = packages.view(app_id).get("problem") or ("It has no page" if not manifest.view else "It can't run on this server")
+        raise ApiError(409, "conflict", f"{record.name} can't do that now: {why[0].lower()}{why[1:]}")
     if action:  # as for a 0.9 app: an action the last view offers, with its form's values checked (a 422 names the field)
         known = actions_in(clean_blocks(packages.store.view(app_id))[0])
         if action not in known:
             raise not_found("Action")
         values = check_values(known[action], values)
-    if manifest.view and packages.status(record, manifest) not in ("paused", "needs_workroom") and not unset(record, manifest):
-        acted = await state.gate.act("app.run", app_id, "", None, hands.app_view(packages, app_id, action, values), says="")
+    if runs:
+        try:
+            acted = await state.gate.act("app.run", app_id, "", None, hands.app_view(packages, app_id, action, values, strict=bool(action)), says="")
+        except RunFailed as problem:  # only an action's run raises: the owner's values weren't taken
+            raise ApiError(409, "conflict", f"{record.name} couldn't do that: {str(problem).rstrip('.')[:160]}") from None
         if not acted.ran:
             raise ApiError(409, "conflict", acted.why_not or "June isn't running apps right now.")
     return AppView.model_validate(packages.view(app_id))
