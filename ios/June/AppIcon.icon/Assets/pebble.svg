@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <radialGradient id="clay" gradientUnits="userSpaceOnUse" cx="422" cy="385" r="420">
+      <stop offset="0" stop-color="#F0BCA0"/>
+      <stop offset="0.27" stop-color="#E5A888"/>
+      <stop offset="0.55" stop-color="#D68B66"/>
+      <stop offset="0.82" stop-color="#B86A4A"/>
+      <stop offset="1" stop-color="#A65838"/>
+    </radialGradient>
+  </defs>
+  <path fill="url(#clay)" d="M546.44 276C685.93 276 799 392.23 799 535.6C799 652.91 665.37 748 500.52 748C348.35 748 225 663.47 225 559.2C225 402.79 368.91 276 546.44 276Z"/>
+</svg>
