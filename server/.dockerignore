@@ -2,7 +2,9 @@
 .venv/
 data/
 tests/
-docs/
+docs/*
+# The model list goes into the package.
+!docs/models.json
 deploy/
 **/__pycache__/
 .pytest_cache/

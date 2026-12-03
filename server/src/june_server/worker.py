@@ -60,8 +60,10 @@ from .brain import ModelError, describe, looks_broken, recall, scheduled, tidy
 from .errors import ApiError
 from .importer import CALENDAR_PAGE, REMINDERS_PAGE, _LOOKS_LIKE_A_NAME, _local, _source_id, clean, clean_fact
 from .life import _event_line, _hhmm
+from .memory.categories import about
 from .memory.pagefile import Page, Source as PageSource
-from .memory.store import ChangedSince, NoSuchPage, OwnersWord, UndoConflict, WikiError
+from .memory.review import held
+from .memory.store import ChangedSince, NoSuchPage, OwnersWord, UndoConflict, WikiError, least_trusted
 from .models import Change, Question
 
 log = logging.getLogger("june.worker")
@@ -187,6 +189,22 @@ def title_words(title: str) -> list[str]:
     return words[1:] if len(words) > 1 and words[0] in ("the", "a", "an") else words
 
 
+def visible(page: Page) -> list:
+    """The facts a night job may read: not those waiting in the owner's review list (``memory/review.py``)."""
+    return [fact for fact in page.facts if not held(fact)]
+
+
+def seen_as(page: Page) -> str:
+    """What a night job read of a page, for its attempt key: the ids of the facts it may read. A fact the owner keeps,
+    adds or takes out changes it, so the job looks again, even when the count comes back to what it was."""
+    return hashlib.sha256(",".join(sorted(fact.id for fact in visible(page))).encode()).hexdigest()[:12]
+
+
+def shown_facts(page: Page, most: int = 12) -> list:
+    """The facts a night job puts in front of its model, newest first."""
+    return sorted(visible(page), key=lambda fact: fact.date, reverse=True)[:most]
+
+
 def review_digest(*pages: Page) -> str:
     """A fingerprint of what pages say: names, summaries and facts, without fact ids (a sync that rewrites
     a fact gives it a new id and says the same). A decision about pages is for these words only."""
@@ -197,7 +215,7 @@ def review_digest(*pages: Page) -> str:
             sorted(page.aliases),
             page.summary,
             page.summary_by,
-            [(fact.date.isoformat(), fact.text, fact.set_by, fact.source.id if fact.source else None) for fact in page.facts],
+            [(fact.date.isoformat(), fact.text, fact.set_by, fact.source.id if fact.source else None) for fact in visible(page)],
         ]
         for page in pages
     ]
@@ -264,7 +282,9 @@ def fact_category(source: PageSource | None) -> str | None:
 
 
 def categories_of(page: Page) -> set[str]:
-    return {category for fact in page.facts if (category := fact_category(fact.source))}
+    return {category for fact in page.facts if (category := fact_category(fact.source))} | {
+        category for fact in page.facts for category in about(fact)
+    }
 
 
 # What a Desk task's steps say when they only looked (see `State._use_tool` and `_browse`).
@@ -423,6 +443,16 @@ class Group:
         return hashlib.sha256(json.dumps([self.ids, self.items, self.line, self.context], sort_keys=True, default=str).encode()).hexdigest()[:16]
 
 
+# Sources whose items you wrote yourself. A fact learned from one of them alone is your own data; a fact
+# learned with the day's calendar beside it (an invite someone else wrote) or from anything else is outside.
+OWN_SOURCES = ("reminders", "photos", "location", "notes")
+
+
+def learned_origin(group: Group) -> str:
+    """Where a fact the night model learned from ``group`` came from."""
+    return "your_data" if group.source in OWN_SOURCES and not group.context else "outside"
+
+
 def describe_item(source: str, item: dict) -> str:
     """One item as a line for the model."""
     title, text, place = clean(item.get("title"), 160), clean(item.get("text"), 400), clean(item.get("place"), 80)
@@ -457,6 +487,7 @@ class Worker:
         self.why = "idle"  # why nothing is running, from the last look
         self.changes: dict[str, dict] = {}  # Learned entries made here, by id
         self.jobs = [
+            ("tag", self._tag),
             ("import", self._import),
             ("day", self._day),
             ("tidy", self._tidy),
@@ -469,6 +500,7 @@ class Worker:
         self._loop_job: asyncio.Task | None = None
         self._one_at_a_time = asyncio.Lock()
         self._busy = 0
+        self.calls = 0  # calls open now
         self._last_busy = -1e9
         self._inflight: asyncio.Task | None = None
         self._cancels = False  # whether a call under way is cut off when chat starts
@@ -559,6 +591,17 @@ class Worker:
         finally:
             self._busy -= 1
             self._last_busy = self.mono()
+
+    @contextlib.contextmanager
+    def on_call(self):
+        """A call is open. Background work and check-ins wait for the whole call, not just while June answers,
+        so nothing else uses the model between turns and what it read for the call stays cached."""
+        self.calls += 1
+        try:
+            with self.busy():
+                yield
+        finally:
+            self.calls -= 1
 
     def interrupt(self) -> None:
         """Cut off a background call under way on the local model, so it's free for you at once."""
@@ -1092,7 +1135,7 @@ class Worker:
             try:
                 written = importer.attach(
                     source, group.ids[0], page.id, fact, group.day, src, group.at,
-                    also=group.ids[1:MOST_MEMBERS], expect=group.expect, change=change, job="worker",
+                    also=group.ids[1:MOST_MEMBERS], expect=group.expect, origin=learned_origin(group), change=change, job="worker",
                 )
             except WikiError as problem:
                 log.info("Skipped a fact on %s: %s", page.title, problem)
@@ -1147,6 +1190,12 @@ class Worker:
 
     # --- 3. tidying memory ---
 
+    async def _tag(self) -> str | None:
+        """Tag the facts nobody has decided on (pages from before tags): the rules in ``memory/categories.py``, no model.
+        Until then a fact from mail or Messages stays home from a cloud model."""
+        count = await asyncio.to_thread(self.state.mine.store.tag_untagged, job="worker")
+        return f"tagged {plural(count, 'fact')}" if count else None
+
     async def _tidy(self) -> str | None:
         store = self.state.mine.store
         if made := await asyncio.to_thread(self._take_answers):
@@ -1173,8 +1222,7 @@ class Worker:
 
     @staticmethod
     def _facts_text(page: Page, most: int = 12) -> str:
-        newest = sorted(page.facts, key=lambda fact: fact.date, reverse=True)[:most]
-        return "\n".join(f"- {fact.date.isoformat()}: {fact.text}" for fact in newest)
+        return "\n".join(f"- {fact.date.isoformat()}: {fact.text}" for fact in shown_facts(page, most))
 
     async def _merge(self, pages: list[Page]) -> str | None:
         """One pair of pages that may be the same, if a model is clear that they are. Nothing is merged on a
@@ -1241,9 +1289,9 @@ class Worker:
 
     async def _summarize(self, pages: list[Page]) -> str | None:
         withheld = self._withheld()
-        lacking = sorted((p for p in pages if not p.summary and p.summary_by != "you" and len(p.facts) >= 2), key=lambda p: -len(p.facts))
+        lacking = sorted((p for p in pages if not p.summary and p.summary_by != "you" and len(visible(p)) >= 2), key=lambda p: -len(visible(p)))
         for page in lacking:
-            key = f"summary:{page.id}:{len(page.facts)}"
+            key = f"summary:{page.id}:{seen_as(page)}"
             if self._tried(key) or not self._page_allowed(page, withheld):
                 continue
             facts = self._facts_text(page)
@@ -1261,7 +1309,10 @@ class Worker:
             if len(line) < 12 or looks_broken(line) or not grounded(line, facts, [page.title]):
                 return f"no summary for {page.title}: the answer wasn't usable"
             try:
-                await asyncio.to_thread(self.state.mine.store.set_summary, page.id, line, change=self._change_id("summaries"), job="worker")
+                origin = least_trusted(fact.origin for fact in shown_facts(page))  # written from these, so as trusted as the least
+                await asyncio.to_thread(
+                    self.state.mine.store.set_summary, page.id, line, origin=origin, change=self._change_id("summaries"), job="worker"
+                )
             except WikiError as problem:
                 return f"no summary for {page.title}: {problem}"
             await asyncio.to_thread(self._reindex)
@@ -1274,14 +1325,18 @@ class Worker:
         todo = [
             page
             for page in sorted(pages, key=lambda p: p.updated, reverse=True)
-            if page.facts and self._page_allowed(page, withheld) and not self._tried(f"mentions:{page.id}:{len(page.facts)}")
+            if visible(page) and self._page_allowed(page, withheld) and not self._tried(f"mentions:{page.id}:{seen_as(page)}")
         ][:5]
         if not todo:
             return None
         lines: list[tuple[Page, object]] = []
         for page in todo:
-            lines += [(page, fact) for fact in sorted(page.facts, key=lambda fact: fact.date, reverse=True)[:3] if fact.source is not None and fact.set_by == "june"]
-        keys = [f"mentions:{page.id}:{len(page.facts)}" for page in todo]
+            lines += [
+                (page, fact)
+                for fact in sorted(visible(page), key=lambda fact: fact.date, reverse=True)[:3]
+                if fact.source is not None and fact.set_by == "june"
+            ]
+        keys = [f"mentions:{page.id}:{seen_as(page)}" for page in todo]
         if not lines:
             self._mark(*keys)
             return None
@@ -1323,7 +1378,7 @@ class Worker:
                 continue
             try:
                 new = store.create(kind, name, change=change, job="worker")
-                importer.copy_fact(fact.id, new.id, fact.text, fact.date, fact.source, change=change, job="worker")
+                importer.copy_fact(fact.id, new.id, fact.text, fact.date, fact.source, origin=fact.origin, change=change, job="worker")
                 store.link(new.id, page.title, change=change, job="worker")
                 store.link(page.id, new.title, change=change, job="worker")
             except WikiError as problem:
@@ -1506,14 +1561,18 @@ class Worker:
 
     # --- 5. Desk tasks the model let down ---
 
-    def task_started(self, task_id: str, agent_id: str, title: str, prompt: str) -> None:
-        """A Desk task began (`State.start_task`). Its prompt is kept, for starting it again if the model fails."""
+    def task_started(self, task_id: str, agent_id: str, title: str, prompt: str, *, trigger: str = "you", source: str = "") -> None:
+        """A Desk task began (`State.start_task`). Its prompt is kept, for starting it again if the model fails, with
+        what started it (``trigger``, ``source``): a scheduled run started again is still the schedule's, for grants
+        and for the outside text its job carries."""
         self.interrupt()
         if not self.state.real:
             return
         with self._kept_lock:
             tasks = self.kept.setdefault("tasks", {})
             tasks[task_id] = {"agent": agent_id, "title": title[:200], "prompt": prompt[:4000]}
+            if trigger and trigger != "you":
+                tasks[task_id] |= {"trigger": trigger, "source": source}
             while len(tasks) > MOST_TASKS_KEPT:
                 del tasks[next(iter(tasks))]
             self._save()
@@ -1540,7 +1599,7 @@ class Worker:
             with self._kept_lock:
                 kept["retried"] = True
                 self._save()
-            again = state.start_task(kept["title"], agent, kept["prompt"])
+            again = state.start_task(kept["title"], agent, kept["prompt"], trigger=kept.get("trigger") or "you", source=kept.get("source") or "")
             with self._kept_lock:
                 if again.id in self.kept.get("tasks", {}):
                     self.kept["tasks"][again.id]["retried"] = True  # once only

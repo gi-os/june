@@ -23,6 +23,9 @@ from ..memory.pagefile import KINDS
 from .redact import redact
 
 MOST_FACTS = 6
+# From someone the owner has never written to, a thread leaves at most this many facts waiting for the owner.
+# Two is enough to tell who wrote and what they want; the rest waits until the owner has seen the first ones.
+MOST_FIRST_TIME_FACTS = 2
 MOST_LINES = 8
 OWNER_WORDS = {"me", "i", "myself", "owner", "the owner", "user", "the user", "you"}
 # A card, account or phone number: nine digits in a row, or three groups of three or more. A date is not one.
