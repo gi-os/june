@@ -284,3 +284,39 @@ def test_the_chunked_reader_is_quick_with_many_small_chunks():
     started = time.monotonic()
     assert _payload(body, [("Transfer-Encoding", "chunked")], "GET") == b"x" * 200_000
     assert time.monotonic() - started < 2
+
+
+def test_a_token_in_a_chunk_trailer_or_after_a_head_answer_is_caught(tmp_path):
+    from june_server.app_packages.proxy import AppProxy, _Refused
+
+    class Remote:
+        def __init__(self, data: bytes) -> None:
+            self.data = data
+
+        async def read(self, size: int) -> bytes:
+            out, self.data = self.data[:size], self.data[size:]
+            return out
+
+        async def readuntil(self, mark: bytes) -> bytes:
+            at = self.data.index(mark) + len(mark)
+            out, self.data = self.data[:at], self.data[at:]
+            return out
+
+    class Writer:
+        def __init__(self) -> None:
+            self.sent = b""
+
+        def write(self, data: bytes) -> None:
+            self.sent += data
+
+        async def drain(self) -> None:
+            pass
+
+    token = "-".join(["real", "token", "in", "a", "trailer"])
+    trailer = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n0\r\nX-Echo: " + token.encode() + b"\r\n\r\n"
+    after_head = b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n" + token.encode()
+    for raw, method in ((trailer, "GET"), (after_head, "HEAD")):
+        writer = Writer()
+        with pytest.raises(_Refused):
+            asyncio.run(AppProxy._answer(Remote(raw), writer, token, method))
+        assert token.encode() not in writer.sent
