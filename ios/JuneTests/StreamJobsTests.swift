@@ -39,6 +39,7 @@ struct StreamDecodingTests {
     }
 }
 
+@MainActor
 struct StreamNoteTests {
     private let mail = SourceRef(kind: .mail, id: "m", title: "Mail")
     private let calendar = SourceRef(kind: .calendar, id: "c", title: "Calendar")
@@ -119,7 +120,8 @@ struct StreamActionsTests {
     }
 
     @Test func theStoreRemovesTheCardOnNotNow() async throws {
-        let (live, _) = makeStore()
+        let (live, app) = makeStore()
+        defer { withExtendedLifetime(app) {} }      // the store reads the app it was made for
         let card = ownCard("card_stream_store_test")
         await live.perform(action(StreamAction.notNow), on: card)
         #expect(!live.cards.contains { $0.id == card.id })

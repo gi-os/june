@@ -32,9 +32,10 @@ final class ThreadsStore {
     private(set) var byOrigin: [String: String] = [:]
 
     @ObservationIgnored private let resolveAPI: @MainActor () -> (any JuneAPI)?
-    @ObservationIgnored private weak var app: AppStore?
+    // Held strongly: the app doesn't hold this store, and a store that outlives its app (a test) must not read a dead one.
+    @ObservationIgnored private var app: AppStore?
     @ObservationIgnored private var generation = 0
-    init(app: AppStore) { self.app = app; resolveAPI = { [weak app] in app?.api } }
+    init(app: AppStore) { self.app = app; resolveAPI = { app.api } }
     init(api: any JuneAPI) { resolveAPI = { api } }
 
     func reset() {

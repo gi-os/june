@@ -323,12 +323,10 @@ def test_a_card_nobody_answers_says_nothing(model_chat, fake_model, decision):
 # --- from the second review ---
 
 
-async def _owner_says(june, text):
-    """A chat message from them, as the chat route sends it: kept first, then answered."""
-    june.add_your_message(text)
-    async for kind, value in june.think(text, june.local_brain):
-        if kind == "done":
-            june.keep(value)
+def _owner_says(june, text):
+    """A chat message from them, as the chat route takes it: while June works in the chat it waits its turn
+    (contract 0.11's queue), and it's in the chat once its turn comes."""
+    june.chat.send(text, None, "local", None)
 
 
 def test_a_message_sent_while_june_carries_on_is_answered_once_and_in_its_own_turn(model_chat, fake_model):
@@ -345,15 +343,15 @@ def test_a_message_sent_while_june_carries_on_is_answered_once_and_in_its_own_tu
                 model_chat.post(f"/v1/proposals/{data['id']}", json={"decision": "approve", "revision": 1})
                 until(lambda: june._carrying, WAIT)  # the wake-up is queued behind this turn
                 time.sleep(0.2)
-                meanwhile = model_chat.portal.start_task_soon(_owner_says, june, "what time is it")
-    meanwhile.result(timeout=WAIT)
+                model_chat.portal.call(_owner_says, june, "what time is it")
     settled(model_chat)
+    until(lambda: june.messages[-1].text == "it's about noon", WAIT)
     woke = next(c for c in fake_model.calls if str(c["messages"][-1]["content"]).startswith("(They approved it"))
     assert "what time is it" not in json.dumps(woke["messages"])  # not the wake-up's to answer
     answered = fake_model.calls[-1]["messages"]
     assert answered[-1]["content"] == "what time is it" and [m.get("content") for m in answered].count("what time is it") == 1
-    assert [m.text for m in june.messages[-5:]] == [  # kept as it happened: their new message came while June was writing
-        "make a file", "what time is it", "the card is up for you to look at when you have a moment", "ran it, the file is there", "it's about noon",
+    assert [m.text for m in june.messages[-5:]] == [  # their new message waited its turn, behind the wake-up
+        "make a file", "the card is up for you to look at when you have a moment", "ran it, the file is there", "what time is it", "it's about noon",
     ]
 
 
@@ -424,7 +422,9 @@ def test_a_hand_back_that_leads_to_another_ask_for_help_finishes_and_waits_again
 def test_a_chat_turn_the_app_walks_away_from_lets_the_next_one_run(model_chat, fake_model):
     june = model_chat.app.state.june
     fake_model.replies += [{"content": "a long answer that takes its time to come out", "slow": 0.2}, "hi again"]
-    with model_chat.stream("POST", "/v1/chat/messages", json={"text": "tell me a story", "agent": "local"}) as response:
+    # Asked to do something, not a question: the walked-away reply runs to its end (threads.py), and an answer to a
+    # question with nothing looked up would be asked for once more (hustle.py), taking the next reply.
+    with model_chat.stream("POST", "/v1/chat/messages", json={"text": "write me a story", "agent": "local"}) as response:
         for _ in response.iter_lines():
             break  # the app goes away after the first line
     until(lambda: not june._chat_turn.locked(), WAIT)
