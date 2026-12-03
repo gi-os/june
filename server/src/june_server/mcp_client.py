@@ -263,6 +263,20 @@ class Link:
         return render(result), bool(getattr(result, "is_error", False))
 
 
+def _canonical(schema) -> str:
+    """A tool's input schema as one text, the same for two schemas that differ only in key order or in the order of ``required``
+    (which has no meaning)."""
+
+    def order(value):
+        if isinstance(value, dict):
+            return {key: (sorted(map(str, item)) if key == "required" and isinstance(item, list) else order(item)) for key, item in value.items()}
+        if isinstance(value, list):
+            return [order(item) for item in value]
+        return value
+
+    return json.dumps(order(schema or {}), sort_keys=True)
+
+
 class McpHub:
     """Every configured tool server, and the tools they offer under June's names.
 
@@ -361,8 +375,11 @@ class McpHub:
                     # Offered with the first allowed account's own description; an account the service describes differently
                     # (other arguments) is left out of this tool, so a call is never built from another account's schema.
                     tool = allowed[0][1]
-                    first = json.dumps(tool.input_schema or {}, sort_keys=True)
-                    allowed = [account for account, own in allowed if json.dumps(own.input_schema or {}, sort_keys=True) == first]
+                    first = _canonical(tool.input_schema)
+                    allowed = [(account, own) for account, own in allowed if _canonical(own.input_schema) == first]
+                    # It runs without asking only if the service describes it as a read to EVERY account that may use it.
+                    plain_read = all(self._extra.reads(server_name, own) for _, own in allowed)
+                    allowed = [account for account, _ in allowed]
                 schema = dict(tool.input_schema or {})
                 if len(json.dumps(schema)) > MOST_SCHEMA:
                     continue  # too big to be worth the model's room
@@ -371,7 +388,7 @@ class McpHub:
                     continue
                 name = tool_name(server_name, tool.name, set(names))
                 names[name] = (link.settings, tool.name)
-                if connector and self._extra.reads(server_name, tool):
+                if connector and plain_read:
                     at_once.add((server_name, tool.name))
                 schema.setdefault("type", "object")
                 if connector:

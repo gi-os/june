@@ -580,3 +580,70 @@ def test_signing_in_again_to_a_second_account_has_its_own_undo(home, acme):
     state.record_change = lambda *a, **k: seen.append(k)  # what is told to What June Did
     state.connectors.on_reconnected(entry, sign_in_id, work)
     assert seen and seen[0]["undo"].args == {"id": ACME, "account": work, "sign_in": sign_in_id}
+
+
+def test_declining_the_connection_after_a_scope_upgrade_puts_the_read_only_sign_in_back(real_settings, acme, fake_model):
+    client = start(settings_with(real_settings, acme, fake_model, read_scopes="pages.read", write_scopes="pages.write"))
+    try:
+        sign_in(client, acme, allow_changes=False)
+        state = client.app.state.june
+        main = state.connectors.items[ACME]
+        before = main.sign_in_id()
+        proposal = client.patch(f"/v1/sources/{ACME}/accounts/main", json={"mode": "ask"}).json()
+        assert client.get("/connectors/callback", params=query_of(acme.page(proposal["url"]))).status_code == 200
+        until(lambda: main.status == "connecting")
+        decide(client, waiting_ok(client), "deny")  # no to the new sign-in
+        until(lambda: main.status == "on")
+        assert main.sign_in_id() == before and main.approved and not main.allow_changes and main.mode == "read_only"  # as it was
+        assert state.connectors.active(ACME) == [main]
+        assert not main._previous_path().exists()  # nothing left over
+    finally:
+        client.__exit__(None, None, None)
+
+
+def _two_accounts_hub(first, second):
+    from types import SimpleNamespace as NS
+
+    from june_server.config import McpSettings
+    from june_server.mcp_client import McpHub
+
+    class Link_:
+        def __init__(self, tools): self.settings, self._tools = NS(name="con_x"), tools
+        async def tools(self): return self._tools
+
+    def account(account_id, label, tool):
+        return NS(account_id=account_id, shown_label=label, link=lambda: Link_([tool]), mode="ask")
+
+    main, work = account("main", "Main", first), account("a1", "Work", second)
+    extra = NS(links=lambda: {"con_x": Link_([])}, active=lambda server: [main, work], owns=lambda server: True, title=lambda server: "X",
+               allows=lambda acct, t: True, reads=lambda server, t: getattr(t.annotations, "read_only_hint", None) is True)
+    hub = McpHub(NS(mcp=McpSettings(), connectors=None), extra)
+    hub._links = {}
+    hub._all = lambda: {"con_x": Link_([])}
+    return hub
+
+
+def _tool(required, read_only):
+    from types import SimpleNamespace as NS
+
+    return NS(name="get_page", input_schema={"type": "object", "properties": {"id": {}, "workspace": {}}, "required": required}, description="",
+              annotations=NS(read_only_hint=read_only, destructive_hint=None))
+
+
+def test_schemas_that_differ_only_in_the_order_of_required_are_the_same_tool():
+    import asyncio
+
+    hub = _two_accounts_hub(_tool(["id", "workspace"], True), _tool(["workspace", "id"], True))
+    (one,) = asyncio.run(hub.definitions())
+    assert hub.accounts_for(one["function"]["name"]) == {"Main": "main", "Work": "a1"}
+
+
+def test_a_tool_runs_without_asking_only_if_every_account_that_may_use_it_has_it_as_a_read():
+    import asyncio
+
+    hub = _two_accounts_hub(_tool(["id"], True), _tool(["id"], False))  # the same arguments, but Work's is a change
+    (one,) = asyncio.run(hub.definitions())
+    assert hub.needs_ok(one["function"]["name"])  # asks: a call on Work would change something
+    hub = _two_accounts_hub(_tool(["id"], True), _tool(["id"], True))
+    (one,) = asyncio.run(hub.definitions())
+    assert not hub.needs_ok(one["function"]["name"])

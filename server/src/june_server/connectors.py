@@ -18,9 +18,11 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import logging
+import os
 import json
 import re
 import secrets
+import shutil
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -222,10 +224,36 @@ class Connector(McpSignIn):
         if done and staged.signed_in():
             # The new tokens replace the old, and they are a new sign-in in every way: the service may have answered as someone else,
             # so the owner's OK, the grants and the approvals for the old one don't carry over (``_signed_in`` asks again).
+            if live.signed_in():
+                shutil.copyfile(live.path, self._previous_path())  # what it had stays until the new sign-in is approved
+                os.chmod(self._previous_path(), 0o600)
             staged.path.replace(live.path)
             self.allow_changes = True
         else:
             staged.clear()  # cancelled or turned down: the account keeps the sign-in it had
+
+    def _previous_path(self):
+        return self.tokens.path.with_name(self.tokens.path.stem + ".previous.json")
+
+    def drop_previous(self) -> None:
+        if self.tokens is not None:
+            self._previous_path().unlink(missing_ok=True)
+
+    async def decline(self) -> None:
+        """The owner said no to a connection. A sign-in that only asked for more scopes puts back the one it replaced (still
+        connected, still approved); any other is signed out."""
+        previous = self._previous_path() if self.tokens is not None else None
+        if previous is not None and previous.exists():
+            self.generation += 1
+            self.cancel_sign_in()
+            await self.drop_link()
+            previous.replace(self.tokens.path)
+            self.allow_changes = False
+            self.expired = False
+            self.sign_in_changed(self.id, self.account_id)
+            self.status, self.detail = ("on", None) if self.approved else ("off", None)
+            return
+        await self.sign_out()
 
     def key_can_write(self) -> bool:
         """Whether this account's key can change things even where June may not: the service has no read scopes to ask for."""
@@ -251,6 +279,7 @@ class Connector(McpSignIn):
         if self.tokens is None or not self.tokens.signed_in():
             raise RuntimeError("signed out")  # signed out while the card waited
         await asyncio.to_thread(self.tokens.approve)
+        self.drop_previous()  # the new sign-in is the one now
         self.generation += 1
         self.expired = False
         self.status, self.detail = "on", None
@@ -311,6 +340,7 @@ class Connector(McpSignIn):
 
     async def sign_out(self) -> None:
         self.end_upgrade(False)
+        self.drop_previous()
         self.generation += 1
         self.sign_in_changed(self.id, self.account_id)
         self.cancel_sign_in()
