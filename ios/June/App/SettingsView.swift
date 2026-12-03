@@ -3,6 +3,7 @@ import SwiftUI
 struct SettingsView: View {
     @Environment(AppStore.self) private var store
     @Environment(PrivacyStore.self) private var privacy
+    @Environment(PinnedStore.self) private var pinned
     @Environment(GateStore.self) private var gate
     @Environment(\.dismiss) private var dismiss
     @State private var code = ""
@@ -46,6 +47,21 @@ struct SettingsView: View {
 
                 ConnectSection()
 
+                if pinned.available != false {
+                    Section {
+                        // These texts are saved to the server in use, so the typed address has to be the one in use first.
+                        if store.addressIsApplied {
+                            NavigationLink("Profile and instructions") { PinnedView() }
+                                .frame(minHeight: 44)
+                                .accessibilityIdentifier("openPinned")
+                        } else {
+                            LabeledContent("Profile and instructions", value: "").foregroundStyle(Color.ink3).frame(minHeight: 44)
+                        }
+                    } footer: {
+                        Text(store.addressIsApplied ? "Two short texts June always has in view." : "Press return on the address to use it, then open this.")
+                    }
+                }
+
                 Section {
                     NavigationLink("Sources") { SourcesScreen() }
                         .frame(minHeight: 44)
@@ -55,15 +71,33 @@ struct SettingsView: View {
 
                 if store.isPaired || store.useSampleData, gate.available != false {
                     Section {
-                        NavigationLink {
-                            GateView()
-                        } label: {
-                            LabeledContent("June's gate", value: gate.gate.map { $0.paused ? "Paused" : "" } ?? "")
+                        if store.addressIsApplied {
+                            NavigationLink {
+                                GateView()
+                            } label: {
+                                LabeledContent("June's gate", value: gate.gate.map { $0.paused ? "Paused" : "" } ?? "")
+                            }
+                            .frame(minHeight: 44)
+                            .accessibilityIdentifier("openGate")
+                        } else {
+                            LabeledContent("June's gate", value: "").foregroundStyle(Color.ink3).frame(minHeight: 44)
                         }
-                        .frame(minHeight: 44)
-                        .accessibilityIdentifier("openGate")
                     } footer: {
-                        Text("Pause June, see your devices, and choose what she does on her own.")
+                        Text(store.addressIsApplied ? "Pause June, see your devices, and choose what she does on her own."
+                                                    : "Press return on the address to use it, then open this.")
+                    }
+                } else if store.isPaired, gate.available == false, gate.devicesAvailable == true {
+                    // A server with devices and no gate: the devices are still here to see and unpair.
+                    Section {
+                        if store.addressIsApplied {
+                            NavigationLink("Devices") { DevicesView() }
+                                .frame(minHeight: 44)
+                                .accessibilityIdentifier("openDevices")
+                        } else {
+                            LabeledContent("Devices", value: "").foregroundStyle(Color.ink3).frame(minHeight: 44)
+                        }
+                    } footer: {
+                        Text(store.addressIsApplied ? "Phones and apps that can use June." : "Press return on the address to use it, then open this.")
                     }
                 }
 
@@ -212,6 +246,7 @@ struct SettingsView: View {
             }
         }
         .task { await privacy.load() }
+        .task { await pinned.load() }
         .task { await gate.load() }
         // Runs for Done and for a swipe down alike.
         .onDisappear {
