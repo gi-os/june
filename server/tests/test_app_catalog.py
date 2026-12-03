@@ -181,3 +181,40 @@ def test_a_broken_catalog_update_doesnt_stop_the_others(tmp_path):
     assert "couldn't update Countdown" in said
     watch = rig.packages.store.by_package("june.spending-watch")
     assert watch.paused and "Added up refunds wrong" in watch.paused_why
+
+
+@needs_ssh_keygen
+def test_a_rolled_back_update_isnt_put_in_again_until_a_newer_one_comes(tmp_path):
+    catalog, signer = signed_copy(tmp_path)
+    rig = make_rig(tmp_path / "rig")
+    rig.packages.catalog = Catalog(catalog, tmp_path / "serial", signers=signer.signers)
+    app = catalog / "apps" / "june.countdown"
+
+    def release(text: str, version_from: str, version_to: str, serial: int) -> str:
+        (app / "app.toml").write_text((app / "app.toml").read_text().replace(f'version = "{version_from}"', f'version = "{version_to}"'))
+        (app / "view.py").write_text((app / "view.py").read_text() + f"# {version_to}\n")
+        was = parse_index(text)
+        entry = was.find("june.countdown")
+        text = text.replace(f"serial = {was.serial}", f"serial = {serial}").replace(
+            f'version = "{entry.version}"\ndigest = "{entry.digest}"', f'version = "{version_to}"\ndigest = "{read(app, trusted=True, catalog=True).digest}"')
+        (catalog / "index.toml").write_text(text)
+        signer.sign(catalog)
+        return text
+
+    async def scenario():
+        proposal = await rig.packages.install_from_catalog("june.countdown")
+        assert (await rig.approve(proposal.id)).startswith("done")
+        record = rig.packages.store.by_package("june.countdown")
+        shipped = record.version
+        text = release((catalog / "index.toml").read_text(), shipped, "9.0.0", parse_index((catalog / "index.toml").read_text()).serial + 1)
+        assert await rig.packages.sync_catalog() == ["updated Countdown"]
+        await rig.packages.take_back_update(record.install_id, "9.0.0")  # the owner's Roll back in What June Did
+        unchanged = await rig.packages.sync_catalog()
+        held = rig.packages.store.get(record.install_id).version
+        release(text, "9.0.0", "9.0.1", parse_index(text).serial + 1)
+        newer = await rig.packages.sync_catalog()
+        return shipped, unchanged, held, newer, rig.packages.store.get(record.install_id).version
+
+    shipped, unchanged, held, newer, now = play(scenario)
+    assert unchanged == [] and held == shipped  # the same catalog again: the version rolled back from stays out
+    assert newer == ["updated Countdown"] and now == "9.0.1"  # a newer one goes in by itself
