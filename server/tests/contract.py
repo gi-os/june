@@ -83,7 +83,9 @@ def clock(value, path):
     assert isinstance(value, str) and _CLOCK.match(value), f"{path}: expected HH:MM, got {value!r}"
 
 
-ERROR_CODES = ("unauthorized", "invalid_code", "forbidden", "not_found", "method_not_allowed", "conflict", "invalid_request", "expired", "unavailable")
+ERROR_CODES = ("unauthorized", "invalid_code", "forbidden", "not_found", "method_not_allowed", "conflict", "invalid_request", "expired", "unavailable",
+               # Contract 0.10 (PR 124), served ahead of the doc.
+               "wrong_scope", "signature_required", "bad_signature", "over_limit", "paused")
 
 
 def code(value, path):
@@ -202,6 +204,20 @@ TRANSACTION = {
 }
 BALANCE_POINT = {"date": date, "balance": MONEY}
 
+def digest_hex(value, path):
+    assert isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value), f"{path}: not a SHA-256 in hex: {value!r}"
+
+
+def base64url(value, path):
+    assert isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_-]+", value), f"{path}: not base64url: {value!r}"
+
+
+INTENT = {
+    "v": size, "proposal_id": prefixed("prop_"), "revision": size, "kind": text, "tier": OneOf("tap", "auth"),
+    "target": text, "origin": Opt(text), "amount": Opt(decimal), "currency": Opt(currency), "digest": digest_hex,
+    "expires_at": iso_time, "nonce": base64url, "trigger": Opt(OneOf("you", "schedule", "app")), "source": Opt(text),
+}
+
 PROPOSAL = {
     "id": prefixed("prop_"),
     "kind": OneOf("order", "booking", "purchase", "email", "message", "calendar", "reminder", "payment", "other"),
@@ -216,6 +232,11 @@ PROPOSAL = {
     "image": Opt(IMAGE_REF),
     "status": OneOf("waiting", "approved", "denied", "done", "failed", "expired"),
     "result": Opt(text),
+    # Contract 0.10 (PR 124), served ahead of the doc.
+    "tier": Opt(OneOf("tap", "auth")),
+    "intent": Opt(INTENT),
+    "grant_options": Opt([OneOf("once", "task", "until")]),
+    "read_outside": Opt(boolean),
     "approved_by": Opt({"device_id": Opt(ident), "name": Opt(text), "signed_with": OneOf("tap", "auth", "none"), "at": iso_time}),
 }
 
@@ -261,9 +282,14 @@ ERROR = {"error": {"code": code, "message": text}}
 
 # --- pairing and status -----------------------------------------------------
 
-PAIR = {"token": ident}
+PAIR = {"token": ident, "device_id": prefixed("dev_"), "scope": OneOf("app", "mcp", "read"), "can_approve": boolean, "proposal_id": Opt(prefixed("prop_"))}
+DEVICE = {
+    "id": prefixed("dev_"), "name": text, "scope": OneOf("app", "mcp", "read"), "paired_at": iso_time, "last_seen_at": Opt(iso_time),
+    "signs": boolean, "can_approve": boolean, "this_device": Opt(boolean), "proposal_id": Opt(prefixed("prop_")),
+}
 STATUS = {
     "version": text,
+    "contract": Opt(text),  # new in 0.10
     "brain": {"where": OneOf("local", "cloud"), "model": text},
     "machines": [
         {
@@ -434,7 +460,7 @@ TASK = {"id": ident, "title": text, "agent_id": ident, "status": TASK_STATUS, "u
 TASK_EVENTS = {
     "step": {"summary": text},
     "message": MESSAGE,
-    "approval": {"id": ident, "title": text, "command": text, "explain": text},
+    "approval": {"id": ident, "title": text, "command": text, "explain": text, "proposal_id": Opt(prefixed("prop_"))},
     "change": {"label": text, "before": text, "after": text},
     "status": {"status": TASK_STATUS},
 }
@@ -553,6 +579,13 @@ def documented_endpoints() -> set[tuple[str, str]]:
         if "WebSocket" not in rest:  # a socket is listed with the routes, but isn't one
             found.add((method, normal_path(path)))
     return found
+
+
+# Routes from contract 0.10 (PR 124, docs/contract-0.10) that the server serves before that version of
+# docs/api.md lands. Remove each once the doc lists it.
+AHEAD_OF_DOC = {
+    ("GET", "/devices"), ("PUT", "/devices/keys"), ("DELETE", "/devices/{}"), ("GET", "/proposals/{}/content"),
+}
 
 
 def documented_sockets() -> set[str]:

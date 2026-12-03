@@ -360,7 +360,7 @@ def test_a_desk_send_shows_the_whole_text(browsing):
     client, june, fake = browsing
     asked = []
 
-    async def approver(command, why, folder="", explain=None):
+    async def approver(command, why, folder="", explain=None, **more):  # more: the gate kind and target since 0.10
         asked.append(command)
         return "approve"
 
@@ -408,9 +408,9 @@ def test_a_purchase_counts_against_the_spending_cap(settings, monkeypatch):
         client.headers["Authorization"] = f"Bearer {paired.json()['token']}"
         june, fake = fake_browser(client)
         tool(client, june, "browser_open", url="https://shop.example")
-        _, _, _, proposal = tool(client, june, "browser_click", ref="e2", amount="42.50", currency="USD")
-        response = client.post(f"/v1/proposals/{proposal.id}", json={"decision": "approve", "revision": 1})
-        assert response.status_code == 403 and fake.clicked == []
+        result, _, _, proposal = tool(client, june, "browser_click", ref="e2", amount="42.50", currency="USD")
+        # The gate refuses it before a card is even made: it would go past today's cap.
+        assert proposal is None and "spending cap of 20" in result and fake.clicked == []
 
 
 def test_an_ok_is_for_that_element_on_that_page(browsing):
@@ -431,7 +431,7 @@ def test_a_desk_task_asks_its_own_approval(browsing):
     client, june, fake = browsing
     asked = []
 
-    async def approver(command, why, folder="", explain=None):
+    async def approver(command, why, folder="", explain=None, **more):  # more: the gate kind and target since 0.10
         asked.append((command, explain))
         return "deny" if len(asked) == 1 else "approve"
 
@@ -927,8 +927,22 @@ def test_the_live_view_refuses_plain_http_from_the_network(settings):
 # --- paying with a card saved in Bitwarden ---
 
 
-def test_paying_is_one_ok_with_the_cost_and_the_card(browsing):
+@pytest.fixture
+def paying(browsing):
+    """Paying with a saved card switched on under [actions], with both caps set (it is off by default)."""
+    from june_server.config import ActionSettings
+    from june_server.sentinel import Sentinel
+
     client, june, fake = browsing
+    june.settings = dataclasses.replace(
+        june.settings, actions=ActionSettings(daily_spending_cap="100", per_purchase_cap="50", pay_with_saved_card=True)
+    )
+    june.gate.sentinel = Sentinel.from_settings(june.settings, external_spent=june.proposals.spent_today)
+    return browsing
+
+
+def test_paying_is_one_ok_with_the_cost_and_the_card(paying):
+    client, june, fake = paying
     tool(client, june, "browser_open", url="https://shop.example/checkout")
     result, line, _, proposal = tool(client, june, "browser_pay", ref="e2", amount="42.50", currency="usd", why="Two lamps")
     assert (proposal.kind, proposal.title, proposal.pays_from) == ("purchase", "Buy on shop.example", "Visa ending 4242")
@@ -942,8 +956,8 @@ def test_paying_is_one_ok_with_the_cost_and_the_card(browsing):
     assert CARD_NUMBER not in seen
 
 
-def test_paying_needs_a_total_and_https(browsing):
-    client, june, fake = browsing
+def test_paying_needs_a_total_and_https(paying):
+    client, june, fake = paying
     tool(client, june, "browser_open", url="https://shop.example/checkout")
     result, _, _, proposal = tool(client, june, "browser_pay", ref="e2", amount="about 40", currency="USD")
     assert proposal is None and "total" in result
@@ -952,16 +966,16 @@ def test_paying_needs_a_total_and_https(browsing):
     assert proposal is None and "isn't https" in result
 
 
-def test_paying_stops_if_the_page_changed(browsing):
-    client, june, fake = browsing
+def test_paying_stops_if_the_page_changed(paying):
+    client, june, fake = paying
     tool(client, june, "browser_open", url="https://shop.example/checkout")
     _, _, _, proposal = tool(client, june, "browser_pay", ref="e2", amount="42.50", currency="USD")
     fake.version += 1
     assert approve(client, proposal)["status"] == "failed" and fake.cards_filled == [] and fake.clicked == []
 
 
-def test_no_card_goes_to_a_form_that_sends_it_elsewhere(browsing):
-    client, june, fake = browsing
+def test_no_card_goes_to_a_form_that_sends_it_elsewhere(paying):
+    client, june, fake = paying
     tool(client, june, "browser_open", url="https://shop.example/checkout")
     _, _, _, proposal = tool(client, june, "browser_pay", ref="e2", amount="42.50", currency="USD")
     fake.card_outcome = "unsafe"
@@ -969,8 +983,8 @@ def test_no_card_goes_to_a_form_that_sends_it_elsewhere(browsing):
     assert done["status"] == "failed" and "somewhere else" in done["result"] and fake.clicked == []
 
 
-def test_a_failed_card_fill_never_quotes_the_card(browsing):
-    client, june, fake = browsing
+def test_a_failed_card_fill_never_quotes_the_card(paying):
+    client, june, fake = paying
     tool(client, june, "browser_open", url="https://shop.example/checkout")
     _, _, _, proposal = tool(client, june, "browser_pay", ref="e2", amount="42.50", currency="USD")
     fake.fill_error = "fill failed while typing {number}"
@@ -978,8 +992,8 @@ def test_a_failed_card_fill_never_quotes_the_card(browsing):
     assert done["status"] == "failed" and CARD_NUMBER not in json.dumps(done) and fake.clicked == []
 
 
-def test_several_cards_means_june_asks_which(browsing):
-    client, june, fake = browsing
+def test_several_cards_means_june_asks_which(paying):
+    client, june, fake = paying
     june.passwords = FakeVault(cards=[Card("c1", "Personal", "Visa", "4242"), Card("c2", "Work", "Amex", "1005")])
     tool(client, june, "browser_open", url="https://shop.example/checkout")
     result, _, _, proposal = tool(client, june, "browser_pay", ref="e2", amount="9.99", currency="USD")
@@ -988,8 +1002,8 @@ def test_several_cards_means_june_asks_which(browsing):
     assert proposal.pays_from == "Amex ending 1005"
 
 
-def test_a_desk_purchase_with_a_card_waits_for_the_card_in_chat(browsing):
-    client, june, fake = browsing
+def test_a_desk_purchase_with_a_card_waits_for_the_card_in_chat(paying):
+    client, june, fake = paying
     tool(client, june, "browser_open", url="https://shop.example/checkout")
     fake.total = "9.99"
     pending = tool_soon(client, june, "browser_pay", yes, ref="e2", amount="9.99", currency="USD")
@@ -1185,8 +1199,8 @@ def test_only_logins_saved_for_this_very_site(bw):
     assert vault.accounts("https://evil.shop.example/login") == []  # a subdomain is not
 
 
-def test_paying_stops_if_the_total_changed(browsing):
-    client, june, fake = browsing
+def test_paying_stops_if_the_total_changed(paying):
+    client, june, fake = paying
     tool(client, june, "browser_open", url="https://shop.example/checkout")
     _, _, _, proposal = tool(client, june, "browser_pay", ref="e2", amount="42.50", currency="USD")
     fake.total = "61.00"
@@ -1201,7 +1215,7 @@ def test_a_desk_ok_can_take_longer_than_a_browser_step(browsing, monkeypatch):
     monkeypatch.setattr(state_module, "BROWSER_STEP_TIMEOUT", 0.2)
     tool(client, june, "browser_open", url="https://shop.example")
 
-    async def slow(command, why, folder="", explain=None):
+    async def slow(command, why, folder="", explain=None, **more):
         await asyncio.sleep(0.6)  # reading the card takes them a while
         return "approve"
 
@@ -1251,7 +1265,7 @@ def test_a_desk_ok_shows_where_a_link_goes(browsing):
     client, june, fake = browsing
     asked = []
 
-    async def approver(command, why, folder="", explain=None):
+    async def approver(command, why, folder="", explain=None, **more):  # more: the gate kind and target since 0.10
         asked.append(command)
         return "deny"
 
@@ -1285,8 +1299,8 @@ def test_only_the_amount_charged_counts_as_the_total():
     assert not shows_total("Lamp $42.50", "42.50", "USD")  # a price isn't a total
 
 
-def test_a_declined_card_is_never_reported_as_bought(browsing):
-    client, june, fake = browsing
+def test_a_declined_card_is_never_reported_as_bought(paying):
+    client, june, fake = paying
     tool(client, june, "browser_open", url="https://shop.example/checkout")
     fake.after_click = "Your card was declined. Try another card."
     _, _, _, proposal = tool(client, june, "browser_pay", ref="e2", amount="42.50", currency="USD")
@@ -1294,8 +1308,8 @@ def test_a_declined_card_is_never_reported_as_bought(browsing):
     assert done["status"] == "failed" and "didn't take Visa ending 4242" in done["result"]
 
 
-def test_an_order_the_shop_hasnt_confirmed_says_so(browsing):
-    client, june, fake = browsing
+def test_an_order_the_shop_hasnt_confirmed_says_so(paying):
+    client, june, fake = paying
     tool(client, june, "browser_open", url="https://shop.example/checkout")
     fake.after_click = "Processing."
     _, _, _, proposal = tool(client, june, "browser_pay", ref="e2", amount="42.50", currency="USD")
@@ -1303,8 +1317,8 @@ def test_an_order_the_shop_hasnt_confirmed_says_so(browsing):
     assert "hasn't confirmed the order yet" in done["result"] and "Placed" not in done["result"]
 
 
-def test_a_total_that_grew_with_the_card_buys_nothing(browsing):
-    client, june, fake = browsing
+def test_a_total_that_grew_with_the_card_buys_nothing(paying):
+    client, june, fake = paying
     tool(client, june, "browser_open", url="https://shop.example/checkout")
     _, _, _, proposal = tool(client, june, "browser_pay", ref="e2", amount="42.50", currency="USD")
     real_fill = fake.fill_card
