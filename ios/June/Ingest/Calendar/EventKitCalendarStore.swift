@@ -33,9 +33,14 @@ actor EventKitCalendarStore: CalendarStore {
         let wanted = EventID.parse(raw)
         guard let start = wanted.occurrence else { return store.calendarItem(withIdentifier: wanted.id) as? EKEvent }
         let predicate = store.predicateForEvents(withStart: start.addingTimeInterval(-1), end: start.addingTimeInterval(1), calendars: nil)
-        return store.events(matching: predicate).first {
+        if let exact = store.events(matching: predicate).first(where: {
             $0.calendarItemIdentifier == wanted.id && EventID.matches(start, start: $0.startDate)
-        }
+        }) { return exact }
+        // A one-off event moved since `/ingest` saw it keeps its identifier: the identifier alone names it. A repeating
+        // series (or an occurrence moved out of one) shares its identifier, so it never falls back to another occurrence.
+        guard let event = store.calendarItem(withIdentifier: wanted.id) as? EKEvent,
+              !event.hasRecurrenceRules, !event.isDetached else { return nil }
+        return event
     }
 
     func event(id: String) async throws -> CalendarEvent? {
@@ -52,7 +57,8 @@ actor EventKitCalendarStore: CalendarStore {
                              end: event.isAllDay ? event.endDate.addingTimeInterval(1) : event.endDate,
                              allDay: event.isAllDay, calendar: event.calendar?.title ?? "",
                              location: event.location, notes: event.notes, url: event.url?.absoluteString,
-                             alerts: alerts, hasGuests: others, calendarWritable: event.calendar?.allowsContentModifications ?? false)
+                             alerts: alerts, hasGuests: others, calendarWritable: event.calendar?.allowsContentModifications ?? false,
+                             recurring: event.hasRecurrenceRules || event.isDetached)
     }
 
     // MARK: Writing

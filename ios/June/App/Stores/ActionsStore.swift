@@ -56,8 +56,15 @@ final class ActionsStore {
     /// Adds proposals that arrived inside a chat message, so one place holds the latest state.
     func adopt(_ incoming: [Proposal]) { incoming.forEach(store) }
 
-    /// A proposal that arrived on `/today/stream` (an outcome: done, failed, expired).
-    func apply(_ incoming: Proposal) { store(incoming) }
+    /// A proposal that arrived on `/today/stream` (an outcome: done, failed, expired). One for the phone that was approved
+    /// has its task queued by now, so the phone looks for it.
+    func apply(_ incoming: Proposal) {
+        store(incoming)
+        if Self.isForThePhone(incoming), incoming.status == .approved || incoming.status == .done { Task { await PhoneTasks.run() } }
+    }
+
+    /// A calendar or reminder proposal ends in a phone task (contract 0.9 and 0.11).
+    nonisolated static func isForThePhone(_ proposal: Proposal) -> Bool { proposal.kind == .calendar || proposal.kind == .reminder }
 
     /// Copy for the errors a proposal can answer with.
     private func message(for error: Error) -> String {
@@ -144,6 +151,9 @@ final class ActionsStore {
         if decision == .approve, signed != nil { app.noteCanApprove(true) }
         var current = recorded
         if decision == .approve {
+            // A proposal for the phone (a calendar event, a reminder) becomes a phone task once the decision is recorded,
+            // and the server may call the proposal done as soon as it is queued. Look now, whatever the stream says next.
+            if Self.isForThePhone(proposal) { await PhoneTasks.run() }
             // The decision is recorded. Whatever happens while waiting for the outcome, report that.
             for _ in 0..<10 where current.status == .approved {
                 do { try await Task.sleep(for: .seconds(1)) } catch { break }
@@ -151,7 +161,7 @@ final class ActionsStore {
                 if let seen = self.proposal(proposal.id), seen.status != .approved { return seen }
                 // A proposal for the phone (a calendar event, a reminder) becomes a phone task once the decision is
                 // recorded. Look for it now instead of waiting for the next launch or refresh.
-                if proposal.kind == .calendar || proposal.kind == .reminder { await PhoneTasks.run() }
+                if Self.isForThePhone(proposal) { await PhoneTasks.run() }
                 guard let next = try? await client().proposal(id: proposal.id) else { break }
                 current = next
                 store(current)

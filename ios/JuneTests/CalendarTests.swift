@@ -211,6 +211,37 @@ struct CalendarWriteTests {
         #expect(await calendar.allEvents().map(\.title) == ["Yoga, new room"])               // the one named changed; nothing else was touched
     }
 
+    @Test func aOneOffEventMovedSinceIngestIsStillFoundByItsIdentifier() async throws {
+        let calendar = MemoryCalendarStore()
+        let oldStart = Date(timeIntervalSince1970: 1_796_400_000)
+        let movedStart = oldStart.addingTimeInterval(3600)
+        await calendar.seed(CalendarEvent(id: "ONEOFF", title: "Dentist", start: movedStart, end: movedStart.addingTimeInterval(1800), allDay: false,
+                                          calendar: "Home", location: nil, notes: nil, url: nil, alerts: [], hasGuests: false, calendarWritable: true))
+        let server = CalendarFakeServer([eventTask("ptk_1", .eventRemove, .init(externalId: "event:ONEOFF:\(oldStart.timeIntervalSince1970)"))])
+        _ = await runner(calendar).run(server: server)
+        #expect(server.reports.first?.report.status == .done)
+        #expect(await calendar.allEvents().isEmpty)                      // it really went
+    }
+
+    @Test func aMissingOccurrenceOfARepeatingSeriesIsNeverReplacedByAnother() async throws {
+        let calendar = MemoryCalendarStore()
+        let start = Date(timeIntervalSince1970: 1_796_400_000)
+        await calendar.seed(CalendarEvent(id: "SERIES", title: "Yoga", start: start, end: start.addingTimeInterval(3600), allDay: false,
+                                          calendar: "Home", location: nil, notes: nil, url: nil, alerts: [], hasGuests: false, calendarWritable: true,
+                                          recurring: true))
+        let server = CalendarFakeServer([eventTask("ptk_1", .eventRemove, .init(externalId: "event:SERIES:\(start.timeIntervalSince1970 + 7 * 86_400)")),
+                                         eventTask("ptk_2", .eventChange, .init(title: "x", externalId: "event:SERIES:\(start.timeIntervalSince1970 + 7 * 86_400)"))])
+        _ = await runner(calendar).run(server: server)
+        #expect(await calendar.allEvents().map(\.title) == ["Yoga"])      // untouched
+        #expect(server.reports.first { $0.id == "ptk_2" }?.report.error == "Could not find that event.")
+    }
+
+    @Test func aProposalForThePhoneIsRecognized() {
+        func proposal(_ kind: Proposal.Kind) -> Proposal { Proposal(id: "p", kind: kind, title: "t", summary: "", details: [], canUndo: false) }
+        #expect(ActionsStore.isForThePhone(proposal(.calendar)) && ActionsStore.isForThePhone(proposal(.reminder)))
+        #expect(!ActionsStore.isForThePhone(proposal(.email)) && !ActionsStore.isForThePhone(proposal(.order)))
+    }
+
     @Test func removesAnEventAndAnEventAlreadyGoneIsFine() async throws {
         let calendar = MemoryCalendarStore()
         let added = CalendarFakeServer([eventTask("ptk_1", .eventAdd, lunch())])

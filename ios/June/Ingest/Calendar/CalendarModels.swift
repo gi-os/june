@@ -20,6 +20,9 @@ struct CalendarEvent: Identifiable, Hashable, Sendable {
     var hasGuests: Bool
     /// The calendar it is in can be changed.
     var calendarWritable: Bool
+    /// Part of a repeating series, or one occurrence moved out of it. Its identifier is shared, so a task must name the
+    /// occurrence by its start. A one-off event has one identifier and no such need.
+    var recurring = false
 }
 
 /// What `event_add` asks for.

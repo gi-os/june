@@ -57,7 +57,10 @@ actor MemoryCalendarStore: CalendarStore {
     /// The event a task names. An id with an occurrence's start only finds that occurrence, never another.
     private func find(_ raw: String) -> Int? {
         let wanted = EventID.parse(raw)
-        return events.firstIndex { $0.id == wanted.id && EventID.matches(wanted.occurrence, start: $0.start) }
+        if let exact = events.firstIndex(where: { $0.id == wanted.id && EventID.matches(wanted.occurrence, start: $0.start) }) { return exact }
+        // A one-off event that was moved since `/ingest` saw it keeps its identifier, and the old start no longer fits:
+        // the identifier alone names it. A repeating series never falls back, since another occurrence shares it.
+        return events.firstIndex { $0.id == wanted.id && !$0.recurring }
     }
 
     func event(id: String) async throws -> CalendarEvent? {
