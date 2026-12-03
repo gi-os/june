@@ -76,6 +76,7 @@ The tests check every response against the contract with their own description o
 | `src/june_server/phone.py` | Things only the phone can do, queued for it: add to Reminders, tick one off ([docs/reminders-app.md](docs/reminders-app.md)) |
 | `src/june_server/devices.py` | Pairing and device tokens |
 | `src/june_server/connect/` | June as an MCP server at `/mcp`, with the Claude app's sign-in under `/oauth` ([docs/mcp.md](../docs/mcp.md)) |
+| `src/june_server/apps.py` | Apps June makes, run in her sandbox and drawn on the phone from blocks ([docs/apps.md](docs/apps.md)) |
 | `src/june_server/web/`, `routes/web.py` | The web client at `/web/`: a browser pairs, signs in with a passkey and approves with it ([docs/web-client.md](docs/web-client.md)) |
 | `src/june_server/probe.py` | Looks at the home machines for `/status` and `check` |
 | `src/june_server/uploads.py` | Uploaded images and their thumbnails |

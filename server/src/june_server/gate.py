@@ -78,6 +78,11 @@ TOOL_KINDS: dict[str, tuple[str, ...]] = {
     "remind_me": ("job.create",),
     "schedule_task": ("job.create",),
     "scheduled": ("memory.read", "job.cancel"),
+    # app_tools.py: the small apps June makes (apps.py). Making, changing and removing one always ask.
+    "list_apps": ("app.read",),
+    "make_app": ("app.write",),  # June makes or changes one of her own apps: one kind, as in the contract's Autonomy table
+    "change_app": ("app.write",),
+    "remove_app": ("app.remove",),
     "add_to_reminders": ("reminders.add",),
     "complete_reminder": ("reminders.done",),
     "suggest_pinned": ("pinned.write",),  # June offers a line for their profile or instructions: a card, never a change
@@ -269,6 +274,16 @@ def save_skill(skills, name: str, description: str, instructions: str, *, first:
         return skills.save_noting(name, description, instructions)
 
     return Hand("save a skill", _sync(go))
+
+
+def app(what: str, work: Callable[[], Any], outcome: Callable[[Any], str] | None = None) -> Hand:
+    """Making, changing or removing an app, or offering one (``apps.py``). ``work`` starts the sandbox and writes
+    files, so it runs on a thread."""
+
+    async def go() -> Any:
+        return await asyncio.to_thread(work)
+
+    return Hand(what, go, outcome)
 
 
 def pinned_write(pinned, field: str, text: str, proposal_id: str, was: str) -> Hand:
