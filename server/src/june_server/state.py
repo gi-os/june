@@ -12,6 +12,7 @@ import contextlib
 import datetime as dt
 import functools
 import hashlib
+import inspect
 import json
 import logging
 import os
@@ -74,9 +75,9 @@ from .trace import Trace, traced
 from .today import TodayCards
 from .voice import CALL_SOUL, Voice, chat_tidy, find_soul
 from .brain import (
+    APP_TOOL_NAMES,
     AGENT_TOOL_NAMES,
     HISTORY_TURNS,
-    MOST_TOOL_ROUNDS,
     SCHEDULED,
     ModelError,
     TOOLS,
@@ -106,9 +107,16 @@ from .browser import (
     web_address,
     words_of,
 )
+from .app_suggestions import AppSuggestions
+from .app_tools import use_app_tool
+from .apps import Apps, SandboxRunner, sample_root
+from .sample_apps import money_data as sample_money, sample_apps
 from .agent_tools import AgentTools
+from . import capabilities
+from .hustle import Watch
 from .brain_watch import BrainWatch
 from .checkins import Checkins
+from .stream import Stream
 from .claude import RAW, ClaudeBrain, prepared_image
 from .commands import Commands, list_files, read_file
 from .gate import ACTING, Acting, Gate, JunePaused, Refused, acting
@@ -128,6 +136,7 @@ from .redact import fence
 from .sentinel import Sentinel
 from .push import Notifier
 from .memory.pagefile import Source as PageSource
+from .jobs import Jobs
 from .schedule import Schedule
 from .skills import SkillError, SkillStore
 from .taint import LinkFilter, Outside, pages_outside, said_by_owner
@@ -282,6 +291,14 @@ class State:
         self.gate.grants = self.grants
         self.outside = Outside(data / "outside.json" if self.real else None, self.commands.workspace)
         self.mcp = McpHub(settings, rooms=self.rooms)  # other tool servers, connected the first time a message needs their tools
+        # Apps (contract 0.9): small programs June makes, run in her sandbox. The sample server has one Budget.
+        self._sample_apps_folder = None if self.real else sample_root()
+        self.apps = (
+            Apps(root=settings.server.data_dir / "apps", data=self.app_data, runner=SandboxRunner())
+            if self.real
+            else sample_apps(pathlib.Path(self._sample_apps_folder.name), self.app_data)
+        )
+        self.suggestions = AppSuggestions(self)  # the apps June offers on her own: a proposal and a Today card each
         self._skill_changes: dict[str, tuple[str, bool, str]] = {}  # change id -> (skill, was new, commit)
         self._cloud_sources: set[str] | None = None  # chat sources noted while Claude answered (read when first needed)
         self._cloud_lock = threading.RLock()  # the marks are read, changed and kept as one step: writers run on different threads
@@ -402,6 +419,7 @@ class State:
         self._asking_brain = None  # and the model that was answering
         self._asking_withheld = None  # and what was kept home from it
         # June looks at your day by herself and speaks up when it's worth it (real servers with a model).
+        self.stream = Stream(self)  # everything she brings up herself, with Keep and Not now (before check-ins: they feed it)
         self.checkins = Checkins(self)
         # And keeps working while nobody is using the model: tidying memory, getting ready for the day.
         self.worker = Worker(self)
@@ -410,12 +428,14 @@ class State:
         if not self.real:
             sample_activity.seed(self.activity)
         self.changes = Changes(self)
+        self.suggestions.attach()  # how to take back an app she made or changed (What June Did)
         # The Undo of an add to Reminders is known from the start, so an entry kept across a restart still has it.
         self._undo_for_reminders()
         self.notifier = Notifier(self)
         self.tasks.on_status = self._task_status
         # What June is asked to do later (reminders, tasks), and the tools that reach mail, Messages, the calendar and drafts.
         self.schedule = Schedule(self)
+        self.jobs = Jobs(self)  # the list of what she does on her own: owner, budget, runs, the gate (jobs.py)
         self.agent_tools = AgentTools(self)
         # And watches the model box: says when it's gone, answers what it missed, and why a reply is slow.
         self.brain_watch = BrainWatch(self)
@@ -425,6 +445,13 @@ class State:
         self.phone.on_queued = self._wake_phone
         self._undo_names: set[str] = set()
 
+    def app_data(self, kind: str) -> dict:
+        """What an app that may read ``kind`` is given. Only the kinds in ``apps.DATA_KINDS``; the same
+        numbers ``GET /money`` shows (a real server with nothing connected yet has none)."""
+        if kind != "money":
+            return {}
+        return sample_money() if not self.real else {"accounts": [], "transactions": []}
+
     # --- starting and stopping ---
 
     def start(self) -> None:
@@ -433,6 +460,7 @@ class State:
         self.services.start()
         self.meetings.start()
         if self.real:
+            self.suggestions.resume()
             self.inbox.start()
         self.checkins.start()
         self.cards.start()  # one-time cards: their charges are looked at until each is closed
@@ -468,6 +496,8 @@ class State:
         await self.services.stop()
         await self.browser.stop()
         await self.mcp.stop()
+        if self._sample_apps_folder is not None:
+            self._sample_apps_folder.cleanup()  # the sample server's one app, made in a folder that goes away
         await self.rooms.stop()
         with self._wiki_lock:  # the search indexes are files: let go of them (they open again if something asks)
             wikis, self._wiki, self._mine, self._importer = (self._wiki, self._mine), None, None, None
@@ -905,7 +935,7 @@ class State:
     @_one_turn_at_a_time
     async def think(
         self, text: str, brain=None, images: list[ImageRef] | None = None, outside: bool = False, fetched: bool = False,
-        acting: Acting | None = None, request: str | None = None, was=None,
+        acting: Acting | None = None, request: str | None = None, was=None, hand_off: bool = False,
     ) -> AsyncIterator[tuple[str, object]]:
         """June's answer from a model (the server's own, unless ``brain`` says another), as it happens.
 
@@ -960,7 +990,7 @@ class State:
                 "role": "system",
                 "content": system_prompt(
                     soul, clock.today(), pages, self.settings.you.name, text, skills=known,
-                    withheld=withheld, touched=touched,
+                    withheld=withheld, touched=touched, their_words=request is None and not (outside or fetched),
                 ),
             },
             *conversation(history, text),
@@ -999,7 +1029,9 @@ class State:
             if self._tightened(brain, withheld) or (was is not None and self._tightened(brain, was)):
                 raise ModelError("Your privacy settings changed, so this stopped.")
 
-        for _ in range(MOST_TOOL_ROUNDS):
+        # Sources, and a stuck turn at home handed to Claude: only for `auto` (hand_off), never after outside content.
+        watch = Watch(self, brain, text, images, recalled=len(memory), may_hand_off=hand_off and not (outside or fetched))
+        for _ in range(watch.rounds):
             # Streamed: the reply reaches the phone as it's written. The checked version
             # replaces it in `done` if the voice check changes anything.
             answer: dict = {}
@@ -1021,11 +1053,15 @@ class State:
                 if looks_broken(draft):
                     check()
                     draft = tidy((await brain.call(prompt, offered, choice="none")).get("content") or "")
+                if watch.unchecked(draft, prompt):  # a fact with nothing looked up: once, "look it up first"
+                    draft = ""
+                    continue
                 break
             prompt.append(_assistant_turn(answer, calls))
             for call in calls:
                 check()
                 result, line, chip, proposal = await self._use_tool(call, text, turn=turn)
+                result = watch.saw(call, result, line, proposal)
                 prompt.append({"role": "tool", "tool_call_id": call.get("id", ""), "content": result})
                 links.see(result)  # an address in what she read may be passed on unchanged
                 if line:
@@ -1039,13 +1075,24 @@ class State:
                     shown.add(chip.name)
                     skills.append(chip)
                     yield "skill", chip
-        if not draft:
+                if watch.helper is not None:
+                    break  # Claude takes it from here: the rest of this round isn't run at home
+            if watch.helper is not None:
+                break
+        else:
+            watch.out_of_rounds(prompt)
+        if not draft and watch.helper is None:
             # Out of rounds, or a turn with nothing to say: one last answer without tools.
             check()
             last = await brain.call(prompt, offered, choice="none")
             draft = tidy(last.get("content") or "")
-        if looks_broken(draft):
-            draft = "hm, that came out garbled. say it again?"
+        if looks_broken(draft) and watch.helper is None:
+            draft = watch.garbled()
+        if watch.helper is not None:
+            # Claude answers inside this turn, which already holds the chat lock: the same reply, not a new turn.
+            async for event in watch.hand_off(partial(inspect.unwrap(type(self).think), self, acting=who)):
+                yield event
+            return
 
         async def rewrite(words: str, hits) -> str:
             check()
@@ -1068,7 +1115,8 @@ class State:
             text=said,
             created_at=clock.now(),
             where=brain.where,
-            memory=memory,
+            sources=watch.sources or None,
+            memory=[*memory, *(ref for ref in watch.memory if ref.page_id not in {m.page_id for m in memory})],
             tools=tools,
             skills=skills,
             proposals=proposals or None,
@@ -1140,7 +1188,7 @@ class State:
         except ValueError:
             return "Those arguments weren't JSON. Try again.", None, None, None
         try:
-            if name in ("search_memory", "read_skill", "read_file", "list_files"):
+            if name in ("search_memory", "read_skill", "read_file", "list_files", "what_i_can_do"):
                 target = str(args.get("query") or args.get("name") or args.get("path") or "")
                 decision = await self.gate.check(hands.TOOL_KINDS[name][0], target, turn=turn)
                 if not decision.allowed:
@@ -1259,6 +1307,8 @@ class State:
                 return said, line, None, None
             if name.startswith("browser_"):
                 return await self._browser_tool(name, args, approver, turn, read_before)
+            if name in APP_TOOL_NAMES:
+                return await use_app_tool(self, name, args, approver, turn)
             if name == "add_to_reminders":
                 return await self._add_to_reminders(args, approver, turn)
             if name == "complete_reminder":
@@ -1299,6 +1349,8 @@ class State:
                 return said, line, None, None
             if self.mcp.owns(name):
                 return await self._mcp_tool(name, args, approver, turn)
+            if name == "what_i_can_do":
+                return capabilities.summary(self, turn, await self._offered()), ToolLine(summary="checked what I have"), None, None
             if name == "list_files":
                 path = str(args.get("path", "")).strip()
                 found = self.commands.folder(path)
@@ -1606,13 +1658,16 @@ class State:
                 self.style.approved(*approved)
             except OSError as problem:
                 log.warning("Could not save draft edit score (%s)", type(problem).__name__)
+        if (suggestions := getattr(self, "suggestions", None)) is not None:
+            suggestions.proposal_changed(proposal)  # an app June offered: its card goes once it's decided
         self.today.proposal_changed(proposal)
         self.trace.card(proposal)
         if self.real and getattr(self, "life", None) is not None:
             # Today's "Waiting on you" card comes and goes with the proposal, on the stream too.
             card = self.life.waiting_card(proposal)
             if proposal.status == "waiting":
-                self.today.show(card)
+                if not self.suggestions.owns(proposal.id):  # an offered app has a card of its own
+                    self.today.show(card)
             else:
                 self.today.hide(card.id)
         if proposal.status not in ("waiting", "approved") and (wake := self._wakes.pop(proposal.id, None)):
@@ -2894,7 +2949,7 @@ class State:
         messages = [{"role": "system", "content": system}, {"role": "user", "content": asked}]
         tools: list[ToolLine] = []
         # The whole task is one turn: once it has read outside text it stays tainted to the end (its messages keep it).
-        turn: dict = {"run": run, "withheld": withheld, "task": run.task.id, "trigger": trigger or "you", "source": source}
+        turn: dict = {"run": run, "withheld": withheld, "task": run.task.id, "brain": brain, "trigger": trigger or "you", "source": source}
         turn["owner_said"] = asked if (trigger or "you") == "you" else ""  # a job's prompt was June's words, set up earlier
         self._taint_from_prompt(turn, [], pages, known, fitting_skills(known, asked), asked)
         if self.outside.job(source):

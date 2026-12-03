@@ -68,6 +68,14 @@ struct SettingsView: View {
                 }
 
                 Section {
+                    Button("Reminders") { store.openReminders() }
+                        .frame(minHeight: 44)
+                        .accessibilityIdentifier("openReminders")
+                } footer: {
+                    Text("See your lists and check things off. June can add to them too.")
+                }
+
+                Section {
                     Button("June's browser") { store.openBrowser() }
                         .frame(minHeight: 44)
                         .accessibilityIdentifier("openBrowser")
@@ -141,7 +149,7 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    TextField("Server address", text: $store.serverURL, prompt: Text("http://june.your-tailnet.ts.net:8787"))
+                    TextField("Server address", text: $store.serverURL, prompt: Text("https://june.your-tailnet.ts.net"))
                         .keyboardType(.URL)
                         .textContentType(.URL)
                         .textInputAutocapitalization(.never)
@@ -156,7 +164,13 @@ struct SettingsView: View {
                 } header: {
                     Text("Server")
                 } footer: {
-                    Text("Plain http works only over Tailscale or your home network. Each server needs its own pairing.")
+                    if let problem = store.serverAddressProblem {
+                        Label(problem.message, systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(Color.clayText)
+                            .accessibilityIdentifier("serverAddressProblem")
+                    } else {
+                        Text("Use https or a Tailscale address. Each server needs its own pairing.")
+                    }
                 }
 
                 Section {
@@ -171,7 +185,7 @@ struct SettingsView: View {
                             if store.isPairing { Spacer(); ProgressView() }
                         }
                     }
-                    .disabled(code.isEmpty || store.serverURL.isEmpty || store.isPairing)
+                    .disabled(code.isEmpty || store.serverURL.isEmpty || store.serverAddressProblem != nil || store.isPairing)
                     if store.isPaired {
                         Button("Forget this phone", role: .destructive) { store.forgetPairing() }
                     }

@@ -22,7 +22,7 @@ struct CallView: View {
 
     /// `-JuneCallImage YES` as a launch argument starts the call with the bundled SettingSun image as the
     /// photo (for screenshots).
-    private static let launchPhoto: ImageRef? = UserDefaults.standard.bool(forKey: "JuneCallImage")
+    private static let launchPhoto: ImageRef? = LaunchFlags.bool("JuneCallImage")
         ? MockJuneAPI.sampleRef("img_sample_sunset", alt: "Sunset over the water") : nil
 
     private static let sunsetReply = "That's a sunset over the water. The sky goes from gold to deep blue at the edge."
