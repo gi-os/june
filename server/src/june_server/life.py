@@ -17,6 +17,7 @@ import hashlib
 import json
 import logging
 import math
+from collections import Counter
 
 from . import clock
 from .activity import RECAP_AT
@@ -201,16 +202,24 @@ class Life:
         sentence = self.state.activity.recap(now.date())
         if sentence is None:
             return []
-        return [
-            self._card(
-                f"recap:{now.date()}",
-                kind="other",
-                tag="What June did",
-                pebble="sage",
-                title=sentence,
-                actions=[Action(id="act_activity", label="See", kind="link", target="june://activity")],
-            )
-        ]
+        # The recap rests on the day's What June Did items: a source each, and every number in it is in them.
+        done = self.state.activity.on_her_own(now.date())
+        texts = [" ".join(str(part) for part in (item["title"], item.get("detail"), item.get("count", 1), item.get("noun")) if part) for item in done]
+        totals = Counter()
+        for item in done:
+            totals[item.get("noun") or item["kind"]] += int(item.get("count", 1))
+        texts += [f"{noun} {count}" for noun, count in totals.items()]
+        card = self._card(
+            f"recap:{now.date()}",
+            kind="other",
+            tag="What June did",
+            pebble="sage",
+            title=sentence,
+            actions=[Action(id="act_activity", label="See", kind="link", target="june://activity")],
+            sources=[SourceRef(kind="activity", id=item["id"], title=item["title"][:80], at=dt.datetime.fromisoformat(item["at"])) for item in done[:5]],
+        )
+        shown = self.state.stream.decorate(card, "recap", texts)
+        return self.state.stream.admit([shown]) if shown is not None else []
 
     def waiting_card(self, proposal: Proposal) -> Card:
         """Today's card for a proposal that waits for your yes."""
@@ -345,16 +354,18 @@ class Life:
         changes = [change for night in nights for change in night.changes]
         if not changes:
             return []
-        return [
-            self._card(
-                f"learned:{now.date()}:{len(changes)}",
-                kind="overnight",
-                tag="Learned",
-                pebble="sage",
-                title=changes[0].text if len(changes) == 1 else f"{len(changes)} new things June learned",
-                actions=[Action(id="act_learned", label="See", kind="link", target="june://learned")],
-            )
-        ]
+        card = self._card(
+            f"learned:{now.date()}:{len(changes)}",
+            kind="overnight",
+            tag="Learned",
+            pebble="sage",
+            title=changes[0].text if len(changes) == 1 else f"{len(changes)} new things June learned",
+            actions=[Action(id="act_learned", label="See", kind="link", target="june://learned")],
+            sources=[_source("note", "learned", {"id": change.id, "title": change.text}, now) for change in changes[:5]],
+        )
+        # It rests on what the night changed: each change is a source, and the words are checked against them.
+        shown = self.state.stream.decorate(card, "overnight", [change.text for change in changes] + [f"{len(changes)} new things June learned"])
+        return self.state.stream.admit([shown]) if shown is not None else []
 
     # --- the day pages ---
 

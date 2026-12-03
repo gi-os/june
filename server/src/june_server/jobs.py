@@ -36,12 +36,12 @@ import threading
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 
-from . import clock
+from . import clock, stream
 from .checkins import _write_private
 from .activity import Undo
 from .errors import ApiError, not_found
 from .gate import Gate, Hand, Refused, acting
-from .models import Proposal, ProposalDetail
+from .models import Action, Proposal, ProposalDetail
 from .schedule import (
     HOW_TO_SAY_WHEN,
     MOST_AHEAD,
@@ -309,8 +309,34 @@ class Jobs:
                     item.paused = True  # the last run its budget allows
                     self.schedule._save()
                     self._record("changed", f"Paused “{item.title[:60]}”", "It used its whole budget", item)
+                    self._tell(item, run, "paused", f"It used its whole budget of {total} runs")
             self._save()
+        self._tell(item, run, result, summary)
         return run
+
+    def _tell(self, item: Item, run: dict, result: str, summary: str) -> None:
+        """What a job wants you to see goes in the stream (``from: job``), resting on the run: one that failed, one skipped
+        for its budget, or a job its budget just paused. Not a run that went well, and not one skipped because June was off."""
+        jid = job_id(item.id)
+        if result == "failed":
+            what = "didn't run"
+        elif result == "skipped" and "budget" in summary:
+            what = "skipped a run"
+        elif result == "paused":
+            what = "is paused"
+        else:
+            return
+        text = f"{item.title}. {summary}".strip()
+        try:
+            self.state.stream.offer(
+                from_="job", title=f"{item.title[:70]} {what}", body=summary or None,
+                evidence=[stream.evidence("task", "job-run:" + run["id"], item.title[:70], text, outside=False)],
+                job_id=jid, kind_key=f"job:{jid}", subject=f"{jid}:{what}:{clock.now().date()}",
+                actions=[Action(id="act_job", label="Open", kind="link", target=f"june://jobs/{jid}")],
+                check_text=f"{item.title[:70]} {what}\n{summary}",
+            )
+        except Exception:  # a card must never stop a job
+            log.warning("Couldn't raise a job in the stream", exc_info=True)
 
     # --- the gate ---
 
