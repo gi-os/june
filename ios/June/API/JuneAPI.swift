@@ -3,7 +3,8 @@ import Foundation
 /// One async method per endpoint in docs/api.md.
 protocol JuneAPI: Sendable {
     // Pairing and status
-    func pair(code: String, deviceName: String) async throws -> String
+    /// `POST /pair`, with this phone's public keys when it has them (since 0.10).
+    func pair(code: String, deviceName: String, keys: DeviceKeys?) async throws -> PairResponse
     func status() async throws -> ServerStatus
     /// `DELETE /pair`: the server forgets this phone's token.
     func revokeDevice() async throws
@@ -66,6 +67,14 @@ protocol JuneAPI: Sendable {
     func editProposal(id: String, edits: [ProposalEdit]) async throws -> Proposal
     /// `POST /proposals/{id}`: records the decision for the revision you saw. The outcome comes later on the Today stream.
     func decideProposal(id: String, decision: ProposalDecisionRequest.Decision, revision: Int?) async throws -> Proposal
+
+    // Signed approvals (v0.10)
+    /// `GET /proposals/{id}/content`: the exact bytes `intent.digest` covers.
+    func proposalContent(id: String) async throws -> Data
+    /// `POST /proposals/{id}` with the whole body: a signed approval and its grant.
+    func decideProposal(id: String, request: ProposalDecisionRequest) async throws -> Proposal
+    /// `PUT /devices/keys`: this phone's public keys, once, when it was paired without them.
+    func sendDeviceKeys(_ keys: DeviceKeys) async throws -> Device
 
     // Live cards (v0.3)
     func todayStream() -> AsyncThrowingStream<TodayEvent, Error>
