@@ -41,12 +41,13 @@ When a card offers something (an app, a connector), Keep is that offer: an `appr
 - **Three at a time.** At most three cards that are not kept. The rest wait (a day at most) and take a seat as one goes.
 - **Low.** A `low` item makes no card. It goes into the next check-in as something to mention (`Stream.low_lines`), or the evening recap.
 - **The check-in limits hold:** `most_per_day`, `min_gap_minutes` and `most_looks_per_day` in `[checkins]`, and no check-in while you're chatting.
+- **Kept cards sort after** what needs you now (a reminder, the browser), so they can't push it off the first screen.
 - **Gone by itself.** A card nobody touched is gone after three days (a check-in at the end of its day) and teaches nothing.
 
 ## What feeds it
 
 - **Check-ins** (`checkins.py`). The model is shown your day and each line it is shown is also a source. The check-in is made only if its words are in the sources it uses. The old routes and the message in chat are as they were. Cards saved before the stream came back as they were.
-- **Follow-ups** from a notes service (`life.py`) get `stream` with `from: follow_up`, the meeting as their source, Keep and Not now.
+- **Follow-ups** from a notes service (`life.py`) get `stream` with `from: follow_up`, the meeting as their source, Keep and Not now. Today makes them each time it is read, so the stream lets them on the way it lets its own cards on: not in quiet hours, not while a hold on their kind is on, and only while fewer than three cards that are not kept are on Today (its own and follow-ups together). One let on stays three days, then goes and isn't let on again. What is kept about them is the card's id and a time: never its words, because a work space's action items must not be saved (the list of what it learned says "a follow-up from a meeting"). Keep holds a follow-up while its meeting is in the notes service's recent window, two weeks; it can't keep the words past that. Not now on one tells the app to take it off. A hold on the kind doesn't hide one you kept.
 - **Not built yet:** the evening recap, suggestions (apps, connectors), overnight cards, notes from apps and jobs have no producer on `main` today. They call `Stream.offer` when they land. The overnight "Learned" card has no source it can name, so it stays as it was.
 
 ## Files
