@@ -228,8 +228,10 @@ class Store:
                 raise
         return record
 
-    def replace(self, record: Record, package: Package) -> None:
-        """Put a new version in place, keeping the old one (and its record) in ``versions/`` for roll back."""
+    def replace(self, record: Record, package: Package) -> Path:
+        """Put a new version in place, keeping the old one (and its record) in ``versions/``. Returns where the old one
+        is kept. Older versions are pruned only by ``settle``, once the new one is known to work, so a failed update
+        (``undo_replace``) costs no saved version."""
         with self._lock:
             folder = self.folder(record.install_id)
             versions = folder / "versions"
@@ -243,9 +245,25 @@ class Store:
             shutil.rmtree(folder / "package")
             staged.rename(folder / "package")
             self.save(record)
-            kept = sorted(versions.iterdir())
+            return keep
+
+    def settle(self, install_id: str) -> None:
+        """The new version works: keep the last two old ones for roll back, and let the rest go."""
+        with self._lock:
+            versions = self.folder(install_id) / "versions"
+            kept = sorted(versions.iterdir()) if versions.is_dir() else []
             for extra in kept[:-KEEP_VERSIONS]:
                 shutil.rmtree(extra, ignore_errors=True)
+
+    def undo_replace(self, install_id: str, keep: Path) -> Record:
+        """A new version that didn't work: the old package and its whole record back, as if nothing happened."""
+        with self._lock:
+            folder = self.folder(install_id)
+            shutil.rmtree(folder / "package")
+            shutil.copytree(keep / "package", folder / "package")
+            _write(folder / "app.json", (keep / "app.json").read_text(encoding="utf-8"))
+            shutil.rmtree(keep)
+            return self.get(install_id)
 
     def roll_back(self, install_id: str) -> Record | None:
         """The last version back: its package, pins and reach. ``state`` and ``cache`` stay as they are."""

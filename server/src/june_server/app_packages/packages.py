@@ -621,13 +621,14 @@ class Packages:
         record.version, record.digest, record.name, record.reach = manifest.version, package.digest, manifest.name, new_reach
         record.updated_at, record.reviewed = self._now().isoformat(), reviewed or record.reviewed
         record.hosts = [host.host for host in manifest.hosts]
-        self.store.replace(record, package)
+        keep = self.store.replace(record, package)
         try:
             await self._after_update(record, manifest)
         except BaseException:
             await self.runtime.stop(record.install_id)
-            self.store.roll_back(record.install_id)  # a version whose tools don't start doesn't stay
+            self.store.undo_replace(record.install_id, keep)  # a version whose tools don't start doesn't stay
             raise
+        self.store.settle(record.install_id)
 
     async def _after_update(self, record: Record, manifest: Manifest) -> None:
         if manifest.tools_run:
