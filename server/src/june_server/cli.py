@@ -275,7 +275,8 @@ def main(argv: list[str] | None = None) -> None:
     except DevicesFileError as problem:
         raise SystemExit(f"june-server: {problem}") from None
 
-    print(f"June server {__version__} (API contract v{CONTRACT_VERSION}, sample data)")
+    data = ", sample data" if settings.source is None else ""  # a config file means real data, never sample data
+    print(f"June server {__version__} (API contract v{CONTRACT_VERSION}{data})")
     print(f"Config: {settings.source or 'none found, using built-in defaults'}")
     print(f"API: http://{host}:{port}/v1    Docs: http://{host}:{port}/docs")
     print(f"Data: {settings.server.data_dir.absolute()}    (june pair --data-dir ... if it is not where june pair looks)")
