@@ -184,7 +184,7 @@ server/src/june_server/app_catalog/
 |---|---|
 | `june app new <dir> [--view] [--tools] [--background]` | A package from a template that passes `check`, with `sample/` and an `AGENTS.md` guide for a coding agent (left out of the digest) |
 | `june app check <dir> [--catalog] [--no-run]` | Everything an install checks, plus: secrets in its files (the kind, never the line), addresses in its code that aren't listed hosts, read tools whose names say they change things, and a run of the view and background part on the samples. Prints the install card. 0 only when clean |
-| `june app run <dir> [view\|background\|tool NAME] [--args JSON] [--action ID --values JSON]` | One part on the samples, with the real app proxy: hosts, methods, `requests`, budgets and stand-ins, playing answers from `sample/http.jsonl` over TLS |
+| `june app run <dir> [view\|background\|tool NAME] [--catalog] [--args JSON] [--action ID --values JSON]` | One part on the samples (`--catalog` for a catalog app, as the bundled examples are), with the real app proxy: hosts, methods, `requests`, budgets and stand-ins, playing answers from `sample/http.jsonl` over TLS |
 | `june app install <dir>` | Leaves the package in `<data_dir>/packages/.inbox/`; the running June makes its install card within seconds. Always an outside app |
 | `june app logs <install id> [--part P]` | Each run and call, with the proxy's lines and the app's own error output |
 | `june app import-truffle <file or folder> [--out DIR]` | See below |

@@ -57,6 +57,17 @@ def test_run_plays_a_catalog_apps_samples(tmp_path):
     assert notes[0]["about"] == ["category:groceries"]
 
 
+def test_the_run_command_plays_a_bundled_example_with_catalog(tmp_path):
+    """``june app run`` takes ``--catalog`` like ``june app check``: a bundled example has the catalog's reserved id
+    and publisher, which an outside package can't use."""
+    countdown = str(CHECKOUT / "apps" / "june.countdown")
+    code, text = said_by(["run", countdown, "view", "--catalog", "--run-here"])
+    assert code == 0, text
+    assert '"blocks"' in text and '"type": "list"' in text
+    code, text = said_by(["run", countdown, "view", "--run-here"])
+    assert code != 0 and '"blocks"' not in text  # as an outside package it is refused
+
+
 def test_run_holds_a_background_part_to_the_real_proxy_rules(tmp_path):
     folder = write_app(tmp_path / "library")
     (folder / "sample").mkdir()

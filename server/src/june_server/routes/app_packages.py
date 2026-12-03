@@ -34,14 +34,14 @@ async def install(body: dict = Body(...), state: State = Depends(get_state)):
 
 @router.get("/apps/{app_id}/about")
 async def about(app_id: str, state: State = Depends(get_state)) -> dict:
-    """A package's ``AppView``, with ``about``."""
-    return state.packages.view(app_id)
+    """A package's ``AppView``, with ``about``: drawn again first when its settings changed."""
+    return await state.packages.view_now(app_id)
 
 
 @router.patch("/apps/{app_id}")
 async def patch_app(app_id: str, body: dict = Body(...), state: State = Depends(get_state)) -> dict:
     """Mode, pause, notes muted and settings. Less applies at once; more comes back as a ``policy.change`` proposal."""
-    return state.packages.patch(app_id, body)
+    return await state.packages.change(app_id, body)
 
 
 @router.post("/apps/{app_id}/accounts")

@@ -547,10 +547,12 @@ class Packages:
                 if tool.klass == "read" and (hints.get("destructiveHint") is True or hints.get("readOnlyHint") is False):
                     log.info("%s: %s reads by its manifest, but its hints say it changes things", record.install_id, tool.name)
             self.store.save(record)
+        # Strict: a part that fails its first run fails the install (nothing is kept), where a later refresh keeps the
+        # last good view and a later background run is tried again.
         if manifest.view:
-            await self.look(record.install_id)
+            await self.look(record.install_id, strict=True)
         if manifest.background and not manifest.accounts:
-            await self.run_background(record.install_id, "install")  # its notes too, checked and kept
+            await self.run_background(record.install_id, "install", strict=True)  # its notes too, checked and kept
 
     # --- updates --------------------------------------------------------------------------------------
 
@@ -935,7 +937,7 @@ class Packages:
     def _data(self, manifest: Manifest) -> dict:
         return self._data_for(list(manifest.reads)) if manifest.reads else {}
 
-    async def look(self, install_id: str, action: str | None = None, values: dict | None = None) -> list:
+    async def look(self, install_id: str, action: str | None = None, values: dict | None = None, *, strict: bool = False) -> list:
         """Run the view: its blocks, kept as the last good view. The view gets the owner's data (the kinds granted),
         its own state, every account's cache and the settings; it has no network."""
         record = self.get(install_id)
@@ -956,6 +958,8 @@ class Packages:
         try:
             out, _ = await self.runtime.run_part(record, manifest, "view", request)
         except RunFailed as problem:
+            if strict:
+                raise RunFailed(f"its view didn't run ({str(problem).rstrip('.')[:120]})") from None
             self._view_outcome(install_id, "Couldn't refresh")
             log.info("%s view: %s", install_id, problem)
             return self.store.view(install_id)
@@ -965,9 +969,26 @@ class Packages:
                 self.store.save_state(install_id, out["state"])
             except ValueError:
                 pass
-        self.store.save_view(install_id, blocks[:200])
+        self.store.save_view(install_id, blocks[:200], record.settings)
         self._view_outcome(install_id, "")
         return blocks[:200]
+
+    async def view_now(self, install_id: str) -> dict:
+        """The view, drawn again first when its settings changed since it was last drawn (or it never was). A paused
+        app, or one this server can't run, shows its last view without running; a run that fails keeps the last good
+        view and is tried again next time."""
+        record = self.get(install_id)
+        manifest = self.store.manifest(record)
+        if manifest.view and self.status(record, manifest) not in ("paused", "needs_workroom") and self.store.drawn_with(install_id) != record.settings:
+            await self.look(install_id)
+        return self.view(install_id)
+
+    async def change(self, install_id: str, body: dict) -> dict:
+        """``PATCH /apps/{id}``: ``patch``, then the view drawn with the new settings."""
+        out = self.patch(install_id, body)
+        if body.get("settings") is not None:
+            out["app"] = await self.view_now(install_id)
+        return out
 
     def _view_outcome(self, install_id: str, problem: str) -> None:
         """Only the view's own outcome, on the record as it is now: a run takes seconds, and what changed meanwhile (an
@@ -980,7 +1001,7 @@ class Packages:
             current.problem = problem
             self.store.save(current)
 
-    async def background(self, install_id: str, reason: str = "schedule") -> list[dict]:
+    async def background(self, install_id: str, reason: str = "schedule", *, strict: bool = False) -> list[dict]:
         """One background run per account (or one for the app), each in a fresh room. ``app.run`` passes the gate
         first: a pause stops it. Returns each run's output with its account; notes are checked by the caller."""
         from .. import gate as hands
@@ -1018,6 +1039,8 @@ class Packages:
             try:
                 out, _ = await self.gate.do(decision, hands.Hand("run an app", go), target=record.install_id)
             except Exception as problem:
+                if strict:
+                    raise RunFailed(f"its background part didn't run ({why(problem).rstrip('.')[:120]})") from None
                 log.info("%s background: %s", install_id, str(problem)[:120])
                 continue
             if isinstance(out.get("cache"), dict):
@@ -1051,9 +1074,10 @@ class Packages:
             out["more"] = True
         return out
 
-    async def run_background(self, install_id: str, reason: str = "schedule") -> list[Note]:
-        """A background run, then its notes: checked, kept, shown, and acted on through links and the gate."""
-        outs = await self.background(install_id, reason)
+    async def run_background(self, install_id: str, reason: str = "schedule", *, strict: bool = False) -> list[Note]:
+        """A background run, then its notes: checked, kept, shown, and acted on through links and the gate. ``strict``
+        (an install's first run) raises when the run fails."""
+        outs = await self.background(install_id, reason, strict=strict)
         taken: list[Note] = []
         for run in outs:
             taken += await self.take_notes(install_id, run["account"], run["out"])
