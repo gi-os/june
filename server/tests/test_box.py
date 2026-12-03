@@ -31,6 +31,7 @@ from june_server import home  # noqa: E402
 from test_setup_wizard import FakeService, Script, clean_environment, known_code, run_wizard, running_june, serve, setup  # noqa: E402,F401 (fixtures)
 
 LISTED = ["gpt-oss-20b", "mystery-7b"]
+GPU = "http://203.0.113.7:9931/v1"  # a documentation address (TEST-NET-3)
 
 
 @pytest.fixture
@@ -507,10 +508,11 @@ def machine(status, role):
     return next(m for m in status.machines if m.role == role)
 
 
-def last_answered(tmp_path, role, minutes_ago):
+def last_answered(tmp_path, role, minutes_ago, where=None):
     when = clock.now() - dt.timedelta(minutes=minutes_ago)
     (tmp_path / "data").mkdir(exist_ok=True)
-    (tmp_path / "data" / probe.SEEN_FILE).write_text(json.dumps({role: when.isoformat()}))
+    where = where or {"mac": "mac", "gpu": GPU}[role]
+    (tmp_path / "data" / probe.SEEN_FILE).write_text(json.dumps({role: when.isoformat(), "where": {role: where}}))
     return when
 
 
@@ -547,12 +549,32 @@ def test_a_machine_never_seen_up_is_not_called_asleep_and_an_online_one_has_no_s
 
 def test_the_model_computer_is_asleep_when_its_server_goes_silent(settings, tmp_path, monkeypatch):
     last_answered(tmp_path, "gpu", 30)
-    gpu_settings = GpuSettings(base_url="http://203.0.113.7:9931/v1")
+    gpu_settings = GpuSettings(base_url=GPU)
     monkeypatch.setattr(probe, "look_at", lambda *a, **k: probe.Seen("down", quiet=True))
     gpu = machine(probes_for(settings, tmp_path, gpu=gpu_settings).status("1"), "gpu")
     assert gpu.asleep is True and "asleep" in gpu.fix
     monkeypatch.setattr(probe, "look_at", lambda *a, **k: probe.Seen("down"))
     assert machine(probes_for(settings, tmp_path, gpu=gpu_settings).status("1"), "gpu").asleep is None
+
+
+def test_a_new_model_computer_is_not_asleep_on_the_old_ones_last_answer(settings, tmp_path, monkeypatch):
+    """The config points at another box: until it answers, the old box's answer says nothing about it."""
+    monkeypatch.setattr(probe, "QUIET_BEFORE_ASLEEP", 0.0)
+    monkeypatch.setattr(probe, "look_at", lambda *a, **k: probe.Seen("up", ["main-model"]))
+    probes_for(settings, tmp_path, gpu=GpuSettings(base_url=GPU)).status("1")  # the old box answers; it's kept
+    monkeypatch.setattr(probe, "look_at", lambda *a, **k: probe.Seen("down", quiet=True))
+    other = machine(probes_for(settings, tmp_path, gpu=GpuSettings(base_url="http://203.0.113.7:9932/v1")).status("1"), "gpu")
+    assert (other.online, other.asleep, other.since, other.fix) == (False, None, None, None)
+    same = machine(probes_for(settings, tmp_path, gpu=GpuSettings(base_url=GPU + "/")).status("1"), "gpu")
+    assert same.asleep is True and "asleep" in same.fix  # the same box, written with a slash at the end
+
+
+def test_a_file_from_before_addresses_were_kept_counts_for_nothing(settings, tmp_path, monkeypatch):
+    when = clock.now() - dt.timedelta(minutes=30)
+    (tmp_path / "data").mkdir(exist_ok=True)
+    (tmp_path / "data" / probe.SEEN_FILE).write_text(json.dumps({"gpu": when.isoformat()}))
+    monkeypatch.setattr(probe, "look_at", lambda *a, **k: probe.Seen("down", quiet=True))
+    assert machine(probes_for(settings, tmp_path, gpu=GpuSettings(base_url=GPU)).status("1"), "gpu").asleep is None
 
 
 def test_a_refused_connection_is_not_silence_and_a_timeout_is(monkeypatch):

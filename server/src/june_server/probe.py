@@ -202,14 +202,27 @@ class Probes:
 
     # When each machine last answered is kept in the data folder, so a restart does not forget a machine that
     # went to sleep overnight. Losing the file only means a sleeping machine shows as "not answering".
+    # Each answer is kept with the machine's address ("where"): after the config points a role at another machine,
+    # the old one's answer is not the new one's, and a new machine that never answered is not called asleep.
 
     def _seen_path(self) -> Path:
         return self._settings.server.data_dir / SEEN_FILE
 
+    def _where(self, role: str) -> str:
+        """The machine a role is now, by its address in the config."""
+        if role == "gpu":
+            return (self._settings.gpu.base_url or "").rstrip("/")
+        return self._settings.mac.ssh_host if role == "mac" else ""
+
     def _load_answered(self) -> dict[str, dt.datetime]:
         try:
             raw = json.loads(self._seen_path().read_text(encoding="utf-8"))
-            return {role: dt.datetime.fromisoformat(when) for role, when in raw.items() if isinstance(when, str)}
+            where = raw.get("where") or {}  # none in a file from before addresses were kept: nothing in it counts
+            return {
+                role: dt.datetime.fromisoformat(when)
+                for role, when in raw.items()
+                if isinstance(when, str) and where.get(role) == self._where(role)
+            }
         except (OSError, ValueError, AttributeError):
             return {}
 
@@ -221,7 +234,8 @@ class Probes:
             try:
                 path = self._seen_path()
                 path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(json.dumps({r: w.isoformat() for r, w in self._answered.items()}), encoding="utf-8")
+                saved = {r: w.isoformat() for r, w in self._answered.items()}
+                path.write_text(json.dumps({**saved, "where": {r: self._where(r) for r in self._answered}}), encoding="utf-8")
             except OSError:
                 pass  # status still works; only a restart forgets
 
