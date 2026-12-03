@@ -22,7 +22,7 @@ enum SpreadLayout {
     static let mediumWidth: CGFloat = 600
 
     /// `-JuneWide YES` forces the spread at any size (for screenshots).
-    static var forced: Bool { UserDefaults.standard.bool(forKey: "JuneWide") }
+    static var forced: Bool { LaunchFlags.bool("JuneWide") }
 
     static func isWide(width: CGFloat) -> Bool { forced || width >= wideWidth }
 }

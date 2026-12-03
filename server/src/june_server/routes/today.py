@@ -15,21 +15,23 @@ router = APIRouter(tags=["Today"])
 
 @router.get("/today", response_model=Today, **OUT)
 def today(state: State = Depends(get_state)) -> Today:
+    state.stream.release()  # what waited for quiet hours or room
     if state.real:
-        return state.life.today()
+        today = state.life.today()
+        return today.model_copy(update={"cards": state.chat.with_threads(today.cards)})  # each with its side thread
     moment = clock.now()
     return Today(
         date=moment.date(),
         greeting=sample.greeting(moment),
         summary=sample.SUMMARY,
-        cards=list(state.today.cards.values()),
+        cards=state.chat.with_threads(list(state.today.cards.values())),
     )
 
 
 @router.get("/today/stream", response_class=StreamingResponse, responses=SSE)
 async def today_stream(state: State = Depends(get_state)) -> StreamingResponse:
     # On a real server the first batch is Today as GET /today has it, "Waiting on you" cards and all.
-    first = state.life.today().cards if state.real else None
+    first = state.chat.with_threads(state.life.today().cards) if state.real else None
 
     async def stream() -> AsyncIterator[str]:
         async for item in state.today.follow(first):
@@ -40,6 +42,8 @@ async def today_stream(state: State = Depends(get_state)) -> StreamingResponse:
 
 @router.post("/cards/{card_id}/actions/{action_id}", response_model=Card, **OUT)
 async def card_action(card_id: str, action_id: str, state: State = Depends(get_state)) -> Card:
+    if card_id not in state.today.cards and action_id in ("act_keep", "act_not_now"):
+        return state.stream.press(card_id, action_id)  # a follow-up Today makes for itself
     if state.real and card_id not in state.today.cards:
         return await state.press_card(card_id, action_id)  # a card built from your data: Done on a reminder
     return state.today.press(card_id, action_id)
