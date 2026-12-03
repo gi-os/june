@@ -117,29 +117,30 @@ def test_the_check_ins_are_a_job_that_can_be_paused_but_not_changed_or_deleted(c
 # --- making one passes the gate ---
 
 
+def did(client):
+    """What June Did, oldest first, as plain dicts."""
+    return [item.model_dump() for item in reversed(june(client).activity.page(limit=100).items)]
+
+
 def test_you_make_a_job_and_it_is_on_the_schedule_and_in_what_june_did(client):
     answer = make(client, title="Water the plants", repeat="daily")
     assert answer.status_code == 201
     job = answer.json()["job"]
     (item,) = june(client).schedule.items
     assert (item.kind, item.title, item.repeat, item.by, job_id(item.id)) == ("reminder", "Water the plants", "daily", "you", job["id"])
-    (entry,) = june(client).jobs.log()
+    (entry,) = did(client)
     assert (entry["kind"], entry["title"], entry["on_her_own"], entry["link"]) == ("scheduled", "Scheduled “Water the plants”", False, f"june://jobs/{job['id']}")
-    assert june(client).jobs.log()[-1]["job_id"] == job["id"]
+    assert entry["undo"]["label"] == "Cancel"
 
 
-def test_what_june_did_gets_it_too_when_the_server_has_it(client):
-    seen = []
-
-    class Activity:
-        def record(self, *args, **kwargs):
-            seen.append((args, kwargs))
-
-    june(client).activity = Activity()
+def test_what_june_did_has_every_change_to_a_job_and_undo_works(client):
     job = make(client).json()["job"]
     client.patch(f"/v1/jobs/{job['id']}", json={"paused": True})
     client.delete(f"/v1/jobs/{job['id']}")
-    assert [args[0] for args, _ in seen] == ["scheduled", "changed", "removed"]  # (no Undo class here: it is left out, not fatal)
+    entries = did(client)
+    assert [e["kind"] for e in entries] == ["scheduled", "changed", "removed"] and entries[2]["undo"]["label"] == "Put back"
+    removed = client.post(f"/v1/activity/{entries[2]['id']}/undo")
+    assert removed.status_code == 200 and [i.title for i in june(client).schedule.items] == ["Water the plants"]  # put back
 
 
 @pytest.mark.parametrize("body", [
@@ -170,7 +171,7 @@ def test_a_job_made_after_reading_outside_text_is_a_proposal_never_a_schedule(cl
     assert done["status"] == "done" and done["result"].startswith("Scheduled for")
     (item,) = state.schedule.items
     assert item.title == "Pay the invoice" and state.outside.job(item.id) == "mail"  # and it carries the taint to when it runs
-    assert state.jobs.log()[-1]["why"] == "You approved it"
+    assert did(client)[-1]["why"] == "You approved it"
 
 
 def test_a_job_that_runs_nobody_watches_does_what_just_do_it_allows_and_nothing_more(client):
@@ -178,7 +179,7 @@ def test_a_job_that_runs_nobody_watches_does_what_just_do_it_allows_and_nothing_
     unattended = {"task": "task_9", "trigger": "schedule", "source": "sch_other"}
     made = run(client, state.jobs.create(Spec("reminder", "Check the oven", "2026-12-03 09:00"), by="june", turn=unattended))
     assert made.job is not None and made.job["by"] == "june"  # job.create is Just do it: it goes ahead, in What June Did on her own
-    assert state.jobs.log()[-1]["on_her_own"] is True
+    assert did(client)[-1]["on_her_own"] is True
     # Anything else waits: a change June asks for, even to her own job.
     change = run(client, state.jobs.change(made.job["id"], {"at": "2026-12-04 09:00"}, by="june", turn=unattended))
     assert change.proposal is not None and state.schedule.items[0].at == at(9, day=3)
@@ -219,7 +220,7 @@ def test_a_new_time_repeat_or_prompt_applies_at_once_on_a_job_that_asks(client):
     changed = client.patch(f"/v1/jobs/{job['id']}", json={"at": "2026-12-04 06:30", "repeat": "weekdays", "prompt": "Sweep the mail"}).json()
     assert "proposal" not in changed
     assert (changed["job"]["when"], changed["job"]["prompt"]) == ("Weekdays at 6:30", "Sweep the mail")
-    assert june(client).jobs.log()[-1]["title"] == "Changed “Sweep”"
+    assert did(client)[-1]["title"] == "Changed “Sweep”"
 
 
 def test_a_change_to_a_job_that_acts_is_a_proposal_whose_content_is_the_job_as_it_will_be(client):
@@ -332,7 +333,7 @@ def test_stopping_pauses_a_job_and_ends_its_grants_and_removing_takes_it_off(cli
     state.grants.add(kind="file.write", target="x", mode="until", until=at(9) + dt.timedelta(days=5), trigger="schedule", source=item_id(job["id"]))
     assert client.delete(f"/v1/jobs/{job['id']}").status_code == 204
     assert client.get(f"/v1/jobs/{job['id']}").status_code == 404 and client.get("/v1/jobs").json() == []
-    assert state.grants.active() == [] and state.jobs.log()[-1]["kind"] == "removed"
+    assert state.grants.active() == [] and did(client)[-1]["kind"] == "removed"
     assert client.delete(f"/v1/jobs/{job['id']}").status_code == 404
 
 

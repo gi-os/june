@@ -42,9 +42,9 @@ Per job, `per_day` (24 for a reminder, 6 for a task) and `total` (none unless se
 
 ## Runs and What June Did
 
-Runs are in `jobs.json`, 100 per job at most, 30 days. A run of a Desk task shows as the task is now (`running`, `done`, `failed`, `asked`). Making, changing, pausing, stopping and removing a job are written to the log here (`Jobs.log`), and to `state.activity` when the server has What June Did (contract 0.9, #119): with `on_her_own` when June did it, a link `june://jobs/<id>`, and Undo for a job made (it removes it).
+Runs are in `jobs.json`, 100 per job at most, 30 days. A run of a Desk task shows as the task is now (`running`, `done`, `failed`, `asked`). Making, changing, pausing, stopping and removing a job are written to What June Did (`state.activity`, the way `changes.py` writes the rest), with `on_her_own` when June did it and a link `june://jobs/<id>`. Undo is the schedule's own: a job made is cancelled, a job removed is put back.
 
 ## Not built
 
 - Cancelling a Desk task already running when you stop or remove its job: the Desk has no way to do that. It finishes.
-- A run's `activity_ids`, until What June Did is on `main`.
+- A run's `activity_ids` (what a Desk task changed).

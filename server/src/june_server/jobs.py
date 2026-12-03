@@ -17,8 +17,8 @@ gate (``gate.py``).
   the last run allowed by ``total`` pauses the job. Defaults: 24 a day for a reminder, 6 for a task.
 - **Runs** are kept 30 days (100 at most per job) in ``jobs.json``: when, how it went, the Desk task it made. A run of a
   Desk task is ``running``, ``done``, ``failed`` or ``asked`` as that task is now.
-- **What June Did.** Making, changing, pausing, stopping and removing a job are recorded: in ``state.activity`` when
-  the server has one (contract 0.9), and always in the log kept here (``Jobs.log``).
+- **What June Did.** Making, changing, pausing, stopping and removing a job are recorded in What June Did (``state.activity``, as
+  ``changes.py`` writes it), with a link to the job; a job made can be cancelled from there, and one removed put back.
 
 ``Jobs.api`` is the contract's ``Job``; ``budget`` and the ``stop`` and create routes are ahead of the contract.
 """
@@ -37,6 +37,7 @@ from dataclasses import dataclass, field
 
 from . import clock
 from .checkins import _write_private
+from .activity import Undo
 from .errors import ApiError, not_found
 from .gate import Gate, Hand, Refused, acting
 from .models import Proposal, ProposalDetail
@@ -59,7 +60,6 @@ log = logging.getLogger("june.jobs")
 
 KEEP_DAYS = 30
 MOST_RUNS = 100
-MOST_LOG = 200
 PER_DAY = {"reminder": 24, "task": 6}
 CHECKINS = "job_checkins"
 KINDS = ("reminder", "task")
@@ -112,14 +112,10 @@ class Jobs:
         self.runs: dict[str, list[dict]] = {}
         self.days: dict[str, dict] = {}  # item id -> {"day", "n", "total"}
         self.paused: set[str] = set()  # virtual jobs (check-ins) that are paused
-        self.history: list[dict] = []
         self._number = 0
         self._waiting: dict[str, str] = {}  # job id -> its waiting change proposal
         if state.real:
             self._load()
-        activity = getattr(state, "activity", None)
-        if activity is not None and hasattr(activity, "on_undo"):
-            activity.on_undo("job.remove", self._undo_remove)
 
     # --- on disk ---
 
@@ -134,13 +130,12 @@ class Jobs:
         self.runs = {k: [r for r in v if isinstance(r, dict) and "id" in r and "at" in r] for k, v in runs.items() if isinstance(v, list)} if isinstance(runs, dict) else {}
         self.days = {k: v for k, v in days.items() if isinstance(v, dict)} if isinstance(days, dict) else {}
         self.paused = {str(p) for p in saved.get("paused", []) if isinstance(p, str)}
-        self.history = [h for h in saved.get("log", []) if isinstance(h, dict)][-MOST_LOG:]
 
     def _save(self) -> None:
         if not self.state.real:
             return
         try:
-            _write_private(self._path, json.dumps({"runs": self.runs, "days": self.days, "paused": sorted(self.paused), "log": self.history[-MOST_LOG:]}))
+            _write_private(self._path, json.dumps({"runs": self.runs, "days": self.days, "paused": sorted(self.paused)}))
         except OSError as problem:
             log.warning("Couldn't keep the jobs: %s", problem.strerror)
 
@@ -275,10 +270,6 @@ class Jobs:
             page["more"] = True
         return page
 
-    def log(self) -> list[dict]:
-        """What was made, changed, paused, stopped or removed, newest last: for What June Did."""
-        return list(self.history)
-
     # --- what the scheduler tells us ---
 
     def over_budget(self, item: Item, now: dt.datetime) -> str:
@@ -366,23 +357,13 @@ class Jobs:
         )
 
     def _record(self, kind: str, title: str, why: str, item: Item | None = None, *, on_her_own: bool = False, undo: tuple | None = None) -> None:
-        entry = {"at": clock.now().isoformat(), "kind": kind, "title": title[:120], "why": why[:160], "on_her_own": on_her_own}
-        if item is not None:
-            entry["job_id"] = job_id(item.id)
-            entry["link"] = f"june://jobs/{job_id(item.id)}"
-        self.history.append(entry)
-        self.history = self.history[-MOST_LOG:]
-        self._save()
-        activity = getattr(self.state, "activity", None)
-        if activity is not None:
-            try:
-                try:
-                    from .activity import Undo  # contract 0.9, once it is on this server
-                except ImportError:
-                    Undo = None
-                activity.record(kind, title, why=why, on_her_own=on_her_own, link=entry.get("link"), undo=Undo(*undo) if undo and Undo else None)
-            except Exception:  # What June Did must never stop a job
-                log.warning("Couldn't write a job to What June Did", exc_info=True)
+        link = f"june://jobs/{job_id(item.id)}" if item is not None else None
+        # What June Did (activity.py, as changes.py writes it). A job made is undone by cancelling it and a job removed
+        # is put back, with the handlers changes.py already has for the schedule.
+        try:
+            self.state.activity.record(kind, title, why=why, on_her_own=on_her_own, link=link, undo=Undo(*undo) if undo else None)
+        except Exception:  # What June Did must never stop a job
+            log.warning("Couldn't write a job to What June Did", exc_info=True)
 
     # --- making one ---
 
@@ -471,7 +452,7 @@ class Jobs:
         how, found = await self._through("job.create", item.title[:80], what, hand, turn=turn, ask=tainted, says=says, tap=watched)  # a run nobody watches does what Just do it allows
         if how == "done":
             self._record("scheduled", f"Scheduled “{item.title[:60]}”", "You asked" if watched else "June set it up", item, on_her_own=not watched,
-                         undo=("job.remove", "Remove", {"id": job_id(item.id)}))
+                         undo=("schedule.cancel", "Cancel", {"id": item.id}))
             return Made(self.api(found))
         return Made(None, self.propose_create(item, turn), why=found.reason)
 
@@ -503,7 +484,7 @@ class Jobs:
                 made = await self.state.gate.do(again, Hand("schedule a job", _sync(add)), target=item.title[:80], approval=proposal.id)
             except (Refused, ApiError) as problem:
                 return False, f"Couldn't schedule it: {getattr(problem, 'message', problem)}"
-            self._record("scheduled", f"Scheduled “{item.title[:60]}”", "You approved it", made, undo=("job.remove", "Remove", {"id": job_id(made.id)}))
+            self._record("scheduled", f"Scheduled “{item.title[:60]}”", "You approved it", made, undo=("schedule.cancel", "Cancel", {"id": made.id}))
             return True, f"Scheduled for {self.when_words(made).lower()}"
 
         proposal = self._proposal("job.create", job_id(item.id), f"Schedule “{item.title[:60]}”", self.when_words(item), details, content, action, turn=turn)
@@ -682,15 +663,11 @@ class Jobs:
             self.runs.pop(item.id, None)
             self.days.pop(item.id, None)
             self._waiting.pop(jid, None)
-            self._record("removed", f"Removed “{item.title[:60]}”", "You asked", item)
+            self._record("removed", f"Removed “{item.title[:60]}”", "You asked", item, undo=("schedule.restore", "Put back", {"item": item.line()}))
 
         how, found = await self._through("job.cancel", item.id, item.title[:80], Hand("remove a job", _sync(hand)), turn=turn, ask=False, tap=self._watched(turn, "you"))
         if how != "done":
             raise self._needs_ok(found)
-
-    async def _undo_remove(self, args: dict) -> None:
-        with contextlib.suppress(ApiError):
-            await self.remove(args["id"])
 
     async def run_now(self, jid: str) -> dict:
         item = self._item(jid)
