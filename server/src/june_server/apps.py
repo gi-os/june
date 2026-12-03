@@ -77,16 +77,20 @@ COULDNT = "Couldn't refresh"
 NOT_YET = "Apps can't do that yet"
 
 
-_STRING = re.compile(r'"(?:[^"\\]|\\.)*"')
-_BRACKETS = re.compile(r"[\[\]{}]")
+# A string, closed or not, is one token, so the scan is one pass over the text whatever it holds (an unclosed
+# string full of escaped quotes included); a bracket is a token of its own.
+_TOKENS = re.compile(r'"(?:[^"\\]|\\.)*"?|[\[\]{}]')
 
 
 def nested_too_deep(text: str, most: int = MOST_DEPTH) -> bool:
     """Whether JSON text nests lists and objects more than ``most`` deep (strings don't count). The parser's own limit
-    depends on the Python and the thread's stack; this one doesn't."""
+    depends on the Python and the thread's stack; this one doesn't. One pass: about 30 ms for the most an app may print."""
     depth = 0
-    for bracket in _BRACKETS.findall(_STRING.sub("", text)):
-        depth += 1 if bracket in "[{" else -1
+    for token in _TOKENS.finditer(text):
+        found = token.group()
+        if found[0] == '"':
+            continue
+        depth += 1 if found in "[{" else -1
         if depth > most:
             return True
     return False

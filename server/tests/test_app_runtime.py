@@ -335,3 +335,16 @@ def test_an_answer_nested_too_deep_is_a_failed_run_on_any_python(tmp_path):
             runtime._output(RunResult(0, deep.encode(), b""), 10_000_000)
     fine = '{"blocks": [], "state": {"text": "' + "[" * 5000 + '", "n": ' + "[" * 50 + "]" * 50 + "}}"
     assert runtime._output(RunResult(0, fine.encode(), b""), 10_000_000)["state"]["text"] == "[" * 5000  # brackets in strings don't count
+
+
+def test_the_depth_check_is_one_pass_whatever_the_answer_holds():
+    """An unclosed string full of escaped quotes, the most an app may print, is read once, not once per quote."""
+    import time
+
+    from june_server.apps import MOST_OUTPUT, nested_too_deep
+
+    for text in ('\\"' * (MOST_OUTPUT // 2), '"' + '\\"' * (MOST_OUTPUT // 2 - 1), '"' * MOST_OUTPUT, '{"a": "' + "[" * (MOST_OUTPUT - 10) + '"}'):
+        started = time.perf_counter()
+        assert nested_too_deep(text) is False
+        assert time.perf_counter() - started < 1.5  # one pass is a few hundredths of a second; once per quote is minutes
+    assert nested_too_deep("[[[]]]", 2) and not nested_too_deep("[[]]", 2) and not nested_too_deep('[["]]]]"]]', 2)
