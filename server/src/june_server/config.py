@@ -36,6 +36,9 @@ class ServerSettings:
     # `tailscale serve`. Set it and the server prints a pairing link to open
     # on the phone (contract 0.3.2).
     public_url: str = ""
+    # The https address the Claude app uses for June's MCP server, through a tunnel that carries
+    # only /mcp, /oauth/ and /.well-known/ (never the phone's /v1). Empty: public_url is used.
+    connect_url: str = ""
     # The interactive API docs at /docs and the schema at /openapi.json. Turn them
     # off when the server can be reached from the internet (a tunnel, say).
     docs: bool = True
@@ -427,7 +430,14 @@ def claude_key(settings: Settings) -> str | None:
 
     None when there is no key. Raises ``KeyFileError`` when the key file is named but can't be
     used: missing, empty, or readable by other people. The key is never logged and never in an
-    error message, and neither is the path (only the file's name)."""
+    error message, and neither is the path (only the file's name).
+
+    With Keys on (``[zones]``, see ``zones.py``) the answer is a ``HeldKey``: a stand-in that names the key
+    Keys holds, never the key itself."""
+    from .zones import held_claude_key
+
+    if (held := held_claude_key(settings)) is not None:
+        return held
     path = claude_key_file(settings)
     if path is not None:
         key = private_text(path, "Claude key file", KeyFileError).strip()

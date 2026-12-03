@@ -2,16 +2,16 @@
 
 June's home server speaks [MCP](https://modelcontextprotocol.io) at `/mcp`, so Claude can read June's memory and write into it. The point: Claude already knows a lot about you. Ask it to tell June, and June starts with all of it, with no new AI to train.
 
-Set `[server] public_url` first (the https address you reach June at, for example through a tunnel). The MCP address is that plus `/mcp`. It is outside `/v1`, so the app's [contract](api.md) does not change. Every request needs a token June knows.
+The Claude app needs a public https address, so June has a tunnel for it that carries only `/mcp`, `/oauth/` and `/.well-known/oauth-`, never the phone's `/v1`. `june setup` sets it up (option 3, for Cloudflare) and saves it as `[server] connect_url`; without one, `public_url` is used. The MCP address is that plus `/mcp`. It is outside `/v1`, so the app's [contract](api.md) does not change. Every request needs a token June knows. If cloudflared already runs on this machine, `june setup` names the config file it uses and the line to add there. `june doctor` reads that file's routes and fetches the address through the tunnel to check it lets nothing else through. When Cloudflare refuses a check from a server and there is no config file to read, it says it could not tell, and you open `<connect_url>/healthz` in a browser: a blank page or Not Found is right.
 
 ## Add June to Claude Code
 
 Pair a device named "Claude Code" with the pairing code June prints. The token goes into a variable, so it is never shown:
 
 ```bash
-JUNE_URL=https://june.example.com
+JUNE_URL=https://<home-server>.<tailnet>.ts.net  # the address the phone uses: the Claude app's tunnel has no /v1
 JUNE_TOKEN=$(curl -s -X POST "$JUNE_URL/v1/pair" -H 'content-type: application/json' \
-  -d '{"code":"<pairing code>","device_name":"Claude Code"}' | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')
+  -d '{"code":"<pairing code>","device_name":"Claude Code","scope":"mcp"}' | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')
 ```
 
 ```bash
@@ -22,12 +22,19 @@ Claude Code keeps that header in its own config file, so don't share the file. O
 
 ## Add June in the Claude app
 
-1. Settings, Connectors, Add custom connector.
-2. Name it June, and use `https://june.example.com/mcp` as the URL.
-3. Connect. A page says "Approve in June on your phone".
-4. Open June. In Today there is a card, "Connect Claude to June". Look, then Approve.
+Adding an app is closed unless you open it, like pairing.
 
-Denying it, or waiting five minutes, fails the sign-in. Only the redirect address the app registered is ever used, and the card shows it.
+1. On the machine that runs June, run `june connections open`. It stays open for ten minutes, and closes again as soon as a new app is connected. An app that is already connected signing in again leaves it open.
+2. In the Claude app: Settings, Connectors, Add custom connector.
+3. Name it June, and use `https://june.example.com/mcp` as the URL (your `connect_url` plus `/mcp`).
+4. Connect. A page says "Approve in June on your phone" and shows a six-digit code.
+5. Open June. In Today there is a card, "Connect Claude to June". Approve only if its code is the one on the page.
+
+Denying it, or waiting five minutes, fails the sign-in. While one new app waits on your phone, another can't start a sign-in: if a card you didn't start is waiting, deny it. A sign-in can only return to the Claude app (`claude.ai` or `claude.com`, over https) or to this machine, and the card shows where, next to the app's name: any app can call itself Claude. Only the address the app registered is ever used. An app that is already connected can sign in again without step 1.
+
+## See and end connections
+
+A connected app is a device, like a phone. `june connections` lists every connected app: its id, name, when you approved it, when it was last used and where its sign-in returns to. `june devices` lists them too, with the phones. `june connections revoke <id>` or `june devices revoke <id>` ends one, and its tokens stop working at once. A connection that goes unused for two weeks ends by itself, and the app asks for a new approval.
 
 ## Move what Claude knows into June
 

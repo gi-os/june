@@ -34,6 +34,8 @@ Rules for the code that calls it (the full list is in docs/security.md):
 3. ``tainted=True`` when the turn has read anything from outside (web page, mail, Messages,
    an MCP result, a downloaded file). Kinds that change things then need approval.
 4. Never put a secret in ``target`` or ``detail``. They are redacted here too, but that is a net.
+5. A grant (``grants.py``) can turn an ``ask`` into an ``allow``, with rule ``grant``. It never loosens a
+   ``deny``: not the pause, a limit, a cap or a kind June may never do.
 
 A command line comes with it: ``python -m june_server.sentinel status|tail|verify|pause|resume``.
 """
@@ -172,8 +174,14 @@ class Decision:
     verdict: Verdict
     reason: str
     kind: str
-    rule: str  # what decided it: default, policy, rule, floor, taint, caller, paused, limit, spending, audit
+    rule: str  # what decided it: default, policy, rule, floor, taint, caller, grant, paused, limit, spending, audit
     id: int = 0  # the audit line of this check; hand it to ``record(ref=...)``
+    grant: str = ""  # the grant that let it through (rule ``grant``)
+    # What started it (contract 0.10 ``trigger`` and ``source``) and the task it belongs to (a Desk task, a chat
+    # reply, a scheduled run): for an intent, and for a grant made from the card.
+    trigger: str = "you"
+    source: str = ""
+    task: str = ""
 
     @property
     def allowed(self) -> bool:
@@ -223,6 +231,7 @@ class _Policy:
     limits: dict[str, tuple[int, int]] = field(default_factory=dict)
     cap: Decimal | None = None
     per_purchase: Decimal | None = None
+    just_do_it: Decimal | None = None  # the most grants may spend in a day without asking
     broken: str = ""
 
 
@@ -258,7 +267,7 @@ def clean_target(value: Any) -> str:
     return clean_text(text, MOST_TARGET)
 
 
-POLICY_KEYS = {"paused", "profile", "verdicts", "rules", "limits", "daily_spending_cap", "per_purchase_cap"}
+POLICY_KEYS = {"paused", "profile", "verdicts", "rules", "limits", "daily_spending_cap", "per_purchase_cap", "just_do_it_cap"}
 
 
 def known_kind(kind: Any, *, wildcard: bool = False) -> str | None:
@@ -420,7 +429,7 @@ class Sentinel:
                 policy.limits[name] = (int(spec["max"]), int(spec["per"]))
             except (KeyError, TypeError, ValueError):
                 raise ValueError(f"limits: {kind!r} needs a whole max and per") from None
-        for name, field_name in (("daily_spending_cap", "cap"), ("per_purchase_cap", "per_purchase")):
+        for name, field_name in (("daily_spending_cap", "cap"), ("per_purchase_cap", "per_purchase"), ("just_do_it_cap", "just_do_it")):
             value = raw.get(name)
             if value is None or value == "":
                 continue  # not set (a cap of 0 is set: it refuses every purchase)
@@ -633,6 +642,12 @@ class Sentinel:
             return f"That would go past today's spending cap of {cap}"
         return ""
 
+    def just_do_it(self) -> Decimal | None:
+        """The most grants may spend in a day without asking (``just_do_it_cap`` in the policy file), or None."""
+        with self._lock:
+            self._load_policy()
+            return self._policy.just_do_it
+
     def caps_set(self) -> bool:
         """Whether both a daily cap and a per-purchase cap are set (in the config or the policy file)."""
         with self._lock:
@@ -711,18 +726,31 @@ class Sentinel:
 
     def check_now(
         self, kind: str, target: str = "", detail: str = "", *, cost: Any = None, tainted: bool = False, source: str = "",
-        at_least: Verdict = "allow", count: bool = True,
+        at_least: Verdict = "allow", grant: Callable[[str, str, Any], str | None] | None = None, trigger: str = "you",
+        task: str = "", count: bool = True,
     ) -> Decision:
         """``check``, for code that is not async (a worker thread, a command runner). ``at_least`` is the
         caller's own approval on top: it can make an ``allow`` an ``ask``, never loosen anything. ``count=False``
-        for a step that will read or send nothing (a search with no source it may read): no limit is used."""
+        for a step that will read or send nothing (a search with no source it may read): no limit is used.
+
+        ``grant(kind, target, cost)`` is asked only when the answer would be ``ask``: the id of a grant that covers
+        the action, or None. ``trigger`` and ``source`` say what started it (you, a schedule, an app)."""
         name = kind_name(kind)
         shown = clean_target(target)
+        granted = ""
         with self._lock:
             self._load_policy()
             verdict, reason, rule, spec = self._decide(name, str(target or ""), cost, tainted)
             if ORDER.get(at_least, 0) > ORDER[verdict]:
                 verdict, reason, rule = _strictest(verdict, at_least), "This needs your OK", "caller"
+            if verdict == "ask" and grant is not None and name != "unknown":
+                try:
+                    granted = grant(name, str(target or ""), cost) or ""
+                except Exception as problem:  # a grant that can't be looked at covers nothing
+                    log.warning("grant lookup failed: %s", type(problem).__name__)
+                    granted = ""
+                if granted:
+                    verdict, reason, rule = "allow", "You agreed to this ahead of time", "grant"
             if verdict != "deny" and count:
                 if problem := self._within_limit(name, spec):
                     verdict, reason, rule = "deny", problem, "limit"
@@ -737,6 +765,10 @@ class Sentinel:
                 entry["tainted"] = True
             if source:
                 entry["source"] = clean_text(source, 60)
+            if granted:
+                entry["grant"] = clean_text(granted, 60)
+            if trigger and trigger != "you":
+                entry["trigger"] = clean_text(trigger, 20)
             quiet = spec.reads and verdict == "allow"
             seq = 0
             if not quiet:
@@ -746,14 +778,21 @@ class Sentinel:
                     if not spec.reads:
                         return Decision("deny", "June cannot write her log, so she is not acting", name, "audit")
                     log.warning("audit write failed: %s", problem)
-            return Decision(verdict, reason, name, rule, seq)
+            return Decision(
+                verdict, reason, name, rule, seq, grant=granted if verdict == "allow" else "", trigger=trigger or "you",
+                source=source, task=task,
+            )
 
     async def check(
         self, kind: str, target: str = "", detail: str = "", *, cost: Any = None, tainted: bool = False, source: str = "",
-        at_least: Verdict = "allow", count: bool = True,
+        at_least: Verdict = "allow", grant: Callable[[str, str, Any], str | None] | None = None, trigger: str = "you",
+        task: str = "", count: bool = True,
     ) -> Decision:
         """May June do this? ``allow``, ``ask`` (the owner must approve it) or ``deny``. Logged."""
-        return self.check_now(kind, target, detail, cost=cost, tainted=tainted, source=source, at_least=at_least, count=count)
+        return self.check_now(
+            kind, target, detail, cost=cost, tainted=tainted, source=source, at_least=at_least, grant=grant, trigger=trigger,
+            task=task, count=count,
+        )
 
     def record(
         self,
@@ -766,15 +805,19 @@ class Sentinel:
         by: str | None = None,
         detail: str = "",
         spent: Any = None,
+        grant: str = "",
     ) -> None:
         """How an action went, after it went. ``ref`` is the ``id`` of its decision; ``approval`` the
-        proposal that the owner approved; ``spent`` the amount that was committed, if money. Never raises."""
+        proposal that the owner approved; ``grant`` the grant it ran under; ``spent`` the amount that was
+        committed, if money. Never raises."""
         name = kind_name(kind)
         entry: dict[str, Any] = {"ev": "result", "kind": name, "target": clean_target(target), "result": clean_text(result, MOST_RESULT)}
         if ref:
             entry["ref"] = ref
         if approval:
             entry["approval"] = clean_text(approval, 60)
+        if grant:
+            entry["grant"] = clean_text(grant, 60)
         if by:
             entry["by"] = clean_text(by, 60)
         if detail:
@@ -833,6 +876,19 @@ class Sentinel:
             raise
         self.record(kind, target, "ok", ref=decision.id, approval=approval, spent=cost if KINDS.get(decision.kind, UNKNOWN).spends else None)
         return Guarded(decision, ran=True, value=value, approval=approval)
+
+    def admin(self, kind: str, target: str = "", detail: str = "", by: str = "owner") -> None:
+        """An ``admin`` line in the log: a grant made or ended, say. Never raises."""
+        entry: dict[str, Any] = {"ev": "admin", "kind": clean_text(kind, 40), "by": clean_text(by, 60)}
+        if target:
+            entry["target"] = clean_target(target)
+        if detail:
+            entry["detail"] = clean_text(detail, MOST_DETAIL)
+        with self._lock:
+            try:
+                self._append(entry)
+            except AuditError as problem:
+                log.warning("audit write failed: %s", problem)
 
     # --- spending -----------------------------------------------------------------------------
 
@@ -980,6 +1036,7 @@ class Sentinel:
                 "spent_today": str(self.spent_today()),
                 "daily_spending_cap": str(cap) if cap is not None else None,
                 "per_purchase_cap": str(per_purchase) if per_purchase is not None else None,
+                "just_do_it_cap": str(self._policy.just_do_it) if self._policy.just_do_it is not None else None,
                 "audit_entries": self._head[0],
                 "audit_last_hash": self._head[1],
                 "policy_problem": self._policy.broken or None,

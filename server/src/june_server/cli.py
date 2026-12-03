@@ -38,11 +38,13 @@ USAGE = """june: set up and run June, your home AI.
   june restart           restart June, after changing settings
   june status            show whether June is running
   june logs              follow June's log
+  june trace             follow what June's loop does, step by step
   june install-browser   download the browser June uses
   june uninstall         remove the background service (your data stays)
   june serve             run the server in this window
   june check             look at the config and the home machines
-  june connections       list the Claude apps signed in to MCP
+  june connections       list the Claude apps signed in to MCP (open lets a new one in, revoke <id> ends one)
+  june memory review     facts from outside that read like an order, to keep or remove
 
 Start with june setup.
 """
@@ -188,9 +190,11 @@ def june(argv: list[str] | None = None) -> None:
     if not argv or argv[0] in ("-h", "--help", "help"):
         print(USAGE, end="")
         return
+    if argv[0] == "trace":
+        return main(argv)
     if argv[0] == "serve":
         return main(argv[1:])
-    if argv[0] in SUBCOMMANDS or argv[0] in ("check", "connections"):
+    if argv[0] in SUBCOMMANDS or argv[0] in ("check", "connections", "memory"):
         return main(argv)
     print(f"june: {argv[0]!r} is not a command.\n\n{USAGE}", end="", file=sys.stderr)
     raise SystemExit(2)
@@ -198,10 +202,23 @@ def june(argv: list[str] | None = None) -> None:
 
 def main(argv: list[str] | None = None) -> None:
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:1] == ["trace"]:
+        from .trace import run as trace
+
+        if code := trace(argv[1:]):
+            raise SystemExit(code)
+        return
     if argv[:1] == ["check"]:
         return check(argv[1:])
     if argv and argv[0] in SUBCOMMANDS:
         return subcommand(argv[0], argv[1:])
+    if argv[:1] == ["memory"]:
+        from .memory.review import run as memory
+
+        code = memory(argv[1:])
+        if code:
+            raise SystemExit(code)
+        return None
     if argv[:1] == ["connections"]:
         from .connect.admin import run as connections
 
