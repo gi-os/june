@@ -24,7 +24,7 @@ Claude Code keeps that header in its own config file, so don't share the file. O
 
 Adding an app is closed unless you open it, like pairing.
 
-1. On the machine that runs June, run `june connections open`. It stays open for ten minutes, and closes again as soon as one app is connected.
+1. On the machine that runs June, run `june connections open`. It stays open for ten minutes, and closes again as soon as a new app is connected. An app that is already connected signing in again leaves it open.
 2. In the Claude app: Settings, Connectors, Add custom connector.
 3. Name it June, and use `https://june.example.com/mcp` as the URL (your `connect_url` plus `/mcp`).
 4. Connect. A page says "Approve in June on your phone" and shows a six-digit code.

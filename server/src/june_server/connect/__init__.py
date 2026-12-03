@@ -18,6 +18,7 @@ Claude can do, ``learn`` files what Claude writes in your own wiki.
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from urllib.parse import urlsplit
 
 from mcp.server.auth.handlers.authorize import AuthorizationHandler
 from mcp.server.auth.handlers.register import RegistrationHandler
@@ -95,14 +96,17 @@ class Gate:
 class Connect:
     def __init__(self, settings, state, devices) -> None:
         folder = settings.server.data_dir / "connect"
-        self.public_url = base_address(settings.server.connect_url or settings.server.public_url)
+        # The Claude app's address first, then the phone's: a client that came to the phone's address (Claude Code
+        # on the tailnet) is told about that one, and signs in there.
+        self.addresses = list(dict.fromkeys(found for found in map(base_address, (settings.server.connect_url, settings.server.public_url)) if found))
+        self.public_url = self.addresses[0] if self.addresses else ""
         self.devices = devices
         self.store = Connections(folder, now=lambda: clock.now().timestamp())
         # Apps that registered and were never approved go, and refresh tokens from before the shorter lifetime are cut down.
         self.store.forget_idle_clients(IDLE_CLIENT_SECONDS)
         self.store.cap_refresh()
         self.store.as_devices()
-        self.provider = JuneOAuth(self.store, state.proposals, self.public_url)
+        self.provider = JuneOAuth(self.store, state.proposals, self.public_url, also=tuple(self.addresses[1:]))
         self.limit = WriteLimit()
         self.journal = Journal(state, folder)
         self.server = build_server(state, self.journal, self.limit)
@@ -125,11 +129,13 @@ class Connect:
     # --- who is asking ---
 
     def base(self, scope_or_request: Scope | Request) -> str:
-        """June's address as the caller sees it: ``public_url``, or the address this request came to."""
-        if self.public_url:
-            return self.public_url
+        """June's address as the caller sees it: the configured address this request came to (``connect_url`` or
+        ``public_url``), else the first of them, else the address in the request."""
         scope = scope_or_request.scope if isinstance(scope_or_request, Request) else scope_or_request
         host = Headers(scope=scope).get("host") or "localhost"
+        if self.addresses:
+            name = urlsplit("//" + host).hostname
+            return next((address for address in self.addresses if urlsplit(address).hostname == name), self.addresses[0])
         return f"{scope.get('scheme', 'http')}://{host}"
 
     def caller(self, token: str) -> Caller | None:

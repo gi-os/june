@@ -466,11 +466,14 @@ class Wizard:
         found = running_tunnel(self.t.processes())
         routes = read_routes(found.config, host) if found and found.config else None
         if found and found.config and routes:
-            if not routes.everything:
+            if not routes.everything and routes.connect:
                 self.say(f"cloudflared runs here with {found.config}, which already carries only what the Claude app needs.")
                 return
-            self.say(f"cloudflared runs here with {found.config}, which sends all of {host} to June.")
-            self.say(f"Under  - hostname: {host}  in that file, add this line next to its service line (in place of any path line):")
+            if routes.everything:
+                self.say(f"cloudflared runs here with {found.config}, which sends all of {host} to June.")
+            else:
+                self.say(f"cloudflared runs here with {found.config}, which does not carry all the Claude app needs from {host}.")
+            self.say(f"Keep one rule for {host} in that file, the one that sends it to June, and add this line to it (in place of any path line):")
             self.say(f"    path: '{CONNECT_PATHS}'")
             if not routes.catch_all:
                 self.say("And end its ingress list with:")

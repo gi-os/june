@@ -252,6 +252,33 @@ def test_the_claude_app_s_own_address_wins_over_the_phone_s(settings):
         assert resource["resource"] == "https://june.example.com/mcp"
 
 
+def test_a_client_at_the_phone_s_address_signs_in_there(settings):
+    """Claude Code on the tailnet, while the Claude app has its own tunnel: each is told about, and signs in at, its own address."""
+    import dataclasses
+
+    from june_server.config import ServerSettings
+
+    both = ServerSettings(data_dir=settings.server.data_dir, public_url="https://phone.example-tailnet.test", connect_url="https://june.example.com")
+    with TestClient(create_app(dataclasses.replace(settings, server=both))) as client:
+        private = {"host": "phone.example-tailnet.test"}
+        refusal = client.post("/mcp", headers=private, json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).headers["www-authenticate"]
+        assert 'resource_metadata="https://phone.example-tailnet.test/.well-known/oauth-protected-resource/mcp"' in refusal
+        found = client.get("/.well-known/oauth-protected-resource/mcp", headers=private).json()
+        assert found["resource"] == "https://phone.example-tailnet.test/mcp" and found["authorization_servers"] == ["https://phone.example-tailnet.test"]
+        assert client.get("/.well-known/oauth-authorization-server", headers=private).json()["issuer"] == "https://phone.example-tailnet.test"
+        # The sign-in takes that resource, as it does the tunnel's; any other address is refused.
+        app = register(client, redirect="http://localhost:3118/callback")
+        _, challenge = pkce()
+        for resource in ("https://phone.example-tailnet.test/mcp", "https://june.example.com/mcp"):
+            started = authorize(client, app["client_id"], challenge, redirect="http://localhost:3118/callback", resource=resource)
+            assert started.headers["location"].startswith("/oauth/approve/"), resource
+        elsewhere = authorize(client, app["client_id"], challenge, redirect="http://localhost:3118/callback", resource="https://other.example.org/mcp")
+        assert parse_qs(urlparse(elsewhere.headers["location"]).query)["error"] == ["invalid_target"]
+        # A request to the tunnel's name, or to any other name, is told about the Claude app's address.
+        assert client.get("/.well-known/oauth-protected-resource", headers={"host": "june.example.com"}).json()["resource"] == "https://june.example.com/mcp"
+        assert client.get("/.well-known/oauth-protected-resource").json()["resource"] == "https://june.example.com/mcp"
+
+
 # --- the Claude app's sign-in ----------------------------------------------------
 
 
@@ -581,6 +608,18 @@ def test_a_sign_in_sent_as_a_form_is_held_to_the_same_rule(client):
     client.app.state.connect.store.open_registration()
     started = client.post("/oauth/authorize", data=form, follow_redirects=False)  # the form still reaches the sign-in
     assert started.status_code == 302 and started.headers["location"].startswith("/oauth/approve/")
+
+
+def test_an_app_signing_in_again_leaves_the_window_open_for_a_new_one(client, tokens):
+    app, _ = tokens
+    client.app.state.connect.store.open_registration()  # for a second app
+    verifier, challenge = pkce()
+    start = authorize(client, app["client_id"], challenge)
+    assert decide(client, waiting_proposal(client), "approve").status_code == 200
+    final = until(lambda: (lambda r: r if r.json()["status"] != "waiting" else None)(client.get(start.headers["location"] + "/status")))
+    assert exchange(client, app, verifier, where_to(final)[1]["code"]).status_code == 200
+    assert client.app.state.connect.store.registration_until() is not None  # the existing app did not use it up
+    assert register_raw(client).status_code == 201
 
 
 def test_a_connected_app_can_sign_in_again_while_it_is_closed(client, tokens):

@@ -13,8 +13,8 @@ processes, so a server write can never put back a connection that was just revok
 Adding an app is closed unless you open it, the way pairing is. ``june connections open`` writes
 ``<data_dir>/connect/registration.json`` with an end time, ten minutes away. While it is open a new
 app may register and start a sign-in; it closes again when it runs out, when ``june connections
-close`` is run, or as soon as one new connection is made. An app that already has a connection
-can sign in again while it is closed.
+close`` is run, or as soon as an app that had no connection is connected. An app that already has a
+connection can sign in again while it is closed, and doing so while it is open leaves it open.
 """
 
 from __future__ import annotations
@@ -206,12 +206,15 @@ class Connections:
     # --- connections and tokens ---
 
     def connect(self, client_id: str, name: str) -> str:
-        """A new connection, once you have approved it. Adding another app closes again."""
+        """A new connection, once you have approved it. An app that had none uses up the window for adding one;
+        an app signing in again leaves it as it is."""
         with self._changing():
+            new = not any(link["client_id"] == client_id for link in self._data["connections"].values())
             connection_id = "dev_" + secrets.token_hex(4)  # a device, listed and removed with the phones
             self._data["connections"][connection_id] = {"client_id": client_id, "name": name, "created": int(self._now())}
             self._save()
-        self.close_registration()
+            if new:
+                self.close_registration()
         return connection_id
 
     def issue(self, connection_id: str, scopes: list[str], resource: str | None) -> OAuthToken:

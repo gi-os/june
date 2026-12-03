@@ -4,7 +4,7 @@
   when it was last used, and where its sign-in returns to. Then whether adding an app is open.
 - ``june connections revoke <id>`` ends one. Its tokens stop working at once.
 - ``june connections open`` lets one new app in for ten minutes (``--minutes`` to change it).
-  It closes again by itself once an app is connected. ``june connections close`` closes it now.
+  It closes again by itself once a new app is connected. ``june connections close`` closes it now.
 
 Connected apps are devices (contract 0.10), so the list and the ids are the ones ``june devices``
 shows, and ending one here or there is the same thing.
@@ -68,7 +68,7 @@ def run(argv: list[str]) -> None:
         until = store.open_registration(args.minutes * 60)
         print(f"Adding an app is open until {_when(until, '%H:%M')}.")
         print("Add June in the Claude app now, then approve it on your phone.")
-        print("It closes again once one app is connected. To close it sooner: june connections close")
+        print("It closes again once a new app is connected. To close it sooner: june connections close")
         return
 
     if args.action == "close":

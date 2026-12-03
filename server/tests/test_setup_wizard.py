@@ -757,8 +757,6 @@ def test_a_cloudflared_already_running_is_told_what_to_add_to_its_own_config(set
     assert f"cloudflared runs here with {config}, which sends all of june.example.test to June." in script.out
     assert "    path: '^/(mcp/?|oauth/.*|\\.well-known/oauth-.*)$'" in script.lines
     assert f"Then {restart_hint()}." in script.out
-    assert restart_hint("darwin") == "restart cloudflared (launchctl kickstart -k gui/$(id -u)/com.cloudflare.cloudflared if it runs as a service)"
-    assert restart_hint("linux") == "restart cloudflared (sudo systemctl restart cloudflared if it runs as a service)"
     assert "And end its ingress list with:" not in script.out  # it has its catch-all already
     assert not (setup.config.parent / "cloudflared.yml").exists()  # its own file is the one that counts
     assert config.read_text() == WIDE  # and June leaves it to the owner
@@ -803,7 +801,23 @@ def test_a_tunnel_config_s_routes_are_read_for_june_s_address():
     assert routes_for(v1, "june.example.test").everything
     closed = "ingress:\n  - hostname: june.example.test\n    service: http_status:404\n  - service: http_status:404\n"
     assert routes_for(closed, "june.example.test") == Routes(everything=False, connect=False, catch_all=True)
+    # Discovery and sign-in without /mcp is not enough for the Claude app.
+    no_mcp = WIDE.replace("    service: http://localhost", "    path: ^/(oauth/.*|\\.well-known/oauth-.*)$\n    service: http://localhost")
+    assert routes_for(no_mcp, "june.example.test") == Routes(everything=False, connect=False, catch_all=True)
+    # The other way round: the Claude app's paths turned away first, and the rest of the address sent to June.
+    phone_only = WIDE.replace("  - hostname: june.example.test\n", "  - hostname: june.example.test\n    path: ^/(mcp|oauth|\\.well-known)\n    service: http_status:404\n  - hostname: june.example.test\n")
+    assert routes_for(phone_only, "june.example.test") == Routes(everything=True, connect=False, catch_all=True)
     assert routes_for("ingress:\n  - hostname: june.example.test\n    path: '('\n    service: http://x\n", "june.example.test") is None
+
+
+def test_the_restart_hint_names_a_service_only_when_it_finds_one(tmp_path):
+    from june_server.tunnel import restart_hint
+
+    agent = tmp_path / "com.cloudflare.cloudflared.plist"
+    services = [(str(agent), "launchctl kickstart -k gui/$(id -u)/com.cloudflare.cloudflared")]
+    assert restart_hint(services) == "restart the service that runs cloudflared"  # your own launch agent has its own name
+    agent.write_text("<plist/>")
+    assert restart_hint(services) == "restart cloudflared: launchctl kickstart -k gui/$(id -u)/com.cloudflare.cloudflared"
 
 
 # --- the background service and pairing ---------------------------------------------------------------------
@@ -1109,17 +1123,26 @@ def test_a_tunnel_that_carries_only_the_claude_app_s_paths_passes(setup, serve, 
     fake = serve(june_server)
     good_install(setup, fake, claude, public_url=fake.url, connect_url="https://june.example.test")
     asked = []
-    monkeypatch.setattr(doctor, "answer", answers({"/healthz": 404, WELL_KNOWN: 200}, asked))  # the ingress turns the rest away
+    monkeypatch.setattr(doctor, "answer", answers({"/healthz": 404, WELL_KNOWN: 200, "/mcp": 401}, asked))  # the ingress turns the rest away
     script = Script()
     run_doctor(setup, script, FakeService(installed=True, running=True))
     assert "ok  Tunnel" in script.out and "carries only what the Claude app needs" in script.out
-    assert ("https://june.example.test", "/healthz") in asked  # fetched through the tunnel
+    assert ("https://june.example.test", "/healthz") in asked and ("https://june.example.test", "/mcp") in asked  # fetched through the tunnel
+
+
+def test_a_tunnel_without_the_mcp_address_fails(setup, serve, claude, monkeypatch):
+    fake = serve(june_server)
+    good_install(setup, fake, claude, public_url=fake.url, connect_url="https://june.example.test")
+    monkeypatch.setattr(doctor, "answer", answers({"/healthz": 404, WELL_KNOWN: 200, "/mcp": 404}))  # discovery, but no /mcp
+    script = Script()
+    assert run_doctor(setup, script, FakeService(installed=True, running=True)) == 1
+    assert "!!  Tunnel" in script.out and "carries only part of what the Claude app needs (/mcp, /oauth/ and /.well-known/oauth-)" in script.out
 
 
 def test_a_tunnel_cloudflare_will_not_let_this_machine_check_says_so(setup, serve, claude, monkeypatch):
     fake = serve(june_server)
     good_install(setup, fake, claude, public_url=fake.url, connect_url="https://june.example.test")
-    monkeypatch.setattr(doctor, "answer", answers({"/healthz": 403, WELL_KNOWN: 403}))  # Cloudflare refuses a server
+    monkeypatch.setattr(doctor, "answer", answers({"/healthz": 403, WELL_KNOWN: 403, "/mcp": 403}))  # Cloudflare refuses a server
     script = Script()
     run_doctor(setup, script, FakeService(installed=True, running=True))
     assert "??  Tunnel" in script.out and "could not tell from here whether https://june.example.test lets the internet reach all of June (it answered 403)" in script.out
@@ -1158,11 +1181,11 @@ def test_the_running_cloudflared_s_own_config_is_read_without_asking_the_interne
     config.parent.mkdir()
     config.write_text(WIDE)
     asked = []
-    monkeypatch.setattr(doctor, "answer", answers({"/healthz": 403, WELL_KNOWN: 403}, asked))
+    monkeypatch.setattr(doctor, "answer", answers({"/healthz": 403, WELL_KNOWN: 403, "/mcp": 403}, asked))
     script = Script()
     assert run_doctor(setup, script, FakeService(installed=True, running=True), processes=lambda: cloudflared_with(config)) == 1
     assert f"!!  Tunnel" in script.out and f"{config} sends all of https://june.example.test to June" in script.out
-    assert f"Fix: in {config}, give the rule for june.example.test the line  path: '^/(mcp/?|oauth/.*|\\.well-known/oauth-.*)$'" in script.out
+    assert f"Fix: in {config}, keep one rule for june.example.test, the one that sends it to June, with the line  path: '^/(mcp/?|oauth/.*|\\.well-known/oauth-.*)$'" in script.out
     assert asked == []  # the file was enough
     # Narrowed, the same file passes, even though Cloudflare still refuses this machine's fetches.
     config.write_text(WIDE.replace("    service: http://localhost", "    path: '^/(mcp/?|oauth/.*|\\.well-known/oauth-.*)$'\n    service: http://localhost"))

@@ -13,7 +13,6 @@ from this machine.
 from __future__ import annotations
 
 import re
-import sys
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -28,10 +27,14 @@ CONFIG_FILE = "cloudflared.yml"
 DEFAULT_PLACES = ("~/.cloudflared", "~/.cloudflare-warp", "~/cloudflare-warp", "/etc/cloudflared", "/usr/local/etc/cloudflared")
 # Paths of June's that are not the Claude app's: if one gets through, the whole port is open.
 OTHER_PATHS = ("/healthz", "/v1/today", "/pair")
-RESTART = {
-    "darwin": "launchctl kickstart -k gui/$(id -u)/com.cloudflare.cloudflared",
-    "linux": "sudo systemctl restart cloudflared",
-}
+# Paths the Claude app needs: its MCP address, a sign-in step, and discovery.
+CONNECT_NEEDS = ("/mcp", "/oauth/authorize", "/.well-known/oauth-protected-resource")
+# The services `cloudflared service install` sets up, by the file each leaves, and how to restart each.
+SERVICES = (
+    ("~/Library/LaunchAgents/com.cloudflare.cloudflared.plist", "launchctl kickstart -k gui/$(id -u)/com.cloudflare.cloudflared"),
+    ("/Library/LaunchDaemons/com.cloudflare.cloudflared.plist", "sudo launchctl kickstart -k system/com.cloudflare.cloudflared"),
+    ("/etc/systemd/system/cloudflared.service", "sudo systemctl restart cloudflared"),
+)
 
 
 def config_text(address: str, port: int) -> str:
@@ -62,11 +65,13 @@ def is_public_tunnel(address: str) -> bool:
     return parts.scheme == "https" and bool(parts.hostname) and not (parts.hostname or "").endswith(".ts.net")
 
 
-def restart_hint(system: str | None = None) -> str:
-    """How to restart cloudflared when it runs as a service here."""
-    system = system or sys.platform
-    command = RESTART.get("linux" if system.startswith("linux") else system)
-    return f"restart cloudflared ({command} if it runs as a service)" if command else "restart cloudflared"
+def restart_hint(services: Iterable[tuple[str, str]] = SERVICES) -> str:
+    """How to restart cloudflared: the command for the service ``cloudflared service install`` set up, when its
+    file is here. A tunnel run some other way (your own launch agent, say) has its own name, so then it is general."""
+    for file, command in services:
+        if Path(file).expanduser().is_file():
+            return f"restart cloudflared: {command}"
+    return "restart the service that runs cloudflared"
 
 
 # --- a cloudflared already running here ---
@@ -186,7 +191,7 @@ def routes_for(text: str, host: str) -> Routes | None:
     try:
         return Routes(
             everything=any(through(path) for path in OTHER_PATHS),
-            connect=through("/.well-known/oauth-protected-resource"),
+            connect=all(through(path) for path in CONNECT_NEEDS),
             catch_all=not last.get("hostname") and not last.get("path") and last.get("service", "").startswith("http_status:"),
         )
     except re.error:

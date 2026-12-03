@@ -100,10 +100,11 @@ def _redirect_problem(uri: AnyUrl) -> str | None:
 class JuneOAuth:
     """The SDK's provider interface, backed by ``Connections`` and the proposals."""
 
-    def __init__(self, store: Connections, proposals: Proposals, public_url: str = "") -> None:
+    def __init__(self, store: Connections, proposals: Proposals, public_url: str = "", also: tuple[str, ...] = ()) -> None:
         self.store = store
         self.proposals = proposals
         self.public_url = public_url.rstrip("/")
+        self.addresses = {address.rstrip("/") for address in (public_url, *also) if address}  # each one June is reached at
         self._pending: dict[str, Pending] = {}
         self._codes: dict[str, AuthorizationCode] = {}  # by hash of the code
         self._used: dict[str, str] = {}  # hash of a code already exchanged -> its connection
@@ -141,8 +142,8 @@ class JuneOAuth:
 
     def _is_ours(self, resource: str) -> bool:
         resource = resource.rstrip("/")
-        if self.public_url:
-            return resource == self.public_url + "/mcp"
+        if self.addresses:
+            return resource in {address + "/mcp" for address in self.addresses}
         return urlparse(resource).path == "/mcp"
 
     async def authorize(self, client: OAuthClientInformationFull, params: AuthorizationParams) -> str:

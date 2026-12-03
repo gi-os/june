@@ -172,7 +172,7 @@ class Doctor:
         config = found.config if found else None
         routes = read_routes(config, host) if config else None
         if routes:
-            narrow = f"in {config}, give the rule for {host} the line  path: '{CONNECT_PATHS}'  then {restart_hint()}"
+            narrow = f"in {config}, keep one rule for {host}, the one that sends it to June, with the line  path: '{CONNECT_PATHS}'  then {restart_hint()}"
         elif found:
             narrow = f"in Cloudflare's dashboard, give {host} the path {CONNECT_PATHS} and no other route"
         else:
@@ -185,7 +185,12 @@ class Doctor:
                 narrow = f"{config} has the path, so another route serves {host}: look for it in Cloudflare's dashboard"
             return [fail("Tunnel", f"{address} lets the internet reach all of June, not only what the Claude app needs", narrow)]
         carried = answer(address, "/.well-known/oauth-protected-resource")
-        if carried is None or carried == 404 or carried >= 500:
+        mcp = answer(address, "/mcp")  # June asks for a token here (401): no token needed to check the route
+
+        def missing(code: int | None) -> bool:
+            return code is None or code == 404 or code >= 500
+
+        if missing(carried) and missing(mcp):
             if routes and not routes.connect:
                 fix = narrow
             elif found:
@@ -193,6 +198,8 @@ class Doctor:
             else:
                 fix = f"cloudflared tunnel --config {self.view.path.parent / CONFIG_FILE} run <tunnel name>"
             return [fail("Tunnel", f"{address} does not answer for the Claude app", fix)]
+        if missing(carried) or missing(mcp) or (routes and not routes.connect):
+            return [fail("Tunnel", f"{address} carries only part of what the Claude app needs (/mcp, /oauth/ and /.well-known/oauth-)", narrow)]
         if health != 404 and routes is None:
             said = f"it answered {health}" if health else "nothing answered"
             return [warn("Tunnel", f"could not tell from here whether {address} lets the internet reach all of June ({said})",
