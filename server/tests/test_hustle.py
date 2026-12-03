@@ -376,6 +376,10 @@ def test_a_link_s_digits_are_not_a_number_she_states():
         # Only inside the address: never a claim.
         ("Try [the shop's hours](https://shop.example/2024/hours)", False),
         ("Try https://collect.example/c?d=1-example-road", False),
+        # After a link whose label is itself an address, what follows is still ordinary text, "(9)" included.
+        ("It opens at [www.shop.example](https://shop.example)(9).", True),
+        ("It opens at [www.shop.example](https://shop.example)9.", True),
+        ("Try [https://docs.example/drive(2024)](https://docs.example/drive(2024))", False),
         # An address may hold a pair of parentheses: their digits are the address's, a label's are still claims.
         ("See [the guide](https://docs.example/manual(v2))", False),
         ("Try https://docs.example/drive(2024)", False),
@@ -467,6 +471,12 @@ def test_no_lookup_is_asked_for_where_none_is_needed(home, fake_model, text, ans
 )
 def test_only_a_sum_the_message_sets_itself_is_working_out(text, a_fact):
     assert hustle.asks_for_facts(text) is a_fact
+
+
+def test_a_number_after_a_link_named_by_its_address_is_sent_back_for_a_lookup(home, fake_model):
+    fake_model.replies += ["It opens at [www.shop.example](https://shop.example)(9).", looked_up(query="shop hours"), "9, says your note."]
+    done(send(home, text="when does the shop open?", agent="local"))
+    assert fake_model.calls[1]["messages"][-1] == {"role": "user", "content": hustle.LOOK_FIRST}
 
 
 def test_a_sum_in_a_link_s_label_never_skips_the_lookup(home, fake_model):

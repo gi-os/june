@@ -111,9 +111,11 @@ _BARE_LINK = re.compile(r"(?:\bhttps?://|\bwww\.|\bmailto:)(?:[^\s<>()\[\]{}\"'`
 
 def _claims(text: str) -> str:
     """Text as the fact checks read it: only the address part of each link taken out, so its digits are never a claim.
-    A Markdown link's label is ordinary text (a number in it is stated like any other), and a number written right
-    after a link is too. A link is never a source by being there: only a lookup or a recalled page in this turn is."""
-    return _BARE_LINK.sub("link", _MARKDOWN_LINK.sub(lambda link: link.group(1), text))
+    A Markdown link's label is ordinary text (a number in it is stated like any other), and everything after the
+    link's closing parenthesis is too, "(9)" included. So a label is read on its own and set apart from what is around
+    it: a label that is itself a web address can't run on into the words after the link. A link is never a source by
+    being there: only a lookup or a recalled page in this turn is."""
+    return _BARE_LINK.sub("link", _MARKDOWN_LINK.sub(lambda link: f" {_BARE_LINK.sub('link', link.group(1))} ", text))
 # A reply that says what she didn't check, or asks something back, isn't presenting a guess.
 _HONEST = re.compile(
     r"\b(?:didn't check|did not check|couldn't check|can't check|couldn't find|can't find|haven't checked|"
