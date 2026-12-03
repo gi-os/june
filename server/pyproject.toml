@@ -38,6 +38,12 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["src/june_server", "src/june_keys", "src/june_reader"]
 
+# `june models` works from an installed copy, so the model list and the bake-off travel inside the package.
+[tool.hatch.build.targets.wheel.force-include]
+"docs/models.json" = "june_server/models_data.json"
+"evals/bakeoff.py" = "june_server/evals/bakeoff.py"
+"evals/bakeoff_tasks.json" = "june_server/evals/bakeoff_tasks.json"
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"

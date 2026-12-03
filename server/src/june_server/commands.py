@@ -17,6 +17,10 @@ or the owner's keys, reach no network unless it was approved with network, and n
 ``security`` or ``osascript``. The read-only basics above run as they are: they are checked word
 by word. ``ping`` is not one of them: a host name in it is a way to send data out. When the machine has no sandbox, or
 ``JUNE_COMMAND_SANDBOX=off`` is set, commands still run, unsandboxed, and ``june doctor`` says so.
+
+With a workroom (``rooms.py``, ``[workroom] use``), an approved command runs in the workroom instead: a small VM
+with no secrets, with the workspace copied in before and back after, and the internet only through the gate. The
+read-only basics still run here. ``where`` says which, and the gate's command hand goes by it.
 """
 
 from __future__ import annotations
@@ -69,7 +73,7 @@ _SHELL_MARKS = set(";|&<>`$\n\\(){}*?")
 class Commands:
     def __init__(
         self, workspace: Path, *, git_commit_email: str = DEFAULT_GIT_COMMIT_EMAIL,
-        data_dir: Path | None = None, config_file: Path | None = None,
+        data_dir: Path | None = None, config_file: Path | None = None, rooms=None,
     ) -> None:
         self.workspace = workspace
         self.git_commit_email = git_commit_email
@@ -83,6 +87,7 @@ class Commands:
         self.sandbox_off = sandbox.disabled()
         if self.sandbox_off:
             log.warning("%s=off: commands June runs are NOT sandboxed on this machine.", sandbox.OFF_VARIABLE)
+        self.rooms = rooms  # rooms.Rooms: where approved commands run when there is a workroom; None: always here
 
     def inside(self, path: Path) -> bool:
         """True if ``path``, with every link followed, is the workspace or in it."""
@@ -200,11 +205,59 @@ class Commands:
         """True when this command runs inside the sandbox: everything but a read-only basic."""
         return not (not shell and self.is_safe(command))
 
+    def where(self, command: str, *, shell: bool) -> str:
+        """Where a command runs: ``here`` (a read-only basic, or no workroom), ``room`` (the workroom), or
+        ``nowhere`` (``[workroom] use = "always"`` and no workroom on this machine)."""
+        if self.rooms is None or not self.sandboxed(command, shell=shell):
+            return "here"
+        if self.rooms.on:
+            return "room"
+        return "nowhere" if self.rooms.refusal else "here"
+
+    def _git_env(self) -> dict[str, str]:
+        return {
+            "GIT_AUTHOR_NAME": "June",
+            "GIT_AUTHOR_EMAIL": self.git_commit_email,
+            "GIT_COMMITTER_NAME": "June",
+            "GIT_COMMITTER_EMAIL": self.git_commit_email,
+            "GIT_TERMINAL_PROMPT": "0",
+        }
+
+    async def run_in_room(self, command: str, *, folder: str = "", turn: dict | None = None) -> tuple[int, str]:
+        """Run an approved command in the workroom, in the workspace (or a folder in it). Same answer as ``run``.
+
+        ``turn`` is the chat turn or Desk task it belongs to: after outside text, the gate lets it reach only the
+        hosts its line names."""
+        from .workroom import WorkroomError, WorkroomUnavailable
+
+        self.workspace.mkdir(parents=True, exist_ok=True)
+        where = self.folder(folder)
+        if where is None or not where.is_dir():
+            return 2, f"no folder {folder} in the workspace"
+        inside = where.resolve().relative_to(self.workspace.resolve()).as_posix()
+        try:
+            code, output = await self.rooms.run_command(
+                command, workspace=self.workspace, folder=inside, env=self._git_env(), timeout=TIMEOUT_SECONDS, turn=turn
+            )
+        except (WorkroomError, WorkroomUnavailable) as problem:
+            return 126, f"The workroom didn't run it: {problem}"
+        except OSError as problem:  # a file in the workspace that couldn't be read to take in
+            return 126, f"The workroom didn't run it: {problem.strerror or type(problem).__name__}"
+        if len(output) > MOST_OUTPUT:
+            output = "…" + output[-MOST_OUTPUT:]
+        return code, output
+
     def run(self, command: str, *, shell: bool, folder: str = "", network: bool = False) -> tuple[int, str]:
         """Run in the workspace (or a folder in it). Returns the exit code and the output (the end of it, if long).
 
         A command that is not a read-only basic runs in the sandbox (see the top of this file).
-        ``network=True`` is for a command the owner approved with network; nothing sets it yet."""
+        ``network=True`` is for a command the owner approved with network; nothing sets it yet. A command that
+        belongs in the workroom (``where``) doesn't run here: the gate runs it with ``run_in_room``."""
+        place = self.where(command, shell=shell)
+        if place == "nowhere":
+            return 126, self.rooms.refusal
+        if place == "room":
+            return 126, "This command runs in June's workroom, not here."
         self.workspace.mkdir(parents=True, exist_ok=True)
         where = self.folder(folder)
         if where is None or not where.is_dir():
@@ -225,11 +278,7 @@ class Commands:
             "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
             "HOME": os.environ.get("HOME", ""),
             "LANG": "en_US.UTF-8",
-            "GIT_AUTHOR_NAME": "June",
-            "GIT_AUTHOR_EMAIL": self.git_commit_email,
-            "GIT_COMMITTER_NAME": "June",
-            "GIT_COMMITTER_EMAIL": self.git_commit_email,
-            "GIT_TERMINAL_PROMPT": "0",
+            **self._git_env(),
         }
         private_temp: Path | None = None
         if not self.sandbox_off and self.sandboxed(command, shell=shell):
