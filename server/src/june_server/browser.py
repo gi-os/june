@@ -53,6 +53,7 @@ WAIT_STEP = 1.0  # how often a waiting Desk task looks whether you handed the br
 KEYS = {"Enter", "Tab", "Backspace", "Escape", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"}
 HOLD_OFF = 30 * 60.0  # a site that turned June away, or still checks for a person after your turn: not again for this long
 LOOK_EVERY = 2.0  # while June waits on a person check and you watch: how often the server looks whether it's gone
+FOCUS_DEPTH = 6  # frames inside frames the server follows the focus into
 
 # Why June asked for you (contract: BrowserHelp.reason). The app words the request from it.
 REASONS = ("person_check", "one_time_code", "sign_in", "payment", "other")
@@ -210,6 +211,11 @@ class Backend:
     async def probe(self) -> dict:
         """What the page shows of a person check, for ``person_check.find``: never what's typed, never an answer."""
         return {}
+
+    async def focused_field(self) -> str | None:
+        """``password`` or ``card`` when the field with the focus is one (``person_check.FOCUSED``): what you type there
+        during a person check doesn't go in. Never what's in it."""
+        return None
 
     @property
     def model_private(self) -> bool:
@@ -605,6 +611,25 @@ class PlaywrightBackend(Backend):
             if len(frames) >= 8:
                 break
         return {**found, "frames": frames}
+
+    async def focused_field(self) -> str | None:
+        """Follows the focus from the page into the frame that has it, a payment processor's included."""
+        frame = self._page.main_frame if self._page is not None else None
+        for _ in range(FOCUS_DEPTH):
+            if frame is None:
+                return None
+            try:
+                found = await frame.evaluate_handle(person_check.FOCUSED)
+                try:
+                    element = found.as_element()
+                    if element is None:
+                        return await found.json_value() or None
+                    frame = await element.content_frame()
+                finally:
+                    await found.dispose()
+            except Exception:  # the page is between documents, or the frame went while we looked
+                return None
+        return None
 
     async def _first(self, selectors, within=None):
         for selector in selectors:
@@ -1041,7 +1066,7 @@ class JuneBrowser:
             try:
                 signals = await backend.probe()
                 done = person_check.cleared(person_check.find(signals, backend.url))
-                warning = person_check.secret_field(signals)
+                warning = person_check.secret_field(signals, await backend.focused_field())
             except Exception as problem:
                 log.info("Couldn't look at the check: %s", type(problem).__name__)
                 continue
@@ -1191,6 +1216,9 @@ class JuneBrowser:
                     float(y) if y is not None else None,
                 )
             elif kind == "text":
+                if self.checking() and (field := await backend.focused_field()):
+                    self._dropped(field)
+                    return
                 await backend.type_text(str(message.get("text", ""))[:2000])
             elif kind == "key" and message.get("key") in KEYS:
                 await backend.press(str(message["key"]))
@@ -1205,6 +1233,15 @@ class JuneBrowser:
             log.info("Browser input %s didn't go through: %s", kind, problem)
         finally:
             self._moved.set()  # what you did may have got past the check (``_look``)
+
+    def _dropped(self, field: str) -> None:
+        """A person check never needs a password or a card, and a page that pretends to be one is after exactly that: what
+        you type into such a field while June waits on a check doesn't go in, and ``help.warning`` says why."""
+        log.info("Dropped typing into a %s field during a person check", field)
+        warning = person_check.secret_field(None, field)
+        if self.help is not None and self.help.get("warning") != warning:
+            self.help["warning"] = warning
+            self._tell_state()
 
     # --- June's tools ---
 

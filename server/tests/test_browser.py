@@ -65,6 +65,7 @@ class FakeBackend(Backend):
         self.login_outcome = "signed_in"
         # What the page shows of a person check (person_check.find). A list is seen one at a time, the last one for good.
         self.signals: dict | list = {}
+        self.focused: str | None = None  # the kind of field with the focus: "password", "card" or None
 
     async def start(self, on_frame, on_page) -> None:
         self.on_frame, self.on_page = on_frame, on_page
@@ -153,6 +154,9 @@ class FakeBackend(Backend):
 
     async def press(self, key: str) -> None:
         self.inputs.append(("key", key))
+
+    async def focused_field(self) -> str | None:
+        return self.focused
 
     async def probe(self) -> dict:
         if isinstance(self.signals, list):
