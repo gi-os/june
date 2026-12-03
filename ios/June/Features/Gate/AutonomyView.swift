@@ -15,24 +15,29 @@ struct AutonomyView: View {
                 } footer: {
                     Text("Letting June do more asks for Face ID. Making her ask more doesn't.")
                 }
-                Section {
-                    Toggle("Approve only with a signature", isOn: Binding(
-                        get: { autonomy.signedOnly ?? false },
-                        set: { value in Task { await gate.setSignedOnly(value) } }))
-                        .tint(.clay)
-                        .frame(minHeight: 44)
-                        .disabled(gate.working.contains("signed_only"))
-                        .accessibilityIdentifier("signedOnly")
-                    Toggle("Let June send mail", isOn: Binding(
-                        get: { autonomy.sendMail ?? false },
-                        set: { value in Task { await gate.setSendMail(value) } }))
-                        .tint(.clay)
-                        .frame(minHeight: 44)
-                        .disabled(gate.working.contains("send_mail"))
-                        .accessibilityIdentifier("sendMail")
+                if AutonomyText.hasSwitches(autonomy) { Section {
+                    if let signedOnly = autonomy.signedOnly {
+                        Toggle("Approve only with a signature", isOn: Binding(
+                            get: { signedOnly },
+                            set: { value in Task { await gate.setSignedOnly(value) } }))
+                            .tint(.clay)
+                            .frame(minHeight: 44)
+                            .disabled(gate.working.contains("signed_only"))
+                            .accessibilityIdentifier("signedOnly")
+                    }
+                    // Only a 0.11 server has the mail switch; an older one sends no `send_mail`.
+                    if let sendMail = autonomy.sendMail {
+                        Toggle("Let June send mail", isOn: Binding(
+                            get: { sendMail },
+                            set: { value in Task { await gate.setSendMail(value) } }))
+                            .tint(.clay)
+                            .frame(minHeight: 44)
+                            .disabled(gate.working.contains("send_mail"))
+                            .accessibilityIdentifier("sendMail")
+                    }
                 } footer: {
-                    Text("While sending mail is off, June sends none. When it's on, each mail still asks.")
-                }
+                    Text(AutonomyText.switchesFooter(autonomy))
+                } }
                 if let money = autonomy.money, !AutonomyText.moneyRows(money).isEmpty {
                     Section {
                         ForEach(AutonomyText.moneyRows(money), id: \.label) { row in
@@ -97,6 +102,14 @@ private struct AutonomyRow: View {
 }
 
 enum AutonomyText {
+    /// Under the switches: only about the switches the server has.
+    static func switchesFooter(_ autonomy: Autonomy) -> String {
+        autonomy.sendMail != nil ? "While sending mail is off, June sends none. When it's on, each mail still asks." : ""
+    }
+
+    /// Whether the server has any switch to show at all.
+    static func hasSwitches(_ autonomy: Autonomy) -> Bool { autonomy.signedOnly != nil || autonomy.sendMail != nil }
+
     static func moneyRows(_ money: Autonomy.MoneySettings) -> [GateText.Row] {
         var rows: [GateText.Row] = []
         if let cap = money.perDay { rows.append(.init(label: "Per day", value: cap.formatted)) }

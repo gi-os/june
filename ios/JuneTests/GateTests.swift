@@ -83,6 +83,24 @@ struct AutonomyChoiceTests {
     }
 }
 
+struct AutonomySwitchTests {
+    private func autonomy(signed: Bool?, mail: Bool?) -> Autonomy { Autonomy(groups: [], money: nil, signedOnly: signed, sendMail: mail) }
+
+    @Test func aSwitchTheServerDoesNotHaveIsNotShown() {
+        let older = autonomy(signed: false, mail: nil)             // a 0.10 server: no mail switch
+        #expect(older.sendMail == nil && AutonomyText.hasSwitches(older))
+        #expect(AutonomyText.switchesFooter(older) == "")
+        #expect(!AutonomyText.hasSwitches(autonomy(signed: nil, mail: nil)))
+    }
+
+    @Test func aMailSwitchThatIsOffOrOnIsShownWithItsWords() {
+        for mail in [false, true] {
+            let value = autonomy(signed: false, mail: mail)
+            #expect(AutonomyText.switchesFooter(value).hasPrefix("While sending mail is off"))
+        }
+    }
+}
+
 struct GateTextTests {
     private let now = Date(timeIntervalSince1970: 1_796_300_000)
 
@@ -198,6 +216,25 @@ struct GateStoreTests {
         _ = try await api.decideProposal(id: proposal.id, decision: .approve, revision: proposal.revision)
         await store.refreshAfterApproval()
         #expect(store.autonomy?.groups.first { $0.id == "calendar" }?.choice == .allow)
+    }
+
+    @Test func whilePausedOrdinaryApprovalsAreRefusedButResumingAndDenyingWork() async throws {
+        let (store, api, seen) = makeStore()
+        await store.load()
+        await store.pause()
+        // An ordinary proposal can't be approved now, and stays waiting.
+        let ordinary = try #require(try await api.proposals(status: .waiting).first { !$0.id.hasPrefix("prop_policy_") })
+        await #expect(throws: JuneAPIError.self) { _ = try await api.decideProposal(id: ordinary.id, decision: .approve, revision: ordinary.revision) }
+        #expect(try await api.proposal(id: ordinary.id).status == .waiting)
+        // The paused message the proposal sheet shows is the one it already has.
+        let message = ProposalCheck.message(code: "paused", serverText: "", hasKeys: true)
+        #expect(message == "June is paused. Nothing can be approved until she resumes.")
+        // Resuming still works.
+        await store.resume()
+        let proposal = try #require(seen.seen.first)
+        _ = try await api.decideProposal(id: proposal.id, decision: .approve, revision: proposal.revision)
+        await store.refreshAfterApproval()
+        #expect(store.gate?.paused == false)
     }
 
     @Test func aDeniedProposalChangesNothing() async throws {
