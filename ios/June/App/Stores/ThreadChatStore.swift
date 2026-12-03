@@ -25,6 +25,7 @@ final class ThreadChatStore {
 
     @ObservationIgnored private let resolveAPI: @MainActor () -> (any JuneAPI)?
     @ObservationIgnored private var streams = 0
+    @ObservationIgnored private var followed: Set<String> = []
     init(threadID: String, app: AppStore) { self.threadID = threadID; resolveAPI = { [unowned app] in app.api } }
     init(threadID: String, api: any JuneAPI) { self.threadID = threadID; resolveAPI = { api } }
     init(threadID: String, resolver: @escaping @MainActor () -> (any JuneAPI)?) { self.threadID = threadID; resolveAPI = resolver }
@@ -40,7 +41,32 @@ final class ThreadChatStore {
         isLoading = true
         defer { isLoading = false }
         do {
-            messages = try await client().chatMessages(before: nil, limit: 50, thread: threadID)
+            let page = try await client().chatMessages(before: nil, limit: Self.pageSize, thread: threadID)
+            // Earlier pages already read stay: a reload brings in only what is new.
+            let known = Set(messages.map(\.id))
+            messages = (messages + page.filter { !known.contains($0.id) }).sorted { $0.createdAt < $1.createdAt }
+            if !didLoad { hasEarlier = page.count >= Self.pageSize; didLoad = true }
+            errorMessage = nil
+        } catch { if !error.isCancellation { errorMessage = error.userMessage } }
+    }
+
+    static let pageSize = 50
+    /// There may be older messages than the ones shown.
+    private(set) var hasEarlier = false
+    private(set) var isLoadingEarlier = false
+    @ObservationIgnored private var didLoad = false
+
+    /// Reads the page before the oldest message shown and puts it in front. Stops when the history ends.
+    func loadEarlier() async {
+        guard hasEarlier, !isLoadingEarlier else { return }
+        guard let oldest = messages.first(where: { !$0.id.hasPrefix("local_") && !$0.id.hasPrefix("pending_") }) else { return }
+        isLoadingEarlier = true
+        defer { isLoadingEarlier = false }
+        do {
+            let page = try await client().chatMessages(before: oldest.id, limit: Self.pageSize, thread: threadID)
+            let known = Set(messages.map(\.id))
+            messages = (page.filter { !known.contains($0.id) } + messages)
+            hasEarlier = page.count >= Self.pageSize
             errorMessage = nil
         } catch { if !error.isCancellation { errorMessage = error.userMessage } }
     }
@@ -69,6 +95,12 @@ final class ThreadChatStore {
             streams -= 1
             if streams == 0 { working = false }
         }
+        await consume(api.sendMessage(text: text, agent: nil, images: [], thread: threadID), text: text, pending: pending)
+    }
+
+    /// Reads a reply's events into its placeholder (made when the first word or step comes), and the waiting place of the
+    /// message while it waits.
+    private func consume(_ stream: AsyncThrowingStream<ChatEvent, Error>, text: String, pending: String) async {
         var waitingID: String?
         var started = false
         func ensurePending() {
@@ -82,7 +114,7 @@ final class ThreadChatStore {
             change(&messages[i])
         }
         do {
-            for try await event in api.sendMessage(text: text, agent: nil, images: [], thread: threadID) {
+            for try await event in stream {
                 switch event {
                 case .queued(let id, let position):
                     waitingID = id
@@ -121,6 +153,24 @@ final class ThreadChatStore {
         }
         leaveQueue(waitingID)
         if let i = messages.firstIndex(where: { $0.id == pending }), messages[i].text.isEmpty { messages.remove(at: i) }
+    }
+
+    /// June didn't read a note before her reply ended, so the server sent it as your next message here and is answering it.
+    /// Shows the note as your message and follows the reply. Once per message: several notes can become one.
+    func followSent(_ note: Steer) {
+        guard note.status == .sent, let id = note.messageId, !followed.contains(id), let api = try? client() else { return }
+        followed.insert(id)
+        if !messages.contains(where: { $0.id == id }) {
+            messages.append(Message(id: id, role: .you, text: note.text, createdAt: note.at ?? .now, memory: [], tools: [], skills: [], model: nil,
+                                    thread: threadID))
+        }
+        streams += 1
+        working = true
+        Task {
+            await consume(api.replyStream(messageID: id), text: note.text, pending: "pending_\(UUID().uuidString)")
+            streams -= 1
+            if streams == 0 { working = false }
+        }
     }
 
     private func leaveQueue(_ id: String?) {
@@ -167,6 +217,7 @@ final class ThreadChatStore {
 
     private func upsert(_ note: Steer) {
         if let i = steerNotes.firstIndex(where: { $0.id == note.id }) { steerNotes[i] = note } else { steerNotes.append(note) }
+        followSent(note)
     }
 
     /// Plain words for why a note didn't go.

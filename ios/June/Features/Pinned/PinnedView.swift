@@ -54,6 +54,8 @@ struct PinnedView: View {
         Section {
             TextEditor(text: text)
                 .frame(minHeight: 120)
+                // Not until the saved text is in: typing before that would be thrown away, or saved over what was there.
+                .disabled(!loaded)
                 .accessibilityLabel(title)
                 .accessibilityIdentifier("pinned-\(field.rawValue)")
             HStack {
@@ -70,7 +72,7 @@ struct PinnedView: View {
                         if pinned.saving.contains(field.rawValue) { ProgressView() }
                     }
                 }
-                .disabled(!changed || over || pinned.saving.contains(field.rawValue))
+                .disabled(!loaded || !changed || over || pinned.saving.contains(field.rawValue))
                 .frame(minHeight: 44)
                 .accessibilityIdentifier("save-\(field.rawValue)")
             }

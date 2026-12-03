@@ -333,6 +333,43 @@ enum SharedThreadsState {
             #expect(!sent && chat.errorMessage == "That note is too long.")
         }
 
+        @Test func olderMessagesCanBeReadPageByPage() async throws {
+            let chat = makeStore()
+            let base = Date.now.addingTimeInterval(-10_000)
+            for n in 0..<120 {
+                MockThreadsState.shared.keep(Message(id: "msg_old_\(String(format: "%03d", n))", role: n.isMultiple(of: 2) ? .you : .june, text: "Message \(n)",
+                                                     createdAt: base.addingTimeInterval(Double(n)), memory: [], tools: [], skills: [], model: nil, thread: "thr_sample"),
+                                             in: "thr_sample")
+            }
+            await chat.load()
+            #expect(chat.messages.count == 50 && chat.hasEarlier)
+            #expect(chat.messages.last?.text == "Message 119")
+            await chat.loadEarlier()
+            #expect(chat.messages.count == 100 && chat.hasEarlier)
+            await chat.loadEarlier()
+            #expect(chat.messages.count == 122 && !chat.hasEarlier)               // the 120, and the two the thread started with
+            #expect(chat.messages.first?.id == "msg_t1")
+            await chat.loadEarlier()                                               // the history ended: nothing more to read
+            #expect(chat.messages.count == 122)
+            // Opening it again brings in only what is new, and the older pages stay.
+            await chat.load()
+            #expect(chat.messages.count == 122 && chat.messages.map(\.id) == Array(Set(chat.messages.map(\.id))).sorted { a, b in
+                chat.messages.firstIndex { $0.id == a }! < chat.messages.firstIndex { $0.id == b }! })
+        }
+
+        @Test func aNoteThatBecameAMessageShowsItsReplyOnce() async throws {
+            let chat = makeStore()
+            let note = Steer(id: "stn_9", text: "Which address did it have?", status: .sent, at: .now, messageId: "msg_t1")
+            chat.followSent(note)
+            for _ in 0..<60 where chat.messages.count < 2 || chat.working { try? await Task.sleep(nanoseconds: 25_000_000) }
+            #expect(chat.messages.map(\.id) == ["msg_t1", "msg_t2"] && chat.messages.first?.role == .you)
+            chat.followSent(note)                                                   // several notes can become one turn
+            try? await Task.sleep(nanoseconds: 100_000_000)
+            #expect(chat.messages.count == 2 && !chat.working)
+            chat.followSent(Steer(id: "stn_10", text: "x", status: .read, at: .now, messageId: "msg_zzz"))   // not sent: nothing to follow
+            #expect(chat.messages.count == 2)
+        }
+
         @Test func theErrorWordsForSteer() {
             let busy = JuneAPIError.server(status: 409, code: "conflict", message: "Too many notes are waiting")
             #expect(ThreadChatStore.steerMessage(busy) == "Too many notes are waiting. Give June a moment.")
@@ -375,6 +412,68 @@ enum SharedThreadsState {
             #expect(app.messages.filter { $0.role == .june && $0.text.hasPrefix("Got it") }.count == 2)
         }
 
+        @Test func aWaitingMessageInMainCanBeTakenBack() async throws {
+            let app = makeApp()
+            app.chatQueueing = true
+            #expect(app.submit("First question"))
+            #expect(app.submit("Never mind this one"))
+            for _ in 0..<80 where app.queuedIDs.isEmpty { try? await Task.sleep(nanoseconds: 25_000_000) }
+            let pending = try #require(app.queuedIDs.keys.first)
+            await app.takeBack(pending: pending)
+            #expect(app.queuedIDs.isEmpty && app.queuedPositions.isEmpty)
+            #expect(!app.messages.contains { $0.text == "Never mind this one" } && !app.messages.contains { $0.id == pending })
+            await settle(app)
+            #expect(app.failedMessageIDs.isEmpty)                                    // taking it back isn't a failed send
+            #expect(app.messages.filter { $0.role == .june && !$0.text.isEmpty }.count == 1)
+        }
+
+        @Test func aTakeBackAfterJuneStartedSaysSo() async throws {
+            let app = makeApp()
+            app.chatQueueing = true
+            #expect(app.submit("First question"))
+            for _ in 0..<80 where !MockThreadsState.shared.queue(lane: "main").working { try? await Task.sleep(nanoseconds: 25_000_000) }
+            let started = MockThreadsState.shared.queue(lane: "main").replyTo ?? ""
+            await #expect(throws: JuneAPIError.self) { try await MockJuneAPI().cancelQueued(id: started) }
+            await settle(app)
+        }
+
+        @Test func aNoteThatBecameAMessageIsShownAndAnswered() async throws {
+            let app = makeApp()
+            app.followSentSteer(Steer(id: "stn_9", text: "Which address did it have?", status: .sent, at: .now, messageId: "msg_t1"))
+            for _ in 0..<80 where app.messages.count < 2 || app.isSending { try? await Task.sleep(nanoseconds: 25_000_000) }
+            #expect(app.messages.first { $0.role == .you }?.text == "Which address did it have?")
+            #expect(app.messages.contains { $0.role == .june && !$0.text.isEmpty })
+            #expect(!app.isSending)
+            let count = app.messages.count
+            app.followSentSteer(Steer(id: "stn_9", text: "Which address did it have?", status: .sent, at: .now, messageId: "msg_t1"))
+            try? await Task.sleep(nanoseconds: 100_000_000)
+            #expect(app.messages.count == count)                                     // once per message
+        }
+
+        @Test func aSentMessageGetsTheServersIdSoItCanStartAThread() {
+            let mine = Message(id: "msg_srv_1", role: .you, text: "Compare the two quotes", createdAt: .now, memory: [], tools: [], skills: [], model: nil)
+            let theirs = Message(id: "msg_srv_0", role: .you, text: "Compare the two quotes", createdAt: .now.addingTimeInterval(-60), memory: [], tools: [], skills: [], model: nil)
+            let june = Message(id: "msg_srv_2", role: .june, text: "Compare the two quotes", createdAt: .now, memory: [], tools: [], skills: [], model: nil)
+            // The newest one of yours with the same words that isn't already shown.
+            #expect(AppStore.matchSent(text: "Compare the two quotes", in: [theirs, mine, june], knownIDs: []) == mine)
+            #expect(AppStore.matchSent(text: "Compare the two quotes", in: [theirs, mine, june], knownIDs: ["msg_srv_1"]) == theirs)
+            #expect(AppStore.matchSent(text: "Compare the two quotes", in: [theirs, mine], knownIDs: ["msg_srv_1", "msg_srv_0"]) == nil)
+            #expect(AppStore.matchSent(text: "Something else", in: [theirs, mine, june], knownIDs: []) == nil)
+        }
+
+        @Test func aMessageGoesToTheServerAfterTheOneBeforeIt() async {
+            let first = Handoff()
+            let log = OrderLog()
+            let waiter = Task { await first.wait(); log.add("second") }
+            try? await Task.sleep(nanoseconds: 50_000_000)
+            log.add("first")
+            first.finish()
+            first.finish()                                                           // finishing twice is fine
+            await waiter.value
+            #expect(log.all == ["first", "second"])
+            await first.wait()                                                       // waiting after it finished doesn't block
+        }
+
         @Test func aNoteSteersMainWhileJuneWorks() async {
             let app = makeApp()
             app.chatQueueing = true
@@ -406,6 +505,13 @@ enum SharedThreadsState {
             for _ in 0..<400 where app.isSending { try? await Task.sleep(nanoseconds: 25_000_000) }
         }
     }
+}
+
+private final class OrderLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [String] = []
+    func add(_ s: String) { lock.withLock { items.append(s) } }
+    var all: [String] { lock.withLock { items } }
 }
 
 /// What goes over the wire.

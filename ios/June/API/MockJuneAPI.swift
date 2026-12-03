@@ -231,7 +231,11 @@ struct MockJuneAPI: JuneAPI {
 
     func chatMessages(before: String?, limit: Int, thread: String?) async throws -> [Message] {
         await pause()
-        if let thread, thread != "main" { return Array(MockThreadsState.shared.history(thread).suffix(limit)) }
+        if let thread, thread != "main" {
+            let all = MockThreadsState.shared.history(thread)
+            let end = before.flatMap { id in all.firstIndex { $0.id == id } } ?? all.endIndex
+            return Array(all[..<end].suffix(limit))
+        }
         let tue = "2026-11-24", mon = Self.todayKey
         let sample = [
             Message(id: "msg_1", role: .june, text: "So the GPU box runs the model, and the Mac mini goes on the shelf by the router.",
