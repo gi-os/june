@@ -127,10 +127,11 @@ jobs:
           else
             echo '::notice::Skipping server: server/pyproject.toml is missing.'
           fi
-          # The end-to-end tests run on a pull request that changes server/ (or this workflow, which defines them), and
-          # every night on main (above). A push to main does not start them. They do not block anything yet, so any
-          # doubt (nothing to compare with, a diff that fails) means they run.
-          if [[ $EVENT == pull_request ]]; then
+          # The end-to-end tests run on a pull request or a push to main that changes server/ (or this workflow, which
+          # defines them), and every night on main (above). A push is compared with where main was before it, as for the
+          # iPhone jobs. They do not block anything yet, so any doubt (nothing to compare with, a diff that fails)
+          # means they run.
+          if [[ $EVENT == pull_request || $EVENT == push ]]; then
             if [[ ! -d server/tests/e2e ]]; then
               echo '::notice::Skipping e2e: server/tests/e2e is missing.'
             elif [[ -n $compare_to ]] \
@@ -200,12 +201,13 @@ jobs:
         run: uv run pytest
 
   # The end-to-end tests: real servers started on empty folders and used the way a phone uses them (server/tests/e2e,
-  # see its README.md). They run on a pull request that changes server/ and every night on main, where the tests marked
-  # known_defect (expected to fail until their fix lands) ride along; on a pull request those are left out.
+  # see its README.md). They run on a pull request or a push to main that changes server/, and every night on main.
+  # The tests marked known_defect (expected to fail until their fix lands) ride along at night only.
   #
   # Not blocking yet. `continue-on-error` keeps a failure here from failing the workflow or holding up a merge, and the
-  # job summary says what failed. To make it blocking, after ten clean runs in a row: delete the `continue-on-error` line
-  # below, and add `e2e` to the required checks in the branch rules (a skipped job counts as passing there).
+  # job summary says what failed. To make it blocking, after ten clean runs in a row (pull requests, pushes and nights):
+  # delete the `continue-on-error` line below, and add `e2e` to the required checks in the branch rules (a skipped job
+  # counts as passing there).
   # One test at a time on purpose: do not add xdist until someone has tried it here.
   e2e:
     needs: detect
@@ -222,7 +224,7 @@ jobs:
           python-version: '3.12'
       - name: End-to-end tests
         working-directory: server
-        timeout-minutes: 15
+        timeout-minutes: 18
         env:
           EVENT: ${{ github.event_name }}
           PYTHONUNBUFFERED: 1
@@ -231,7 +233,7 @@ jobs:
           args=()
           # The known defects ride along at night only. They are marked xfail (harness/flows.py, known_defect).
           [[ $EVENT == schedule ]] || args+=(-m 'not xfail')
-          uv run pytest tests/e2e "${args[@]}" -rfEX --durations=10 2>&1 | tee e2e.log
+          uv run pytest tests/e2e "${args[@]}" -rfEXs --durations=15 2>&1 | tee e2e.log
       - name: Summary
         if: always()
         working-directory: server
@@ -255,6 +257,15 @@ jobs:
                 echo "$failed"
                 echo '```'
               fi
+              skipped=$(grep -E '^SKIPPED' e2e.log | cut -c1-300 | head -30 || true)
+              if [[ -n $skipped ]]; then
+                echo
+                echo 'Skipped:'
+                echo
+                echo '```'
+                echo "$skipped"
+                echo '```'
+              fi
               known=$(awk '/known defects: what each one fails with today/ {on=1; print; next} on && /^====/ {exit} on {print}' e2e.log | cut -c1-300 | head -60 || true)
               if [[ -n $known ]]; then
                 echo
@@ -265,7 +276,7 @@ jobs:
                 echo '```'
                 echo '</details>'
               fi
-              slowest=$(grep -A10 'slowest .* durations' e2e.log | cut -c1-200 || true)
+              slowest=$(grep -A15 'slowest .* durations' e2e.log | cut -c1-200 || true)
               if [[ -n $slowest ]]; then
                 echo
                 echo '<details><summary>Slowest tests</summary>'
