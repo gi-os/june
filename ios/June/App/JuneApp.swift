@@ -13,6 +13,7 @@ struct JuneApp: App {
     @State private var desk: DeskStore
     @State private var pinned: PinnedStore
     @State private var threads: ThreadsStore
+    @State private var gate: GateStore
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
@@ -36,6 +37,14 @@ struct JuneApp: App {
         _desk = State(initialValue: DeskStore(app: app))
         _pinned = State(initialValue: PinnedStore(app: app))
         _threads = State(initialValue: ThreadsStore(app: app))
+        let gateStore = GateStore(app: app)
+        // Resuming and a looser setting wait on a signed approval: close Settings, then show its sheet.
+        gateStore.onProposal = { [weak actionsStore, weak app] proposal in
+            actionsStore?.apply(proposal)
+            app?.showSettings = false
+            app?.perform(Action(id: "act_policy_proposal", label: "Approve", kind: .approve, target: proposal.id))
+        }
+        _gate = State(initialValue: gateStore)
     }
 
     var body: some Scene {
@@ -52,6 +61,7 @@ struct JuneApp: App {
                 .environment(desk)
                 .environment(pinned)
                 .environment(threads)
+                .environment(gate)
                 .task { store.reload() }
                 // Does this server have threads? (Today shows "Ask about this card" only if it does.)
                 .task { await threads.load() }
@@ -60,8 +70,12 @@ struct JuneApp: App {
                 // A new connection (sample data on or off, another server): forget what the stores hold.
                 .onChange(of: store.apiVersion) {
                     setupStore.reset(); actions.reset(); liveCards.reset()
-                    privacy.reset(); meetings.reset(); money.reset(); apps.reset(); desk.reset(); pinned.reset(); threads.reset()
+                    privacy.reset(); meetings.reset(); money.reset(); apps.reset(); desk.reset(); pinned.reset(); threads.reset(); gate.reset()
                     Task { await threads.load() }
+                }
+                // A proposal sheet that closes may have resumed June or loosened a setting.
+                .onChange(of: store.proposalRoute) { _, route in
+                    if route == nil { Task { await gate.refreshAfterApproval() } }
                 }
                 // Each time June comes to the front, send what's new on the phone (at most hourly), and bring in
                 // what June said by herself meanwhile, whichever tab is open.
