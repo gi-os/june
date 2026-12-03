@@ -7,8 +7,12 @@ on:
     branches: [main]
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # A newer push to a pull request makes the older run pointless, so it cancels it. A push to main
+  # gets a group of its own (the run id): it never waits behind another merge's run and never
+  # cancels it, so every merge gets its own `detect` and `server` verdict. Only the macOS jobs
+  # are limited on main, by the job-level group on `ios` below.
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -23,12 +27,50 @@ jobs:
       - uses: actions/checkout@v6
       - name: Detect projects
         id: projects
+        env:
+          EVENT: ${{ github.event_name }}
+          # What this run is compared against: the base of a pull request, or the commit main was at
+          # before this push.
+          COMPARE_TO: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
-          if [[ -f ios/project.yml ]]; then
-            echo 'ios=true' >> "$GITHUB_OUTPUT"
+          # The iPhone jobs run only when the change can affect the app. The app and its tests read
+          # nothing from outside ios/ (the contract and fixtures are checked by their own workflows),
+          # so that is ios/ and this workflow. Any doubt (no base to compare, a fetch that fails)
+          # means they run.
+          ios_needed=true
+          # --no-renames, so a file moved out of ios/ still shows up as a change under ios/.
+          if [[ -n $COMPARE_TO && $COMPARE_TO != 0000000000000000000000000000000000000000 ]] \
+              && git fetch --no-tags --depth=1 origin "$COMPARE_TO" \
+              && changed=$(git diff --no-renames --name-only "$COMPARE_TO" HEAD -- ios/ .github/workflows/ci.yml); then
+            if [[ -n $changed ]]; then
+              echo 'This change touches ios/ or the CI workflow, so the iPhone jobs run.'
+            else
+              ios_needed=false
+              echo '::notice::Skipping ios: nothing under ios/ and not the CI workflow changed.'
+            fi
           else
-            echo '::notice::Skipping ios: ios/project.yml is missing.'
+            echo "::warning::Could not list the changed files for this $EVENT, so the iPhone jobs run."
           fi
+          # On main only the newest app build matters. If main has moved on since this push (or this is a
+          # re-run of an old one), skip only when the newer commits change the app themselves: their own
+          # macOS run then covers this change too, and this one can't reach the group late and cancel it.
+          # If they change nothing under ios/, this run is the newest app build and stays.
+          if [[ $ios_needed == true && $EVENT == push ]]; then
+            tip=$(git ls-remote origin refs/heads/main | cut -f1)
+            if [[ -n $tip && $tip != "$GITHUB_SHA" ]] \
+                && git fetch --no-tags --depth=1 origin "$tip" \
+                && newer=$(git diff --no-renames --name-only "$GITHUB_SHA" "$tip" -- ios/ .github/workflows/ci.yml) \
+                && [[ -n $newer ]]; then
+              ios_needed=false
+              echo "::notice::Skipping ios: a newer commit on main changes the app too and gets the macOS run."
+            fi
+          fi
+          if [[ ! -f ios/project.yml ]]; then
+            echo '::notice::Skipping ios: ios/project.yml is missing.'
+          elif [[ $ios_needed == true ]]; then
+            echo 'ios=true' >> "$GITHUB_OUTPUT"
+          fi
+          # The server tests read SOUL.md, docs/ and the repo's own files, so the server job always runs.
           if [[ -f server/pyproject.toml ]]; then
             echo 'server=true' >> "$GITHUB_OUTPUT"
           else
@@ -41,6 +83,13 @@ jobs:
     if: needs.detect.outputs.ios == 'true'
     runs-on: macos-26
     continue-on-error: ${{ matrix.allow_failure }}
+    # On main only the newest app change gets a macOS run: a newer one cancels the one before it,
+    # queued or running (`detect` already skips a commit when a newer one on main changes the app too, so an
+    # older one can't arrive late and cancel the newer). Pull requests each have their own group
+    # (the run id), so this never touches them; their cancelling is the workflow-level rule above.
+    concurrency:
+      group: ${{ github.event_name == 'push' && format('ios-main-{0}', matrix.name) || format('ios-{0}-{1}', github.run_id, matrix.name) }}
+      cancel-in-progress: ${{ github.event_name == 'push' }}
     strategy:
       fail-fast: false
       matrix:

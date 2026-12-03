@@ -29,17 +29,23 @@ def edit(client, proposal_id, **changes):
 
 
 def test_proposals_wait_for_you(client):
-    waiting = ok(client.get("/v1/proposals"), [contract.PROPOSAL])
+    listed = ok(client.get("/v1/proposals"), [contract.PROPOSAL])
+    # The sample Desk task's approval is a proposal too (contract 0.10): a command, signed with Face ID.
+    desk = [entry for entry in listed if entry["id"].startswith("prop_apr_")]
+    assert desk and {(entry["intent"]["kind"], entry["tier"]) for entry in desk} == {("command.run", "auth")}
+    waiting = [entry for entry in listed if entry not in desk]
     assert {entry["kind"] for entry in waiting} == {"order", "booking", "email"}
     assert {entry["status"] for entry in waiting} == {"waiting"}
     # The sample shows every optional field both ways.
-    for field in ("cost", "pays_from", "expires_at", "image"):
+    for field in ("cost", "pays_from", "image"):
         assert {field in entry for entry in waiting} == {True, False}
+    assert all("expires_at" in entry for entry in waiting)  # every proposal runs out
     assert {entry["can_undo"] for entry in waiting} == {True, False}
     assert {detail["editable"] for entry in waiting for detail in entry["details"]} == {True, False}
     assert {entry["revision"] for entry in waiting} == {1}
 
-    assert ok(client.get("/v1/proposals", params={"status": "waiting"}), [contract.PROPOSAL]) == waiting
+    still = ok(client.get("/v1/proposals", params={"status": "waiting"}), [contract.PROPOSAL])
+    assert [entry for entry in still if not entry["id"].startswith("prop_apr_")] == waiting
     assert client.get("/v1/proposals", params={"status": "done"}).json() == []
     fails(client.get("/v1/proposals", params={"status": "maybe"}), 422, "invalid_request")
     fails(client.get("/v1/proposals/prop_nope"), 404, "not_found")
@@ -68,7 +74,7 @@ def test_a_denied_proposal_never_runs(client):
 def test_an_expired_proposal_cannot_be_approved(client):
     client.app.state.june.proposals.get("prop_latte").expires_at -= dt.timedelta(hours=2)
     assert proposal(client, "prop_latte")["status"] == "expired"
-    fails(decide(client, "prop_latte", "approve"), 409, "conflict")
+    fails(decide(client, "prop_latte", "approve"), 409, "expired")
     assert proposal(client, "prop_latte")["status"] == "expired"
 
 
@@ -128,15 +134,15 @@ def away(settings, address, **changes):
     return client
 
 
-def test_a_cost_is_only_approved_over_a_private_link(settings):
+def test_approving_needs_a_private_link(settings):
     # Plain http from another machine on the home network: anyone there could
-    # have read the token. Good enough for most things, not for spending.
+    # have read the token. Since 0.10 that isn't good enough for any approval.
     with away(settings, "203.0.113.7") as client:
         body = fails(decide(client, "prop_latte", "approve"), 403, "forbidden")
-        assert "Tailscale or https" in body["error"]["message"]
+        assert "Tailscale, https or this machine" in body["error"]["message"]
         assert proposal(client, "prop_latte")["status"] == "waiting"
-        # Denying it, or approving something free, is fine from anywhere.
-        assert ok(decide(client, "prop_table", "approve"), contract.PROPOSAL)["status"] == "approved"
+        fails(decide(client, "prop_table", "approve"), 403, "forbidden")
+        # Denying is fine from anywhere: it only takes power away.
         assert ok(decide(client, "prop_latte", "deny"), contract.PROPOSAL)["status"] == "denied"
     with away(settings, "100.64.0.1") as over_tailscale:
         assert ok(decide(over_tailscale, "prop_latte", "approve"), contract.PROPOSAL)["status"] == "approved"
@@ -152,7 +158,7 @@ def test_a_daily_spending_cap(settings):
         client.post("/v1/chat/messages", json={"text": "Please order another latte"})
         second = client.get("/v1/proposals", params={"status": "waiting"}).json()[-1]
         assert second["cost"]["amount"] == "6.75"
-        body = fails(decide(client, second["id"], "approve"), 403, "forbidden")
+        body = fails(decide(client, second["id"], "approve"), 403, "over_limit")
         assert "spending cap of 10.00" in body["error"]["message"]
         assert proposal(client, second["id"])["status"] == "waiting"
 

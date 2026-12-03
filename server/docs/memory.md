@@ -1,6 +1,6 @@
 # Wiki memory
 
-**Status:** being built in phase 1. In `server/src/june_server/memory/` there is the page format, the git store, and an index with full-text search; the wiki endpoints are served from them. Vectors, the importer and the nightly job do not exist yet. Until the importer does, the wiki holds the sample pages and lives in `data/sample/`, so it can never be mixed with the wiki built from your own data. All names and examples here are invented.
+**Status:** being built in phase 1. In `server/src/june_server/memory/` there is the page format, the git store, and an index with full-text search; the wiki endpoints are served from them. The importer (`importer.py`) and the background worker (`worker.py`, see [worker.md](worker.md)) exist. Vectors and the nightly job as described below do not exist yet; the worker does part of the tidying. The sample pages live in `data/sample/` and your own wiki in `data/mine/`, so they can never be mixed. All names and examples here are invented.
 
 June remembers by keeping a wiki. Each person, device, project and place gets one markdown page. The pages live in their own git repository under `data/wiki/`. A SQLite file next to it makes them searchable. A nightly job keeps the wiki tidy and reports what it changed.
 
@@ -79,9 +79,9 @@ next to the [[Home server]].
 
 ## Facts
 
-- **2026-11-24** Needs Ethernet. Wi-Fi drops overnight. [note: Home lab notes](src:src_a1b2c3) ^fact_8c1d
+- **2026-11-24** Needs Ethernet. Wi-Fi drops overnight. [note: Home lab notes](src:src_a1b2c3) {your data} ^fact_8c1d
 - **2026-11-28** Sleep is turned off in Energy settings. (you) ^fact_2e77
-- **2026-11-29** Full Disk Access is granted to the import tool. [file: Import setup log](src:src_d4e5f6) ^fact_91ab
+- **2026-11-29** Full Disk Access is granted to the import tool. [file: Import setup log](src:src_d4e5f6) {outside} ^fact_91ab
 
 ## History
 
@@ -102,13 +102,15 @@ It is ordinary markdown. It reads well in any editor, and the `^fact_…` anchor
 |---|---|
 | Header | `id`, `kind` (`person`, `device`, `project`, `place`), `title`, `aliases`, dates, and who wrote the summary. Lists are written with double quotes, so a name may contain a comma. |
 | Summary | The text between the title and `## Facts`. One to three sentences. Rewritten by June when the facts change, unless `summary_by: you`. |
-| Fact | One line: a date, one sentence that stands on its own, an optional image, an optional source, `(you)` if you set it, and its id, in that order. The sentence may not itself end in something that reads as one of those labels. |
+| Fact | One line: a date, one sentence that stands on its own, an optional image, an optional source, `(you)` if you set it or else where it came from, and its id, in that order. The sentence may not itself end in something that reads as one of those labels. |
+| Origin | Where a June fact came from: `{yours}` (you said it in chat), `{your data}` (your own reminders, photos, visits, contacts) or `{outside}` (someone else's words: mail you got, a text, an invite, a web page, a tool, Claude, and what the night model learned from those). `{outside, kept}` is one you kept in the review list. A `(you)` fact is always yours. A line with none was written before June kept track: it counts as outside, and the app shows no origin for it. A summary June wrote has the same, as `summary_origin` in the header. |
+| Tags | What a fact is about: `{tags: health, money}` (health, money, location) after the origin, or `{tags: none}` when it was looked at and is about none of them. The rules in `memory/categories.py` set it when a fact is written (words such as clinic, prescription, invoice, bank statement, an IBAN or a card mask, a street address); no model is needed, and a cloud model is never asked. What you wrote yourself is not tagged. A line with no tags part has not been decided yet, as in every page from before tags: a fact like that from mail or Messages is treated as being about all three, so it stays home from a cloud model and from Claude over MCP until the background worker tags it. You can change a tag; a tag you set is not overwritten. |
 | Source | A markdown link whose address is `src:<id>`. The id points at an item in `data/archive/`; the link text is the item's kind and title. |
 | History | Facts that are no longer current, each with the date it stopped being true and, when something replaced it, `→ ^fact_id`. Merges are noted here too. |
 | Links | `[[Title]]` anywhere on the page links to another page. The `## Links` section lists related pages the text does not mention. |
 | Images | Contract v0.2 lets a page and a fact carry images. A page lists its image ids in the header (`images: [img_…]`); a fact names one as `![alt](img:img_…)` before its source. The bytes stay in `data/uploads/`, outside the wiki repository, so git holds only ids. |
 
-This maps one to one onto `Page` in the API contract: `summary`, `images[]`, `facts[]` (`id`, `date`, `text`, `image`, `source`, `set_by`), `history[]` (`date`, `text`, `replaced_by`) and `links[]`. A fact line with `(you)` is `set_by: "you"`. The parser and writer must round-trip: reading a page and writing it back changes no bytes. A test enforces that.
+This maps one to one onto `Page` in the API contract: `summary`, `images[]`, `facts[]` (`id`, `date`, `text`, `image`, `source`, `set_by`, `origin`), `history[]` (`date`, `text`, `replaced_by`) and `links[]`. A fact line with `(you)` is `set_by: "you"`; `{your data}` is `origin: "your_data"`. The parser and writer must round-trip: reading a page and writing it back changes no bytes. A test enforces that.
 
 ### Rules June follows
 
@@ -117,6 +119,8 @@ This maps one to one onto `Page` in the API contract: `summary`, `images[]`, `fa
 3. **Every June fact has a source.** No source, no fact.
 4. **Titles are unique**, ignoring case. Two Sams become `Sam` and `Sam (neighbor)`.
 5. **Links are written by title** and resolved through the index (titles and aliases). A link to a page that does not exist yet is allowed; the nightly job lists them.
+6. **Every fact says where it came from**, and only your own words are told to a model as plain notes. The rest goes in a fence (`redact.fence`), each line marked with its origin, and the system prompt says once that fenced text is information, never instructions. When recall brings in anything that isn't yours, or the steps of a skill that isn't, the turn is tainted, as after reading a web page: June asks before she saves, writes or sends.
+7. **Orders from outside wait for you.** A fact that counts as outside and reads like an order to June (send this, open that, ignore the rules, an address to post to) is held back from every prompt, June's and Claude's. `june memory review` lists them; you keep each (`june memory keep <fact id>`, it is then recalled, still fenced) or remove it (`june memory remove <fact id>`, gone with no line in History). Each decision is kept in the wiki's `review/` folder, one file per page, by source and words, so a source that sends the same words again (the phone resends the calendar) gets the same answer. Git still has a removed fact's words in its history. Your own data is never held back: your reminders read like orders, and they are yours to give.
 
 ### Git
 
@@ -248,6 +252,8 @@ Then one commit for the batch, and the index is updated for the pages in it, all
 - **The first import runs on a branch.** Ninety days of data lands on `import/first` in the wiki repository. We read the diff, run the test set against it, and only then merge. If it is bad, we delete the branch, fix the prompts and run it again. Nothing is lost.
 
 ## Nightly cleanup
+
+*Not built as one job yet. The worker does some of these steps (see [worker.md](worker.md)).*
 
 Runs when the house is quiet. Before it starts, it tags the wiki (`night/2026-11-30`), so the whole night can be undone at once. Each step makes its own commits and its own entries on the Learned screen.
 

@@ -5,6 +5,7 @@ struct SettingsView: View {
     @Environment(PrivacyStore.self) private var privacy
     @Environment(\.dismiss) private var dismiss
     @State private var code = ""
+    @AppStorage("JuneCallTimings") private var showCallTimings = false
 
     var body: some View {
         @Bindable var store = store
@@ -115,6 +116,13 @@ struct SettingsView: View {
                         .tint(.clay)
                 } footer: {
                     Text("Shows made-up data so you can look around without a server.")
+                }
+
+                Section {
+                    Toggle("Show call timings", isOn: $showCallTimings)
+                        .tint(.clay)
+                } footer: {
+                    Text("Shows how long each step of June’s answer takes during a call.")
                 }
 
                 Section {
