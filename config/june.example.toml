@@ -139,6 +139,17 @@ enabled = true
 quiet_hours = ""           # no background work between these times, like "23:00-07:00"; empty means none
 cloud_daily_tokens = 20000 # on a Claude brain, the most background work may use in a day
 
+[meetings]
+# Meetings June records (on the phone or a Mac) are turned into words on your own network, then
+# the audio is deleted. The address is an OpenAI-compatible transcription server (LM Studio,
+# llama.cpp's server, whisper.cpp's server). Recordings never go to a cloud service, so an address
+# outside your own network is refused. Empty means June can't transcribe yet.
+transcribe_url = ""        # for example "http://gpu-box:8080/v1"
+transcribe_model = "whisper-1"
+# part_size = 8388608      # bytes in each part of an upload
+# max_megabytes = 1024     # the most one recording may be
+# max_hours = 8            # the longest one recording may go on
+
 [workroom]
 # Where June's hands run: approved commands, her browser and tool programs (server/docs/workroom.md).
 # "auto": in a workroom (a small VM with no secrets) when this machine has one, else as before.

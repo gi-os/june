@@ -6,7 +6,7 @@ limits, pause, taint), turns an ``ask`` into the approval the caller already has
 approval, or a card in chat), checks again at the moment of running, carries the hand out and
 records how it went in the audit log.
 
-Only this module calls the executors: running a command, writing a file, a skill or a fact,
+Only this module calls the executors: running a command, writing a file, a skill, a fact or the pinned profile,
 moving, clicking, typing and filling forms in June's browser, and calling another tool server.
 ``tests/test_gate.py`` fails if any other module calls one of them, or if a tool has no kind.
 
@@ -78,6 +78,7 @@ TOOL_KINDS: dict[str, tuple[str, ...]] = {
     "remind_me": ("job.create",),
     "schedule_task": ("job.create",),
     "scheduled": ("memory.read", "job.cancel"),
+    "suggest_pinned": ("pinned.write",),  # June offers a line for their profile or instructions: a card, never a change
 }
 
 
@@ -243,6 +244,12 @@ def remember(state, about: str, kind: str, fact: str, said: str, *, cloud: bool,
 def save_skill(skills, name: str, description: str, instructions: str) -> Hand:
     """Returns (skill, new, commit), as ``SkillStore.save`` does."""
     return Hand("save a skill", _sync(skills.save, name, description, instructions))
+
+
+def pinned_write(pinned, field: str, text: str, proposal_id: str, was: str) -> Hand:
+    """An approved change to the owner's profile or instructions (``pinned.py``), from the text ``was`` that the owner
+    saw it change. Returns the change's id."""
+    return Hand(f"change the {field}", _sync(pinned.apply, field, text, proposal_id, was), lambda change: "ok" if change else "not changed")
 
 
 def goto(backend, url: str) -> Hand:

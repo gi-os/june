@@ -242,6 +242,8 @@ class AgentTools:
         kept_home: set[dt.datetime] = set()  # when the work meetings left out start
         for day in (first + dt.timedelta(days=n) for n in range((last - first).days + 1)):
             for meeting in [*state.meetings.on(day), *state.services.on(day)]:
+                if "recordings" in withheld and state.meetings.knows(meeting.id):
+                    continue  # a meeting June recorded is a recording: its title and time stay home too
                 if meeting.space == "work" and "work" in withheld:
                     kept_home.add(meeting.starts_at.astimezone().replace(second=0, microsecond=0))  # a work meeting follows the work space's own rule
                     continue
