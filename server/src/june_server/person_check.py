@@ -64,6 +64,26 @@ CARD_FIELD_SHOWN = """
   return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none';
 })
 """.replace("CARDS", json.dumps(CARDS))
+# What you type during a person check doesn't go into one of these when it has the focus (``FOCUSED``): a password field,
+# also one a "show" button turned into plain text, and any part of a card.
+SECRET_PASSWORD = "input[type=password], input[autocomplete~='current-password' i], input[autocomplete~='new-password' i]"
+SECRET_CARD = CARDS + (
+    ", input[autocomplete*='cc-' i], input[name*='cvc' i], input[name*='cvv' i], input[id*='cvc' i], input[id*='cvv' i]"
+)
+# Run in a frame: the field that has the focus there, through open shadow roots. "password" or "card" for one of the
+# fields above (or a text field drawn as dots), the frame element itself when the focus is in a frame inside it, ""
+# for anything else. Never what's in the field.
+FOCUSED = """
+() => {
+  let el = document.activeElement;
+  while (el && el.shadowRoot && el.shadowRoot.activeElement) el = el.shadowRoot.activeElement;
+  if (!el) return '';
+  if (el.tagName === 'IFRAME' || el.tagName === 'FRAME') return el;
+  const dots = getComputedStyle(el).getPropertyValue('-webkit-text-security');
+  if (el.matches(PASSWORD) || (el.matches('input, textarea') && dots && dots !== 'none')) return 'password';
+  return el.matches(CARD) ? 'card' : '';
+}
+""".replace("PASSWORD", json.dumps(SECRET_PASSWORD)).replace("CARD", json.dumps(SECRET_CARD))
 # Where a check puts its answer once a person has done it. Only whether one is filled is read, never what it holds.
 ANSWERS = 'textarea[name^="g-recaptcha-response"], textarea[name="h-captcha-response"], input[name="cf-turnstile-response"]'
 
@@ -285,8 +305,11 @@ def find(signals: dict | None, url: str = "") -> Check | None:
     return None
 
 
-def secret_field(signals: dict | None) -> str | None:
-    """What a person check never needs: a password field or a card field on the page now (``help.warning``)."""
+def secret_field(signals: dict | None, focused: str | None = None) -> str | None:
+    """What a person check never needs (``help.warning``): the field with the focus when it's a password or a card field
+    (``Backend.focused_field``), or else such a field on the page now."""
+    if focused in ("password", "card"):
+        return f"{focused}_field"
     if not signals:
         return None
     if signals.get("password"):

@@ -686,6 +686,36 @@ def test_a_password_field_during_a_check_gets_a_warning(checking):
     assert person_check.secret_field({"card": True}) == "card_field" and person_check.secret_field({}) is None
 
 
+def test_typing_into_a_password_or_card_field_during_a_check_goes_nowhere(checking):
+    client, june, fake = checking
+    fake.signals = CHECK_PAGE
+    tool(client, june, "browser_open", url=SHOP)
+    with client.websocket_connect("/v1/browser/live") as socket:
+        socket.receive_json()
+        for field, warning in (("password", "password_field"), ("card", "card_field")):
+            fake.focused = field  # the page put its own field in front of you
+            socket.send_json({"type": "text", "text": "4242 hunter2"})
+            while (message := socket.receive_json()).get("type") != "state" or message.get("help", {}).get("warning") != warning:
+                pass
+            assert message["help"]["reason"] == "person_check"
+        fake.focused = None  # the check's own answer field
+        socket.send_json({"type": "text", "text": "x7kp"})
+        until(lambda: ("text", "x7kp") in fake.inputs)
+    assert [entry for entry in fake.inputs if entry[0] == "text"] == [("text", "x7kp")]
+    assert person_check.secret_field({"card": True}, "password") == "password_field"  # the field you're in comes first
+
+
+def test_typing_into_a_password_field_goes_in_when_june_asked_you_to_sign_in(checking):
+    client, june, fake = checking
+    tool(client, june, "browser_open", url=SHOP)
+    client.portal.call(june.browser.ask_for_help, "Sign in to shop.example", "sign_in", "shop.example")
+    fake.focused = "password"
+    with client.websocket_connect("/v1/browser/live") as socket:
+        socket.receive_json()
+        socket.send_json({"type": "text", "text": "hunter2"})
+        until(lambda: ("text", "hunter2") in fake.inputs)
+
+
 def test_the_push_keeps_the_site_home_when_it_is_private(checking, monkeypatch):
     client, june, fake = checking
     fake.signals = CHECK_PAGE
@@ -716,6 +746,51 @@ def test_june_never_dresses_up_her_browser_or_calls_a_solver():
 def _chromium() -> bool:
     homes = [os.environ.get("PLAYWRIGHT_BROWSERS_PATH", ""), os.path.expanduser("~/Library/Caches/ms-playwright"), os.path.expanduser("~/.cache/ms-playwright")]
     return any(glob.glob(os.path.join(home, "chromium_headless_shell-*")) for home in filter(None, homes))
+
+
+FOCUS_FRAMES = {"https://js.stripe.com/card": '<input name="cardnumber" style="width:220px;height:32px">'}
+
+
+@pytest.mark.skipif(not _chromium(), reason="Needs Playwright's headless Chromium on this machine")
+@pytest.mark.timeout(120)
+def test_the_field_with_the_focus_is_found_in_a_real_browser(tmp_path):
+    async def scenario():
+        from playwright.async_api import async_playwright
+
+        async with async_playwright() as playwright:
+            chromium = await playwright.chromium.launch(headless=True)
+            try:
+                context = await chromium.new_context(viewport={"width": 1280, "height": 800})
+
+                async def serve(route):  # no network
+                    await route.fulfill(status=200, content_type="text/html", body=FOCUS_FRAMES.get(route.request.url, "<p>frame</p>"))
+
+                await context.route("**/*", serve)
+                tab = await context.new_page()
+                await tab.set_content(
+                    '<input id="answer"><input id="secret" type="password"><input id="shown" autocomplete="current-password">'
+                    '<input id="dots" style="-webkit-text-security: disc"><div id="host"></div>'
+                    '<iframe src="https://js.stripe.com/card" width="300" height="80"></iframe>',
+                    wait_until="load",
+                )
+                await tab.evaluate("document.getElementById('host').attachShadow({mode: 'open'}).innerHTML = '<input type=password>'")
+                backend = PlaywrightBackend(tmp_path)
+                backend._context, backend._page = context, tab
+                seen = {"nothing": await backend.focused_field()}
+                for name in ("answer", "secret", "shown", "dots"):
+                    await tab.focus(f"#{name}")
+                    seen[name] = await backend.focused_field()
+                await tab.locator("#host input").focus()
+                seen["shadow"] = await backend.focused_field()
+                await tab.frame_locator("iframe").locator("input").focus()
+                seen["card"] = await backend.focused_field()
+                return seen
+            finally:
+                await chromium.close()
+
+    assert asyncio.run(scenario()) == {
+        "nothing": None, "answer": None, "secret": "password", "shown": "password", "dots": "password", "shadow": "password", "card": "card",
+    }
 
 
 SYNTHETIC = """<!doctype html><title>Join</title>
