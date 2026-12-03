@@ -344,3 +344,72 @@ def test_a_message_names_the_commands_for_this_wiki(real, tmp_path):
     said.clear()
     assert places.run([*base, "apply"], said.append, lock=free) == 1
     assert "--data-dir" in said[0] and "retire" in said[0]
+
+
+@pytest.mark.parametrize("stops", ["before the notes are saved", "before the record is finished"])
+def test_an_apply_stopped_part_way_is_rolled_back(real, tmp_path, monkeypatch, stops):
+    state, importer, store = build(real)
+    pages, made = shape(store), json.dumps(importer._made, sort_keys=True)
+    path = tmp_path / "plan.json"
+    places.write_plan(importer, store, path)
+    if stops == "before the notes are saved":
+        monkeypatch.setattr(importer, "_save", lambda *args: (_ for _ in ()).throw(KeyboardInterrupt()))
+    else:
+        real_write, calls = places._write, []
+
+        def write(file, value):
+            calls.append(file)
+            if len(calls) == 2:  # the record is written first and then finished: stop between the two
+                raise KeyboardInterrupt()
+            real_write(file, value)
+
+        monkeypatch.setattr(places, "_write", write)
+    with pytest.raises(KeyboardInterrupt):
+        places.apply(importer, store, path, index=state.mine.index)
+    assert shape(store) != pages  # the wiki change was made
+    assert json.load(open(places.applied_path(importer)))["state"] == "pending"  # and the record says it did not finish
+    monkeypatch.undo()
+    said = []
+    folder = state.settings.server.data_dir
+    args = ["--config", str(state.settings.source), "--data-dir", str(folder)]
+    assert places.run([*args, "undo"], said.append, lock=lambda folder: object()) == 0
+    assert "interrupted" in said[0] and "rolled back" in said[0]
+    assert shape(store) == pages
+    on_disk = json.loads(importer._made_path.read_text())  # what a restarted June reads
+    assert json.dumps(on_disk, sort_keys=True) == made
+    assert not places.applied_path(importer).exists()
+    importer._made.clear()
+    importer._made.update(on_disk)
+    # And the plan applies after that, as if nothing had happened.
+    assert places.apply(importer, store, path, index=state.mine.index)["changed"] is True
+
+
+def test_devanagari_vowel_signs_tell_names_apart(real):
+    assert places.folded("राम") != places.folded("रीम")
+    assert places.folded("राम कैफ़े") != places.folded("रीम कैफ़े")
+    assert places.folded("Café Zoë") == places.folded("cafe zoe")
+    state, importer, store = kept(real)
+    send_items(
+        real,
+        "photos",
+        photo(1, 9, "राम कैफ़े, मुंबई", HARBOR),
+        photo(2, 9, "रीम कैफ़े, मुंबई", NEARBY),  # another name, 150 m away
+    )
+    assert places.make_plan(importer, store).merges == []
+
+
+def test_a_far_location_does_not_hide_nearby_duplicates(real):
+    state, importer, store = kept(real)
+    UPTOWN, UPTOWN_NEAR = {"lat": 10.200, "lon": -40.456}, {"lat": 10.201, "lon": -40.456}  # about 8 km from the harbor, 110 m apart
+    send_items(
+        real,
+        "photos",
+        *[photo(n, 9, "Corner Cafe, Seaview", HARBOR) for n in range(1, 5)],  # the busiest location
+        photo(10, 9, "Corner Cafe, Seaview ", HARBOR),
+        photo(11, 9, "Corner Café, Seaview", UPTOWN),
+        photo(12, 9, "Corner Café, Seaview", UPTOWN),
+        photo(13, 9, "Corner Cafe!, Seaview", UPTOWN_NEAR),
+    )
+    plan = places.make_plan(importer, store)
+    titles = lambda step: (store.get(step["keep"]).title, store.get(step["drop"]).title)  # noqa: E731
+    assert [titles(m) for m in plan.merges] == [("Corner Café, Seaview", "Corner Cafe!, Seaview")]  # the two uptown pages, not the harbor one

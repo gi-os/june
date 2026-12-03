@@ -403,6 +403,22 @@ def test_a_group_of_photos_with_nothing_on_the_calendar_is_not_read_by_a_model(j
     assert facts_on(june, "Corner Clinic") == ["Took 2 photos"]
 
 
+def test_what_a_calendar_event_made_of_photos_goes_when_the_event_does(june, lm, when):
+    when(18, 0)
+    june.importer.take("calendar", [event(1, "Dentist", 15, people=["Robin Vale"], place="Corner Clinic")])
+    june.importer.take("photos", [photo(1, "Corner Clinic"), photo(2, "Corner Clinic")])
+    answering(lm, **{"New items from": finds(lm, about="Corner Clinic", kind="place", fact="Took photos while at the dentist", item=1)})
+    assert step(june) == "import"
+    assert "Took photos while at the dentist" in facts_on(june, "Corner Clinic")
+    asks = len(asked(lm, "New items from"))
+    june.importer.take("calendar", [IngestItem(id="e1", kind="event", deleted=True)])  # the appointment is deleted
+    june.importer.take("photos", [photo(1, "Corner Clinic"), photo(2, "Corner Clinic")])  # the same photos arrive again
+    steps(june)
+    assert "Took photos while at the dentist" not in facts_on(june, "Corner Clinic")  # the note about the appointment goes
+    assert len(asked(lm, "New items from")) == asks  # and no model was asked
+    assert june.worker.status()["queued"] == 0
+
+
 def test_a_name_or_time_the_items_dont_have_is_refused(june, lm):
     june.importer.take("reminders", [reminder(1, "Call Mara about the cabin")])
     for invented in (

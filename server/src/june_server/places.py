@@ -158,10 +158,22 @@ def split_name(title: str) -> tuple[str, str]:
 
 def folded(text: str) -> str:
     """Case, accents, punctuation, spaces and a leading "the" folded away, so "The Café" and "cafe" agree.
-    Letters and numbers of every script stay (a Japanese name is not an empty one)."""
+    Letters, numbers and the marks that are part of a letter's spelling stay in every script: a Japanese name is not
+    an empty one, and a Devanagari vowel sign is not punctuation. Only an accent on a Latin letter is dropped."""
     plain = unicodedata.normalize("NFKD", text).casefold()
-    plain = "".join(ch for ch in plain if not unicodedata.combining(ch))
-    plain = " ".join(re.sub(r"[\W_]+", " ", plain).split())
+    kept: list[str] = []
+    for ch in plain:
+        kind = unicodedata.category(ch)
+        if kind[0] == "M":
+            base = kept[-1] if kept and kept[-1] != " " else ""
+            if base and base.isascii():
+                continue  # an accent on a Latin letter ("é" is "e" and an accent)
+            kept.append(ch)
+        elif kind[0] in "LN":
+            kept.append(ch)
+        else:
+            kept.append(" ")  # punctuation, symbols, spaces, "_"
+    plain = " ".join("".join(kept).split())
     return plain[4:] if plain.startswith("the ") else plain
 
 
@@ -272,11 +284,14 @@ def make_plan(importer: Importer, store, *, days_with_events: set[dt.date] | Non
             else:
                 groups.setdefault((folded(city), folded(name)), []).append(here)
     for group in groups.values():
-        group.sort(key=lambda here: (-here.count, here.page.title))
-        keep = group[0]
-        for other in group[1:]:
-            if meters_between(keep.spot, other.spot) <= MERGE_WITHIN_METERS:
-                plan.merges.append({"keep": keep.page.id, "drop": other.page.id})
+        # The same name can be several places in one city. Take the busiest page left as an anchor, fold in the
+        # pages within reach of it, and go on with the rest: a chain of neighbors never pulls in a far page.
+        left = sorted(group, key=lambda here: (-here.count, here.page.title))
+        while left:
+            keep, left = left[0], left[1:]
+            near = [other for other in left if meters_between(keep.spot, other.spot) <= MERGE_WITHIN_METERS]
+            plan.merges += [{"keep": keep.page.id, "drop": other.page.id} for other in near]
+            left = [other for other in left if other not in near]
     plan.skipped = sorted(skipped)
     return plan
 
@@ -336,9 +351,36 @@ def _diff(before: dict, after: dict) -> dict:
     }
 
 
+def settle(importer: Importer, store, index=None) -> bool:
+    """Roll back an ``apply`` that was interrupted. It writes its record before it changes anything, so a record still
+    marked pending means it stopped part way: the wiki change (if it was made) is reverted and the importer's notes
+    go back as they were. Returns whether there was anything to roll back."""
+    done = applied_path(importer)
+    if not done.exists():
+        return False
+    with importer._lock:
+        record = _read(done)
+        if record.get("state") != "pending" or record.get("undone"):
+            return False
+        try:
+            if store.commits_of(record["change"]):
+                store.undo(record["change"])
+        except WikiError as problem:
+            raise PlacesError(f"An earlier apply was interrupted and can't be rolled back cleanly: {problem}. Nothing was changed.") from None
+        importer._made.clear()
+        importer._made.update(record["before"])
+        importer._save(importer._made_path, importer._made)
+        if index is not None:
+            index.rebuild(store.pages(), store.head())
+        done.unlink()
+    return True
+
+
 def apply(importer: Importer, store, path: Path, *, index=None) -> dict[str, int]:
-    """Make what the plan file says, as one wiki change. Nothing changes if anything fails on the way."""
+    """Make what the plan file says, as one wiki change. Stopped at any point (an error, a power cut), it leaves
+    either nothing changed or a record that the next ``apply`` or ``undo`` rolls back."""
     record = _read(path)
+    settle(importer, store, index)
     done = applied_path(importer)
     if done.exists() and not _read(done).get("undone"):
         raise PlacesError("A clean-up was applied and not undone. Undo it first (june places undo), or keep it and drop its undo record (june places retire).")
@@ -350,6 +392,9 @@ def apply(importer: Importer, store, path: Path, *, index=None) -> dict[str, int
         head = store.head()
         change = f"chg_places_{secrets.token_hex(4)}"
         removed = 0
+        at = clock.now().isoformat(timespec="seconds")
+        # The record goes first, with the notes as they are: from here on an interruption leaves something to roll back.
+        _write(done, {"version": PLAN_VERSION, "at": at, "change": change, "state": "pending", "before": before, "undone": False})
         try:
             with store.batch("Collapse place pages to one count each", change=change):
                 for step in plan.collapse:
@@ -366,9 +411,11 @@ def apply(importer: Importer, store, path: Path, *, index=None) -> dict[str, int
                 importer._made["_places_mode"] = {"one_page": True}
                 for source in PLACED_SOURCES:
                     importer._places(source, importer.items(source))
-        except BaseException:
+        except Exception:
+            # The wiki was put back by the batch: so are the notes, and the record has nothing to say.
             importer._made.clear()
             importer._made.update(before)
+            done.unlink(missing_ok=True)
             raise
         notes = _diff(before, importer._made)
         committed = store.head() != head
@@ -376,13 +423,14 @@ def apply(importer: Importer, store, path: Path, *, index=None) -> dict[str, int
             # Nothing at all changed: there is nothing to take back, so there is no record.
             importer._made.clear()
             importer._made.update(before)
+            done.unlink(missing_ok=True)
             return {**plan.counts(), "removed": 0, "changed": False}
         importer._save(importer._made_path, importer._made)
         if committed and index is not None:
             index.rebuild(store.pages(), store.head())
         # With no page changed there is no wiki change to revert: the record then holds the importer's notes alone
         # (the switch to one count per place), and undo puts those back.
-        _write(done, {"version": PLAN_VERSION, "at": clock.now().isoformat(timespec="seconds"), "change": change if committed else None, "notes": notes, "undone": False})
+        _write(done, {"version": PLAN_VERSION, "at": at, "change": change if committed else None, "notes": notes, "undone": False})
     return {**plan.counts(), "removed": removed, "changed": True, "pages_changed": committed}
 
 
@@ -403,6 +451,7 @@ def _forget_notes(importer: Importer, step: dict) -> None:
 def undo(importer: Importer, store, *, index=None) -> None:
     """Take the apply back: its one wiki change, and the importer's notes as they were. Stops, changing nothing,
     when later changes built on it."""
+    settle(importer, store, index)
     done = applied_path(importer)
     if not done.exists():
         raise PlacesError("There is nothing to undo.")
@@ -432,9 +481,19 @@ def undo(importer: Importer, store, *, index=None) -> None:
         _write(done, applied)
 
 
-def retire(importer: Importer) -> None:
+def _pending(importer: Importer) -> bool:
+    done = applied_path(importer)
+    try:
+        return done.exists() and _read(done).get("state") == "pending" and not _read(done).get("undone")
+    except PlacesError:
+        return False
+
+
+def retire(importer: Importer, store=None) -> None:
     """Keep the clean-up and drop its undo record, without reverting anything: for a clean-up that can no longer be
     undone cleanly (later edits changed what it did), so that a new plan can be applied."""
+    if store is not None:
+        settle(importer, store)
     done = applied_path(importer)
     if not done.exists() or _read(done).get("undone"):
         raise PlacesError("There is nothing to retire.")
@@ -505,7 +564,13 @@ def run(argv: list[str], say: Callable[[str], None] = print, lock: Callable = ho
             say(f"June is running (or a clean-up is). Stop her first (june stop), then run june places{flags} {args.action} again, then june start.")
             return 1
     try:
+        if held is not None and settle(importer, store):
+            say("An earlier apply was interrupted before it finished. It has been rolled back: the pages and notes are as they were.")
+            if args.action == "undo":
+                return 0
         if args.action == "plan":
+            if _pending(importer):
+                say(f"An earlier apply was interrupted. Stop June and run june places{flags} undo to roll it back before anything else.")
             plan = write_plan(importer, store, path)
             say_counts(plan, say)
             say(f"Nothing was changed. The plan is in {path}. It holds page and fact ids only; keep it out of the repository.")
@@ -521,7 +586,7 @@ def run(argv: list[str], say: Callable[[str], None] = print, lock: Callable = ho
                 say(f"Done. Removed {result['removed']} facts, merged {result['merge_pages']} pages, left {result['skipped']} alone.")
                 say(f"Take it back (June stopped): june places{flags} undo")
         elif args.action == "retire":
-            retire(importer)
+            retire(importer, store)
             say("Done. The clean-up stays as it is, and it can no longer be undone with june places undo.")
         else:
             undo(importer, store)
