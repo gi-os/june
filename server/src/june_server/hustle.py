@@ -65,7 +65,10 @@ CHANGED = "this turn already did something here, so it stays here"
 # a page's or a tool server's). A card waiting for their OK is not a failure.
 _JUNE_SAYS_NO = re.compile(r"^(?:There's no tool called|Those arguments|No skill by that name|Not saved:|Say which)")
 _COMMAND_FAILED = re.compile(r"^exit (?!0\b)\d+\n")  # June's own first line, before any output
-_COMMAND_REFUSED = ("Say which command.", "That folder leaves the workspace.", "That command is too long")
+_COMMAND_REFUSED = ("Say which command.", "That folder leaves the workspace.", "That command is too long", "That command needs their OK and is too long")
+# The gate's own "no" (state._not_done): a decision, like a card they denied. Not a failure to try around, and
+# nothing was read, so nothing to cite.
+_GATE_SAID_NO = "That didn't happen: "
 # Tools that only read. Anything else (and a run_command that isn't a safe read) changes something, or may have.
 READ_ONLY = {
     "search_memory", "read_file", "list_files", "read_skill", "what_i_can_do", "search_messages", "read_message",
@@ -294,6 +297,8 @@ class Watch:
         name = (call.get("function") or {}).get("name", "")
         args = _arguments(call)
         self.changed = self.changed or changes(self.state, name, args)
+        if (result or "").startswith(_GATE_SAID_NO):
+            return result
         if not failed(self.state, name, args, result, line):
             self._read(name, args or {}, result, line)
             return result

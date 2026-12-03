@@ -433,3 +433,33 @@ def test_claude_is_told_no_counts_details_or_what_stays_home(home, monkeypatch):
     in_cloud = capabilities.summary(state, {"withheld": state.withheld_for(state.cloud_brain())}, [])
     assert "- Mail: on\n" in in_cloud and "812" not in in_cloud and "example.com" not in in_cloud
     assert "- Messages: kept home from the cloud" in in_cloud and "40" not in in_cloud
+
+
+# --- the gate (#140) ------------------------------------------------------------------------------
+
+
+def test_what_i_can_do_says_when_the_gate_is_paused(home):
+    state = june(home)
+    assert "Gate:\n- open:" in capabilities.summary(state, {"brain": state.local_brain}, [])
+    state.gate.sentinel.pause("away for the weekend")
+    text = capabilities.summary(state, {"brain": state.local_brain}, [])
+    assert "- paused (away for the weekend): reading still works, everything else waits until they resume" in text
+
+
+def test_a_policy_file_that_cant_be_read_stops_what_i_can_do_with_the_reason(home, fake_model):
+    state = june(home)
+    state.gate.sentinel.policy_path.write_text("{ not json")
+    assert "- stopped: June's policy file can't be read" in capabilities.summary(state, {"brain": state.local_brain}, [])
+    fake_model.replies += [
+        {"tool_calls": [tool_call("what_i_can_do", {}, "call_w")]},
+        {"tool_calls": [tool_call("read_file", {"path": "notes.md"}, "call_1")]},
+        {"tool_calls": [tool_call("read_file", {"path": "notes.md"}, "call_2")]},
+        "June's policy file can't be read, so I can't do anything until it's fixed.",
+    ]
+    (state.commands.workspace).mkdir(parents=True, exist_ok=True)
+    (state.commands.workspace / "notes.md").write_text("plans\n")
+    reply = done(send(home, text="what can you do", agent="local"))
+    told = [m["content"] for m in fake_model.calls[-1]["messages"] if m["role"] == "tool"]
+    assert all(t.startswith("That didn't happen: June's policy file can't be read") for t in told)
+    assert all("second time" not in t for t in told)  # the gate's no is not a failure to try around
+    assert "sources" not in reply  # nothing was read, so nothing is cited

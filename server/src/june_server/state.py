@@ -903,7 +903,7 @@ class State:
         except ValueError:
             return "Those arguments weren't JSON. Try again.", None, None, None
         try:
-            if name in ("search_memory", "read_skill", "read_file", "list_files"):
+            if name in ("search_memory", "read_skill", "read_file", "list_files", "what_i_can_do"):
                 target = str(args.get("query") or args.get("name") or args.get("path") or "")
                 decision = await self.gate.check(hands.TOOL_KINDS[name][0], target, turn=turn)
                 if not decision.allowed:

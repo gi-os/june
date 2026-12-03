@@ -205,6 +205,24 @@ def _workspace(state) -> list[str]:
     return [f"- folders: {', '.join(folders[:MOST_FOLDERS])}{more}"]
 
 
+def _gate(state) -> list[str]:
+    """Whether the gate lets her act at all: paused (reads only), or stopped by a policy file it can't read.
+
+    A policy file that can't be read stops reads too, so the gate refuses this tool then, with the same words;
+    the line here is for the moment it breaks while she is already answering."""
+    try:
+        status = state.gate.sentinel.summary()
+    except Exception as problem:  # the gate's own state can't be read: say so, don't guess
+        log.warning("Couldn't read the gate for what_i_can_do: %s", type(problem).__name__)
+        return ["- couldn't read the gate's state right now"]
+    if status.get("policy_problem"):
+        return ["- stopped: June's policy file can't be read, so she does nothing, reading included, until it is fixed"]
+    if status.get("paused"):
+        why = f" ({status['paused_reason']})" if status.get("paused_reason") else ""
+        return [f"- paused{why}: reading still works, everything else waits until they resume"]
+    return ["- open: every action still passes the gate, and some ask first"]
+
+
 def _privacy(state, where: str) -> list[str]:
     settings = state.privacy.settings
     lines = [f"- cloud: {settings.cloud}"]
@@ -227,6 +245,7 @@ def summary(state, turn: dict, offered: Iterable[dict]) -> str:
     names = {(tool.get("function") or {}).get("name", "") for tool in offered}
     sources = _sources(state)
     sections = [
+        ("Gate", _gate(state)),
         ("Models", _brains(state, where)),
         ("Tools this turn", tools),
         ("Won't work right now", _not_working(state, names, sources, withheld)),
