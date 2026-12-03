@@ -408,8 +408,8 @@ def load_settings(path: Path | None = None) -> Settings:
         brain=_section(BrainSettings, raw.get("brain", {}), provider=_provider),
         claude=_section(ClaudeSettings, raw.get("claude", {}), api_key_env=str, api_key_file=str),
         mcp=_mcp(raw.get("mcp", {})),
-        privacy=_section(PrivacySettings, raw.get("privacy", {})),
         research=_section(ResearchSettings, raw.get("research", {}), search_url=str),
+        privacy=_section(PrivacySettings, raw.get("privacy", {})),
         actions=_section(ActionSettings, raw.get("actions", {}), daily_spending_cap=str, per_purchase_cap=str, pay_with_saved_card=_switch),
         meeting_services=tuple(
             _section(MeetingServiceSettings, table, list_args=tuple) for table in raw.get("meeting_services", [])

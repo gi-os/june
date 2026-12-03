@@ -331,6 +331,8 @@ class State:
             path=settings.server.data_dir / "privacy.json" if self.real else None,
             spaces_file=settings.server.data_dir / "spaces.json",
         )
+        # Research (contract 0.11): the open web, read in a room of its own by a model that holds nothing of yours.
+        self.research = Research(self.gate, self.rooms, self.tasks, self.privacy, settings)
         self.services = MeetingServices(
             settings.meeting_services,
             settings.server.data_dir,
@@ -386,8 +388,6 @@ class State:
         # What June is asked to do later (reminders, tasks), and the tools that reach mail, Messages, the calendar and drafts.
         self.schedule = Schedule(self)
         self.agent_tools = AgentTools(self)
-        # Research (contract 0.11): the open web, read in a room of its own by a model that holds nothing of yours.
-        self.research = Research(self.gate, self.rooms, self.tasks, self.privacy, settings)
 
     # --- starting and stopping ---
 
