@@ -112,6 +112,7 @@ from .inbox import Inbox
 from .life import Life
 from .app_packages import Packages
 from .app_packages.catalog import CHECKOUT as CATALOG, Catalog
+from .app_packages.hooks import StateHooks
 from .mcp_client import McpHub, McpUnavailable
 from .passwords import GateRecord, PasswordsUnavailable, open_vault
 from .rooms import Rooms
@@ -314,6 +315,7 @@ class State:
             self.gate, self.proposals, root=settings.server.data_dir / "packages", backend=self.rooms.backend if self.rooms.on else None,
             grants=self.grants, catalog=Catalog(CATALOG if CATALOG.is_dir() else None, settings.server.data_dir / "packages" / ".catalog-serial"),
         )
+        self.packages.hooks = StateHooks(self)  # notes from apps: the model at home, quiet hours, Today
         self.tasks.on_approval = self._desk_proposal  # each Desk approval is a proposal too
         for run, waiting in self.tasks.unanswered():
             self._desk_proposal(run, waiting)

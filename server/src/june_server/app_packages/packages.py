@@ -37,7 +37,9 @@ from ..errors import ApiError
 from ..models import Proposal, ProposalDetail
 from ..redact import contains_secret
 from ..taint import scalars
+from .acting import Acting_, links_of
 from .catalog import Catalog, Index
+from .notes import Note, NoteBook, NotesError, check as check_notes
 from .manifest import Manifest, ManifestError, Package, Tool, card, classify, install_id, more_reach, reach, read
 from .runtime import AppRuntime, Limits, RunFailed, definition, pin
 from .store import MODES, AccountRecord, Record, Store, mode_of
@@ -46,6 +48,8 @@ log = logging.getLogger("june.apps")
 
 PREFIX = "mcp__"  # an app's tools reach the model as mcp__<install id>__<tool>, as the design says
 MOST_APPS = 30
+NOTES_A_DAY = 50  # per app
+HIGH_PUSHES_A_DAY = 2  # per app
 FREE_READS = 20  # after outside text, read calls per app per task that run without asking (if their words pass)
 _WORD = re.compile(r"[A-Za-z]{3,}|[0-9]{2,}")
 
@@ -135,6 +139,26 @@ class Prepared:
     tier: str | None = None
 
 
+class Hooks:
+    """What the notes pipeline needs from the rest of June. State sets them; the defaults do nothing."""
+
+    def brain(self):
+        """The model at home for a notes turn, or None (no turn: notes are cards, and nothing acts)."""
+        return None
+
+    def quiet(self, now: dt.datetime) -> bool:
+        return False
+
+    def card(self, record: Record, text: str, note: Note | None = None) -> None:
+        """A card on Today, as the app."""
+
+    def uncard(self, card_id: str) -> None:
+        """Take a note's card off Today."""
+
+    def push(self, kind: str, text: str, record: Record, note: Note | None) -> None:
+        """A notification. Pushes wait until quiet hours end (``Packages.push``)."""
+
+
 class Packages:
     def __init__(
         self, gate, proposals, *, root: Path, backend, grants=None, connect=None, upstream=None, python: str = "python3",
@@ -152,6 +176,8 @@ class Packages:
         self._data_for = data_for or (lambda kinds: {kind: {} for kind in kinds})
         self._now = now
         self._task: asyncio.Task | None = None
+        self.hooks = Hooks()
+        self.acting = Acting_(self)
 
     # --- the catalog, and packages handed in on the command line ---------------------------------------
 
@@ -275,6 +301,7 @@ class Packages:
                     last_sync = loop.time()
                     await self.sync_catalog()
                 await self.take_inbox()
+                await self.run_due()
             except asyncio.CancelledError:
                 raise
             except Exception:  # the next round tries again
@@ -311,7 +338,7 @@ class Packages:
             "account_kinds": [{"kind": a.id, "label": a.label, "sign_in": a.sign_in, **({"many": True} if a.many else {})} for a in manifest.accounts],
             "accounts": [account.api() for account in record.accounts],
             "tools": [self._tool_api(record, tool) for tool in manifest.tools],
-            "links": [], "grants": self._grants(record),
+            "links": [link.api(record.install_id) for link in links_of(record)], "grants": self._grants(record),
         }  # fmt: skip
         if record.reviewed:
             out["reviewed"] = record.reviewed
@@ -896,6 +923,163 @@ class Packages:
         fresh.runs, fresh.last_run = runs, self._now().isoformat()
         self.store.save(fresh)
         return outs
+
+    # --- notes ----------------------------------------------------------------------------------------
+
+    def notebook(self, install_id: str) -> NoteBook:
+        return NoteBook(self.store.folder(install_id) / "notes.json")
+
+    def notes(self, install_id: str, before: str | None = None, limit: int = 50) -> dict:
+        """``GET /apps/{id}/notes``: the last 30 days, newest first."""
+        self.get(install_id)
+        found = self.notebook(install_id).all(self._now())
+        if before:
+            ids = [note.id for note in found]
+            found = found[ids.index(before) + 1:] if before in ids else []
+        limit = max(1, min(int(limit or 50), 200))
+        out: dict[str, Any] = {"items": [note.api() for note in found[:limit]]}
+        if len(found) > limit:
+            out["more"] = True
+        return out
+
+    async def run_background(self, install_id: str, reason: str = "schedule") -> list[Note]:
+        """A background run, then its notes: checked, kept, shown, and acted on through links and the gate."""
+        outs = await self.background(install_id, reason)
+        taken: list[Note] = []
+        for run in outs:
+            taken += await self.take_notes(install_id, run["account"], run["out"])
+        return taken
+
+    async def take_notes(self, install_id: str, account: str, out: dict) -> list[Note]:
+        record = self.get(install_id)
+        manifest = self.store.manifest(record)
+        now = self._now()
+        tools = {}
+        for tool in manifest.tools:
+            fixed = {tool.money["currency"]} if tool.money and tool.money.get("currency", "").isupper() else set()
+            tools[tool.name] = {"schema": record.tool_defs.get(tool.name, {}).get("input_schema") or {}, "fixed": fixed}
+        try:
+            notes = check_notes(out, app_id=install_id, account=account, tools=tools, hosts=set(record.hosts), now=now)
+        except NotesError as problem:
+            record.problem = "Couldn't check"
+            self.store.save(record)
+            log.info("%s notes: %s", install_id, problem)
+            return []
+        book = self.notebook(install_id)
+        if len(book.today(now)) + len(notes) > NOTES_A_DAY:
+            notes = notes[: max(0, NOTES_A_DAY - len(book.today(now)))]
+        fresh_notes = []
+        for note, replaced in book.add(notes, now):
+            if record.notes_muted:
+                note.status = "muted"
+                book.update(note, now)
+                continue
+            if note.priority != "low":
+                self.hooks.card(record, note.text, note)  # a repeat replaces its card, with no new push
+                if note.priority == "high" and replaced is None and self._high_today(install_id) < HIGH_PUSHES_A_DAY:
+                    self.push("apps", f"{record.name}: {note.text}", record, note)
+            fresh_notes.append(note)
+        if fresh_notes and links_of(record):
+            await self.acting.turn(record, [note for note in fresh_notes if note.status not in ("acted", "asked")])
+        return fresh_notes
+
+    def push(self, kind: str, text: str, record: Record, note: Note | None) -> None:
+        """A notification, kept in ``outbox.jsonl`` for the push sender (PR 119). In quiet hours it waits until they
+        end (``not_before``); an action a grant covered has already run. A note whose app's privacy class stays home
+        says only "June has something for you"."""
+        now = self._now()
+        line = {"kind": kind, "app": record.install_id, "text": text[:200], "at": now.isoformat()}
+        if note is not None:
+            line["note_id"] = note.id
+        if self.hooks.quiet(now):
+            later = now
+            while self.hooks.quiet(later) and later < now + dt.timedelta(hours=24):
+                later += dt.timedelta(minutes=15)
+            line["not_before"] = later.isoformat()
+        path = self.store.root / "outbox.jsonl"
+        self.store._ready()
+        with open(path, "a", encoding="utf-8") as handle:
+            handle.write(json.dumps(line, sort_keys=True) + "\n")
+        self.hooks.push(kind, text, record, note)
+
+    def outbox(self) -> list[dict]:
+        path = self.store.root / "outbox.jsonl"
+        try:
+            return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        except OSError:
+            return []
+
+    def _high_today(self, install_id: str) -> int:
+        today = self._now().date().isoformat()
+        return sum(1 for line in self.outbox() if line.get("kind") == "apps" and line.get("app") == install_id and str(line.get("at", "")).startswith(today))
+
+    def _from_notes(self, since: dt.datetime) -> list[dict]:
+        return [item for item in self.store.done(limit=2000) if item.get("trigger") == "app" and item.get("note_id") and str(item["at"]) >= since.isoformat()]
+
+    def acted_today(self, install_id: str | None = None) -> int:
+        start = self._now().replace(hour=0, minute=0, second=0, microsecond=0)
+        return sum(1 for item in self._from_notes(start) if (install_id is None or item.get("source") == install_id) and item.get("acted"))
+
+    def ran_from_note(self, target: str, arguments: dict, window: dt.timedelta) -> bool:
+        key = f"{target} {json.dumps(arguments, sort_keys=True)}"
+        return any(item.get("call") == key for item in self._from_notes(self._now() - window))
+
+    def paid_from_notes_today(self) -> int:
+        start = self._now().replace(hour=0, minute=0, second=0, microsecond=0)
+        return sum(1 for item in self._from_notes(start) if item.get("kind") == "paid" and item.get("acted"))
+
+    def proposals_today(self, install_id: str) -> int:
+        record = self.get(install_id)
+        today = self._now().date().isoformat()
+        return record.note_proposals[1] if record.note_proposals and record.note_proposals[0] == today else 0
+
+    def count_proposal(self, install_id: str) -> None:
+        record = self.get(install_id)
+        today = self._now().date().isoformat()
+        record.note_proposals = [today, self.proposals_today(install_id) + 1]
+        self.store.save(record)
+
+    def mode(self, record: Record, account: AccountRecord | None) -> str:
+        return mode_of(record, account)
+
+    def prepared(self, record, manifest, tool, account, arguments, kind, target, shown, cost) -> Prepared:
+        prepared = Prepared(record, manifest, tool, account, arguments, kind, target, shown, cost=cost)
+        if tool.money:
+            fixed = tool.money.get("currency", "")
+            prepared.currency = fixed if re.fullmatch(r"[A-Z]{3}", fixed) else str(arguments.get(fixed, "")).strip().upper()[:3]
+        return prepared
+
+    def due(self, record: Record, manifest: Manifest, now: dt.datetime) -> bool:
+        """Whether its background part should run now: its schedule, window and days, 15 minutes apart at least."""
+        schedule = manifest.schedule
+        if schedule is None or record.paused:
+            return False
+        local = now.astimezone()
+        if schedule.days and local.strftime("%a").lower()[:3] not in schedule.days:
+            return False
+        if schedule.window:
+            start, end = schedule.window
+            here = local.strftime("%H:%M")
+            inside = start <= here < end if start < end else (here >= start or here < end)
+            if not inside:
+                return False
+        last = dt.datetime.fromisoformat(record.last_run) if record.last_run else None
+        if schedule.at:
+            today = [local.replace(hour=int(t[:2]), minute=int(t[3:]), second=0, microsecond=0) for t in schedule.at]
+            passed = [moment for moment in today if moment <= local]
+            return bool(passed) and (last is None or last < max(passed))
+        return last is None or now - last >= dt.timedelta(seconds=max(schedule.every, 15 * 60))
+
+    async def run_due(self) -> None:
+        """Each app whose background part is due runs once (``app.run`` passes the gate first)."""
+        now = self._now()
+        for record in self.store.all():
+            try:
+                manifest = self.store.manifest(record)
+            except (OSError, ManifestError):
+                continue
+            if manifest.background and self.due(record, manifest, now) and (not manifest.needs_workroom or self.runtime.on):
+                await self.run_background(record.install_id, "schedule")
 
     # --- tools ----------------------------------------------------------------------------------------
 

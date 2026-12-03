@@ -158,6 +158,7 @@ KINDS: dict[str, Kind] = {
     "app.install": Kind("ask", floor="ask", limit=(10, DAY)),  # an install, an update that reaches further, outside code
     "app.remove": Kind("ask", limit=(10, DAY)),  # the owner's own delete from the app's menu is already the approval
     "app.write": Kind("ask", limit=(30, HOUR)),  # June makes or changes one of her own apps
+    "app.link": Kind("ask", floor="ask", limit=(20, DAY)),  # an app's notes may lead June to a tool
     # June may never change her own rules or settings.
     "config.write": Kind("deny", floor="deny"),
     "sentinel.write": Kind("deny", floor="deny"),

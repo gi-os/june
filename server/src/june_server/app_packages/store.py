@@ -89,6 +89,9 @@ class Record:
     held: list[str] = field(default_factory=list)  # tools whose description changed: not used until approved
     accounts: list[AccountRecord] = field(default_factory=list)
     accounts_made: int = 0  # account ids count up from this and are never used again
+    links: list = field(default_factory=list)  # links from its notes (acting.Link, as dicts)
+    denials: list = field(default_factory=list)  # when proposals from its notes were denied, the last 7 days
+    note_proposals: list = field(default_factory=lambda: ["", 0])  # [day, proposals from its notes that day]
     reach: dict = field(default_factory=dict)
     runs: list = field(default_factory=lambda: ["", 0])  # [day, background runs that day]
     last_run: str = ""
@@ -365,7 +368,8 @@ class Store:
     # --- What June Did ---
 
     def did(self, kind: str, title: str, *, install_id: str, detail: str = "", why: str = "", on_her_own: bool = False,
-            undo: str = "", until: str = "", trigger: str = "", source: str = "", note_id: str = "", grant_id: str = "") -> dict:  # fmt: skip
+            undo: str = "", until: str = "", trigger: str = "", source: str = "", note_id: str = "", grant_id: str = "",
+            extra: dict | None = None) -> dict:  # fmt: skip
         """One What June Did item (contract ``Activity``), kept in ``did.jsonl`` until What June Did is on main."""
         item = {
             "id": "atv_" + secrets.token_hex(6), "at": self._now().isoformat(), "kind": kind, "title": title[:120],
@@ -377,6 +381,8 @@ class Store:
                 item[key] = value
         if undo:
             item["undo"] = {"label": undo, **({"until": until} if until else {})}
+        for key, value in (extra or {}).items():  # the server's own bookkeeping (a note's call), kept beside the item
+            item.setdefault(key, value)
         with self._lock:
             self._ready()
             path = self.root / "did.jsonl"
