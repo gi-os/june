@@ -963,10 +963,12 @@ def test_an_approved_change_doesnt_run_on_another_sign_in(june, acme, fake_model
     card = proposal_of(send(june, text="add a trip page", agent="local"))
     june.delete(f"/v1/sources/{ACME}")  # signed out, and in again (it could be another account)
     sign_in(june, acme)
+    fake_model.replies.append("that one didn't go through")  # what June says when she carries on after the failed card
     decide(june, card, "approve")
     until(lambda: june.get(f"/v1/proposals/{card['id']}").json()["status"] == "failed")
     assert acme.calls == []
     assert "signed in again" in june.get(f"/v1/proposals/{card['id']}").json()["result"]
+    until(lambda: not june.app.state.june._carrying)  # her carry-on turn is over, so it can't take the replies queued next
     # A new ask on the new sign-in works as usual.
     fake_model.replies += [call(tool("create_page"), title="Trip"), "asked"]
     again = proposal_of(send(june, text="add a trip page", agent="local"))
