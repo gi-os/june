@@ -561,3 +561,20 @@ def test_what_a_room_says_is_checked_before_it_is_used():
     assert moved.url == "https://b.example/reset-password"  # a redirect's token is not kept
     assert not research_module.Page.from_room("https://a.example/", ["not", "a", "page"]).read
     assert not research_module.Page.from_room("https://a.example/", {"error": "OSError"}).read
+
+
+def test_a_question_the_owner_typed_with_curly_quotes_runs_as_theirs(tmp_path):
+    """The owner's own punctuation is theirs: a question typed with a curly apostrophe and an ellipsis character is
+    the owner's, so the run goes ahead with no card (a direct Desk task has nobody to ask), and a search made of its
+    words, punctuation included, is allowed."""
+    state = make_state(tmp_path)
+    question = "How does a heat pump’s compressor work in cold climates…"
+    brain = Scripted(
+        call("search", query="heat pump’s compressor"),
+        call("open_page", url=HEAT),
+        "It moves heat rather than making it [1].",
+    )
+    run = research(state, brain, Web(PAGES, results=[("Heat pumps", HEAT)]), question)
+    assert run.task.status == "done", steps(run)
+    assert [entry["verdict"] for entry in audit(state, "research.run") if entry["ev"] == "check"] == ["allow"]
+    assert [entry["verdict"] for entry in audit(state, "browser.search") if entry["ev"] == "check"] == ["allow"]
