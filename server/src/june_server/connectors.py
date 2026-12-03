@@ -102,6 +102,9 @@ class Connector(McpSignIn):
     def id(self) -> str:
         return self.settings.id
 
+    def sign_in_id(self) -> str | None:
+        return self.tokens.sign_in_id() if self.tokens is not None else None
+
     @property
     def approved(self) -> bool:
         """Whether the owner approved June using this sign-in. Tokens alone are not a yes: a new connector waits for it."""
@@ -152,6 +155,8 @@ class Connector(McpSignIn):
         if self.status == "on":
             self.expired = False
             self.generation += 1
+            if self.tokens is not None:
+                self.tokens.new_sign_in()  # What June Did keeps which sign-in a connection was: an Undo is for that one
             self.sign_in_changed(self.id)  # a grant for its tools was for the sign-in before: perhaps another account
             if not self.approved:
                 self.waiting_for_ok()  # signed in, but not June's to use until they approve it
@@ -448,6 +453,19 @@ class Connectors:
                 connector.status, connector.detail = "error", "Sign-in was cancelled"
                 return True
         return False
+
+    def sign_in_id(self, source_id: str) -> str | None:
+        """Which sign-in a connector is on (None when it isn't signed in)."""
+        connector = self.items.get(source_id)
+        return connector.sign_in_id() if connector is not None else None
+
+    async def undo_connection(self, source_id: str, sign_in: object) -> bool:
+        """Take back a connection from What June Did: sign out, but only of the sign-in the entry was about. After a
+        sign-out, or a new sign-in (perhaps another account), it is not the one, and nothing happens."""
+        if not isinstance(sign_in, str) or not sign_in or self.sign_in_id(source_id) != sign_in:
+            return False
+        await self.disconnect(source_id, False)
+        return True
 
     async def disconnect(self, source_id: str, forget: bool) -> None:
         """Sign out and forget the sign-in. Nothing else of the service was kept, so ``forget`` has nothing more to do.

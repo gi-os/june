@@ -1352,7 +1352,8 @@ def test_a_new_suggestion_is_pushed_once_as_a_suggestion_with_only_the_name(june
     sent = pushes(june)
     say(june, "add this to my Acme")
     [note] = sent
-    assert (note.kind, note.key, note.link, note.card_id) == ("suggestions", "card_con_acme", f"june://connect/{ACME}", "card_con_acme")
+    assert (note.kind, note.key, note.link) == ("suggestions", "card_con_acme", f"june://connect/{ACME}")
+    assert note.card_id is None  # a card id holds the connector's id, and a push kept home still carries it to Apple
     assert note.title == "Connect Acme?" and note.body is None  # the reason (it may come from mail) stays in the app
     say(june, "I keep my trip notes in Acme")  # already open: nothing more to say
     assert len(sent) == 1
@@ -1375,3 +1376,83 @@ def test_a_connector_kept_home_is_pushed_as_the_generic_words(june):
     [note] = sent
     assert june.app.state.june.notifier.is_private(categories=note.categories, text=note.title)  # no name goes through Apple
 
+
+def test_a_push_kept_home_has_no_trace_of_the_connector(june):
+    from june_server.push import payload_for
+
+    sent = pushes(june)
+    keep_home(june, ACME)
+    say(june, "add this to my Acme")
+    [note] = sent
+    kept = payload_for(dataclasses.replace(note, private=True))  # what goes to Apple once it is checked against what is kept home
+    assert "acme" not in json.dumps(kept).lower() and "card_id" not in kept["june"]
+    assert kept["aps"]["alert"] == {"title": "June has something for you"}  # the generic words
+    allowed = payload_for(note)  # not kept home: its name is what it says
+    assert allowed["aps"]["alert"]["title"] == "Connect Acme?" and "card_id" not in allowed["june"]
+
+
+def undo_of(client, title="Connected Acme", nth=0):
+    return [i for i in what_june_did(client) if i["title"] == title][nth]
+
+
+def test_an_old_undo_does_not_disconnect_a_newer_sign_in(june, acme):
+    sign_in(june, acme)  # a personal account, say
+    first = undo_of(june)["id"]
+    assert june.delete(f"/v1/sources/{ACME}").status_code == 204
+    sign_in(june, acme)  # then another one
+    second = [i for i in what_june_did(june) if i["title"] == "Connected Acme"]
+    assert len(second) == 2  # one entry for each connection
+    link = june.app.state.june.connectors.items[ACME]
+    new_id = link.sign_in_id()
+
+    fails(june.post(f"/v1/activity/{first}/undo", json={}), 409, "conflict")
+    assert source(june)["status"] == "on" and link.sign_in_id() == new_id  # the newer sign-in is as it was
+    newest = next(i for i in second if i["id"] != first)
+    assert ok(june.post(f"/v1/activity/{newest['id']}/undo", json={}), contract.ACTIVITY)["undone_at"]
+    assert source(june)["status"] == "off"
+
+
+def test_an_undo_for_a_connection_that_is_already_gone_changes_nothing(june, acme):
+    sign_in(june, acme)
+    item = undo_of(june)["id"]
+    assert june.delete(f"/v1/sources/{ACME}").status_code == 204
+    fails(june.post(f"/v1/activity/{item}/undo", json={}), 409, "conflict")
+    assert [i.get("undone_at") for i in what_june_did(june) if i["id"] == item] == [None]  # not marked as taken back
+
+
+def test_an_undo_still_works_after_a_restart(real_settings, acme):
+    settings = serving(real_settings, acme)
+    first = start(settings)
+    try:
+        sign_in(first, acme)
+    finally:
+        first.__exit__(None, None, None)
+    second = start(settings)
+    try:
+        item = undo_of(second)["id"]  # the sign-in is the same one: its id was kept with the tokens
+        assert ok(second.post(f"/v1/activity/{item}/undo", json={}), contract.ACTIVITY)["undone_at"]
+        assert source(second)["status"] == "off"
+    finally:
+        second.__exit__(None, None, None)
+
+
+def test_a_sign_in_has_an_id_that_a_refresh_does_not_change(tmp_path):
+    import asyncio
+
+    from mcp.shared.auth import OAuthToken
+
+    from june_server.mcp_signin import TokenFile
+
+    tokens = TokenFile(tmp_path / "c.json", "https://mcp.acme.example/mcp")
+    assert tokens.sign_in_id() is None
+    asyncio.run(tokens.set_tokens(OAuthToken(access_token="a", token_type="Bearer")))
+    assert tokens.sign_in_id() is None  # tokens alone are no sign-in of June's
+    tokens.new_sign_in()
+    first = tokens.sign_in_id()
+    assert first
+    asyncio.run(tokens.set_tokens(OAuthToken(access_token="b", token_type="Bearer")))  # a refresh
+    assert tokens.sign_in_id() == first
+    tokens.new_sign_in()  # signing in again
+    assert tokens.sign_in_id() not in (None, first)
+    tokens.clear()
+    assert tokens.sign_in_id() is None

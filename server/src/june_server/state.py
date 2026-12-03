@@ -553,12 +553,17 @@ class State:
     def _tell_about_connectors(self) -> None:
         """A new suggestion is a push of the "suggestions" kind, and a connection that is Undo-able in What June Did
         (``_connect_card`` writes it). Neither carries more than the service's name."""
-        self.activity.on_undo("connector.disconnect", lambda args: self.connectors.disconnect(str(args.get("id", "")), False))
+        async def undo_connection(args: dict) -> None:
+            if not await self.connectors.undo_connection(str(args.get("id", "")), args.get("sign_in")):
+                raise ApiError(409, "conflict", "This can't be undone any more")  # signed out, or in again, since
+
+        self.activity.on_undo("connector.disconnect", undo_connection)
 
         def suggested(entry, why: str, origin: str) -> None:
-            card = self.connectors.card_id(entry.id)
+            # No card id: it holds the connector's id, and a push kept home still carries its card id to Apple. The link
+            # (``june://connect/…``, replaced by ``june://today`` when kept home) is what opens it.
             self.notifier.notify(Note(
-                kind="suggestions", key=card, title=f"Connect {entry.name}?", link=f"june://connect/{entry.id}", card_id=card,
+                kind="suggestions", key=self.connectors.card_id(entry.id), title=f"Connect {entry.name}?", link=f"june://connect/{entry.id}",
                 categories=(entry.id, "mail") if origin == "mail" else (entry.id,),  # kept home, it goes out as the generic words
             ))
 
@@ -1461,7 +1466,7 @@ class State:
             self.connectors.suggestions.done(connector.id)
             self.record_change(  # under the proposal's own key: the log's entry for the finished card is this one, not a second
                 "connected", f"Connected {name}", detail=does, key=f"proposal:{proposal.id}",
-                undo=Undo("connector.disconnect", "Disconnect", {"id": connector.id}),
+                undo=Undo("connector.disconnect", "Disconnect", {"id": connector.id, "sign_in": connector.sign_in_id()}),
             )
             return True, f"Connected {name}."
 
