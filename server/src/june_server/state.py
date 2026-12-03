@@ -153,7 +153,7 @@ from .memory.pagefile import Source as PageSource
 from .jobs import Jobs
 from .schedule import Schedule
 from .skills import SkillError, SkillStore
-from .taint import LinkFilter, Outside, in_owners_words, pages_outside, said_by_owner
+from .taint import LinkFilter, Outside, in_owners_sentences, in_owners_words, pages_outside, said_by_owner
 from .threads import MAIN, Chat
 from .uploads import Uploads
 from .worker import Worker, interactive
@@ -1456,11 +1456,14 @@ class State:
                     if self.gate.tainted(turn):  # outside text may have shaped it: once approved it is kept as outside,
                         noted = {"cloud": bool(turn.get("withheld")), "asked_for": owner_asked("fact", asked, desk="run" in turn)}
                         hand = hands.remember(self, about, kind, fact, asked, origin="outside", **noted)
-                        kept = clean_fact(fact, count=False)  # as it will be kept: only looking, nothing is counted
-                        if kept == fact and in_owners_words(kept, acting(turn).said):
-                            # unless it is their own words, the card shows them exactly as kept, and they approve it with their key
+                        kept, page = clean_fact(fact, count=False), clean(about, 80)  # as they will be kept: only looking
+                        said = acting(turn).said
+                        if kept == fact and page == about and in_owners_sentences(kept, said):
+                            # unless it is whole sentences of theirs, the card shows them exactly as kept, they approve it
+                            # with their key, and the page it goes on is theirs too: one that is there already, or named in
+                            # their own words (``_owners_page``)
                             mine = hands.remember(self, about, kind, fact, asked, origin="yours", **noted)
-                            theirs = lambda card: mine if f"Fact: {kept}" in card else None  # noqa: E731
+                            theirs = lambda card: mine if self._owners_page(card, page, kept, said) else None  # noqa: E731
                     return await self._keep_after_ok(
                         acted, hand, about, f"Note on {about[:60]}",
                         [ProposalDetail(id="about", label="About", value=about, editable=False), ProposalDetail(id="fact", label="Fact", value=fact, editable=False)],
@@ -1700,6 +1703,15 @@ class State:
             None,
             proposal,
         )
+
+    def _owners_page(self, card: list[str], page: str, kept: str, said: str) -> bool:
+        """Whether a fact June noted after outside text may be kept as theirs, now that they approved it with their key:
+        the card they signed showed the page and the fact as they will be kept, and the page is theirs as well, one that
+        is there already or one they named in their own words. A new page named by the model would be read back as theirs
+        (``memory/review.py``), so a name they never wrote keeps the fact outside."""
+        if f"About: {page}" not in card or f"Fact: {kept}" not in card:
+            return False
+        return self.mine.store.find(page) is not None or in_owners_words(page, said)
 
     def _signed_card(self, proposal_id: str | None) -> list[str]:
         """What a card showed the owner, a line each (its title, summary and details, as the phone signs them), once they
@@ -3676,8 +3688,9 @@ class State:
     def remember(self, about: str, kind: str, fact: str, said: str, cloud: bool = False, origin: str | None = None, asked_for: bool = False) -> None:
         """A fact from chat, on its page in your own wiki. ``cloud`` says Claude was answering: the fact
         is then Claude's to know later (see ``cloud_chat_sources``). ``origin`` is ``outside`` for a fact June
-        noted after reading outside text (they approved it on a card), and ``yours`` for one of those that is their own
-        words, which the card showed exactly as kept and they approved with their key: left out, a chat fact is theirs. ``asked_for``
+        noted after reading outside text (they approved it on a card), and ``yours`` for one of those that is whole
+        sentences of theirs, on a page that is theirs, which the card showed exactly as kept and they approved with their
+        key: left out, a chat fact is theirs. ``asked_for``
         says they asked for it (What June Did shows it as theirs, or as June's own)."""
         store = self.mine.store
         about, fact = clean(about, 80), clean_fact(fact)

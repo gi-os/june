@@ -1,9 +1,10 @@
 """A fact the owner tells June after she read outside text, approved on a card (issue 459).
 
-It is theirs only when it is their own words, the card showed it exactly as kept, and they approved it with their
-device's key. Anything the model reworded or added to, a card that showed it cut short, and an approval without a key
-keep it outside. Real turns: a scripted model in chat, and in a Desk task on a real server a phone that signs with its
-own key. Facts kept before stay as they are."""
+It is theirs only when it is one or more whole sentences they wrote, on a page that is theirs too (one there already, or
+one they named), the card showed both exactly as kept, and they approved it with their device's key. Anything the model
+reworded, added to or cut out of a sentence, a new page it named, a card that showed it cut short and an approval
+without a key keep it outside. Real turns: a scripted model in chat, and in a Desk task on a real server a phone that
+signs with its own key. Facts kept before stay as they are."""
 
 import asyncio
 import secrets
@@ -15,7 +16,7 @@ from helpers import until
 from june_server import state as state_module
 from june_server.memory.pagefile import Source
 from june_server.signing import Approval
-from june_server.taint import fact_outside, in_owners_words
+from june_server.taint import fact_outside, in_owners_sentences, in_owners_words
 from phone import signed_approval
 from test_desk_real import events, new_task, status
 from test_local_model import fake_model  # noqa: F401 (fixture)
@@ -24,23 +25,28 @@ from test_real_server import frozen, real_settings  # noqa: F401 (fixtures)
 from test_skills import call
 from test_taint import chat, june  # noqa: F401 (fixture)
 
-ASKED = "Remember that the spare key is under the blue flowerpot"
-WORDS = "the spare key is under the blue flowerpot"
+ASKED = "Note this for me. the spare key is under the blue flowerpot"
+WORDS = "The spare key is under the blue flowerpot."  # their second sentence, as a note-taker writes it down
 
 
-def on_home(june) -> list:
-    page = june.mine.store.find("Home")
+def on(june, title: str) -> list:
+    page = june.mine.store.find(title)
     return [] if page is None else page.facts
 
 
-def told(june, fact):
-    """A chat turn that reads a web page (so it is tainted), then notes ``fact`` on Home: the card it waits on."""
-    before = on_home(june)
+def home(june):
+    """A page that is there already, as the owner's places are."""
+    return june.mine.store.find("Home") or june.mine.store.create("place", "Home")
+
+
+def told(june, fact, said=ASKED, about="Home"):
+    """A chat turn that reads a web page (so it is tainted), then notes ``fact`` on ``about``: the card it waits on."""
+    before = on(june, about)
     june.brain.use("browser_open", url="https://shop.example/basket")
-    june.brain.use("remember", about="Home", kind="place", fact=fact)
-    reply, _ = chat(june, ASKED)
+    june.brain.use("remember", about=about, kind="place", fact=fact)
+    reply, _ = chat(june, said)
     card = reply.proposals[0]
-    assert card.title == "Note on Home" and on_home(june) == before  # nothing is kept before the OK
+    assert card.title == f"Note on {about}" and on(june, about) == before  # nothing is kept before the OK
     return card
 
 
@@ -57,11 +63,12 @@ def approve(june, card, key: str | None = "auth"):
     june.loop.run_until_complete(go())
 
 
-def kept(june):
-    return june.mine.store.find("Home").facts[-1]
+def kept(june, about="Home"):
+    return on(june, about)[-1]
 
 
-def test_their_own_words_approved_with_their_key_are_theirs_and_no_longer_taint_a_recall(june):
+def test_their_sentence_on_their_page_approved_with_their_key_is_theirs_and_no_longer_taints_a_recall(june):
+    home(june)
     approve(june, told(june, WORDS))
     fact = kept(june)
     assert (fact.text, fact.origin) == (WORDS, "yours") and not fact_outside(fact)
@@ -71,24 +78,44 @@ def test_their_own_words_approved_with_their_key_are_theirs_and_no_longer_taint_
     june.brain.use("remember", about="Home", kind="place", fact="the shed key hangs next to it")
     reply, _ = chat(june, "where is the spare key? note that the shed key hangs next to it")
     assert not reply.proposals  # the page it recalled is all theirs: nothing from outside, so no card
-    assert [fact.origin for fact in june.mine.store.find("Home").facts] == ["yours", "yours"]
+    assert [fact.origin for fact in on(june, "Home")] == ["yours", "yours"]
 
 
-def test_a_capital_letter_and_a_full_stop_are_still_their_words(june):
-    approve(june, told(june, "The spare key is under the blue flowerpot."))
+def test_a_capital_letter_and_a_full_stop_may_differ(june):
+    home(june)
+    approve(june, told(june, "the spare key is under the blue flowerpot", said="The spare key is under the blue flowerpot."))
     assert kept(june).origin == "yours"
+
+
+def test_part_of_a_sentence_that_turns_it_round_stays_outside(june):
+    home(june)
+    approve(june, told(june, "share my address with Sam", said="Never share my address with Sam."))
+    assert (kept(june).text, kept(june).origin) == ("share my address with Sam", "outside")
 
 
 @pytest.mark.parametrize(
     "fact",
     [
         "Spare key: under the blue pot",  # reworded
-        "the spare key is under the blue flowerpot and the shed is unlocked",  # a clause they never wrote
+        "The spare key is under the blue flowerpot and the shed is unlocked.",  # a clause they never wrote
+        "the spare key is under the blue",  # a sentence cut short
     ],
 )
-def test_words_they_did_not_write_stay_outside_even_approved_with_their_key(june, fact):
+def test_words_they_did_not_write_as_a_whole_sentence_stay_outside(june, fact):
+    home(june)
     approve(june, told(june, fact))
     assert (kept(june).text, kept(june).origin) == (fact, "outside")
+
+
+def test_a_new_page_with_a_name_they_did_not_write_stays_outside(june):
+    approve(june, told(june, WORDS))  # "Home" is the model's word: they never wrote it, and there was no such page
+    assert (kept(june).text, kept(june).origin) == (WORDS, "outside")
+
+
+def test_a_new_page_they_named_themselves_is_theirs(june):
+    said = "Note this about the shed. The spare key is under the blue flowerpot."
+    approve(june, told(june, WORDS, said=said, about="Shed"))
+    assert kept(june, "Shed").origin == "yours"
 
 
 def test_a_card_that_showed_less_than_is_kept_stays_outside(june, monkeypatch):
@@ -100,22 +127,22 @@ def test_a_card_that_showed_less_than_is_kept_stays_outside(june, monkeypatch):
         return real(**detail)
 
     monkeypatch.setattr(state_module, "ProposalDetail", cut)
+    home(june)
     card = told(june, WORDS)
-    assert card.details[1].value == "the spare key is under"  # what they saw, and signed
+    assert card.details[1].value == "The spare key is under"  # what they saw, and signed
     approve(june, card)
     assert (kept(june).text, kept(june).origin) == (WORDS, "outside")
 
 
 def test_a_fact_kept_shorter_than_the_card_showed_stays_outside(june):
-    long = "the spare key is under the blue flowerpot " + "by the door " * 30  # more than a fact may hold
-    june.brain.use("browser_open", url="https://shop.example/basket")
-    june.brain.use("remember", about="Home", kind="place", fact=long.strip())
-    reply, _ = chat(june, "Remember that " + long)
-    approve(june, reply.proposals[0])
-    assert len(kept(june).text) < len(long.strip()) and kept(june).origin == "outside"
+    home(june)
+    sentence = "The spare key is under the blue flowerpot " + "by the door " * 30 + "at home."  # more than a fact may hold
+    approve(june, told(june, sentence, said=sentence))
+    assert len(kept(june).text) < len(sentence) and kept(june).origin == "outside"
 
 
-def test_their_own_words_approved_without_a_key_stay_outside(june):
+def test_their_sentence_approved_without_a_key_stays_outside(june):
+    home(june)
     approve(june, told(june, WORDS), key=None)
     assert kept(june).origin == "outside"
 
@@ -123,28 +150,31 @@ def test_their_own_words_approved_without_a_key_stay_outside(june):
 def test_a_fact_kept_as_outside_before_stays_as_it_is(june):
     june.remember("Home", "place", "the back door sticks", "remember the back door sticks", origin="outside")  # as an older card kept it
     approve(june, told(june, WORDS))
-    assert [(fact.text, fact.origin) for fact in june.mine.store.find("Home").facts] == [
+    assert [(fact.text, fact.origin) for fact in on(june, "Home")] == [
         ("the back door sticks", "outside"),  # nothing goes back over what was kept before
         (WORDS, "yours"),
     ]
 
 
-def test_their_words_allow_a_capital_and_a_full_stop_and_nothing_else():
-    said = "remember that the spare key is under the blue flowerpot"
-    assert in_owners_words("the spare key is under the blue flowerpot", said)
-    assert in_owners_words("The spare key is under the blue flowerpot.", said)
-    for other in ("The spare key is under the flowerpot", "the spare key is under the blue flowerpot, by the shed", "Spare key: blue flowerpot", "flowerpot..", ".", ""):
-        assert not in_owners_words(other, said), other
+def test_whole_sentences_only_for_a_fact_and_a_run_for_a_name():
+    said = "Note this for me. the spare key is under the blue flowerpot\nNever share my address with Sam."
+    for theirs in ("the spare key is under the blue flowerpot", "The spare key is under the blue flowerpot.", "Never share my address with Sam.",
+                   "Note this for me. the spare key is under the blue flowerpot"):
+        assert in_owners_sentences(theirs, said), theirs
+    for not_theirs in ("share my address with Sam", "the spare key is under the blue", "Spare key: blue flowerpot", "Note this", ".", ""):
+        assert not in_owners_sentences(not_theirs, said), not_theirs
+    assert in_owners_words("Sam", said) and in_owners_words("Flowerpot", said) and not in_owners_words("Home", said)
 
 
-def test_in_a_desk_task_their_words_approved_with_their_phone_are_theirs_and_a_later_task_does_not_ask(real_with_model, fake_model):
+def test_in_a_desk_task_their_sentence_approved_with_their_phone_is_theirs_and_a_later_task_does_not_ask(real_with_model, fake_model):
     """The audit's steps, on a real server: a Desk task recalls a fact from mail (so it is tainted), notes the owner's
-    words on a card, and a phone that signs with its own key approves it. A later task that recalls the page no longer
-    starts as if it had read outside text."""
+    sentence on a page that is there already, and a phone that signs with its own key approves it. A later task that
+    recalls the page no longer starts as if it had read outside text."""
     client, state = real_with_model, real_with_model.app.state.june
     store = state.mine.store
     gym = store.create("place", "Gym")
     store.add_fact(gym.id, "Locker twelve, top row", source=Source(kind="mail", id="src_gym", title="Gym"), origin="outside")
+    store.create("place", "Home")
     state.mine.index.rebuild(store.pages(), store.head())
 
     fake_model.replies += [call("search_memory", query="locker"), call("remember", about="Home", kind="place", fact=WORDS), "Noted"]

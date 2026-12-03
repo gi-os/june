@@ -258,8 +258,8 @@ def write_file(workspace, path: str, content: str, *, first: Callable[[], Any] |
 
 
 def remember(state, about: str, kind: str, fact: str, said: str, *, cloud: bool, origin: str | None = None, asked_for: bool = False) -> Hand:
-    """``origin``: ``outside`` for a fact noted after outside text, ``yours`` for one in their own words that they approved
-    with their key (see ``State.remember``). ``asked_for``: they asked."""
+    """``origin``: ``outside`` for a fact noted after outside text, ``yours`` for one of whole sentences of theirs that they
+    approved with their key (see ``State.remember``). ``asked_for``: they asked."""
     more = {"origin": origin} if origin else {}
     if asked_for:
         more["asked_for"] = True

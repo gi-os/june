@@ -394,6 +394,36 @@ def _a_run_of(text: str, said: str, typed: list[str]) -> bool:
     return False
 
 
+# Where a sentence of theirs ends: a full stop, question mark or exclamation mark with space after it, or a line break.
+_SENTENCES = re.compile(r"(?<=[.!?])\s+|\s*\n\s*")
+MOST_SENTENCES = 200  # a message longer than this in sentences is looked at only this far
+
+
+def _as_noted(text: str) -> str:
+    """Words as a note-taker writes them down: one space between words, the first letter in lower case and no full stop
+    at the end, so a sentence and its note compare equal."""
+    text = " ".join(text.split())
+    if text.endswith(".") and not text.endswith(".."):
+        text = text[:-1]
+    return text[:1].lower() + text[1:]
+
+
+def in_owners_sentences(fact: str, words: str) -> bool:
+    """Whether a fact is one or more whole sentences of what the owner wrote, in order and as they wrote them: it starts
+    at the start of their message or after a sentence end (or a line break), and stops at a sentence end or the end of
+    their message. Only the spaces between words, a capital first letter and a full stop at the end may differ.
+
+    Stricter than ``in_owners_words`` on purpose. This makes a fact theirs for good, and a part of a sentence can turn its
+    meaning round: "never share my address with Sam" holds the run "share my address with Sam"."""
+    if not any(ch.isalnum() for ch in fact):
+        return False
+    sentences = [part for part in _SENTENCES.split((words or "").strip()) if part.strip()][:MOST_SENTENCES]
+    wanted = _as_noted(fact)
+    return any(
+        _as_noted(" ".join(sentences[start:end])) == wanted for start in range(len(sentences)) for end in range(start + 1, len(sentences) + 1)
+    )
+
+
 def in_owners_words(fact: str, words: str) -> bool:
     """Whether a fact June notes is a run of what the owner wrote (``said_by_owner``), or would be but for the two things a
     note-taker changes without changing a word: a capital first letter, and a full stop at the end. Anything else (another
