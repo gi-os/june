@@ -22,7 +22,7 @@ final class GateStore {
 
     @ObservationIgnored private let resolveAPI: @MainActor () -> (any JuneAPI)?
     @ObservationIgnored private var generation = 0
-    init(app: AppStore) { resolveAPI = { [unowned app] in app.api } }
+    init(app: AppStore) { resolveAPI = { [weak app] in app?.api } }
     init(api: any JuneAPI) { resolveAPI = { api } }
 
     func reset() {

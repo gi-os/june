@@ -1,0 +1,220 @@
+# App packages on the server
+
+How the server reads, installs and runs app packages (contract 0.11, "App packages"). The design is
+[`docs/app-packages.md`](../../docs/app-packages.md); this page says what is built and where it differs.
+
+The code is in `server/src/june_server/app_packages/`; the catalog in `server/src/june_server/app_catalog/`. The 0.9 apps June writes (`apps.py`, [`docs/apps.md`](apps.md))
+live beside it, not inside it.
+
+## What a package is
+
+A folder with `app.toml` and up to four parts: a view, tools (an MCP program, or a remote MCP server), a background
+part and a skill. `manifest.py` reads it and checks every field of the design's table. A field it doesn't know fails
+the check.
+
+- Plain files only: a link, a device file or a name that leaves the folder is refused. At most 500 files and 50 MB.
+- **The digest** names a package exactly: `sha256:` and the SHA-256 of one line per file, `<path>\0<sha256>\0<mode>\n`,
+  sorted by path, leaving out `.git/` and the top-level `AGENTS.md`.
+- **Install ids.** `con_<name>` for a package that is only a remote tool server, else `app_` and 8 random hex digits.
+- **Tool classes.** A tool reads only when its manifest says `read`, its name has no write word in it (`renew`,
+  `pay`, `send`…) and its server's hints agree. A tool with `money` spends. One marked `sends_as_you`, or whose name
+  holds a sending word, sends as the owner. Each can only make a tool ask more.
+
+## On disk
+
+```
+<data_dir>/packages/
+  app_3f2a91c4/
+    package/       the installed files
+    app.json       the install record: version, digest, from, mode, pause, settings, hosts, pinned tools, accounts
+    state.json     the view's own data
+    cache/<account>.json   what the background part fetched
+    view.json      the last good view
+    runs.jsonl     one line per run or call: time, part, exit, seconds, sizes, the proxy's lines. Never shown to a model
+    versions/      the last two versions, for roll back
+  .keys/<install id>/<account>   real tokens, mode 600. Never in a room, and no route returns them
+  .removed/        removed apps, kept 7 days for Undo
+  .pending/        packages whose install card is waiting, copied so the source can't change under it
+  .ca/             the app rooms' certificate authority (its key stays here)
+  did.jsonl        the app's What June Did lines (the package's own record, for its limits); each also goes in What June Did
+```
+
+`packages/` is beside `apps/` (the 0.9 apps), so neither store reads the other's folders.
+
+## Running in the workroom
+
+Each part runs in its own room (`runtime.py`), on the workroom's sealed back end (`rooms.py` picks it).
+
+| Part | Room | Network | What goes in |
+|---|---|---|---|
+| View | A fresh room per run, no proxy at all | None | Its own state, every account's cache, the settings, and the kinds of the owner's data it was granted |
+| Background | A fresh room per run and per account | Its approved hosts, reads only, in an app that lists hosts. Otherwise none | Its cache, settings and its account's stand-in. The owner's data only in an app that reaches nothing |
+| Tools | One room per account, stopped after 10 idle minutes | Its approved hosts during a call: reads for a read call, and the writes the tool lists for a change call. Nothing between calls | Its account's stand-in |
+
+Code runs as `python3 -I -B` with a memory cap set before the app's own code starts. The package's files go in with
+`put`; nothing comes back but what the program prints (one JSON object, size-capped) or the tool's answer.
+
+## The app proxy
+
+`proxy.py`. Workroom rooms for June's own hands keep `egress.py`'s proxy, which passes https tunnels through unread.
+App rooms get their own, which reads inside https:
+
+- A room trusts one certificate authority, made for app rooms only (`.ca/`). The proxy answers a room's `CONNECT` with
+  a certificate for that host, reads the one request inside, and opens its own TLS to the real host with the normal
+  checks. Plain `http://` is refused, and so is a tunnel to any host the app doesn't list, before anything inside it
+  is read.
+- One request per tunnel, with `Connection: close`, so every request is checked.
+- The room's lease says what it may do now: the hosts the owner approved; `GET`, `HEAD` and the host's listed
+  `queries` in a background run or a read call; also the tool's `requests` (`*` matches one path segment) in a change
+  call; nothing between calls; 100 requests and 256 KB sent out per run, 50 and 256 KB per call.
+- Each request that passes the app's rules is also a gate decision (`net.fetch`, target `host:443/path`), recorded,
+  so the owner's rules and a pause apply.
+- **Stand-ins.** An account holds `june_si_` and 32 random characters. On a request to the host bound to that account,
+  in the header its manifest's `inject` names, the proxy swaps in the real token from `.keys/`. A stand-in anywhere
+  else in a request (another header, the address, the body) is refused, and June pauses the app: "Library tried to
+  send its key somewhere else". Resuming it is the owner's signed `policy.change`.
+- An answer is read whole before it goes back into the room. One that holds the real token (a service that echoes
+  it) is replaced by a `502`, so the token never reaches the room.
+- A connection opened during one run or call carries nothing once that run or call is over.
+- Its certificates carry key identifiers, so strict checks (Python 3.13's default) accept them. A host's certificate
+  lasts 30 days and is made again a day before it ends; an older authority without key identifiers is replaced.
+- It logs per request: app, part, call, method, host, path, status and size. Never queries, bodies or headers.
+
+## Installing, updating, removing
+
+- **Install** is an `app.install` proposal: tier `auth`, once only. Its content is the install card's text (what it
+  reads, reaches, its accounts, tools and schedule), the digest and every file's SHA-256. The package is copied
+  aside when the card is made; approving it checks that copy's digest, installs it, lists and pins the tools'
+  descriptions (a tool the manifest lists that the program doesn't fails the install), and runs the view once. What
+  June Did: "Installed Library", with Undo.
+- **Updates.** A catalog app whose new version reaches no further (the same kinds, hosts, queries, accounts, scopes,
+  tool classes, requests, runs, links and skill text) updates on its own, keeping the old version for roll back.
+  A tool whose description changed in such an update is held until the owner approves it. Anything that reaches
+  further, and every update of an app from outside the catalog, is an `app.install` proposal whose content shows only
+  what is new. A lower version is refused.
+- **Remove** is `app.remove`. The owner's own delete is the approval. Its rooms stop, its keys are deleted, its grants
+  end, and the folder waits in `.removed/` for 7 days.
+
+## Modes, pauses and accounts
+
+- An app's own mode starts at `ask`; a new account starts `read_only`. The stricter wins.
+- Doing less applies at once: an account or the app to read only, a pause, muting notes. Doing more (to `ask`,
+  resuming an app June paused) is a `policy.change` proposal (tier `auth`, target the install id, with
+  `@<account id>` for an account).
+- **"Allow changes".** `POST /apps/{id}/accounts` with `allow_changes: true` makes the account read only and answers
+  with a `policy.change` proposal that sets it to `ask` once signed. The switch is a signed change, not a request's
+  word.
+- `key` accounts work: `PUT /apps/{id}/accounts/{account}/key` (over Tailscale, https or this machine) keeps the key
+  in `.keys/`. Signing in with OAuth to an app's own service isn't built yet (`409`): June has no OAuth client for
+  local hosts on `main`.
+
+## Tools and the gate
+
+- The model sees an app's tools as `mcp__<install id>__<tool>` (a long name is cut and ends in a short hash, so it fits
+  64 characters and still names one tool), in the same function shape as other tool servers' tools, with an
+  `account` argument (the account labels; `june_account` when the tool has an `account` of its own) when the app has
+  accounts. Labels are unique in an app, and account ids are never used again, so an old card can't reach a newer
+  account. Left out: a paused app, a held tool, and a tool that changes things when no account is in `ask`.
+- Just before a call runs, after its card waited or not, the app is checked again: paused, removed, the tool held, the
+  account gone or set to read only, and it doesn't run.
+- In a Desk task, a call that needs Face ID or spends money goes on a card of its own, so its tier and cost are
+  signed.
+- A call is `app.read`, `app.change` or `app.spend`, or `message.send` for a tool that sends as the owner. The target
+  is `<install id>/<tool>@<account id>`. No autonomy group covers them, and only a grant lifts an `ask`.
+  `app.change` is tier `tap` with an `undo`, `auth` without; `app.spend` is `auth` with its money argument as the
+  cost.
+- **The exit rule.** After outside text, a read whose arguments hold words (3 letters or more) or numbers (2 digits
+  or more) that are neither in the owner's own words in this task nor in what this app and account returned earlier
+  asks first, tier `auth`. Booleans, short numbers and the schema's own `enum` values pass. After 20 reads per app in
+  one task, each one asks. Anything that looks like a secret in the arguments is refused.
+- What a tool returns is outside text: it taints the turn, is fenced as from that app, and its words count as the
+  app's own answers for the exit rule.
+- `app.run` gates each background run: a pause stops it. At most 96 runs a day per app.
+
+## Gate kinds
+
+| Kind | Default | Floor | Limit |
+|---|---|---|---|
+| `app.read` | allow (a "reads" kind) | | |
+| `app.change` | ask | | 60 an hour |
+| `app.spend` | ask | ask | 10 a day |
+| `app.run` | allow (a "reads" kind) | | 96 a day per app, counted by the app store |
+| `app.install` | ask | ask | 10 a day |
+| `app.remove` | ask | ask | 10 an hour |
+| `app.write` | ask | ask | 20 an hour |
+
+`app.read`, `app.run`, `app.remove` and `app.write` are the 0.9 apps' kinds, defined once in `sentinel.py` and used by
+both. A "reads" kind is allowed while June is paused, so the app store refuses an app tool read and a
+background run itself while she is paused. `app.change` here is an app tool that changes something (contract 0.11);
+0.11 calls June changing one of her own apps `app.write`.
+
+`app.spend` is money to `intents.py` and `grants.py`: Face ID, and a grant needs a cap. `app.install` is once only.
+
+## The catalog
+
+`catalog.py`. Reviewed packages that come with each release, in `server/src/june_server/app_catalog/` until `AGENTS.md` gives pond the
+top-level `catalog/` (a line only the owner adds).
+
+```
+server/src/june_server/app_catalog/
+  README.md        how to add an app, and the review checklist
+  index.toml       serial, and each [[app]]: id, version, digest, path, reviewed. [[withdrawn]] pulls versions
+  index.toml.sig   the release key's signature (ssh-keygen -Y sign -n june-catalog), made by each release
+  apps/<id>/       each app, whole
+```
+
+- June trusts the index only when its signature checks against the allowed-signers file the updater uses
+  (`JUNE_ALLOWED_SIGNERS`, by default `~/.june/allowed_signers`). She keeps the highest `serial` she has seen in
+  `<data_dir>/packages/.catalog-serial` and refuses a lower one. A catalog that fails a check counts as empty, and
+  `june app catalog` says why. The repository has no `index.toml.sig` yet: a release signs it.
+- Each entry's package must match the digest the index pins when it is installed or updated.
+- `GET /apps/catalog` lists the newest version of each app, with what its install card would show. `POST /apps/install`
+  makes the install card for one.
+- At start and every 6 hours, each installed catalog app whose newer version reaches no further updates by itself;
+  one that reaches further asks. A withdrawn version is paused by June, with the catalog's reason.
+- Two sample apps: `june.countdown` (a view, no data, no network) and `june.spending-watch` (reads `money`, a
+  background part that notes a category over its limit, no network). `tests/test_app_catalog.py` checks every entry's
+  digest and runs each app on its samples.
+
+## The developer kit
+
+`kit.py`, as `june app`:
+
+| Command | What it does |
+|---|---|
+| `june app new <dir> [--view] [--tools] [--background]` | A package from a template that passes `check`, with `sample/` and an `AGENTS.md` guide for a coding agent (left out of the digest) |
+| `june app check <dir> [--catalog] [--no-run]` | Everything an install checks, plus: secrets in its files (the kind, never the line), addresses in its code that aren't listed hosts, read tools whose names say they change things, and a run of the view and background part on the samples. Prints the install card. 0 only when clean |
+| `june app run <dir> [view\|background\|tool NAME] [--args JSON] [--action ID --values JSON]` | One part on the samples, with the real app proxy: hosts, methods, `requests`, budgets and stand-ins, playing answers from `sample/http.jsonl` over TLS |
+| `june app install <dir>` | Leaves the package in `<data_dir>/packages/.inbox/`; the running June makes its install card within seconds. Always an outside app |
+| `june app logs <install id> [--part P]` | Each run and call, with the proxy's lines and the app's own error output |
+| `june app import-truffle <file or folder> [--out DIR]` | See below |
+| `june app catalog` | What the catalog holds, and whether its signature checks |
+
+It runs in the workroom when this machine has one, else as a plain program with a line saying it isn't fenced.
+
+## The Truffle importer
+
+`truffle.py`. Truffle's format is public: the SDK repository (github.com/deepshard/truffile, MIT) and its docs
+(github.com/deepshard/docs, `sdk/accounts.mdx`), read in November 2026. Only remote connectors are imported
+(`truffile_version: 5` with `metadata.foreground.connector.upstream_url`); an app with a process or a background part
+needs Truffle's runtime and is refused. The result is a connector package, version `0.1.0`, publisher "Imported from
+Truffle", an outside app. The sign-in step's scopes all go to `scopes_write`, since Truffle doesn't split them, so the
+card says the token can write even in read only. Client ids and secrets, env vars, the redirect address, other steps,
+the icon, identity mapping and transport settings are dropped and listed by name, never by value. The server has no
+YAML library, so the importer reads the block YAML these manifests use and refuses the rest, with the line number.
+
+## Not built yet
+
+- Notes from background parts, links and acting on them: `server/app-notes`.
+- A package's own Python dependencies (`pyproject.toml` with `uv.lock`) aren't installed in its room. Its code may use
+  the standard library and what the workroom image has. The image has no `mcp` package yet, so a local tools part
+  runs on a back end only once the image gains it.
+- Data kinds: only the names are handed in. `State.app_data` (the 0.9 apps') builds `money`, but isn't handed to
+  `Packages` yet.
+- The install card's switches (links, settings) as editable proposal details; settings are set with `PATCH` after
+  install for now.
+- Re-listing tools every ten minutes to hold changed descriptions: descriptions are pinned at install and checked
+  again at each update.
+- `GET /apps`, `GET /apps/{id}` and `DELETE /apps/{id}` for packages: those routes are the 0.9 apps' (`routes/apps.py`)
+  and don't know packages yet. A package's view is at `GET /apps/{id}/about`, and `Packages.summary`, `view` and
+  `remove` are what those routes should call for ids under `packages/`.

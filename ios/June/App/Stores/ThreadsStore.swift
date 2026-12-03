@@ -34,7 +34,7 @@ final class ThreadsStore {
     @ObservationIgnored private let resolveAPI: @MainActor () -> (any JuneAPI)?
     @ObservationIgnored private weak var app: AppStore?
     @ObservationIgnored private var generation = 0
-    init(app: AppStore) { self.app = app; resolveAPI = { [unowned app] in app.api } }
+    init(app: AppStore) { self.app = app; resolveAPI = { [weak app] in app?.api } }
     init(api: any JuneAPI) { resolveAPI = { api } }
 
     func reset() {
