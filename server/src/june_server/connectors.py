@@ -124,7 +124,7 @@ async def takes_documents(url: str) -> bool:
             base = f"{issuer.scheme}://{issuer.netloc}"
             for address in (
                 f"{base}/.well-known/oauth-authorization-server{issuer.path.rstrip('/')}", f"{base}/.well-known/oauth-authorization-server",
-                f"{base}/.well-known/openid-configuration",
+                f"{base}{issuer.path.rstrip('/')}/.well-known/openid-configuration", f"{base}/.well-known/openid-configuration",
             ):
                 found = await fetch(http, address)
                 if found is not None:
@@ -150,6 +150,8 @@ class Connector(McpSignIn):
         self.allow_changes = mode == "ask"  # what the sign-in asks scopes for
         self.metadata_url: str | None = None  # the client ID metadata document to sign in with, when the service takes one
         self._takes_documents: bool | None = None
+        self._live_tokens: TokenFile | None = None  # the working tokens, while a sign-in for more scopes is made on the side
+        self._upgrading = False
         self.base = base
         self.blocked = blocked  # why the server's config keeps it off, if it does
         self.rooms = rooms  # the workroom, if there is one: a service is reached through its proxy, as the gate decides
@@ -193,7 +195,35 @@ class Connector(McpSignIn):
         read, write = self.settings.read_scopes.split(), self.settings.write_scopes.split()
         if not read:
             return None
-        return " ".join(dict.fromkeys([*read, *(write if self.allow_changes else [])])) or None
+        return " ".join(dict.fromkeys([*read, *(write if self.allow_changes or self._upgrading else [])])) or None
+
+    def start_upgrade(self) -> None:
+        """Begin signing in again for write scopes on the side: the new tokens go in a file of their own and replace the working
+        ones only when the sign-in is done."""
+        self.end_upgrade(done=False)
+        if self.tokens is None:
+            return
+        self._live_tokens = self.tokens
+        staging = TokenFile(self.tokens.path.with_name(self.tokens.path.stem + ".upgrade.json"), self.settings.url)
+        staging.clear()
+        client = self.tokens._read().get("client")
+        if client:
+            write_private(staging.path, json.dumps({"client": client, "url": self.settings.url}))
+        self.tokens, self._upgrading = staging, True
+
+    def end_upgrade(self, done: bool) -> None:
+        live = getattr(self, "_live_tokens", None)
+        if live is None:
+            return
+        staged, self.tokens, self._live_tokens, self._upgrading = self.tokens, live, None, False
+        if done and staged.signed_in():
+            was_approved = live.approved()
+            staged.path.replace(live.path)
+            if was_approved:
+                live.approve()
+            self.allow_changes = True
+        else:
+            staged.clear()  # cancelled or turned down: the account keeps the sign-in it had
 
     def key_can_write(self) -> bool:
         """Whether this account's key can change things even where June may not: the service has no read scopes to ask for."""
@@ -245,7 +275,8 @@ class Connector(McpSignIn):
         raise RuntimeError("signed out")
 
     async def begin_sign_in(self) -> ConnectResult:
-        self.generation += 1
+        if not self._upgrading:
+            self.generation += 1  # a new sign-in; signing the same account in again for more scopes is not one
         result = await super().begin_sign_in()
         if self.status == "on" and not self.approved:
             self.waiting_for_ok()  # the saved tokens still work, but until it is approved none of its tools are June's
@@ -253,15 +284,29 @@ class Connector(McpSignIn):
 
     def _signed_in(self, task: asyncio.Task) -> None:
         super()._signed_in(task)
+        upgraded = False
+        if self._live_tokens is not None and task is self._sign_in:
+            done = self.status == "on"
+            self.end_upgrade(done)
+            upgraded = done  # the same account, signed in again for more scopes: not another sign-in
+            if not done:  # the page was turned down, or it didn't finish: the working sign-in is still there
+                self.status, self.detail = ("on", None) if self.approved else ("off", None)
         if self.status == "on":
             self.expired = False
-            self.generation += 1
-            self.sign_in_changed(self.id, self.account_id)  # a grant for its tools was for the sign-in before: perhaps another account
+            if not upgraded:
+                self.generation += 1
+                self.sign_in_changed(self.id, self.account_id)  # a grant for its tools was for the sign-in before: perhaps another account
             if not self.approved:
                 self.waiting_for_ok()  # signed in, but not June's to use until they approve it
             self.signed_in_hook(self)
 
+    def cancel_sign_in(self) -> None:
+        super().cancel_sign_in()
+        if self._live_tokens is not None:
+            self.end_upgrade(False)
+
     async def sign_out(self) -> None:
+        self.end_upgrade(False)
         self.generation += 1
         self.sign_in_changed(self.id, self.account_id)
         self.cancel_sign_in()
@@ -452,7 +497,7 @@ class Connectors:
             order = {"on": 0, "connecting": 1, "error": 2, "off": 3}
             status = min((a.status for a in accounts), key=lambda name: order.get(name, 4))
         overall = self._modes.get(connector.id, "ask")
-        many = len(shown) > 1
+        many = len(shown) > 1 or (bool(shown) and shown[0] is not accounts[0])  # a lone second account still shows: its id is how it is changed
         return Source(
             id=connector.id, name=connector.settings.name, where="server", status=status, detail=connector.detail if not many else None,
             kind="connector", does=connector.settings.does, suggested=True if why else None, why=why,
@@ -561,6 +606,7 @@ class Connectors:
         return card.model_copy(update={"actions": []})
 
     def _signed_in(self, connector: Connector) -> None:
+        self._save_accounts(connector.id)  # a sign-in for more scopes changes what the account is allowed
         if connector.status == "on":
             self.suggestions.done(connector.id)
         else:
@@ -636,16 +682,13 @@ class Connectors:
             connector.callback_url = base + "/connectors/callback"
 
     async def reauthorize(self, source_id: str, account_id: str, base: str) -> ConnectResult:
-        """Sign an account in again for the scopes that let it change things (it asked for read scopes alone before)."""
+        """Sign an account in again for the scopes that let it change things (it asked for read scopes alone before). The
+        working sign-in stays as it is until the new one is done: cancelling leaves the account reading as before."""
         account = self.account(source_id, account_id)
-        account.allow_changes = True
-        self._save_accounts(source_id)
 
         async def go() -> ConnectResult:
             await account.drop_link()
-            if account.tokens is not None:
-                await asyncio.to_thread(account.tokens.drop_tokens)  # the key it has can't be widened: the service has to be asked again
-            account.generation += 1
+            account.start_upgrade()
             await self._name_june(account, base)
             return await account.begin_sign_in()
 
@@ -711,8 +754,12 @@ class Connectors:
         """The service's page said the sign-in was turned down: stop waiting for it."""
         for connector in self._every():
             if state and connector._state == state and connector._code is not None and not connector._code.done():
+                upgrading = connector._live_tokens is not None
                 connector.cancel_sign_in()
-                connector.status, connector.detail = "error", "Sign-in was cancelled"
+                if upgrading and connector.approved:
+                    connector.status, connector.detail = "on", None  # it was only asking for more: what it had still works
+                else:
+                    connector.status, connector.detail = "error", "Sign-in was cancelled"
                 return True
         return False
 
@@ -757,9 +804,18 @@ class Connectors:
         else:
             account = self.account(source_id, account_id)
             account.mode = mode
-            if mode == "ask" and account.needs_write_sign_in():
+            if mode == "read_only":
+                account.allow_changes = False  # what it asks for from now on, refresh included (``mcp_signin._Provider``), is the read scopes
+            elif account.needs_write_sign_in():
                 account.detail = "Sign in again to allow changes"
         self._save_accounts(source_id)
+
+    async def undo_connection(self, source_id: str, account_id: str, session: int) -> None:
+        """Take back one connection (What June Did's Disconnect): that account only, and only the sign-in it recorded."""
+        account = self.account(source_id, account_id)
+        if account.generation != session:
+            raise ApiError(409, "conflict", "That account was signed in again since, so it isn't disconnected")
+        await self.remove_account(source_id, account_id)
 
     def relabel(self, source_id: str, account_id: str, label: str) -> None:
         account = self.account(source_id, account_id)

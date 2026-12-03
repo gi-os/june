@@ -18,7 +18,7 @@ from test_real_server import frozen, real_settings, start  # noqa: F401 (fixture
 from test_skills import call
 
 CHANGES = ("create_page", "delete_page", "update_status_report")  # what changes things, or can't say it doesn't
-READS = ("read_inbox", "search_pages", "get_page", "get_note", "whoami")
+READS = ("read_inbox", "search_pages", "get_page", "get_note", "get_balance", "whoami")
 
 
 def settings_with(real_settings, acme, fake_model, **entry):
@@ -101,7 +101,7 @@ def test_a_read_only_call_is_refused_even_if_it_is_asked_for_by_name(home, acme,
     sign_in(home, acme, allow_changes=False)
     state = home.app.state.june
     given(home, fake_model)  # the tools were listed
-    with pytest.raises(Exception, match="read only"):
+    with pytest.raises(Exception, match="may not use"):
         home.portal.call(state.mcp.call_tool, ACME, "create_page", {"title": "x"}, None, "main")
     assert "create_page" not in calls(acme)
 
@@ -318,3 +318,189 @@ def test_the_projects_shared_document_names_itself_and_the_app_link():
     document = json.loads((Path(__file__).resolve().parents[2] / "docs" / "oauth" / "client.json").read_text())
     assert document["client_id"] == SHARED_CLIENT_ID and document["redirect_uris"] == [SHARED_REDIRECT]
     assert document["token_endpoint_auth_method"] == "none" and "authorization_code" in document["grant_types"]
+
+
+# --- Devin's review ------------------------------------------------------------------------------------
+
+
+def test_undoing_one_connection_signs_out_that_account_only(home, acme):
+    sign_in(home, acme, allow_changes=True)
+    work = add_account(home, acme, "Work", allow_changes=True)["account"]["id"]
+    entries = [i for i in home.get("/v1/activity").json()["items"] if i["title"].startswith("Connected")]
+    assert entries and all(i["undo"]["label"] == "Disconnect" for i in entries)
+    newest = entries[0]  # the work connection
+    assert home.post(f"/v1/activity/{newest['id']}/undo", json={}).status_code == 200
+    shown = source(home)
+    assert shown["status"] == "on" and "accounts" not in shown and work not in json.dumps(shown)  # main is untouched, Work is gone
+    assert home.app.state.june.connectors.items[ACME].status == "on"
+
+
+def test_cancelling_a_sign_in_for_more_scopes_leaves_the_account_reading(real_settings, acme, fake_model):
+    client = start(settings_with(real_settings, acme, fake_model, read_scopes="pages.read", write_scopes="pages.write"))
+    try:
+        sign_in(client, acme, allow_changes=False)
+        answer = client.patch(f"/v1/sources/{ACME}/accounts/main", json={"mode": "ask"}).json()
+        state = query_of(acme.page(answer["url"]))["state"]
+        assert client.get("/connectors/callback", params={"error": "access_denied", "state": state}).status_code == 400  # they pressed Cancel
+        main = client.app.state.june.connectors.items[ACME]
+        assert main.status == "on" and main.tokens.signed_in() and main.approved  # what it had still works
+        assert source(client)["status"] == "on"
+        assert client.app.state.june.connectors.active(ACME) == [main]
+        # And the next try opens the page again.
+        again = client.patch(f"/v1/sources/{ACME}/accounts/main", json={"mode": "ask"}).json()
+        assert again["next"] == "open_url"
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_finishing_a_sign_in_for_more_scopes_keeps_the_ok_and_adds_the_scopes(real_settings, acme, fake_model):
+    client = start(settings_with(real_settings, acme, fake_model, read_scopes="pages.read", write_scopes="pages.write"))
+    try:
+        sign_in(client, acme, allow_changes=False)
+        proposal = client.patch(f"/v1/sources/{ACME}/accounts/main", json={"mode": "ask"}).json()
+        query = query_of(acme.page(proposal["url"]))
+        assert client.get("/connectors/callback", params=query).status_code == 200
+        main = client.app.state.june.connectors.items[ACME]
+        until(lambda: main.allow_changes)
+        assert acme.requests[-1]["scope"] == "pages.read pages.write" and main.approved and main.status == "on"
+        decide(client, proposal["proposal"])  # the approval still applies: the same account, signed in again for more
+        until(lambda: main.mode == "ask")
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_a_call_naming_an_account_that_may_not_use_the_tool_is_refused_not_moved(home, acme, fake_model):
+    sign_in(home, acme, allow_changes=True)
+    add_account(home, acme, "Work", allow_changes=False)  # read only
+    fake_model.replies += [call(tool("create_page"), title="Trip", account="Work"), "ok"]
+    events = send(home, text="add a trip page", agent="local")
+    told = [m["content"] for m in fake_model.calls[-1]["messages"] if m["role"] == "tool"]
+    assert told and "Say which account to use it on: Main" in told[-1]
+    assert not any(name == "proposal" for name, _ in events)  # no card was made, for Main or anyone
+
+
+def test_a_services_own_account_argument_is_kept_and_the_selector_does_not_take_its_name(home, acme, fake_model):
+    sign_in(home, acme, allow_changes=True)
+    fake_model.replies += [call(tool("get_balance"), account="12345"), "ok"]
+    send(home, text="balance", agent="local")
+    until(lambda: ("get_balance", {"account": "12345"}) in acme.calls)  # one sign-in: nothing added, nothing removed
+    add_account(home, acme, "Work", allow_changes=True)
+    fake_model.replies += [call(tool("get_balance"), account="12345", june_account="Work"), "ok"]
+    events = send(home, text="balance of 12345 on Work", agent="local")
+    decide(home, dict(events)["proposal"])  # after the first answer the conversation counts as tainted: even a read asks
+    defined = next(t["function"]["parameters"] for t in fake_model.calls[-2]["tools"] if t["function"]["name"] == tool("get_balance"))
+    assert set(defined["properties"]) == {"account", "june_account"} and defined["properties"]["june_account"]["enum"] == ["Main", "Work"]
+    until(lambda: acme.calls.count(("get_balance", {"account": "12345"})) == 2)  # the service still got its own argument, not the selector
+
+
+def test_a_lone_second_account_still_shows_in_setup_after_the_first_is_removed(home, acme):
+    sign_in(home, acme, allow_changes=True)
+    work = add_account(home, acme, "Work", allow_changes=False)["account"]["id"]
+    assert home.delete(f"/v1/sources/{ACME}/accounts/main").status_code == 204
+    shown = source(home)
+    assert [(a["id"], a["label"], a["status"]) for a in shown["accounts"]] == [(work, "Work", "on")]  # its id is how it is changed
+
+
+def test_a_refresh_asks_for_the_scopes_wanted_now_after_an_account_is_made_read_only(real_settings, acme, fake_model):
+    import asyncio
+
+    from mcp.shared.auth import OAuthToken
+
+    client = start(settings_with(real_settings, acme, fake_model, read_scopes="pages.read", write_scopes="pages.write"))
+    try:
+        sign_in(client, acme, allow_changes=True)
+        main = client.app.state.june.connectors.items[ACME]
+
+        async def refresh_form() -> dict:
+            provider = main._oauth()
+            info = await main.tokens.get_client_info()
+            provider.context.client_info = info
+            provider.context.current_tokens = OAuthToken(access_token="old", token_type="Bearer", refresh_token="rt-old")
+            from urllib.parse import parse_qs
+
+            request = await provider._refresh_token()
+            return {k: v[0] for k, v in parse_qs(request.content.decode()).items()}
+
+        assert asyncio.run(refresh_form())["scope"] == "pages.read pages.write"
+        assert client.patch(f"/v1/sources/{ACME}/accounts/main", json={"mode": "read_only"}).status_code == 200
+        form = asyncio.run(refresh_form())
+        assert form["scope"] == "pages.read" and form["grant_type"] == "refresh_token"  # a read only key comes back
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_a_tenant_issuers_openid_metadata_is_found_at_its_own_path(monkeypatch):
+    import asyncio
+
+    from june_server import connectors as module
+
+    seen = []
+    answers = {
+        "https://svc.example/.well-known/oauth-protected-resource/mcp": {"authorization_servers": ["https://login.example/tenant"]},
+        "https://login.example/tenant/.well-known/openid-configuration": {"client_id_metadata_document_supported": True},
+    }
+
+    class Response:
+        def __init__(self, data):
+            self.status_code, self._data = (200 if data is not None else 404), data
+
+        def json(self):
+            return self._data
+
+    class Http:
+        def __init__(self, *a, **k): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+        async def get(self, address):
+            seen.append(address)
+            return Response(answers.get(address))
+
+    monkeypatch.setattr(module.httpx2, "AsyncClient", Http)
+    assert asyncio.run(module.takes_documents("https://svc.example/mcp")) is True
+    assert "https://login.example/tenant/.well-known/openid-configuration" in seen
+
+
+def test_each_account_is_judged_on_the_tools_the_service_lists_to_it():
+    import asyncio
+    from types import SimpleNamespace as NS
+
+    from june_server.config import McpSettings
+    from june_server.mcp_client import McpHub
+
+    def tool(name, read_only):
+        return NS(name=name, input_schema={}, description="", annotations=NS(read_only_hint=read_only, destructive_hint=None))
+
+    class Link_:
+        def __init__(self, tools): self.settings, self._tools = NS(name="con_x"), tools
+        async def tools(self): return self._tools
+
+    def account(account_id, label, tools):
+        return NS(account_id=account_id, shown_label=label, link=lambda: Link_(tools), mode="ask")
+
+    # The service lists "get_page" as a plain read to Work, and (say, for another plan) as one that changes things to Main.
+    main = account("main", "Main", [tool("get_page", False)])
+    work = account("a1", "Work", [tool("get_page", True)])
+    work.mode = main.mode = "read_only"
+    extra = NS(
+        links=lambda: {"con_x": Link_([])}, active=lambda server: [main, work], owns=lambda server: True, title=lambda server: "X",
+        allows=lambda acct, t: getattr(t.annotations, "read_only_hint", None) is True, reads=lambda server, t: False,
+    )
+    hub = McpHub(NS(mcp=McpSettings(), connectors=None), extra)
+    hub._links = {}
+    hub._all = lambda: {"con_x": Link_([])}
+    defined = asyncio.run(hub.definitions())
+    assert len(defined) == 1
+    name = defined[0]["function"]["name"]
+    assert hub.accounts_for(name) == {"Work": "a1"}  # Main's own list says it changes things: it may not, whatever Work's says
+
+
+def test_a_pending_approval_to_allow_changes_does_not_apply_to_an_account_that_replaced_it(home, acme):
+    sign_in(home, acme, allow_changes=True)
+    work = add_account(home, acme, "Work", allow_changes=False)["account"]["id"]
+    proposal = home.patch(f"/v1/sources/{ACME}/accounts/{work}", json={"mode": "ask"}).json()["proposal"]
+    assert home.delete(f"/v1/sources/{ACME}/accounts/{work}").status_code == 204
+    again = add_account(home, acme, "Work", allow_changes=False)["account"]["id"]  # another account under the same label
+    decide(home, proposal)
+    until(lambda: home.get(f"/v1/proposals/{proposal['id']}").json()["status"] in ("done", "failed"))
+    assert home.get(f"/v1/proposals/{proposal['id']}").json()["status"] == "failed"
+    assert home.app.state.june.connectors.account(ACME, again).mode == "read_only"

@@ -18,7 +18,7 @@ import os
 import socket
 import time
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import httpx2
 from mcp import Client
@@ -184,11 +184,26 @@ class _Provider(OAuthClientProvider):
     list (all of its scopes), whatever was wanted. A read only account must not be given a key that can write."""
 
     wanted: str | None = None
+    wanted_now = None  # a function giving the scopes wanted now: what is asked for follows the account's mode as it changes
+
+    def _scope(self) -> str | None:
+        return self.wanted_now() if self.wanted_now is not None else self.wanted
 
     async def _perform_authorization_code_grant(self):  # the step that builds the sign-in address
-        if self.wanted:
-            self.context.client_metadata.scope = self.wanted
+        if scope := self._scope():
+            self.context.client_metadata.scope = scope
         return await super()._perform_authorization_code_grant()
+
+    async def _refresh_token(self):
+        """A refresh asks for the scopes wanted now, so an account that was made read only gets a read only key back."""
+        request = await super()._refresh_token()
+        scope = self._scope()
+        if not scope:
+            return request
+        form = {key: values[0] for key, values in parse_qs(request.content.decode()).items()}
+        form["scope"] = scope
+        headers = {key: value for key, value in request.headers.items() if key.lower() not in ("content-length",)}
+        return httpx2.Request("POST", request.url, data=form, headers=headers)
 
 
 class McpSignIn:
@@ -223,7 +238,7 @@ class McpSignIn:
             self.settings.url, metadata, self.tokens, redirect or self._asked_to_sign_in, callback or self._nobody_to_sign_in,
             client_metadata_url=self.metadata_url,
         )
-        provider.wanted = self.sign_in_scope()
+        provider.wanted_now = self.sign_in_scope
         return provider
 
     async def begin_sign_in(self) -> ConnectResult:

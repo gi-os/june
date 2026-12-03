@@ -561,7 +561,13 @@ class State:
     def _tell_about_connectors(self) -> None:
         """A new suggestion is a push of the "suggestions" kind, and a connection that is Undo-able in What June Did
         (``_connect_card`` writes it). Neither carries more than the service's name."""
-        self.activity.on_undo("connector.disconnect", lambda args: self.connectors.disconnect(str(args.get("id", "")), False))
+        async def disconnect(args: dict) -> None:
+            if "account" in args:  # one connection: its account, and the sign-in it was
+                await self.connectors.undo_connection(str(args.get("id", "")), str(args["account"]), int(args.get("session", -1)))
+            else:  # an entry from before accounts: the connector's only sign-in
+                await self.connectors.disconnect(str(args.get("id", "")), False)
+
+        self.activity.on_undo("connector.disconnect", disconnect)
 
         def suggested(entry, why: str, origin: str) -> None:
             card = self.connectors.card_id(entry.id)
@@ -1476,7 +1482,11 @@ class State:
             revision=1, can_undo=False, status="waiting",
         )
 
+        signed = account.generation if account is not None else None
+
         async def run() -> tuple[bool, str]:
+            if account is not None and (account.generation != signed or connectors.accounts(source_id).count(account) == 0):
+                return False, f"{name} was signed in again, so this wasn't allowed."  # the OK was for the account as it was
             try:
                 connectors.set_mode(source_id, account_id, mode)
             except ApiError:
@@ -1516,7 +1526,7 @@ class State:
             self.connectors.suggestions.done(connector.id)
             self.record_change(  # under the proposal's own key: the log's entry for the finished card is this one, not a second
                 "connected", f"Connected {name}", detail=does, key=f"proposal:{proposal.id}",
-                undo=Undo("connector.disconnect", "Disconnect", {"id": connector.id}),
+                undo=Undo("connector.disconnect", "Disconnect", {"id": connector.id, "account": connector.account_id, "session": connector.generation}),
             )
             return True, f"Connected {name}."
 
@@ -2685,14 +2695,15 @@ class State:
             may = self.mcp.accounts_for(name)
             if not may:
                 return f"{self.mcp.shown(server.name)} has no account that may use {tool} right now.", None, None, None
-            if len(may) > 1:
-                chosen = str(args.get("account") or "").strip().casefold()
+            field = self.mcp.account_field(name)
+            if field is not None:  # the tool was offered with an account to pick: the pick has to be one that may use it
+                chosen = str(args.get(field) or "").strip().casefold()
                 account = next((account_id for label, account_id in may.items() if label.casefold() == chosen), None)
                 if account is None:
                     return f"Say which account to use it on: {', '.join(may)}.", None, None, None
+                args = {key: value for key, value in args.items() if key != field}  # only the argument June added
             else:
                 account = next(iter(may.values()))
-            args = {key: value for key, value in args.items() if key != "account"}
         where = mcp_target(server.name, tool, account)  # the target the gate and the card name: <connector>/<tool>@<account>
         # the account's sign-in as it is now: an OK for this call isn't one for another sign-in
         session = self.mcp.session(server.name, account) if account is not None else self.mcp.session(server.name)

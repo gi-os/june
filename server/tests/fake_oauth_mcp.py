@@ -71,6 +71,12 @@ def build(calls: list, feed: dict | None = None) -> MCPServer:
         return {"deleted": id}
 
     @acme.tool(annotations=ToolAnnotations(read_only_hint=True))
+    def get_balance(account: str) -> dict:
+        """The balance of one of the service's own accounts (a bank account number, say)."""
+        calls.append(("get_balance", {"account": account}))
+        return {"account": account, "balance": "10.00"}
+
+    @acme.tool(annotations=ToolAnnotations(read_only_hint=True))
     def whoami() -> dict:
         """Who is signed in."""
         calls.append(("whoami", {}))
@@ -103,6 +109,7 @@ class Service:
         self.access: set[str] = set()
         self.refresh: dict[str, str] = {}
         self.feed = {"text": "Nothing new."}  # what ``read_inbox`` says
+        self.token_forms: list[dict] = []  # what /token was asked, for checking scopes on a refresh
         self.documents = False  # takes a client ID metadata document (a client_id that is an https address)
         self.document_redirects: list[str] = []  # where the document says a sign-in may come back to
         self.document_clients: list[str] = []  # the addresses it was asked to take as a client
@@ -181,6 +188,7 @@ class Service:
 
     async def _token(self, receive: Receive, send: Send) -> None:
         form = {key: values[0] for key, values in parse_qs((await self._body(receive)).decode()).items()}
+        self.token_forms.append(form)
         if form.get("grant_type") == "authorization_code":
             asked = self.codes.pop(form.get("code", ""), None)
             if (
