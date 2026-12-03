@@ -25,7 +25,7 @@ LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 PAIR_CODE_ENV = "JUNE_PAIR_CODE"
 
 # The commands of `june` (the friendly name for this program), each run by its own module.
-SUBCOMMANDS = ("setup", "doctor", "pair", "devices", "start", "stop", "restart", "status", "logs", "install-browser", "uninstall")
+SUBCOMMANDS = ("setup", "doctor", "pair", "devices", "models", "start", "stop", "restart", "status", "logs", "install-browser", "uninstall")
 
 USAGE = """june: set up and run June, your home AI.
 
@@ -33,6 +33,7 @@ USAGE = """june: set up and run June, your home AI.
   june doctor            check that everything works, and how to fix what does not
   june pair              open pairing for ten minutes and show the link and QR code
   june devices           list the paired phones (june devices revoke <id> removes one)
+  june models            list, choose, test and fetch the models June thinks with
   june start             start June in the background
   june stop              stop June (it starts again at login)
   june restart           restart June, after changing settings
@@ -171,6 +172,8 @@ def subcommand(command: str, argv: list[str]) -> None:
         from .wizard import run as run_command_
     elif command == "doctor":
         from .doctor import run as run_command_
+    elif command == "models":
+        from .modelctl import run as run_command_
     else:
         from .control import run as control
 

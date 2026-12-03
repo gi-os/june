@@ -23,10 +23,19 @@ def tool_call(name: str, arguments: dict | str, call_id: str = "call_1") -> dict
 
 
 @contextmanager
-def model_server(respond: Callable[[dict], object]):
+def model_server(respond: Callable[[dict], object], models: list[str] | None = None):
+    """``models``, when given, are the ids ``GET /v1/models`` lists, so a command can ask the server what it has."""
     requests: list[dict] = []
 
     class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            payload = json.dumps({"object": "list", "data": [{"id": name, "object": "model"} for name in models or []]}).encode()
+            self.send_response(200 if models is not None and self.path.rstrip("/").endswith("/models") else 404)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
         def do_POST(self):  # noqa: N802 (the name http.server wants)
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             requests.append(body)

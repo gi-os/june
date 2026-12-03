@@ -265,8 +265,25 @@ PAIR = {"token": ident}
 STATUS = {
     "version": text,
     "brain": {"where": OneOf("local", "cloud"), "model": text},
-    "machines": [{"role": OneOf("gpu", "server", "mac"), "online": boolean, "detail": text}],
-    "models": [{"id": ident, "where": OneOf("local", "cloud"), "ready": boolean}],
+    "machines": [
+        {
+            "role": OneOf("gpu", "server", "mac"),
+            "online": boolean,
+            "detail": text,
+            "asleep": Opt(boolean),
+            "since": Opt(iso_time),
+            "fix": Opt(text),
+        }
+    ],
+    "models": [
+        {
+            "id": ident,
+            "where": OneOf("local", "cloud"),
+            "ready": boolean,
+            "role": Opt(OneOf("main", "fast", "reader")),
+            "speed": Opt({"first_word_s": number, "tasks_done": size, "tasks_tried": size, "days": size}),
+        }
+    ],
 }
 
 # --- today ------------------------------------------------------------------
