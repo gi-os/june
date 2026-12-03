@@ -5,9 +5,11 @@ import datetime as dt
 import pytest
 
 import contract
-from helpers import empty, fails, ok
+from helpers import RUN_DAY, empty, fails, ok
+from june_server import clock
 
-TODAY = dt.date.today()
+pytestmark = pytest.mark.usefixtures("pinned_day")  # the server's day and TODAY stay the same day, midnight or not
+TODAY = RUN_DAY
 WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
 
 
@@ -48,7 +50,7 @@ def test_the_overnight_card_points_at_a_change_that_is_there(client):
 
 def test_todays_plans_are_still_ahead(client):
     page = client.get(f"/v1/days/{TODAY.isoformat()}").json()
-    now = dt.datetime.now().strftime("%H:%M")
+    now = clock.now().strftime("%H:%M")
     assert all(plan["time"] > now for plan in page["next"] if "time" in plan)
 
 
