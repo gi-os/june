@@ -29,6 +29,7 @@ import secrets
 import shutil
 import tempfile
 import threading
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -161,6 +162,8 @@ class Store:
         self.root = root
         self._now = now
         self._lock = threading.RLock()
+        # What June Did's own log (``ActivityLog.record``, set by State): each item here goes there too.
+        self.publish: Callable[[dict], str | None] | None = None
 
     def _ready(self) -> None:
         """The folder, made the first time something is written (a server with no apps makes none)."""
@@ -403,7 +406,9 @@ class Store:
     def did(self, kind: str, title: str, *, install_id: str, detail: str = "", why: str = "", on_her_own: bool = False,
             undo: str = "", until: str = "", trigger: str = "", source: str = "", note_id: str = "", grant_id: str = "",
             extra: dict | None = None) -> dict:  # fmt: skip
-        """One What June Did item (contract ``Activity``), kept in ``did.jsonl`` until What June Did is on main."""
+        """One What June Did item (contract ``Activity``): kept in ``did.jsonl`` (with what the limits on notes count), and
+        published to What June Did's own log through ``publish``. Undo there isn't wired yet; ``undo`` here says what it
+        would be."""
         item = {
             "id": "atv_" + secrets.token_hex(6), "at": self._now().isoformat(), "kind": kind, "title": title[:120],
             "on_her_own": on_her_own, "link": f"june://apps/{install_id}",
@@ -416,6 +421,11 @@ class Store:
             item["undo"] = {"label": undo, **({"until": until} if until else {})}
         for key, value in (extra or {}).items():  # the server's own bookkeeping (a note's call), kept beside the item
             item.setdefault(key, value)
+        if self.publish is not None:
+            try:
+                item["public_id"] = self.publish(item) or ""
+            except Exception:  # the package's own line is still kept
+                item["public_id"] = ""
         with self._lock:
             self._ready()
             path = self.root / "did.jsonl"

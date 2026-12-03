@@ -244,8 +244,14 @@ def test_a_call_that_isnt_the_notes_own_act_asks(tmp_path):
 
 
 def test_money_from_a_note_needs_a_grant_with_a_cap(tmp_path):
+    from june_server.activity import ActivityLog
+
     rig = make_rig(tmp_path)
     rig.grants._just_do_it = lambda: Decimal("20")
+    shown = ActivityLog(None)  # What June Did, as State wires it
+    kinds = {"installed": "made", "paid": "bought"}
+    rig.packages.store.publish = lambda item: shown.record(kinds.get(item["kind"], "other"), item["title"], why=item.get("why"), key=item["id"],
+                                                           on_her_own=bool(item.get("on_her_own")), link=item.get("link"))  # fmt: skip
     hooks = Hooks()
     rig.packages.hooks = hooks
     pay = {"tool": "pay_fine", "arguments": {"fine_id": "F77", "amount": "2.40"}, "label": "Pay"}
@@ -270,6 +276,8 @@ def test_money_from_a_note_needs_a_grant_with_a_cap(tmp_path):
     assert len(asked) == 1 and asked[0].kind == "payment" and asked[0].intent.tier == "auth" and asked[0].cost.amount == "2.40"
     assert rig.site.writes() == [("POST", "/v2/fines/F77/payments")]  # once the grant with a cap was there
     assert rig.packages.store.done()[0]["kind"] == "paid"
+    paid = [item for item in shown.page().items if item.title == "pay_fine in Library"]
+    assert len(paid) == 1 and paid[0].kind == "bought" and paid[0].why.startswith("Library: You still owe")  # in What June Did, once
 
 
 def test_in_quiet_hours_a_covered_call_runs_and_its_push_waits(tmp_path):

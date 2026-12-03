@@ -619,3 +619,41 @@ def test_an_account_of_a_kind_only_the_failed_update_had_goes_with_it(tmp_path):
     record = rig.packages.store.get(install_id)
     assert said.startswith("failed: Nothing changed") and record.version == "1.0.0"
     assert record.accounts == [] and rig.packages.store.token(install_id, "business-1") is None
+
+
+def test_an_apps_items_go_in_what_june_did(tmp_path):
+    from june_server.activity import ActivityLog
+
+    rig = make_rig(tmp_path)
+    log = ActivityLog(None)
+    rig.packages.store.publish = lambda item: log.record("made" if item["kind"] == "installed" else "other", item["title"], key=item["id"],
+                                                         on_her_own=bool(item.get("on_her_own")), link=item.get("link"))  # fmt: skip
+
+    async def scenario():
+        return await rig.install(write_app(tmp_path / "library"))
+
+    install_id = play(scenario)
+    shown = [item for item in log.page().items if item.title == "Installed Library"]
+    assert len(shown) == 1 and shown[0].link == f"june://apps/{install_id}"
+    assert rig.packages.store.done()[0]["public_id"] == shown[0].id
+
+
+def test_a_failed_update_keeps_accounts_that_were_there_before_it(tmp_path):
+    rig = make_rig(tmp_path)
+    with_business = MANIFEST.replace("[view]", '[[accounts]]\nid = "business"\nlabel = "Business card"\nsign_in = "key"\n\n[view]', 1)
+
+    async def scenario():
+        install_id = await rig.install(write_app(tmp_path / "v1", manifest=with_business))
+        kept = rig.packages.add_account(install_id, "business", "Work")["account"]["id"]
+        rig.packages.put_key(install_id, kept, REAL_TOKEN)
+        # 1.0.1 drops the Business kind but keeps the saved account; 1.0.2 then fails its check.
+        asked = await rig.packages.update(install_id, write_app(tmp_path / "v2", manifest=bumped("1.0.1")), "outside")
+        assert (await rig.approve(asked["proposal"].id)).startswith("done")
+        asked = await rig.packages.update(install_id, write_app(tmp_path / "v3", manifest=bumped("1.0.2"), tools="this is not python\n"), "outside")
+        said = await rig.approve(asked["proposal"].id)
+        return install_id, kept, said
+
+    install_id, kept, said = play(scenario)
+    assert said.startswith("failed: Nothing changed")
+    assert [a.id for a in rig.packages.store.get(install_id).accounts] == [kept]
+    assert rig.packages.store.token(install_id, kept) == REAL_TOKEN
