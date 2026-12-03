@@ -22,6 +22,7 @@ from the cache isn't counted (it costs a tenth as much, and a tool loop reads th
 
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import datetime as dt
 import functools
@@ -161,8 +162,9 @@ def metered(purpose: str) -> Callable:
             async def generating(*args, **kwargs):
                 token = PURPOSE.set(purpose)
                 try:
-                    async for item in method(*args, **kwargs):
-                        yield item
+                    async with contextlib.aclosing(method(*args, **kwargs)) as items:  # closed in here, with the mark still set
+                        async for item in items:
+                            yield item
                 finally:
                     _reset(token)
 
