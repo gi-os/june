@@ -88,7 +88,8 @@ final class AppsUITests: XCTestCase {
         // The form starts over, and the totals moved: 918.70 + 25.00 spent, 361.30 - 25.00 left.
         XCTAssertTrue(spent.label.contains("$944"), "Spent is \(spent.label)")
         XCTAssertTrue(left.label.contains("$336"), "Left is \(left.label)")
-        XCTAssertEqual(name.value as? String, "Required", "The name field did not clear")
+        let cleared = name.value as? String ?? ""
+        XCTAssertTrue(cleared.isEmpty || cleared == "Required", "The name field did not clear: \(cleared)")
         let recent = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", "Coffee beans")).firstMatch
         XCTAssertTrue(recent.exists, "The new expense is not in Recent")
     }
@@ -178,7 +179,9 @@ final class AppsUITests: XCTestCase {
         XCTAssertTrue(apps.waitForExistence(timeout: 15), "No Apps entry on Map")
         apps.tap()
         // June's offer is listed apart from the kept apps, with why she made it.
-        XCTAssertTrue(app.staticTexts["Suggested"].waitForExistence(timeout: 10), "No Suggested section")
+        // The header is drawn in capitals, so match it without regard to case.
+        let header = app.staticTexts.matching(NSPredicate(format: "label ==[c] %@", "Suggested")).firstMatch
+        XCTAssertTrue(header.waitForExistence(timeout: 10), "No Suggested section")
         let offer = element(app, "app-app_coffee")
         XCTAssertTrue(offer.exists)
         XCTAssertTrue(offer.label.contains("You buy coffee most mornings"), "Offer: \(offer.label)")
