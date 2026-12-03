@@ -24,6 +24,8 @@ struct JuneApp: App {
         let cards = LiveCardsStore(app: app)
         cards.onProposal = { [weak actionsStore] proposal in actionsStore?.apply(proposal) }
         _liveCards = State(initialValue: cards)
+        // A connector that comes on changes its Today card, and a server without a stream would not say so.
+        setup.onConnected = { [weak cards] in Task { await cards?.load() } }
         _privacy = State(initialValue: PrivacyStore(app: app))
         _meetings = State(initialValue: MeetingsStore(app: app))
         _money = State(initialValue: MoneyStore(app: app))
