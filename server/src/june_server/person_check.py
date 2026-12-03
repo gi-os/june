@@ -52,8 +52,34 @@ INTERSTITIAL = {"cloudflare"}  # marks only a page that stands in front of a sit
 # Anything inside one of these is part of a check: June's clicks and typing on it are refused. A check frame's own box
 # counts (a div, never a button that carries the class).
 PARTS = ", ".join(["div.g-recaptcha", "div.h-captcha", "div.cf-turnstile", *MARKS.values()])
+# A card number field, as checkouts mark them. A card field in a payment processor's own frame is found by its frame.
+CARDS = (
+    "input[autocomplete='cc-number'], input[name*='cardnumber' i], input[name*='card_number' i], input[name*='card-number' i], "
+    "input[id*='cardnumber' i], input[id*='card-number' i], input[aria-label*='card number' i], input[placeholder*='card number' i]"
+)
 # Where a check puts its answer once a person has done it. Only whether one is filled is read, never what it holds.
 ANSWERS = 'textarea[name^="g-recaptcha-response"], textarea[name="h-captcha-response"], input[name="cf-turnstile-response"]'
+
+# Public suffixes of more than one label that matter often: countries' second levels, and hosting where each name under
+# it is someone else's site. Not the whole public suffix list (issue 410, Left out): an unknown suffix counts as one
+# label, which only joins more hosts under one site (a stricter limit), and the full host is always shown beside it.
+SUFFIXES = frozenset("""
+co.uk org.uk ac.uk gov.uk me.uk ltd.uk plc.uk net.uk sch.uk nhs.uk police.uk
+com.au net.au org.au edu.au gov.au asn.au id.au co.nz org.nz net.nz govt.nz ac.nz school.nz
+co.jp ne.jp or.jp ac.jp go.jp gr.jp ad.jp ed.jp lg.jp co.kr or.kr ne.kr go.kr ac.kr re.kr
+com.cn net.cn org.cn gov.cn edu.cn com.hk org.hk gov.hk edu.hk net.hk com.tw org.tw gov.tw edu.tw net.tw
+com.sg org.sg gov.sg edu.sg net.sg com.my org.my gov.my net.my edu.my co.id or.id go.id ac.id web.id
+com.ph org.ph gov.ph net.ph co.th or.th go.th ac.th in.th com.vn net.vn org.vn gov.vn edu.vn
+co.in net.in org.in gov.in ac.in firm.in gen.in ind.in com.pk org.pk gov.pk edu.pk net.pk
+co.il org.il gov.il ac.il net.il com.tr org.tr gov.tr edu.tr net.tr com.sa org.sa gov.sa net.sa edu.sa
+com.eg org.eg gov.eg edu.eg net.eg co.za org.za gov.za ac.za net.za co.ke or.ke go.ke ac.ke com.ng org.ng gov.ng edu.ng
+com.br net.br org.br gov.br edu.br com.mx org.mx gob.mx edu.mx com.ar org.ar gob.ar net.ar com.co net.co org.co gov.co
+com.pe org.pe gob.pe net.pe com.ua org.ua gov.ua net.ua com.pl org.pl net.pl gov.pl co.at or.at gv.at ac.at
+com.es org.es gob.es nom.es edu.es
+github.io gitlab.io pages.dev workers.dev vercel.app netlify.app herokuapp.com appspot.com web.app firebaseapp.com
+azurewebsites.net cloudfront.net blogspot.com wordpress.com glitch.me onrender.com fly.dev ngrok.io ngrok-free.app
+s3.amazonaws.com amplifyapp.com translate.goog replit.app repl.co deno.dev surge.sh neocities.org
+""".split())
 
 SHORT_TEXT = 1500  # a page with less text than this...
 FEW_CONTROLS = 15  # ...and fewer controls than this is short: its words may say it's a check
@@ -103,13 +129,16 @@ PROBE = """
   const marks = Object.entries(MARKS).filter(([, selector]) => [...document.querySelectorAll(selector)].some(shown)).map(([name]) => name);
   const answers = [...document.querySelectorAll(ANSWERS)];
   const text = document.body ? document.body.innerText : '';
+  // Whether a password or a card field shows: never what's in it.
+  const password = [...document.querySelectorAll('input[type=password]')].some(shown);
+  const card = [...document.querySelectorAll(CARDS)].some(shown);
   return {
-    marks, answers: answers.length, filled: answers.filter(el => !!el.value).length,
+    marks, answers: answers.length, filled: answers.filter(el => !!el.value).length, password, card,
     title: (document.title || '').slice(0, 200), text: text.slice(0, 3000), length: text.length, width,
     controls: document.querySelectorAll('a[href], button, input:not([type=hidden]), select, textarea, [role=button], [role=link]').length,
   };
 }
-""".replace("MARKS", json.dumps(MARKS)).replace("ANSWERS", json.dumps(ANSWERS))
+""".replace("MARKS", json.dumps(MARKS)).replace("ANSWERS", json.dumps(ANSWERS)).replace("CARDS", json.dumps(CARDS))
 
 
 @dataclass(frozen=True)
@@ -120,12 +149,28 @@ class Check:
     answered: bool = False  # every check answer field on the page is filled: a person did it
 
 
+def registered_domain(host: str) -> str:
+    """The part of a host that someone registered: shop.example for pay.shop.example, shop.co.uk for www.shop.co.uk,
+    someone.github.io for someone.github.io. An address that is a number is itself."""
+    host = host.lower().strip(".")
+    if not host or ":" in host or host.replace(".", "").isdigit():
+        return host
+    labels = host.split(".")
+    for take in range(len(labels) - 1, 0, -1):  # the longest known suffix first
+        if ".".join(labels[-take:]) in SUFFIXES:
+            return ".".join(labels[-take - 1 :])
+    return ".".join(labels[-2:])
+
+
+def host_of(url: str) -> str:
+    """A page's full host, lowercase."""
+    return (urlsplit(url).hostname or "").lower()
+
+
 def site_of(url: str) -> str:
-    """The site a request names: the page's host without www., cut from the left if it's very long."""
-    host = (urlsplit(url).hostname or "").lower().removeprefix("www.")
-    while len(host) > MOST_SITE and "." in host:
-        host = host.split(".", 1)[1]
-    return host[:MOST_SITE]
+    """The site a request names, and the key of every limit and hold: the registered domain of the page's host, so a
+    page can't rotate subdomains to ask again, and a long made-up host can't carry a message into a notification."""
+    return registered_domain(host_of(url))[:MOST_SITE]
 
 
 def service_of(url: str) -> str | None:
@@ -188,6 +233,15 @@ def find(signals: dict | None, url: str = "") -> Check | None:
     return None
 
 
+def secret_field(signals: dict | None) -> str | None:
+    """What a person check never needs: a password field or a card field on the page now (``help.warning``)."""
+    if not signals:
+        return None
+    if signals.get("password"):
+        return "password_field"
+    return "card_field" if signals.get("card") else None
+
+
 def cleared(check: Check | None) -> bool:
     """While the owner has the browser for a check: whether the check is gone (the page moved on), or a check in a page
     now has its answer (they did it)."""
@@ -222,8 +276,9 @@ def asked_note(site: str) -> str:
 
 def refused_note(site: str) -> str:
     return (
-        f"{site} doesn't let automated browsers in. Tell them in a line and stop: don't try again, and don't look for "
-        "another way to the same page."
+        f"{site} doesn't let June's browser in. Tell them so plainly in a line: taking over wouldn't help, since it's the "
+        "same browser, so they can open it in their own browser. Then stop: don't try again, and don't look for another "
+        "way to the same page."
     )
 
 

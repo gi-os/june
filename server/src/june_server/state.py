@@ -2651,6 +2651,9 @@ class State:
 
         async def sign_in(approval: str) -> tuple[bool, str]:
             browser = await self.browser.approved()
+            if self.browser.checking():
+                # A person check never needs a password or a card: nothing fills one while it's open (issue 410).
+                return False, "June doesn't fill a password or a card while a person check is open. Finish the check and give the browser back first."
             if browser is not backend or browser.url != page_url:
                 return False, f"The browser left the page you approved on {origin}, so June didn't sign in."
             if why_not := self.gate.sentinel.recheck("browser.signin", site):  # before the password is even fetched
@@ -2777,6 +2780,9 @@ class State:
                 return False, f"The total on the page isn't {amount} {currency} anymore, so nothing was paid. Ask June again."
             if not (self.settings.actions.pay_with_saved_card and self.gate.sentinel.caps_set()):
                 return False, "Paying with a saved card needs both spending caps set, so nothing was paid. Check out in the browser."
+            if self.browser.checking():
+                # A person check never needs a password or a card: nothing fills one while it's open (issue 410).
+                return False, "June doesn't fill a password or a card while a person check is open. Finish the check and give the browser back first."
             if why_not := self.gate.sentinel.recheck("browser.checkout", url, cost=amount):  # before the card is even fetched
                 return False, why_not
             try:
@@ -2885,6 +2891,9 @@ class State:
                 return False, f"The total on the page isn't {amount} {currency} anymore, so nothing was paid. Ask June again."
             if why_not := self.gate.sentinel.recheck("browser.checkout", url, cost=amount):  # before a card is even made
                 return False, why_not
+            if self.browser.checking():
+                # A person check never needs a password or a card: nothing fills one while it's open (issue 410).
+                return False, "June doesn't fill a password or a card while a person check is open. Finish the check and give the browser back first."
             try:
                 card, stand_in = await self.gate.do(
                     decision, hands.issue_card(self.cards, approval, amount, currency, domain, origin), target=url, approval=approval,
