@@ -287,6 +287,8 @@ class Packages:
                     last_sync = loop.time()
                     await self.sync_catalog()
                 await self.take_inbox()
+                for record in self.store.all():
+                    self.review_held(record)  # a held tool's card, back after a restart or an expiry
             except asyncio.CancelledError:
                 raise
             except Exception:  # the next round tries again
