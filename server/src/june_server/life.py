@@ -112,6 +112,7 @@ class Life:
     def today(self) -> Today:
         now = clock.now()
         cards = self._cards(now)[:CARD_LIMIT]
+        self.state.stream.mark_seen(cards)  # a follow-up's three days start when it is really sent, not when it is cut off
         name = self.state.settings.you.name.strip()
         part = "morning" if now.hour < 12 else "afternoon" if now.hour < 18 else "evening"
         greeting = f"Good {part}, {name}." if name else f"Good {part}."
@@ -137,7 +138,8 @@ class Life:
 
     def _cards(self, now: dt.datetime) -> list[Card]:
         cards: list[Card] = []
-        cards += list(self.state.today.cards.values())  # live ones: June needs you in the browser, a check-in
+        live = list(self.state.today.cards.values())  # live ones: June needs you in the browser, a check-in
+        cards += [c for c in live if not (c.stream and c.stream.kept)]
         cards += self._waiting_cards()
         cards += self.state.connectors.cards()  # an app or service June suggests connecting
         cards += self._recap_cards(now)
@@ -148,11 +150,12 @@ class Life:
         cards += self._birthday_cards(now)
         cards += self._learned_cards(now)
         cards += self._meeting_cards(now)
+        cards += [c for c in live if c.stream and c.stream.kept]  # what you kept stays, after what needs you now, so it can't crowd Today
         return cards
 
     def _meeting_cards(self, now: dt.datetime) -> list[Card]:
         """From a notes service: prep before a meeting, what was decided, and what you owe."""
-        services, cards = self.state.services, []
+        services, cards, owed_cards = self.state.services, [], []
         for service, meeting in services.upcoming(now, SOON)[:1]:
             if meeting.prep:
                 cards.append(self._card(
@@ -170,13 +173,17 @@ class Life:
                     title=found.title, body="; ".join(found.decisions), actions=link, sources=[ref],
                 ))
             for owed in services.owed(found):
-                cards.append(self._card(
+                card = self._card(
                     f"owed:{ref.id}:{owed.text}", kind="promise", tag=f"You owe · {service.settings.name}", pebble="ochre",
                     title=f"{owed.text}{_due(owed.due, now.date())}",
                     body=(f"For {owed.to}, from " if owed.to else "From ") + f"{found.title}, {found.starts_at.astimezone():%b %-d}",
                     actions=link, sources=[ref],
-                ))
-        return cards
+                )
+                # A follow-up is in the stream: grounded in the meeting it came from, with Keep and Not now.
+                said = f"{owed.text} {owed.to or ''} {found.title} {found.starts_at.astimezone():%b %-d} {_due(owed.due, now.date())} {owed.due or ''}"
+                if (card := self.state.stream.decorate(card, "follow_up", [said])) is not None:
+                    owed_cards.append(card)
+        return cards + self.state.stream.admit(owed_cards)  # follow-ups come at the stream's pace
 
     def _card(self, key: str, **fields) -> Card:
         fields.setdefault("actions", [])
@@ -185,7 +192,8 @@ class Life:
         return Card(id=f"card_{_id(key)}", **fields)
 
     def _waiting_cards(self) -> list[Card]:
-        return [self.waiting_card(proposal) for proposal in self.state.proposals.all("waiting")]
+        # An app June offers has a card of its own, so it isn't also "waiting on you".
+        return [self.waiting_card(p) for p in self.state.proposals.all("waiting") if not self.state.suggestions.owns(p.id)]
 
     def _recap_cards(self, now: dt.datetime) -> list[Card]:
         """In the evening, if June did anything on her own today: a line about it, and a way to the whole list."""
