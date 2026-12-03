@@ -750,3 +750,14 @@ def test_a_pause_during_one_accounts_run_stops_the_next(tmp_path):
         return started
 
     assert play(scenario) == ["card-1"]
+
+
+def test_a_package_that_reads_money_is_given_what_a_09_app_is_given(client):
+    """The server hands packages its 0.9 apps' data: money as State.app_data builds it, and the kinds with no builder
+    empty. It reads app_data when the view runs, so what it hands in is today's numbers."""
+    state = client.app.state.june
+    given = state.packages._data_for(["money", "calendar"])
+    assert given == {"money": state.app_data("money"), "calendar": {}}
+    assert given["money"]["transactions"]  # the sample server has some
+    state.app_data = lambda kind: {"accounts": [], "transactions": [{"id": "t-later"}]}
+    assert state.packages._data_for(["money"]) == {"money": {"accounts": [], "transactions": [{"id": "t-later"}]}}
