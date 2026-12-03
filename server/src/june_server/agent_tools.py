@@ -112,7 +112,7 @@ class AgentTools:
             if name == "scheduled":
                 return self.scheduled(args, turn)
             if name == "add_to_reminders":
-                return self.add_to_reminders(args)
+                return self.add_to_reminders(args)  # the model's own: ``State._add_to_reminders`` passes what it showed
             if name == "complete_reminder":
                 return self.complete_reminder(args, withheld)
         except ValueError as problem:  # a tool's own words about what it was given
@@ -502,9 +502,10 @@ class AgentTools:
             )
         return tasks
 
-    def add_to_reminders(self, args: dict) -> tuple[str, ToolLine | None]:
-        """Queue the adds for the phone. After outside text the gate asks first (``State._add_to_reminders``)."""
-        reminders = self._reminders_to_add(args)
+    def add_to_reminders(self, args: dict, resolved: list[dict] | None = None) -> tuple[str, ToolLine | None]:
+        """Queue the adds for the phone. ``resolved`` is what the gate was shown (``State._add_to_reminders``): due times
+        are worked out once, before they were shown, so a card that waited adds what it said."""
+        reminders = resolved if resolved is not None else self._reminders_to_add(args)
         if (problem := self._no_phone()) is not None:
             return problem, None
         titles = ", ".join(r["title"] for r in reminders)
@@ -535,28 +536,35 @@ class AgentTools:
             )
         return "Reminders isn't connected on their phone yet, so nothing was added. Tell them it's under Setup, and offer remind_me."
 
-    def complete_reminder(self, args: dict, withheld: frozenset[str]):
-        state = self.state
+    def find_reminder(self, args: dict, withheld: frozenset[str]) -> tuple[dict | None, str]:
+        """The one open reminder of theirs that ``title`` means: (it, "") or (None, what to tell the model)."""
         if "reminders" in withheld:
-            return HOME_ONLY, None
+            return None, HOME_ONLY
         if (problem := self._no_phone()) is not None:
-            return problem.replace("so nothing was added", "so nothing was ticked off").replace("offer remind_me", "say so"), None
+            return None, problem.replace("so nothing was added", "so nothing was ticked off").replace("offer remind_me", "say so")
         asked = str(args.get("title") or "").strip()
         if not asked:
-            return "Say which reminder, by its title.", None
+            return None, "Say which reminder, by its title."
         words = _title_words(asked)  # every word, one-letter ones too: "6-pack" is not "12-pack", "USB-C" is not "USB-A"
         open_ones = self._open_reminders()
         exact = [i for i in open_ones if i["title"].strip().casefold() == asked.casefold()]
         # Whole words only: "pay" and "rent" are in "Repay rental deposit" but it is not "Pay rent".
         found = exact or [i for i in open_ones if words and set(words) <= set(_title_words(i["title"]))]
         if not found:
-            return "No open reminder matches that. Ask them which one they mean.", None
+            return None, "No open reminder matches that. Ask them which one they mean."
         if len(found) > 1:
             names = "; ".join(clean(i["title"], 80) for i in found[:6])
-            return f"More than one matches: {names}. Ask them which.", None
-        item = found[0]
-        if state.phone.owner_of(item["id"]) is None:
-            return "The phone that has that reminder can't be asked right now, so it wasn't ticked off. Tell them in a few words.", None
-        state.reminder_done(item["id"])
+            return None, f"More than one matches: {names}. Ask them which."
+        if self.state.phone.owner_of(found[0]["id"]) is None:
+            return None, "The phone that has that reminder can't be asked right now, so it wasn't ticked off. Tell them in a few words."
+        return found[0], ""
+
+    def complete_reminder(self, args: dict, withheld: frozenset[str], item: dict | None = None) -> tuple[str, ToolLine | None]:
+        """Tick one off. ``item`` is the reminder the gate was shown (``State._complete_reminder``)."""
+        if item is None:
+            item, problem = self.find_reminder(args, withheld)
+            if item is None:
+                return problem, None
+        self.state.reminder_done(item["id"])
         title = clean(item["title"], 80)
         return f"Asked their phone to tick off {title}. Tell them in a few words.", ToolLine(summary=f"ticked off {title}"[:70])

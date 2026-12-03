@@ -432,7 +432,7 @@ def test_june_completes_a_reminder_of_yours_only_when_you_ask(phone):
     assert tasks(phone) == []
     # After something was read in the turn, it waits for them to ask: a message can't tick off your reminders.
     for flag in ("read", "browsed", "fetched"):
-        assert use(phone, state, "complete_reminder", {flag: True}, title="Buy milk").endswith("so that waits: tell them what you'd save, and do it when they ask.")
+        assert "waits for their OK on the card" in use(phone, state, "complete_reminder", {flag: True}, title="Buy milk")
     assert tasks(phone) == []
     said, line, *_ = line_of(phone, state, "complete_reminder", title="buy MILK")
     assert said == "Asked their phone to tick off Buy milk. Tell them in a few words." and line.summary == "ticked off Buy milk"
@@ -537,3 +537,57 @@ def test_a_one_character_word_of_a_title_has_to_match_too(phone):
     assert use(phone, state, "complete_reminder", title="Charge USB-C cable").startswith("No open reminder matches")
     assert tasks(phone) == []
     assert use(phone, state, "complete_reminder", title="buy 12 pack of soda").startswith("Asked their phone to tick off Buy 12-pack of soda")
+
+
+# --- Devin's review of the gate's part ------------------------------------------------------------------------------
+
+
+def approve_and_wait(phone, proposal):
+    phone.post(f"/v1/proposals/{proposal.id}", json={"decision": "approve", "revision": proposal.revision})
+    return until(lambda: (p := phone.get(f"/v1/proposals/{proposal.id}").json())["status"] in ("done", "failed") and p)
+
+
+def test_a_card_that_waited_adds_the_due_time_it_showed(phone, monkeypatch):
+    state = june(phone)
+    monkeypatch.setattr(clock, "now", lambda: NOW)
+    _, _, _, proposal = line_of(phone, state, "add_to_reminders", {"read": True}, items=[{"title": "Call Dana", "due": "in 2 hours"}])
+    shown = proposal.details[0].value
+    monkeypatch.setattr(clock, "now", lambda: NOW + dt.timedelta(minutes=40))  # the owner takes their time
+    assert approve_and_wait(phone, proposal)["status"] == "done"
+    (task,) = tasks(phone)
+    assert task["reminder"]["due"] == (NOW + dt.timedelta(hours=2)).astimezone().isoformat(timespec="seconds") and "due" in shown
+
+
+def test_an_approved_add_with_no_phone_any_more_is_failed_not_done(phone):
+    state = june(phone)
+    _, _, _, proposal = line_of(phone, state, "add_to_reminders", {"read": True}, **GROCERIES)
+    state.phone.forget()  # Reminders was switched off while the card waited
+    assert approve_and_wait(phone, proposal)["status"] == "failed"
+    assert tasks(phone) == []
+
+
+def test_a_batch_of_long_notes_can_still_be_approved(phone):
+    state = june(phone)
+    items = [{"title": f"Item {n}", "notes": "n" * 400} for n in range(12)]  # more than 4000 characters on one card
+    _, _, _, proposal = line_of(phone, state, "add_to_reminders", {"read": True}, items=items)
+    assert proposal is not None and len(proposal.details) == 12 and tasks(phone) == []
+    assert approve_and_wait(phone, proposal)["status"] == "done" and len(tasks(phone)) == 12
+
+
+def test_an_owner_rule_for_a_title_holds_inside_a_batch_and_for_the_reminder_found(phone):
+    state = june(phone)
+    state.gate.sentinel.add_rule("reminders.add", "Pay *", "deny")
+    said = use(phone, state, "add_to_reminders", items=[{"title": "Buy milk"}, {"title": "Pay Dana"}])
+    assert "didn't happen" in said and tasks(phone) == []  # the second one is denied: none is added
+    state.gate.sentinel.add_rule("reminders.done", "Pay rent", "deny")
+    assert "didn't happen" in use(phone, state, "complete_reminder", title="rent")  # the query is "rent", the reminder is "Pay rent"
+    assert tasks(phone) == []
+
+
+def test_a_follow_up_after_a_read_ticks_a_reminder_off_on_a_card(phone):
+    """The turn after June read something from outside starts tainted by her own earlier reply: it asks on a card."""
+    state = june(phone)
+    said, _, _, proposal = line_of(phone, state, "complete_reminder", {"tainted": "earlier", "sources": {"earlier"}}, title="Pay rent")
+    assert proposal is not None and proposal.kind == "reminder" and "Pay rent" in proposal.details[0].value and tasks(phone) == []
+    assert approve_and_wait(phone, proposal)["status"] == "done"
+    assert [(t["kind"], t["reminder"]["external_id"]) for t in tasks(phone)] == [("reminder_done", "r1")]

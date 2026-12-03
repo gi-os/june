@@ -281,6 +281,16 @@ def fill_card(backend, card: dict, origin: str) -> Hand:
     return Hand("fill the card", lambda: backend.fill_card(card, origin), str)
 
 
+def reminders_added(tools, reminders: list[dict]) -> Hand:
+    """Add these (already worked out, and shown) to their Reminders app, through the phone."""
+    return Hand("add to Reminders", _sync(tools.add_to_reminders, {}, reminders))
+
+
+def reminder_ticked(tools, item: dict) -> Hand:
+    """Tick this reminder (already found, and shown) off in their Reminders app, through the phone."""
+    return Hand("tick off a reminder", _sync(tools.complete_reminder, {}, frozenset(), item))
+
+
 def agent_tool(tools, name: str, arguments: dict, turn: dict) -> Hand:
     """One of the agent tools (mail, calendar, drafts, things for later). Returns (what to tell the model, line)."""
     return Hand(name, lambda: tools.run(name, arguments, turn))

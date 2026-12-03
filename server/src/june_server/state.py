@@ -129,6 +129,7 @@ MOST_TASK_ROUNDS = 30  # a Desk task can take many more steps than a chat reply
 MOST_COMMAND = 2000  # longer than this can't be shown in full for approval
 MOST_CARRY_ON = 4000  # characters of a tool's result June is handed when she carries on after an OK
 MOST_SHOWN = 4000  # what a card for a note, a skill or a file can show in full
+MOST_REMINDERS_SHOWN = 20 * 900  # up to 20 reminders with their notes, shown in full on one card
 BROWSER_CARD = "card_browser"
 STANDALONE = ("msg_checkin_", "msg_say_", SCHEDULED)  # ids of what June says by herself, not as an answer
 
@@ -1210,6 +1211,8 @@ class State:
                 return await self._browser_tool(name, args, approver, turn, read_before)
             if name == "add_to_reminders":
                 return await self._add_to_reminders(args, approver, turn)
+            if name == "complete_reminder":
+                return await self._complete_reminder(args, approver, turn)
             if name in AGENT_TOOL_NAMES:
                 search_kind, counts = None, True
                 if name == "search_messages":
@@ -1277,7 +1280,7 @@ class State:
 
     async def _keep_after_ok(
         self, acted, hand, target: str, title: str, details: list, approver, turn: dict, done, *,
-        kind: str = "other", no: str = "They said no. Don't keep it.", skipped: str | None = None, outcome: str | None = None, summary: str | None = None,
+        kind: str = "other", no: str = "They said no. Don't keep it.", skipped: str | None = None, outcome: str | None = None, summary: str | None = None, most: int | None = None,
     ):
         """A note, a skill or a file the gate wants their OK for: an approval in a Desk task, a card in chat, showing
         all of it. ``done(value)`` says how it went once written: (ok, what to say)."""
@@ -1285,7 +1288,7 @@ class State:
             return self._not_done(acted.why_not)
         decision = acted.decision
         shown = "\n".join(f"{detail.label}: {detail.value}" for detail in details)
-        if len(shown) > MOST_SHOWN:
+        if len(shown) > (most or MOST_SHOWN):
             return f"That's too long to show them on a card ({len(shown)} characters), so it isn't kept. Say it in your reply instead.", None, None, None
         source = turn.get("tainted") if decision.rule == "taint" else ""
         why = self._WAITS.get(source, "You read something from outside") + ", so it" if source else "It"
@@ -1326,14 +1329,22 @@ class State:
 
     async def _add_to_reminders(self, args: dict, approver, turn: dict):
         """Add to their Reminders app (through the phone). The gate lets it through at once; after outside text in the
-        turn it shows them every item first: a card in chat, or an approval in a Desk task."""
+        turn it shows them every item first: a card in chat, or an approval in a Desk task. Each item is checked as its
+        own target (an owner's rule for one title holds in a batch), and its due time is worked out once, here."""
         try:
             reminders = self.agent_tools._reminders_to_add(args)
         except ValueError as problem:
             return str(problem), None, None, None
-        kind, target = hands.agent_kind("add_to_reminders", args)
-        hand = hands.agent_tool(self.agent_tools, "add_to_reminders", args, turn)
-        acted = await self.gate.act(kind, target, "", turn, hand, says=args)
+        if (problem := self.agent_tools._no_phone()) is not None:
+            return problem, None, None, None
+        asking = False
+        for reminder in reminders[1:]:  # the first is checked by ``act`` below, which counts it
+            decision = await self.gate.check("reminders.add", reminder["title"][:80], turn=turn, says=args, count=False)
+            if decision.denied:
+                return self._not_done(decision.reason)
+            asking = asking or decision.needs_approval
+        hand = hands.reminders_added(self.agent_tools, reminders)
+        acted = await self.gate.act("reminders.add", reminders[0]["title"][:80], "", turn, hand, says=args, ask_anyway=asking)
         if acted.ran:
             said, line = acted.value
             return said, line, None, None
@@ -1349,11 +1360,33 @@ class State:
         title = f"Add {len(reminders)} to your Reminders" if len(reminders) != 1 else "Add to your Reminders"
 
         def added(value) -> tuple[bool, str]:
-            return True, value[0]
+            said, line = value
+            return line is not None, said  # no line: nothing was queued (no phone any more)
 
         return await self._keep_after_ok(
-            acted, hand, target, title, details, approver, turn, added,
-            kind="reminder", no="They said no. Don't add them.", skipped="skipped adding to Reminders", outcome="Added", summary=", ".join(r["title"] for r in reminders),
+            acted, hand, reminders[0]["title"][:80], title, details, approver, turn, added,
+            kind="reminder", no="They said no. Don't add them.", skipped="skipped adding to Reminders", outcome="Added",
+            summary=", ".join(r["title"] for r in reminders), most=MOST_REMINDERS_SHOWN,
+        )
+
+    async def _complete_reminder(self, args: dict, approver, turn: dict):
+        """Tick one of their reminders off. Checked as the reminder it means (found first, so a rule for a title holds);
+        after outside text, including a reply of June's from before, it shows them which one on a card."""
+        item, problem = self.agent_tools.find_reminder(args, frozenset(turn.get("withheld") or ()) | self.agent_tools._in_kept_spaces(frozenset(turn.get("withheld") or ())))
+        if item is None:
+            return problem, None, None, None
+        title = clean(item["title"], 80)
+        hand = hands.reminder_ticked(self.agent_tools, item)
+        acted = await self.gate.act("reminders.done", title, "", turn, hand, says=args)
+        if acted.ran:
+            said, line = acted.value
+            return said, line, None, None
+        if not acted.waiting:
+            return self._not_done(acted.why_not)
+        return await self._keep_after_ok(
+            acted, hand, title, "Tick off a reminder", [ProposalDetail(id="reminder", label="Reminder", value=title, editable=False)], approver, turn,
+            lambda value: (True, value[0]), kind="reminder", no="They said no. Don't tick it off.", skipped="skipped ticking off a reminder",
+            outcome="Done", summary=title,
         )
 
     def _held(self, acted, turn: dict) -> tuple[str, None, None, None]:
