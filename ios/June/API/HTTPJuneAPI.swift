@@ -442,6 +442,46 @@ struct HTTPJuneAPI: JuneAPI {
         try await send(Device.self, makeRequest("PUT", "devices/keys", body: keys))
     }
 
+    // MARK: The gate, devices and autonomy
+
+    func gate() async throws -> Gate {
+        try await send(Gate.self, makeRequest("GET", "gate"))
+    }
+
+    func pauseGate(why: String?) async throws -> Gate {
+        try await send(Gate.self, makeRequest("POST", "gate/pause", body: PauseRequest(why: why)))
+    }
+
+    func resumeGate() async throws -> GateResume {
+        try await send(GateResume.self, makeRequest("POST", "gate/resume", body: EmptyBody()))
+    }
+
+    func devices() async throws -> [Device] {
+        try await send(TolerantList<Device>.self, makeRequest("GET", "devices")).elements
+    }
+
+    func unpairDevice(id: String) async throws {
+        // Ids start with `dev_`; anything else never goes into the path.
+        guard Self.isSafePathID(id) else { throw JuneAPIError.badResponse }
+        try await sendEmpty(makeRequest("DELETE", "devices/\(id)"))   // 204
+    }
+
+    func autonomy() async throws -> Autonomy {
+        try await send(Autonomy.self, makeRequest("GET", "settings/autonomy"))
+    }
+
+    func patchAutonomy(_ patch: AutonomyPatch) async throws -> AutonomyChange {
+        try await send(AutonomyChange.self, makeRequest("PATCH", "settings/autonomy", body: patch))
+    }
+
+    /// Letters, digits, `_` and `-`, up to 64: what an id is made of.
+    static func isSafePathID(_ id: String) -> Bool {
+        !id.isEmpty && id.count <= 64 && id.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-") }
+    }
+
+    private struct PauseRequest: Encodable, Sendable { var why: String? }
+    private struct EmptyBody: Encodable, Sendable {}
+
     // MARK: Live cards
 
     func todayStream() -> AsyncThrowingStream<TodayEvent, Error> {
