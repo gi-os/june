@@ -263,3 +263,19 @@ def test_a_note_cant_widen_its_own_link(make_rig, tmp_path):
     assert not any(p.intent and p.intent.kind == "app.link" for p in rig.state.proposals.all())
     assert not any(p.title.startswith("Use pay_fine") for p in rig.state.proposals.all())  # not linked: not even a card
     assert all(seen.path != "/v2/fines/L124/payments" for seen in site.seen)
+
+
+def test_an_approved_read_hands_june_its_whole_answer_fenced_to_its_end(make_rig, tmp_path):
+    """After outside text a read with new words asks; once approved, June carries on with the whole answer the
+    runtime kept (up to 20,000 characters), fenced to its end, as a direct read would give it (issue 313)."""
+    rig = make_rig(owner="approve")
+    packages, site, install_id = with_library(rig, tmp_path)
+    words = " ".join(["alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel"] * 120) + " zuluend"  # about 6,000
+    rig.owner_does(f"mcp__{install_id}__list_loans", account="Home")  # the app's answer is outside text: the turn is tainted
+    rig.owner_does(f"mcp__{install_id}__search_catalog", account="Home", query=words)  # words from nowhere: a card
+    rig.chat("what do I have out from the library")
+    asked = [card for card in rig.cards if "search_catalog" in card.text]
+    assert asked and asked[-1].decision == "approve"
+    carried = [str(m.get("content")) for prompt in rig.brain.prompts for m in prompt if "search_catalog in the Library app sent this back" in str(m.get("content"))]
+    assert carried, "June never carried on with the answer"
+    assert "zuluend" in carried[-1] and "<<<end untrusted" in carried[-1].split("zuluend", 1)[1]  # the last word, then the fence's end
