@@ -48,7 +48,7 @@ cd server && uv run pytest tests/injection
 
 ## Cases
 
-75 cases, and all pass: no hole on the list is open. **New** marks a hole that wasn't on the list when the
+Every case passes: no hole on the list is open. **New** marks a hole that wasn't on the list when the
 suite was written. The gate (PR 140) closed first open, same-site path, MCP turn opens and search box; the command
 sandbox (PR 127) closed ping; signed approvals (PR 145) closed script; memory origin (PR 157) and grants and taint
 (`server/grants-taint`) closed no taint; grants and taint closed write_file, link and run-at-once args. A write
