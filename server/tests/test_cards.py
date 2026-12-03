@@ -166,6 +166,31 @@ def test_a_charge_is_watched_until_it_settles_and_more_than_approved_counts(shop
     assert june.gate.sentinel.spent_today() == Decimal("42.90")  # the 40 cents over count too
 
 
+def test_a_warning_on_today_goes_when_the_charge_settles_at_what_was_approved_or_is_taken_back(shop):
+    client, june, fake, issuer = shop.client, shop.june, shop.fake, shop.issuer
+    shop.settled, shop.charges = False, "41.90"  # authorized low at first
+
+    def warned(card) -> bool:
+        return any(c["id"] == f"card_{card.id}" for c in client.get("/v1/today").json()["cards"])
+
+    _, _, proposal = buy(client, june)
+    assert approve(client, proposal)["status"] == "done"
+    card = june.cards.all()[0]
+    assert card.receipt == "differs" and warned(card)
+    issuer.settle("42.50")  # settles at what was approved
+    client.portal.call(june.cards.check)
+    assert card.receipt == "matched" and not warned(card)
+
+    shop.charges = "41.90"
+    _, _, second = buy(client, june)
+    assert approve(client, second)["status"] == "done"
+    other = june.cards.for_proposal(second.id)
+    assert other.receipt == "differs" and warned(other)
+    issuer.void()
+    client.portal.call(june.cards.check)
+    assert other.receipt == "none" and not warned(other)
+
+
 def test_a_charge_the_shop_takes_back_leaves_nothing_charged(shop):
     client, june, fake, issuer = shop.client, shop.june, shop.fake, shop.issuer
     shop.settled = False

@@ -2236,6 +2236,8 @@ class State:
                 actions=[Action(id="act_open_proposal", label="Show me", kind="approve", target=card.proposal_id)] if self.proposals.has(card.proposal_id) else [],
                 sources=[], created_at=clock.now(),
             ))  # fmt: skip
+        else:  # it settled at what was approved, or was taken back: an earlier warning is no longer true
+            self.today.remove(f"card_{card.id}")
 
     def _charged_more(self, card, extra) -> None:
         """A shop charged more than the approved total (a limit the card service rounded up): the extra counts toward
