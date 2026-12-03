@@ -38,6 +38,9 @@ async def live(socket: WebSocket) -> None:
         await socket.close(code=1008, reason="The live browser needs Tailscale or a secure connection")
         return
     token = bearer_token(socket.headers.get("authorization"))
+    # A token only. The live view types into signed-in pages, past every approval, and a browser's session cookie
+    # alone mustn't do that: a copied cookie may read and chat, never act (contract 0.11, Web client). The web client
+    # gets the live view once it can ask for the passkey to open it.
     if not token_is_known(socket, token):
         await socket.close(code=1008, reason="Missing or unknown device token")
         return
