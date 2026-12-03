@@ -950,8 +950,7 @@ class Packages:
         try:
             out, _ = await self.runtime.run_part(record, manifest, "view", request)
         except RunFailed as problem:
-            record.problem = "Couldn't refresh"
-            self.store.save(record)
+            self._view_outcome(install_id, "Couldn't refresh")
             log.info("%s view: %s", install_id, problem)
             return self.store.view(install_id)
         blocks = out.get("blocks") if isinstance(out.get("blocks"), list) else []
@@ -961,9 +960,19 @@ class Packages:
             except ValueError:
                 pass
         self.store.save_view(install_id, blocks[:200])
-        record.problem = ""
-        self.store.save(record)
+        self._view_outcome(install_id, "")
         return blocks[:200]
+
+    def _view_outcome(self, install_id: str, problem: str) -> None:
+        """Only the view's own outcome, on the record as it is now: a run takes seconds, and what changed meanwhile (an
+        approval, a pause) stands."""
+        try:
+            current = self.store.get(install_id)
+        except KeyError:
+            return
+        if current.problem != problem:
+            current.problem = problem
+            self.store.save(current)
 
     async def background(self, install_id: str, reason: str = "schedule") -> list[dict]:
         """One background run per account (or one for the app), each in a fresh room. ``app.run`` passes the gate
