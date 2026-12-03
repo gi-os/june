@@ -46,6 +46,8 @@ class StateHooks(Hooks):
             trusted_priority=True, links_vetted=True, app={"id": record.install_id, "title": record.name, "pebble": pebble}, note_id=note.id,
             stale_at=dt.datetime.fromisoformat(note.expires_at),
         )
+        if raised.status not in ("raised", "queued"):
+            self.state.today.remove(card_id)  # a repeat the stream turned away: the card it replaces, shown or waiting, goes too
         if raised.status == "unusable":  # words the stream won't carry (a link in them): it goes up as it did
             self.state.today.put(Card(id=card_id, kind="other", tag=record.name, pebble=pebble, title=record.name, body=text, actions=actions, sources=[],
                                       created_at=when))

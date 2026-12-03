@@ -410,3 +410,26 @@ def test_not_now_on_a_note_holds_only_that_note_of_that_app_and_account(real, no
     raise_note(real, a_note(id="ntf_3", account="a2", text="Dune is due Dec 5 on the other account"))
     raise_note(real, a_note(id="ntf_5", text="Dune is due Dec 5 once more"))  # the held note itself
     assert sorted(c["id"] for c in stream_cards(real, "app")) == ["card_ntf_2", "card_ntf_3", "card_ntf_4"]
+
+
+def test_a_repeat_the_stream_turns_away_takes_the_old_card_with_it(real, now, monkeypatch):
+    now["now"] = at(10)
+    raise_note(real, a_note())
+    assert len(stream_cards(real, "app")) == 1
+    raise_note(real, a_note(items=[], text="Dune is due Dec 5, still"))  # now it names nothing it rests on
+    assert stream_cards(real, "app") == []  # the old card isn't left standing for words that can't be shown
+
+
+def test_a_queued_note_repeated_with_a_link_in_it_leaves_no_old_entry_to_overwrite_the_plain_card(real, now, monkeypatch):
+    now["now"] = at(10)
+    monkeypatch.setattr(Stream, "_in_hours", lambda self, moment: False)
+    raise_note(real, a_note())
+    assert len(state(real).stream.queue) == 1
+    monkeypatch.setattr(Stream, "_in_hours", lambda self, moment: True)
+    raise_note(real, a_note(text="Renew it at library.example.org now"))  # a link in the words: the old plain card goes up
+    assert state(real).stream.queue == [] and "card_ntf_1" not in state(real).stream.items
+    (card,) = [c for c in real.get("/v1/today").json()["cards"] if c["id"] == "card_ntf_1"]
+    assert card["body"] == "Renew it at library.example.org now" and "stream" not in card
+    state(real).stream.release(now["now"])
+    (again,) = [c for c in real.get("/v1/today").json()["cards"] if c["id"] == "card_ntf_1"]
+    assert again["body"] == "Renew it at library.example.org now"  # a release doesn't bring the old words back
