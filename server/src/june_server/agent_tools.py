@@ -71,6 +71,12 @@ def _title_words(text: str) -> list[str]:
     return re.findall(r"[\w']+", text.casefold())
 
 
+def _in_order(asked: list[str], title: list[str]) -> bool:
+    """Whether the asked words all appear in the title, in that order (other words may lie between)."""
+    rest = iter(title)
+    return all(word in rest for word in asked)
+
+
 def _day(text: str, name: str) -> dt.date:
     try:
         return dt.date.fromisoformat(str(text).strip())
@@ -562,8 +568,13 @@ class AgentTools:
         words = _title_words(asked)  # every word, one-letter ones too: "6-pack" is not "12-pack", "USB-C" is not "USB-A"
         open_ones = self._open_reminders()
         exact = [i for i in open_ones if i["title"].strip().casefold() == asked.casefold()]
-        # Whole words only: "pay" and "rent" are in "Repay rental deposit" but it is not "Pay rent".
-        found = exact or [i for i in open_ones if words and set(words) <= set(_title_words(i["title"]))]
+        # Whole words only, in the order asked, each as often as asked: "pay" and "rent" are in "Repay rental deposit" but it
+        # is not "Pay rent", and "from savings to checking" is not "from checking to savings".
+        found = exact or [i for i in open_ones if words and _in_order(words, _title_words(i["title"]))]
+        if found and not exact:  # one that has the same words in another order is another candidate: then they are asked which
+            loose = [i for i in open_ones if set(words) <= set(_title_words(i["title"]))]
+            if len(loose) > len(found):
+                found = loose
         if not found:
             return None, "No open reminder matches that. Ask them which one they mean."
         if len(found) > 1:
