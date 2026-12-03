@@ -80,8 +80,9 @@ enum MockSigning {
     /// The proposal with its tier, a new intent for its revision, and the grants the sample server offers.
     static func withIntent(_ p: Proposal, content override: String? = nil) -> Proposal {
         var p = p
-        let (kind, target, origin) = p.id.hasPrefix("prop_policy_") ? ("policy.change", "gate", nil) : (kinds[p.id] ?? ("other", p.title, nil))
-        let tier: ApprovalTier = ["purchase", "mail.send", "command.run", "policy.change"].contains(kind) || p.cost != nil ? .auth : .tap
+        let (kind, target, origin) = p.id.hasPrefix("prop_job_") ? ("job.change", "job", nil)
+            : p.id.hasPrefix("prop_policy_") ? ("policy.change", "gate", nil) : (kinds[p.id] ?? ("other", p.title, nil))
+        let tier: ApprovalTier = ["purchase", "mail.send", "command.run", "policy.change", "job.change"].contains(kind) || p.cost != nil ? .auth : .tap
         if p.expiresAt == nil { p.expiresAt = Date.now.addingTimeInterval(24 * 3600) }
         var fields: [String: Intent.Value] = [
             "v": .number(Intent.version), "proposal_id": .string(p.id), "revision": .number(p.revision ?? 1),

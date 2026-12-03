@@ -118,6 +118,18 @@ protocol JuneAPI: PhoneTaskServer {
     /// `PATCH /settings/autonomy`: a stricter choice applies at once, a looser one comes back as a proposal.
     func patchAutonomy(_ patch: AutonomyPatch) async throws -> AutonomyChange
 
+    // Jobs (v0.11). An older server answers 404.
+    /// `GET /jobs`: soonest first, paused ones last.
+    func jobs() async throws -> [Job]
+    /// `GET /jobs/{id}/runs`, newest first.
+    func jobRuns(id: String, before: String?, limit: Int) async throws -> JobRuns
+    /// `PATCH /jobs/{id}`: pause and resume at once; a time or prompt on a job that acts is a proposal to sign.
+    func patchJob(id: String, patch: JobPatch) async throws -> JobChange
+    /// `POST /jobs/{id}/run`: starts a run as if its time had come.
+    func runJob(id: String) async throws -> Job
+    /// `DELETE /jobs/{id}`: app jobs, check-ins and the nightly work can't be deleted (409).
+    func deleteJob(id: String) async throws
+
     // Live cards (v0.3)
     func todayStream() -> AsyncThrowingStream<TodayEvent, Error>
     func cardAction(cardId: String, actionId: String) async throws -> Card

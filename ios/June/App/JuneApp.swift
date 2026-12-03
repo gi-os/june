@@ -11,6 +11,7 @@ struct JuneApp: App {
     @State private var money: MoneyStore
     @State private var apps: AppsStore
     @State private var desk: DeskStore
+    @State private var jobs: JobsStore
     @State private var pinned: PinnedStore
     @State private var threads: ThreadsStore
     @State private var gate: GateStore
@@ -38,6 +39,7 @@ struct JuneApp: App {
         }
         _apps = State(initialValue: appsStore)
         _desk = State(initialValue: DeskStore(app: app))
+        _jobs = State(initialValue: JobsStore(app: app))
         _pinned = State(initialValue: PinnedStore(app: app))
         _threads = State(initialValue: ThreadsStore(app: app))
         let gateStore = GateStore(app: app)
@@ -64,6 +66,7 @@ struct JuneApp: App {
                 .environment(money)
                 .environment(apps)
                 .environment(desk)
+                .environment(jobs)
                 .environment(pinned)
                 .environment(threads)
                 .environment(gate)
@@ -79,7 +82,7 @@ struct JuneApp: App {
                 // A new connection (sample data on or off, another server): forget what the stores hold.
                 .onChange(of: store.apiVersion) {
                     setupStore.reset(); actions.reset(); liveCards.reset()
-                    privacy.reset(); meetings.reset(); money.reset(); apps.reset(); desk.reset(); pinned.reset(); threads.reset(); gate.reset(); reminders.reset()
+                    privacy.reset(); meetings.reset(); money.reset(); apps.reset(); desk.reset(); jobs.reset(); pinned.reset(); threads.reset(); gate.reset(); reminders.reset()
                     Task { await PhoneTasks.run() }
                     Task { await threads.load() }
                     // Settings may be open (pairing from it): ask the new server about its gate and devices again.
