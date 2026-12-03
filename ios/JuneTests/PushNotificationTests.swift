@@ -341,3 +341,63 @@ struct PushWakeTests {
         #expect(modes.contains("audio"))   // still there
     }
 }
+
+/// The silent push that says the phone has tasks, as the server sends it.
+@MainActor
+@Suite(.serialized)
+struct PhoneTasksWakeTests {
+    @Test func onlyAPushSayingThereAreTasksIsWanted() {
+        #expect(PhoneTasks.wants(["aps": ["content-available": 1], "june": ["tasks": true]]))
+        #expect(!PhoneTasks.wants(["aps": ["content-available": 1]]))
+        #expect(!PhoneTasks.wants(["june": ["tasks": false]]))
+        #expect(!PhoneTasks.wants(["june": ["link": "june://today"]]))
+    }
+
+    @Test func iosIsToldHowTheWakeWent() {
+        #expect(PhoneTasks.result(for: PhoneTaskOutcome(done: 2, failed: 0)) == .newData)
+        #expect(PhoneTasks.result(for: PhoneTaskOutcome(done: 2, failed: 1)) == .failed)
+        #expect(PhoneTasks.result(for: PhoneTaskOutcome(done: 0, failed: 0, skipped: 3)) == .noData)
+        #expect(PhoneTasks.result(for: PhoneTaskOutcome()) == .noData)
+    }
+
+    @Test func aPushThatIsNotAboutTasksRunsNothing() async {
+        #expect(await PhoneTasks.wake(["aps": ["content-available": 1]]) == .noData)
+        #expect(await PhoneTasks.wake(["june": ["link": "june://today"]]) == .noData)
+    }
+
+    private static let tasksPush: [AnyHashable: Any] = ["aps": ["content-available": 1], "june": ["tasks": true]]
+
+    @Test func aWakeThatFinishesAnswersFromTheOutcome() async {
+        #expect(await PhoneTasks.wake(Self.tasksPush, work: { _ in PhoneTaskOutcome(done: 1) }) == .newData)
+        #expect(await PhoneTasks.wake(Self.tasksPush, work: { _ in PhoneTaskOutcome(done: 1, failed: 1) }) == .failed)
+        #expect(await PhoneTasks.wake(Self.tasksPush, work: { _ in PhoneTaskOutcome() }) == .noData)
+    }
+
+    @Test func aWakeAnswersOnTimeWhenTheNetworkDoesNot() async {
+        // The work waits far longer than the budget (a request that never returns): iOS still gets its answer.
+        let started = ContinuousClock.now
+        let result = await PhoneTasks.wake(Self.tasksPush, budget: .milliseconds(150), work: { _ in
+            try? await Task.sleep(for: .seconds(20))
+            return PhoneTaskOutcome(done: 1)
+        })
+        #expect(result == .failed)
+        #expect(ContinuousClock.now - started < .seconds(5))
+    }
+
+    @Test func noNewTaskStartsInTheLastSecondsOfTheBudget() async {
+        final class Box: @unchecked Sendable { var deadline: Date? }
+        let box = Box()
+        let before = Date()
+        _ = await PhoneTasks.wake(Self.tasksPush, budget: .seconds(25), work: { deadline in box.deadline = deadline; return PhoneTaskOutcome() })
+        let stop = try? #require(box.deadline)
+        // About 20 seconds out: the 25-second budget less the 5 seconds kept back.
+        let wait = (stop ?? before).timeIntervalSince(before)
+        #expect(wait > 19 && wait < 21)
+    }
+
+    @Test func theFirstOfTwoReturnsAndTheLateOneIsIgnored() async {
+        #expect(await First.of({ 7 }, orNilAfter: .seconds(5)) == 7)
+        let slow: Int? = await First.of({ try? await Task.sleep(for: .seconds(10)); return 1 }, orNilAfter: .milliseconds(50))
+        #expect(slow == nil)
+    }
+}

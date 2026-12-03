@@ -133,6 +133,18 @@ close_after_minutes = 60                 # an unused card is closed after this l
 # get_tool = "get_meeting"      # called with the service's meeting id
 # get_arg = "id"
 
+# A work Microsoft 365 account (Outlook mail, calendar and contacts), read only.
+# Off until client_id is set. It needs work_accounts = true above. client_id is the
+# Application (client) ID of an app registration you make yourself: multitenant, a
+# "Mobile and desktop" redirect june://oauth/callback, public client flows off,
+# delegated Mail.Read, Calendars.Read, Contacts.Read, User.Read, offline_access and
+# openid, no secret. tenant (optional) pins your work tenant's id from the first
+# sign-in. The tokens go in data_dir/secrets. Can't be connected while [zones] Keys
+# is on yet. See issue 391.
+# [outlook]
+# client_id = ""
+# tenant = ""
+
 [checkins]
 # June looks at your day by herself and speaks up only when something is worth it:
 # a chat message and a Today card, never a push notification. Needs a brain: the GPU box or Claude.
