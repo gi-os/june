@@ -8,7 +8,7 @@ June runs on a computer at home and talks to the app on your iPhone. Setup takes
 - An iPhone with the June app (see "Install the app on your iPhone" in the [README](../README.md)).
 - A brain for June. Pick one:
   - **An Anthropic API key.** The easiest choice. Make an account at [console.anthropic.com](https://console.anthropic.com), add a few dollars of credit, and create a key. You pay for what June uses. Set a monthly limit there if you want one.
-  - **A model server on your network**, like LM Studio or Ollama, on this computer or another. It must speak the OpenAI API (both do). Nothing leaves your home.
+  - **A model server on your network**, on this computer or another: [llama.cpp](https://github.com/ggml-org/llama.cpp) or [Lemonade](https://github.com/lemonade-sdk/lemonade) (both open source), LM Studio, or anything else that speaks the OpenAI API with tool calls. Nothing leaves your home. [server/docs/models.md](../server/docs/models.md) shows how to install each one and which models to start with.
 
 ## Install
 
@@ -28,7 +28,7 @@ It installs June, downloads the browser June uses, and starts the setup. It does
 2. **Your name.** What June calls you. You can skip it.
 3. **June's brain.**
    - *Claude:* paste your API key. You will not see it as you paste. June checks it with one small call and says "Key works". The key is saved only on this computer, in a file only you can read (`api_key_file` in the settings; June will not use a key file other people can read). Your messages go to Anthropic when Claude answers. What you keep home in Settings never does. See [server/docs/claude.md](../server/docs/claude.md).
-   - *A model on this network:* enter the server's address (LM Studio is `http://localhost:1234/v1`, Ollama is `http://localhost:11434/v1`), then pick the main model and a faster one for quick jobs.
+   - *A model on this network:* pick the program that serves it (llama.cpp is the default; Lemonade shows up on a Ryzen AI machine or when it already answers; LM Studio and other servers work too). Setup suggests the usual address for it (`http://localhost:9931/v1` for llama.cpp, `http://localhost:13305/v1` for Lemonade, `http://localhost:1234/v1` for LM Studio), checks that the server answers, lists its models, and lets you pick the main model and a faster one for quick jobs. Setup downloads no models. If nothing answers, it tells you what to start, and [server/docs/models.md](../server/docs/models.md) has the settings June needs from the server.
 4. **How the phone reaches June.**
    - *Home network only:* works on your Wi-Fi at home, with nothing to install. The phone and this computer must be on the same Wi-Fi.
    - *Tailscale:* works anywhere, and the connection is private and encrypted. Install [Tailscale](https://tailscale.com/download) on this computer and your iPhone and sign in to both. Setup finds this computer's address and turns it on.

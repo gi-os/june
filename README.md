@@ -63,6 +63,7 @@ To put the app out for other people, see [docs/app-store.md](docs/app-store.md):
 - [docs/PLAN.md](docs/PLAN.md): phases, owners, checks
 - [docs/api.md](docs/api.md): the contract between the app and the server
 - [docs/design.md](docs/design.md): look, colors, type, screens
+- [docs/personality.md](docs/personality.md): how June's personality starts plain and grows with you
 - [docs/app-store.md](docs/app-store.md): TestFlight, the App Store listing and review notes
 
 ## Paintings

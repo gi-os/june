@@ -131,8 +131,9 @@ _DASH = re.compile(r"\s*[—–]\s*")
 
 def chat_tidy(text: str) -> str:
     """The two slips a model makes most in chat, fixed by hand instead of a rewrite:
-    em dashes become commas, and the full stop at the very end goes ("no period at
-    the end", SOUL.md). An ellipsis, a question mark or a full stop inside stays."""
+    em dashes become commas, and the full stop at the very end goes ("No full stop
+    at the end of a text", SOUL.md). An ellipsis, a question mark or a full stop
+    inside stays."""
     text = _DASH.sub(", ", text.strip())
     if text.endswith(".") and not text.endswith(".."):
         text = text[:-1].rstrip()
