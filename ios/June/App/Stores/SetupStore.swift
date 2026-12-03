@@ -18,15 +18,31 @@ final class SetupStore {
     private(set) var notes: [String: String] = [:]
     /// Sources whose phone permission was refused, so the screen can offer Settings.
     private(set) var denied: Set<String> = []
+    /// Every connector the server knows (`GET /setup/connectors`), for "More to Connect". Nil until loaded.
+    private(set) var connectors: [Source]?
+    /// Connectors whose sign-in did not end with the service connected: their row says so and offers Try Again.
+    private(set) var failed: Set<String> = []
+    /// A connect that a link (a Today card) started and that did not work. The root view asks about it.
+    var linkFailure: ConnectFailure?
+    /// A Today card's Connect for a connector that is signed in and waits for the owner's OK. The root view asks what to do.
+    var waitingLink: Source?
 
     /// `-JuneSetup YES` opens the setup sheet at launch, even with sample data.
     var forceShow: Bool { LaunchFlags.bool("JuneSetup") }
 
-    @ObservationIgnored private let webAuth = WebAuth()
+    @ObservationIgnored var signIn: any SignIn = WebAuth()
+    /// After a sign-in ends, `/setup` is read up to this many times, this far apart, until the source is on or has failed.
+    @ObservationIgnored var settleAttempts = 5
+    @ObservationIgnored var settleDelay: Duration = .seconds(1)
+    /// Called once a connector is on, so Today can drop or change the card that suggested it.
+    @ObservationIgnored var onConnected: (@MainActor () -> Void)?
     @ObservationIgnored private unowned let app: AppStore
     init(app: AppStore) { self.app = app }
 
-    func reset() { setup = nil; questions = []; profile = []; styleCheck = nil; busy = []; notes = [:]; denied = []; errorMessage = nil }
+    func reset() {
+        setup = nil; questions = []; profile = []; styleCheck = nil; busy = []; notes = [:]; denied = []; errorMessage = nil
+        connectors = nil; failed = []; linkFailure = nil; waitingLink = nil
+    }
 
     private func client() throws -> any JuneAPI {
         guard let api = app.api else { throw JuneAPIError.notConfigured }
@@ -69,14 +85,36 @@ final class SetupStore {
     }
 
     /// Call again every few seconds while the stage is `reading` to keep progress fresh.
-    func loadSetup() async {
+    /// `quiet` keeps a failed read from raising an alert (a check that runs while a sign-in page is open).
+    func loadSetup(quiet: Bool = false) async {
         let version = app.apiVersion
         do {
             let value = try await client().setup()
             guard !Task.isCancelled, app.apiVersion == version else { return }
             setup = value
             app.setup = value
-        } catch { fail(error) }
+        } catch { if !quiet { fail(error) } }
+    }
+
+    /// The full list for "More to Connect". `quiet`: a server without connectors (before 0.9) just shows none.
+    func loadConnectors(quiet: Bool = false) async {
+        let version = app.apiVersion
+        do {
+            let value = try await client().connectors()
+            guard !Task.isCancelled, app.apiVersion == version else { return }
+            connectors = value
+        } catch { if !quiet { fail(error) } }
+    }
+
+    /// What `/setup` says about a source right now. Nil when it is not listed, which is how an `off` connector looks.
+    func status(of id: String) -> Source.Status? {
+        setup?.sources.first { $0.id == id }?.status
+    }
+
+    /// Setup, and the full connector list too once someone has opened it.
+    private func refresh(after source: Source) async {
+        await loadSetup()
+        if source.isConnector, connectors != nil { await loadConnectors() }
     }
 
     func loadQuestions() async {
@@ -94,7 +132,7 @@ final class SetupStore {
         defer { busy.remove(source.id) }
         do {
             let response = try await client().connectSource(id: source.id)
-            await loadSetup()
+            await refresh(after: source)
             return response
         } catch { fail(error); return nil }
     }
@@ -102,7 +140,8 @@ final class SetupStore {
     func disconnect(_ source: Source, forget: Bool = false) async {
         busy.insert(source.id)
         defer { busy.remove(source.id) }
-        do { try await client().disconnectSource(id: source.id, forget: forget); await loadSetup() } catch { fail(error) }
+        failed.remove(source.id)
+        do { try await client().disconnectSource(id: source.id, forget: forget); await refresh(after: source) } catch { fail(error) }
     }
 
     /// Sends a batch of phone items (up to 500). Returns what the server took and refused.
@@ -111,17 +150,36 @@ final class SetupStore {
     }
 
     /// Connects a source and does what the server asks: sign in on the web, read the phone, or point to the Mac.
-    func connectAndRun(_ source: Source) async {
+    /// `signInAgain`: the owner chose to start over for a connector that waits for their OK (it replaces that approval).
+    /// Without it, a connector that is signed in and waiting is left alone, because a new sign-in would make its approval
+    /// useless. `source` is what the caller just read: a Today link reads the connector fresh first, so a connector that
+    /// was denied (and is off again) is not held back by older Setup data.
+    func connectAndRun(_ source: Source, signInAgain: Bool = false) async {
+        if source.isWaitingForApproval, !signInAgain { return }
         notes[source.id] = nil
         denied.remove(source.id)
-        guard let response = await connect(source) else { return }
+        failed.remove(source.id)
+        // The client that starts a sign-in is the one that finishes it: the server refuses a callback from any other device.
+        let starter = SignInStarter(api: app.api, version: app.apiVersion)
+        guard let response = await connect(source) else {
+            if source.isConnector { failed.insert(source.id) }
+            return
+        }
         switch response.next {
         case .done:
-            break
+            if source.isConnector { await settle(source) }
         case .openUrl:
-            if let text = response.url, let url = URL(string: text) {
+            guard let text = response.url, let url = URL(string: text),
+                  let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http" else {
+                if source.isConnector { failed.insert(source.id) }
+                return
+            }
+            if source.isConnector {
+                await signInConnector(source, at: url, started: starter)
+            } else {
                 busy.insert(source.id)
-                await webAuth.signIn(url: url)
+                let callback = await signIn.signIn(url: url, finishWhen: nil)
+                await finish(callback, for: source, started: starter)
                 busy.remove(source.id)
                 await loadSetup()
             }
@@ -129,6 +187,95 @@ final class SetupStore {
             await runPhone(source)
         case .onMac:
             notes[source.id] = "On the Mac, give June Full Disk Access."
+        }
+    }
+
+    // MARK: Connectors
+
+    /// Shows the service's sign-in. It closes by itself once the server has the sign-in; if the person closes it first,
+    /// `settle` finds out what came of it.
+    private func signInConnector(_ source: Source, at url: URL, started: SignInStarter) async {
+        busy.insert(source.id)
+        defer { busy.remove(source.id) }
+        let callback = await signIn.signIn(url: url) { [weak self] in
+            guard let self else { return true }
+            await self.loadSetup(quiet: true)
+            return self.status(of: source.id) == .on
+        }
+        let sent = await finish(callback, for: source, started: started)
+        await settle(source)
+        // `settle` forgets a failure while the source still says "connecting", so the callback's is put back after it.
+        if !sent { failed.insert(source.id) }
+    }
+
+    /// The client that started a sign-in, and the connection it belonged to.
+    private struct SignInStarter { let api: (any JuneAPI)?; let version: Int }
+
+    /// A sign-in that came back to `june://oauth/callback` (contract 0.11) is finished by the server, which holds the PKCE
+    /// verifier. `callback` is whatever address the sheet ended with: only a callback that `OAuthCallback` accepts is sent,
+    /// to the server that started the sign-in and by the same client, never to a connection made since. The app never sees
+    /// a token. Returns false when the server did not take it (the sign-in has to be started again).
+    @discardableResult
+    private func finish(_ callback: URL?, for source: Source, started: SignInStarter) async -> Bool {
+        guard let callback, let answer = OAuthCallback(url: callback) else { return true }   // none came back, or not this one
+        guard let api = started.api, app.apiVersion == started.version else {
+            notes[source.id] = Self.startAgain
+            return false
+        }
+        do {
+            try await api.oauthCallback(answer)
+            return true
+        } catch JuneAPIError.server(let status, _, _) where status == 404 || status == 409 {
+            // Unknown, already used, or older than ten minutes.
+            notes[source.id] = Self.startAgain
+        } catch {
+            if !error.isCancellation { notes[source.id] = error.userMessage }
+        }
+        return false
+    }
+
+    private static let startAgain = "Start the sign-in again"
+
+    /// After a sign-in: reads `/setup` until the source is on or has an error. One that is not on and not an error after
+    /// a few tries is left as it is: still "Connecting" (the page was closed first, or the server is slow), and Setup
+    /// keeps checking. One that is off again, or has an error, did not connect.
+    private func settle(_ source: Source) async {
+        var status: Source.Status?
+        for attempt in 0..<max(settleAttempts, 1) {
+            if attempt > 0 {
+                try? await Task.sleep(for: settleDelay)
+                if Task.isCancelled { break }
+            }
+            await loadSetup(quiet: true)
+            status = self.status(of: source.id)
+            if status == .on || status == .error { break }
+        }
+        if Task.isCancelled { return }
+        if connectors != nil { await loadConnectors() }
+        if status == .connecting || status == .on { failed.remove(source.id) } else { failed.insert(source.id) }
+        if status == .on { onConnected?() }
+    }
+
+    /// `june://connect/<id>` from a Today card's button: connects that connector from anywhere in the app. Only connectors
+    /// (apps June signs in to through their own page). A phone source, such as Contacts or Photos, is never started by a
+    /// link: that takes its own switch in Setup. If it does not end connected, asks about it.
+    func connectLink(_ id: String, signInAgain: Bool = false) async {
+        if setup == nil { await loadSetup(quiet: true) }
+        await loadConnectors()
+        let source = connectors?.first { $0.id == id && $0.isConnector }
+        guard let source else {
+            linkFailure = ConnectFailure(id: id, name: nil, reason: nil)
+            errorMessage = nil
+            return
+        }
+        guard source.status != .on else { return }
+        // Waiting for the owner's OK: say so and let them choose, instead of signing in again behind an open approval.
+        if source.isWaitingForApproval, !signInAgain { waitingLink = source; return }
+        errorMessage = nil
+        await connectAndRun(source, signInAgain: signInAgain)
+        if failed.contains(id) || errorMessage != nil {
+            linkFailure = ConnectFailure(id: id, name: source.name, reason: errorMessage)
+            errorMessage = nil
         }
     }
 
