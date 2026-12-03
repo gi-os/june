@@ -219,8 +219,16 @@ def command(commands: _commands.Commands, line: str, *, shell: bool, folder: str
     return hand
 
 
-def write_file(workspace, path: str, content: str) -> Hand:
-    return Hand("write a file", _sync(_commands.write_file, workspace, path, content), lambda said: "ok" if said.startswith("Wrote") else "not written")
+def write_file(workspace, path: str, content: str, *, before: Callable[[], Any] | None = None) -> Hand:
+    """``before`` is called right before the file is written, when the write really happens (after any approval), so
+    what it looks at is what the write replaces."""
+
+    def write() -> str:
+        if before is not None:
+            before()
+        return _commands.write_file(workspace, path, content)
+
+    return Hand("write a file", _sync(write), lambda said: "ok" if said.startswith("Wrote") else "not written")
 
 
 def remember(state, about: str, kind: str, fact: str, said: str, *, cloud: bool, origin: str | None = None, asked_for: bool = False) -> Hand:
@@ -232,8 +240,8 @@ def remember(state, about: str, kind: str, fact: str, said: str, *, cloud: bool,
 
 
 def save_skill(skills, name: str, description: str, instructions: str) -> Hand:
-    """Returns (skill, new, commit), as ``SkillStore.save`` does."""
-    return Hand("save a skill", _sync(skills.save, name, description, instructions))
+    """Returns (skill, new, commit, changed), as ``SkillStore.save_noting`` does."""
+    return Hand("save a skill", _sync(skills.save_noting, name, description, instructions))
 
 
 def goto(backend, url: str) -> Hand:

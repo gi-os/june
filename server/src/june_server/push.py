@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import dataclasses
 import datetime as dt
 import hashlib
 import json
@@ -53,6 +54,7 @@ log = logging.getLogger("june.push")
 KINDS = ("needs_you", "reminders", "done", "suggestions", "recap")
 GENERIC_TITLE = "June has something for you"
 COMMAND_PROPOSAL = "prop_cmd_"  # the ids of "Run a command" proposals (see State._run_command)
+DESK_PROPOSAL = "prop_apr_"  # a Desk task's approval: prop_apr_<task number>_<n> (see State._desk_proposal)
 
 # Notification categories. The app registers these same ids (see server/docs/notifications.md).
 CATEGORY_APPROVE = "june.needs_you"  # a proposal to approve or deny from the lock screen: Approve, Deny
@@ -68,6 +70,7 @@ SWEEP_SECONDS = 30.0
 MOST_TITLE, MOST_BODY = 80, 140
 LEDGER_DAYS = 30
 MOST_TRIES = 3  # a push that keeps failing for a reason that may pass is tried this many times, then dropped
+HELD_FOR = dt.timedelta(hours=6)  # a push the gate held back is looked at again for this long
 RECENT_REMINDER = dt.timedelta(hours=12)  # a reminder that came due longer ago than this isn't pushed late
 DATE_ONLY_REMINDER_AT = "09:00"  # a reminder with a day and no time comes through at this hour
 
@@ -454,6 +457,9 @@ class Note:
     category: str = CATEGORY_INFO
     expires: dt.datetime | None = None
     private: bool = False  # it comes from what stays home: say only GENERIC_TITLE
+    # The privacy categories of what its words were made from (a reminder's facts from memory). When set, it is checked
+    # again each time it is looked at, against the settings of that moment: it may wait a while before it is sent.
+    categories: tuple[str, ...] = ()
 
 
 def one_line(text: str | None, most: int) -> str:
@@ -493,6 +499,7 @@ class Notifier:
         self._lock = asyncio.Lock()  # one note at a time, so one card can't be pushed twice at once
         self._jobs: list[asyncio.Task] = []
         self._tries: Counter[str] = Counter()
+        self._held: dict[str, tuple[Note, dt.datetime]] = {}  # queued notes the gate (or the quiet hours) held back
         self._suggested: set[str] = set()
         # Whether a phone, by its key in the store, is still paired. Set by the app; a phone that was unpaired, here or
         # with ``june devices revoke``, gets nothing and its token goes.
@@ -527,7 +534,10 @@ class Notifier:
                 if isinstance(note, Wake):
                     await self.send_wake(note)
                 else:
-                    await self.process(note)
+                    if await self.process(note) == "held":
+                        # June is paused or at her limit (or it waits for the quiet hours to end): kept, and tried
+                        # again at the next sweep, until it is too old to be worth it.
+                        self._held[note.key] = (note, clock.now())
             except asyncio.CancelledError:
                 raise
             except Exception as problem:  # a push that fails never takes June down
@@ -598,12 +608,23 @@ class Notifier:
         its push comes under ``suggestions``. Call it before or right after adding the proposal."""
         self._suggested.add(proposal_id)
 
+    @staticmethod
+    def is_desk(proposal) -> bool:
+        """A Desk task's approval: approving it only lets the task go on."""
+        return proposal.id.startswith(DESK_PROPOSAL)
+
+    @staticmethod
+    def desk_task_of(proposal) -> str:
+        """The Desk task a Desk approval belongs to (``prop_apr_0007_1`` is ``task_0007``)."""
+        return "task_" + proposal.id.removeprefix(DESK_PROPOSAL).rsplit("_", 1)[0]
+
     def proposal_changed(self, proposal) -> None:
         if self.apns is None:
             return
         if proposal.status == "waiting":
             self.wake()
-        elif proposal.status in ("done", "failed"):
+        elif proposal.status in ("done", "failed") and not self.is_desk(proposal):
+            # A Desk approval is only the task being let go on: the task's own outcome is what gets a "done" push.
             self.notify(self.done_note(proposal))
 
     def browser_changed(self, state: str, note: str | None) -> None:
@@ -653,7 +674,8 @@ class Notifier:
         """The privacy categories of what these wiki pages hold: where their facts came from (mail, Messages, notes...),
         visits (location) and contacts. Kept with whatever is written from them, so a push of it can be checked later.
         ``words`` are the ones the pages were looked up with: only the facts a prompt shows for them count, since the
-        model saw no others (``brain.describe`` chooses a few of a page's facts)."""
+        model saw no others (``brain.describe`` chooses a few of a page's facts). A page's summary is shown whole and
+        may have been written from any of its facts, so a page with a summary counts for all of them."""
         from .brain import SOURCE_CATEGORY, _chosen
 
         importer = self.state.importer
@@ -662,7 +684,7 @@ class Notifier:
         for page in pages:
             if page.id in contacts:
                 found.add("contacts")
-            for fact in page.facts if words is None else _chosen(page, words):
+            for fact in page.facts if (words is None or page.summary) else _chosen(page, words):
                 if fact.source is not None:
                     found.add(SOURCE_CATEGORY.get(fact.source.kind, fact.source.kind))
                 if fact.id in visits:
@@ -689,17 +711,21 @@ class Notifier:
         card = next((card for card in self.state.today.cards.values() if card.proposal_id == proposal.id), None)
         card_id = card.id if card else self.state.life.waiting_card(proposal).id
         suggested = proposal.id in self._suggested
-        private = self.proposal_private(proposal)
+        # A command's, or a Desk step's, title and line are written by the model while it may have read anything, and
+        # carry no sources to check: fixed words only, and then there is nothing in them to keep home.
+        fixed = proposal.id.startswith(COMMAND_PROPOSAL) or self.is_desk(proposal)
+        private = bool(proposal.cost) if fixed else self.proposal_private(proposal)
         return Note(
             kind="suggestions" if suggested else "needs_you",
             key=card_id,
-            title=proposal.title,
-            # A command's one line is written by the model while it may have read anything: no words of it go out.
-            body=None if proposal.id.startswith(COMMAND_PROPOSAL) else proposal.summary,
+            title="A task needs your OK" if self.is_desk(proposal) else proposal.title,
+            body=None if fixed else proposal.summary,
             card_id=card_id,
             proposal_id=proposal.id,
             revision=proposal.revision,
-            category=CATEGORY_OPEN if proposal.cost else CATEGORY_APPROVE,
+            # Money, and anything that must be signed with Face ID (every command), is approved in the app: a revision
+            # alone from the lock screen would be refused.
+            category=CATEGORY_OPEN if proposal.cost or getattr(proposal, "tier", None) == "auth" else CATEGORY_APPROVE,
             expires=proposal.expires_at,
             private=private,
         )
@@ -772,6 +798,7 @@ class Notifier:
                     body="Reminder",
                     card_id=f"card_{_id('reminder:' + str(item.get('id')))}",
                     private=self.is_private(categories=("task",), text=title),
+                    categories=("task",),
                 )
             )
         return notes
@@ -793,12 +820,19 @@ class Notifier:
             return
         now = now or clock.now()
         notes: list[Note] = []
+        for key, (held, since) in list(self._held.items()):
+            if now - since > HELD_FOR or (held.expires is not None and held.expires <= now):
+                del self._held[key]
+            elif await self.process(held, now) != "held":
+                del self._held[key]
         waiting = self.state.proposals.all("waiting")
         notes += [self.waiting_note(proposal) for proposal in waiting]
         if self.state.browser.state == "needs_you":
             notes.append(self.browser_note())
+        asking = {self.desk_task_of(proposal) for proposal in waiting if self.is_desk(proposal)}
         for task in self.state.tasks.all():
-            if task.status == "needs_you":
+            # A Desk approval is a proposal too, and already has its own alert: one for the step, not two.
+            if task.status == "needs_you" and task.id not in asking:
                 notes.append(self.task_waiting_note(task))
         if self.state.real:
             notes += self.reminder_notes(now)
@@ -829,6 +863,8 @@ class Notifier:
                 return "off"
             if note.expires is not None and note.expires <= now:
                 return "expired"
+            if note.categories and not note.private and self.is_private(categories=note.categories, text=f"{note.title} {note.body or ''}"):
+                note = dataclasses.replace(note, private=True)  # kept home by today's settings, whatever they were when it was made
             if in_quiet_hours(settings, now) and note.kind != "reminders":
                 if note.kind == "needs_you":
                     return "held"  # waits for the end of the quiet hours, unless it expires first

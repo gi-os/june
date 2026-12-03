@@ -750,3 +750,170 @@ def test_only_the_facts_the_model_saw_decide_what_a_reminder_was_made_from(pushi
     turn = {}
     tool(client, "search_memory", turn=turn, query="colour")
     assert "messages" not in turn["touched"]
+
+
+# --- Devin's third review: the gate, Face ID and Desk approvals ----------------------------------------------------------------
+
+
+def test_the_old_words_of_a_file_are_looked_at_when_it_is_written_not_when_it_was_asked(real, real_settings):
+    """A write that waits for an approval is written later: the owner may have changed the file meanwhile."""
+    import asyncio
+
+    from june_server import gate as hands
+
+    path = workspace(real_settings, "notes.txt")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("draft")
+    seen = {}
+    hand = hands.write_file(state(real).commands.workspace, "notes.txt", "June's replacement", before=lambda: seen.update(before=state(real).changes.file_before("notes.txt")))
+    path.write_text("revised draft")  # you saved it while the approval was waiting
+    assert seen == {}
+    run(real, hand._go)  # approved: it is written now
+    assert seen["before"] == (True, "revised draft")
+    state(real).changes.file_written("notes.txt", seen["before"], "June's replacement")
+    ok(undo(real, newest(real)), contract.ACTIVITY)
+    assert path.read_text() == "revised draft"  # not "draft"
+    # And a file you made while it waited is not deleted by Undo: it was there.
+    fresh = workspace(real_settings, "later.txt")
+    seen = {}
+    hand = hands.write_file(state(real).commands.workspace, "later.txt", "June's text", before=lambda: seen.update(before=state(real).changes.file_before("later.txt")))
+    fresh.write_text("yours")
+    run(real, hand._go)
+    state(real).changes.file_written("later.txt", seen["before"], "June's text")
+    ok(undo(real, newest(real)), contract.ACTIVITY)
+    assert fresh.read_text() == "yours"
+
+
+def test_a_skill_saved_again_before_an_approval_runs_gets_no_undo_of_its_own(real):
+    """``SkillStore.save_noting`` says under its lock whether the save changed anything."""
+    store = state(real).skills
+    _, new, _, changed = store.save_noting("trip-notes", "Trip notes", "Version A.")
+    assert (new, changed) == (True, True)
+    _, new, commit, changed = store.save_noting("trip-notes", "Trip notes", "Version A.")
+    assert (new, changed) == (False, False)  # the same words: nothing was written
+    # A asks for B and waits; you save B yourself; the approved save of B changes nothing and has no Undo.
+    store.save_noting("trip-notes", "Trip notes", "Version B.")
+    state(real)._skill_kept(*store.save_noting("trip-notes", "Trip notes", "Version B.")[:3], False, False, False)
+    assert items(real) == {"items": []}
+    # The reverse: you changed it meanwhile, and the approved save of the old words is a real change that is recorded.
+    skill, new, commit, changed = store.save_noting("trip-notes", "Trip notes", "Version A.")
+    state(real)._skill_kept(skill, new, commit, changed, False, False)
+    assert [(i["kind"], i["title"]) for i in items(real)["items"]] == [("changed", "Changed the trip-notes skill")]
+
+
+def push_notifier(client):
+    return state(client).notifier
+
+
+def test_a_desk_approval_is_one_alert_with_fixed_words_and_only_the_task_says_it_finished(pushing, now):
+    client, fake = pushing
+    def data_for(task):
+        return {"id": f"apr_{task.task.id.removeprefix('task_')}_1", "title": "Read the Moonshot balance sheet", "command": "cat balance.txt", "explain": "Count the 4,000 in the Moonshot file"}
+
+    async def work(task):
+        data = data_for(task)
+        state(client)._desk_proposal(task, dict(data))  # the approval is a proposal too
+        await task.ask(dict(data))  # and the task waits, needing you
+        task.emit("status", {"status": "done"})
+
+    async def make():
+        return state(client).tasks.create_real("Check the files", "agent", "model", work)
+
+    task = run(client, make)
+    waiting_id = f"prop_apr_{task.id.removeprefix('task_')}_1"
+    until(lambda: any(p.id == waiting_id for p in state(client).proposals.all("waiting")))
+    sweep(client)
+    sweep(client)
+    # One alert for the step, not one for the proposal and one for the task, and none of the model's own words.
+    assert [p.body["aps"]["alert"] for p in fake.pushes] == [{"title": "A task needs your OK"}]
+    assert not any(b"Moonshot" in p.raw or b"4,000" in p.raw or b"balance" in p.raw for p in fake.pushes)
+    assert fake.pushes[0].body["aps"]["category"] == push.CATEGORY_OPEN  # a command is signed with Face ID: opens the app
+    # Approving only lets the task go on. The one "finished" push is the task's own, when it is done.
+    revision = state(client).proposals.get(waiting_id).revision
+    ok(client.post(f"/v1/proposals/{waiting_id}", json={"decision": "approve", "revision": revision}), contract.PROPOSAL)
+    until(lambda: len(fake.pushes) == 2)
+    sweep(client)
+    assert [(p.body["aps"]["thread-id"], p.body["aps"]["alert"]) for p in fake.pushes[1:]] == [("done", {"title": "Done", "body": "June finished a task"})]
+    assert len(fake.pushes) == 2
+    # And What June Did has the task, not the approval.
+    until(lambda: items(client)["items"])
+    assert [i["title"] for i in items(client)["items"]] == ["Finished the task Check the files"]
+    assert task.id
+
+
+def test_a_command_with_no_cost_still_opens_the_app_when_it_must_be_signed(pushing):
+    client, fake = pushing
+    proposal = Proposal(id="prop_x", kind="other", title="Look at the disk", summary="Check the free space", details=[], revision=1, can_undo=False, status="waiting")
+    note = push_notifier(client).waiting_note(proposal)
+    assert note.category == push.CATEGORY_APPROVE  # nothing to sign beyond a tap
+    proposal.tier = "auth"
+    assert push_notifier(client).waiting_note(proposal).category == push.CATEGORY_OPEN
+
+
+def test_a_reminder_that_comes_due_while_june_is_paused_is_pushed_when_she_goes_on(pushing, now):
+    client, fake = pushing
+    tool(client, "remind_me", text="Call the dentist", when="in 2 hours")
+    notifier = state(client).notifier
+    gate = state(client).gate
+    gate.pause() if hasattr(gate, "pause") else None
+    now["now"] = at(14, 1)
+    held_before = len(fake.pushes)
+    # The gate holds the push (paused): the reminder is kept, not lost.
+    real_act = gate.act
+    refuse = {"on": True}
+
+    async def act(*args, **more):
+        if refuse["on"]:
+            from june_server.gate import Acted
+
+            return Acted(decision=None, ran=False)
+        return await real_act(*args, **more)
+
+    gate.act = act
+    run(client, state(client).schedule.tick, at(14, 1))
+    until(lambda: "card_reminder_" in "".join(notifier._held) or any(k.startswith("card_reminder_") for k in notifier._held))
+    assert len(fake.pushes) == held_before
+    refuse["on"] = False  # she goes on
+    sweep(client)
+    until(lambda: len(fake.pushes) == held_before + 1)
+    assert fake.pushes[-1].body["aps"]["alert"]["title"] == "Call the dentist"
+    sweep(client)
+    assert len(fake.pushes) == held_before + 1  # once
+    assert notifier._held == {}
+
+
+def test_a_held_reminder_is_checked_again_against_the_settings_of_the_moment_it_is_sent(pushing, now):
+    from june_server.push import Note
+
+    client, fake = pushing
+    notifier = state(client).notifier
+    note = Note(kind="reminders", key="r_held", title="Bring Sam the keys", body="Reminder", categories=("task", "messages"))
+    assert not note.private
+    run(client, notifier.process, note)
+    until(lambda: len(fake.pushes) == 1)
+    assert fake.pushes[0].body["aps"]["alert"] == {"title": push.GENERIC_TITLE}  # Messages is kept home by default
+    state(client).privacy.settings.never_send = []
+    run(client, notifier.process, Note(kind="reminders", key="r_other", title="Bring Ana the mug", body="Reminder", categories=("task", "messages")))
+    until(lambda: len(fake.pushes) == 2)
+    assert fake.pushes[1].body["aps"]["alert"]["title"] == "Bring Ana the mug"
+
+
+def test_a_page_with_a_summary_counts_for_every_fact_it_could_have_been_made_from(real):
+    from june_server.memory.pagefile import Source
+
+    store = state(real).mine.store
+    notifier = state(real).notifier
+
+    def with_facts(name, summary):
+        page = store.create("person", name, summary=summary)
+        # An old fact from Messages, then more recent ones than a prompt shows for a page.
+        store.add_fact(page.id, "Told me the move date by text", date=dt.date(2025, 1, 1), source=Source(kind="message", id=f"src_{name}", title="Text"))
+        for number in range(7):
+            store.add_fact(page.id, f"Likes thing {number}", date=dt.date(2026, 6, 1 + number), source=Source(kind="calendar", id=f"src_{name}{number}", title="Lunch"))
+        return store.find(name)
+
+    ana, sam = with_facts("Ana", ""), with_facts("Sam", "Sam moves into the flat soon.")
+    # No summary: the prompt shows only the six newest facts, so the old Messages fact was never in it.
+    assert notifier.categories_of([ana], ["moved"]) == {"calendar"}
+    # A summary is shown whole and may have been written from any fact: the Messages one counts.
+    assert notifier.categories_of([sam], ["moved"]) == {"calendar", "messages"}

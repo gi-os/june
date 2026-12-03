@@ -419,5 +419,6 @@ class Schedule:
         self.state.notifier.notify(
             Note(kind="reminders", key=entry["card"], title=item.title, body="Reminder", card_id=entry["card"],
                  # Its words may come from what stays home (a fact from Messages, say, read in the turn that set it).
-                 private=self.state.notifier.is_private(categories=("task", *item.touched), text=item.title))
+                 private=self.state.notifier.is_private(categories=("task", *item.touched), text=item.title),
+                 categories=("task", *item.touched))
         )

@@ -182,16 +182,23 @@ class SkillStore:
 
         ``origin`` is ``yours`` for June's own ``save_skill`` (see the module's notes). Anything that brings a
         skill in from elsewhere says ``outside``."""
+        skill, new, commit, _ = self.save_noting(name, description, instructions, origin)
+        return skill, new, commit
+
+    def save_noting(self, name: str, description: str, instructions: str, origin: str | None = "yours") -> tuple[Skill, bool, str, bool]:
+        """Like ``save``, and says whether it changed anything, decided under the write lock (the same words again
+        change nothing, and then the commit is the one that was already there). What shows a change, and offers to
+        undo it, goes by this, not by what the skill looked like earlier."""
         skill = self.check(name, description, instructions, origin)
         with self._lock:
             path = self._path(skill.name)
             new = not path.is_file()
             if not new and self.get(skill.name) == skill:
-                return skill, False, self._git("rev-parse", "HEAD").strip()
+                return skill, False, self._git("rev-parse", "HEAD").strip(), False
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(render(skill), encoding="utf-8")
             commit = self._commit(f"{'New' if new else 'Change'} skill: {skill.name}")
-            return skill, new, commit
+            return skill, new, commit, True
 
     def archive(self, name: str) -> bool:
         """Put a skill away. It stops being used, and its folder moves to .archive/."""

@@ -18,6 +18,7 @@ from .activity import ActivityLog, Undo
 from .commands import MOST_FILE
 from .errors import ApiError
 from .proposals import draft_card
+from .push import DESK_PROPOSAL
 from .memory.store import WikiError
 
 log = logging.getLogger("june.activity")
@@ -266,6 +267,8 @@ class Changes:
     # --- proposals and Desk tasks that finished ---
 
     def proposal_done(self, proposal) -> None:
+        if proposal.id.startswith(DESK_PROPOSAL):
+            return  # a Desk approval only lets its task go on: the task's own end is what is recorded
         kind = PROPOSAL_KIND.get(proposal.kind, "other")
         if proposal.id.startswith("prop_cmd_"):
             kind = "ran"

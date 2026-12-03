@@ -105,7 +105,7 @@ def sweep(client):
     return run(client, june(client).notifier.sweep)
 
 
-def waiting(client, proposal_id="prop_x", title="Run a backup", cost=None, kind="other", summary="Copies your files", **more):
+def waiting(client, proposal_id="prop_x", title="Run a backup", cost=None, kind="other", summary="Copies your files", can_undo=False, **more):
     proposal = Proposal(
         id=proposal_id,
         kind=kind,
@@ -114,7 +114,7 @@ def waiting(client, proposal_id="prop_x", title="Run a backup", cost=None, kind=
         details=[ProposalDetail(id="what", label="What", value="Backup", editable=True)],
         revision=1,
         cost=cost,
-        can_undo=False,
+        can_undo=can_undo,
         status="waiting",
         **more,
     )
@@ -305,7 +305,8 @@ def test_the_key_never_appears_in_the_log_or_a_message(push_settings, key, caplo
 
 
 def test_a_proposal_waiting_for_you_is_pushed_once_with_approve_and_deny(phone, fake):
-    proposal = waiting(phone, "prop_backup", "Run a backup", summary="Copies your files to the disk")
+    # A step that can be undone and needs only a tap: Approve and Deny from the lock screen.
+    proposal = waiting(phone, "prop_backup", "Run a backup", summary="Copies your files to the disk", kind="calendar", can_undo=True)
     sweep(phone)
     sweep(phone)
     assert len(fake.pushes) == 1

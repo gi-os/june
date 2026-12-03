@@ -1073,7 +1073,6 @@ class State:
             if name == "save_skill":
                 wanted, description = str(args.get("name", "")), str(args.get("description", ""))
                 instructions = str(args.get("instructions", ""))
-                before = self.skills.get(wanted.strip().lower())
                 asked_to = owner_asked("skill", asked, desk="run" in turn)
                 hand = hands.save_skill(self.skills, wanted, description, instructions)
                 acted = await self.gate.act("skill.write", wanted, description, turn, hand, says=[wanted, description, instructions])
@@ -1081,8 +1080,8 @@ class State:
                 if not acted.ran:
 
                     def kept(value) -> tuple[bool, str]:
-                        skill, new, commit = value
-                        self._skill_kept(skill, new, commit, before, asked_to, cloud)
+                        skill, new, commit, changed = value
+                        self._skill_kept(skill, new, commit, changed, asked_to, cloud)
                         return True, f"Saved {skill.name}. It counts from the next message."
 
                     return await self._keep_after_ok(
@@ -1094,8 +1093,8 @@ class State:
                         ],
                         approver, turn, kept,
                     )
-                skill, new, commit = acted.value
-                self._skill_kept(skill, new, commit, before, asked_to, cloud)
+                skill, new, commit, changed = acted.value
+                self._skill_kept(skill, new, commit, changed, asked_to, cloud)
                 word = "learned" if new else "updated"
                 event = "new" if new else "used"
                 return (
@@ -1121,15 +1120,15 @@ class State:
             if name == "write_file":
                 path = str(args.get("path", "")).strip()
                 content = str(args.get("content", ""))
-                before = self.changes.file_before(path)
-                hand = hands.write_file(self.commands.workspace, path, content)
+                seen: dict = {}  # what the file was just before the write, which may be after an approval and your own edits
+                hand = hands.write_file(self.commands.workspace, path, content, before=lambda: seen.update(before=self.changes.file_before(path)))
                 acted = await self.gate.act("file.write", path, "", turn, hand, says=[path, content])
                 if not acted.ran:
 
                     def written(said: str) -> tuple[bool, str]:
                         if said.startswith("Wrote"):
                             self.outside.wrote(path, content, own=False)  # written in a turn that read outside text
-                            self.changes.file_written(path, before, content)
+                            self.changes.file_written(path, seen["before"], content)
                         return said.startswith("Wrote"), said
 
                     return await self._keep_after_ok(
@@ -1140,7 +1139,7 @@ class State:
                 said = acted.value
                 if said.startswith("Wrote"):
                     self.outside.wrote(path, content, own=not self.gate.tainted(turn))
-                    self.changes.file_written(path, before, content)
+                    self.changes.file_written(path, seen["before"], content)
                 line = ToolLine(summary=f"wrote {path[:60]}") if said.startswith("Wrote") else None
                 return said, line, None, None
             if name.startswith("browser_"):
@@ -2681,9 +2680,10 @@ class State:
                 allowed[skill.name] = skill  # one Claude wrote, exactly as it was left
         return [allowed[name] for name in sorted(allowed)]
 
-    def _skill_kept(self, skill, new: bool, commit: str, before, asked_to: bool, cloud: bool) -> None:
-        """A skill was saved: Learned and What June Did show it, unless it is the same words again."""
-        if new or before != skill:
+    def _skill_kept(self, skill, new: bool, commit: str, changed: bool, asked_to: bool, cloud: bool) -> None:
+        """A skill was saved: Learned and What June Did show it, unless it is the same words again. ``changed`` is
+        the skill store's own word on it, from the save itself (not from how the skill looked when it was asked)."""
+        if changed:
             change_id = self._learned_skill(skill, new, commit)
             self.changes.skill_saved(skill, new, change_id, asked=asked_to)
         self._note_skill_writer(skill, cloud)
