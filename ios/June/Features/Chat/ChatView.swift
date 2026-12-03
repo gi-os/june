@@ -138,11 +138,27 @@ struct ChatView: View {
             }
             .onChange(of: store.messages.last?.text) { scrollDown(proxy) }
             .onChange(of: store.messages.count) { scrollDown(proxy) }
+            .task(id: store.chatFocusID) { await showFocused(proxy) }
+            .onDisappear { store.chatFocusID = nil }
         }
     }
 
     private func scrollDown(_ proxy: ScrollViewProxy) {
+        // A check-in's Reply keeps Chat on that check-in until you send.
+        guard store.chatFocusID == nil else { return }
         withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("bottom", anchor: .bottom) }
+    }
+
+    private func showFocused(_ proxy: ScrollViewProxy) async {
+        guard let id = store.chatFocusID else { return }
+        if searching, !visible.contains(where: { $0.id == id }) {
+            searching = false
+            query = ""
+        }
+        // Let a message that was just loaded lay out first.
+        await Task.yield()
+        guard !Task.isCancelled else { return }
+        withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(id, anchor: .center) }
     }
 
     private func dayLabel(_ date: Date) -> String {

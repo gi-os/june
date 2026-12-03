@@ -32,6 +32,22 @@ struct CheckInReplyTests {
         #expect(!app.messages.contains(saved))
         #expect(!app.messages.contains(otherReply))
         #expect(app.failedMessageIDs.contains(failed.id))
+        try await waitFor { app.chatFocusID == latest.id }
+    }
+
+    @Test func replyFocusesACheckInThatIsAlreadyLoaded() async throws {
+        let app = AppStore()
+        app.useSampleData = true
+        try await waitFor { app.dayPages[app.todayKey] != nil }
+        let latest = try #require(app.messages.last)
+        let loaded = app.messages
+
+        app.perform(Action(id: "act_checkin_reply_\(latest.id)", label: "Reply", kind: .link, target: "june://chat"))
+
+        try await waitFor { app.chatFocusID == latest.id }
+        #expect(app.messages == loaded)
+        #expect(app.submit("Thanks"))
+        #expect(app.chatFocusID == nil)
     }
 
     @Test func replyFindsACheckInBehindTheNewestPage() async throws {
@@ -50,6 +66,7 @@ struct CheckInReplyTests {
 
         try await waitFor { app.messages.first == history[0] }
         #expect(app.messages == [history[0]] + Array(history.suffix(50)))
+        try await waitFor { app.chatFocusID == history[0].id }
     }
 
     @Test func openingChatAddsNewCheckInsWithoutDuplicatingLocalSends() async throws {

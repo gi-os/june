@@ -603,6 +603,8 @@ final class AppStore {
     // MARK: Chat
 
     private var checkInLoadTask: Task<Void, Never>?
+    /// The message Chat scrolls to once a check-in's Reply has found it. Sending clears it.
+    var chatFocusID: String?
 
     private static let chatPage = 50
 
@@ -708,15 +710,22 @@ final class AppStore {
             do {
                 while !messages.contains(where: { $0.id == id }) {
                     let history = try await chatHistory(from: api, before: before)
-                    guard current(), !messages.contains(where: { $0.id == id }) else { return }
+                    guard current() else { return }
+                    if messages.contains(where: { $0.id == id }) { break }
                     if let checkIn = history.first(where: { $0.id == id && $0.role == .june }) {
+<<<<<<< 32974ec488781588fe8988770a8f22102522c7f4
                         insertOwn(checkIn)
                         return
+=======
+                        insertCheckIn(checkIn)
+                        break
+>>>>>>> 081f685ac8adde3c150a30acae1e00b1b2e5d208
                     }
                     guard let oldest = history.first, oldest.createdAt >= earliest,
                           seenCursors.insert(oldest.id).inserted else { return }
                     before = oldest.id
                 }
+                chatFocusID = id
             } catch { if current() { fail(error) } }
         }
     }
@@ -742,6 +751,7 @@ final class AppStore {
 
     private func start(_ text: String, images: [ImageRef], api: any JuneAPI) -> Bool {
         isSending = true
+        chatFocusID = nil
         Task { await send(text, images: images, api: api) }
         return true
     }
