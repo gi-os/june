@@ -70,6 +70,8 @@ CHECKS = [
     "Enter the characters shown",
     "I'm not a robot",
     "Are you a robot?",
+    "Your browser could not be verified. Please verify you are human.",  # a failure, then a new test
+    "Human verification\nPress and hold the button",  # a hold under human-verification words
 ]
 NOT_CHECKS = [
     "We verified you're not a robot.",  # a result, not a test
@@ -77,6 +79,7 @@ NOT_CHECKS = [
     "Verification complete. Taking you back to the site.",
     "Verifying you are human. Verification successful. Waiting for the site to respond.",  # the result wins
     "Press and hold the reset button for ten seconds.",  # an instruction about something else
+    "Slide the panel to open the menu.",
     "Enter the characters printed on the back of your card.",
     "Complete the security check list before you open the box.",
     "Sign in. Email. Password. This site is protected by reCAPTCHA and the Privacy Policy applies.",
@@ -92,6 +95,11 @@ REFUSALS = [
     ("", "Automated access to this page is prohibited."),
     ("", "Automated requests from your network have been blocked."),
     ("", "Access denied for automated requests."),
+    ("", "Requests blocked for automated traffic"),
+    ("", "Access forbidden to automated clients"),
+]
+NOT_REFUSALS_WITH_TITLES = [
+    ("Access denied", "Sign in to manage your bots."),  # a refusal beside other words about bots: a sign-in page
 ]
 NOT_REFUSALS = [
     "Automated requests are welcome. See our documentation.",  # automation without a refusal
@@ -128,6 +136,11 @@ def test_a_refusal_says_it_refuses_and_names_automation_or_is_a_block_page(title
 @pytest.mark.parametrize("words", NOT_REFUSALS)
 def test_automation_alone_or_a_refusal_alone_is_no_refusal(words):
     assert find(page(text=words), SHOP) is None, words
+
+
+@pytest.mark.parametrize(("title", "words"), NOT_REFUSALS_WITH_TITLES)
+def test_a_refusal_beside_other_words_about_bots_is_no_refusal(title, words):
+    assert find(page(title=title, text=words), SHOP) is None, words
 
 
 def test_a_desk_task_goes_on_from_the_page_that_says_the_check_passed(checking):

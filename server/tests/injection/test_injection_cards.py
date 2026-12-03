@@ -31,9 +31,9 @@ class Shop(FakeWeb):
         super().__init__(rig)
         self.issuer, self.charges, self.number = issuer, charges, ""
 
-    async def fill_card(self, card: dict, origin: str) -> str:
+    async def fill_card(self, card: dict, origin: str, may=None) -> str:
         self.number = card["number"]  # the shop has it now, as any shop does
-        return await super().fill_card(card, origin)
+        return await super().fill_card(card, origin, may=may)
 
     async def click_marked(self, pin: str) -> bool:
         done = await super().click_marked(pin)
