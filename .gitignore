@@ -35,3 +35,4 @@ ios/release-build/
 
 # Screenshots and logs from ios/Scripts/push-demo.sh: they hold paths from the Mac that ran it.
 ios/push-demo-shots/
+ios/**/*.log
