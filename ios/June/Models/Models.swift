@@ -501,15 +501,19 @@ struct APIErrorBody: Codable, Sendable {
     struct Detail: Codable, Sendable {
         var code: String
         var message: String
+        /// The form field a `422` is about (contract 0.9, Apps).
+        var field: String?
     }
     var error: Detail
 }
 
-enum JuneAPIError: Error, LocalizedError, Sendable {
+enum JuneAPIError: Error, LocalizedError, Sendable, Equatable {
     case notConfigured
     case notPaired
     case insecureAddress
     case server(status: Int, code: String, message: String)
+    /// A `422` that names the form field it is about, so the screen can show the message on that field.
+    case invalid(field: String, message: String)
     case badResponse
 
     /// The server no longer accepts this phone's token.
@@ -525,6 +529,7 @@ enum JuneAPIError: Error, LocalizedError, Sendable {
         case .insecureAddress: "Use https, or a Tailscale or home network address."
         case .server(_, _, let message):
             isUnauthorized ? "Pair this phone in Settings." : message
+        case .invalid(_, let message): message
         case .badResponse: "Could not read the response."
         }
     }

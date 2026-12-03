@@ -65,6 +65,8 @@ final class MockState: @unchecked Sendable {
 
     func allProposals() -> [Proposal] { locked { proposals } }
     func proposal(_ id: String) -> Proposal? { locked { proposals.first { $0.id == id } } }
+    /// Adds a proposal made after the seeds, such as one a sample app's action returns.
+    func adopt(_ proposal: Proposal) { locked { if !proposals.contains(where: { $0.id == proposal.id }) { proposals.append(proposal) } } }
 
     func updateProposal(_ id: String, _ change: (inout Proposal) -> Void) -> Proposal? {
         locked {
