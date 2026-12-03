@@ -173,3 +173,29 @@ extension View {
         onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height.wrappedValue = $0 }
     }
 }
+
+extension EnvironmentValues {
+    /// The height of the window the app is drawn in, safe areas included. RootView keeps it up to date as the window
+    /// changes (rotating, folding an iPhone Duo, resizing in Stage Manager). Taken as tall until it is known.
+    @Entry var windowHeight: CGFloat = .infinity
+}
+
+/// The detents of a sheet that opens at half height. In a window too short for a useful half sheet (the small outer
+/// screen of an iPhone Duo, an iPhone on its side, a short Stage Manager window) it opens at full height instead.
+/// Decided from the window's height at that moment, so a sheet that is open follows the window as it changes.
+private struct HalfSheetDetents: ViewModifier {
+    /// Below this window height, half a sheet shows about one row under its title.
+    static let shortWindow: CGFloat = 700
+    @Environment(\.windowHeight) private var windowHeight
+
+    func body(content: Content) -> some View {
+        content.presentationDetents(windowHeight < Self.shortWindow ? [.large] : [.medium, .large])
+    }
+}
+
+extension View {
+    /// A sheet that opens at half height and pulls up to full, or opens at full height where half would be too short.
+    func halfSheetDetents() -> some View {
+        modifier(HalfSheetDetents())
+    }
+}
