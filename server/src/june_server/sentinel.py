@@ -566,6 +566,10 @@ class Sentinel:
     def _decide(self, kind: str, target: str, cost: Any, tainted: bool) -> tuple[Verdict, str, str, Kind]:
         spec = KINDS.get(kind, UNKNOWN)
         policy = self._policy
+        if policy.broken:
+            # The owner's rules can't be read, and some of them may have closed reads (a folder, a mailbox): a pause
+            # would leave reads open, so June does nothing at all until the file is fixed.
+            return "deny", "June's policy file can't be read, so she does nothing, reading included, until it is fixed", "broken", spec
         pause = self._current_pause()
         if pause is not None and not spec.reads:
             why = clean_text(pause.get("reason") or "", 120)
@@ -723,10 +727,11 @@ class Sentinel:
     def check_now(
         self, kind: str, target: str = "", detail: str = "", *, cost: Any = None, tainted: bool = False, source: str = "",
         at_least: Verdict = "allow", grant: Callable[[str, str, Any], str | None] | None = None, trigger: str = "you",
-        task: str = "",
+        task: str = "", count: bool = True,
     ) -> Decision:
         """``check``, for code that is not async (a worker thread, a command runner). ``at_least`` is the
-        caller's own approval on top: it can make an ``allow`` an ``ask``, never loosen anything.
+        caller's own approval on top: it can make an ``allow`` an ``ask``, never loosen anything. ``count=False``
+        for a step that will read or send nothing (a search with no source it may read): no limit is used.
 
         ``grant(kind, target, cost)`` is asked only when the answer would be ``ask``: the id of a grant that covers
         the action, or None. ``trigger`` and ``source`` say what started it (you, a schedule, an app)."""
@@ -746,7 +751,7 @@ class Sentinel:
                     granted = ""
                 if granted:
                     verdict, reason, rule = "allow", "You agreed to this ahead of time", "grant"
-            if verdict != "deny":
+            if verdict != "deny" and count:
                 if problem := self._within_limit(name, spec):
                     verdict, reason, rule = "deny", problem, "limit"
             entry: dict[str, Any] = {"ev": "check", "kind": name if name != "unknown" else clean_text(kind, 40), "target": shown, "verdict": verdict, "rule": rule}
@@ -781,11 +786,12 @@ class Sentinel:
     async def check(
         self, kind: str, target: str = "", detail: str = "", *, cost: Any = None, tainted: bool = False, source: str = "",
         at_least: Verdict = "allow", grant: Callable[[str, str, Any], str | None] | None = None, trigger: str = "you",
-        task: str = "",
+        task: str = "", count: bool = True,
     ) -> Decision:
         """May June do this? ``allow``, ``ask`` (the owner must approve it) or ``deny``. Logged."""
         return self.check_now(
-            kind, target, detail, cost=cost, tainted=tainted, source=source, at_least=at_least, grant=grant, trigger=trigger, task=task,
+            kind, target, detail, cost=cost, tainted=tainted, source=source, at_least=at_least, grant=grant, trigger=trigger,
+            task=task, count=count,
         )
 
     def record(

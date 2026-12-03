@@ -77,7 +77,7 @@ def _page_text(page: Page) -> str:
     lines: list[str] = head if yours else []
     rest: list[str] = [] if yours else head
     if page.summary and not summary_held(page):
-        if summary_counts_as(page) == "yours":
+        if yours and summary_counts_as(page) == "yours":
             lines += ["", page.summary]
         else:
             rest.append(f"Summary ({_FROM[page.summary_origin]}): {page.summary}")
@@ -90,7 +90,7 @@ def _page_text(page: Page) -> str:
             plain.append(f"- {fact.date.isoformat()}: {fact.text}{source}{by}")
         else:
             rest.append(f"- {fact.date.isoformat()} ({_FROM[fact.origin]}): {fact.text}{source}")
-    if yours:
+    if yours or not shown:
         lines += ["", "Facts:", *(plain or ([] if shown else ["- none yet"]))]
     if page.history:
         rest += ["No longer true:"] + [f"- {past.date.isoformat()}: {past.text}" for past in page.history]

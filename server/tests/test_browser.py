@@ -178,18 +178,21 @@ class FakeVault:
         self.list = accounts if accounts is not None else [Account(id="itm_1", name="Shop", username="sam.shopper")]
         self.saved_cards = cards if cards is not None else [Card(id="itm_card", name="Personal", brand="Visa", last4="4242")]
         self.asked: list[str] = []
+        self.records: list = []  # the gate's record each fill came with (Keys checks it)
 
     def cards(self) -> list[Card]:
         return self.saved_cards
 
-    def card(self, item_id: str) -> dict:
+    def card(self, item_id: str, record=None) -> dict:
+        self.records.append(record)
         return dict(CARD)
 
     def accounts(self, domain: str) -> list[Account]:
         self.asked.append(domain)
         return self.list
 
-    def password(self, account_id: str) -> str:
+    def password(self, account_id: str, record=None) -> str:
+        self.records.append(record)
         return SECRET
 
 
@@ -360,7 +363,7 @@ def test_a_desk_send_shows_the_whole_text(browsing):
     client, june, fake = browsing
     asked = []
 
-    async def approver(command, why, folder="", explain=None):
+    async def approver(command, why, folder="", explain=None, **more):  # more: the gate kind and target since 0.10
         asked.append(command)
         return "approve"
 
@@ -431,7 +434,7 @@ def test_a_desk_task_asks_its_own_approval(browsing):
     client, june, fake = browsing
     asked = []
 
-    async def approver(command, why, folder="", explain=None):
+    async def approver(command, why, folder="", explain=None, **more):  # more: the gate kind and target since 0.10
         asked.append((command, explain))
         return "deny" if len(asked) == 1 else "approve"
 
@@ -1215,7 +1218,7 @@ def test_a_desk_ok_can_take_longer_than_a_browser_step(browsing, monkeypatch):
     monkeypatch.setattr(state_module, "BROWSER_STEP_TIMEOUT", 0.2)
     tool(client, june, "browser_open", url="https://shop.example")
 
-    async def slow(command, why, folder="", explain=None):
+    async def slow(command, why, folder="", explain=None, **more):
         await asyncio.sleep(0.6)  # reading the card takes them a while
         return "approve"
 
@@ -1265,7 +1268,7 @@ def test_a_desk_ok_shows_where_a_link_goes(browsing):
     client, june, fake = browsing
     asked = []
 
-    async def approver(command, why, folder="", explain=None):
+    async def approver(command, why, folder="", explain=None, **more):  # more: the gate kind and target since 0.10
         asked.append(command)
         return "deny"
 

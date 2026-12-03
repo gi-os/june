@@ -25,7 +25,7 @@ Updated 2026-12-01. "Today" means `main` at that date, plus what the Sentinel pu
 7. **Tokens are scoped, hashed and revocable** by the owner from a terminal and from the phone. A token made for Claude Code cannot approve anything.
 8. **The public address answers as little as possible.** Only what a cloud service must reach (`/mcp`, `/oauth`, `/.well-known`) is on the tunnel.
 9. **Anything that can run away has a limit**: actions per hour, money per day, model calls per day, and one switch that pauses all of it.
-10. **Fail closed.** An unreadable policy file pauses June. A log that cannot be written stops her acting. A kind of action nobody has heard of needs approval.
+10. **Fail closed.** An unreadable policy file stops June, reading included. A log that cannot be written stops her acting. A kind of action nobody has heard of needs approval.
 11. **Say what happened.** Every outward action is in the audit log; everything June learns is in Learned with an undo.
 12. **This repo is public.** No personal data, hostnames, addresses or keys, ever (`AGENTS.md`, `tools/privacy-check`, `tests/test_public_repo.py`).
 
@@ -39,7 +39,6 @@ Text from the web, mail, Messages, calendar invites, Desk task results, files an
 
 **Missing:**
 - After outside text, `search_memory`, `read_file` and the safe commands stay open: they only read, and what they return can go out only through a step that asks.
-- An approved `sh x.sh` shows only the command, not the script June wrote. The approval card must show the script, or a script June wrote this session must always ask.
 - Mail and Messages text is not redacted before the model.
 - Mail and Messages text is not fenced yet (`redact.fence`).
 - A link on the page, followed as it is, goes at once even after a page was read, so the choice of link is a slow side channel (one click per letter, up to the 300 navigations an hour). A small limit on link-follows per host once the turn is tainted would close most of it.
@@ -158,7 +157,7 @@ sentinel.record("command.run", command, "ok", ref=decision.id, approval="prop_7"
 | Spending | The larger of the audit log's total and the proposals' total must stay under `daily_spending_cap` and any `per_purchase_cap` (from `[actions]`, or the policy file). Checked when the card is made and again when it runs. Bad or negative costs are refused |
 | Pause | `python -m june_server.sentinel pause "why"`. Acting kinds are denied, a running Desk task stops at its next step, and background model calls wait; reads (`memory.read`, `file.read`, `command.safe`, `mail.read`, `messages.read`, `calendar.read`, `browser.read`) still work. It lasts across restarts and is read on every check, so a terminal can pause a running server. It is its own file (`<data_dir>/paused.json`), so it works, and survives, when the policy file is damaged or replaced; only `resume` lifts it |
 | Audit | `<data_dir>/audit.jsonl`, mode 600, append-only. Per line: when, kind, target, why, verdict, rule, approval, result, amount. Never a secret (everything goes through `redact`; URLs lose user, query and fragment). Each line holds the hash of the line before it. `python -m june_server.sentinel verify` finds an edited, added or removed line. A cut-off *end* cannot be seen from inside the chain, so copy the head hash (`status`) somewhere else daily |
-| Fail closed | A damaged policy file, or any entry in it that can't be read, pauses June. A config cap that isn't an amount refuses every purchase. A log that cannot be written denies acting kinds, and an approved action does not start. A card checks the policy, pause and caps again when it runs. Unknown kinds ask |
+| Fail closed | A damaged policy file, or any entry or name in it that can't be read, stops June, reading included (its rules may close reads, so a pause is not enough). A config cap that isn't an amount refuses every purchase. A log that cannot be written denies acting kinds, and an approved action does not start. A card checks the policy, pause and caps again when it runs. Unknown kinds ask |
 
 ### Where the Sentinel is called
 
@@ -169,7 +168,7 @@ sentinel.record("command.run", command, "ok", ref=decision.id, approval="prop_7"
 | `state.py` `_use_tool`: `search_memory`, `read_skill` | `memory.read` | |
 | `_use_tool`: `remember` | `memory.write` | Asks once the turn is tainted, on a card that shows the fact |
 | `_use_tool`: `save_skill` | `skill.write` | Asks once the turn is tainted, on a card that shows the steps |
-| `_use_tool`: `write_file` | `file.write` | Asks once the turn is tainted, on a card that shows the text. Show the script on any approval that runs it (missing) |
+| `_use_tool`: `write_file` | `file.write` | Asks once the turn is tainted, on a card that shows the text. A card that runs a script June wrote shows the script |
 | `_use_tool`: `read_file`, `list_files` | `file.read`, `file.list` | A file June didn't write in a clean turn taints the turn |
 | `_run_command` | `command.safe` (a read), `command.workspace` (local git that changes the workspace: not while paused, and what the owner set for `command.safe` applies too) or `command.run` | Checked again inside the card's action, after approval. An approved command's output is redacted, fenced and taints the turn, and so does a safe one that shows a file June didn't write |
 | browser open, back, a link on the page | `browser.navigate` | Asks for an address June composed once the turn is tainted, unless it is the page she is on |

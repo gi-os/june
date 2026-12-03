@@ -39,6 +39,8 @@ class TaskRun:
         self.approvals: dict[str, str | None] = {}  # id -> decision, None while waiting
         self.waiting: dict[str, asyncio.Future] = {}  # a real agent waiting on an approval
         self.on_change: Callable[[TaskRun], None] | None = None  # saves the run on a real server
+        # Makes each approval a proposal (contract 0.10): adds its proposal_id before the event goes out.
+        self.on_approval: Callable[[TaskRun, dict], None] | None = None
         self.tick = asyncio.Event()
         self.steers: list[Steer] = []  # the owner's notes the agent hasn't read yet
 
@@ -55,6 +57,8 @@ class TaskRun:
             self.task.status = data["status"]
         if name == "approval":
             self.approvals[data["id"]] = None
+            if self.on_approval is not None and "proposal_id" not in data:
+                self.on_approval(self, data)
         if self.on_change:
             try:
                 self.on_change(self)
@@ -147,6 +151,7 @@ class TaskStore:
         self._jobs: set[asyncio.Task] = set()
         self._count = 0
         self._to_start: list[TaskRun] = []
+        self.on_approval: Callable[[TaskRun, dict], None] | None = None  # see TaskRun.on_approval
         self.closing = False  # set when the server is asked to stop
         # On a real server tasks are kept in `folder`, one file each, and come back after a restart.
         self._folder = folder
@@ -227,8 +232,27 @@ class TaskStore:
             updated_at=when or clock.now(),
         )
         run = TaskRun(task, model)
+        run.on_approval = self._approval
         self._runs[task.id] = run
         return run
+
+    def _approval(self, run: TaskRun, data: dict) -> None:
+        if self.on_approval is not None:
+            self.on_approval(run, data)
+
+    def unanswered(self) -> list[tuple[TaskRun, dict]]:
+        """Approvals still waiting for an answer, with their events, for those made before ``on_approval`` was set."""
+        found = []
+        for run in self._runs.values():
+            for name, data in run.events:
+                if name == "approval" and "proposal_id" not in data and data.get("id") in run.approvals and run.approvals[data["id"]] is None:
+                    found.append((run, data))
+        return found
+
+    def proposal_of(self, task_id: str, approval_id: str) -> str | None:
+        """The proposal an approval is, if it has one."""
+        run = self.get(task_id)
+        return next((data.get("proposal_id") for name, data in run.events if name == "approval" and data.get("id") == approval_id), None)
 
     def create_real(self, title: str, agent_id: str, model: str, work: Callable[[TaskRun], Awaitable[None]]) -> Task:
         """A new task for a real agent: ``work`` runs it, emitting its events."""

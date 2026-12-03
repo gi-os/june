@@ -24,8 +24,9 @@ log = logging.getLogger("june.app")
 def create_app(settings: Settings | None = None) -> FastAPI:
     install_log_redaction()  # before anything logs: no log line carries a code, a key or a card number
     settings = settings or load_settings()
-    if settings.server.public_url.strip() and settings.server.docs:
-        # A server with a public address shows no API docs or schema, whatever [server] docs says.
+    if (settings.server.public_url.strip() or settings.server.connect_url.strip()) and settings.server.docs:
+        # A server with a public address (the phone's, or the Claude app's tunnel) shows no API docs or schema,
+        # whatever [server] docs says.
         settings = dataclasses.replace(settings, server=dataclasses.replace(settings.server, docs=False))
     for finding in hardening.check_settings(settings):
         if finding.level != "ok":

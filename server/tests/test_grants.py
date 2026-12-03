@@ -58,7 +58,7 @@ def test_a_grant_covers_only_what_started_the_action_that_asked(tmp_path):
 
 def test_some_kinds_are_never_granted(tmp_path):
     _, grants, _ = door(tmp_path)
-    for kind in ("device.add", "policy.change", "mcp.connect", "skill.install", "command.run", "mail.send", "message.send",
+    for kind in ("device.add", "policy.change", "mcp.connect", "skill.install", "command.run", "command.workspace", "mail.send", "message.send",
                  "browser.signin", "secret.read", "config.write"):
         assert not grantable(kind) and options(kind) == ["once"]
         with pytest.raises(GrantError):
@@ -250,7 +250,7 @@ def test_a_desk_task_types_under_its_grant_without_asking(browsing):
     turn: dict = {"task": "task_shop", "trigger": "you", "owner_said": "message the shop: see you at 7, and bring the lamp"}
     asked: list[str] = []
 
-    async def approver(command, why, folder="", explain=None):
+    async def approver(command, why, folder="", explain=None, **more):
         asked.append(command)
         return "approve"
 

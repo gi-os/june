@@ -343,10 +343,11 @@ class Gate:
 
     async def check(
         self, kind: str, target: str = "", detail: str = "", *, turn: dict | None = None, tainted: bool | None = None,
-        cost: Any = None, ask_anyway: bool = False, says: Any = None,
+        cost: Any = None, ask_anyway: bool = False, says: Any = None, count: bool = True,
     ) -> Decision:
         """The Sentinel's answer. ``ask_anyway`` is the caller's own approval on top of an ``allow``
-        (it can never loosen an ``ask`` or a ``deny``). ``tainted`` overrides what ``turn`` says.
+        (it can never loosen an ``ask`` or a ``deny``). ``tainted`` overrides what ``turn`` says. ``count=False``
+        for a step that will read or send nothing: it uses no limit.
 
         An ``ask`` that a grant covers comes back ``allow``, with rule ``grant`` and the grant's id. ``says`` is what
         the action would send or keep that June wrote (text, arguments, an address she composed; ``""`` for nothing,
@@ -365,7 +366,7 @@ class Gate:
 
         return await self.sentinel.check(
             kind, target, detail, cost=cost, tainted=taint, at_least="ask" if ask_anyway else "allow", grant=lookup,
-            trigger=who.trigger, source=who.source, task=who.task,
+            trigger=who.trigger, source=who.source, task=who.task, count=count,
         )
 
     async def do(
@@ -432,14 +433,14 @@ class Gate:
     async def act(
         self, kind: str, target: str, detail: str, turn: dict | None, hand: Hand, *,
         ask: Callable[[Decision], Awaitable[str | None]] | None = None, tainted: bool | None = None, cost: Any = None,
-        ask_anyway: bool = False, says: Any = None,
+        ask_anyway: bool = False, says: Any = None, count: bool = True,
     ) -> Acted:
         """Check, get the OK if it needs one, check again, carry out, record.
 
         ``ask`` is the approval the caller has right now (a Desk task's): it shows the owner the action and
         returns a word for the approval, or None for a no. Without it, an action that needs an OK comes back
         ``waiting``, for the caller to put on a card."""
-        decision = await self.check(kind, target, detail, turn=turn, tainted=tainted, cost=cost, ask_anyway=ask_anyway, says=says)
+        decision = await self.check(kind, target, detail, turn=turn, tainted=tainted, cost=cost, ask_anyway=ask_anyway, says=says, count=count)
         if decision.denied:
             return Acted(decision, why_not=decision.reason)
         approval = None
