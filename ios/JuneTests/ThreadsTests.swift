@@ -272,8 +272,8 @@ enum SharedThreadsState {
             await chat.load()
             chat.send("First question")
             chat.send("Second question")
-            for _ in 0..<80 where chat.waiting.isEmpty { try? await Task.sleep(nanoseconds: 25_000_000) }
-            #expect(chat.waiting.first?.text == "Second question" && chat.waiting.first?.position == 1)
+            for _ in 0..<80 where !chat.waiting.contains(where: { $0.text == "Second question" }) { try? await Task.sleep(nanoseconds: 25_000_000) }
+            #expect(chat.waiting.first { $0.text == "Second question" } != nil)
             await settle(chat)
             #expect(chat.waiting.isEmpty)
             #expect(chat.messages.filter { $0.role == .june }.count == 3)         // the seed's and one for each
@@ -285,10 +285,10 @@ enum SharedThreadsState {
             await chat.load()
             chat.send("First question")
             chat.send("Never mind this one")
-            for _ in 0..<80 where chat.waiting.isEmpty { try? await Task.sleep(nanoseconds: 25_000_000) }
-            let item = try #require(chat.waiting.first)
+            for _ in 0..<80 where !chat.waiting.contains(where: { $0.text == "Never mind this one" }) { try? await Task.sleep(nanoseconds: 25_000_000) }
+            let item = try #require(chat.waiting.first { $0.text == "Never mind this one" })
             await chat.cancel(item)
-            #expect(chat.waiting.isEmpty && !chat.messages.contains { $0.text == "Never mind this one" })
+            #expect(!chat.waiting.contains { $0.id == item.id } && !chat.messages.contains { $0.text == "Never mind this one" })
             await settle(chat)
             let answers = chat.messages.filter { $0.role == .june }.count
             #expect(answers == 2)                                                 // the seed's and one: the taken-back one has none
@@ -392,8 +392,8 @@ enum SharedThreadsState {
             await chat.load()
             chat.send("First question")
             chat.send("Never mind this")
-            for _ in 0..<80 where chat.waiting.isEmpty { try? await Task.sleep(nanoseconds: 25_000_000) }
-            if let item = chat.waiting.first { await chat.cancel(item) }
+            for _ in 0..<80 where !chat.waiting.contains(where: { $0.text == "Never mind this" }) { try? await Task.sleep(nanoseconds: 25_000_000) }
+            if let item = chat.waiting.first(where: { $0.text == "Never mind this" }) { await chat.cancel(item) }
             await settle(chat)
             await chat.load()
             #expect(!chat.messages.contains { $0.text == "Never mind this" })
@@ -477,8 +477,12 @@ enum SharedThreadsState {
             app.chatQueueing = true
             #expect(app.submit("First question"))
             #expect(app.submit("Never mind this one"))
-            for _ in 0..<80 where app.queuedIDs.isEmpty { try? await Task.sleep(nanoseconds: 25_000_000) }
-            let pending = try #require(app.queuedIDs.keys.first)
+            // The placeholder of the second message, not the first (the first may wait too if another test has June busy).
+            func secondPending() -> String? {
+                app.queuedIDs.first { entry in app.messages.contains { $0.id == entry.value.local && $0.text == "Never mind this one" } }?.key
+            }
+            for _ in 0..<80 where secondPending() == nil { try? await Task.sleep(nanoseconds: 25_000_000) }
+            let pending = try #require(secondPending())
             await app.takeBack(pending: pending)
             #expect(app.queuedIDs.isEmpty && app.queuedPositions.isEmpty)
             #expect(!app.messages.contains { $0.text == "Never mind this one" } && !app.messages.contains { $0.id == pending })
