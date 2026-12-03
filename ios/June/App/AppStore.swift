@@ -56,7 +56,7 @@ enum DetailRoute: Equatable {
 final class AppStore {
     // Navigation
     /// Start tab. `-JuneTab chat` as a launch argument opens another tab (for screenshots and UI tests).
-    var tab: JuneTab = JuneTab(rawValue: UserDefaults.standard.string(forKey: "JuneTab") ?? "") ?? .today
+    var tab: JuneTab = JuneTab(rawValue: LaunchFlags.string("JuneTab") ?? "") ?? .today
     var showSettings = false
     /// The first-run welcome, over the sample data a fresh install starts with. Closing it any way marks it seen.
     /// `-JuneWelcomed YES` skips it (tests, screenshots) and `-JuneWelcomed NO` shows it again.
@@ -66,16 +66,16 @@ final class AppStore {
     /// The wiki page showing in a sheet. `-JuneWiki pg_mac_mini` opens one on launch.
     var wikiRoute: WikiRoute?
     /// Page to open shortly after launch (RootView opens it once the window is up).
-    let launchWikiID = UserDefaults.standard.string(forKey: "JuneWiki")
+    let launchWikiID = LaunchFlags.string("JuneWiki")
     /// A draft showing in a sheet.
     var draftRoute: DraftRoute?
     /// The meeting showing in a sheet, opened from Days or a meeting link.
     var meetingRoute: String?
     /// `-JuneMeeting <id>` opens a meeting when Days first appears.
-    var launchMeetingID = UserDefaults.standard.string(forKey: "JuneMeeting")
+    var launchMeetingID = LaunchFlags.string("JuneMeeting")
     var showDeskNotice = false
     /// The money screen showing as a sheet or on the right page.
-    var moneyRoute = UserDefaults.standard.bool(forKey: "JuneMoney")
+    var moneyRoute = LaunchFlags.bool("JuneMoney")
     /// June's browser showing as a sheet or on the right page.
     var browserRoute = false
     /// The apps June made, showing as a sheet or on the right page. `-JuneApp app_budget` opens one on launch.
@@ -89,7 +89,7 @@ final class AppStore {
     /// The day Days shows; nil means today.
     var selectedDay: String?
     /// `-JuneSearch mac` opens the Map with these results showing. The Map takes it once.
-    var launchSearch: String? = UserDefaults.standard.string(forKey: "JuneSearch")
+    var launchSearch: String? = LaunchFlags.string("JuneSearch")
 
     // Settings (persisted)
     var useSampleData: Bool {
@@ -112,6 +112,13 @@ final class AppStore {
     private var appliedToken: String?
     private(set) var isPaired = false
     var pairingNote: String?
+    private var confirmingConsent = false
+    /// What is wrong with the address in the field, if anything. Nil for an empty field.
+    var serverAddressProblem: ServerAddress.Problem? {
+        let text = serverURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, case .failure(let problem) = ServerAddress.check(text) else { return nil }
+        return problem
+    }
     var isPairing = false
 
     // Data
@@ -331,26 +338,32 @@ final class AppStore {
     /// What happened to the last link (paired, or it could not be read). Settings shows it at the top.
     var pairingLinkMessage: String?
 
-    /// Handles a link opened in the app. A pairing link opens Settings, which asks before pairing.
+    /// Handles a link opened from outside the app. A link `DeepLink` doesn't know is dropped without a word.
+    /// A pairing link opens Settings, which asks before pairing; nothing else it can open changes anything.
     func open(_ url: URL) {
-        guard url.scheme?.lowercased() == "june" else { return }
-        if url.host()?.lowercased() == "meetings" {
-            openLink(url.absoluteString)
+        guard let link = DeepLink.parse(url, from: .outside) else {
+            // A pairing link that can't be read says so. Every other link that isn't known is dropped.
+            if url.scheme?.lowercased() == "june", url.host()?.lowercased() == "pair" {
+                pairingNote = nil
+                showWelcome = false
+                pairingLink = nil
+                pairingLinkMessage = "Could not read this pairing link."
+                setupDismissed = true
+                showSettings = true
+            }
             return
         }
-        if url.host()?.lowercased() == "browser" { openBrowser(); return }
-        if url.host()?.lowercased() == "apps" { openLink(url.absoluteString); return }
-        pairingNote = nil
-        showWelcome = false
-        if let link = PairingLink(url: url) {
-            pairingLink = link
+        switch link {
+        case .pair(let pairing):
+            pairingNote = nil
+            showWelcome = false
+            pairingLink = pairing
             pairingLinkMessage = nil
-        } else {
-            pairingLink = nil
-            pairingLinkMessage = "Could not read this pairing link."
+            setupDismissed = true   // Setup would cover Settings; it comes back with the next load if it's still needed.
+            showSettings = true
+        default:
+            follow(link)
         }
-        setupDismissed = true   // Setup would cover Settings; it comes back with the next load if it's still needed.
-        showSettings = true
     }
 
     /// Pairs with the link's server and only then switches to it. Called once the person confirms.
@@ -549,25 +562,25 @@ final class AppStore {
         guard let url = URL(string: target), let scheme = url.scheme?.lowercased() else { return }
         switch scheme {
         case "june":
-            guard let screen = url.host()?.lowercased() else { return }
-            if screen == "browser" { openBrowser(); return }
-            let rest = url.pathComponents.filter { $0 != "/" }.first
-            if screen == "apps" {
-                openApps(rest.flatMap { Self.isAppID($0) ? $0 : nil })
-                return
-            }
-            if screen == "meetings" {
-                if let rest { meetingRoute = rest }
-                return
-            }
-            guard let tab = JuneTab(rawValue: screen) else { return }
-            self.tab = tab
-            if tab == .days, let day = rest, DayKey.date(day) != nil { selectedDay = day }
-            if tab == .map, let board = rest { openBoardID = board }
-        case "http", "https":
+            if let link = DeepLink.parse(url, from: .server) { follow(link) }
+        case "https":
             UIApplication.shared.open(url)
         default:
-            break
+            break   // plain http and anything else is not opened
+        }
+    }
+
+    /// Goes where a checked link points. Pairing is handled by `open(_:)`, which asks first.
+    private func follow(_ link: DeepLink) {
+        switch link {
+        case .pair: break
+        case .browser: openBrowser()
+        case .apps(let id): openApps(id)
+        case .meeting(let id): meetingRoute = id
+        case .screen(let tab, let detail):
+            self.tab = tab
+            if tab == .days, let detail { selectedDay = detail }
+            if tab == .map, let detail { openBoardID = detail }
         }
     }
 
@@ -852,9 +865,19 @@ final class AppStore {
 
     /// Answers the cloud question from the chat stream; the stream carries on with the answer.
     func answerConsent(allow: Bool, remember: Bool = false) {
-        guard let consent = pendingConsent, let api else { return }
-        pendingConsent = nil
+        guard let consent = pendingConsent, let api, !confirmingConsent else { return }
         Task {
+            // "Always for this" is a standing rule, so it asks for Face ID first. A one-time answer is a tap in chat.
+            if allow, remember {
+                confirmingConsent = true
+                let result = await DeviceAuth.confirm("Always send this to the cloud")
+                confirmingConsent = false
+                guard result == .confirmed else {
+                    if let message = result.message { errorMessage = message }
+                    return   // the question stays up
+                }
+            }
+            pendingConsent = nil
             do { try await api.answerConsent(id: consent.id, allow: allow, remember: remember) }
             catch { fail(error) }
         }
