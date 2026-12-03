@@ -165,6 +165,8 @@ min_gap_minutes = 120      # at least this long between two check-ins
 # [connectors]
 # off = ["con_atlassian"]    # never suggested, never connected
 # suggest = true             # June may suggest one
+# client_metadata_url = "https://example.org/june/client.json"  # your own client ID metadata document (public); sign-ins come back to <base>/connectors/callback
+# metadata_documents = true  # false: register with each service as before, never name June by an address
 #
 # [[connectors.add]]
 # id = "con_example"         # con_, then letters and digits
@@ -174,6 +176,8 @@ min_gap_minutes = 120      # at least this long between two check-ins
 # domains = ["example.com"]  # mail from these means you use it
 # words = ["Example"]        # names you would say in chat
 # approve = "writes"        # "all": every call asks, reads too
+# read_scopes = "read"       # what a read only sign-in asks for (a service with none can't give June a read only key)
+# write_scopes = "write"     # asked for as well when changes are allowed
 
 [worker]
 # June keeps working in the background while nobody is using her model: tidying memory,
