@@ -25,7 +25,7 @@ Updated 2026-12-01. "Today" means `main` at that date, plus what the Sentinel pu
 7. **Tokens are scoped, hashed and revocable** by the owner from a terminal and from the phone. A token made for Claude Code cannot approve anything.
 8. **The public address answers as little as possible.** Only what a cloud service must reach (`/mcp`, `/oauth`, `/.well-known`) is on the tunnel.
 9. **Anything that can run away has a limit**: actions per hour, money per day, model calls per day, and one switch that pauses all of it.
-10. **Fail closed.** An unreadable policy file pauses June. A log that cannot be written stops her acting. A kind of action nobody has heard of needs approval.
+10. **Fail closed.** An unreadable policy file stops June, reading included. A log that cannot be written stops her acting. A kind of action nobody has heard of needs approval.
 11. **Say what happened.** Every outward action is in the audit log; everything June learns is in Learned with an undo.
 12. **This repo is public.** No personal data, hostnames, addresses or keys, ever (`AGENTS.md`, `tools/privacy-check`, `tests/test_public_repo.py`).
 
@@ -42,6 +42,9 @@ Text from the web, mail, Messages, calendar invites, Desk task results, files an
 - `write_file` needs no approval, and an approved `sh x.sh` shows only the command, not the script June wrote. The approval card must show the script, or a script June wrote this session must always ask.
 - Facts and skills that came from outside go into later prompts unmarked, so a poisoned one steers June later. Mail and Messages text is not redacted before the model.
 - Mail and Messages text is not fenced yet (`redact.fence`); a file June reads does not taint the turn, since the gate cannot tell where it came from.
+- A link on the page, followed as it is, goes at once even after a page was read, so the choice of link is a slow side channel (one click per letter, up to the 300 navigations an hour). A small limit on link-follows per host once the turn is tainted would close most of it.
+- A write the owner's settings say to ask about (the `strict` profile, say) has no card yet: `remember`, `save_skill`, `write_file` and the agent tools are refused with "it waits" instead. Commands and the browser do get a card.
+- A `draft` after outside text goes at once and can revise a draft the owner already read. Nothing sends on a real server yet; asking would also block "reply to this mail", so it waits for the send path.
 - Links in a message June writes are not stripped.
 
 ### 2. A stolen phone or token
@@ -130,6 +133,7 @@ Verified on `main`, each reachable by a prompt-injected model with no approval:
 
 **Missing:**
 - Proposals without a `cost` skip the cap. A browser click that pays but is not recognised as checkout is such a proposal.
+- The caps are bare numbers: a purchase in another currency is weighed as if it were in the cap's. Add a cap currency and refuse others.
 - Model calls have only the Sentinel's rate. The worker and check-ins ask for `model.background` before each call (120 an hour, and none while paused); the Anthropic console limit is the backstop, and the owner should set one.
 - **Single-use cards** (Muse's approach): when a purchase is approved, the server asks a card issuer for a one-use virtual card locked to the merchant and capped at the approved total, fills it into the page, and it closes after the charge. June then never holds or sees a real card number. Needs an issuer account; the Sentinel's `purchase` kind and cap are the place it plugs in.
 
@@ -149,12 +153,12 @@ sentinel.record("command.run", command, "ok", ref=decision.id, approval="prop_7"
 | Part | What it does |
 |---|---|
 | Policy | `allow`, `ask` or `deny` per kind, from `<data_dir>/sentinel.json`. Defaults match today. Floors: `purchase`, `payment`, `browser.checkout`, `browser.signin`, `mail.send`, `message.send`, `mcp.connect`, `skill.install`, `secret.read` cannot be set to `allow`; `config.write` cannot leave `deny`. Rules match a kind and a target pattern. Profile `strict` asks before every write |
-| Taint | `tainted=True` turns `allow` into `ask` for `file.write`, `skill.write`, `memory.write` and `browser.search`. The gate also asks for any address June composes once the turn is tainted |
+| Taint | `tainted=True` turns `allow` into `ask` for `file.write`, `skill.write`, `memory.write`, `browser.search`, `mcp.trusted`, and `command.run` and `mcp.call` when the owner allowed them. The gate also asks for any address June composes once the turn is tainted |
 | Limits | A rate per kind (`command.run` 60 an hour, `purchase` 5 a day, and so on). Past it, `deny` |
 | Spending | The larger of the audit log's total and the proposals' total must stay under `daily_spending_cap` and any `per_purchase_cap` (from `[actions]`, or the policy file). Checked when the card is made and again when it runs. Bad or negative costs are refused |
 | Pause | `python -m june_server.sentinel pause "why"`. Acting kinds are denied, a running Desk task stops at its next step, and background model calls wait; reads (`memory.read`, `file.read`, `command.safe`, `mail.read`, `messages.read`, `calendar.read`, `browser.read`) still work. It lasts across restarts and is read on every check, so a terminal can pause a running server. It is its own file (`<data_dir>/paused.json`), so it works, and survives, when the policy file is damaged or replaced; only `resume` lifts it |
 | Audit | `<data_dir>/audit.jsonl`, mode 600, append-only. Per line: when, kind, target, why, verdict, rule, approval, result, amount. Never a secret (everything goes through `redact`; URLs lose user, query and fragment). Each line holds the hash of the line before it. `python -m june_server.sentinel verify` finds an edited, added or removed line. A cut-off *end* cannot be seen from inside the chain, so copy the head hash (`status`) somewhere else daily |
-| Fail closed | A damaged policy file pauses June. A log that cannot be written denies acting kinds. Unknown kinds ask |
+| Fail closed | A damaged policy file, or any entry or name in it that can't be read, stops June, reading included (its rules may close reads, so a pause is not enough). A config cap that isn't an amount refuses every purchase. A log that cannot be written denies acting kinds, and an approved action does not start. A card checks the policy, pause and caps again when it runs. Unknown kinds ask |
 
 ### Where the Sentinel is called
 
@@ -167,13 +171,13 @@ sentinel.record("command.run", command, "ok", ref=decision.id, approval="prop_7"
 | `_use_tool`: `save_skill` | `skill.write` | Asks once the turn is tainted |
 | `_use_tool`: `write_file` | `file.write` | Asks once the turn is tainted. Show the script on any approval that runs it (missing) |
 | `_use_tool`: `read_file`, `list_files` | `file.read`, `file.list` | |
-| `_run_command` | `command.safe` or `command.run` | Checked again inside the card's action, after approval. An approved command's output taints the turn |
+| `_run_command` | `command.safe` (a read), `command.workspace` (local git that changes the workspace: not while paused, and what the owner set for `command.safe` applies too) or `command.run` | Checked again inside the card's action, after approval. An approved command's output is redacted, fenced and taints the turn |
 | browser open, back, a link on the page | `browser.navigate` | Asks for an address June composed once the turn is tainted, unless it is the page she is on |
 | browser click, type, submit, search | `browser.click`, `browser.type`, `browser.submit`, `browser.search` | Checked again inside `click_marked` and `type_marked` steps, after approval |
 | `_sign_in` | `browser.signin` | Checked again before the password is fetched |
 | `_pay`, any click with a price | `browser.checkout`, with `cost` | Only with `pay_with_saved_card`, and both caps set; otherwise checkout goes to the owner |
 | `browser_ask_for_help` | `owner.ask` | |
-| `_mcp_tool`, `_mcp_run` | `mcp.call`, or `mcp.trusted` for a tool the owner set to run at once | Results are redacted, fenced, and taint the turn. After mail was read, even a trusted tool asks |
+| `_mcp_tool`, `_mcp_run` | `mcp.call`, or `mcp.trusted` for a tool the owner set to run at once | Results are redacted, fenced, and taint the turn. Once the turn is tainted, even a trusted tool asks |
 | agent tools (`agent_tools.py`): `search_messages`, `read_message`, `calendar` | `mail.read`, `messages.read`, `calendar.read` | Reading mail or Messages taints the turn (`turn["read"]`) |
 | agent tools: `draft` | `draft.write` | A draft only the owner can send |
 | agent tools: `remind_me`, `schedule_task`, `scheduled` with `cancel` | `job.create`, `job.cancel` | Allowed, as today; `agent_tools.py` refuses them once the turn is tainted. A scheduled Desk task's own steps pass the gate when it runs |
