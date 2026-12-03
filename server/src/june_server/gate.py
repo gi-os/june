@@ -70,6 +70,7 @@ TOOL_KINDS: dict[str, tuple[str, ...]] = {
     "browser_sign_in": ("browser.signin",),
     "browser_pay": ("browser.checkout",),
     "browser_ask_for_help": ("owner.ask",),
+    "what_i_can_do": ("memory.read",),  # her own setup: a read, so a policy file that can't be read stops it too
     # agent_tools.py: what the server already holds, and things for later.
     "search_messages": ("mail.read", "messages.read"),
     "read_message": ("mail.read", "messages.read"),

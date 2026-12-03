@@ -12,6 +12,7 @@ import contextlib
 import datetime as dt
 import functools
 import hashlib
+import inspect
 import json
 import logging
 import os
@@ -77,7 +78,6 @@ from .brain import (
     APP_TOOL_NAMES,
     AGENT_TOOL_NAMES,
     HISTORY_TURNS,
-    MOST_TOOL_ROUNDS,
     SCHEDULED,
     ModelError,
     TOOLS,
@@ -112,6 +112,8 @@ from .app_tools import use_app_tool
 from .apps import Apps, SandboxRunner, sample_root
 from .sample_apps import money_data as sample_money, sample_apps
 from .agent_tools import AgentTools
+from . import capabilities
+from .hustle import Watch
 from .brain_watch import BrainWatch
 from .checkins import Checkins
 from .stream import Stream
@@ -947,7 +949,7 @@ class State:
     @_one_turn_at_a_time
     async def think(
         self, text: str, brain=None, images: list[ImageRef] | None = None, outside: bool = False, fetched: bool = False,
-        acting: Acting | None = None, request: str | None = None, was=None,
+        acting: Acting | None = None, request: str | None = None, was=None, hand_off: bool = False,
     ) -> AsyncIterator[tuple[str, object]]:
         """June's answer from a model (the server's own, unless ``brain`` says another), as it happens.
 
@@ -1002,7 +1004,7 @@ class State:
                 "role": "system",
                 "content": system_prompt(
                     soul, clock.today(), pages, self.settings.you.name, text, skills=known,
-                    withheld=withheld, touched=touched,
+                    withheld=withheld, touched=touched, their_words=request is None and not (outside or fetched),
                 ),
             },
             *conversation(history, text),
@@ -1041,7 +1043,9 @@ class State:
             if self._tightened(brain, withheld) or (was is not None and self._tightened(brain, was)):
                 raise ModelError("Your privacy settings changed, so this stopped.")
 
-        for _ in range(MOST_TOOL_ROUNDS):
+        # Sources, and a stuck turn at home handed to Claude: only for `auto` (hand_off), never after outside content.
+        watch = Watch(self, brain, text, images, recalled=len(memory), may_hand_off=hand_off and not (outside or fetched))
+        for _ in range(watch.rounds):
             # Streamed: the reply reaches the phone as it's written. The checked version
             # replaces it in `done` if the voice check changes anything.
             answer: dict = {}
@@ -1063,11 +1067,15 @@ class State:
                 if looks_broken(draft):
                     check()
                     draft = tidy((await brain.call(prompt, offered, choice="none")).get("content") or "")
+                if watch.unchecked(draft, prompt):  # a fact with nothing looked up: once, "look it up first"
+                    draft = ""
+                    continue
                 break
             prompt.append(_assistant_turn(answer, calls))
             for call in calls:
                 check()
                 result, line, chip, proposal = await self._use_tool(call, text, turn=turn)
+                result = watch.saw(call, result, line, proposal)
                 prompt.append({"role": "tool", "tool_call_id": call.get("id", ""), "content": result})
                 links.see(result)  # an address in what she read may be passed on unchanged
                 if line:
@@ -1081,13 +1089,24 @@ class State:
                     shown.add(chip.name)
                     skills.append(chip)
                     yield "skill", chip
-        if not draft:
+                if watch.helper is not None:
+                    break  # Claude takes it from here: the rest of this round isn't run at home
+            if watch.helper is not None:
+                break
+        else:
+            watch.out_of_rounds(prompt)
+        if not draft and watch.helper is None:
             # Out of rounds, or a turn with nothing to say: one last answer without tools.
             check()
             last = await brain.call(prompt, offered, choice="none")
             draft = tidy(last.get("content") or "")
-        if looks_broken(draft):
-            draft = "hm, that came out garbled. say it again?"
+        if looks_broken(draft) and watch.helper is None:
+            draft = watch.garbled()
+        if watch.helper is not None:
+            # Claude answers inside this turn, which already holds the chat lock: the same reply, not a new turn.
+            async for event in watch.hand_off(partial(inspect.unwrap(type(self).think), self, acting=who)):
+                yield event
+            return
 
         async def rewrite(words: str, hits) -> str:
             check()
@@ -1110,7 +1129,8 @@ class State:
             text=said,
             created_at=clock.now(),
             where=brain.where,
-            memory=memory,
+            sources=watch.sources or None,
+            memory=[*memory, *(ref for ref in watch.memory if ref.page_id not in {m.page_id for m in memory})],
             tools=tools,
             skills=skills,
             proposals=proposals or None,
@@ -1182,7 +1202,7 @@ class State:
         except ValueError:
             return "Those arguments weren't JSON. Try again.", None, None, None
         try:
-            if name in ("search_memory", "read_skill", "read_file", "list_files"):
+            if name in ("search_memory", "read_skill", "read_file", "list_files", "what_i_can_do"):
                 target = str(args.get("query") or args.get("name") or args.get("path") or "")
                 decision = await self.gate.check(hands.TOOL_KINDS[name][0], target, turn=turn)
                 if not decision.allowed:
@@ -1345,6 +1365,8 @@ class State:
                 return await self._app_tool(name, args, approver, turn)
             if self.mcp.owns(name):
                 return await self._mcp_tool(name, args, approver, turn)
+            if name == "what_i_can_do":
+                return capabilities.summary(self, turn, await self._offered()), ToolLine(summary="checked what I have"), None, None
             if name == "list_files":
                 path = str(args.get("path", "")).strip()
                 found = self.commands.folder(path)
