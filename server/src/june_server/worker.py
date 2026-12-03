@@ -496,6 +496,7 @@ class Worker:
         self._loop_job: asyncio.Task | None = None
         self._one_at_a_time = asyncio.Lock()
         self._busy = 0
+        self.calls = 0  # calls open now
         self._last_busy = -1e9
         self._inflight: asyncio.Task | None = None
         self._cancels = False  # whether a call under way is cut off when chat starts
@@ -586,6 +587,17 @@ class Worker:
         finally:
             self._busy -= 1
             self._last_busy = self.mono()
+
+    @contextlib.contextmanager
+    def on_call(self):
+        """A call is open. Background work and check-ins wait for the whole call, not just while June answers,
+        so nothing else uses the model between turns and what it read for the call stays cached."""
+        self.calls += 1
+        try:
+            with self.busy():
+                yield
+        finally:
+            self.calls -= 1
 
     def interrupt(self) -> None:
         """Cut off a background call under way on the local model, so it's free for you at once."""

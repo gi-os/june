@@ -65,7 +65,7 @@ from .style import SOURCES as STYLE_SOURCES, GPUStyleModel, StyleModel, Writing,
 from .tasks import TaskStore
 from .trace import Trace, traced
 from .today import TodayCards
-from .voice import Voice, chat_tidy, find_soul
+from .voice import CALL_SOUL, Voice, chat_tidy, find_soul
 from .brain import (
     AGENT_TOOL_NAMES,
     HISTORY_TURNS,
@@ -2349,34 +2349,45 @@ class State:
             self._fast = LocalModel(gpu.base_url, gpu.fast_model or gpu.main_model, effort="none")
         return self._fast
 
-    @interactive
-    async def call_words(self, text: str, history: list | None = None):
-        """June's spoken answer, in pieces as the fast model writes them.
-
-        ``history`` is the call's own: the chat as it was when the call began, plus the call's turns.
-        It only grows during a call, so each turn's prompt starts with the last one and the model
-        server can reuse what it already read. (A sliding window of the latest messages would change
-        the start of the prompt every turn.)"""
-        brain = self.fast_brain
+    def _call_head(self, brain, history: list | None, text: str = "") -> tuple:
+        """What privacy withholds, and the start of a call's prompt: the instructions, then the call so far."""
         withheld = self.withheld_for(brain)
         past = list(self.messages if history is None else history)
         if past and past[-1].role == "you" and past[-1].text == text:
             past = past[:-1]  # this turn goes last, once, with its notes
         past = self.history_for(brain, past)
-        pages = self.shield(recall(self.memory, text), withheld)
         # The instructions stay the same from turn to turn, so the model server can reuse what it already read
         # (prompt caching); what changes each turn, the notes, goes with the question.
-        system = system_prompt(self.voice.system_prompt(), clock.today(), [], self.settings.you.name, withheld=withheld)
+        system = system_prompt(CALL_SOUL, clock.today(), [], self.settings.you.name, withheld=withheld)  # short: read before every first word
+        turns = conversation(past, text, limit=None if history is not None else 10)[:-1]
+        return withheld, [{"role": "system", "content": system + "\n\n" + self.CALL_GUIDE}, *turns]
+
+    @interactive
+    async def call_words(self, text: str, history: list | None = None, timing: dict | None = None):
+        """June's spoken answer, in pieces as the fast model writes them.
+
+        ``history`` is the call's own: the chat as it was when the call began, plus the call's turns.
+        It only grows during a call, so each turn's prompt starts with the last one and the model
+        server can reuse what it already read. (A sliding window of the latest messages would change
+        the start of the prompt every turn.) ``timing`` gets when the model was asked, and the prompt's size."""
+        brain = self.fast_brain
+        withheld, head = self._call_head(brain, history, text)
+        pages = self.shield(recall(self.memory, text), withheld)
         notes = "\n\n".join(describe(page, meaningful_words(text)) for page in pages)
         asked = f"(Your notes that may bear on this:\n{notes})\n\n{text}" if notes else text
-        messages = [
-            {"role": "system", "content": system + "\n\n" + self.CALL_GUIDE},
-            *conversation(past, text, limit=None if history is not None else 10)[:-1],
-            {"role": "user", "content": asked},
-        ]
+        messages = [*head, {"role": "user", "content": asked}]
+        if timing is not None:
+            timing.update(asked=asyncio.get_running_loop().time(), chars=sum(len(m["content"]) for m in messages))
         async for kind, value in brain.turn(messages, max_tokens=400):
             if kind == "text":
                 yield value
+
+    async def warm_call(self, history: list) -> None:
+        """Has the model at home read the start of a call's prompt, so the first turn finds it cached.
+        Not on Claude, where it would be a paid call for nothing."""
+        brain = self.fast_brain
+        if getattr(brain, "where", "") == "local":
+            await brain.call([*self._call_head(brain, history)[1], {"role": "user", "content": "hello"}], max_tokens=1)
 
     def keep_call_answer(self, text: str) -> Message | None:
         """What June said on a call, kept in the chat history next to your turn. None if there was nothing."""
