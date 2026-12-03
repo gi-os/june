@@ -119,6 +119,15 @@ def _number_forms(text: str) -> set[str]:
     return {":".join(str(int(part)) for part in re.split(r"[:.,]", found) if part.isdigit()) for found in re.findall(r"\d+(?:[:.,]\d+)*", text)}
 
 
+def _twelve_hour(text: str) -> set[str]:
+    """The way people say the times in ``text``: 15:00 is also "3" and 15:30 is "3:30" (and 00:15 is "12:15")."""
+    said = set()
+    for hour, minute in re.findall(r"(?<![\d:.,])(\d{1,2}):(\d{2})(?![\d:])", text):
+        small = int(hour) % 12 or 12
+        said.add(f"{small}:{int(minute)}" if int(minute) else str(small))
+    return said
+
+
 def _words(text: str) -> list[tuple[str, bool]]:
     """Each capitalised word of the text that may be a name, with whether it is a plain word a capital letter hides
     (it starts a sentence and has no possessive 's: "Call Marta" checks Marta, "Marta's flight" checks Marta). A lowercase name is not seen: see the notes at the top."""
@@ -145,7 +154,7 @@ def claims(text: str) -> set[str]:
 def unsupported(text: str, texts: Iterable[str]) -> list[str]:
     """Names, numbers and dates in ``text`` that none of ``texts`` has. Empty means it is grounded."""
     haystack = " ".join(texts)
-    numbers = _number_forms(haystack)
+    numbers = _number_forms(haystack) | _twelve_hour(haystack)
     low = haystack.lower().replace("’", "'")
     missing = []
     for claim in sorted(claims(text)):

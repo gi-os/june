@@ -78,6 +78,14 @@ def test_what_a_card_says_must_be_in_its_sources():
     assert unsupported("Dentist is at 9:30", ["Dentist 09:30"]) == []  # 09:30 and 9:30 are one time
 
 
+def test_a_time_said_the_way_people_say_it_is_the_time_in_the_source():
+    assert unsupported("The dentist is at 3.", ["Dentist 15:00"]) == []
+    assert unsupported("Dentist at 3:30", ["Dentist 15:30"]) == []
+    assert unsupported("Call at 12:15", ["Call 00:15"]) == []
+    assert unsupported("Dentist at 4", ["Dentist 15:00"]) == ["4"]  # an hour that isn't there is still caught
+    assert unsupported("Dentist at 3:45", ["Dentist 15:30"]) == ["3:45"]
+
+
 def test_a_plain_word_at_the_start_of_a_sentence_is_not_a_name():
     assert claims("Leave in ten minutes. Remember to bring the card") == set()
     assert claims("Sam's flight leaves at 7") == {"sam", "7"}
