@@ -1,4 +1,9 @@
 # Copy to config/june.local.toml and fill in. The local file is never committed.
+#
+# On/off settings are true or false, without quotes. A quoted "false" is refused when the server starts,
+# and so is a number in quotes or out of range. A setting June doesn't know is refused in [privacy],
+# [zones], [actions], [outlook], [push], [checkins], [worker] and [server] (a typo there leaves a setting
+# at its default), and reported as a warning at start in the others. `june doctor` shows the same lines.
 
 [server]
 # Where the June API listens (on the home server). 127.0.0.1 is this machine only, which is all
