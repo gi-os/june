@@ -245,6 +245,7 @@ def test_a_sender_address_is_not_split_at_commas(rig):
         ("Robin <robin@example.org (work)>", "Robin", "robin@example.org"),  # a comment inside the brackets
         ("robin @ example.org (work)", "work", "robin@example.org"),  # spaces around a comment next to the @ are folding
         ("robin(a)@example.org", "a", "robin@example.org"),
+        ("Robin <ro(note).bin@example.org>", "Robin", "ro.bin@example.org"),  # a comment next to a dot is folding
         ('"a  b"@example.org', "", '"a  b"@example.org'),  # the spaces in a quoted local part are kept: not the same mailbox as "a b"
         ('"a b"@example.org', "", '"a b"@example.org'),
         ('Robin <"a,b@example.com"@example.net>', "Robin", '"a,b@example.com"@example.net'),  # a quoted local part may hold a comma and an @
@@ -264,6 +265,8 @@ def test_the_from_header_is_read_whatever_the_name_holds(header, name, address):
         "Robin [Vale]",
         "=?utf-8?q?Robin?=",  # an encoded word alone: no address in it
         "Robin <>",
+        "Robin <ro(note)bin @ example.org>",  # a comment inside a word is not glued: two fragments are not one local part
+        "Robin <ro(note)bin@example.org>",
         "<@example.org>",
         "mallory@example.net, Known <known@example.org>",  # two mailboxes, the known one last
         "Known <known@example.org>, mallory@example.net",  # and the other way round
@@ -336,3 +339,14 @@ def test_a_comment_after_the_last_recipient_is_not_another_recipient():
     assert recipients_of("a@example.org, b@example.org (the team)") == [("", "a@example.org"), ("the team", "b@example.org")]
     assert _addressed_to_one({"To": "Team: a@example.org, b@example.org; (note)"})  # two people and a comment: still addressed to two, not three
     assert not _addressed_to_one({"To": "a@example.org, b@example.org, c@example.org"})
+
+
+def test_a_long_run_of_spaces_in_a_header_is_not_slow():
+    import time
+
+    from june_server.inbox.mailparse import sender_of
+
+    for header in ("a" + " " * 200_000 + "(c)" + " " * 200_000 + "@example.org", "Robin <" + "a ." * 60_000 + "b@example.org>", " " * 400_000 + "x"):
+        started = time.perf_counter()
+        sender_of(header)
+        assert time.perf_counter() - started < 5  # linear: a few milliseconds; the old rescan took minutes on this much

@@ -210,6 +210,9 @@ def _read(text: str):
             if depth:
                 return None
             comments.append("".join(chunk))
+            bucket.append(" ")  # a comment is a boundary between tokens, never glued to them (``ro(x)bin`` is not ``robin``)
+            if state == "name":
+                written.append(" ")
             i = j
             continue
         if c == "<":
@@ -233,9 +236,17 @@ def _read(text: str):
 
 
 def _tidy(address: str) -> str:
-    """The spaces around an @ or a dot, outside a quoted local part, taken out (what a comment between address parts leaves)."""
+    """The spaces around an @ or a dot, outside a quoted local part, taken out (what a comment between address parts leaves).
+    Linear: runs of spaces are made one, then the few places a space may go are cleared."""
     parts = re.split(r'("(?:[^"\\]|\\.)*")', address)
-    return "".join(part if part.startswith('"') else re.sub(r"\s*([@.])\s*", r"\1", part) for part in parts).strip()
+    out = []
+    for part in parts:
+        if not part.startswith('"'):
+            part = re.sub(r"\s+", " ", part)
+            for around in (" @", "@ ", " .", ". "):
+                part = part.replace(around, around.strip())
+        out.append(part)
+    return "".join(out).strip()
 
 
 def _mailbox(text: str) -> tuple[str, str] | None:
@@ -258,6 +269,8 @@ def _mailbox(text: str) -> tuple[str, str] | None:
         address, shown = "".join(angle).strip(), "".join(name)
     else:
         address, shown = "".join(written).strip(), comments[0] if comments else ""
+    if len(address) > 998:
+        return None  # no address is this long (the line limit): not worth reading
     if comments:
         address = _tidy(address)  # a comment may sit next to the @ or a dot: the spaces it leaves are folding, not part of the address
     if not _ADDRESS.fullmatch(address):
