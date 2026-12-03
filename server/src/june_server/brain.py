@@ -463,7 +463,8 @@ def shielded(
     come through as they are.
 
     ``cloud_sources`` (when given) names the chat sources noted while a cloud model answered: a fact noted
-    in any other chat stays home."""
+    in any other chat stays home, and a fact noted in one of them is not held back by its tags (the cloud
+    model took part in that chat, so it already knows what was said)."""
     withheld, visits, contacts = set(withheld), set(visit_facts), set(contact_pages)
     cloud_chats = None if cloud_sources is None else set(cloud_sources)
     if not withheld:
@@ -474,7 +475,7 @@ def shielded(
             f
             for f in page.facts
             if not (f.source and SOURCE_CATEGORY.get(f.source.kind) in withheld)
-            and not (about(f) & withheld)
+            and not (about(f) & withheld and not (cloud_chats and f.source and f.source.kind == "chat" and f.source.id in cloud_chats))
             and not ("location" in withheld and f.id in visits)
             and not (cloud_chats is not None and f.source and f.source.kind == "chat" and f.source.id not in cloud_chats)
         ]

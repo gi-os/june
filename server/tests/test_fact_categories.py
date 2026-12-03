@@ -234,3 +234,12 @@ def test_a_summary_the_owner_wrote_stays_but_history_with_withheld_words_goes(tm
     store.remove_fact(page.id, fact.id, by="you")
     kept = shielded([store.get(page.id)], {"health"})
     assert kept[0].summary == "Sam is a friend from college." and kept[0].history == []
+
+
+def test_a_fact_noted_in_a_chat_a_cloud_model_took_part_in_is_not_held_back_by_its_tags(tmp_path):
+    store = WikiStore(tmp_path / "wiki")
+    page = store.create("person", "Maya")
+    store.add_fact(page.id, "Maya is allergic to cats.", source=Source("chat", "src_claude", "Claude"), origin="outside")
+    store.add_fact(page.id, "Maya is allergic to dogs.", source=Source("chat", "src_other", "Home chat"), origin="outside")
+    seen = shielded([store.get(page.id)], {"health"}, cloud_sources={"src_claude"})
+    assert texts(seen) == ["Maya is allergic to cats."]
