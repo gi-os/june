@@ -342,7 +342,9 @@ def test_the_recap_card_comes_in_the_evening_if_June_did_something_on_her_own(re
     now["now"] = at(20, 0)
     (card,) = recap_cards(real)
     assert card["title"] == "Today I filed 12 emails, made 1 app and remembered 1 thing"
-    assert card["actions"] == [{"id": "act_activity", "label": "See", "kind": "link", "target": "june://activity"}]
+    assert [a["id"] for a in card["actions"]] == ["act_activity", "act_keep", "act_not_now"] and card["actions"][0]["target"] == "june://activity"
+    assert card["stream"] == {"from": "recap", "priority": "normal", "checked": True}  # in the stream: it rests on the day's items
+    assert [s["kind"] for s in card["sources"]] and all(s["id"].startswith("atv_") for s in card["sources"])
     assert card["id"].startswith("card_") and card["kind"] == "other"
     # Never what the items were about: only kinds and counts.
     assert "Sam" not in card["title"] and "Budget" not in card["title"]

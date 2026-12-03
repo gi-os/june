@@ -100,7 +100,8 @@ def test_the_offer_is_one_card_with_a_look_and_a_keep(home):
     (card,) = cards
     assert (card["tag"], card["title"], card["body"], card["pebble"], card["kind"]) == ("New app", "Keep the Budget app?", WHY, "sage", "other")
     assert card["proposal_id"] == app["proposal_id"]
-    assert [(a["kind"], a["target"]) for a in card["actions"]] == [("link", f"june://apps/{app['id']}"), ("approve", app["proposal_id"])]
+    assert [(a["kind"], a["target"]) for a in card["actions"]] == [("link", f"june://apps/{app['id']}"), ("approve", app["proposal_id"]), ("server", "")]
+    assert card["stream"]["from"] == "suggestion" and card["stream"]["checked"] is True and card["stream"]["app"]["id"] == app["id"]
     assert not any(c["tag"] == "Waiting on you" and c.get("proposal_id") == app["proposal_id"] for c in today_cards(home))
 
 
@@ -359,7 +360,7 @@ def test_a_change_she_wants_is_a_proposal_on_that_app(home):
     assert state_of(home).apps.code(app_id) == ECHO  # nothing changed yet
     (card,) = [c for c in today_cards(home) if c.get("proposal_id") == proposal.id]
     assert (card["tag"], card["title"]) == ("Change", "Say times, not runs?")
-    assert [(a["kind"], a["target"]) for a in card["actions"]] == [("link", f"june://apps/{app_id}"), ("approve", proposal.id)]
+    assert [(a["kind"], a["target"]) for a in card["actions"]] == [("link", f"june://apps/{app_id}"), ("approve", proposal.id), ("server", "")]
 
     done = decide(home, proposal.id, "approve")
     assert (done["status"], done["result"]) == ("done", "Changed Echo.")
