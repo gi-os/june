@@ -234,8 +234,23 @@ def test_approving_a_profile_change_changes_the_text_and_the_old_one_comes_back_
     assert client.get(URL).json()["profile"]["text"] == "Runs on weekday mornings."
 
 
-def test_instructions_need_a_signature_even_from_a_device_that_has_no_keys(client, other):
+def test_an_app_that_cannot_sign_yet_can_approve_instructions_until_signed_only_is_on(client, other):
     client.patch(URL, json={"instructions": "Answer in French."})
+    client.patch(URL, json={"instructions": "Answer in German."}, headers=other("read"))
+    [card] = waiting(client)
+    assert card["tier"] == "auth"
+    assert approve(client, card)["status"] == "done"  # today's app sends no signature; the same rule as every auth kind
+    assert client.get(URL).json()["instructions"]["text"] == "Answer in German."
+
+
+def test_once_signed_only_is_on_an_unsigned_approval_of_instructions_is_refused(client, other):
+    from phone import Phone
+    from test_signed_approvals import pair as pair_phone
+
+    pair_phone(client, "Signing phone", Phone())
+    devices = client.app.state.devices
+    devices.moving.set_signed_only(True, devices)
+    client.patch(URL, json={"instructions": "Answer in French."})  # the owner's own edit needs no approval
     client.patch(URL, json={"instructions": "Answer in German."}, headers=other("read"))
     [card] = waiting(client)
     refused = client.post(f"/v1/proposals/{card['id']}", json={"decision": "approve", "revision": card["revision"]})
