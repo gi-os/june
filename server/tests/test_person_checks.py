@@ -163,8 +163,8 @@ def test_a_site_shows_only_inside_fixed_words_and_as_punycode():
 
 def test_a_check_can_only_make_june_stop_and_ask():
     # A page writes the words and marks this reads, so what it decides may only make June stop and ask, stop and say a
-    # site turned her away, or warn you. Only these places read it: never the gate, grants, taint or autonomy. A change
-    # that wants more from it has to change this test, and say why.
+    # site turned her away, or warn you. Only these places read its verdicts, and what decides what June may do never
+    # reads the file at all. A change that wants more from it has to change this test, and say why.
     source = Path(june_server.__file__).parent
     readers, verdicts = set(), set()
     for path in sorted(source.rglob("*.py")):
@@ -176,13 +176,17 @@ def test_a_check_can_only_make_june_stop_and_ask():
                 part == "person_check" for alias in node.names for part in (*(getattr(node, "module", None) or "").split("."), *alias.name.split("."))
             ):
                 readers.add(name)
+            if isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[-1] == "person_check":
+                verdicts.update(f"imports {alias.name}: {name}" for alias in node.names if alias.name in ("find", "cleared", "Check"))
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name) and node.func.value.id == "person_check":
                 scope = node
                 while scope in parents and not isinstance(scope, ast.FunctionDef | ast.AsyncFunctionDef):
                     scope = parents[scope]
                 if node.func.attr in ("find", "cleared"):
                     verdicts.add(f"{node.func.attr}: {name}:{getattr(scope, 'name', '<module>')}")
-    assert readers == {"browser.py", "state.py"}
+    deciders = {"gate.py", "grants.py", "taint.py", "autonomy.py", "budgets.py", "sentinel.py", "egress.py", "browser_egress.py", "zones.py"}
+    assert deciders <= {path.relative_to(source).as_posix() for path in source.rglob("*.py")}  # renamed? name it here again
+    assert not readers & deciders
     assert verdicts == {
         "find: state.py:_check_on",  # stop, and ask you or say the site turned her away
         "find: browser.py:_look", "cleared: browser.py:_look",  # help.done and help.warning for the app

@@ -115,8 +115,9 @@ MOST_SITE = 60  # characters of a site's name in a request
 
 # What this file decides from a page can only make June stop and ask you, stop and say a site turned her away, or warn
 # you: no rule here may ever let her do something she couldn't do on a page with no check. A page writes its own words
-# and marks, so a rule that unlocked anything would be a key the page holds. Only browser.py and state.py read this
-# file, never the gate, grants, taint or autonomy; test_a_check_can_only_make_june_stop_and_ask pins that.
+# and marks, so a rule that unlocked anything would be a key the page holds. Its verdicts are read only where June
+# stops, asks, holds a site off or warns you, and never by the gate, grants, taint or autonomy:
+# test_a_check_can_only_make_june_stop_and_ask pins both.
 #
 # Words are the weakest of the three kinds of evidence (frames, marks, words), so they count only on a short page, and only
 # two ways. A check is a page that sets the visitor a test: an instruction or a question to them ("verify you are human",
