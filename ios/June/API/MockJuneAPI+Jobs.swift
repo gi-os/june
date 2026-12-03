@@ -49,7 +49,7 @@ final class MockJobsState: @unchecked Sendable {
         ]
     }
 
-    func reset() { locked { jobs = Self.seed(); runs = Self.seedRuns(); pending = [:]; pendingJob = [:]; pausedNext = [:]; runningUntil = [:]; counter = 0 } }
+    func reset() { locked { jobs = Self.seed(); runs = Self.seedRuns(); pending = [:]; pendingJob = [:]; pausedNext = [:]; runningUntil = [:] } }  // the counter keeps going: a proposal id is never used twice
 
     /// A run that was started is over after a moment: the job stops running and its last run is the new one.
     private func settleRuns() {
