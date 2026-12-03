@@ -397,7 +397,7 @@ def test_a_tool_that_runs_at_once_asks_after_a_page(browsing):
     june.mcp = FakeHub()
     sent: list = []
 
-    async def call_tool(server, tool, arguments, session=None):
+    async def call_tool(server, tool, arguments, session=None, account=None):
         sent.append(arguments)
         return "found", False
 
@@ -656,7 +656,7 @@ class FakeHub:
     def shown(self, server):
         return server
 
-    async def call_tool(self, server, tool, arguments, session=None):
+    async def call_tool(self, server, tool, arguments, session=None, account=None):
         return self.answer, False
 
     async def definitions(self, skip=()):
