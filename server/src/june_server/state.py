@@ -30,7 +30,9 @@ from uuid import uuid4
 
 from pydantic import ValidationError
 
-from . import clock, gate as hands, intents, sample, sample_life
+from . import clock, gate as hands, intents, sample, sample_activity, sample_life
+from .activity import ActivityLog
+from .changes import Changes, owner_asked
 from .config import KeyFileError, Settings, claude_key
 from .errors import ApiError, not_found
 from .memory.wiki import WikiMemory
@@ -73,6 +75,7 @@ from .trace import Trace, traced
 from .today import TodayCards
 from .voice import CALL_SOUL, Voice, chat_tidy, find_soul
 from .brain import (
+    APP_TOOL_NAMES,
     AGENT_TOOL_NAMES,
     HISTORY_TURNS,
     SCHEDULED,
@@ -104,6 +107,10 @@ from .browser import (
     web_address,
     words_of,
 )
+from .app_suggestions import AppSuggestions
+from .app_tools import use_app_tool
+from .apps import Apps, SandboxRunner, sample_root
+from .sample_apps import money_data as sample_money, sample_apps
 from .agent_tools import AgentTools
 from . import capabilities
 from .hustle import Watch
@@ -117,7 +124,8 @@ from .cards import CardError
 from .grants import Grants
 from .importer import Importer, clean, clean_fact
 from .inbox import Inbox
-from .life import Life
+from .life import REMINDER_DONE, Life
+from .phone import PhoneTasks
 from .mcp_client import McpHub, McpUnavailable
 from .passwords import GateRecord, PasswordsUnavailable, open_vault
 from .research import AGENT as RESEARCH
@@ -125,6 +133,7 @@ from .research import Research
 from .rooms import Rooms
 from .redact import fence
 from .sentinel import Sentinel
+from .push import Notifier
 from .memory.pagefile import Source as PageSource
 from .schedule import Schedule
 from .skills import SkillError, SkillStore
@@ -140,6 +149,7 @@ MOST_TASK_ROUNDS = 30  # a Desk task can take many more steps than a chat reply
 MOST_COMMAND = 2000  # longer than this can't be shown in full for approval
 MOST_CARRY_ON = 4000  # characters of a tool's result June is handed when she carries on after an OK
 MOST_SHOWN = 4000  # what a card for a note, a skill or a file can show in full
+MOST_REMINDERS_SHOWN = 20 * 900  # up to 20 reminders with their notes, shown in full on one card
 BROWSER_CARD = "card_browser"
 STANDALONE = ("msg_checkin_", "msg_say_", SCHEDULED)  # ids of what June says by herself, not as an answer
 
@@ -279,6 +289,14 @@ class State:
         self.gate.grants = self.grants
         self.outside = Outside(data / "outside.json" if self.real else None, self.commands.workspace)
         self.mcp = McpHub(settings, rooms=self.rooms)  # other tool servers, connected the first time a message needs their tools
+        # Apps (contract 0.9): small programs June makes, run in her sandbox. The sample server has one Budget.
+        self._sample_apps_folder = None if self.real else sample_root()
+        self.apps = (
+            Apps(root=settings.server.data_dir / "apps", data=self.app_data, runner=SandboxRunner())
+            if self.real
+            else sample_apps(pathlib.Path(self._sample_apps_folder.name), self.app_data)
+        )
+        self.suggestions = AppSuggestions(self)  # the apps June offers on her own: a proposal and a Today card each
         self._skill_changes: dict[str, tuple[str, bool, str]] = {}  # change id -> (skill, was new, commit)
         self._cloud_sources: set[str] | None = None  # chat sources noted while Claude answered (read when first needed)
         self._cloud_lock = threading.RLock()  # the marks are read, changed and kept as one step: writers run on different threads
@@ -402,11 +420,33 @@ class State:
         self.checkins = Checkins(self)
         # And keeps working while nobody is using the model: tidying memory, getting ready for the day.
         self.worker = Worker(self)
+        # What June did, as a log with Undo, and push notifications (see activity.py, changes.py, push.py).
+        self.activity = ActivityLog(settings.server.data_dir / "activity.jsonl" if self.real else None)
+        if not self.real:
+            sample_activity.seed(self.activity)
+        self.changes = Changes(self)
+        self.suggestions.attach()  # how to take back an app she made or changed (What June Did)
+        # The Undo of an add to Reminders is known from the start, so an entry kept across a restart still has it.
+        self._undo_for_reminders()
+        self.notifier = Notifier(self)
+        self.tasks.on_status = self._task_status
         # What June is asked to do later (reminders, tasks), and the tools that reach mail, Messages, the calendar and drafts.
         self.schedule = Schedule(self)
         self.agent_tools = AgentTools(self)
         # And watches the model box: says when it's gone, answers what it missed, and why a reply is slow.
         self.brain_watch = BrainWatch(self)
+        # Things only the phone can do (add to Reminders, tick one off): queued for it, picked up with GET /phone/tasks.
+        self.phone = PhoneTasks(self)
+        self.phone.on_failed = self._phone_task_failed
+        self.phone.on_queued = self._wake_phone
+        self._undo_names: set[str] = set()
+
+    def app_data(self, kind: str) -> dict:
+        """What an app that may read ``kind`` is given. Only the kinds in ``apps.DATA_KINDS``; the same
+        numbers ``GET /money`` shows (a real server with nothing connected yet has none)."""
+        if kind != "money":
+            return {}
+        return sample_money() if not self.real else {"accounts": [], "transactions": []}
 
     # --- starting and stopping ---
 
@@ -416,11 +456,13 @@ class State:
         self.services.start()
         self.meetings.start()
         if self.real:
+            self.suggestions.resume()
             self.inbox.start()
         self.checkins.start()
         self.cards.start()  # one-time cards: their charges are looked at until each is closed
         self.schedule.start()
         self.worker.start()
+        self.notifier.start()
         self.brain_watch.start()
         if self.real and self.style_model is not None:
             self._style_job = asyncio.create_task(self._style_nights())
@@ -436,6 +478,7 @@ class State:
         if style_job is not None:
             style_job.cancel()
             await asyncio.gather(style_job, return_exceptions=True)
+        await self.notifier.stop()
         await self.brain_watch.stop()
         await self.worker.stop()
         await self.schedule.stop()
@@ -449,6 +492,8 @@ class State:
         await self.services.stop()
         await self.browser.stop()
         await self.mcp.stop()
+        if self._sample_apps_folder is not None:
+            self._sample_apps_folder.cleanup()  # the sample server's one app, made in a folder that goes away
         await self.rooms.stop()
         with self._wiki_lock:  # the search indexes are files: let go of them (they open again if something asks)
             wikis, self._wiki, self._mine, self._importer = (self._wiki, self._mine), None, None, None
@@ -501,6 +546,82 @@ class State:
     def styled_draft(self, draft: Draft) -> Draft:
         note = self.style.note(draft.to or (), thread=draft.style_thread, place=draft.style_place)
         return draft.model_copy(update={"style_note": note})
+
+    # --- Reminders on the phone (contract 0.9) ---
+
+    def record_change(self, kind: str, title: str, **fields) -> None:
+        """Say in What June Did what changed. Where this server has no such log (yet), nothing happens."""
+        activity = getattr(self, "activity", None)
+        if activity is None:
+            return
+        try:
+            activity.record(kind, title, **fields)
+        except Exception as problem:  # the log is a bonus: it never fails what was asked
+            log.warning("Couldn't say what June did (%s)", type(problem).__name__)
+
+    def _undo_for_reminders(self) -> None:
+        self.activity.on_undo("reminders.remove", lambda args: self.phone.take_back(list(args.get("tasks", []))))
+
+    def reminders_undo(self, task_ids: list[str]):
+        """The Undo for an add to Reminders (it takes the reminders away again), or None where there is no activity log."""
+        activity = getattr(self, "activity", None)
+        if activity is None:
+            return None
+        try:
+            from .activity import Undo
+
+            return Undo("reminders.remove", "Remove", {"tasks": task_ids})
+        except Exception as problem:
+            log.warning("Couldn't offer to undo an add to Reminders (%s)", type(problem).__name__)
+            return None
+
+    def _wake_phone(self, device_key: str) -> None:
+        """A phone task was queued: the silent push {"june": {"tasks": true}} wakes the app so it asks for it. Where this
+        server has no notifier (or no APNs key) nothing happens, and the app asks when it opens."""
+        wake = getattr(getattr(self, "notifier", None), "wake_device", None)
+        if wake is not None:
+            wake(device_key)
+
+    def _phone_task_failed(self, task: dict) -> None:
+        if task["kind"] == "reminder_done" and task["reminder"].get("external_id"):
+            self.importer.mark_open("reminders", task["reminder"]["external_id"])  # it wasn't ticked off there: it is open here too
+        verb = {"reminder_add": "add", "reminder_done": "tick off", "reminder_remove": "remove"}.get(task["kind"], "do")
+        self.record_change("other", f"Couldn't {verb} a reminder in Reminders", detail=f"{task['reminder']['title'][:80]}: {task.get('error', '')}"[:200], on_her_own=False)
+
+    def reminder_done(self, item_id: str, card: Card | None = None) -> Card | None:
+        """Tick one of your reminders off in your Reminders app: June asks the phone, and takes it off Today now. Only when
+        you asked (Done on its card, or in chat)."""
+        item = self.importer.items("reminders").get(item_id)
+        if item is None:
+            raise not_found("Reminder")
+        title = (item.get("title") or "A reminder").strip()
+        device = self.phone.owner_of(item_id)  # only the phone that sent a reminder can resolve its id
+        if device is None or self.phone.queue("reminder_done", {"title": title, "external_id": item_id}, device=device) is None:
+            raise ApiError(409, "conflict", "The phone that has this reminder can't be asked right now, so it wasn't ticked off.")
+        self.importer.mark_done("reminders", item_id)  # the phone's next batch has the last word
+        if card is not None:
+            self.today.hide(card.id)
+        self.record_change("changed", f"Ticked off a reminder: {title[:80]}", on_her_own=False)
+        return card.model_copy(update={"actions": [], "body": "Done"}) if card is not None else None
+
+    async def press_card(self, card_id: str, action_id: str) -> Card:
+        """A `server` action on a card Today builds from your own data (not a live one): Done on a reminder."""
+        card = next((c for c in self.life.all_cards() if c.id == card_id), None)
+        if card is None:
+            raise not_found("Card")
+        action = next((a for a in card.actions if a.id == action_id), None)
+        if action is None:
+            raise not_found("Action")
+        if action.kind != "server":
+            raise ApiError(422, "invalid_request", f"A `{action.kind}` action is not done by the server")
+        if action_id == REMINDER_DONE and card.kind == "reminder" and card.sources:
+            # They pressed it: their own tap, so it passes the gate as their own words (``says=""``), logged as the rest are.
+            hand = hands.tick_off(self, card.sources[0].id, card)
+            acted = await self.gate.act("reminders.done", " ".join((card.title or "a reminder").split()), "", {"task": "tap_" + secrets.token_hex(4), "owner_said": "tap"}, hand, says="")
+            if not acted.ran:
+                raise ApiError(409, "conflict", acted.why_not or "That isn't allowed right now.")
+            return acted.value
+        raise ApiError(422, "invalid_request", "That action isn't one the server does")
 
     # --- feedback ---
 
@@ -1009,6 +1130,7 @@ class State:
             # What goes in the prompt isn't all theirs. A page with any outside fact counts even when none of its facts
             # is shown: its title and its summary came from the same place.
             self.gate.taint(turn, "memory")
+        turn.setdefault("touched", set()).update(self.notifier.categories_of(pages, meaningful_words(text)))  # what a reminder set later may be made of
 
     @staticmethod
     def _links_in(messages: list[dict]) -> LinkFilter:
@@ -1072,6 +1194,7 @@ class State:
                 found = self.shield(recall(self.memory, query), turn.get("withheld", ()))
                 if recalled_outside(found, (), query) or pages_outside(found):
                     self.gate.taint(turn, "lookup")  # notes that aren't all theirs, read in this turn
+                turn.setdefault("touched", set()).update(self.notifier.categories_of(found, meaningful_words(query)))  # what a reminder set later may be made of
                 text = "\n\n".join(describe(page, meaningful_words(query)) for page in found) or "Nothing about that."
                 return text, ToolLine(summary=f"looked up {query.strip()[:60]}"), None, None
             if name == "remember":
@@ -1079,11 +1202,11 @@ class State:
                 kind = args.get("kind") if args.get("kind") in ("person", "place", "project", "device") else "project"
                 if not about or not fact:
                     return "Say what it's about and the fact.", None, None, None
-                hand = hands.remember(self, about, kind, fact, asked, cloud=bool(turn.get("withheld")))
+                hand = hands.remember(self, about, kind, fact, asked, cloud=bool(turn.get("withheld")), asked_for=owner_asked("fact", asked, desk="run" in turn))
                 acted = await self.gate.act("memory.write", about, "a fact from chat", turn, hand, says=[about, fact])
                 if not acted.ran:
                     if self.gate.tainted(turn):  # outside text may have shaped it: once approved it is kept as outside
-                        hand = hands.remember(self, about, kind, fact, asked, cloud=bool(turn.get("withheld")), origin="outside")
+                        hand = hands.remember(self, about, kind, fact, asked, cloud=bool(turn.get("withheld")), origin="outside", asked_for=owner_asked("fact", asked, desk="run" in turn))
                     return await self._keep_after_ok(
                         acted, hand, about, f"Note on {about[:60]}",
                         [ProposalDetail(id="about", label="About", value=about, editable=False), ProposalDetail(id="fact", label="Fact", value=fact, editable=False)],
@@ -1109,15 +1232,15 @@ class State:
             if name == "save_skill":
                 wanted, description = str(args.get("name", "")), str(args.get("description", ""))
                 instructions = str(args.get("instructions", ""))
-                hand = hands.save_skill(self.skills, wanted, description, instructions)
+                asked_to = owner_asked("skill", asked, desk="run" in turn)
+                hand = hands.save_skill(self.skills, wanted, description, instructions)  # says itself, under the skill store's lock, whether it changed anything
                 acted = await self.gate.act("skill.write", wanted, description, turn, hand, says=[wanted, description, instructions])
                 cloud = bool(turn.get("withheld"))
                 if not acted.ran:
 
                     def kept(value) -> tuple[bool, str]:
-                        skill, new, commit = value
-                        self._learned_skill(skill, new, commit)
-                        self._note_skill_writer(skill, cloud)
+                        skill, new, commit, changed = value
+                        self._skill_kept(skill, new, commit, changed, asked_to, cloud)
                         return True, f"Saved {skill.name}. It counts from the next message."
 
                     return await self._keep_after_ok(
@@ -1129,9 +1252,8 @@ class State:
                         ],
                         approver, turn, kept,
                     )
-                skill, new, commit = acted.value
-                self._learned_skill(skill, new, commit)
-                self._note_skill_writer(skill, cloud)
+                skill, new, commit, changed = acted.value
+                self._skill_kept(skill, new, commit, changed, asked_to, cloud)
                 word = "learned" if new else "updated"
                 event = "new" if new else "used"
                 return (
@@ -1157,13 +1279,15 @@ class State:
             if name == "write_file":
                 path = str(args.get("path", "")).strip()
                 content = str(args.get("content", ""))
-                hand = hands.write_file(self.commands.workspace, path, content)
+                seen: dict = {}  # what the file said just before it was written: an approval can wait while it changes
+                hand = hands.write_file(self.commands.workspace, path, content, first=lambda: seen.update(before=self.changes.file_before(path)))
                 acted = await self.gate.act("file.write", path, "", turn, hand, says=[path, content])
                 if not acted.ran:
 
                     def written(said: str) -> tuple[bool, str]:
                         if said.startswith("Wrote"):
                             self.outside.wrote(path, content, own=False)  # written in a turn that read outside text
+                            self.changes.file_written(path, seen.get("before", (False, None)), content)
                         return said.startswith("Wrote"), said
 
                     return await self._keep_after_ok(
@@ -1174,10 +1298,17 @@ class State:
                 said = acted.value
                 if said.startswith("Wrote"):
                     self.outside.wrote(path, content, own=not self.gate.tainted(turn))
+                    self.changes.file_written(path, seen.get("before", (False, None)), content)
                 line = ToolLine(summary=f"wrote {path[:60]}") if said.startswith("Wrote") else None
                 return said, line, None, None
             if name.startswith("browser_"):
                 return await self._browser_tool(name, args, approver, turn, read_before)
+            if name in APP_TOOL_NAMES:
+                return await use_app_tool(self, name, args, approver, turn)
+            if name == "add_to_reminders":
+                return await self._add_to_reminders(args, approver, turn)
+            if name == "complete_reminder":
+                return await self._complete_reminder(args, approver, turn)
             if name in AGENT_TOOL_NAMES:
                 search_kind, counts = None, True
                 if name == "search_messages":
@@ -1248,21 +1379,24 @@ class State:
         "schedule": "This was set up after reading something from outside",
     }
 
-    async def _keep_after_ok(self, acted, hand, target: str, title: str, details: list, approver, turn: dict, done):
+    async def _keep_after_ok(
+        self, acted, hand, target: str, title: str, details: list, approver, turn: dict, done, *,
+        kind: str = "other", no: str = "They said no. Don't keep it.", skipped: str | None = None, outcome: str | None = None, summary: str | None = None, most: int | None = None,
+    ):
         """A note, a skill or a file the gate wants their OK for: an approval in a Desk task, a card in chat, showing
         all of it. ``done(value)`` says how it went once written: (ok, what to say)."""
         if not acted.waiting:
             return self._not_done(acted.why_not)
         decision = acted.decision
         shown = "\n".join(f"{detail.label}: {detail.value}" for detail in details)
-        if len(shown) > MOST_SHOWN:
+        if len(shown) > (most or MOST_SHOWN):
             return f"That's too long to show them on a card ({len(shown)} characters), so it isn't kept. Say it in your reply instead.", None, None, None
         source = turn.get("tainted") if decision.rule == "taint" else ""
         why = self._WAITS.get(source, "You read something from outside") + ", so it" if source else "It"
         if approver is not None:
-            if await approver(f"{title}\n{shown}", title, explain="June keeps this only if you approve.") != "approve":
+            if await approver(f"{title}\n{shown}", title, explain="June keeps this only if you approve.", kind=decision.kind, target=target) != "approve":
                 self.gate.declined(decision, target)
-                return "They said no. Don't keep it.", ToolLine(summary=f"skipped: {title[:60]}"), None, None
+                return no, ToolLine(summary=skipped or f"skipped: {title[:60]}"), None, None
             try:
                 ok, said = done(await self.gate.do(decision, hand, target=target, approval="desk"))
             except Refused as stop:
@@ -1270,9 +1404,9 @@ class State:
             return said, ToolLine(summary=title[:70]) if ok else None, None, None
         proposal = Proposal(
             id=f"prop_keep_{secrets.token_hex(6)}",
-            kind="other",
+            kind=kind,
             title=title,
-            summary=(why + " waits for your OK.")[:200],
+            summary=(summary or why + " waits for your OK.")[:200],
             details=details,
             revision=1,
             can_undo=False,
@@ -1286,12 +1420,77 @@ class State:
                 return False, str(stop)
             return done(value)
 
-        self.proposals.add(proposal, action=run)
+        self.proposals.add(proposal, action=run, **({"outcome": outcome} if outcome else {}))
         return (
             f"{why} waits for their OK on the card in this chat. Tell them in a few words what you'd keep.",
             ToolLine(summary=f"asked: {title[:60]}"),
             None,
             proposal,
+        )
+
+    async def _add_to_reminders(self, args: dict, approver, turn: dict):
+        """Add to their Reminders app (through the phone). The gate lets it through at once; after outside text in the
+        turn it shows them every item first: a card in chat, or an approval in a Desk task. Each item is checked as its
+        own target (an owner's rule for one title holds in a batch), and its due time is worked out once, here."""
+        try:
+            reminders = self.agent_tools._reminders_to_add(args)
+        except ValueError as problem:
+            return str(problem), None, None, None
+        if (problem := self.agent_tools._no_phone()) is not None:
+            return problem, None, None, None
+        lead, asking = reminders[0], False  # the title the batch is checked, and asked about, as
+        for reminder in reminders:  # each one is checked on its own (``count=False``: ``act`` below counts the lead once)
+            decision = await self.gate.check("reminders.add", reminder["title"], turn=turn, says=args, count=False)
+            if decision.denied:
+                return self._not_done(decision.reason)
+            if decision.needs_approval and not asking:
+                lead, asking = reminder, True  # the first that asks is the one the batch asks about: a grant for another title can't clear it
+        hand = hands.reminders_added(self.gate, self.agent_tools, reminders)
+        acted = await self.gate.act("reminders.add", lead["title"], "", turn, hand, says=args, ask_anyway=asking)
+        if acted.ran:
+            said, line = acted.value
+            return said, line, None, None
+        if not acted.waiting:
+            return self._not_done(acted.why_not)
+        details = [
+            ProposalDetail(
+                id=f"item_{n + 1}", label=r.get("list") or "Reminders",
+                value=self.agent_tools._what(r) + (f". {r['notes']}" if r.get("notes") else ""), editable=False,
+            )
+            for n, r in enumerate(reminders)
+        ]
+        title = f"Add {len(reminders)} to your Reminders" if len(reminders) != 1 else "Add to your Reminders"
+
+        def added(value) -> tuple[bool, str]:
+            said, line = value
+            return line is not None, said  # no line: nothing was queued (no phone any more)
+
+        return await self._keep_after_ok(
+            acted, hand, lead["title"], title, details, approver, turn, added,
+            kind="reminder", no="They said no. Don't add them.", skipped="skipped adding to Reminders", outcome="Added",
+            summary=", ".join(r["title"] for r in reminders), most=MOST_REMINDERS_SHOWN,
+        )
+
+    async def _complete_reminder(self, args: dict, approver, turn: dict):
+        """Tick one of their reminders off. Checked as the reminder it means (found first, so a rule for a title holds);
+        after outside text, including a reply of June's from before, it shows them which one on a card."""
+        item, problem = self.agent_tools.find_reminder(args, frozenset(turn.get("withheld") or ()) | self.agent_tools._in_kept_spaces(frozenset(turn.get("withheld") or ())))
+        if item is None:
+            if "More than one matches" in problem or "reminders called" in problem:
+                self.gate.taint(turn, "tool")  # reminder titles can be someone else's words (a shared list): they are in front of the model now
+            return problem, None, None, None
+        title = " ".join(item["title"].split())  # the whole title, spaces as one, is the target: a rule for it matches
+        hand = hands.reminder_ticked(self.agent_tools, item)
+        acted = await self.gate.act("reminders.done", title, "", turn, hand, says=args)
+        if acted.ran:
+            said, line = acted.value
+            return said, line, None, None
+        if not acted.waiting:
+            return self._not_done(acted.why_not)
+        return await self._keep_after_ok(
+            acted, hand, title, "Tick off a reminder", [ProposalDetail(id="reminder", label="Reminder", value=title, editable=False)], approver, turn,
+            lambda value: (value[1] is not None, value[0]), kind="reminder", no="They said no. Don't tick it off.", skipped="skipped ticking off a reminder",
+            outcome="Done", summary=title[:200],
         )
 
     def _held(self, acted, turn: dict) -> tuple[str, None, None, None]:
@@ -1322,7 +1521,9 @@ class State:
 
         return ask
 
-    def _desk_proposal(self, run, data: dict, kind: str = "command.run", folder: str = "", target: str = "") -> None:
+    def _desk_proposal(
+        self, run, data: dict, kind: str = "command.run", folder: str = "", target: str = "", trigger: str = "you", source: str = "",
+    ) -> None:
         """A Desk approval is a proposal too (contract 0.10): the app approves it with ``POST /proposals/{id}``,
         signed, and its ``proposal_id`` is on the approval event. Approving the proposal answers the task; so
         does a no, or the command changing between your approval and its run."""
@@ -1359,7 +1560,7 @@ class State:
                 pass  # answered already on the old route
 
         self.proposals.add(
-            proposal, action=answered, on_deny=said_no, on_changed=said_no, intent=intents.parts(kind, target, write, task=task_id),
+            proposal, action=answered, on_deny=said_no, on_changed=said_no, intent=intents.parts(kind, target, write, task=task_id, trigger=trigger if trigger != "you" else None, source=source or None),
         )
         data["proposal_id"] = proposal.id
 
@@ -1438,19 +1639,31 @@ class State:
 
     # --- June's browser (contract 0.5) ---
 
+    def _task_status(self, task: Task) -> None:
+        self.notifier.task_changed(task)
+        if task.status == "done":
+            self.changes.task_done(task)
+
     def _proposal_changed(self, proposal: Proposal) -> None:
+        if getattr(self, "notifier", None) is not None:  # not yet, while the sample proposals are being added
+            self.notifier.proposal_changed(proposal)
+            if proposal.status == "done":
+                self.changes.proposal_done(proposal)
         if proposal.status == "approved" and (approved := self.drafts.approved(proposal.id)) is not None:
             try:
                 self.style.approved(*approved)
             except OSError as problem:
                 log.warning("Could not save draft edit score (%s)", type(problem).__name__)
+        if (suggestions := getattr(self, "suggestions", None)) is not None:
+            suggestions.proposal_changed(proposal)  # an app June offered: its card goes once it's decided
         self.today.proposal_changed(proposal)
         self.trace.card(proposal)
         if self.real and getattr(self, "life", None) is not None:
             # Today's "Waiting on you" card comes and goes with the proposal, on the stream too.
             card = self.life.waiting_card(proposal)
             if proposal.status == "waiting":
-                self.today.show(card)
+                if not self.suggestions.owns(proposal.id):  # an offered app has a card of its own
+                    self.today.show(card)
             else:
                 self.today.hide(card.id)
         if proposal.status not in ("waiting", "approved") and (wake := self._wakes.pop(proposal.id, None)):
@@ -1458,6 +1671,7 @@ class State:
 
     def _browser_changed(self, state: str, note: str | None) -> None:
         """A card on Today while June needs you in the browser, gone once it doesn't."""
+        self.notifier.browser_changed(state, note)
         if state != "needs_you":
             self.today.remove(BROWSER_CARD)
             return
@@ -2731,7 +2945,7 @@ class State:
         messages = [{"role": "system", "content": system}, {"role": "user", "content": asked}]
         tools: list[ToolLine] = []
         # The whole task is one turn: once it has read outside text it stays tainted to the end (its messages keep it).
-        turn: dict = {"run": run, "withheld": withheld, "task": run.task.id, "trigger": trigger or "you", "source": source}
+        turn: dict = {"run": run, "withheld": withheld, "task": run.task.id, "brain": brain, "trigger": trigger or "you", "source": source}
         turn["owner_said"] = asked if (trigger or "you") == "you" else ""  # a job's prompt was June's words, set up earlier
         self._taint_from_prompt(turn, [], pages, known, fitting_skills(known, asked), asked)
         if self.outside.job(source):
@@ -2752,7 +2966,7 @@ class State:
                 "command": command,  # the whole command: what's approved is exactly what runs
                 "explain": explain or f"Runs on the home server, in June's workspace{where}. It only runs if you approve.",
             }
-            self._desk_proposal(run, asked, kind, folder, target)  # the same approval as a proposal the phone signs
+            self._desk_proposal(run, asked, kind, folder, target, trigger or "you", source)  # the same approval as a proposal the phone signs
             decision = await run.ask(asked)
             if self._tightened(brain, withheld):
                 return "deny"  # the OK came after your settings got stricter: nothing happens, and the task stops at its next step
@@ -2846,10 +3060,11 @@ class State:
             model=run.model,
         )
 
-    def remember(self, about: str, kind: str, fact: str, said: str, cloud: bool = False, origin: str | None = None) -> None:
+    def remember(self, about: str, kind: str, fact: str, said: str, cloud: bool = False, origin: str | None = None, asked_for: bool = False) -> None:
         """A fact from chat, on its page in your own wiki. ``cloud`` says Claude was answering: the fact
         is then Claude's to know later (see ``cloud_chat_sources``). ``origin`` is ``outside`` for a fact June
-        noted after reading outside text (they approved it on a card): left out, a chat fact is theirs."""
+        noted after reading outside text (they approved it on a card): left out, a chat fact is theirs. ``asked_for``
+        says they asked for it (What June Did shows it as theirs, or as June's own)."""
         store = self.mine.store
         about, fact = clean(about, 80), clean_fact(fact)
         if not about or not fact:
@@ -2860,8 +3075,9 @@ class State:
         self.mine.index.remember_source(source.id, source.kind, source.title, iso(clock.now()))
         if cloud:
             self._note_cloud_source(source.id)  # before the fact exists: it is never there without its mark
-        store.add_fact(page.id, fact, source=source, origin=origin)
+        added = store.add_fact(page.id, fact, source=source, origin=origin)
         self.mine.index.rebuild(store.pages(), store.head())
+        self.changes.fact_remembered(about, page.id, added.id, fact, asked=asked_for)
 
     # --- skills ---
 
@@ -2909,7 +3125,15 @@ class State:
                 allowed[skill.name] = skill  # one Claude wrote, exactly as it was left
         return [allowed[name] for name in sorted(allowed)]
 
-    def _learned_skill(self, skill, new: bool, commit: str) -> None:
+    def _skill_kept(self, skill, new: bool, commit: str, changed: bool, asked_to: bool, cloud: bool) -> None:
+        """A skill was saved: Learned and What June Did show it, unless it is the same words again. ``changed`` is
+        the skill store's own word on it, from the save itself (not from how the skill looked when it was asked)."""
+        if changed:
+            change_id = self._learned_skill(skill, new, commit)
+            self.changes.skill_saved(skill, new, change_id, asked=asked_to)
+        self._note_skill_writer(skill, cloud)
+
+    def _learned_skill(self, skill, new: bool, commit: str) -> str:
         """A new or changed skill shows in Learned, where it can be removed or put back."""
         record = {
             "id": f"chg_skill_{len(self._skill_changes) + 1}",
@@ -2927,6 +3151,7 @@ class State:
             saved = []
         saved.append(record)
         path.write_text(json.dumps(saved, indent=1))
+        return record["id"]
 
     def _show_skill_change(self, record: dict) -> None:
         day = dt.date.fromisoformat(record["date"])

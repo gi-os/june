@@ -121,6 +121,13 @@ KINDS: dict[str, Kind] = {
     "job.create": Kind("allow", limit=(60, HOUR)),  # above the schedule's own cap of 20 waiting (schedule.MOST_BY_JUNE)
     "job.cancel": Kind("allow", limit=(60, HOUR)),
     "draft.write": Kind("allow", limit=(60, HOUR)),  # a draft only the owner can send
+    # Their Reminders app, through the phone: add to it, tick one off. A reminder that is theirs, in their own app, and
+    # what an add holds is shown to them; after outside text what to add or tick off may have come from it, so it asks.
+    "reminders.add": Kind("allow", escalate=True, limit=(60, HOUR)),
+    "reminders.done": Kind("allow", escalate=True, limit=(60, HOUR)),
+    # A push through Apple to the owner's own phone (push.py): what June says by herself, worded by the owner's privacy
+    # settings. Not while paused. Its limit is above what the notification settings let through in an hour.
+    "push.send": Kind("allow", limit=(300, HOUR)),
     "model.background": Kind("allow", limit=(120, HOUR)),  # a model call June starts herself (check-ins, jobs)
     # The web and the browser.
     "net.fetch": Kind("allow", limit=(300, HOUR)),
@@ -144,6 +151,17 @@ KINDS: dict[str, Kind] = {
     "mail.send": Kind("ask", floor="ask", limit=(20, HOUR)),
     "message.send": Kind("ask", floor="ask", limit=(20, HOUR)),
     "calendar.write": Kind("ask", limit=(30, HOUR)),
+    # The small apps June makes (apps.py). They run in a sandbox with no network, but what they show is the owner's
+    # own numbers, and code that ran once is code that stays: making, changing and removing one asks, always.
+    "app.read": Kind("allow", reads=True),  # the list of apps, and the code of one
+    "app.write": Kind("ask", floor="ask", limit=(20, HOUR)),  # June makes or changes one of her own apps (not an installed app's tool: that is app.change in 0.11)
+    "app.remove": Kind("ask", floor="ask", limit=(10, HOUR)),
+    # An app June offers on her own (app_suggestions.py): one that ships with the server, shown but not kept until
+    # the owner approves it. Not while June is paused, and not more than a few a day.
+    "app.suggest": Kind("allow", limit=(5, DAY)),
+    # Running an app for the owner (opening it, refreshing it, pressing its button): its code runs in the sandbox with no
+    # network and no files of its own, and what it shows is for their screen only. It never reaches a model.
+    "app.run": Kind("allow", reads=True),
     # Other servers and secrets.
     "mcp.call": Kind("ask", escalate=True, limit=(300, HOUR)),  # allowed by the owner, it still asks after outside text
     # A tool the owner set to run at once in the config. Once the turn has read outside text, what June sends it
