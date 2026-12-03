@@ -951,12 +951,13 @@ class JuneBrowser:
 
     def _end_help(self, solved: bool) -> None:
         """Your turn on what June asked for is over. A person check you didn't get past counts: June won't ask about
-        that site again for a while (``asked_lately``)."""
+        that site again for a while (``asked_lately``), nor open it again (``hold_off``)."""
         asked, self.help = self.help, None
         if asked and asked.get("reason") == "person_check" and asked.get("site") and not solved:
             now = time.monotonic()
             self._asked = {site: since for site, since in self._asked.items() if now - since <= HOLD_OFF}
             self._asked[asked["site"]] = now
+            self.hold_off(asked["site"], "person_check")
 
     def _is_yours(self) -> bool:
         if self.state != "yours":

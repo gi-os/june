@@ -73,12 +73,15 @@ CHECK_WORDS = re.compile(
     r"|\bsolve\s+(?:this|the)\s+(?:puzzle|captcha)\b",
     re.IGNORECASE,
 )
-# On a short page with no check: words that say the site turns automated visitors away.
+# On a short page with no check: words that say the site turns automated visitors away. Automation alone isn't a
+# refusal ("automated requests are welcome"): it needs a block or a denial next to it.
+_AUTOMATED = r"\b(?:automated\s+(?:access|requests?|queries|traffic|browsing|tools?|programs?)|bots?|robots?|crawlers?|scrapers?)\b"
+_DENIED = r"\b(?:blocked|denied|not\s+(?:allowed|permitted)|prohibited|forbidden|detected)\b"
 REFUSAL_WORDS = re.compile(
     r"\byou(?:'ve|’ve|\s+have)\s+been\s+blocked\b"
     r"|\berror\s+(?:code\s*:?\s*)?1020\b"
-    r"|\bautomated\s+(?:access|requests?|queries|traffic|browsing|tools?)\b"
-    r"|\bbots?\b.{0,40}\b(?:not\s+allowed|blocked|detected)\b"
+    rf"|{_AUTOMATED}[^.!?\n]{{0,60}}{_DENIED}"
+    rf"|{_DENIED}[^.!?\n]{{0,60}}{_AUTOMATED}"
     r"|\baccess\s+denied\b.{0,400}\breference\s+#"
     r"|\bincapsula\s+incident\b",
     re.IGNORECASE | re.DOTALL,
@@ -169,8 +172,11 @@ def find(signals: dict | None, url: str = "") -> Check | None:
     words = f"{signals.get('title') or ''}\n{signals.get('text') or ''}"
     if frames or marks:
         service = service_of(str(frames[0]["url"])) if frames else MARK_SERVICE.get(marks[0], "")
+        if answers > 0 and filled >= answers:
+            # A person did it, and it waits for the form around it to be sent: whatever the page's size, June may go on.
+            return Check("widget", site, service or "", True)
         whole = short or bool(INTERSTITIAL.intersection(marks)) or bool(CHECK_WORDS.search(words))
-        return Check("page" if whole else "widget", site, service or "", answers > 0 and filled >= answers)
+        return Check("page" if whole else "widget", site, service or "")
     if short and CHECK_WORDS.search(words):
         return Check("page", site)
     if short and REFUSAL_WORDS.search(words):
@@ -194,6 +200,11 @@ def widget_note(check: Check) -> str:
         f"This page has a person check{service}. It's for a person: you can't do it and mustn't try, so don't click it "
         "or type into it. If you need what's behind it, ask them with browser_ask_for_help, reason person_check."
     )
+
+
+def answered_note() -> str:
+    """The first line of a page whose person check a person has done."""
+    return "They did the person check on this page. Go on with the rest, and don't touch the check."
 
 
 def asked_note(site: str) -> str:

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import dataclasses
 import datetime as dt
 import functools
@@ -210,6 +211,8 @@ BROWSER_TURN_STEP = 0.05  # how often a chat turn waiting for the browser looks 
 BROWSER_STEP_TIMEOUT = 45.0  # a browser step that takes longer is a page that won't let go
 CHECK_SETTLE = 5.0  # a whole-page person check gets this long to finish by itself, once per page: June only waits
 CHECK_SETTLE_STEP = 1.0
+# The person check on the page a browser step ends on, whichever helper read the page (``State._read_page``).
+_CHECKS: contextvars.ContextVar[list | None] = contextvars.ContextVar("june_person_checks", default=None)
 # Clicks that spend money: these become a purchase card with the cost, so the spending checks apply.
 # What a checkout says after the order button, either way.
 DECLINED = re.compile(
@@ -2178,7 +2181,8 @@ class State:
             if _in_a_container():
                 log.warning("In Docker, Chromium's sandbox needs the seccomp profile in server/docs/deploy.md")
             return "The browser couldn't start on the home server. Tell them it needs setting up.", None, None, None
-        found: list = []  # a person check on the page the step ends on (``_browse``)
+        found: list = []  # a person check on the page the step ends on (``_read_page``)
+        noticing = _CHECKS.set(found)
         try:
             async with asyncio.timeout(BROWSER_STEP_TIMEOUT) as limit:
                 hold = partial(_waiting_on_them, limit)
@@ -2189,7 +2193,7 @@ class State:
                         async with hold():
                             return await approver(*asked, **more)
 
-                result = await self._browse(name, args, backend, patient, read_before, hold, found)
+                result = await self._browse(name, args, backend, patient, read_before, hold)
         except TimeoutError:
             # A page that never lets go (a busy loop): start the browser fresh rather than hang.
             log.warning("A browser step took too long; restarting the browser")
@@ -2200,6 +2204,7 @@ class State:
             log.info("A browser step failed: %s", type(problem).__name__)
             return "That browser step didn't work. Read the page again before trying another way.", None, None, None
         finally:
+            _CHECKS.reset(noticing)
             self.browser.done()
         # The page is a person check, or the site turns automated visitors away: June stops there (outside the step's
         # time limit, since a Desk task may wait for them now).
@@ -2225,17 +2230,27 @@ class State:
             log.info("Couldn't look for a person check: %s", type(problem).__name__)
             return None
 
+    async def _read_page(self, backend) -> str:
+        """The page as June reads it after a browser step, whichever path it took (a plain step, one they approved, a
+        purchase): a person check on it is noticed and kept for the step (``_CHECKS``), a check in the page is named on
+        its first line, and a site that reads clean may be opened again."""
+        check = await self._check_on(backend)
+        if check is not None and (found := _CHECKS.get()) is not None:
+            found.append(check)
+        text = describe_page(await backend.read())
+        if check is not None and check.kind == "widget":
+            text = (person_check.answered_note() if check.answered else person_check.widget_note(check)) + "\n\n" + text
+        elif check is None:
+            self.browser.let_go(person_check.site_of(backend.url))
+        return text
+
     async def _met_check(self, check: person_check.Check, approver, turn: dict | None):
         """June's page is a person check, or a refusal of automated visitors. A refusal: she says so and stops, and won't
         open the site again for a while. A check: she asks them to take over, once per site in a while; if they
         handed one back there unsolved a moment ago, she stops and says the site needs them."""
-        site = check.site or "This site"
         if check.kind == "refused":
             self.browser.hold_off(check.site, "refused")
-            return person_check.refused_note(site), ToolLine(summary=f"turned away by {check.site or 'a site'}"[:70]), None, None
-        if self.browser.asked_lately(check.site):
-            self.browser.hold_off(check.site, "person_check")
-            return person_check.still_note(site), None, None, None
+            return person_check.refused_note(check.site or "This site"), ToolLine(summary=f"turned away by {check.site or 'a site'}"[:70]), None, None
         note = f"{check.site} is checking for a person" if check.site else "This page is checking for a person"
         return await self._ask_for_help(note, "person_check", approver, turn, check=check)
 
@@ -2244,12 +2259,16 @@ class State:
         found (``check``). Through the gate (``owner.ask``). The request names the site (the host of the browser's own
         address) and the kind of help; after outside text, June's own words in the note go through the link filter. In
         chat June goes on once they hand it back; a Desk task waits for them, then goes on from the page they left."""
+        site = person_check.site_of(self.browser.url)
+        if reason == "person_check" and site and self.browser.asked_lately(site):
+            # They handed a check on this site back unsolved a moment ago: no second request, and no second try.
+            self.browser.hold_off(site, "person_check")
+            return person_check.still_note(site), None, None, None
         decision = await self.gate.check("owner.ask", "browser", note, turn=turn)
         if not decision.allowed:
             return self._not_done(decision.reason)
         if self.gate.tainted(turn):  # June's words after outside text: no address she put together, and it carries the taint
             note = (turn or {}).get("links", LinkFilter()).check(note)
-        site = person_check.site_of(self.browser.url)
         note = self.browser.ask_for_help(note, reason, site)
         line = ToolLine(summary="asked for help in the browser")
         if approver is None:
@@ -2303,7 +2322,7 @@ class State:
                 )  # fmt: skip
             page = describe_page(await backend.read())
             if found is not None and found.kind == "widget":
-                page = person_check.widget_note(found) + "\n\n" + page
+                page = (person_check.answered_note() if found.answered else person_check.widget_note(found)) + "\n\n" + page
             elif found is None:
                 self.browser.let_go(person_check.site_of(backend.url))
             return "They handed it back. The page now:\n\n" + page, line, None, None
@@ -2312,21 +2331,13 @@ class State:
         finally:
             self.browser.done()
 
-    async def _browse(self, name: str, args: dict, backend, approver, read_before: bool = False, hold=None, found: list | None = None):
-        """One browser step, through the gate. ``read_before`` says the turn had read outside text before it. A person check
-        on the page it ends on goes in ``found`` (``_check_on``)."""
+    async def _browse(self, name: str, args: dict, backend, approver, read_before: bool = False, hold=None):
+        """One browser step, through the gate. ``read_before`` says the turn had read outside text before it. Every page
+        it reads goes through ``_read_page``, so a person check is noticed whichever path the step took."""
         why = str(args.get("why", "")).strip()
 
         async def page(line: str):
-            check = await self._check_on(backend)
-            if check is not None and found is not None:
-                found.append(check)
-            text = describe_page(await backend.read())
-            if check is not None and check.kind == "widget":
-                text = person_check.widget_note(check) + "\n\n" + text
-            elif check is None:
-                self.browser.let_go(person_check.site_of(backend.url))  # it reads clean now: June may open it again
-            return text, ToolLine(summary=line[:70]), None, None
+            return await self._read_page(backend), ToolLine(summary=line[:70]), None, None
 
         asked_for: list = []  # the gate's decision when ``now`` says ASK, so the card doesn't check (and count) twice
 
@@ -2547,7 +2558,7 @@ class State:
         what = (f"sent on {domain}" if submit else f"typed on {domain}") if typing else f"clicked {label[:50]}"
         if decision.allowed:  # a grant of theirs covers it: no card, and it is logged with the grant
             ok, said = await act("")
-            return (describe_page(await backend.read()) if ok else said), ToolLine(summary=what) if ok else None, None, None
+            return (await self._read_page(backend) if ok else said), ToolLine(summary=what) if ok else None, None, None
         if approver is not None and cost is None:
             explain = f"In June's browser, on {url[:200]}. It only happens if you approve."
             asked = f"{title}:\n{text}" if typing else title  # what's approved is exactly what's typed
@@ -2557,7 +2568,7 @@ class State:
                 self.gate.declined(decision, url)
                 return "They said no. Don't do it.", ToolLine(summary=f"skipped {label[:50]}"), None, None
             ok, said = await act("desk")
-            return (describe_page(await backend.read()) if ok else said), ToolLine(summary=what), None, None
+            return (await self._read_page(backend) if ok else said), ToolLine(summary=what), None, None
         in_task = approver is not None
         proposal = self._browser_proposal(
             title, why or "June wants to do this", details, act, cost=cost, carry_on=not in_task,
@@ -2572,7 +2583,7 @@ class State:
                 return "They approved it, but it hasn't finished. Stop, and say in your summary to check the browser.", None, None, None
             if outcome != "done":
                 return f"It didn't happen ({outcome}). Stop, and say so in your summary.", ToolLine(summary=f"skipped {label[:50]}"), None, None
-            return describe_page(await backend.read()), ToolLine(summary=what), None, None
+            return await self._read_page(backend), ToolLine(summary=what), None, None
         return (
             "Waiting for their OK on the card in this chat. Tell them what it does in a few words. When they approve, "
             "it happens and you'll carry on from there.",
@@ -2605,7 +2616,7 @@ class State:
                 await self.gate.do(decision, hands.goto(backend, url), target=url, approval="desk")
             except Refused as stop:
                 return self._not_done(str(stop))
-            return describe_page(await backend.read()), ToolLine(summary=f"opened {domain_of(url)}"), None, None
+            return await self._read_page(backend), ToolLine(summary=f"opened {domain_of(url)}"), None, None
         proposal = self._browser_proposal(
             title, why or "June wants to open this page", details, open_it, intent=(decision.kind, domain_of(url), origin_of(url)),
         )
@@ -2836,7 +2847,7 @@ class State:
                 return "They approved it, but it hasn't finished. Stop, and say in your summary to check the browser.", None, None, None
             if outcome != "done":
                 return f"It didn't happen ({outcome}). Stop, and say so in your summary.", ToolLine(summary=f"didn't buy on {domain}"), None, None
-            return describe_page(await backend.read()), ToolLine(summary=f"bought on {domain}"), None, None
+            return await self._read_page(backend), ToolLine(summary=f"bought on {domain}"), None, None
         return (
             "Waiting for their OK on the card in this chat (with Face ID). When they approve, the card goes in, "
             "the order is placed, and you'll carry on from there.",
@@ -2966,7 +2977,7 @@ class State:
                 return "They approved it, but it hasn't finished. Stop, and say in your summary to check the browser.", None, None, None
             if outcome != "done":
                 return f"It didn't happen ({outcome}). Stop, and say so in your summary.", ToolLine(summary=f"didn't buy on {domain}"), None, None
-            return describe_page(await backend.read()), ToolLine(summary=f"bought on {domain}"), None, None
+            return await self._read_page(backend), ToolLine(summary=f"bought on {domain}"), None, None
         return (
             "Waiting for their OK on the card in this chat (with Face ID). When they approve, a one-time card is made "
             "for this total, the order is placed, and you'll carry on from there.",
